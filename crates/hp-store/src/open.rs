@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::Clock;
+use hp_domain::clock::format_utc_dashed;
 use rusqlite::{Connection, ErrorCode};
 
 use crate::error::StoreError;
@@ -26,7 +27,7 @@ pub fn database_path(data_root: &Path) -> PathBuf {
 /// A foreign or newer file is refused before anything is written to it, so the user can still
 /// open it with the right program.
 pub fn open_database(data_root: &Path, clock: &dyn Clock) -> Result<Connection, StoreError> {
-    fs::create_dir_all(data_root)?;
+    fs::create_dir_all(data_root).map_err(StoreError::io_at(data_root))?;
     let path = database_path(data_root);
     let existed = fs::metadata(&path).is_ok_and(|m| m.len() > 0);
 
@@ -107,34 +108,39 @@ fn backup_before_migration(
 ) -> Result<(), StoreError> {
     let now_ms = clock.now_ms();
     let dir = data_root.join("backups").join("pre-migrate");
-    fs::create_dir_all(&dir)?;
-    let stem = format!("hiddenpool-{}-s{version}", utc_stamp(now_ms));
+    fs::create_dir_all(&dir).map_err(StoreError::io_at(&dir))?;
+    let stem = format!("hiddenpool-{}-s{version}", format_utc_dashed(now_ms));
     let temp = dir.join(format!("{stem}.db.tmp"));
     let target = dir.join(format!("{stem}.db"));
     if temp.exists() {
-        fs::remove_file(&temp)?;
+        fs::remove_file(&temp).map_err(StoreError::io_at(&temp))?;
     }
-    let temp_str = temp.to_str().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "backup path is not UTF-8")
+    let temp_str = temp.to_str().ok_or_else(|| StoreError::Io {
+        path: temp.clone(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is not UTF-8"),
     })?;
     conn.execute("VACUUM INTO ?1", [temp_str])?;
-    fs::OpenOptions::new().write(true).open(&temp)?.sync_all()?;
-    fs::rename(&temp, &target)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&temp)
+        .and_then(|file| file.sync_all())
+        .map_err(StoreError::io_at(&temp))?;
+    fs::rename(&temp, &target).map_err(StoreError::io_at(&target))?;
     let sidecar = serde_json::json!({
         "created_at": now_ms,
         "schema": version,
         "app_version": env!("CARGO_PKG_VERSION"),
     });
-    fs::write(
-        dir.join(format!("{stem}.json")),
-        serde_json::to_vec(&sidecar)?,
-    )?;
+    let sidecar_path = dir.join(format!("{stem}.json"));
+    fs::write(&sidecar_path, serde_json::to_vec(&sidecar)?)
+        .map_err(StoreError::io_at(&sidecar_path))?;
     prune_backups(&dir, PRE_MIGRATE_KEEP)
 }
 
 /// Names sort by their UTC stamp, so the oldest copies are the first ones.
 fn prune_backups(dir: &Path, keep: usize) -> Result<(), StoreError> {
-    let mut copies: Vec<PathBuf> = fs::read_dir(dir)?
+    let mut copies: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(StoreError::io_at(dir))?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|p| p.extension().is_some_and(|e| e == "db"))
@@ -142,38 +148,16 @@ fn prune_backups(dir: &Path, keep: usize) -> Result<(), StoreError> {
     copies.sort();
     let surplus = copies.len().saturating_sub(keep);
     for copy in copies.into_iter().take(surplus) {
-        fs::remove_file(&copy)?;
+        fs::remove_file(&copy).map_err(StoreError::io_at(&copy))?;
         // The sidecar may be missing after a crash between the two writes.
         let _ = fs::remove_file(copy.with_extension("json"));
     }
     Ok(())
 }
 
-/// `YYYYMMDD-HHMMSS` in UTC (civil-from-days, H. Hinnant).
-fn utc_stamp(ms: i64) -> String {
-    let secs = ms.div_euclid(1000);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}{month:02}{day:02}-{:02}{:02}{:02}",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::utc_stamp;
+    use hp_domain::clock::format_utc_dashed as utc_stamp;
 
     #[test]
     fn stamp_is_utc() {

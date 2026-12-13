@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hp_domain::settings::SettingsError;
 use hp_domain::{ErrorCode, HasErrorCode};
@@ -16,32 +16,87 @@ pub enum StoreError {
     WriterGone,
     #[error("the store is closed")]
     Closed,
-    #[error("commit failed: {0}")]
-    CommitFailed(String),
+    /// `BEGIN IMMEDIATE` or `COMMIT` failed. In WAL mode a full disk and a busy database show up
+    /// exactly there, so the SQLite code is kept for the mapping to an error code.
+    #[error("commit failed: {message}")]
+    CommitFailed {
+        code: Option<SqliteCode>,
+        message: String,
+    },
     #[error("a store task failed: {0}")]
     Task(String),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Migration(#[from] rusqlite_migration::Error),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
+    #[error("{}: {source}", path.display())]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("cannot start the store writer thread: {0}")]
+    WriterThread(std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Settings(#[from] SettingsError),
 }
 
+impl StoreError {
+    /// For `map_err`: an I/O failure that names the file or folder it happened on.
+    pub(crate) fn io_at(path: &Path) -> impl FnOnce(std::io::Error) -> Self {
+        let path = path.to_path_buf();
+        move |source| Self::Io { path, source }
+    }
+}
+
+fn sqlite_code(code: SqliteCode) -> ErrorCode {
+    match code {
+        SqliteCode::DiskFull => ErrorCode::DiskFull,
+        SqliteCode::DatabaseBusy | SqliteCode::DatabaseLocked => ErrorCode::Busy,
+        _ => ErrorCode::StorageError,
+    }
+}
+
 impl HasErrorCode for StoreError {
     fn code(&self) -> ErrorCode {
         match self {
-            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _)) => match failure.code {
-                SqliteCode::DiskFull => ErrorCode::DiskFull,
-                SqliteCode::DatabaseBusy | SqliteCode::DatabaseLocked => ErrorCode::Busy,
-                _ => ErrorCode::StorageError,
-            },
+            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _)) => sqlite_code(failure.code),
+            Self::CommitFailed {
+                code: Some(code), ..
+            } => sqlite_code(*code),
             Self::Settings(_) => ErrorCode::ValidationError,
             _ => ErrorCode::StorageError,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_failures_keep_disk_full_and_busy() {
+        let failed = |code| StoreError::CommitFailed {
+            code,
+            message: String::new(),
+        };
+        assert_eq!(
+            failed(Some(SqliteCode::DiskFull)).code(),
+            ErrorCode::DiskFull
+        );
+        assert_eq!(
+            failed(Some(SqliteCode::DatabaseBusy)).code(),
+            ErrorCode::Busy
+        );
+        assert_eq!(
+            failed(Some(SqliteCode::DatabaseLocked)).code(),
+            ErrorCode::Busy
+        );
+        assert_eq!(
+            failed(Some(SqliteCode::SystemIoFailure)).code(),
+            ErrorCode::StorageError
+        );
+        assert_eq!(failed(None).code(), ErrorCode::StorageError);
     }
 }

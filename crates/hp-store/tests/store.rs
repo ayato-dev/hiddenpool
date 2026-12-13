@@ -1,0 +1,160 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "helpers of integration tests"
+)]
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use hp_domain::Clock;
+use hp_domain::settings::{DirectPolicy, Settings};
+use hp_store::{Store, StoreError, StoreEvent};
+
+struct FakeClock;
+
+impl Clock for FakeClock {
+    fn now_ms(&self) -> i64 {
+        1_700_000_000_000
+    }
+    fn monotonic(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+fn fake_clock() -> Arc<dyn Clock> {
+    Arc::new(FakeClock)
+}
+
+async fn count_settings(store: &Store) -> i64 {
+    store
+        .count_for_test("SELECT COUNT(*) FROM setting")
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn settings_survive_reopen() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    let s = Settings {
+        mcp_enabled: true,
+        ..Settings::default()
+    };
+    store.settings().put(&s).await.unwrap();
+    store.close().await.unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    assert!(store.settings().get().await.unwrap().mcp_enabled);
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn failing_job_does_not_roll_back_its_group_neighbours() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    let (a, b, c) = tokio::join!(
+        store.write_raw_for_test("INSERT INTO setting VALUES ('a', '1', 0)"),
+        store.write_raw_for_test("INSERT INTO setting VALUES ('b', 'not json', 0)"),
+        store.write_raw_for_test("INSERT INTO setting VALUES ('c', '1', 0)")
+    );
+    assert!(a.is_ok() && b.is_err() && c.is_ok());
+    assert_eq!(count_settings(&store).await, 2);
+}
+
+#[tokio::test]
+async fn write_after_close_is_writer_gone() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    let clone = store.clone();
+    store.close().await.unwrap();
+    assert!(matches!(
+        clone.settings().put(&Settings::default()).await,
+        Err(StoreError::WriterGone)
+    ));
+}
+
+#[tokio::test]
+async fn commit_emits_changed_event() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    let mut rx = store.subscribe();
+    let s = Settings {
+        backup_daily: false,
+        ..Settings::default()
+    };
+    store.settings().put(&s).await.unwrap();
+    assert!(matches!(
+        rx.recv().await.unwrap(),
+        StoreEvent::Changed { table: "setting", ref ids } if ids == &["backup.daily"]
+    ));
+}
+
+#[tokio::test]
+async fn returning_to_defaults_removes_the_key_and_unchanged_put_is_silent() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    let s = Settings {
+        launch_direct_policy: DirectPolicy::Deny,
+        trash_retention_days: None,
+        ..Settings::default()
+    };
+    store.settings().put(&s).await.unwrap();
+    assert_eq!(count_settings(&store).await, 2);
+    assert_eq!(store.settings().get().await.unwrap(), s);
+
+    let mut rx = store.subscribe();
+    store.settings().put(&s).await.unwrap();
+    assert!(rx.try_recv().is_err(), "no change, no event");
+
+    store.settings().put(&Settings::default()).await.unwrap();
+    assert_eq!(count_settings(&store).await, 0);
+    assert_eq!(store.settings().get().await.unwrap(), Settings::default());
+}
+
+#[tokio::test]
+async fn keys_from_a_newer_version_survive_a_put() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    store
+        .write_raw_for_test("INSERT INTO setting VALUES ('future.key', '\"x\"', 0)")
+        .await
+        .unwrap();
+    store.settings().put(&Settings::default()).await.unwrap();
+    assert_eq!(count_settings(&store).await, 1);
+    assert_eq!(store.settings().get().await.unwrap(), Settings::default());
+}
+
+#[tokio::test]
+async fn invalid_settings_are_not_written() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    let s = Settings {
+        trash_retention_days: Some(5),
+        ..Settings::default()
+    };
+    assert!(matches!(
+        store.settings().put(&s).await,
+        Err(StoreError::Settings(_))
+    ));
+    assert_eq!(count_settings(&store).await, 0);
+}
+
+#[tokio::test]
+async fn many_concurrent_writes_all_land() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    let mut tasks = Vec::new();
+    for i in 0..200 {
+        let store = store.clone();
+        tasks.push(tokio::spawn(async move {
+            let sql: &'static str =
+                Box::leak(format!("INSERT INTO setting VALUES ('k{i}', '1', 0)").into_boxed_str());
+            store.write_raw_for_test(sql).await
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap().unwrap();
+    }
+    assert_eq!(count_settings(&store).await, 200);
+    store.close().await.unwrap();
+}

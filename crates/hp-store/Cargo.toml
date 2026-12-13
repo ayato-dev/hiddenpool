@@ -28,3 +28,7 @@ tracing = { workspace = true }
 futures = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[[test]]
+name = "store"
+required-features = ["test-support"]

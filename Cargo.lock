@@ -427,6 +427,7 @@ dependencies = [
 name = "hp-core"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "futures",
  "hp-domain",
  "hp-ipc",
@@ -1078,6 +1079,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

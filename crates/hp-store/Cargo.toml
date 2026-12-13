@@ -15,7 +15,6 @@ test-support = []
 
 [dependencies]
 hp-domain = { workspace = true }
-hp-platform = { workspace = true }
 rusqlite = { workspace = true }
 rusqlite_migration = { workspace = true }
 serde = { workspace = true }

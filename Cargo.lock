@@ -462,10 +462,8 @@ dependencies = [
  "bytes",
  "futures",
  "hp-domain",
- "hp-platform",
  "serde",
  "serde_json",
- "sha2",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -491,7 +489,6 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "hp-domain",
- "hp-platform",
  "rusqlite",
  "rusqlite_migration",
  "serde",

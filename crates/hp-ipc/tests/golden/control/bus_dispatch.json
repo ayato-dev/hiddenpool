@@ -1,0 +1,43 @@
+{
+  "error_response": {
+    "error": {
+      "code": -32010,
+      "data": {
+        "code": "CONFIRMATION_REQUIRED",
+        "error_id": "ABCD2345",
+        "message": {
+          "args": {
+            "command": "app_quit"
+          },
+          "key": "errors.CONFIRMATION_REQUIRED"
+        },
+        "retryable": false
+      },
+      "message": "CONFIRMATION_REQUIRED: errors.CONFIRMATION_REQUIRED (ABCD2345)"
+    },
+    "id": 3,
+    "jsonrpc": "2.0"
+  },
+  "request": {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "method": "bus.dispatch",
+    "params": {
+      "name": "settings_general_set",
+      "params": {
+        "log": {
+          "level": "debug"
+        }
+      },
+      "request_id": "0194f0c0-0000-7000-8000-000000000001",
+      "yes": false
+    }
+  },
+  "response": {
+    "id": 3,
+    "jsonrpc": "2.0",
+    "result": {
+      "Done": {}
+    }
+  }
+}

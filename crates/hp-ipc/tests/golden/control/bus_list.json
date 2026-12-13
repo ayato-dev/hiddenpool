@@ -1,0 +1,16 @@
+{
+  "request": {
+    "id": 4,
+    "jsonrpc": "2.0",
+    "method": "bus.list",
+    "params": {}
+  },
+  "response": {
+    "id": 4,
+    "jsonrpc": "2.0",
+    "result": [
+      "settings_general_get",
+      "settings_general_set"
+    ]
+  }
+}

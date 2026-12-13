@@ -1,0 +1,23 @@
+{
+  "request": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "method": "hello",
+    "params": {
+      "app_version": "0.1.0",
+      "major": 1,
+      "minor": 0,
+      "proto": "hp.control"
+    }
+  },
+  "response": {
+    "id": 1,
+    "jsonrpc": "2.0",
+    "result": {
+      "app_version": "0.1.0",
+      "major": 1,
+      "minor": 0,
+      "proto": "hp.control"
+    }
+  }
+}

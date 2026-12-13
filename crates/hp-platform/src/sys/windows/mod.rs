@@ -6,8 +6,13 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, Prefix};
 
 use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
-use ::windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-use ::windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+use ::windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use ::windows::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
+};
 use ::windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use ::windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use ::windows::core::{PCWSTR, PWSTR};
@@ -99,6 +104,107 @@ pub fn current_user_sid() -> Result<String, PlatformError> {
     })
 }
 
+/// A security descriptor allocated by the OS, freed on drop.
+#[derive(Debug)]
+pub(crate) struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
+
+// SAFETY: the descriptor is plain memory owned by this value and never mutated after creation.
+unsafe impl Send for SecurityDescriptor {}
+
+impl SecurityDescriptor {
+    /// Parses an SDDL string such as `O:<SID>D:P(A;;GA;;;<SID>)`.
+    pub(crate) fn from_sddl(sddl: &str) -> Result<Self, PlatformError> {
+        let text = wide(sddl);
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `text` is NUL-terminated and outlives the call; `descriptor` is a valid out
+        // pointer.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(text.as_ptr()),
+                SDDL_REVISION_1,
+                &raw mut descriptor,
+                None,
+            )
+        }
+        .map_err(|e| os_error("ConvertStringSecurityDescriptorToSecurityDescriptorW", &e))?;
+        Ok(Self(descriptor))
+    }
+
+    /// Attributes that borrow this descriptor; they must not outlive `self`.
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
+            lpSecurityDescriptor: self.0.0,
+            bInheritHandle: false.into(),
+        }
+    }
+}
+
+impl Drop for SecurityDescriptor {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor was allocated with LocalAlloc by the conversion call.
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+    }
+}
+
+/// Owner and DACL of a kernel object as an SDDL string; lets tests check a pipe's protection.
+#[cfg(test)]
+pub(crate) fn kernel_object_sddl(
+    handle: std::os::windows::io::RawHandle,
+) -> Result<String, PlatformError> {
+    use ::windows::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
+    };
+    use ::windows::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
+
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `handle` is a live kernel handle owned by the caller; the out pointer is valid.
+    let status = unsafe {
+        GetSecurityInfo(
+            HANDLE(handle),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            Some(&raw mut descriptor),
+        )
+    };
+    if status.0 != 0 {
+        return Err(PlatformError::Os {
+            call: "GetSecurityInfo",
+            message: format!("error {}", status.0),
+        });
+    }
+    let mut text = PWSTR::null();
+    // SAFETY: `descriptor` was returned by GetSecurityInfo; `text` is a valid out pointer.
+    let converted = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor,
+            SDDL_REVISION_1,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &raw mut text,
+            None,
+        )
+    };
+    let result = converted
+        .map_err(|e| os_error("ConvertSecurityDescriptorToStringSecurityDescriptorW", &e))
+        .and_then(|()| {
+            // SAFETY: on success `text` is a NUL-terminated string allocated by the OS.
+            unsafe { text.to_string() }.map_err(|e| PlatformError::Os {
+                call: "to_string",
+                message: e.to_string(),
+            })
+        });
+    // SAFETY: both allocations came from the OS via LocalAlloc and are freed once.
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+    }
+    result
+}
+
 pub mod wer {
     //! Windows Error Reporting settings (01 §11.3).
 
@@ -162,5 +268,14 @@ mod tests {
     #[test]
     fn sid_is_converted_and_freed() {
         assert!(current_user_sid().is_ok_and(|s| s.starts_with("S-1-5-")));
+    }
+
+    #[test]
+    fn security_descriptor_round_trips() {
+        let sid = current_user_sid().unwrap();
+        let sd = SecurityDescriptor::from_sddl(&format!("O:{sid}D:P(A;;GA;;;{sid})")).unwrap();
+        let attributes = sd.attributes();
+        assert!(!attributes.lpSecurityDescriptor.is_null());
+        assert!(SecurityDescriptor::from_sddl("not sddl").is_err());
     }
 }

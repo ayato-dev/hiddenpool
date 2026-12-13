@@ -1,0 +1,227 @@
+//! Enforces the crate dependency matrix (01 §2.2) and where external crates may appear (§2.3).
+
+#![allow(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions may panic"
+)]
+
+#[test]
+fn workspace_edges_match_allowed_matrix() {
+    let metadata = cargo_metadata();
+    let violations = check_edges(&metadata, &ALLOWED_EDGES);
+    assert!(violations.is_empty(), "forbidden edges: {violations:?}");
+}
+
+#[test]
+fn external_crates_only_where_allowed() {
+    let metadata = cargo_metadata();
+    let violations = check_external(&metadata, &EXTERNAL_RULES);
+    assert!(violations.is_empty(), "misplaced crates: {violations:?}");
+}
+
+#[test]
+fn matrix_rejects_a_forbidden_edge() {
+    let fake = fake_metadata(&[("hp-domain", "hp-core")]);
+    assert_eq!(
+        check_edges(&fake, &ALLOWED_EDGES),
+        vec![("hp-domain".into(), "hp-core".into())]
+    );
+}
+
+#[test]
+fn external_rules_reject_a_misplaced_crate() {
+    let fake = fake_metadata(&[("hp-core", "rusqlite"), ("hp-store", "rusqlite")]);
+    assert_eq!(
+        check_external(&fake, &EXTERNAL_RULES),
+        vec![("hp-core".into(), "rusqlite".into())]
+    );
+}
+
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+type Rules<'a> = [(&'a str, &'a [&'a str])];
+
+/// Every allowed edge between our crates (01 §2.2): crate -> crates it may depend on.
+/// Members that do not exist yet simply never appear in the metadata.
+const ALLOWED_EDGES: [(&str, &[&str]); 16] = [
+    ("hp-domain", &[]),
+    ("hp-platform", &["hp-domain"]),
+    ("hp-crypto", &[]),
+    ("hp-ipc", &["hp-domain", "hp-platform"]),
+    ("hp-store", &["hp-domain", "hp-platform", "hp-crypto"]),
+    ("hp-fingerprint", &["hp-domain"]),
+    (
+        "hp-engines",
+        &["hp-domain", "hp-fingerprint", "hp-platform"],
+    ),
+    ("hp-net", &["hp-domain", "hp-ipc", "hp-platform"]),
+    ("hp-net-client", &["hp-domain", "hp-ipc", "hp-platform"]),
+    (
+        "hp-memfs",
+        &["hp-domain", "hp-crypto", "hp-ipc", "hp-platform"],
+    ),
+    ("hp-extensions", &["hp-domain", "hp-platform"]),
+    ("hp-automation", &["hp-domain", "hp-platform"]),
+    ("hp-mcp", &["hp-domain", "hp-ipc", "hp-platform"]),
+    (
+        "hp-core",
+        &[
+            "hp-domain",
+            "hp-platform",
+            "hp-crypto",
+            "hp-ipc",
+            "hp-store",
+            "hp-fingerprint",
+            "hp-engines",
+            "hp-net-client",
+            "hp-extensions",
+            "hp-automation",
+            "hp-mcp",
+        ],
+    ),
+    ("hp-ui", &["hp-domain"]),
+    (
+        "hp-app",
+        &[
+            "hp-domain",
+            "hp-platform",
+            "hp-crypto",
+            "hp-ipc",
+            "hp-store",
+            "hp-fingerprint",
+            "hp-engines",
+            "hp-net",
+            "hp-net-client",
+            "hp-memfs",
+            "hp-extensions",
+            "hp-automation",
+            "hp-mcp",
+            "hp-core",
+            "hp-ui",
+        ],
+    ),
+];
+
+/// External crate -> workspace members that may depend on it directly (01 §2.3).
+const EXTERNAL_RULES: [(&str, &[&str]); 25] = [
+    ("windows", &["hp-platform"]),
+    ("windows-sys", &["hp-platform"]),
+    ("gpui", &["hp-ui", "hp-app"]),
+    ("gpui_platform", &["hp-ui", "hp-app"]),
+    ("gpui-component", &["hp-ui", "hp-app"]),
+    ("gpui-base", &["hp-ui", "hp-app"]),
+    ("gpui-kit-assets", &["hp-ui", "hp-app"]),
+    ("tray-icon", &["hp-app"]),
+    ("rfd", &["hp-app"]),
+    ("rust-i18n", &["hp-app", "hp-ui"]),
+    ("anyhow", &["hp-app"]),
+    ("clap", &["hp-app"]),
+    ("rusqlite", &["hp-store"]),
+    ("rmcp", &["hp-mcp"]),
+    ("sysinfo", &["hp-platform"]),
+    ("argon2", &["hp-crypto"]),
+    ("aes-gcm", &["hp-crypto"]),
+    ("aead-stream", &["hp-crypto"]),
+    ("hkdf", &["hp-crypto"]),
+    ("secrecy", &["hp-crypto"]),
+    ("tar", &["hp-crypto"]),
+    ("unicode-normalization", &["hp-crypto"]),
+    ("zxcvbn", &["hp-crypto"]),
+    ("winfsp_wrs", &["hp-memfs"]),
+    ("winfsp_wrs_sys", &["hp-memfs"]),
+];
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "dependency graph test runs cargo metadata"
+)]
+fn cargo_metadata() -> Value {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
+    let out = std::process::Command::new(cargo)
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--manifest-path",
+            manifest,
+        ])
+        .output()
+        .expect("cargo metadata must start");
+    assert!(
+        out.status.success(),
+        "cargo metadata failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("cargo metadata prints JSON")
+}
+
+fn fake_metadata(edges: &[(&str, &str)]) -> Value {
+    let owners: BTreeSet<&str> = edges.iter().map(|(from, _)| *from).collect();
+    let packages: Vec<Value> = owners
+        .into_iter()
+        .map(|owner| {
+            let deps: Vec<Value> = edges
+                .iter()
+                .filter(|(from, _)| *from == owner)
+                .map(|(_, to)| json!({ "name": to, "kind": null }))
+                .collect();
+            json!({ "name": owner, "dependencies": deps })
+        })
+        .collect();
+    json!({ "packages": packages })
+}
+
+/// Direct dependencies of every workspace member as `(member, dependency)` pairs.
+fn direct_dependencies(metadata: &Value) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let packages = metadata["packages"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    for package in packages {
+        let Some(name) = package["name"].as_str() else {
+            continue;
+        };
+        let deps = package["dependencies"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        for dep in deps {
+            if let Some(dep_name) = dep["name"].as_str() {
+                pairs.push((name.to_owned(), dep_name.to_owned()));
+            }
+        }
+    }
+    pairs
+}
+
+fn check_edges(metadata: &Value, allowed: &Rules<'_>) -> Vec<(String, String)> {
+    let mut violations: Vec<(String, String)> = direct_dependencies(metadata)
+        .into_iter()
+        .filter(|(_, dep)| dep.starts_with("hp-"))
+        .filter(|(member, dep)| {
+            let permitted = allowed.iter().find(|(name, _)| name == member);
+            !permitted.is_some_and(|(_, list)| list.contains(&dep.as_str()))
+        })
+        .collect();
+    violations.sort();
+    violations.dedup();
+    violations
+}
+
+fn check_external(metadata: &Value, rules: &Rules<'_>) -> Vec<(String, String)> {
+    let mut violations: Vec<(String, String)> = direct_dependencies(metadata)
+        .into_iter()
+        .filter(|(member, dep)| {
+            rules
+                .iter()
+                .find(|(name, _)| name == dep)
+                .is_some_and(|(_, members)| !members.contains(&member.as_str()))
+        })
+        .collect();
+    violations.sort();
+    violations.dedup();
+    violations
+}

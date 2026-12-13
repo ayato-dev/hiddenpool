@@ -1,0 +1,164 @@
+//! Running the built binary from integration tests of other crates. The only place besides
+//! the dependency-graph test that may start a child process directly (01 §2.3).
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test helper: the production spawn path arrives with profiles"
+)]
+
+use std::io::{self, Read};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const POLL: Duration = Duration::from_millis(20);
+
+#[derive(Debug, Clone)]
+pub struct RunOutput {
+    /// `-1` when the process was killed (timeout) and has no exit code; its output is then empty.
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn command(exe: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.args(args);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd
+}
+
+fn drain<R: Read + Send + 'static>(stream: Option<R>) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut stream) = stream {
+            let _ = stream.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
+/// Runs `exe` to completion; a process still running after `timeout` is killed.
+pub fn run(
+    exe: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout: Duration,
+) -> io::Result<RunOutput> {
+    let mut child = command(exe, args, env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(POLL);
+    };
+    let Some(status) = status else {
+        // A grandchild may keep the pipes open, so the readers are left to finish on their own.
+        return Ok(RunOutput {
+            code: -1,
+            stdout: String::new(),
+            stderr: String::new(),
+        });
+    };
+    Ok(RunOutput {
+        code: status.code().unwrap_or(-1),
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
+/// A background process that is killed when dropped.
+#[derive(Debug)]
+pub struct Spawned {
+    child: Child,
+}
+
+/// Starts `exe` with its output discarded.
+pub fn spawn(exe: &Path, args: &[&str], env: &[(&str, &str)]) -> io::Result<Spawned> {
+    let child = command(exe, args, env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(Spawned { child })
+}
+
+impl Spawned {
+    /// `None` while the process is still running after `timeout`.
+    pub fn wait_exit(&mut self, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                return Ok(Some(status));
+            }
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    const CMD: &str = "cmd.exe";
+
+    #[test]
+    fn run_returns_exit_code_and_output() {
+        let out = run(
+            Path::new(CMD),
+            &["/C", "echo hello & exit 3"],
+            &[],
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(out.code, 3);
+        assert!(out.stdout.contains("hello"));
+    }
+
+    #[test]
+    fn run_kills_a_process_that_outlives_the_timeout() {
+        let out = run(
+            Path::new(CMD),
+            &["/C", "ping -n 30 127.0.0.1 >nul"],
+            &[],
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert_eq!(out.code, -1);
+    }
+
+    #[test]
+    fn spawned_process_is_killed_on_drop() {
+        let mut p = spawn(Path::new(CMD), &["/C", "ping -n 30 127.0.0.1 >nul"], &[]).unwrap();
+        assert!(p.is_running());
+        assert!(p.wait_exit(Duration::from_millis(100)).unwrap().is_none());
+    }
+}

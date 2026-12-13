@@ -8,6 +8,8 @@ pub mod paths;
 pub mod pipe;
 #[cfg(windows)]
 pub mod sys;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use error::PlatformError;
 #[cfg(windows)]

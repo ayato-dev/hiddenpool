@@ -1,0 +1,18 @@
+{
+  "request": {
+    "id": 5,
+    "jsonrpc": "2.0",
+    "method": "bus.wait",
+    "params": {
+      "op_id": "0194f0c0-0000-7000-8000-000000000002",
+      "timeout_ms": 30000
+    }
+  },
+  "response": {
+    "id": 5,
+    "jsonrpc": "2.0",
+    "result": {
+      "Succeeded": {}
+    }
+  }
+}

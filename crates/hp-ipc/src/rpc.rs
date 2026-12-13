@@ -36,7 +36,10 @@ impl RpcError {
     pub const METHOD_NOT_FOUND: i32 = -32601;
     pub const INVALID_PARAMS: i32 = -32602;
     pub const INTERNAL_ERROR: i32 = -32603;
+    pub const INCOMPATIBLE_VERSION: i32 = -32006;
     pub const BUSY: i32 = -32007;
+    /// Any method before `hello` (01 §7.3).
+    pub const HANDSHAKE_REQUIRED: i32 = -32008;
 
     #[must_use]
     pub fn new(code: i32, message: impl Into<String>) -> Self {

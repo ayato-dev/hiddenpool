@@ -1,4 +1,24 @@
 {
+  "cancelled_response": {
+    "id": 5,
+    "jsonrpc": "2.0",
+    "result": "Cancelled"
+  },
+  "failed_response": {
+    "id": 5,
+    "jsonrpc": "2.0",
+    "result": {
+      "Failed": {
+        "code": "BUSY",
+        "error_id": "WXYZ2345",
+        "message": {
+          "args": {},
+          "key": "errors.BUSY"
+        },
+        "retryable": true
+      }
+    }
+  },
   "request": {
     "id": 5,
     "jsonrpc": "2.0",

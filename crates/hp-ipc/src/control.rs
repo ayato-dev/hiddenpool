@@ -6,9 +6,9 @@ use hp_domain::command::{OperationOutcome, Reply};
 use hp_domain::error::CommandError;
 use hp_domain::id::{OperationId, RequestId};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::rpc::{RpcError, RpcRequest, RpcResponse};
+use crate::rpc::RpcError;
 
 pub const PROTO: &str = "hp.control";
 pub const MAJOR: u32 = 1;
@@ -106,81 +106,4 @@ impl RpcError {
         }
         serde_json::from_value(self.data.clone()?).ok()
     }
-}
-
-fn to_value<T: Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).unwrap_or(Value::Null)
-}
-
-/// One request/response pair per method, as they appear on the wire. The golden files in
-/// `tests/golden/control/` pin these byte for byte.
-#[must_use]
-pub fn golden_examples() -> Vec<(&'static str, Value)> {
-    let request_id = "0194f0c0-0000-7000-8000-000000000001";
-    let op_id = "0194f0c0-0000-7000-8000-000000000002";
-    let command_error: CommandError = serde_json::from_value(json!({
-        "code": "CONFIRMATION_REQUIRED",
-        "message": {"key": "errors.CONFIRMATION_REQUIRED", "args": {"command": "app_quit"}},
-        "error_id": "ABCD2345",
-        "retryable": false
-    }))
-    .unwrap_or_else(|_| CommandError::new(hp_domain::error::ErrorCode::Internal, []));
-
-    let pair = |request: &RpcRequest, response: &RpcResponse| json!({"request": to_value(request), "response": to_value(response)});
-    let dispatch = BusDispatch {
-        name: "settings_general_set".to_owned(),
-        params: json!({"log": {"level": "debug"}}),
-        request_id: request_id.parse().unwrap_or_default(),
-        yes: false,
-    };
-    let wait = BusWait {
-        op_id: op_id.parse().unwrap_or_default(),
-        timeout_ms: 30_000,
-    };
-    let mut dispatch_example = pair(
-        &RpcRequest::call(3, BUS_DISPATCH, to_value(&dispatch)),
-        &RpcResponse::ok(3, json!({"Done": {}})),
-    );
-    dispatch_example["error_response"] = to_value(&RpcResponse::err(
-        3,
-        RpcError::command_failed(&command_error),
-    ));
-
-    vec![
-        (
-            "hello",
-            pair(
-                &RpcRequest::call(1, HELLO, to_value(&Hello::current("0.1.0"))),
-                &RpcResponse::ok(1, to_value(&Hello::current("0.1.0"))),
-            ),
-        ),
-        (
-            "app_activate",
-            pair(
-                &RpcRequest::call(
-                    2,
-                    APP_ACTIVATE,
-                    to_value(&AppActivate {
-                        argv: vec!["--background".to_owned()],
-                    }),
-                ),
-                &RpcResponse::ok(2, json!({})),
-            ),
-        ),
-        (
-            "bus_list",
-            pair(
-                &RpcRequest::call(4, BUS_LIST, to_value(&BusList {})),
-                &RpcResponse::ok(4, json!(["settings_general_get", "settings_general_set"])),
-            ),
-        ),
-        ("bus_dispatch", dispatch_example),
-        (
-            "bus_wait",
-            pair(
-                &RpcRequest::call(5, BUS_WAIT, to_value(&wait)),
-                &RpcResponse::ok(5, json!({"Succeeded": {}})),
-            ),
-        ),
-    ]
 }

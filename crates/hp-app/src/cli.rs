@@ -91,6 +91,12 @@ impl Failure {
     }
 }
 
+/// The data folder does not exist, so there is nothing to talk to.
+pub fn not_running() -> ExitCode {
+    err(NOT_RUNNING);
+    ExitCode::from(Exit::NotRunning as u8)
+}
+
 pub fn run(data_root: &Path, args: &CliArgs) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()

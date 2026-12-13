@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use hp_domain::settings::FileSettings;
 
+use crate::PlatformError;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
     Installed,
@@ -42,6 +44,34 @@ pub fn resolve_data_root(inputs: &RootInputs) -> (PathBuf, AppMode) {
         return (inputs.exe_dir.join("data"), AppMode::Portable);
     }
     (inputs.local_app_data.join("HiddenPool"), AppMode::Installed)
+}
+
+/// The one spelling of a data root that the lock, the pipe names and the roots are built from
+/// (08 §1.5): absolute, symlinks and 8.3 names resolved, without the `\\?\` verbatim prefix.
+/// `create` makes the folder first (the application); without it a missing folder is a
+/// `NotFound` error (the CLI client must not touch the disk).
+pub fn canonical_root(path: &Path, create: bool) -> Result<PathBuf, PlatformError> {
+    if create {
+        std::fs::create_dir_all(path)?;
+    }
+    Ok(strip_verbatim(&std::fs::canonicalize(path)?))
+}
+
+/// `\\?\C:\x` becomes `C:\x` and `\\?\UNC\s\x` becomes `\\s\x`; anything else is kept.
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("unc\\") {
+            return PathBuf::from(format!(r"\\{}", &rest[4..]));
+        }
+        let mut chars = rest.chars();
+        if let (Some(drive), Some(':')) = (chars.next(), chars.next())
+            && drive.is_ascii_alphabetic()
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 impl DataRoots {
@@ -147,6 +177,51 @@ fn is_unc(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verbatim_prefix_is_stripped_only_where_it_is_safe() {
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\C:\x\y")),
+            Path::new(r"C:\x\y")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\srv\share")),
+            Path::new(r"\\srv\share")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\Volume{1}\x")),
+            Path::new(r"\\?\Volume{1}\x")
+        );
+        assert_eq!(strip_verbatim(Path::new(r"C:\x")), Path::new(r"C:\x"));
+    }
+
+    #[test]
+    fn different_spellings_of_one_folder_give_one_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = canonical_root(dir.path(), true).unwrap();
+        let trailing = canonical_root(&dir.path().join(""), true).unwrap();
+        let dotted = canonical_root(&dir.path().join("."), false).unwrap();
+        let forward = canonical_root(
+            Path::new(&dir.path().to_string_lossy().replace('\\', "/")),
+            true,
+        )
+        .unwrap();
+        assert_eq!(plain, trailing);
+        assert_eq!(plain, forward);
+        assert_eq!(plain, dotted);
+        assert!(!plain.to_string_lossy().starts_with(r"\\?\"));
+    }
+
+    #[test]
+    fn a_missing_folder_is_not_created_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nope");
+        let err = canonical_root(&missing, false).unwrap_err();
+        assert!(matches!(&err, PlatformError::Io(e) if e.kind() == std::io::ErrorKind::NotFound));
+        assert!(!missing.exists());
+        assert!(canonical_root(&missing, true).is_ok());
+        assert!(missing.is_dir());
+    }
 
     #[test]
     fn unc_detection() {

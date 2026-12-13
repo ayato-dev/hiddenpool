@@ -5,6 +5,8 @@ mod error;
 pub mod instance;
 pub mod paths;
 #[cfg(windows)]
+pub mod pipe;
+#[cfg(windows)]
 pub mod sys;
 
 pub use error::PlatformError;

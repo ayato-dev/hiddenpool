@@ -44,7 +44,8 @@ fn build_only_rule_rejects_a_normal_dependency_and_a_wrong_owner() {
     let good = json!({ "packages": [
         { "name": "hp-app", "dependencies": [{ "name": "winfsp_wrs_build", "kind": "build" }] },
     ] });
-    assert!(check_build_only(&good, &BUILD_ONLY).is_empty());
+    let violations = check_build_only(&good, &BUILD_ONLY);
+    assert!(violations.is_empty(), "{violations:?}");
 }
 
 #[test]

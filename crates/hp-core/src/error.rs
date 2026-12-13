@@ -4,7 +4,6 @@ use std::fmt::Display;
 
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::settings::SettingsError;
-use hp_ipc::IpcError;
 use hp_platform::PlatformError;
 use hp_store::StoreError;
 
@@ -18,8 +17,6 @@ pub enum CoreError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Platform(#[from] PlatformError),
-    #[error(transparent)]
-    Ipc(#[from] IpcError),
     #[error(transparent)]
     Settings(#[from] SettingsError),
     #[error("settings file {}: {source}", path.display())]

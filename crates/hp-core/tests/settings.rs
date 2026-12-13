@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use common::{cli_env, next_event, test_core, test_core_with_events};
 use hp_core::{load_file_settings, save_file_settings};
+use hp_domain::SystemClock;
 use hp_domain::command::{CommandBus, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::event::CoreEvent;
@@ -26,7 +27,7 @@ fn write_toml(text: &str) -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn garbage_file_is_backed_up_and_defaults_used() {
     let (_dir, p) = write_toml("this is { not toml");
-    let load = load_file_settings(&p);
+    let load = load_file_settings(&p, &SystemClock);
     assert_eq!(load.settings, FileSettings::default());
     let backup = load.damaged_backup.as_ref().unwrap();
     assert!(backup.exists());
@@ -42,8 +43,15 @@ fn garbage_file_is_backed_up_and_defaults_used() {
             .starts_with("settings.toml.damaged-")
     );
     // The damaged file was replaced by valid defaults.
-    assert_eq!(load_file_settings(&p).settings, FileSettings::default());
-    assert!(load_file_settings(&p).damaged_backup.is_none());
+    assert_eq!(
+        load_file_settings(&p, &SystemClock).settings,
+        FileSettings::default()
+    );
+    assert!(
+        load_file_settings(&p, &SystemClock)
+            .damaged_backup
+            .is_none()
+    );
 }
 
 #[test]
@@ -51,14 +59,14 @@ fn file_that_is_not_utf8_counts_as_damaged() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("settings.toml");
     std::fs::write(&p, [0xff, 0xfe, 0x00, 0x41]).unwrap();
-    let load = load_file_settings(&p);
+    let load = load_file_settings(&p, &SystemClock);
     assert!(load.damaged_backup.is_some());
 }
 
 #[test]
 fn missing_file_means_defaults_without_backup() {
     let dir = tempfile::tempdir().unwrap();
-    let load = load_file_settings(&dir.path().join("settings.toml"));
+    let load = load_file_settings(&dir.path().join("settings.toml"), &SystemClock);
     assert_eq!(load.settings, FileSettings::default());
     assert!(load.damaged_backup.is_none() && load.corrections.is_empty());
 }
@@ -66,7 +74,7 @@ fn missing_file_means_defaults_without_backup() {
 #[test]
 fn hand_edited_values_out_of_range_are_corrected() {
     let (_dir, p) = write_toml("[limits]\nparallel_checks = 500\nparallel_downloads = -3\n");
-    let load = load_file_settings(&p);
+    let load = load_file_settings(&p, &SystemClock);
     assert_eq!(load.settings.limits.parallel_checks, 64);
     assert_eq!(load.settings.limits.parallel_downloads, 1);
     assert_eq!(load.corrections[0].key, "limits.parallel_checks");
@@ -77,7 +85,7 @@ fn hand_edited_values_out_of_range_are_corrected() {
 #[test]
 fn unknown_keys_are_ignored_and_not_saved() {
     let (_dir, p) = write_toml("format = 1\n[future]\nx = 1\n");
-    let load = load_file_settings(&p);
+    let load = load_file_settings(&p, &SystemClock);
     save_file_settings(&p, &load.settings).unwrap();
     assert!(!std::fs::read_to_string(&p).unwrap().contains("[future]"));
 }
@@ -90,7 +98,7 @@ fn saved_settings_load_back_and_leave_no_temporary_file() {
     settings.app.close_to_tray = Some(true);
     settings.limits.parallel_launches = 9;
     save_file_settings(&p, &settings).unwrap();
-    assert_eq!(load_file_settings(&p).settings, settings);
+    assert_eq!(load_file_settings(&p, &SystemClock).settings, settings);
     let names: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -132,7 +140,7 @@ async fn set_with_both_halves_persists_both_and_counts_one_revision() {
     assert_eq!(view["file"]["limits"]["parallel_checks"], 64);
     assert_eq!(view["corrections"][0]["key"], "limits.parallel_checks");
     // On disk and in the database, not only in memory.
-    let on_disk = load_file_settings(&core.dir.path().join("settings.toml"));
+    let on_disk = load_file_settings(&core.dir.path().join("settings.toml"), &SystemClock);
     assert_eq!(on_disk.settings.limits.parallel_checks, 64);
     let stored = core.settings().view().await;
     assert!(!stored.db.backup_daily);
@@ -161,7 +169,6 @@ async fn invalid_database_value_is_a_validation_error_and_changes_nothing() {
 #[tokio::test]
 async fn open_combines_file_corrections_and_stored_database_keys() {
     use hp_core::SettingsService;
-    use hp_domain::SystemClock;
     use hp_domain::settings::Settings;
     use hp_store::Store;
     use std::sync::Arc;
@@ -175,7 +182,7 @@ async fn open_combines_file_corrections_and_stored_database_keys() {
         ..Settings::default()
     };
     store.settings().put(&stored).await.unwrap();
-    let loaded = load_file_settings(&path);
+    let loaded = load_file_settings(&path, &SystemClock);
     let service = SettingsService::open(&store, path, loaded).await.unwrap();
     let view = service.view().await;
     assert_eq!(view.file.limits.parallel_launches, 16);
@@ -274,7 +281,7 @@ fn a_bad_enum_value_is_corrected_and_the_rest_of_the_file_is_kept() {
     let (dir, p) = write_toml(
         "[paths]\nprofiles_dir = \"D:\\\\moved\\\\profiles\"\n[log]\nlevel = \"verbose\"\n[ui]\ntheme = \"dark\"\nlanguage = \"klingon\"\n",
     );
-    let load = load_file_settings(&p);
+    let load = load_file_settings(&p, &SystemClock);
     assert!(load.damaged_backup.is_none());
     assert_eq!(load.settings.log.level, hp_domain::settings::LogLevel::Info);
     assert_eq!(

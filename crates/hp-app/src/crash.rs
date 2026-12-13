@@ -3,9 +3,10 @@
 use std::backtrace::Backtrace;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use hp_domain::Clock;
 use hp_domain::clock::format_utc_compact;
-use hp_domain::{Clock, SystemClock};
 
 /// Reports kept at start; older ones are deleted.
 pub const KEPT_REPORTS: usize = 20;
@@ -56,7 +57,7 @@ fn payload_message(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// Writes a report on every panic, then runs the hook that was installed before.
-pub fn install(dir: PathBuf, version: &'static str) {
+pub fn install(dir: PathBuf, version: &'static str, clock: Arc<dyn Clock>) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -72,7 +73,7 @@ pub fn install(dir: PathBuf, version: &'static str) {
             &Backtrace::force_capture().to_string(),
         );
         // A report that cannot be written must not hide the panic itself.
-        let _ = write_report(&dir, SystemClock.now_ms(), std::process::id(), &text);
+        let _ = write_report(&dir, clock.now_ms(), std::process::id(), &text);
         previous(info);
     }));
 }

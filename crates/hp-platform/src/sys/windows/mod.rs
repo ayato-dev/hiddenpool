@@ -231,6 +231,11 @@ pub mod msgbox {
 
     use super::wide;
 
+    pub(super) const STYLE: u32 = MB_OK.0 | MB_ICONERROR.0;
+
+    /// Modal: a test cannot run this call without a person (or a UI driver) to close the
+    /// window. The strings it hands to Windows and the style are covered by the tests below;
+    /// the call itself is checked by hand.
     pub fn error(title: &str, text: &str) {
         let title = wide(title);
         let text = wide(text);
@@ -241,7 +246,7 @@ pub mod msgbox {
                 None,
                 PCWSTR(text.as_ptr()),
                 PCWSTR(title.as_ptr()),
-                MESSAGEBOX_STYLE(MB_OK.0 | MB_ICONERROR.0),
+                MESSAGEBOX_STYLE(STYLE),
             )
         };
     }
@@ -252,6 +257,18 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn message_box_strings_are_nul_terminated_utf16_and_the_style_is_ok_with_error_icon() {
+        let text = wide("Не удалось: файл");
+        assert_eq!(text.last(), Some(&0));
+        assert_eq!(text.iter().filter(|&&unit| unit == 0).count(), 1);
+        assert_eq!(
+            String::from_utf16(&text[..text.len() - 1]).unwrap(),
+            "Не удалось: файл"
+        );
+        assert_eq!(msgbox::STYLE, 0x10);
+    }
 
     #[test]
     fn local_drive_is_not_remote() {

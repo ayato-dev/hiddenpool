@@ -24,6 +24,7 @@ use tokio::sync::broadcast;
 pub struct TestCore {
     pub core: Core,
     pub dir: TempDir,
+    pub store: Store,
 }
 
 impl Deref for TestCore {
@@ -40,12 +41,13 @@ pub async fn build_core(hooks: TestHooks) -> TestCore {
     let store = Store::open(dir.path(), clock.clone()).await.unwrap();
     let settings = SettingsService::new(
         store.settings(),
+        dir.path().join("settings.toml"),
         FileSettings::default(),
         Settings::default(),
     );
-    let deps = CoreDeps::new(store, clock, settings).with_hooks(hooks);
+    let deps = CoreDeps::new(store.clone(), clock, settings).with_hooks(hooks);
     let core = Core::start(deps).unwrap();
-    TestCore { core, dir }
+    TestCore { core, dir, store }
 }
 
 pub async fn test_core() -> TestCore {

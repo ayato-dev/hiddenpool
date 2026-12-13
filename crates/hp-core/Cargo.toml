@@ -1,0 +1,33 @@
+[package]
+name = "hp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# test doubles and hooks (slow handlers, test-only entry points)
+test-support = ["hp-store/test-support", "hp-platform/test-support"]
+
+[dependencies]
+futures = { workspace = true }
+hp-domain = { workspace = true }
+hp-ipc = { workspace = true }
+hp-platform = { workspace = true }
+hp-store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+futures = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["full", "test-util"] }

@@ -1,0 +1,84 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/hp-domain",
+  "crates/hp-platform",
+  "crates/hp-ipc",
+  "crates/hp-store",
+  "crates/hp-core",
+  "crates/hp-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+repository = "https://github.com/OWNER/hiddenpool"
+
+[workspace.dependencies]
+# our crates
+hp-domain = { path = "crates/hp-domain" }
+hp-platform = { path = "crates/hp-platform" }
+hp-ipc = { path = "crates/hp-ipc" }
+hp-store = { path = "crates/hp-store" }
+hp-core = { path = "crates/hp-core" }
+
+# external
+anyhow = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+directories = "6.0.0"
+futures = "0.3"
+rusqlite = { version = "=0.42.0", features = ["bundled"] }
+rusqlite_migration = "=2.8.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.3"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", default-features = false }
+tokio-util = "0.7"
+toml = "1"
+tracing = "0.1"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
+windows = "0.101.0"
+zeroize = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"               # hp-platform lifts the ban narrowly
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# deliberate exceptions to pedantic
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+similar_names = "allow"
+# restriction group bans
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+exit = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
+disallowed_methods = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+panic = "unwind"

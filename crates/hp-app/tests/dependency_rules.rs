@@ -20,6 +20,34 @@ fn external_crates_only_where_allowed() {
 }
 
 #[test]
+fn build_only_crates_are_only_build_dependencies_of_their_owner() {
+    let metadata = cargo_metadata();
+    let violations = check_build_only(&metadata, &BUILD_ONLY);
+    assert!(violations.is_empty(), "misplaced crates: {violations:?}");
+}
+
+#[test]
+fn build_only_rule_rejects_a_normal_dependency_and_a_wrong_owner() {
+    let fake = json!({ "packages": [
+        { "name": "hp-app", "dependencies": [{ "name": "winfsp_wrs_build", "kind": null }] },
+        { "name": "hp-core", "dependencies": [{ "name": "winfsp_wrs_build", "kind": "build" }] },
+        { "name": "hp-ipc", "dependencies": [{ "name": "winfsp_wrs_build", "kind": "dev" }] },
+    ] });
+    assert_eq!(
+        check_build_only(&fake, &BUILD_ONLY),
+        vec![
+            ("hp-app".to_owned(), "winfsp_wrs_build".to_owned()),
+            ("hp-core".to_owned(), "winfsp_wrs_build".to_owned()),
+            ("hp-ipc".to_owned(), "winfsp_wrs_build".to_owned()),
+        ]
+    );
+    let good = json!({ "packages": [
+        { "name": "hp-app", "dependencies": [{ "name": "winfsp_wrs_build", "kind": "build" }] },
+    ] });
+    assert!(check_build_only(&good, &BUILD_ONLY).is_empty());
+}
+
+#[test]
 fn matrix_rejects_a_forbidden_edge() {
     let fake = fake_metadata(&[("hp-domain", "hp-core")]);
     assert_eq!(
@@ -132,6 +160,42 @@ const EXTERNAL_RULES: [(&str, &[&str]); 25] = [
     ("winfsp_wrs", &["hp-memfs"]),
     ("winfsp_wrs_sys", &["hp-memfs"]),
 ];
+
+/// Crates that may appear only as `[build-dependencies]` of one member (01 §2.3):
+/// crate -> that member.
+const BUILD_ONLY: [(&str, &str); 1] = [("winfsp_wrs_build", "hp-app")];
+
+fn check_build_only(metadata: &Value, rules: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut violations = Vec::new();
+    let packages = metadata["packages"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    for package in packages {
+        let Some(member) = package["name"].as_str() else {
+            continue;
+        };
+        let deps = package["dependencies"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        for dep in deps {
+            let Some(name) = dep["name"].as_str() else {
+                continue;
+            };
+            let allowed = rules
+                .iter()
+                .find(|(krate, _)| *krate == name)
+                .map(|(_, owner)| *owner);
+            if let Some(owner) = allowed
+                && (owner != member || dep["kind"].as_str() != Some("build"))
+            {
+                violations.push((member.to_owned(), name.to_owned()));
+            }
+        }
+    }
+    violations.sort();
+    violations.dedup();
+    violations
+}
 
 #[allow(
     clippy::disallowed_methods,

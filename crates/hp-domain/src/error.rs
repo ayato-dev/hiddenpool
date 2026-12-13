@@ -1,0 +1,95 @@
+//! User-facing error codes and the error returned by every command.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::id::ErrorId;
+
+/// Stable error codes (01 §11.2). Later milestones extend the catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    ValidationError,
+    Busy,
+    QueueFull,
+    Cancelled,
+    Timeout,
+    StorageError,
+    DiskFull,
+    ConfirmationRequired,
+    AppNotRunning,
+    Internal,
+}
+
+impl ErrorCode {
+    /// The wire name, identical to the serde form.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ValidationError => "VALIDATION_ERROR",
+            Self::Busy => "BUSY",
+            Self::QueueFull => "QUEUE_FULL",
+            Self::Cancelled => "CANCELLED",
+            Self::Timeout => "TIMEOUT",
+            Self::StorageError => "STORAGE_ERROR",
+            Self::DiskFull => "DISK_FULL",
+            Self::ConfirmationRequired => "CONFIRMATION_REQUIRED",
+            Self::AppNotRunning => "APP_NOT_RUNNING",
+            Self::Internal => "INTERNAL",
+        }
+    }
+
+    /// Whether repeating the same call later can succeed.
+    #[must_use]
+    pub fn is_retryable(self) -> bool {
+        matches!(self, Self::Busy | Self::Timeout | Self::QueueFull)
+    }
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An i18n key with arguments; the UI renders the text, the core never builds sentences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserMessage {
+    pub key: String,
+    pub args: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[error("{code}: {} ({error_id})", message.key)]
+pub struct CommandError {
+    pub code: ErrorCode,
+    pub message: UserMessage,
+    pub error_id: ErrorId,
+    pub retryable: bool,
+}
+
+impl CommandError {
+    /// The message key is `errors.<CODE>`; `retryable` follows the code.
+    #[must_use]
+    pub fn new<'a>(code: ErrorCode, args: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        Self {
+            code,
+            message: UserMessage {
+                key: format!("errors.{}", code.as_str()),
+                args: args
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect(),
+            },
+            error_id: ErrorId::random(),
+            retryable: code.is_retryable(),
+        }
+    }
+}
+
+/// Implemented by each crate's error type so the core can pick the user-facing code.
+pub trait HasErrorCode {
+    fn code(&self) -> ErrorCode;
+}

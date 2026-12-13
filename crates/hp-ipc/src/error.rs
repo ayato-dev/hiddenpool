@@ -20,6 +20,17 @@ pub enum IpcError {
     Rpc(RpcError),
 }
 
+impl IpcError {
+    /// The JSON-RPC code when the peer answered with an error.
+    #[must_use]
+    pub fn rpc_code(&self) -> Option<i32> {
+        match self {
+            Self::Rpc(e) => Some(e.code),
+            _ => None,
+        }
+    }
+}
+
 impl HasErrorCode for IpcError {
     fn code(&self) -> ErrorCode {
         match self {

@@ -136,3 +136,20 @@ async fn overlapping_calls_get_their_own_answers() {
         t.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn handshake_codes_match_the_error_table_and_rpc_code_reads_them() {
+    assert_eq!(RpcError::INCOMPATIBLE_VERSION, -32006);
+    assert_eq!(RpcError::HANDSHAKE_REQUIRED, -32008);
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let _server = spawn_server(b, |r| {
+        Some(RpcResponse::err(
+            r.id.unwrap(),
+            RpcError::new(RpcError::HANDSHAKE_REQUIRED, "hello first"),
+        ))
+    });
+    let client = RpcClient::new(a);
+    let err = client.call("bus.list", json!({}), SHORT).await.unwrap_err();
+    assert_eq!(err.rpc_code(), Some(-32008));
+    assert_eq!(IpcError::Timeout.rpc_code(), None);
+}

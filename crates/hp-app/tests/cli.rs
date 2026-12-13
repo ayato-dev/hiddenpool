@@ -222,3 +222,65 @@ fn cli_does_not_create_a_missing_data_folder() {
     assert_eq!(out.code, 3, "{out:?}");
     assert!(!missing.exists());
 }
+
+/// A SQLite header with a foreign `application_id`; nothing else is needed to be refused.
+fn foreign_database_bytes() -> Vec<u8> {
+    let mut page = vec![0u8; 4096];
+    page[..16].copy_from_slice(b"SQLite format 3\0");
+    page[16..18].copy_from_slice(&4096u16.to_be_bytes());
+    page[18] = 1;
+    page[19] = 1;
+    page[21] = 64;
+    page[22] = 32;
+    page[23] = 32;
+    page[28..32].copy_from_slice(&1u32.to_be_bytes());
+    page[44..48].copy_from_slice(&4u32.to_be_bytes());
+    page[56..60].copy_from_slice(&1u32.to_be_bytes());
+    page[68..72].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+    page[100] = 0x0d;
+    page
+}
+
+#[test]
+fn foreign_database_is_refused_in_plain_words_and_left_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hiddenpool.db");
+    let bytes = foreign_database_bytes();
+    std::fs::write(&db, &bytes).unwrap();
+    let out = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap(), "--background"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr.contains("не является базой HiddenPool"),
+        "{out:?}"
+    );
+    let last = out.stderr.lines().last().unwrap_or_default();
+    assert!(
+        !last.contains("is not a HiddenPool database"),
+        "the English cause belongs to the log: {out:?}"
+    );
+    assert_eq!(
+        std::fs::read(&db).unwrap(),
+        bytes,
+        "the file must not change"
+    );
+}
+
+#[test]
+fn a_taken_control_pipe_name_exits_with_11() {
+    use hp_platform::instance::{current_user_sid, instance_id};
+    use hp_platform::paths::canonical_root;
+    use hp_platform::pipe::{PipeServer, pipe_name};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = canonical_root(dir.path(), true).unwrap();
+    let name = pipe_name(&instance_id(&current_user_sid().unwrap(), &root), "ctl");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _inside = runtime.enter();
+    let _squatter = PipeServer::bind(&name).unwrap();
+    let out = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap(), "--background"]);
+    assert_eq!(out.code, 11, "{out:?}");
+    assert!(out.stderr.contains("канал управления"), "{out:?}");
+}

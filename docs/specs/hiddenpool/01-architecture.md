@@ -930,6 +930,7 @@ pub enum CoreEvent {
 | -32006 | `IncompatibleVersion { worker: {major, minor} }` | — |
 | -32007 | `Busy` | — |
 | -32008 | `HandshakeRequired` | любой метод до `hello` |
+| -32010 | `CommandFailed` | канал `-ctl` (§7.8): команда шины вернула ошибку, `CommandError` лежит в `data` |
 
 ### 7.4 Рукопожатие и версии
 

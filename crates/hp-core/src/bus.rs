@@ -309,7 +309,6 @@ impl Core {
     }
 
     async fn execute(&self, caller: &Caller, command: Command) -> Result<Reply, CommandError> {
-        let _ = caller;
         #[cfg(feature = "test-support")]
         {
             let name = command.name();

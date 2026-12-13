@@ -3,9 +3,9 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use hp_domain::Clock;
 use hp_domain::clock::format_utc_compact;
 use hp_domain::settings::{Correction, FileSettings};
-use hp_domain::{Clock, SystemClock};
 
 use crate::error::CoreError;
 
@@ -34,8 +34,8 @@ fn parse(path: &Path) -> Result<(FileSettings, Vec<Correction>), String> {
 }
 
 /// `settings.toml.damaged-<UTC>` next to the file, with a counter if the name is taken.
-fn move_aside(path: &Path) -> Option<PathBuf> {
-    let stamp = format_utc_compact(SystemClock.now_ms());
+fn move_aside(path: &Path, clock: &dyn Clock) -> Option<PathBuf> {
+    let stamp = format_utc_compact(clock.now_ms());
     let name = path.file_name()?.to_string_lossy().into_owned();
     for attempt in 0..100 {
         let suffix = if attempt == 0 {
@@ -61,7 +61,7 @@ fn move_aside(path: &Path) -> Option<PathBuf> {
 /// Never fails: a missing file means defaults, an unreadable one is moved aside and replaced by
 /// the defaults, unknown keys are ignored and ranged or enumerated values are brought to a valid one.
 #[must_use]
-pub fn load_file_settings(path: &Path) -> FileSettingsLoad {
+pub fn load_file_settings(path: &Path, clock: &dyn Clock) -> FileSettingsLoad {
     match std::fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return defaults(None),
         Err(e) => {
@@ -78,7 +78,7 @@ pub fn load_file_settings(path: &Path) -> FileSettingsLoad {
         },
         Err(reason) => {
             tracing::warn!(%reason, "settings.toml is damaged, using the defaults");
-            let backup = move_aside(path);
+            let backup = move_aside(path, clock);
             if backup.is_some()
                 && let Err(e) = save_file_settings(path, &FileSettings::default())
             {

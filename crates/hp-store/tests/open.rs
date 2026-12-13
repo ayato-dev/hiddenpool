@@ -1,0 +1,173 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "helpers of integration tests"
+)]
+
+use std::path::Path;
+
+use hp_domain::Clock;
+use hp_store::{StoreError, open_database};
+use rusqlite::Connection;
+use std::time::Instant;
+
+struct FakeClock(i64);
+
+impl FakeClock {
+    fn at(ms: i64) -> Self {
+        Self(ms)
+    }
+}
+
+impl Clock for FakeClock {
+    fn now_ms(&self) -> i64 {
+        self.0
+    }
+    fn monotonic(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+fn pragma_i64(c: &Connection, name: &str) -> i64 {
+    c.pragma_query_value(None, name, |r| r.get(0)).unwrap()
+}
+
+fn pragma_str(c: &Connection, name: &str) -> String {
+    c.pragma_query_value(None, name, |r| r.get(0)).unwrap()
+}
+
+fn write_sqlite_with_application_id(path: &Path, id: i64) {
+    let c = Connection::open(path).unwrap();
+    c.execute_batch("CREATE TABLE t (x)").unwrap();
+    c.pragma_update(None, "application_id", id).unwrap();
+}
+
+fn create_db_with_user_version(root: &Path, version: i64) {
+    let c = Connection::open(root.join("hiddenpool.db")).unwrap();
+    c.execute_batch("CREATE TABLE t (x)").unwrap();
+    c.pragma_update(None, "user_version", version).unwrap();
+}
+
+#[test]
+fn new_database_gets_application_id_and_wal() {
+    let d = tempfile::tempdir().unwrap();
+    let c = open_database(d.path(), &FakeClock::at(0)).unwrap();
+    assert_eq!(pragma_i64(&c, "application_id"), 0x4850_4442);
+    assert_eq!(pragma_str(&c, "journal_mode"), "wal");
+    assert_eq!(pragma_i64(&c, "foreign_keys"), 1);
+    assert_eq!(pragma_i64(&c, "secure_delete"), 1);
+    assert_eq!(pragma_i64(&c, "user_version"), 1);
+    assert!(
+        !d.path().join("backups").exists(),
+        "nothing to back up in a new file"
+    );
+}
+
+#[test]
+fn foreign_sqlite_file_is_refused_and_left_untouched() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("hiddenpool.db");
+    write_sqlite_with_application_id(&path, 0x1234);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        open_database(d.path(), &FakeClock::at(0)),
+        Err(StoreError::ForeignFile(_))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn newer_schema_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    create_db_with_user_version(d.path(), 999);
+    let before = std::fs::read(d.path().join("hiddenpool.db")).unwrap();
+    assert!(matches!(
+        open_database(d.path(), &FakeClock::at(0)),
+        Err(StoreError::NewerSchema { found: 999, .. })
+    ));
+    assert_eq!(
+        std::fs::read(d.path().join("hiddenpool.db")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn pending_migration_makes_a_backup_first() {
+    let d = tempfile::tempdir().unwrap();
+    create_db_with_user_version(d.path(), 0);
+    open_database(d.path(), &FakeClock::at(0)).unwrap();
+    let dir = d.path().join("backups/pre-migrate");
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.contains(&"hiddenpool-19700101-000000-s0.db".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"hiddenpool-19700101-000000-s0.json".to_owned()),
+        "{names:?}"
+    );
+    let backup = Connection::open(dir.join("hiddenpool-19700101-000000-s0.db")).unwrap();
+    let tables: i64 = backup
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 't'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 1, "the copy holds the pre-migration data");
+}
+
+#[test]
+fn garbage_file_is_corrupted_not_overwritten() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("hiddenpool.db");
+    std::fs::write(&path, vec![0x41u8; 4096]).unwrap();
+    let result = open_database(d.path(), &FakeClock::at(0));
+    assert!(
+        matches!(result, Err(StoreError::Corrupted(_))),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), vec![0x41u8; 4096]);
+}
+
+#[test]
+fn reopening_a_current_database_makes_no_backup() {
+    let d = tempfile::tempdir().unwrap();
+    drop(open_database(d.path(), &FakeClock::at(0)).unwrap());
+    drop(open_database(d.path(), &FakeClock::at(1000)).unwrap());
+    assert!(!d.path().join("backups").exists());
+}
+
+#[test]
+fn only_the_three_latest_pre_migrate_copies_are_kept() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..5 {
+        create_db_with_user_version(d.path(), 0);
+        open_database(d.path(), &FakeClock::at(i * 1000)).unwrap();
+        std::fs::remove_file(d.path().join("hiddenpool.db")).unwrap();
+        let _ = std::fs::remove_file(d.path().join("hiddenpool.db-wal"));
+        let _ = std::fs::remove_file(d.path().join("hiddenpool.db-shm"));
+    }
+    let dbs = std::fs::read_dir(d.path().join("backups/pre-migrate"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "db")
+        })
+        .count();
+    assert_eq!(dbs, 3);
+}
+
+#[test]
+fn data_root_with_cyrillic_and_spaces() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Иван Петров").join("HiddenPool");
+    let c = open_database(&root, &FakeClock::at(0)).unwrap();
+    assert_eq!(pragma_i64(&c, "application_id"), 0x4850_4442);
+}

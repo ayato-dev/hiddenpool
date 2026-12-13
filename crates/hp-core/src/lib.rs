@@ -2,12 +2,14 @@
 
 mod bus;
 mod error;
+mod operations;
 mod request_cache;
 pub mod settings;
 
 #[cfg(feature = "test-support")]
 pub use bus::TestHooks;
-pub use bus::{Core, CoreDeps};
+pub use bus::{Core, CoreDeps, ShutdownSignal};
 pub use error::CoreError;
+pub use operations::{OperationRegistry, WaitError};
 pub use request_cache::{CacheKey, RequestCache};
 pub use settings::SettingsService;

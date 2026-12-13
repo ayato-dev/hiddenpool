@@ -396,7 +396,7 @@ profiles\<dir_name>\
 | `id`, `name`, `name_key`, `group_id`, `dir_name` | как у обычного |
 | `created_at`, `updated_at` | как у обычного (служебное время строки) |
 | `deleted_at` | как у обычного (корзина) |
-| `engine`, `engine_version`, `route_id`, `kind`, `launch_mode`, `skip_direct_prompt`, `launch`, `launch_schema`, `note`, `last_launch_at`, `last_stop_at`, `last_exit` | `NULL` |
+| `engine`, `engine_version`, `route_id`, `stage_id`, `pinned`, `kind`, `launch_mode`, `skip_direct_prompt`, `launch`, `launch_schema`, `note`, `last_launch_at`, `last_stop_at`, `last_exit` | `NULL` (этап и закрепление лежат в зашифрованном блоке настроек, 07 §3.17) |
 | строки `identity`, `profile_tag`, `profile_extension_group`, `profile_extension_item`, `traffic_daily` | отсутствуют |
 
 Это требует правки схемы 08 (сейчас эти колонки `NOT NULL`): колонка `sealed INTEGER NOT NULL DEFAULT 0 CHECK (sealed IN (0,1))` и `CHECK (sealed = 1 OR (engine IS NOT NULL AND engine_version IS NOT NULL AND route_id IS NOT NULL AND kind IS NOT NULL AND launch_mode IS NOT NULL AND skip_direct_prompt IS NOT NULL AND launch IS NOT NULL AND launch_schema IS NOT NULL AND note IS NOT NULL))`. До первого публичного релиза миграции правятся (08 §2.6), поэтому колонку и проверку вносит сама миграция 08 `0001_core.sql`, без перестройки таблицы. Таблицы этой области создаёт миграция `NNNN_seal_tables.sql` (номер по порядку слияния, 08 §2.6):

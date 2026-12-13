@@ -183,3 +183,144 @@ async fn open_combines_file_corrections_and_stored_database_keys() {
     assert!(!view.db.backup_daily);
     assert_eq!(view.revision, 0);
 }
+
+async fn view_of(core: &common::TestCore) -> serde_json::Value {
+    let Reply::Done(view) = core
+        .dispatch(cli_env("settings_general_get", json!({})))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Done");
+    };
+    view
+}
+
+#[tokio::test]
+async fn partial_sets_keep_each_others_keys() {
+    let core = test_core().await;
+    core.dispatch(cli_env(
+        "settings_general_set",
+        json!({"db": {"mcp.enabled": true}, "file": {"limits": {"parallel_launches": 8}}}),
+    ))
+    .await
+    .unwrap();
+    core.dispatch(cli_env(
+        "settings_general_set",
+        json!({"db": {"backup.daily": false}, "file": {"limits": {"parallel_checks": 20}}}),
+    ))
+    .await
+    .unwrap();
+    let view = view_of(&core).await;
+    assert_eq!(view["db"]["mcp.enabled"], true);
+    assert_eq!(view["db"]["backup.daily"], false);
+    assert_eq!(view["file"]["limits"]["parallel_launches"], 8);
+    assert_eq!(view["file"]["limits"]["parallel_checks"], 20);
+}
+
+#[tokio::test]
+async fn null_is_a_value_not_a_deletion() {
+    let core = test_core().await;
+    core.dispatch(cli_env(
+        "settings_general_set",
+        json!({"db": {"trash.retention_days": null}}),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        view_of(&core).await["db"]["trash.retention_days"],
+        json!(null)
+    );
+}
+
+#[tokio::test]
+async fn paths_and_profile_crypto_cannot_be_set_here() {
+    let core = test_core().await;
+    for patch in [
+        json!({"file": {"paths": {"profiles_dir": "D:\\moved"}}}),
+        json!({"file": {"paths": {"components_dir": "D:\\c"}}}),
+        json!({"file": {"profile_crypto": {
+            "kdf_m_kib": 1, "kdf_t": 1, "kdf_p": 1, "kdf_measured_ms": 1,
+            "kdf_cpu": "x", "kdf_measured_at": "2026-01-01T00:00:00Z"
+        }}}),
+    ] {
+        let err = core
+            .dispatch(cli_env("settings_general_set", patch))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationError);
+    }
+    assert_eq!(core.settings().view().await.revision, 0);
+    // Handing back the unchanged values, as a settings screen would, is fine.
+    core.dispatch(cli_env(
+        "settings_general_set",
+        json!({"file": {"paths": {"profiles_dir": ""}}}),
+    ))
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn set_that_is_not_an_object_is_a_validation_error() {
+    let core = test_core().await;
+    let err = core
+        .dispatch(cli_env("settings_general_set", json!({"db": 5})))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ValidationError);
+}
+
+#[test]
+fn a_bad_enum_value_is_corrected_and_the_rest_of_the_file_is_kept() {
+    let (dir, p) = write_toml(
+        "[paths]\nprofiles_dir = \"D:\\\\moved\\\\profiles\"\n[log]\nlevel = \"verbose\"\n[ui]\ntheme = \"dark\"\nlanguage = \"klingon\"\n",
+    );
+    let load = load_file_settings(&p);
+    assert!(load.damaged_backup.is_none());
+    assert_eq!(load.settings.log.level, hp_domain::settings::LogLevel::Info);
+    assert_eq!(
+        load.settings.ui.language,
+        hp_domain::settings::Language::System
+    );
+    assert_eq!(load.settings.ui.theme, hp_domain::settings::Theme::Dark);
+    assert_eq!(load.settings.paths.profiles_dir, "D:\\moved\\profiles");
+    let keys: Vec<_> = load.corrections.iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(keys, ["ui.language", "log.level"]);
+    assert_eq!(load.corrections[1].value, "info");
+    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    assert_eq!(files, 1, "no .damaged-* copy");
+}
+
+#[tokio::test]
+async fn closed_store_with_both_halves_changes_nothing_and_publishes_nothing() {
+    let (core, mut events) = test_core_with_events().await;
+    core.store.clone().close().await.unwrap();
+    let err = core
+        .dispatch(cli_env(
+            "settings_general_set",
+            json!({"db": {"mcp.enabled": true}, "file": {"limits": {"parallel_launches": 8}}}),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::StorageError);
+    assert_eq!(core.settings().view().await.revision, 0);
+    assert!(!core.dir.path().join("settings.toml").exists());
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn half_saved_set_still_tells_subscribers_about_the_change() {
+    let (core, mut events) = test_core_with_events().await;
+    // A folder where settings.toml should be: the file half cannot be written.
+    std::fs::create_dir(core.dir.path().join("settings.toml")).unwrap();
+    core.dispatch(cli_env(
+        "settings_general_set",
+        json!({"db": {"mcp.enabled": true}, "file": {"limits": {"parallel_launches": 8}}}),
+    ))
+    .await
+    .unwrap_err();
+    assert_eq!(core.settings().view().await.revision, 1);
+    assert!(matches!(
+        next_event(&mut events).await,
+        CoreEvent::SettingsChanged { revision: 1 }
+    ));
+}

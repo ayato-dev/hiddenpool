@@ -26,10 +26,11 @@ fn defaults(damaged_backup: Option<PathBuf>) -> FileSettingsLoad {
     }
 }
 
-fn parse(path: &Path) -> Result<FileSettings, String> {
+fn parse(path: &Path) -> Result<(FileSettings, Vec<Correction>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read: {e}"))?;
     let text = String::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))?;
-    toml::from_str(&text).map_err(|e| e.to_string())
+    let value: serde_json::Value = toml::from_str(&text).map_err(|e| e.to_string())?;
+    FileSettings::from_value(value).map_err(|e| e.to_string())
 }
 
 /// `settings.toml.damaged-<UTC>` next to the file, with a counter if the name is taken.
@@ -58,7 +59,7 @@ fn move_aside(path: &Path) -> Option<PathBuf> {
 }
 
 /// Never fails: a missing file means defaults, an unreadable one is moved aside and replaced by
-/// the defaults, unknown keys are ignored and ranged values are clamped.
+/// the defaults, unknown keys are ignored and ranged or enumerated values are brought to a valid one.
 #[must_use]
 pub fn load_file_settings(path: &Path) -> FileSettingsLoad {
     match std::fs::metadata(path) {
@@ -70,14 +71,11 @@ pub fn load_file_settings(path: &Path) -> FileSettingsLoad {
         Ok(_) => {}
     }
     match parse(path) {
-        Ok(settings) => {
-            let (settings, corrections) = settings.clamped();
-            FileSettingsLoad {
-                settings,
-                corrections,
-                damaged_backup: None,
-            }
-        }
+        Ok((settings, corrections)) => FileSettingsLoad {
+            settings,
+            corrections,
+            damaged_backup: None,
+        },
         Err(reason) => {
             tracing::warn!(%reason, "settings.toml is damaged, using the defaults");
             let backup = move_aside(path);

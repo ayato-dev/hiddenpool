@@ -71,31 +71,39 @@ impl SettingsService {
         view_of(&*self.inner.state.lock().await)
     }
 
-    /// Replaces the given halves and bumps the revision. The halves live in different stores
-    /// and are not saved atomically: both are checked first, then the file is written (atomic
-    /// rename), then the database. A database failure after the file was written leaves the
-    /// file ahead and is reported to the caller, who can repeat the call.
+    /// Merges the given patches into the current halves and bumps the revision. Both halves
+    /// are computed and checked first. They live in different stores and are not saved
+    /// atomically: the database goes first and the file, the cheaper one to repeat, second. A
+    /// failure of the second leaves the first saved; the revision already moved then, which
+    /// the caller sees through [`Self::view`].
     pub async fn set(&self, request: SettingsGeneralSet) -> Result<GeneralSettingsView, CoreError> {
-        if let Some(db) = &request.db {
-            db.validate()?;
-        }
         let mut state = self.inner.state.lock().await;
+        let db = request
+            .db
+            .as_ref()
+            .map(|patch| state.db.patched(patch))
+            .transpose()?;
+        let file = request
+            .file
+            .as_ref()
+            .map(|patch| state.file.patched(patch))
+            .transpose()?;
         let mut bumped = false;
-        if let Some(file) = request.file {
-            let (file, corrections) = file.clamped();
-            let path = self.inner.path.clone();
-            let to_save = file.clone();
-            tokio::task::spawn_blocking(move || save_file_settings(&path, &to_save))
-                .await
-                .map_err(|e| hp_store::StoreError::Task(e.to_string()))??;
-            state.file = file;
-            state.corrections = corrections;
+        if let Some(db) = db {
+            self.inner.repo.put(&db).await?;
+            state.db = db;
             state.revision += 1;
             bumped = true;
         }
-        if let Some(db) = request.db {
-            self.inner.repo.put(&db).await?;
-            state.db = db;
+        if let Some((file, corrections)) = file {
+            let path = self.inner.path.clone();
+            let to_save = file.clone();
+            let saved = tokio::task::spawn_blocking(move || save_file_settings(&path, &to_save))
+                .await
+                .map_err(|e| hp_store::StoreError::Task(e.to_string()))?;
+            saved?;
+            state.file = file;
+            state.corrections = corrections;
             if !bumped {
                 state.revision += 1;
             }

@@ -408,16 +408,24 @@ impl Core {
     }
 
     async fn settings_set(&self, request: SettingsGeneralSet) -> Result<Reply, CommandError> {
-        let view = self
-            .inner
-            .settings
-            .set(request)
-            .await
-            .map_err(|e| command_error(&e))?;
-        self.publish(CoreEvent::SettingsChanged {
-            revision: view.revision,
-        });
-        done(&view)
+        let before = self.inner.settings.view().await.revision;
+        match self.inner.settings.set(request).await {
+            Ok(view) => {
+                self.publish(CoreEvent::SettingsChanged {
+                    revision: view.revision,
+                });
+                done(&view)
+            }
+            Err(e) => {
+                // One half may have been saved before the other failed: subscribers still
+                // have to learn about the change that happened.
+                let after = self.inner.settings.view().await.revision;
+                if after != before {
+                    self.publish(CoreEvent::SettingsChanged { revision: after });
+                }
+                Err(command_error(&e))
+            }
+        }
     }
 
     pub(crate) fn publish(&self, event: CoreEvent) {

@@ -12,4 +12,4 @@ pub use bus::{Core, CoreDeps, ShutdownSignal};
 pub use error::CoreError;
 pub use operations::{OperationRegistry, WaitError};
 pub use request_cache::{CacheKey, RequestCache};
-pub use settings::SettingsService;
+pub use settings::{FileSettingsLoad, SettingsService, load_file_settings, save_file_settings};

@@ -39,3 +39,7 @@ required-features = ["test-support"]
 [[test]]
 name = "operations"
 required-features = ["test-support"]
+
+[[test]]
+name = "settings"
+required-features = ["test-support"]

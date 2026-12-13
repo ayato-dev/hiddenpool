@@ -1,0 +1,159 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::{cli_env, next_event, test_core, test_core_with_events};
+use hp_core::{load_file_settings, save_file_settings};
+use hp_domain::command::{CommandBus, Reply};
+use hp_domain::error::ErrorCode;
+use hp_domain::event::CoreEvent;
+use hp_domain::settings::FileSettings;
+use serde_json::json;
+
+fn write_toml(text: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    std::fs::write(&path, text).unwrap();
+    (dir, path)
+}
+
+#[test]
+fn garbage_file_is_backed_up_and_defaults_used() {
+    let (_dir, p) = write_toml("this is { not toml");
+    let load = load_file_settings(&p);
+    assert_eq!(load.settings, FileSettings::default());
+    let backup = load.damaged_backup.as_ref().unwrap();
+    assert!(backup.exists());
+    assert_eq!(
+        std::fs::read_to_string(backup).unwrap(),
+        "this is { not toml"
+    );
+    assert!(
+        backup
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("settings.toml.damaged-")
+    );
+    // The damaged file was replaced by valid defaults.
+    assert_eq!(load_file_settings(&p).settings, FileSettings::default());
+    assert!(load_file_settings(&p).damaged_backup.is_none());
+}
+
+#[test]
+fn file_that_is_not_utf8_counts_as_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("settings.toml");
+    std::fs::write(&p, [0xff, 0xfe, 0x00, 0x41]).unwrap();
+    let load = load_file_settings(&p);
+    assert!(load.damaged_backup.is_some());
+}
+
+#[test]
+fn missing_file_means_defaults_without_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let load = load_file_settings(&dir.path().join("settings.toml"));
+    assert_eq!(load.settings, FileSettings::default());
+    assert!(load.damaged_backup.is_none() && load.corrections.is_empty());
+}
+
+#[test]
+fn hand_edited_values_out_of_range_are_corrected() {
+    let (_dir, p) = write_toml("[limits]\nparallel_checks = 500\nparallel_downloads = -3\n");
+    let load = load_file_settings(&p);
+    assert_eq!(load.settings.limits.parallel_checks, 64);
+    assert_eq!(load.settings.limits.parallel_downloads, 1);
+    assert_eq!(load.corrections[0].key, "limits.parallel_checks");
+    assert_eq!(load.corrections.len(), 2);
+    assert!(load.damaged_backup.is_none());
+}
+
+#[test]
+fn unknown_keys_are_ignored_and_not_saved() {
+    let (_dir, p) = write_toml("format = 1\n[future]\nx = 1\n");
+    let load = load_file_settings(&p);
+    save_file_settings(&p, &load.settings).unwrap();
+    assert!(!std::fs::read_to_string(&p).unwrap().contains("[future]"));
+}
+
+#[test]
+fn saved_settings_load_back_and_leave_no_temporary_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("settings.toml");
+    let mut settings = FileSettings::default();
+    settings.app.close_to_tray = Some(true);
+    settings.limits.parallel_launches = 9;
+    save_file_settings(&p, &settings).unwrap();
+    assert_eq!(load_file_settings(&p).settings, settings);
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["settings.toml"]);
+}
+
+#[tokio::test]
+async fn set_publishes_settings_changed() {
+    let (core, mut events) = test_core_with_events().await;
+    core.dispatch(cli_env(
+        "settings_general_set",
+        json!({"db": {"mcp.enabled": true}}),
+    ))
+    .await
+    .unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        CoreEvent::SettingsChanged { revision: 1 }
+    ));
+}
+
+#[tokio::test]
+async fn set_with_both_halves_persists_both_and_counts_one_revision() {
+    let core = test_core().await;
+    let mut file = FileSettings::default();
+    file.limits.parallel_checks = 500;
+    let Reply::Done(view) = core
+        .dispatch(cli_env(
+            "settings_general_set",
+            json!({"file": file, "db": {"backup.daily": false}}),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected Done");
+    };
+    assert_eq!(view["revision"], 1);
+    assert_eq!(view["file"]["limits"]["parallel_checks"], 64);
+    assert_eq!(view["corrections"][0]["key"], "limits.parallel_checks");
+    // On disk and in the database, not only in memory.
+    let on_disk = load_file_settings(&core.dir.path().join("settings.toml"));
+    assert_eq!(on_disk.settings.limits.parallel_checks, 64);
+    let stored = core.settings().view().await;
+    assert!(!stored.db.backup_daily);
+    let rows = core
+        .store
+        .count_for_test("SELECT COUNT(*) FROM setting")
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "only the difference from the defaults is stored");
+}
+
+#[tokio::test]
+async fn invalid_database_value_is_a_validation_error_and_changes_nothing() {
+    let core = test_core().await;
+    let err = core
+        .dispatch(cli_env(
+            "settings_general_set",
+            json!({"db": {"trash.retention_days": 5}}),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ValidationError);
+    assert_eq!(core.settings().view().await.revision, 0);
+}

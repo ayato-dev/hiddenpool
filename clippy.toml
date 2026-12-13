@@ -1,0 +1,12 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+too-many-lines-threshold = 150
+disallowed-methods = [
+  { path = "std::process::Command::new", reason = "child processes are spawned only through hp_platform::process::spawn (01 §3.2)" },
+  { path = "tokio::process::Command::new", reason = "same as std::process::Command::new" },
+  { path = "std::env::set_var", reason = "global mutable state; a child's environment is set in SpawnSpec" },
+  { path = "std::env::remove_var", reason = "same as std::env::set_var" },
+  { path = "tokio::runtime::Handle::block_on", reason = "blocks the thread; forbidden in the UI (01 §10.4)" },
+]

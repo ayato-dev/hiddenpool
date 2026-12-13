@@ -5,6 +5,7 @@ pub mod clock;
 pub mod error;
 pub mod id;
 pub mod secret;
+pub mod settings;
 
 pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};

@@ -1,0 +1,155 @@
+//! The command registry: one line per `Request` generates `Command`, `CommandName`, parsing
+//! from JSON and the visibility filter.
+
+use serde_json::Value;
+
+use super::settings::{SettingsGeneralGet, SettingsGeneralSet};
+use super::system::{AppQuit, OperationCancel, OperationGet, SystemSnapshot, SystemStatus};
+use super::{Caller, CommandMeta, Request};
+use crate::error::{CommandError, ErrorCode};
+
+macro_rules! commands {
+    ($($variant:ident($ty:ty)),+ $(,)?) => {
+        /// A parsed command with typed parameters.
+        #[derive(Debug, Clone)]
+        pub enum Command {
+            $($variant($ty)),+
+        }
+
+        /// The name of a command without its parameters.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum CommandName {
+            $($variant),+
+        }
+
+        impl CommandName {
+            pub const ALL: &'static [CommandName] = &[$(CommandName::$variant),+];
+
+            #[must_use]
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => <$ty as Request>::NAME),+
+                }
+            }
+
+            #[must_use]
+            pub fn meta(self) -> CommandMeta {
+                match self {
+                    $(Self::$variant => <$ty as Request>::META),+
+                }
+            }
+
+            #[must_use]
+            pub fn parse(name: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|n| n.as_str() == name)
+            }
+        }
+
+        impl Command {
+            #[must_use]
+            pub fn name(&self) -> CommandName {
+                match self {
+                    $(Self::$variant(_) => CommandName::$variant),+
+                }
+            }
+
+            /// The parameters as JSON, the form that goes over the wire and into the audit.
+            #[must_use]
+            pub fn params(&self) -> Value {
+                let value = match self {
+                    $(Self::$variant(request) => serde_json::to_value(request)),+
+                };
+                value.unwrap_or(Value::Null)
+            }
+
+            fn from_value(name: CommandName, params: Value) -> Result<Self, serde_json::Error> {
+                match name {
+                    $(CommandName::$variant => serde_json::from_value(params).map(Self::$variant)),+
+                }
+            }
+        }
+    };
+}
+
+commands! {
+    SystemStatus(SystemStatus),
+    SystemSnapshot(SystemSnapshot),
+    OperationGet(OperationGet),
+    OperationCancel(OperationCancel),
+    SettingsGeneralGet(SettingsGeneralGet),
+    SettingsGeneralSet(SettingsGeneralSet),
+    AppQuit(AppQuit),
+}
+
+fn hidden_from(caller: &Caller) -> bool {
+    matches!(caller, Caller::Cli | Caller::Mcp { .. })
+}
+
+fn unknown_command(name: &str) -> CommandError {
+    CommandError::new(
+        ErrorCode::ValidationError,
+        [("field", "command"), ("value", name)],
+    )
+}
+
+impl CommandName {
+    /// Commands the caller may see and call. `ui_only` commands are hidden from CLI and MCP.
+    #[must_use]
+    pub fn visible_to(caller: &Caller) -> Vec<CommandName> {
+        Self::visible_to_with(caller, |n| n.meta().ui_only)
+    }
+
+    /// `visible_to` with the `ui_only` flag supplied by the caller of the function, so the
+    /// rule can be tested before any command carries the flag (M7).
+    #[must_use]
+    pub fn visible_to_with(
+        caller: &Caller,
+        is_ui_only: impl Fn(CommandName) -> bool,
+    ) -> Vec<CommandName> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|n| !(hidden_from(caller) && is_ui_only(*n)))
+            .collect()
+    }
+}
+
+impl Command {
+    /// Parses a command for MCP, CLI and the wire. Missing parameters mean an empty object.
+    /// A `ui_only` command is answered like an unknown one for CLI and MCP (01 §4.2).
+    pub fn from_json(name: &str, params: Value, caller: &Caller) -> Result<Self, CommandError> {
+        Self::parse_with(name, params, caller, |n| n.meta().ui_only)
+    }
+
+    /// `from_json` with the `ui_only` flag supplied by the caller (see `visible_to_with`).
+    pub fn parse_with(
+        name: &str,
+        params: Value,
+        caller: &Caller,
+        is_ui_only: impl Fn(CommandName) -> bool,
+    ) -> Result<Self, CommandError> {
+        let command_name = CommandName::parse(name)
+            .filter(|n| !(hidden_from(caller) && is_ui_only(*n)))
+            .ok_or_else(|| unknown_command(name))?;
+        let params = if params.is_null() {
+            Value::Object(serde_json::Map::new())
+        } else {
+            params
+        };
+        Self::from_value(command_name, params).map_err(|e| {
+            CommandError::new(
+                ErrorCode::ValidationError,
+                [
+                    ("field", "params"),
+                    ("command", name),
+                    ("detail", e.to_string().as_str()),
+                ],
+            )
+        })
+    }
+
+    #[must_use]
+    pub fn meta(&self) -> CommandMeta {
+        self.name().meta()
+    }
+}

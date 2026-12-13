@@ -1,0 +1,58 @@
+//! Events the core publishes on its broadcast channel (01 §4.4, §4.7).
+
+use serde::{Deserialize, Serialize};
+
+use crate::command::OperationOutcome;
+use crate::error::UserMessage;
+use crate::id::OperationId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Level {
+    Info,
+    Warn,
+    Error,
+}
+
+/// The step an operation is in. Later milestones add launch, download and seal steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepKind {
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum ProgressDetail {
+    None,
+    QueuePosition(u32),
+    TorBootstrap(u8),
+    Bytes { done: u64, total: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OperationProgress {
+    pub op_id: OperationId,
+    pub step: StepKind,
+    pub step_index: u8,
+    pub step_count: u8,
+    /// 0.0..=1.0 when the step can be measured.
+    pub fraction: Option<f32>,
+    pub detail: ProgressDetail,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum OperationEvent {
+    Started {
+        op_id: OperationId,
+    },
+    Progress(OperationProgress),
+    Finished {
+        op_id: OperationId,
+        outcome: OperationOutcome,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CoreEvent {
+    Operation(OperationEvent),
+    Notification { level: Level, message: UserMessage },
+    SettingsChanged { revision: u64 },
+}

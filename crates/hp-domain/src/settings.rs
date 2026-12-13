@@ -78,6 +78,36 @@ impl Default for Settings {
     }
 }
 
+/// Merges `patch` into `base`: objects merge key by key, anything else replaces the value,
+/// `null` included (`trash.retention_days: null` means "never purge", not "unset").
+fn merge_patch(base: &mut Value, patch: &Value) {
+    match (base, patch) {
+        (Value::Object(base), Value::Object(patch)) => {
+            for (key, value) in patch {
+                match base.get_mut(key) {
+                    Some(slot) => merge_patch(slot, value),
+                    None => {
+                        base.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (slot, value) => *slot = value.clone(),
+    }
+}
+
+fn merged_with<T: Serialize>(current: &T, patch: &Value) -> Result<Value, SettingsError> {
+    if !patch.is_object() {
+        return Err(SettingsError::Invalid(
+            "the settings to change must be a JSON object".to_owned(),
+        ));
+    }
+    let mut value =
+        serde_json::to_value(current).map_err(|e| SettingsError::Invalid(e.to_string()))?;
+    merge_patch(&mut value, patch);
+    Ok(value)
+}
+
 fn to_map<T: Serialize>(value: &T) -> Map<String, Value> {
     match serde_json::to_value(value) {
         Ok(Value::Object(map)) => map,
@@ -106,6 +136,14 @@ impl Settings {
             .map_err(|e| SettingsError::Invalid(e.to_string()))?;
         settings.validate()?;
         Ok(settings)
+    }
+
+    /// These settings with `patch` merged in (see [`merge_patch`]), validated.
+    pub fn patched(&self, patch: &Value) -> Result<Self, SettingsError> {
+        let merged: Self = serde_json::from_value(merged_with(self, patch)?)
+            .map_err(|e| SettingsError::Invalid(e.to_string()))?;
+        merged.validate()?;
+        Ok(merged)
     }
 
     pub fn validate(&self) -> Result<(), SettingsError> {
@@ -290,7 +328,61 @@ fn clamp_field(
     }
 }
 
+/// An out-of-set value of an enum key is dropped, so the key takes its default; one typo must
+/// not cost the whole file (01 §13).
+fn fix_enum<T>(root: &mut Value, section: &str, key: &str, fixes: &mut Vec<Correction>)
+where
+    T: Default + Serialize + serde::de::DeserializeOwned,
+{
+    let Some(table) = root.get_mut(section).and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(current) = table.get(key) else {
+        return;
+    };
+    if serde_json::from_value::<T>(current.clone()).is_ok() {
+        return;
+    }
+    table.remove(key);
+    let value = match serde_json::to_value(T::default()) {
+        Ok(Value::String(text)) => text,
+        _ => String::new(),
+    };
+    fixes.push(Correction {
+        key: format!("{section}.{key}"),
+        value,
+    });
+}
+
 impl FileSettings {
+    /// Builds the settings from a parsed `settings.toml` or from a merged patch: out-of-set
+    /// enum values and out-of-range numbers are brought to a valid value and listed. Only a
+    /// value of the wrong type fails.
+    pub fn from_value(mut root: Value) -> Result<(Self, Vec<Correction>), SettingsError> {
+        let mut fixes = Vec::new();
+        fix_enum::<Language>(&mut root, "ui", "language", &mut fixes);
+        fix_enum::<Theme>(&mut root, "ui", "theme", &mut fixes);
+        fix_enum::<LogLevel>(&mut root, "log", "level", &mut fixes);
+        let settings: Self =
+            serde_json::from_value(root).map_err(|e| SettingsError::Invalid(e.to_string()))?;
+        let (settings, clamped) = settings.clamped();
+        fixes.extend(clamped);
+        Ok((settings, fixes))
+    }
+
+    /// These settings with `patch` merged in, corrected as in [`Self::from_value`]. `paths` and
+    /// `profile_crypto` cannot be changed this way: they move with `storage_move` and the
+    /// calibration of the profile cipher (01 §13, 08 §1.6).
+    pub fn patched(&self, patch: &Value) -> Result<(Self, Vec<Correction>), SettingsError> {
+        let (merged, fixes) = Self::from_value(merged_with(self, patch)?)?;
+        if merged.paths != self.paths || merged.profile_crypto != self.profile_crypto {
+            return Err(SettingsError::Invalid(
+                "paths.* and profile_crypto cannot be changed here".to_owned(),
+            ));
+        }
+        Ok((merged, fixes))
+    }
+
     /// Brings every ranged value to its nearest bound and lists what changed, in file order.
     #[must_use]
     pub fn clamped(mut self) -> (Self, Vec<Correction>) {

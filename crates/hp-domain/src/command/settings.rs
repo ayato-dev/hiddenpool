@@ -1,6 +1,7 @@
 //! Commands of the general settings (named after the pattern of `settings_network_get`, 03).
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{CommandKind, CommandMeta, LimiterClass, Request, TargetKind};
 use crate::settings::{Correction, FileSettings, Settings};
@@ -36,12 +37,12 @@ impl Request for SettingsGeneralGet {
     type Output = GeneralSettingsView;
 }
 
-/// Replaces the given halves as a whole; a missing half stays as it is. Within a half,
-/// missing keys take their defaults.
+/// A patch of either half: only the keys that are given change, nested objects merge. The
+/// shape of each half is checked by the settings service, which answers `VALIDATION_ERROR`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsGeneralSet {
-    pub file: Option<FileSettings>,
-    pub db: Option<Settings>,
+    pub file: Option<Value>,
+    pub db: Option<Value>,
 }
 
 impl Request for SettingsGeneralSet {

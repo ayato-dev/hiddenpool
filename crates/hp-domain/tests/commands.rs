@@ -125,7 +125,7 @@ fn settings_set_takes_optional_parts() {
     }
     .unwrap();
     assert!(set.file.is_none());
-    assert!(!set.db.unwrap().backup_daily);
+    assert_eq!(set.db.unwrap(), json!({"backup.daily": false}));
 }
 
 #[test]

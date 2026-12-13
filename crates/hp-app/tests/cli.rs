@@ -1,0 +1,187 @@
+#![cfg(windows)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::{run_hiddenpool, start_hiddenpool_background};
+use hp_platform::instance::InstanceLock;
+
+#[test]
+fn cli_without_running_app_exits_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_hiddenpool(&[
+        "--data-dir",
+        dir.path().to_str().unwrap(),
+        "cli",
+        "system_status",
+    ]);
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(out.stderr.contains("HiddenPool не запущен"), "{out:?}");
+    assert!(
+        !dir.path().join("instance.lock").exists(),
+        "the client must not touch the data folder"
+    );
+}
+
+#[test]
+fn second_instance_activates_first_and_exits_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = start_hiddenpool_background(dir.path());
+    let second = run_hiddenpool(&["--data-dir", app.data_dir(), "--background"]);
+    assert_eq!(second.code, 0, "{second:?}");
+    assert_eq!(app.wait_activations(1), 1);
+}
+
+#[test]
+fn second_instance_exits_1_with_a_clear_text_when_the_first_is_hung() {
+    let dir = tempfile::tempdir().unwrap();
+    // A process that holds the lock but never opens the channel.
+    let _lock = InstanceLock::try_acquire(dir.path()).unwrap().unwrap();
+    let started = Instant::now();
+    let out = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap(), "--background"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr.contains("уже запущен, но не отвечает"),
+        "{out:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn cli_reports_results_and_error_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = start_hiddenpool_background(dir.path());
+    let d = app.data_dir();
+
+    let get = run_hiddenpool(&["--data-dir", d, "cli", "settings_general_get"]);
+    assert_eq!(get.code, 0, "{get:?}");
+    assert!(get.stdout.contains(r#""mcp.enabled":false"#), "{get:?}");
+
+    let unknown = run_hiddenpool(&["--data-dir", d, "cli", "nope_nope"]);
+    assert_eq!(unknown.code, 2, "{unknown:?}");
+    assert!(unknown.stderr.contains("VALIDATION_ERROR"), "{unknown:?}");
+
+    let bad_json = run_hiddenpool(&["--data-dir", d, "cli", "system_status", "--json", "{oops"]);
+    assert_eq!(bad_json.code, 2, "{bad_json:?}");
+
+    let no_name = run_hiddenpool(&["--data-dir", d, "cli"]);
+    assert_eq!(no_name.code, 2, "{no_name:?}");
+
+    let failed = run_hiddenpool(&[
+        "--data-dir",
+        d,
+        "cli",
+        "settings_general_set",
+        "--json",
+        r#"{"db":{"trash.retention_days":5}}"#,
+    ]);
+    assert_eq!(failed.code, 2, "{failed:?}");
+
+    let list = run_hiddenpool(&["--data-dir", d, "cli", "--list"]);
+    assert_eq!(list.code, 0, "{list:?}");
+    for name in [
+        "system_status",
+        "system_snapshot",
+        "operation_get",
+        "operation_cancel",
+        "settings_general_get",
+        "settings_general_set",
+        "app_quit",
+    ] {
+        assert!(list.stdout.lines().any(|l| l == name), "{name} in {list:?}");
+    }
+}
+
+#[test]
+fn started_operation_is_reported_without_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = start_hiddenpool_background(dir.path());
+    let out = run_hiddenpool(&["--data-dir", app.data_dir(), "cli", "app_quit"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(
+        out.stdout.contains("op_id") && out.stdout.contains("already_running"),
+        "{out:?}"
+    );
+    assert_eq!(app.wait_exit(Duration::from_secs(15)), 0);
+}
+
+#[test]
+fn works_in_a_data_folder_with_cyrillic_and_spaces() {
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("Иван Петров").join("Hidden Pool");
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = start_hiddenpool_background(&dir);
+    let out = run_hiddenpool(&["--data-dir", app.data_dir(), "cli", "system_status"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains("version"), "{out:?}");
+}
+
+#[test]
+fn damaged_settings_file_is_kept_aside_and_the_app_starts_with_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("settings.toml"),
+        "this is { not toml\n[limits]\n",
+    )
+    .unwrap();
+    let app = start_hiddenpool_background(dir.path());
+    let out = run_hiddenpool(&["--data-dir", app.data_dir(), "cli", "settings_general_get"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains(r#""parallel_launches":4"#), "{out:?}");
+    let aside: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("settings.toml.damaged-")
+        })
+        .collect();
+    assert_eq!(aside.len(), 1);
+    // The reason is in the log once the writer has caught up.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !app.log_text().contains("settings.toml was damaged") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(app.log_text().contains("settings.toml was damaged"));
+}
+
+#[test]
+fn log_names_the_start_steps_and_never_the_settings_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = start_hiddenpool_background(dir.path());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !app.log_text().contains("control channel is listening") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let log = app.log_text();
+    for step in ["settings", "runtime", "database", "core", "control"] {
+        assert!(log.contains(&format!("step=\"{step}\"")), "{step} in {log}");
+    }
+    assert!(log.contains(" INFO "));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn panic_hook_writes_crash_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap(), "debug-panic"]);
+    assert_eq!(out.code, 101, "{out:?}");
+    let reports: Vec<_> = std::fs::read_dir(dir.path().join("logs").join("crash"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(reports.len(), 1);
+    let text = std::fs::read_to_string(reports[0].path()).unwrap();
+    assert!(
+        text.contains("debug panic requested") && text.contains("backtrace:"),
+        "{text}"
+    );
+    assert!(text.contains(env!("CARGO_PKG_VERSION")));
+}

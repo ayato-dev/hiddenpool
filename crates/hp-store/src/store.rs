@@ -168,11 +168,55 @@ impl Store {
         .await
     }
 
+    /// Parks the writer thread inside a job until [`WriterHold::release`], so that the jobs
+    /// queued meanwhile are certain to form one group.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn hold_writer_for_test(&self) -> WriterHold {
+        let (release, parked) = std::sync::mpsc::channel::<()>();
+        let (started, running) = oneshot::channel();
+        let store = self.clone();
+        let task = tokio::spawn(async move {
+            store
+                .write(move |_| {
+                    let _ = started.send(());
+                    // Ends when the sender is dropped.
+                    let _ = parked.recv();
+                    Ok(((), Vec::new()))
+                })
+                .await
+        });
+        let _ = running.await;
+        WriterHold { release, task }
+    }
+
+    /// How many messages wait for the writer.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn queued_for_test(&self) -> usize {
+        self.inner.queue.max_capacity() - self.inner.queue.capacity()
+    }
+
     /// Runs `SELECT COUNT(*) ...` on a reader.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn count_for_test(&self, sql: &'static str) -> Result<i64, StoreError> {
         self.read(move |conn| Ok(conn.query_row(sql, [], |r| r.get(0))?))
             .await
+    }
+}
+
+/// See [`Store::hold_writer_for_test`].
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+pub struct WriterHold {
+    release: std::sync::mpsc::Sender<()>,
+    task: tokio::task::JoinHandle<Result<(), StoreError>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl WriterHold {
+    pub async fn release(self) {
+        drop(self.release);
+        let _ = self.task.await;
     }
 }
 

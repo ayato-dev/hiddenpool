@@ -52,13 +52,33 @@ async fn settings_survive_reopen() {
 async fn failing_job_does_not_roll_back_its_group_neighbours() {
     let d = tempfile::tempdir().unwrap();
     let store = Store::open(d.path(), fake_clock()).await.unwrap();
-    let (a, b, c) = tokio::join!(
-        store.write_raw_for_test("INSERT INTO setting VALUES ('a', '1', 0)"),
-        store.write_raw_for_test("INSERT INTO setting VALUES ('b', 'not json', 0)"),
-        store.write_raw_for_test("INSERT INTO setting VALUES ('c', '1', 0)")
+    // The writer is parked, so a, b and c wait in the queue and are taken as one group.
+    let hold = store.hold_writer_for_test().await;
+    let job = |sql: &'static str| {
+        let store = store.clone();
+        tokio::spawn(async move { store.write_raw_for_test(sql).await })
+    };
+    let a = job("INSERT INTO setting VALUES ('a', '1', 0)");
+    // The first statement succeeds and the second breaks the CHECK: only a savepoint can take
+    // the first one back, since SQLite itself aborts just the failing statement.
+    let b = job(
+        "INSERT INTO setting VALUES ('b1', '1', 0); INSERT INTO setting VALUES ('b2', 'not json', 0)",
     );
+    let c = job("INSERT INTO setting VALUES ('c', '1', 0)");
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    while store.queued_for_test() < 3 {
+        assert!(Instant::now() < deadline, "the jobs were not queued");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    hold.release().await;
+    let (a, b, c) = (a.await.unwrap(), b.await.unwrap(), c.await.unwrap());
     assert!(a.is_ok() && b.is_err() && c.is_ok());
     assert_eq!(count_settings(&store).await, 2);
+    let b1 = store
+        .count_for_test("SELECT COUNT(*) FROM setting WHERE key = 'b1'")
+        .await
+        .unwrap();
+    assert_eq!(b1, 0, "the failed job left a row behind");
 }
 
 #[tokio::test]

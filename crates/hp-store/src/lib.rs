@@ -12,4 +12,6 @@ pub use error::StoreError;
 pub use migrations::{LATEST_SCHEMA, migrations};
 pub use open::{APPLICATION_ID, DB_FILE_NAME, database_path, open_database};
 pub use repo::settings::SettingsRepo;
+#[cfg(any(test, feature = "test-support"))]
+pub use store::WriterHold;
 pub use store::{Store, StoreEvent};

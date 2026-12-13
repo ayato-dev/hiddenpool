@@ -24,9 +24,20 @@ impl Clock for SystemClock {
     }
 }
 
-/// `YYYYMMDDTHHMMSSZ` in UTC: sortable, and valid in Windows file names (no colons).
+/// A UTC date and time of day, split into fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CivilUtc {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+    pub hour: i64,
+    pub minute: i64,
+    pub second: i64,
+}
+
+/// Splits Unix milliseconds into a UTC date and time.
 #[must_use]
-pub fn format_utc_compact(unix_ms: i64) -> String {
+pub fn civil_utc(unix_ms: i64) -> CivilUtc {
     let secs = unix_ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
@@ -44,11 +55,32 @@ pub fn format_utc_compact(unix_ms: i64) -> String {
     } else {
         shifted_month - 9
     };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    CivilUtc {
+        year: year_of_era + era * 400 + i64::from(month <= 2),
+        month,
+        day,
+        hour: rem / 3600,
+        minute: rem % 3600 / 60,
+        second: rem % 60,
+    }
+}
+
+/// `YYYYMMDDTHHMMSSZ` in UTC: sortable, and valid in Windows file names (no colons).
+#[must_use]
+pub fn format_utc_compact(unix_ms: i64) -> String {
+    let t = civil_utc(unix_ms);
     format!(
-        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
+        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+        t.year, t.month, t.day, t.hour, t.minute, t.second
+    )
+}
+
+/// `YYYYMMDD-HHMMSS` in UTC, the stamp of file names such as backup copies.
+#[must_use]
+pub fn format_utc_dashed(unix_ms: i64) -> String {
+    let t = civil_utc(unix_ms);
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        t.year, t.month, t.day, t.hour, t.minute, t.second
     )
 }

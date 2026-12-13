@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use hp_domain::Clock;
 use rusqlite::Connection;
@@ -10,10 +11,12 @@ use crate::error::StoreError;
 use crate::open::{database_path, open_database};
 use crate::read_pool::ReadPool;
 use crate::repo::settings::SettingsRepo;
-use crate::writer::{Change, Msg, erase, run_writer};
+use crate::writer::{Change, Msg, WriterStats, erase, run_writer};
 
 const QUEUE_CAPACITY: usize = 1024;
 const EVENT_CAPACITY: usize = 1024;
+/// A write-free stretch this long ends with a passive WAL checkpoint (08 §2.2).
+const IDLE_CHECKPOINT: Duration = Duration::from_secs(30);
 
 /// Sent after COMMIT. A subscriber that lags re-reads the whole list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +32,7 @@ struct Inner {
     readers: Arc<ReadPool>,
     events: broadcast::Sender<StoreEvent>,
     clock: Arc<dyn Clock>,
+    stats: Arc<WriterStats>,
     writer: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -58,15 +62,22 @@ impl Store {
         let (queue, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let writer_events = events.clone();
+        let stats = Arc::new(WriterStats::default());
+        let writer_stats = Arc::clone(&stats);
+        let idle_queue = queue.downgrade();
+        let idle_stats = Arc::clone(&stats);
         let writer = std::thread::Builder::new()
             .name("hp-store-writer".to_owned())
-            .spawn(move || run_writer(conn, receiver, &writer_events))?;
+            .spawn(move || run_writer(conn, receiver, &writer_events, &writer_stats))
+            .map_err(StoreError::WriterThread)?;
+        tokio::spawn(idle_checkpoints(idle_queue, idle_stats, IDLE_CHECKPOINT));
         Ok(Self {
             inner: Arc::new(Inner {
                 queue,
                 readers,
                 events,
                 clock,
+                stats,
                 writer: Mutex::new(Some(writer)),
             }),
         })
@@ -82,9 +93,12 @@ impl Store {
         SettingsRepo::new(self.clone())
     }
 
-    /// Finishes the queued writes, checkpoints the WAL and closes both connections kinds.
-    /// Clones of the store get `WriterGone` on writes and `Closed` on reads afterwards.
+    /// Closes the readers, finishes the queued writes, checkpoints the WAL and closes the
+    /// writer connection. The readers go first so that the writer is the last connection and
+    /// SQLite removes `-wal` and `-shm` with it. Clones of the store get `WriterGone` on writes
+    /// and `Closed` on reads afterwards.
     pub async fn close(self) -> Result<(), StoreError> {
+        self.inner.readers.close().await;
         let (ack, answer) = oneshot::channel();
         let result = if self.inner.queue.send(Msg::Shutdown(ack)).await.is_ok() {
             answer.await.unwrap_or(Err(StoreError::WriterGone))
@@ -92,7 +106,6 @@ impl Store {
             // Closed through another clone already.
             Ok(())
         };
-        self.inner.readers.close();
         let handle = self
             .inner
             .writer
@@ -189,6 +202,16 @@ impl Store {
         WriterHold { release, task }
     }
 
+    /// How many passive checkpoints the idle timer has made the writer run.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn idle_checkpoints_for_test(&self) -> u64 {
+        self.inner
+            .stats
+            .checkpoints
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// How many messages wait for the writer.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
@@ -201,6 +224,23 @@ impl Store {
     pub async fn count_for_test(&self, sql: &'static str) -> Result<i64, StoreError> {
         self.read(move |conn| Ok(conn.query_row(sql, [], |r| r.get(0))?))
             .await
+    }
+}
+
+/// Asks the writer for a passive checkpoint after every stretch of `every` without commits. Ends
+/// with the store: the queue is only held weakly.
+async fn idle_checkpoints(queue: mpsc::WeakSender<Msg>, stats: Arc<WriterStats>, every: Duration) {
+    let mut seen = stats.commits.load(std::sync::atomic::Ordering::Acquire);
+    loop {
+        tokio::time::sleep(every).await;
+        let Some(queue) = queue.upgrade() else {
+            return;
+        };
+        let now = stats.commits.load(std::sync::atomic::Ordering::Acquire);
+        if now == seen && queue.try_send(Msg::Checkpoint).is_err() && queue.is_closed() {
+            return;
+        }
+        seen = now;
     }
 }
 

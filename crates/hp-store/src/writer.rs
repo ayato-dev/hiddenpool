@@ -1,5 +1,7 @@
 //! The writer thread: group commit of single jobs, bulk jobs one by one (08 §2.7).
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use rusqlite::{Connection, TransactionBehavior};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -29,9 +31,21 @@ pub(crate) struct Done {
 
 pub(crate) type Job = Box<dyn for<'a> FnOnce(Step<'a>) -> Option<Done> + Send>;
 
+/// What the writer tells the idle-checkpoint timer (and the tests) about itself.
+#[derive(Debug, Default)]
+pub(crate) struct WriterStats {
+    /// Committed transactions.
+    pub commits: AtomicU64,
+    /// Something was committed since the last checkpoint.
+    pub dirty: AtomicBool,
+    pub checkpoints: AtomicU64,
+}
+
 pub(crate) enum Msg {
     Single(Job),
     Bulk(Job),
+    /// `PRAGMA wal_checkpoint(PASSIVE)` if anything was written since the last one (08 §2.2).
+    Checkpoint,
     Shutdown(oneshot::Sender<Result<(), StoreError>>),
 }
 
@@ -67,6 +81,7 @@ pub(crate) fn run_writer(
     mut conn: Connection,
     mut queue: mpsc::Receiver<Msg>,
     events: &broadcast::Sender<StoreEvent>,
+    stats: &WriterStats,
 ) {
     let mut carried: Option<Msg> = None;
     let shutdown = loop {
@@ -79,7 +94,17 @@ pub(crate) fn run_writer(
         };
         match msg {
             Msg::Shutdown(ack) => break Some(ack),
-            Msg::Bulk(job) => commit_group(&mut conn, vec![job], events),
+            Msg::Checkpoint => {
+                if stats.dirty.swap(false, Ordering::AcqRel) {
+                    match conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(())) {
+                        Ok(()) => {
+                            stats.checkpoints.fetch_add(1, Ordering::AcqRel);
+                        }
+                        Err(e) => tracing::warn!(error = %e, "idle WAL checkpoint failed"),
+                    }
+                }
+            }
+            Msg::Bulk(job) => commit_group(&mut conn, vec![job], events, stats),
             Msg::Single(first) => {
                 let mut group = vec![first];
                 while group.len() < GROUP_LIMIT {
@@ -92,7 +117,7 @@ pub(crate) fn run_writer(
                         Err(_) => break,
                     }
                 }
-                commit_group(&mut conn, group, events);
+                commit_group(&mut conn, group, events, stats);
             }
         }
     };
@@ -114,13 +139,24 @@ fn finish(conn: Connection) -> Result<(), StoreError> {
     conn.close().map_err(|(_, e)| StoreError::Sqlite(e))
 }
 
-fn commit_group(conn: &mut Connection, jobs: Vec<Job>, events: &broadcast::Sender<StoreEvent>) {
+fn commit_failure(e: &rusqlite::Error) -> StoreError {
+    StoreError::CommitFailed {
+        code: e.sqlite_error_code(),
+        message: e.to_string(),
+    }
+}
+
+fn commit_group(
+    conn: &mut Connection,
+    jobs: Vec<Job>,
+    events: &broadcast::Sender<StoreEvent>,
+    stats: &WriterStats,
+) {
     let mut tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
         Ok(tx) => tx,
         Err(e) => {
-            let reason = e.to_string();
             for job in jobs {
-                job(Step::Abort(StoreError::CommitFailed(reason.clone())));
+                job(Step::Abort(commit_failure(&e)));
             }
             return;
         }
@@ -144,6 +180,8 @@ fn commit_group(conn: &mut Connection, jobs: Vec<Job>, events: &broadcast::Sende
     }
     match tx.commit() {
         Ok(()) => {
+            stats.commits.fetch_add(1, Ordering::AcqRel);
+            stats.dirty.store(true, Ordering::Release);
             for finished in done {
                 for change in finished.changes {
                     // No subscribers is normal.
@@ -156,9 +194,8 @@ fn commit_group(conn: &mut Connection, jobs: Vec<Job>, events: &broadcast::Sende
             }
         }
         Err(e) => {
-            let reason = e.to_string();
             for finished in done {
-                (finished.deliver)(Some(StoreError::CommitFailed(reason.clone())));
+                (finished.deliver)(Some(commit_failure(&e)));
             }
         }
     }

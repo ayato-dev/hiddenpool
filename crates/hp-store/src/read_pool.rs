@@ -57,10 +57,16 @@ impl ReadPool {
         .map_err(|e| StoreError::Task(e.to_string()))?
     }
 
-    /// Later reads fail with `Closed`; the connections release the database file.
-    pub(crate) fn close(&self) {
+    /// Waits for the reads in flight, then closes every connection: later reads fail with
+    /// `Closed` and the database file is released, so the writer is its last user.
+    pub(crate) async fn close(&self) {
+        let all = u32::try_from(READERS).unwrap_or(u32::MAX);
+        // Holding every permit means no connection is out on a read. `Err` means the pool was
+        // closed before.
+        let held = Arc::clone(&self.permits).acquire_many_owned(all).await;
         self.permits.close();
         self.lock().clear();
+        drop(held);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {

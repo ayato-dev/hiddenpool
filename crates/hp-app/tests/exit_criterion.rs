@@ -34,6 +34,10 @@ fn setting_survives_app_restart() {
     );
     assert_eq!(app.wait_exit(Duration::from_secs(15)), 0);
     drop(app);
+    // 08 §2.2: after a normal exit only the database file remains.
+    assert!(dir.path().join("hiddenpool.db").exists());
+    assert!(!dir.path().join("hiddenpool.db-wal").exists());
+    assert!(!dir.path().join("hiddenpool.db-shm").exists());
 
     let app = start_hiddenpool_background(dir.path());
     let out = run_hiddenpool(&["--data-dir", dir_text, "cli", "settings_general_get"]);

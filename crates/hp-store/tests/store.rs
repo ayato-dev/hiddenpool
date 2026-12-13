@@ -178,3 +178,46 @@ async fn many_concurrent_writes_all_land() {
     assert_eq!(count_settings(&store).await, 200);
     store.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_clean_close_leaves_only_the_database_file() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    store
+        .settings()
+        .put(&Settings {
+            mcp_enabled: true,
+            ..Settings::default()
+        })
+        .await
+        .unwrap();
+    // A read in flight must not keep the file open either.
+    assert_eq!(count_settings(&store).await, 1);
+    store.close().await.unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(d.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["hiddenpool.db"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_free_half_minute_ends_with_a_passive_checkpoint() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    store
+        .write_raw_for_test("INSERT INTO setting VALUES ('a', '1', 0)")
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(65)).await;
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while store.idle_checkpoints_for_test() == 0 {
+        assert!(Instant::now() < deadline, "no idle checkpoint happened");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Nothing was written since: the next idle stretch does not checkpoint again.
+    tokio::time::sleep(std::time::Duration::from_secs(65)).await;
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(store.idle_checkpoints_for_test(), 1);
+}

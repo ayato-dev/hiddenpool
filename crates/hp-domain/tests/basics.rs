@@ -65,3 +65,14 @@ fn clock_is_close_to_real_time() {
     let a = c.monotonic();
     assert!(c.monotonic() >= a);
 }
+
+#[test]
+fn utc_stamp_is_compact_and_sortable() {
+    use hp_domain::clock::format_utc_compact;
+    assert_eq!(format_utc_compact(0), "19700101T000000Z");
+    // 2026-12-13 10:15:30 UTC
+    assert_eq!(format_utc_compact(1_797_156_930_000), "20261213T101530Z");
+    // a leap day
+    assert_eq!(format_utc_compact(951_782_400_000), "20000229T000000Z");
+    assert_eq!(format_utc_compact(-1), "19691231T235959Z");
+}

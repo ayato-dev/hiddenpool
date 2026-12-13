@@ -209,3 +209,56 @@ async fn app_quit_over_pipe_is_answered_after_the_shutdown_signal() {
     drop(c);
     f.server.shutdown(Duration::from_secs(2)).await;
 }
+
+/// A log sink the test can read back.
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn broken_framing_and_unreadable_json_are_logged_as_warnings_and_closed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let log = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.clone())
+        .with_ansi(false)
+        .finish();
+    // The test runs on one thread, so the connection tasks see this subscriber too.
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let f = core_with_control_server().await;
+
+    let zero_length: &[u8] = &[0, 0, 0, 0];
+    let not_json: &[u8] = &[0, 0, 0, 4, b'o', b'o', b'p', b's'];
+    for bytes in [zero_length, not_json] {
+        let mut pipe = PipeClient::connect(&f.name, CALL).await.unwrap();
+        pipe.write_all(bytes).await.unwrap();
+        let mut rest = Vec::new();
+        let read = tokio::time::timeout(CALL, pipe.read_to_end(&mut rest)).await;
+        assert!(read.is_ok(), "the server must close the connection");
+    }
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        text.contains("WARN") && text.contains("broke the framing"),
+        "{text}"
+    );
+    assert!(text.contains("unreadable message"), "{text}");
+}

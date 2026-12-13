@@ -143,10 +143,20 @@ where
             };
             next
         };
-        let Some(Ok(frame)) = next else { break };
-        let Ok(request) = serde_json::from_slice::<RpcRequest>(&frame) else {
-            tracing::debug!("control client sent an unreadable message, closing");
-            break;
+        let frame = match next {
+            Some(Ok(frame)) => frame,
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, "control client broke the framing, closing");
+                break;
+            }
+            None => break,
+        };
+        let request = match serde_json::from_slice::<RpcRequest>(&frame) {
+            Ok(request) => request,
+            Err(e) => {
+                tracing::warn!(error = %e, "control client sent an unreadable message, closing");
+                break;
+            }
         };
         // Notifications get no answer, and there are none in this protocol.
         let Some(id) = request.id else { continue };

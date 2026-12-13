@@ -35,3 +35,7 @@ tokio = { workspace = true, features = ["full", "test-util"] }
 [[test]]
 name = "bus"
 required-features = ["test-support"]
+
+[[test]]
+name = "operations"
+required-features = ["test-support"]

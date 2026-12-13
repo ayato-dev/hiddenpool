@@ -7,20 +7,25 @@ use std::time::Duration;
 use hp_domain::Clock;
 use hp_domain::command::registry::CommandName;
 use hp_domain::command::settings::{SettingsGeneralGet, SettingsGeneralSet};
-use hp_domain::command::system::{SystemSnapshotOutput, SystemStatusOutput};
+use hp_domain::command::system::{
+    OperationCancel, OperationGet, SystemSnapshotOutput, SystemStatusOutput,
+};
 use hp_domain::command::{
-    Caller, Command, CommandBus, CommandMeta, Envelope, OperationOutcome, Reply,
+    Ack, BusFuture, Caller, Command, CommandBus, CommandMeta, Envelope, OperationOutcome,
+    OperationRef, Reply,
 };
 use hp_domain::error::{CommandError, ErrorCode};
-use hp_domain::event::CoreEvent;
+use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::OperationId;
 use serde::Serialize;
-use tokio::sync::{Semaphore, broadcast};
+use serde_json::json;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
+use tokio_util::sync::CancellationToken;
 
 use crate::error::{CoreError, command_error};
+use crate::operations::{OperationRegistry, WaitError};
 use crate::request_cache::{CacheKey, RequestCache};
 use crate::settings::SettingsService;
-use hp_domain::command::BusFuture;
 
 const EVENT_CAPACITY: usize = 4096;
 const CACHE_TTL: Duration = Duration::from_secs(600);
@@ -101,14 +106,32 @@ impl CoreDeps {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "store and clock are used by the operation registry in the next commit"
-)]
+/// Fires once when the application has finished its shutdown work and may exit.
+#[derive(Debug, Clone, Default)]
+pub struct ShutdownSignal(CancellationToken);
+
+impl ShutdownSignal {
+    pub fn trigger(&self) {
+        self.0.cancel();
+    }
+
+    #[must_use]
+    pub fn is_triggered(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    pub async fn wait(&self) {
+        self.0.cancelled().await;
+    }
+}
+
 struct Inner {
     store: hp_store::Store,
-    clock: Arc<dyn Clock>,
     settings: SettingsService,
+    registry: OperationRegistry,
+    shutdown: ShutdownSignal,
+    /// The running `app_quit`, so a second call joins it instead of starting another.
+    quit_op: AsyncMutex<Option<OperationId>>,
     events: broadcast::Sender<CoreEvent>,
     cache: Mutex<RequestCache>,
     cli_slots: Arc<Semaphore>,
@@ -127,6 +150,17 @@ impl std::fmt::Debug for Core {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Core").finish_non_exhaustive()
     }
+}
+
+fn unknown_operation(op_id: OperationId) -> CommandError {
+    CommandError::new(
+        ErrorCode::ValidationError,
+        [
+            ("field", "op_id"),
+            ("value", op_id.to_string().as_str()),
+            ("reason", "unknown or expired operation"),
+        ],
+    )
 }
 
 fn unknown_command(name: &str) -> CommandError {
@@ -182,11 +216,14 @@ impl Core {
     pub fn start(deps: CoreDeps) -> Result<Self, CoreError> {
         tokio::runtime::Handle::try_current().map_err(|_| CoreError::NoRuntime)?;
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let registry = OperationRegistry::spawn(events.clone(), deps.clock)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 store: deps.store,
-                clock: deps.clock,
                 settings: deps.settings,
+                registry,
+                shutdown: ShutdownSignal::default(),
+                quit_op: AsyncMutex::new(None),
                 events,
                 cache: Mutex::new(RequestCache::new(CACHE_TTL, CACHE_CAPACITY)),
                 cli_slots: Arc::new(Semaphore::new(CLI_IN_FLIGHT)),
@@ -201,6 +238,17 @@ impl Core {
     #[must_use]
     pub fn settings(&self) -> &SettingsService {
         &self.inner.settings
+    }
+
+    #[must_use]
+    pub fn registry(&self) -> &OperationRegistry {
+        &self.inner.registry
+    }
+
+    /// Fires when `app_quit` has closed the store.
+    #[must_use]
+    pub fn shutdown_signal(&self) -> &ShutdownSignal {
+        &self.inner.shutdown
     }
 
     /// How many times the handler of `name` ran (a cached repeat does not run it).
@@ -283,10 +331,65 @@ impl Core {
                 done(&self.inner.settings.view().await)
             }
             Command::SettingsGeneralSet(request) => self.settings_set(request).await,
-            Command::OperationGet(_) | Command::OperationCancel(_) | Command::AppQuit(_) => {
-                Err(CommandError::new(ErrorCode::Internal, []))
+            Command::OperationGet(OperationGet { op_id }) => {
+                match self.inner.registry.get(op_id).await {
+                    Some(info) => done(&info),
+                    None => Err(unknown_operation(op_id)),
+                }
             }
+            Command::OperationCancel(OperationCancel { op_id }) => {
+                // A finished, expired or unknown operation is not an error for the one who
+                // cancels: the wanted state is reached.
+                self.inner.registry.cancel(op_id).await;
+                done(&Ack {})
+            }
+            Command::AppQuit(_) => self.app_quit(caller).await,
         }
+    }
+
+    /// Quitting is an operation with one step; it is not cancellable once started.
+    async fn app_quit(&self, caller: &Caller) -> Result<Reply, CommandError> {
+        let mut running = self.inner.quit_op.lock().await;
+        if let Some(op_id) = *running {
+            return Ok(Reply::Started(OperationRef {
+                op_id,
+                already_running: true,
+            }));
+        }
+        let (op_id, _token) = self
+            .inner
+            .registry
+            .start(CommandName::AppQuit.as_str(), caller)
+            .await
+            .map_err(|e| command_error(&e))?;
+        *running = Some(op_id);
+        let core = self.clone();
+        tokio::spawn(async move { core.shut_down(op_id).await });
+        Ok(Reply::Started(OperationRef {
+            op_id,
+            already_running: false,
+        }))
+    }
+
+    async fn shut_down(&self, op_id: OperationId) {
+        let report = |fraction: f32| OperationProgress {
+            op_id,
+            step: StepKind::Shutdown,
+            step_index: 0,
+            step_count: 1,
+            fraction: Some(fraction),
+            detail: ProgressDetail::None,
+        };
+        self.inner.registry.progress(report(0.0)).await;
+        let outcome = match self.inner.store.clone().close().await {
+            Ok(()) => OperationOutcome::Succeeded(json!({})),
+            Err(e) => OperationOutcome::Failed(command_error(&CoreError::from(e))),
+        };
+        self.inner.registry.progress(report(1.0)).await;
+        // The signal goes before the outcome so that whoever waits for the exit can start
+        // closing connections while the caller of `app_quit --wait` still gets its answer.
+        self.inner.shutdown.trigger();
+        self.inner.registry.finish(op_id, outcome).await;
     }
 
     async fn system_status(&self) -> Result<Reply, CommandError> {
@@ -299,7 +402,7 @@ impl Core {
 
     async fn system_snapshot(&self) -> Result<Reply, CommandError> {
         done(&SystemSnapshotOutput {
-            operations: Vec::new(),
+            operations: self.inner.registry.list().await,
             settings_revision: self.inner.settings.view().await.revision,
         })
     }
@@ -329,8 +432,19 @@ impl CommandBus for Core {
     }
 
     fn wait(&self, op: OperationId, timeout: Duration) -> BusFuture<'_, OperationOutcome> {
-        let _ = (op, timeout);
-        Box::pin(async { Err(CommandError::new(ErrorCode::Internal, [])) })
+        Box::pin(async move {
+            match self.inner.registry.wait(op, timeout).await {
+                Ok(outcome) => Ok(outcome),
+                Err(WaitError::Unknown) => Err(unknown_operation(op)),
+                Err(WaitError::Timeout) => Err(CommandError::new(
+                    ErrorCode::Timeout,
+                    [
+                        ("step", "wait"),
+                        ("seconds", timeout.as_secs().to_string().as_str()),
+                    ],
+                )),
+            }
+        })
     }
 
     fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {

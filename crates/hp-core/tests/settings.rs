@@ -157,3 +157,29 @@ async fn invalid_database_value_is_a_validation_error_and_changes_nothing() {
     assert_eq!(err.code, ErrorCode::ValidationError);
     assert_eq!(core.settings().view().await.revision, 0);
 }
+
+#[tokio::test]
+async fn open_combines_file_corrections_and_stored_database_keys() {
+    use hp_core::SettingsService;
+    use hp_domain::SystemClock;
+    use hp_domain::settings::Settings;
+    use hp_store::Store;
+    use std::sync::Arc;
+
+    let (dir, path) = write_toml("[limits]\nparallel_launches = 99\n");
+    let store = Store::open(dir.path(), Arc::new(SystemClock))
+        .await
+        .unwrap();
+    let stored = Settings {
+        backup_daily: false,
+        ..Settings::default()
+    };
+    store.settings().put(&stored).await.unwrap();
+    let loaded = load_file_settings(&path);
+    let service = SettingsService::open(&store, path, loaded).await.unwrap();
+    let view = service.view().await;
+    assert_eq!(view.file.limits.parallel_launches, 16);
+    assert_eq!(view.corrections[0].key, "limits.parallel_launches");
+    assert!(!view.db.backup_daily);
+    assert_eq!(view.revision, 0);
+}

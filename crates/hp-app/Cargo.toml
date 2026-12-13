@@ -9,6 +9,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "hiddenpool"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }

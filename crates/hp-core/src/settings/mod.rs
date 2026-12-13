@@ -52,18 +52,19 @@ impl SettingsService {
         }
     }
 
-    /// Reads both halves: `settings.toml` (see [`load_file_settings`]) and the database keys.
-    /// The file result is returned too, so the caller can log what was corrected or moved.
-    pub async fn load(store: &Store, path: PathBuf) -> Result<(Self, FileSettingsLoad), CoreError> {
-        let read_path = path.clone();
-        let loaded = tokio::task::spawn_blocking(move || load_file_settings(&read_path))
-            .await
-            .map_err(|e| hp_store::StoreError::Task(e.to_string()))?;
+    /// Builds the service from an already read `settings.toml` and the database keys.
+    /// The file is read by the caller first because its log level is needed before the
+    /// database is opened (01 §9.1, steps 4 and 5).
+    pub async fn open(
+        store: &Store,
+        path: PathBuf,
+        loaded: FileSettingsLoad,
+    ) -> Result<Self, CoreError> {
         let repo = store.settings();
         let db = repo.get().await?;
-        let service = Self::new(repo, path, loaded.settings.clone(), db);
-        service.inner.state.lock().await.corrections = loaded.corrections.clone();
-        Ok((service, loaded))
+        let service = Self::new(repo, path, loaded.settings, db);
+        service.inner.state.lock().await.corrections = loaded.corrections;
+        Ok(service)
     }
 
     pub async fn view(&self) -> GeneralSettingsView {

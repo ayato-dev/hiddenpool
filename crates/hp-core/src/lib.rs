@@ -8,9 +8,9 @@ mod operations;
 mod request_cache;
 pub mod settings;
 
+#[cfg(feature = "test-support")]
 pub use bus::TestHooks;
 pub use bus::{Core, CoreDeps, ShutdownSignal};
-#[cfg(feature = "test-support")]
 #[cfg(windows)]
 pub use control_server::{ActivateHandler, ControlServer};
 pub use error::CoreError;

@@ -4,14 +4,31 @@ use std::path::{Path, PathBuf};
 
 use hp_platform::PlatformError;
 use hp_platform::instance::{current_user_sid, instance_id};
-use hp_platform::paths::{AppMode, RootInputs, resolve_data_root};
+use hp_platform::paths::{AppMode, RootInputs, canonical_root, resolve_data_root};
 use hp_platform::pipe::pipe_name;
 
 use crate::args::Args;
 
 const DATA_DIR_ENV: &str = "HIDDENPOOL_DATA_DIR";
 
+/// The data root of the application: created if needed, in its canonical spelling.
 pub fn resolve_root(args: &Args) -> anyhow::Result<(PathBuf, AppMode)> {
+    let (root, mode) = chosen_root(args)?;
+    Ok((canonical_root(&root, true)?, mode))
+}
+
+/// The data root of the CLI client. `None` when the folder does not exist: nothing can be
+/// running there, and the client must not create it.
+pub fn resolve_existing_root(args: &Args) -> anyhow::Result<Option<PathBuf>> {
+    let (root, _) = chosen_root(args)?;
+    match canonical_root(&root, false) {
+        Ok(root) => Ok(Some(root)),
+        Err(PlatformError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn chosen_root(args: &Args) -> anyhow::Result<(PathBuf, AppMode)> {
     let exe = std::env::current_exe()?;
     let exe_dir = exe.parent().map_or_else(PathBuf::new, Path::to_path_buf);
     let local_app_data = directories::BaseDirs::new()

@@ -185,3 +185,40 @@ fn panic_hook_writes_crash_file() {
     );
     assert!(text.contains(env!("CARGO_PKG_VERSION")));
 }
+
+#[test]
+fn every_spelling_of_the_data_folder_reaches_the_same_instance() {
+    // A relative path needs a folder below the working directory of the test, the crate root.
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let app = start_hiddenpool_background(dir.path());
+    let plain = app.data_dir().to_owned();
+    let relative = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
+    let spellings = [
+        format!("{plain}\\"),
+        plain.replace('\\', "/"),
+        format!("{plain}\\."),
+        relative,
+    ];
+    for spelling in &spellings {
+        let out = run_hiddenpool(&["--data-dir", spelling, "cli", "system_status"]);
+        assert_eq!(out.code, 0, "{spelling}: {out:?}");
+    }
+    let started = Instant::now();
+    let second = run_hiddenpool(&["--data-dir", &spellings[0], "--background"]);
+    assert_eq!(second.code, 0, "{second:?}");
+    assert!(started.elapsed() < Duration::from_secs(3), "{second:?}");
+}
+
+#[test]
+fn cli_does_not_create_a_missing_data_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("not-there");
+    let out = run_hiddenpool(&[
+        "--data-dir",
+        missing.to_str().unwrap(),
+        "cli",
+        "system_status",
+    ]);
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(!missing.exists());
+}

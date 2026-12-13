@@ -11,3 +11,5 @@ pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};
 pub use id::{ErrorId, OperationId, ParseIdError, ProfileId, RequestId};
 pub use secret::Secret;
+pub mod command;
+pub mod event;

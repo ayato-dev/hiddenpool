@@ -3,7 +3,13 @@
 mod error;
 mod migrations;
 mod open;
+mod read_pool;
+mod repo;
+mod store;
+mod writer;
 
 pub use error::StoreError;
 pub use migrations::{LATEST_SCHEMA, migrations};
 pub use open::{APPLICATION_ID, DB_FILE_NAME, database_path, open_database};
+pub use repo::settings::SettingsRepo;
+pub use store::{Store, StoreEvent};

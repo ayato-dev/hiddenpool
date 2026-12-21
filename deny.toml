@@ -30,3 +30,4 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-git = ["https://github.com/longbridge/gpui-kit"]   # until a release of the kit pins the official gpui (01 §2.4)

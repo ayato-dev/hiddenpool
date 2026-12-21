@@ -1,8 +1,10 @@
 //! Operating-system boundary: data roots, instance lock, protected named pipes. The only crate
 //! that may contain `unsafe` (every block carries a `// SAFETY:` comment and a test).
 
+pub mod autostart;
 mod error;
 pub mod instance;
+pub mod os;
 pub mod paths;
 #[cfg(windows)]
 pub mod pipe;
@@ -13,4 +15,4 @@ pub mod test_support;
 
 pub use error::PlatformError;
 #[cfg(windows)]
-pub use sys::windows::{msgbox, wer};
+pub use sys::windows::{desktop, msgbox, wer};

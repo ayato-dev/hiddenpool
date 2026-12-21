@@ -5,10 +5,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hp_domain::Clock;
+use hp_domain::command::app::AppAutostartSet;
 use hp_domain::command::registry::CommandName;
 use hp_domain::command::settings::{SettingsGeneralGet, SettingsGeneralSet};
 use hp_domain::command::system::{
-    OperationCancel, OperationGet, SystemSnapshotOutput, SystemStatusOutput,
+    OperationCancel, OperationGet, StorageUsageOutput, SystemReportOutput, SystemSnapshotOutput,
+    SystemStatusOutput,
 };
 use hp_domain::command::{
     Ack, BusFuture, Caller, Command, CommandBus, CommandMeta, Envelope, OperationOutcome,
@@ -22,6 +24,7 @@ use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
 
+use crate::app_env::AppEnv;
 use crate::error::{CoreError, command_error};
 use crate::operations::{OperationRegistry, WaitError};
 use crate::request_cache::{CacheKey, RequestCache};
@@ -76,6 +79,7 @@ pub struct CoreDeps {
     pub store: hp_store::Store,
     pub clock: Arc<dyn Clock>,
     pub settings: SettingsService,
+    pub env: AppEnv,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -88,11 +92,17 @@ impl std::fmt::Debug for CoreDeps {
 
 impl CoreDeps {
     #[must_use]
-    pub fn new(store: hp_store::Store, clock: Arc<dyn Clock>, settings: SettingsService) -> Self {
+    pub fn new(
+        store: hp_store::Store,
+        clock: Arc<dyn Clock>,
+        settings: SettingsService,
+        env: AppEnv,
+    ) -> Self {
         Self {
             store,
             clock,
             settings,
+            env,
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
@@ -128,6 +138,7 @@ impl ShutdownSignal {
 struct Inner {
     store: hp_store::Store,
     settings: SettingsService,
+    env: Arc<AppEnv>,
     registry: OperationRegistry,
     shutdown: ShutdownSignal,
     /// The running `app_quit`, so a second call joins it instead of starting another.
@@ -221,6 +232,7 @@ impl Core {
             inner: Arc::new(Inner {
                 store: deps.store,
                 settings: deps.settings,
+                env: Arc::new(deps.env),
                 registry,
                 shutdown: ShutdownSignal::default(),
                 quit_op: AsyncMutex::new(None),
@@ -342,8 +354,36 @@ impl Core {
                 self.inner.registry.cancel(op_id).await;
                 done(&Ack {})
             }
+            Command::SystemReport(_) => {
+                let settings = self.inner.settings.view().await;
+                let text = self.with_env(move |env| env.report(&settings)).await?;
+                done(&SystemReportOutput { text })
+            }
+            Command::StorageUsage(_) => {
+                let folders = self.with_env(AppEnv::storage_usage).await?;
+                done(&StorageUsageOutput { folders })
+            }
+            Command::AppAutostartGet(_) => {
+                let view = self.with_env(AppEnv::autostart).await?;
+                done(&view.map_err(|e| command_error(&CoreError::from(e)))?)
+            }
+            Command::AppAutostartSet(AppAutostartSet { enabled }) => {
+                let view = self.with_env(move |env| env.set_autostart(enabled)).await?;
+                done(&view.map_err(|e| command_error(&CoreError::from(e)))?)
+            }
             Command::AppQuit(_) => self.app_quit(caller).await,
         }
+    }
+
+    /// Runs `work`, which touches the disk or the registry, on a blocking thread.
+    async fn with_env<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&AppEnv) -> T + Send + 'static,
+    ) -> Result<T, CommandError> {
+        let env = Arc::clone(&self.inner.env);
+        tokio::task::spawn_blocking(move || work(&env))
+            .await
+            .map_err(|e| command_error(&CoreError::from(e)))
     }
 
     /// Quitting is an operation with one step; it is not cancellable once started.

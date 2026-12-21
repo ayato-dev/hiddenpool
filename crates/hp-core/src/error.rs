@@ -28,6 +28,8 @@ pub enum CoreError {
     SettingsEncode(#[from] toml::ser::Error),
     #[error("cannot encode a reply: {0}")]
     Encode(#[from] serde_json::Error),
+    #[error("a background task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
 }
 
 impl HasErrorCode for CoreError {

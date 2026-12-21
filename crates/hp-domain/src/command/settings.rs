@@ -3,19 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{CommandKind, CommandMeta, LimiterClass, Request, TargetKind};
+use super::{CommandMeta, Request};
 use crate::settings::{Correction, FileSettings, Settings};
-
-const fn meta(read_only: bool) -> CommandMeta {
-    CommandMeta {
-        read_only,
-        dangerous: false,
-        kind: CommandKind::Immediate,
-        target: TargetKind::None,
-        limiter: LimiterClass::None,
-        ui_only: false,
-    }
-}
 
 /// Both halves of the general settings: `settings.toml` and the database keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +22,7 @@ pub struct SettingsGeneralGet {}
 
 impl Request for SettingsGeneralGet {
     const NAME: &'static str = "settings_general_get";
-    const META: CommandMeta = meta(true);
+    const META: CommandMeta = CommandMeta::immediate(true);
     type Output = GeneralSettingsView;
 }
 
@@ -47,6 +36,6 @@ pub struct SettingsGeneralSet {
 
 impl Request for SettingsGeneralSet {
     const NAME: &'static str = "settings_general_set";
-    const META: CommandMeta = meta(false);
+    const META: CommandMeta = CommandMeta::immediate(false);
     type Output = GeneralSettingsView;
 }

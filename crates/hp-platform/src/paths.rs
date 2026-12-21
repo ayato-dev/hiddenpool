@@ -95,6 +95,16 @@ impl DataRoots {
             mode,
         }
     }
+
+    #[must_use]
+    pub fn logs(&self) -> PathBuf {
+        self.data.join("logs")
+    }
+
+    #[must_use]
+    pub fn crash_reports(&self) -> PathBuf {
+        self.logs().join("crash")
+    }
 }
 
 /// A reason to refuse to start; the text is shown in a message box (08 §1.3).

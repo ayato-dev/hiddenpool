@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use hp_domain::ErrorCode;
+use hp_domain::command::app::AppQuit;
 use hp_domain::command::settings::SettingsGeneralSet;
-use hp_domain::command::system::AppQuit;
 use hp_domain::command::{
     Caller, Command, CommandKind, CommandName, OperationOutcome, OperationRef, Reply, Request,
 };

@@ -4,9 +4,14 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::error::{ErrorCode, HasErrorCode};
+
+/// How many monitors have their window placement remembered.
+pub const MAX_WINDOW_PLACEMENTS: usize = 8;
+/// The smallest window the interface is laid out for (07 §2.1).
+pub const MIN_WINDOW_SIZE: (u32, u32) = (960, 600);
 
 /// Allowed values of `trash.retention_days`; `None` keeps the trash forever.
 const RETENTION_DAYS: [u16; 4] = [1, 7, 30, 90];
@@ -190,6 +195,21 @@ pub enum LogLevel {
 pub struct UiSettings {
     pub language: Language,
     pub theme: Theme,
+    /// Where the window was last on each monitor, the most recent first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<WindowPlacement>,
+}
+
+/// Where the main window was on one monitor, in logical pixels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    /// A stable name of the monitor.
+    pub display: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +374,39 @@ where
     });
 }
 
+/// Remembered window places are a convenience: a damaged entry is dropped instead of costing
+/// the whole file.
+fn fix_windows(root: &mut Value, fixes: &mut Vec<Correction>) {
+    let Some(ui) = root.get_mut("ui").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(windows) = ui.remove("windows") else {
+        return;
+    };
+    let entries = match &windows {
+        Value::Array(entries) => entries.as_slice(),
+        _ => &[],
+    };
+    let kept: Vec<WindowPlacement> = entries
+        .iter()
+        .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
+        .take(MAX_WINDOW_PLACEMENTS)
+        .map(|place: WindowPlacement| WindowPlacement {
+            width: place.width.max(MIN_WINDOW_SIZE.0),
+            height: place.height.max(MIN_WINDOW_SIZE.1),
+            ..place
+        })
+        .collect();
+    let fixed = json!(kept);
+    if fixed != windows {
+        fixes.push(Correction {
+            key: "ui.windows".to_owned(),
+            value: kept.len().to_string(),
+        });
+    }
+    ui.insert("windows".to_owned(), fixed);
+}
+
 impl FileSettings {
     /// Builds the settings from a parsed `settings.toml` or from a merged patch: out-of-set
     /// enum values and out-of-range numbers are brought to a valid value and listed. Only a
@@ -363,6 +416,7 @@ impl FileSettings {
         fix_enum::<Language>(&mut root, "ui", "language", &mut fixes);
         fix_enum::<Theme>(&mut root, "ui", "theme", &mut fixes);
         fix_enum::<LogLevel>(&mut root, "log", "level", &mut fixes);
+        fix_windows(&mut root, &mut fixes);
         let settings: Self =
             serde_json::from_value(root).map_err(|e| SettingsError::Invalid(e.to_string()))?;
         let (settings, clamped) = settings.clamped();

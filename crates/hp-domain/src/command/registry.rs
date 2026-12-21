@@ -3,8 +3,11 @@
 
 use serde_json::Value;
 
+use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
 use super::settings::{SettingsGeneralGet, SettingsGeneralSet};
-use super::system::{AppQuit, OperationCancel, OperationGet, SystemSnapshot, SystemStatus};
+use super::system::{
+    OperationCancel, OperationGet, StorageUsage, SystemReport, SystemSnapshot, SystemStatus,
+};
 use super::{Caller, CommandMeta, Request};
 use crate::error::{CommandError, ErrorCode};
 
@@ -74,10 +77,14 @@ macro_rules! commands {
 commands! {
     SystemStatus(SystemStatus),
     SystemSnapshot(SystemSnapshot),
+    SystemReport(SystemReport),
+    StorageUsage(StorageUsage),
     OperationGet(OperationGet),
     OperationCancel(OperationCancel),
     SettingsGeneralGet(SettingsGeneralGet),
     SettingsGeneralSet(SettingsGeneralSet),
+    AppAutostartGet(AppAutostartGet),
+    AppAutostartSet(AppAutostartSet),
     AppQuit(AppQuit),
 }
 

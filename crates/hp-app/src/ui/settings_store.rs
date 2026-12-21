@@ -1,0 +1,156 @@
+//! The general settings as the interface sees them. A change goes to the core and shows only
+//! after the core has saved it; a refused change leaves the old value and an explanation.
+
+use gpui_kit::{App, Context};
+use hp_domain::command::settings::{GeneralSettingsView, SettingsGeneralGet, SettingsGeneralSet};
+use hp_domain::error::CommandError;
+use hp_domain::settings::{FileSettings, Language, LogLevel, Theme, WindowPlacement};
+use serde_json::{Value, json};
+
+use super::Ui;
+use super::core_link::CoreLink;
+
+/// A setting on screen, to show a refusal next to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Theme,
+    Language,
+    Sounds,
+    Closing,
+    VerboseLog,
+    /// Kept without the person asking, so a refusal has no place on screen.
+    WindowPlace,
+}
+
+pub struct SettingsStore {
+    core: CoreLink,
+    view: GeneralSettingsView,
+    refused: Option<(Setting, CommandError)>,
+}
+
+impl SettingsStore {
+    pub fn new(core: CoreLink, view: GeneralSettingsView, _: &mut Context<Self>) -> Self {
+        Self {
+            core,
+            view,
+            refused: None,
+        }
+    }
+
+    /// The settings on screen now.
+    pub fn read(cx: &App) -> &FileSettings {
+        &Ui::global(cx).settings.read(cx).view.file
+    }
+
+    /// Why the last change of `setting` did not go through.
+    pub fn refusal(&self, setting: Setting) -> Option<&CommandError> {
+        self.refused
+            .as_ref()
+            .filter(|(refused, _)| *refused == setting)
+            .map(|(_, error)| error)
+    }
+
+    /// What `setting` was changed to because the file held a value that does not exist.
+    pub fn correction(&self, setting: Setting) -> Option<&str> {
+        let key = match setting {
+            Setting::Theme => "ui.theme",
+            Setting::Language => "ui.language",
+            Setting::VerboseLog => "log.level",
+            Setting::Sounds | Setting::Closing | Setting::WindowPlace => return None,
+        };
+        self.view
+            .corrections
+            .iter()
+            .find(|fix| fix.key == key)
+            .map(|fix| fix.value.as_str())
+    }
+
+    pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.change(Setting::Theme, json!({ "ui": { "theme": theme } }), cx);
+    }
+
+    pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.change(
+            Setting::Language,
+            json!({ "ui": { "language": language } }),
+            cx,
+        );
+    }
+
+    pub fn set_sounds(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change(Setting::Sounds, json!({ "ui": { "sounds": on } }), cx);
+    }
+
+    /// `None` asks at every closing.
+    pub fn set_keep_working(&mut self, keep: Option<bool>, cx: &mut Context<Self>) {
+        self.change(
+            Setting::Closing,
+            json!({ "app": { "close_to_tray": keep } }),
+            cx,
+        );
+    }
+
+    pub fn set_verbose_log(&mut self, on: bool, cx: &mut Context<Self>) {
+        let level = if on { LogLevel::Debug } else { LogLevel::Info };
+        self.change(
+            Setting::VerboseLog,
+            json!({ "log": { "level": level } }),
+            cx,
+        );
+    }
+
+    pub fn remember_windows(&mut self, windows: &[WindowPlacement], cx: &mut Context<Self>) {
+        self.change(
+            Setting::WindowPlace,
+            json!({ "ui": { "windows": windows } }),
+            cx,
+        );
+    }
+
+    fn change(&mut self, setting: Setting, patch: Value, cx: &mut Context<Self>) {
+        let answer = self.core.call(SettingsGeneralSet {
+            file: Some(patch),
+            db: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            // The store lives as long as the program; there is nobody to tell after its end.
+            let _ = this.update(cx, |this, cx| {
+                match answer {
+                    Ok(view) => {
+                        this.refused = None;
+                        this.accept(view);
+                    }
+                    Err(error) => this.refused = Some((setting, error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the settings again: something outside the interface may have changed them.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let answer = self.core.call(SettingsGeneralGet {});
+        cx.spawn(async move |this, cx| match answer.await {
+            Ok(view) => {
+                let _ = this.update(cx, |this, cx| {
+                    if this.accept(view) {
+                        cx.notify();
+                    }
+                });
+            }
+            Err(e) => tracing::warn!(error = %e, "cannot read the settings again"),
+        })
+        .detach();
+    }
+
+    /// Answers may overtake each other; an older one changes nothing.
+    fn accept(&mut self, view: GeneralSettingsView) -> bool {
+        let newer = view.revision > self.view.revision;
+        if newer {
+            self.view = view;
+        }
+        newer
+    }
+}

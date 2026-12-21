@@ -1,0 +1,277 @@
+//! The bridge between GPUI and the core on tokio (01 §10). The thread of the interface only
+//! awaits: commands run on the runtime, and events come back in batches.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::App;
+use hp_domain::command::app::AppQuit;
+use hp_domain::command::{Caller, Command, CommandBus, Envelope, Reply, Request};
+use hp_domain::error::{CommandError, ErrorCode};
+use hp_domain::event::{CoreEvent, Level};
+use hp_domain::id::RequestId;
+use tokio::runtime::Handle;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::{broadcast, mpsc};
+
+use super::settings_store::SettingsStore;
+use super::{Ui, i18n, window};
+
+/// The core answers simple commands at once; silence for this long means it is stuck.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Events are collected for this long after the first one, so that a burst redraws once.
+const BATCH: Duration = Duration::from_millis(80);
+
+#[derive(Clone)]
+pub struct CoreLink {
+    runtime: Handle,
+    bus: Arc<dyn CommandBus>,
+}
+
+impl CoreLink {
+    pub fn new(runtime: Handle, bus: Arc<dyn CommandBus>) -> Self {
+        Self { runtime, bus }
+    }
+
+    /// Runs `work` on the runtime of the core. `None` means it panicked.
+    pub fn run<T, W>(&self, work: W) -> impl Future<Output = Option<T>> + use<T, W>
+    where
+        T: Send + 'static,
+        W: Future<Output = T> + Send + 'static,
+    {
+        let work = self.runtime.spawn(work);
+        async move {
+            work.await
+                .inspect_err(|e| tracing::error!(error = %e, "a task of the core failed"))
+                .ok()
+        }
+    }
+
+    /// Sends a command that is answered at once and gives its typed answer.
+    pub fn call<R: Request + Into<Command>>(
+        &self,
+        request: R,
+    ) -> impl Future<Output = Result<R::Output, CommandError>> + use<R> {
+        let bus = Arc::clone(&self.bus);
+        let envelope = envelope(request);
+        let answer = self
+            .run(async move { tokio::time::timeout(ANSWER_TIMEOUT, bus.dispatch(envelope)).await });
+        async move {
+            match answer.await {
+                Some(Ok(reply)) => decode::<R>(reply?),
+                Some(Err(_elapsed)) => Err(CommandError::new(
+                    ErrorCode::Timeout,
+                    [("command", R::NAME)],
+                )),
+                None => Err(internal(R::NAME)),
+            }
+        }
+    }
+
+    /// Asks the core to shut down. The end comes through its shutdown signal.
+    pub fn quit(&self) {
+        let bus = Arc::clone(&self.bus);
+        self.runtime.spawn(async move {
+            if let Err(e) = bus.dispatch(envelope(AppQuit {})).await {
+                tracing::error!(error = %e, "the core refused to shut down");
+            }
+        });
+    }
+}
+
+fn envelope(request: impl Into<Command>) -> Envelope {
+    Envelope {
+        request_id: RequestId::new(),
+        caller: Caller::Ui,
+        command: request.into(),
+        confirmed: true,
+    }
+}
+
+fn internal(command: &str) -> CommandError {
+    CommandError::new(ErrorCode::Internal, [("command", command)])
+}
+
+fn decode<R: Request>(reply: Reply) -> Result<R::Output, CommandError> {
+    match reply {
+        Reply::Done(value) => serde_json::from_value(value).map_err(|e| {
+            tracing::error!(command = R::NAME, error = %e, "cannot read the answer of the core");
+            internal(R::NAME)
+        }),
+        Reply::Started(_) => Err(internal(R::NAME)),
+    }
+}
+
+/// What a batch of events means for the interface.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct News {
+    settings_changed: bool,
+    /// Text keys of errors to tell about.
+    errors: Vec<String>,
+}
+
+impl News {
+    fn add(&mut self, event: CoreEvent) {
+        match event {
+            CoreEvent::SettingsChanged { .. } => self.settings_changed = true,
+            CoreEvent::Notification {
+                level: Level::Error,
+                message,
+            } => self.errors.push(message.key),
+            // Operations and quieter notes have no place on screen before M2.
+            CoreEvent::Notification { .. } | CoreEvent::Operation(_) => {}
+        }
+    }
+
+    /// Events were lost: whatever could have changed is read again.
+    fn assume_everything_changed(&mut self) {
+        self.settings_changed = true;
+    }
+}
+
+/// Follows the events of the core for as long as both run.
+pub fn watch(cx: &mut App) {
+    let link = Ui::global(cx).core.clone();
+    let (batches, mut ready) = mpsc::unbounded_channel();
+    link.runtime.spawn(collect(link.bus.subscribe(), batches));
+    cx.spawn(async move |cx| {
+        while let Some(news) = ready.recv().await {
+            cx.update(|cx| tell(news, cx));
+        }
+    })
+    .detach();
+}
+
+async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::UnboundedSender<News>) {
+    loop {
+        let mut news = News::default();
+        match events.recv().await {
+            Ok(event) => news.add(event),
+            Err(RecvError::Lagged(_)) => news.assume_everything_changed(),
+            Err(RecvError::Closed) => return,
+        }
+        tokio::time::sleep(BATCH).await;
+        loop {
+            match events.try_recv() {
+                Ok(event) => news.add(event),
+                Err(TryRecvError::Lagged(_)) => news.assume_everything_changed(),
+                // A closed channel is noticed by the next wait.
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+        if batches.send(news).is_err() {
+            return;
+        }
+    }
+}
+
+fn tell(news: News, cx: &mut App) {
+    if news.settings_changed {
+        let settings = Ui::global(cx).settings.clone();
+        settings.update(cx, SettingsStore::refresh);
+    }
+    for key in news.errors {
+        let text = i18n::text(&key, cx);
+        window::tell_error(&text, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hp_domain::command::system::SystemReport;
+    use hp_domain::command::{BusFuture, OperationOutcome};
+    use hp_domain::error::UserMessage;
+    use hp_domain::id::OperationId;
+
+    use super::*;
+
+    /// A core that behaves in one given way.
+    enum FakeCore {
+        Answers(serde_json::Value),
+        Panics,
+        NeverAnswers,
+    }
+
+    impl CommandBus for FakeCore {
+        #[allow(clippy::panic, reason = "the point of the fake")]
+        fn dispatch(&self, _: Envelope) -> BusFuture<'_, Reply> {
+            Box::pin(async move {
+                match self {
+                    Self::Answers(value) => Ok(Reply::Done(value.clone())),
+                    Self::Panics => panic!("the core fell over"),
+                    Self::NeverAnswers => std::future::pending().await,
+                }
+            })
+        }
+
+        fn wait(&self, _: OperationId, _: Duration) -> BusFuture<'_, OperationOutcome> {
+            Box::pin(std::future::pending())
+        }
+
+        fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+            broadcast::channel(1).1
+        }
+    }
+
+    fn link(core: FakeCore) -> CoreLink {
+        CoreLink::new(Handle::current(), Arc::new(core))
+    }
+
+    #[tokio::test]
+    async fn an_answer_arrives_with_its_type() {
+        let core = link(FakeCore::Answers(serde_json::json!({ "text": "fine" })));
+        assert_eq!(core.call(SystemReport {}).await.unwrap().text, "fine");
+    }
+
+    #[tokio::test]
+    async fn a_panic_or_nonsense_in_the_core_becomes_an_error() {
+        for core in [FakeCore::Panics, FakeCore::Answers(serde_json::json!(5))] {
+            let error = link(core).call(SystemReport {}).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Internal);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_core_is_not_waited_for_longer_than_ten_seconds() {
+        let started = tokio::time::Instant::now();
+        let core = link(FakeCore::NeverAnswers);
+        let error = core.call(SystemReport {}).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Timeout);
+        assert_eq!(started.elapsed().as_secs(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_of_events_becomes_one_piece_of_news() {
+        let (events, received) = broadcast::channel(1000);
+        let (batches, mut ready) = mpsc::unbounded_channel();
+        tokio::spawn(collect(received, batches));
+        for revision in 0..500 {
+            events
+                .send(CoreEvent::SettingsChanged { revision })
+                .unwrap();
+        }
+        assert!(ready.recv().await.unwrap().settings_changed);
+        tokio::time::sleep(BATCH * 3).await;
+        assert!(ready.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lost_events_count_as_changes_of_everything() {
+        let (events, received) = broadcast::channel(2);
+        for _ in 0..10 {
+            events
+                .send(CoreEvent::Notification {
+                    level: Level::Info,
+                    message: UserMessage {
+                        key: "x".to_owned(),
+                        args: std::collections::BTreeMap::new(),
+                    },
+                })
+                .unwrap();
+        }
+        let (batches, mut ready) = mpsc::unbounded_channel();
+        tokio::spawn(collect(received, batches));
+        assert!(ready.recv().await.unwrap().settings_changed);
+    }
+}

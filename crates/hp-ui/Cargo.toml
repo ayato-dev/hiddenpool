@@ -14,5 +14,8 @@ test-support = ["gpui-kit/test-support"]
 
 # The window exists on Windows only until stage 2 (main document §17), and GPUI needs
 # system libraries on Linux, so other systems build this crate empty.
+[dependencies]
+sha2 = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 gpui-kit = { workspace = true }

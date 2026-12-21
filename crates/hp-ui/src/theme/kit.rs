@@ -1,26 +1,27 @@
-//! Our tokens in the terms of the gpui-kit theme, so its components look like ours.
+//! Our tokens in the terms of the gpui-kit theme, for the parts of the interface the kit draws
+//! itself: text fields, the command palette, menus, tooltips, dialogs and toasts.
 
 use gpui_kit::component::{Theme, ThemeMode as KitMode};
-use gpui_kit::{Anchor, px};
+use gpui_kit::{Anchor, Hsla, px};
 
-use super::{MONO_FONT, SANS_FONT, ThemeMode, Tokens};
+use super::{MONO_FONT, ThemeMode, Tokens, UI_FONT};
 use crate::metrics;
 
 pub(super) fn mode(mode: ThemeMode) -> KitMode {
     match mode {
-        ThemeMode::Day => KitMode::Light,
-        ThemeMode::Night => KitMode::Dark,
+        ThemeMode::Light => KitMode::Light,
+        ThemeMode::Dark => KitMode::Dark,
     }
 }
 
-/// Sets every colour a component of this program may read.
 pub(super) fn project(t: &Tokens, theme: &mut Theme) {
-    theme.font_family = SANS_FONT.into();
+    theme.font_family = UI_FONT.into();
     theme.mono_font_family = MONO_FONT.into();
     theme.font_size = px(15.);
     theme.mono_font_size = px(14.);
-    theme.radius = metrics::RADIUS;
-    theme.radius_lg = metrics::RADIUS_LARGE;
+    theme.radius = px(0.);
+    theme.radius_lg = px(0.);
+    theme.shadow = false;
     theme.focus_ring = true;
 
     let toasts = &mut theme.notification;
@@ -33,52 +34,37 @@ pub(super) fn project(t: &Tokens, theme: &mut Theme) {
     let c = &mut theme.colors;
     c.background = t.bg.page;
     c.foreground = t.text.primary;
-    c.border = t.line.rope;
+    c.border = t.line.cell;
     c.input = t.line.control;
     c.ring = t.line.focus;
     c.caret = t.text.primary;
-    c.selection = t.accent.fill.opacity(0.28);
-    c.muted = t.bg.field;
+    c.selection = t.accent.fill.opacity(0.45);
+    c.muted = t.bg.hover;
     c.muted_foreground = t.text.tertiary;
-    c.link = t.accent.fill;
-    c.link_hover = t.accent.fill;
-    c.link_active = t.accent.fill;
 
     c.primary = t.accent.fill;
-    c.primary_hover = t.accent.fill_hover;
-    c.primary_active = t.accent.fill_pressed;
-    c.primary_foreground = t.text.on_accent;
-    c.button_primary = t.accent.fill;
-    c.button_primary_hover = t.accent.fill_hover;
-    c.button_primary_active = t.accent.fill_pressed;
-    c.button_primary_foreground = t.text.on_accent;
-
-    c.secondary = t.bg.raised;
+    c.primary_hover = t.accent.fill;
+    c.primary_active = t.accent.pressed;
+    c.primary_foreground = t.accent.on;
+    c.secondary = t.bg.cell;
     c.secondary_hover = t.bg.hover;
     c.secondary_active = t.bg.pressed;
     c.secondary_foreground = t.text.primary;
-    c.button = t.bg.raised;
-    c.button_hover = t.bg.hover;
-    c.button_active = t.bg.pressed;
-    c.button_foreground = t.text.primary;
-    c.accent = t.bg.hover;
-    c.accent_foreground = t.text.primary;
-
+    c.accent = t.accent.fill;
+    c.accent_foreground = t.accent.on;
     c.danger = t.signal.fg;
-    c.danger_foreground = t.bg.raised;
+    c.danger_foreground = t.bg.page;
 
-    c.popover = t.bg.raised;
+    c.popover = t.bg.cell;
     c.popover_foreground = t.text.primary;
     c.overlay = t.bg.scrim;
-    c.window_border = t.line.rope;
+    c.window_border = t.line.cell;
 
-    c.list = t.bg.raised;
+    c.list = t.bg.cell;
     c.list_hover = t.bg.hover;
-    c.list_active = t.water.back;
-    c.list_active_border = t.line.focus;
+    c.list_active = t.accent.fill;
+    c.list_active_border = Hsla::transparent_black();
 
-    c.switch = t.line.control;
-    c.switch_thumb = t.text.on_accent;
     c.scrollbar_thumb = t.line.control.opacity(0.5);
     c.scrollbar_thumb_hover = t.line.control;
 }

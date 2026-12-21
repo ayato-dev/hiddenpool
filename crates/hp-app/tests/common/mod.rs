@@ -13,8 +13,8 @@ use hp_platform::test_support::{self, RunOutput, Spawned};
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
-/// No modal message boxes while a test runs.
-const ENV: &[(&str, &str)] = &[("HIDDENPOOL_NO_MSGBOX", "1")];
+/// Nothing on the screen while a test runs: no message boxes, no window, no tray icon.
+const ENV: &[(&str, &str)] = &[("HIDDENPOOL_HEADLESS", "1")];
 
 fn exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_hiddenpool"))
@@ -24,6 +24,12 @@ pub fn run_hiddenpool(args: &[&str]) -> RunOutput {
     test_support::run(&exe(), args, ENV, RUN_TIMEOUT).unwrap()
 }
 
+/// The program for terminals.
+pub fn run_console(args: &[&str]) -> RunOutput {
+    let console = Path::new(env!("CARGO_BIN_EXE_hiddenpool-console"));
+    test_support::run(console, args, ENV, RUN_TIMEOUT).unwrap()
+}
+
 /// A running application on a data folder; killed when dropped.
 pub struct App {
     process: Spawned,
@@ -31,9 +37,14 @@ pub struct App {
 }
 
 pub fn start_hiddenpool_background(dir: &Path) -> App {
+    start_hiddenpool(dir, &["--background"])
+}
+
+/// Starts the program and waits until it answers.
+pub fn start_hiddenpool(dir: &Path, args: &[&str]) -> App {
     let dir_text = dir.to_str().unwrap();
-    let process =
-        test_support::spawn(&exe(), &["--data-dir", dir_text, "--background"], ENV).unwrap();
+    let args = [&["--data-dir", dir_text], args].concat();
+    let process = test_support::spawn(&exe(), &args, ENV).unwrap();
     let mut app = App {
         process,
         dir: dir.to_path_buf(),

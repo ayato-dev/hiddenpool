@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use hp_domain::clock::format_utc_date;
 use hp_domain::command::app::AutostartView;
 use hp_domain::command::settings::GeneralSettingsView;
 use hp_domain::command::system::{FolderKind, FolderUsage};
@@ -21,11 +22,26 @@ pub struct AppEnv {
     pub version: &'static str,
     /// Empty when the build does not know it.
     pub commit: &'static str,
-    /// `YYYY-MM-DD`, empty when the build does not know it.
-    pub build_date: &'static str,
+    /// Unix milliseconds, if the build knows them.
+    pub built_at: Option<i64>,
 }
 
 impl AppEnv {
+    /// `0.1.0, 3f6691e, 2026-12-22`, as far as the build knows.
+    #[must_use]
+    pub fn full_version(&self) -> String {
+        let commit = (!self.commit.is_empty()).then(|| self.commit.to_owned());
+        [
+            Some(self.version.to_owned()),
+            commit,
+            self.built_at.map(format_utc_date),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+
     /// The command Windows runs at sign-in; `None` in portable mode, which leaves no traces in
     /// the system (08 §1.4).
     fn autostart_command(&self) -> Option<String> {
@@ -64,16 +80,13 @@ impl AppEnv {
 
     /// The text for a bug report. Paths under the home folder lose the name of the person.
     pub(crate) fn report(&self, settings: &GeneralSettingsView) -> String {
-        let known = |value: &str| if value.is_empty() { "unknown" } else { value }.to_owned();
         let corrections: Vec<String> = settings
             .corrections
             .iter()
             .map(|fix| format!("{} = {}", fix.key, fix.value))
             .collect();
         let rows = [
-            ("HiddenPool", self.version.to_owned()),
-            ("Commit", known(self.commit)),
-            ("Built", known(self.build_date)),
+            ("HiddenPool", self.full_version()),
             ("System", hp_platform::os::description()),
             ("Mode", format!("{:?}", self.roots.mode)),
             ("Data folder", without_user_name(&self.roots.data)),
@@ -81,7 +94,7 @@ impl AppEnv {
             ("Corrected settings", or_none(&corrections.join(", "))),
             (
                 "Last crash report",
-                or_none(&last_file_name(&self.roots.crash_reports()).unwrap_or_default()),
+                or_none(&last_report(&self.roots.crash_reports()).unwrap_or_default()),
             ),
         ];
         rows.iter().fold(String::new(), |mut text, (name, value)| {
@@ -129,11 +142,13 @@ fn without_user_name(path: &Path) -> String {
 }
 
 /// Report names start with the time, so the last name is the latest report.
-fn last_file_name(dir: &Path) -> Option<String> {
+fn last_report(dir: &Path) -> Option<String> {
     std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|x| x == "txt"))
+        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
         .max()
 }
 

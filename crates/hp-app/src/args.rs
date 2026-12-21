@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 #[command(name = "hiddenpool", version, about = "HiddenPool")]
 pub struct Args {
-    /// Start without a window. This version has no window, so it is always on.
+    /// Start next to the clock, without opening the window.
     #[arg(long)]
     pub background: bool,
 

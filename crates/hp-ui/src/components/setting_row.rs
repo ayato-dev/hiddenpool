@@ -1,20 +1,17 @@
-//! One setting in one line: an icon, a name with a plain explanation, and the control
-//! (07 §8.1).
+//! One setting: a row from edge to edge with an icon, a name and the control (07 §8.1).
 
-use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled as _, Window,
     div, px,
 };
 
-use crate::assets::icon;
-use crate::{TextRole, TextStyled as _, metrics, tokens};
+use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
 
-/// The line under the name of a setting.
+/// The second line of a setting. Most settings have none: their name says it all.
 #[derive(Debug, Clone)]
-pub enum Explanation {
-    /// What the setting does.
+pub enum Note {
+    /// What cannot be guessed from the name.
     Plain(SharedString),
     /// A value to read, such as a path or a version.
     Data(SharedString),
@@ -24,33 +21,30 @@ pub enum Explanation {
 
 #[derive(IntoElement)]
 pub struct SettingRow {
-    icon: IconName,
+    icon: Icon,
     title: SharedString,
-    explanation: Explanation,
-    found: bool,
+    note: Option<Note>,
     control: Vec<AnyElement>,
 }
 
 impl SettingRow {
-    pub fn new(icon: IconName, title: impl Into<SharedString>, explanation: Explanation) -> Self {
+    pub fn new(icon: Icon, title: impl Into<SharedString>) -> Self {
         Self {
             icon,
             title: title.into(),
-            explanation,
-            found: false,
+            note: None,
             control: Vec::new(),
         }
     }
 
-    /// Marks a row the search has found.
     #[must_use]
-    pub fn found(mut self, found: bool) -> Self {
-        self.found = found;
+    pub fn note(mut self, note: Option<Note>) -> Self {
+        self.note = note;
         self
     }
 }
 
-/// Children are the control on the right.
+/// Children are the control on the right. They stretch to the height of the row.
 impl ParentElement for SettingRow {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.control.extend(elements);
@@ -60,31 +54,42 @@ impl ParentElement for SettingRow {
 impl RenderOnce for SettingRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
-        let (text, color, role) = match self.explanation {
-            Explanation::Plain(text) => (text, t.text.tertiary, TextRole::Small),
-            Explanation::Data(text) => (text, t.text.secondary, TextRole::Mono),
-            Explanation::Problem(text) => (text, t.signal.fg, TextRole::Small),
-        };
+        let note = self.note.map(|note| match note {
+            Note::Plain(text) => (text, t.text.tertiary, TextRole::Small),
+            Note::Data(text) => (text, t.text.secondary, TextRole::Mono),
+            Note::Problem(text) => (text, t.signal.fg, TextRole::Small),
+        });
         div()
             .flex()
-            .items_center()
-            .gap(px(16.))
-            .py(px(16.))
-            .when(self.found, |this| {
-                this.px(px(12.)).mx(px(-12.)).bg(t.water.back)
-            })
-            .child(icon(self.icon, metrics::ICON_LARGE, t.text.secondary))
+            .min_h(metrics::ROW)
+            .border_b_1()
+            .border_color(t.line.cell)
+            .text_color(t.text.primary)
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
+                    .items_center()
+                    .gap(px(18.))
+                    .px(metrics::CELL)
+                    .py(px(10.))
+                    .child(PixelIcon::new(self.icon, metrics::ICON))
                     .child(
                         div()
-                            .text_role(TextRole::BodyStrong)
-                            .text_color(t.text.primary)
-                            .child(self.title),
-                    )
-                    .child(div().text_role(role).text_color(color).child(text)),
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_role(TextRole::Name).child(self.title))
+                            .when_some(note, |this, (text, color, role)| {
+                                this.child(
+                                    div()
+                                        .mt(px(2.))
+                                        .text_role(role)
+                                        .text_color(color)
+                                        .child(text),
+                                )
+                            }),
+                    ),
             )
             .children(self.control)
     }

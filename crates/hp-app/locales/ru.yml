@@ -1,0 +1,128 @@
+_version: 1
+
+section:
+  profiles: "Профили"
+  routes: "Прокси"
+  extensions: "Расширения"
+  engines: "Браузеры"
+  agents: "Агенты"
+  settings: "Настройки"
+  region: "Разделы"
+
+empty:
+  profiles: "Здесь будут ваши профили"
+  routes: "Здесь будут ваши прокси"
+  extensions: "Здесь будут расширения"
+  engines: "Здесь будут браузеры"
+  agents: "Здесь будут ИИ-агенты"
+  hint: "Раздел ещё строится."
+
+window:
+  title: "HiddenPool: %{section}"
+  minimize: "Свернуть"
+  maximize: "Развернуть"
+  restore: "Вернуть размер"
+  close: "Закрыть"
+
+settings:
+  look: "Вид и звук"
+  work: "Запуск"
+  storage: "Хранилище"
+  diagnostics: "Диагностика"
+  about: "О программе"
+  sections: "Разделы настроек"
+  search: "Найти"
+  nothing_found: "Ничего не нашлось"
+  theme:
+    title: "Тема"
+    light: "Светлая"
+    dark: "Тёмная"
+    system: "Как в Windows"
+  language:
+    title: "Язык"
+    system: "Как в Windows"
+    ru: "Русский"
+    en: "English"
+  sounds:
+    title: "Звуки"
+  autostart:
+    title: "Запускать вместе с Windows"
+  closing:
+    title: "Когда закрываю окно"
+    ask: "Спросить"
+    keep: "Работать дальше"
+    quit: "Выключить"
+    no_tray: "Значок рядом с часами недоступен, поэтому программа выключится."
+  shortcuts:
+    title: "Сочетания клавиш"
+    show: "Показать"
+  folder:
+    data: "Настройки и база"
+    profiles: "Профили"
+    components: "Браузеры и программы"
+    open: "Открыть"
+    counting: "Считаем…"
+  verbose_log:
+    title: "Подробный журнал"
+    hint: "Включите, если просят прислать диагностику."
+  logs:
+    title: "Папка журналов"
+  report:
+    title: "Сведения для поддержки"
+    copy: "Скопировать"
+    copied: "Сведения скопированы"
+  version:
+    title: "HiddenPool"
+  license:
+    title: "Лицензия"
+
+closing:
+  title: "Что делать дальше?"
+  keep: "Работать дальше"
+  quit: "Выключить"
+
+palette:
+  name: "Команды"
+  placeholder: "Что сделать?"
+  nothing: "Ничего не нашлось"
+  go_to: "Перейти"
+  actions: "Сделать"
+  switch_theme: "Сменить тему"
+  copy_report: "Скопировать сведения для поддержки"
+
+shortcuts:
+  title: "Сочетания клавиш"
+  palette: "Найти команду"
+  search: "Поиск на странице"
+  region: "Перейти между полосой и страницей"
+  help: "Этот список"
+  quit: "Выключить HiddenPool"
+
+tray:
+  open: "Открыть HiddenPool"
+  quit: "Выключить"
+
+notice:
+  ok: "Понятно"
+  settings_damaged: "Настройки не прочитались, поэтому они стали обычными. Старый файл: %{path}"
+  log_failed: "Журнал не записывается: файл не открылся."
+  crashed: "В прошлый раз HiddenPool закрылся из-за ошибки."
+  corrected: "Исправлено на %{value}"
+
+unit:
+  bytes: "%{count} Б"
+  kilobytes: "%{count} КБ"
+  megabytes: "%{count} МБ"
+  gigabytes: "%{count} ГБ"
+
+errors:
+  VALIDATION_ERROR: "Такое значение не подходит."
+  BUSY: "HiddenPool занят. Попробуйте ещё раз."
+  QUEUE_FULL: "Слишком много дел сразу. Подождите немного."
+  CANCELLED: "Отменено."
+  TIMEOUT: "Не дождались ответа. Попробуйте ещё раз."
+  STORAGE_ERROR: "Не получилось сохранить."
+  DISK_FULL: "На диске закончилось место."
+  CONFIRMATION_REQUIRED: "Нужно подтверждение."
+  APP_NOT_RUNNING: "HiddenPool не запущен."
+  INTERNAL: "Что-то сломалось внутри. Подробности в журнале."

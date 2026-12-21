@@ -32,6 +32,7 @@ struct Inner {
     readers: Arc<ReadPool>,
     events: broadcast::Sender<StoreEvent>,
     clock: Arc<dyn Clock>,
+    #[cfg(any(test, feature = "test-support"))]
     stats: Arc<WriterStats>,
     writer: Mutex<Option<JoinHandle<()>>>,
 }
@@ -77,6 +78,7 @@ impl Store {
                 readers,
                 events,
                 clock,
+                #[cfg(any(test, feature = "test-support"))]
                 stats,
                 writer: Mutex::new(Some(writer)),
             }),

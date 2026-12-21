@@ -1,4 +1,5 @@
-//! The colours of both themes (07 §16.1–16.4). The only place colours are written down.
+//! The colours of both themes (07 §16.1–16.4). The only place colours are written down, apart
+//! from the coats of the beasts.
 
 use std::sync::LazyLock;
 
@@ -6,27 +7,17 @@ use gpui_kit::{Hsla, rgb, rgba};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Surfaces {
-    /// The side menu.
-    pub side: Hsla,
+    /// The bar with the sections of the program.
+    pub bar: Hsla,
     pub page: Hsla,
-    /// The right panel, secondary buttons and everything that floats.
-    pub raised: Hsla,
-    pub field: Hsla,
-    /// The current item of the side menu.
-    pub selected: Hsla,
+    /// Side panels and everything that floats.
+    pub cell: Hsla,
     pub hover: Hsla,
     pub pressed: Hsla,
+    /// The chosen tab and solid buttons.
+    pub inverse: Hsla,
     /// Behind a modal dialog.
     pub scrim: Hsla,
-}
-
-/// What HiddenPool is about: water is where something works.
-#[derive(Debug, Clone, Copy)]
-pub struct WaterColors {
-    /// The far wave, a working lane, the chosen answer.
-    pub back: Hsla,
-    /// The near wave at the bottom of the window.
-    pub front: Hsla,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -34,27 +25,27 @@ pub struct Texts {
     pub primary: Hsla,
     pub secondary: Hsla,
     pub tertiary: Hsla,
-    pub on_accent: Hsla,
+    pub on_inverse: Hsla,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Lines {
-    /// The floats between rows and the edges of secondary buttons.
-    pub rope: Hsla,
-    /// Edges a person looks for: fields, switches, radio buttons.
+    /// Between cells.
+    pub cell: Hsla,
+    /// Edges a person looks for, such as a switch that is off.
     pub control: Hsla,
     pub focus: Hsla,
 }
 
-/// The one colour of actions and of what is on.
+/// Yellow: the one thing to press.
 #[derive(Debug, Clone, Copy)]
-pub struct Accents {
+pub struct Accent {
     pub fill: Hsla,
-    pub fill_hover: Hsla,
-    pub fill_pressed: Hsla,
+    pub pressed: Hsla,
+    pub on: Hsla,
 }
 
-/// The buoy: something went wrong or waits for the person.
+/// Something went wrong or waits for the person.
 #[derive(Debug, Clone, Copy)]
 pub struct Signal {
     pub fg: Hsla,
@@ -64,13 +55,11 @@ pub struct Signal {
 #[derive(Debug, Clone, Copy)]
 pub struct Tokens {
     pub bg: Surfaces,
-    pub water: WaterColors,
     pub text: Texts,
     pub line: Lines,
-    pub accent: Accents,
+    pub accent: Accent,
     pub signal: Signal,
-    /// The sun of the day theme and the moon of the night one, in the pictures of the themes.
-    pub sky_light: Hsla,
+    pub beast_mask: Hsla,
 }
 
 fn hex(value: u32) -> Hsla {
@@ -82,78 +71,68 @@ fn hexa(value: u32) -> Hsla {
     rgba(value).into()
 }
 
-pub(super) static DAY: LazyLock<Tokens> = LazyLock::new(|| Tokens {
+fn yellow() -> Accent {
+    Accent {
+        fill: hex(0xFF_D21F),
+        pressed: hex(0xF0_C000),
+        on: hex(0x13_1313),
+    }
+}
+
+pub(super) static LIGHT: LazyLock<Tokens> = LazyLock::new(|| Tokens {
     bg: Surfaces {
-        side: hex(0xD5_EAF1),
-        page: hex(0xF5_F9FB),
-        raised: hex(0xFF_FFFF),
-        field: hex(0xFF_FFFF),
-        selected: hex(0xFD_FEFE),
-        hover: hex(0xE7_F1F5),
-        pressed: hex(0xD8_E8EE),
-        scrim: hexa(0x0A28_3661),
-    },
-    water: WaterColors {
-        back: hex(0xC4_E4EE),
-        front: hex(0xA9_D6E4),
+        bar: hex(0xEC_EDEA),
+        page: hex(0xFF_FFFF),
+        cell: hex(0xF6_F7F5),
+        hover: hex(0xF1_F2EF),
+        pressed: hex(0xE3_E4E0),
+        inverse: hex(0x13_1313),
+        scrim: hexa(0x1313_1373),
     },
     text: Texts {
-        primary: hex(0x0F_2F3D),
-        secondary: hex(0x3B_5866),
-        tertiary: hex(0x44_6070),
-        on_accent: hex(0xF4_FAFC),
+        primary: hex(0x13_1313),
+        secondary: hex(0x54_554F),
+        tertiary: hex(0x64_655F),
+        on_inverse: hex(0xFF_FFFF),
     },
     line: Lines {
-        rope: hex(0xB9_D0DA),
-        control: hex(0x57_747F),
-        focus: hex(0x0B_5F7E),
+        cell: hex(0xDC_DDD8),
+        control: hex(0x6B_6C66),
+        focus: hex(0x22_57E7),
     },
-    accent: Accents {
-        fill: hex(0x0B_5F7E),
-        fill_hover: hex(0x0A_5470),
-        fill_pressed: hex(0x08_4860),
-    },
+    accent: yellow(),
     signal: Signal {
-        fg: hex(0xB2_3716),
-        bg: hex(0xFC_E3DB),
+        fg: hex(0xC0_2C19),
+        bg: hex(0xFB_E2DC),
     },
-    sky_light: hex(0xE9_A400),
+    beast_mask: hex(0x13_1313),
 });
 
-pub(super) static NIGHT: LazyLock<Tokens> = LazyLock::new(|| Tokens {
+pub(super) static DARK: LazyLock<Tokens> = LazyLock::new(|| Tokens {
     bg: Surfaces {
-        side: hex(0x0B_2430),
-        page: hex(0x0F_2C39),
-        raised: hex(0x17_3B4A),
-        field: hex(0x0B_2430),
-        selected: hex(0x17_404F),
-        hover: hex(0x16_3746),
-        pressed: hex(0x1D_4454),
-        scrim: hexa(0x030E_1499),
-    },
-    water: WaterColors {
-        back: hex(0x17_586F),
-        front: hex(0x1F_6E89),
+        bar: hex(0x1A_1A19),
+        page: hex(0x11_1111),
+        cell: hex(0x19_1918),
+        hover: hex(0x20_201F),
+        pressed: hex(0x2B_2B29),
+        inverse: hex(0xF5_F5F1),
+        scrim: hexa(0x0505_059E),
     },
     text: Texts {
-        primary: hex(0xE4_F2F6),
-        secondary: hex(0xB8_D2DB),
-        tertiary: hex(0xB0_CBD5),
-        on_accent: hex(0x08_222D),
+        primary: hex(0xF5_F5F1),
+        secondary: hex(0xBB_BCB5),
+        tertiary: hex(0x9C_9D95),
+        on_inverse: hex(0x13_1313),
     },
     line: Lines {
-        rope: hex(0x28_505F),
-        control: hex(0x8F_B4C1),
-        focus: hex(0x8F_D3E8),
+        cell: hex(0x2E_2E2C),
+        control: hex(0x96_978F),
+        focus: hex(0x82_A6FF),
     },
-    accent: Accents {
-        fill: hex(0x8F_D3E8),
-        fill_hover: hex(0xA3_DCED),
-        fill_pressed: hex(0x7C_C4DA),
-    },
+    accent: yellow(),
     signal: Signal {
-        fg: hex(0xFF_B9A3),
-        bg: hex(0x4A_2A22),
+        fg: hex(0xFF_8A73),
+        bg: hex(0x45_211A),
     },
-    sky_light: hex(0xF3_C64B),
+    beast_mask: hex(0xF5_F5F1),
 });

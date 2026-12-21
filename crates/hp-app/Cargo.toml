@@ -9,9 +9,25 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[lib]
+name = "hp_app"
+
 [[bin]]
 name = "hiddenpool"
 path = "src/main.rs"
+
+# The program for terminals; the installer ships it as `hiddenpool.com` (01 §7.8).
+[[bin]]
+name = "hiddenpool-console"
+path = "src/bin/console.rs"
+
+[features]
+# rendering the window into pictures and driving it from tests
+test-support = ["hp-ui/test-support", "gpui-kit/test-support", "hp-platform/test-support"]
+
+[[example]]
+name = "shots"
+required-features = ["test-support"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -22,14 +38,23 @@ hp-domain = { workspace = true }
 hp-ipc = { workspace = true }
 hp-platform = { workspace = true }
 hp-store = { workspace = true }
+rust-i18n = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+# The window exists on Windows only until stage 2.
+[target.'cfg(windows)'.dependencies]
+gpui-kit = { workspace = true }
+hp-ui = { workspace = true }
+tray-icon = { workspace = true }
+
 [dev-dependencies]
+rust-i18n-support = { workspace = true }
 hp-core = { workspace = true, features = ["test-support"] }
 hp-platform = { workspace = true, features = ["test-support"] }
 serde_json = { workspace = true }

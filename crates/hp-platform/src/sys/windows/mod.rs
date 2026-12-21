@@ -34,7 +34,11 @@ pub(crate) fn os_error(call: &'static str, error: &::windows::core::Error) -> Pl
 }
 
 fn wide(text: &str) -> Vec<u16> {
-    OsStr::new(text).encode_wide().chain(Some(0)).collect()
+    wide_os(OsStr::new(text))
+}
+
+fn wide_os(text: &OsStr) -> Vec<u16> {
+    text.encode_wide().chain(Some(0)).collect()
 }
 
 /// Whether the path is on a network drive. Paths without a drive letter report `false`; UNC

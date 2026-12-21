@@ -190,14 +190,26 @@ pub enum LogLevel {
     Trace,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
     pub language: Language,
     pub theme: Theme,
+    pub sounds: bool,
     /// Where the window was last on each monitor, the most recent first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<WindowPlacement>,
+}
+
+impl Default for UiSettings {
+    fn default() -> Self {
+        Self {
+            language: Language::System,
+            theme: Theme::System,
+            sounds: true,
+            windows: Vec::new(),
+        }
+    }
 }
 
 /// Where the main window was on one monitor, in logical pixels.

@@ -1,0 +1,128 @@
+_version: 1
+
+section:
+  profiles: "Profiles"
+  routes: "Proxies"
+  extensions: "Extensions"
+  engines: "Browsers"
+  agents: "Agents"
+  settings: "Settings"
+  region: "Sections"
+
+empty:
+  profiles: "Your profiles will live here"
+  routes: "Your proxies will live here"
+  extensions: "Extensions will live here"
+  engines: "Browsers will live here"
+  agents: "AI agents will live here"
+  hint: "This section is still being built."
+
+window:
+  title: "HiddenPool: %{section}"
+  minimize: "Minimize"
+  maximize: "Maximize"
+  restore: "Restore"
+  close: "Close"
+
+settings:
+  look: "Look and sound"
+  work: "Startup"
+  storage: "Storage"
+  diagnostics: "Diagnostics"
+  about: "About"
+  sections: "Settings sections"
+  search: "Find"
+  nothing_found: "Nothing found"
+  theme:
+    title: "Theme"
+    light: "Light"
+    dark: "Dark"
+    system: "Same as Windows"
+  language:
+    title: "Language"
+    system: "Same as Windows"
+    ru: "Русский"
+    en: "English"
+  sounds:
+    title: "Sounds"
+  autostart:
+    title: "Start with Windows"
+  closing:
+    title: "When I close the window"
+    ask: "Ask me"
+    keep: "Keep working"
+    quit: "Turn off"
+    no_tray: "The icon next to the clock is unavailable, so the program will turn off."
+  shortcuts:
+    title: "Keyboard shortcuts"
+    show: "Show"
+  folder:
+    data: "Settings and database"
+    profiles: "Profiles"
+    components: "Browsers and tools"
+    open: "Open"
+    counting: "Counting…"
+  verbose_log:
+    title: "Detailed log"
+    hint: "Turn it on if you are asked to send diagnostics."
+  logs:
+    title: "Log folder"
+  report:
+    title: "Details for support"
+    copy: "Copy"
+    copied: "Details copied"
+  version:
+    title: "HiddenPool"
+  license:
+    title: "License"
+
+closing:
+  title: "What should happen next?"
+  keep: "Keep working"
+  quit: "Turn off"
+
+palette:
+  name: "Commands"
+  placeholder: "What do you want to do?"
+  nothing: "Nothing found"
+  go_to: "Go to"
+  actions: "Do"
+  switch_theme: "Switch theme"
+  copy_report: "Copy details for support"
+
+shortcuts:
+  title: "Keyboard shortcuts"
+  palette: "Find a command"
+  search: "Search the page"
+  region: "Move between the bar and the page"
+  help: "This list"
+  quit: "Turn off HiddenPool"
+
+tray:
+  open: "Open HiddenPool"
+  quit: "Turn off"
+
+notice:
+  ok: "Got it"
+  settings_damaged: "The settings could not be read, so they are back to normal. The old file: %{path}"
+  log_failed: "The log is not being written: its file did not open."
+  crashed: "HiddenPool closed because of an error last time."
+  corrected: "Corrected to %{value}"
+
+unit:
+  bytes: "%{count} B"
+  kilobytes: "%{count} KB"
+  megabytes: "%{count} MB"
+  gigabytes: "%{count} GB"
+
+errors:
+  VALIDATION_ERROR: "This value does not fit."
+  BUSY: "HiddenPool is busy. Try again."
+  QUEUE_FULL: "Too many things at once. Wait a moment."
+  CANCELLED: "Cancelled."
+  TIMEOUT: "No answer came. Try again."
+  STORAGE_ERROR: "It could not be saved."
+  DISK_FULL: "The disk is full."
+  CONFIRMATION_REQUIRED: "This needs a confirmation."
+  APP_NOT_RUNNING: "HiddenPool is not running."
+  INTERNAL: "Something broke inside. See the log for details."

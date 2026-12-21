@@ -176,6 +176,7 @@ impl SettingsScreen {
         let answer = Ui::global(cx).core.call(request);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
+            // The page goes with the window; then nobody waits for the answer.
             let _ = this.update(cx, |this, cx| this.accept_autostart(answer, cx));
         })
         .detach();

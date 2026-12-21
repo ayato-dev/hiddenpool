@@ -25,7 +25,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
-use crate::args::{Args, Command as Subcommand};
+use crate::args::Args;
 use crate::locale::Locale;
 use crate::logging::LevelControl;
 use crate::output::err;
@@ -82,7 +82,7 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<(), StartError> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     crash::install(roots.crash_reports(), VERSION, Arc::clone(&clock));
     #[cfg(debug_assertions)]
-    if matches!(args.command, Some(Subcommand::DebugPanic)) {
+    if matches!(args.command, Some(crate::args::Command::DebugPanic)) {
         debug_panic();
     }
 

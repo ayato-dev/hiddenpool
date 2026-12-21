@@ -19,3 +19,6 @@ sha2 = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 gpui-kit = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+image = { workspace = true }

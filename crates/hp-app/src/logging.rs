@@ -65,6 +65,8 @@ fn build(
     logs_dir: &Path,
     filter: EnvFilter,
 ) -> anyhow::Result<(impl Subscriber + Send + Sync, WorkerGuard, FilterHandle)> {
+    // The library looks for old files before it creates the folder, and complains on stderr.
+    std::fs::create_dir_all(logs_dir)?;
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(FILE_PREFIX)

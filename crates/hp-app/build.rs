@@ -1,5 +1,6 @@
-//! Tells the program which commit it was built from and when (08 §11.1). Nothing here depends
-//! on the clock or starts a process, so equal sources give equal builds.
+//! Tells the program which commit it was built from and when, and gives it its icon, name and
+//! version for Windows (08 §6.6). Nothing here depends on the clock, so equal sources give equal
+//! builds.
 
 use std::path::Path;
 
@@ -14,6 +15,27 @@ fn main() {
     println!("cargo:rustc-env=HP_COMMIT={short}");
     let epoch = std::env::var("SOURCE_DATE_EPOCH").unwrap_or_default();
     println!("cargo:rustc-env=HP_BUILD_EPOCH={epoch}");
+    describe_to_windows();
+}
+
+fn describe_to_windows() {
+    for file in ["rc", "ico"] {
+        println!("cargo:rerun-if-changed=resources/hiddenpool.{file}");
+    }
+    let [major, minor, patch] = [
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+    ];
+    let macros = [
+        format!("VERSION_NUMBERS={major},{minor},{patch},0"),
+        format!("VERSION_TEXT=\"{}\"", env!("CARGO_PKG_VERSION")),
+    ];
+    if let Err(e) = embed_resource::compile("resources/hiddenpool.rc", &macros).manifest_optional()
+    {
+        // The build goes on: only the looks in Windows suffer.
+        println!("cargo:warning=no icon and version in the program: {e}");
+    }
 }
 
 /// The commit `HEAD` points at, read from the files of git.

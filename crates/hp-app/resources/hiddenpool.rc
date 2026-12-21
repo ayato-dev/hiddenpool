@@ -1,0 +1,29 @@
+// What Windows shows about the program: its icon, name and version. GPUI takes the icon of the
+// window from resource 1 and brings the manifest itself. `build.rs` passes VERSION_NUMBERS and VERSION_TEXT.
+#pragma code_page(65001)
+
+1 ICON "hiddenpool.ico"
+
+1 VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "HiddenPool contributors"
+            VALUE "FileDescription", "HiddenPool"
+            VALUE "FileVersion", VERSION_TEXT
+            VALUE "LegalCopyright", "HiddenPool contributors, MIT OR Apache-2.0"
+            VALUE "ProductName", "HiddenPool"
+            VALUE "ProductVersion", VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

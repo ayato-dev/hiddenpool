@@ -53,6 +53,9 @@ gpui-kit = { workspace = true }
 hp-ui = { workspace = true }
 tray-icon = { workspace = true }
 
+[build-dependencies]
+embed-resource = { workspace = true }
+
 [dev-dependencies]
 hp-core = { workspace = true, features = ["test-support"] }
 hp-platform = { workspace = true, features = ["test-support"] }

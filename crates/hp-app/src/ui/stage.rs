@@ -72,22 +72,22 @@ pub fn show(scene: Scene, cx: &mut App) {
         *open = section;
         cx.notify();
     });
+    if matches!(scene, Scene::Problems) {
+        set_notes(
+            StartupNotes {
+                damaged_settings: Some(r"C:\Data\settings.toml.damaged-20261222".into()),
+                log_failed: true,
+                crashed_last_time: false,
+            },
+            cx,
+        );
+        window::tell_error(&i18n::text("notice.crashed", cx), cx);
+    }
     window::with_window(cx, |window, cx| match scene {
-        Scene::Empty | Scene::Settings(_) => {}
+        Scene::Empty | Scene::Settings(_) | Scene::Problems => {}
         Scene::Palette => palette::show(window, cx),
         Scene::Shortcuts => shortcuts::show(window, cx),
         Scene::CloseQuestion => close_question::ask(window, cx),
-        Scene::Problems => {
-            set_notes(
-                StartupNotes {
-                    damaged_settings: Some(r"C:\Data\settings.toml.damaged-20261222".into()),
-                    log_failed: true,
-                    crashed_last_time: false,
-                },
-                cx,
-            );
-            window::tell_error(&i18n::text("notice.crashed", cx), cx);
-        }
     });
 }
 

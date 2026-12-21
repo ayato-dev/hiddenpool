@@ -75,6 +75,13 @@ pub fn format_utc_compact(unix_ms: i64) -> String {
     )
 }
 
+/// `YYYY-MM-DD` in UTC, for people.
+#[must_use]
+pub fn format_utc_date(unix_ms: i64) -> String {
+    let t = civil_utc(unix_ms);
+    format!("{:04}-{:02}-{:02}", t.year, t.month, t.day)
+}
+
 /// `YYYYMMDD-HHMMSS` in UTC, the stamp of file names such as backup copies.
 #[must_use]
 pub fn format_utc_dashed(unix_ms: i64) -> String {

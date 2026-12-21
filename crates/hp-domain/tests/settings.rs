@@ -1,4 +1,6 @@
-use hp_domain::settings::{DirectPolicy, FileSettings, Settings};
+use hp_domain::settings::{
+    DirectPolicy, FileSettings, MAX_WINDOW_PLACEMENTS, MIN_WINDOW_SIZE, Settings, Theme,
+};
 use serde_json::json;
 
 #[test]
@@ -97,4 +99,47 @@ fn negative_limit_is_clamped_to_the_minimum() {
 fn missing_sections_take_defaults() {
     let f: FileSettings = serde_json::from_value(json!({"format": 1})).unwrap();
     assert_eq!(f, FileSettings::default());
+}
+
+#[test]
+fn sounds_are_on_until_they_are_turned_off() {
+    assert!(FileSettings::default().ui.sounds);
+    let (settings, _) = FileSettings::from_value(json!({ "ui": { "sounds": false } })).unwrap();
+    assert!(!settings.ui.sounds);
+}
+
+fn window(display: &str, width: u32, height: u32) -> serde_json::Value {
+    json!({
+        "display": display, "x": -10, "y": 20,
+        "width": width, "height": height, "maximized": true
+    })
+}
+
+#[test]
+fn window_places_are_read_back_as_written() {
+    let written = json!({ "ui": { "windows": [window("a", 1000, 700), window("b", 1280, 800)] } });
+    let (settings, fixes) = FileSettings::from_value(written.clone()).unwrap();
+    assert!(fixes.is_empty(), "{fixes:?}");
+    let read = serde_json::to_value(&settings).unwrap();
+    assert_eq!(read["ui"]["windows"], written["ui"]["windows"]);
+}
+
+#[test]
+fn damaged_window_places_never_cost_the_file() {
+    let places = [
+        json!(5),
+        json!({ "display": "a" }),
+        window("small", 100, 100),
+    ];
+    let many = (0..12).map(|ix| window(&format!("d{ix}"), 1000, 700));
+    let file = json!({ "ui": { "theme": "dark", "windows": places.into_iter().chain(many).collect::<Vec<_>>() } });
+    let (settings, fixes) = FileSettings::from_value(file).unwrap();
+    assert_eq!(settings.ui.theme, Theme::Dark);
+    assert_eq!(settings.ui.windows.len(), MAX_WINDOW_PLACEMENTS);
+    let first = &settings.ui.windows[0];
+    assert_eq!((first.width, first.height), MIN_WINDOW_SIZE);
+    assert!(fixes.iter().any(|fix| fix.key == "ui.windows"));
+
+    let (settings, fixes) = FileSettings::from_value(json!({ "ui": { "windows": 7 } })).unwrap();
+    assert!(settings.ui.windows.is_empty() && fixes.len() == 1);
 }

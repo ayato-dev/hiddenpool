@@ -6,15 +6,17 @@
 )]
 
 use std::ops::Deref;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hp_core::{Core, CoreDeps, SettingsService, TestHooks};
+use hp_core::{AppEnv, Core, CoreDeps, SettingsService, TestHooks};
 use hp_domain::SystemClock;
 use hp_domain::command::{Caller, Command, CommandBus, Envelope};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
 use hp_domain::settings::{FileSettings, Settings};
+use hp_platform::paths::{AppMode, DataRoots};
 use hp_store::Store;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -45,9 +47,25 @@ pub async fn build_core(hooks: TestHooks) -> TestCore {
         FileSettings::default(),
         Settings::default(),
     );
-    let deps = CoreDeps::new(store.clone(), clock, settings).with_hooks(hooks);
+    let env = portable_env(dir.path());
+    let deps = CoreDeps::new(store.clone(), clock, settings, env).with_hooks(hooks);
     let core = Core::start(deps).unwrap();
     TestCore { core, dir, store }
+}
+
+/// A portable program: the tests must not touch what starts with Windows on this computer.
+pub fn portable_env(data: &Path) -> AppEnv {
+    AppEnv {
+        exe: data.join("hiddenpool.exe"),
+        roots: DataRoots::from(
+            data.to_path_buf(),
+            AppMode::Portable,
+            &FileSettings::default(),
+        ),
+        version: "1.2.3",
+        commit: "abc1234",
+        built_at: Some(1_797_897_600_000),
+    }
 }
 
 pub async fn test_core() -> TestCore {

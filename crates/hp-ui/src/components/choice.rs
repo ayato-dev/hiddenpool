@@ -1,207 +1,156 @@
-//! Radio buttons that are easy to hit: a row with an explanation or a picture (07 §19.2). Put
-//! the answers to one question into gpui-kit's `RadioGroup`, which gives them arrow keys and
-//! one tab stop.
+//! Answers side by side, all in sight: a few words, or a picture above them (07 §8.1).
 
 use std::rc::Rc;
 
-use gpui_kit::base::Radio;
-use gpui_kit::component::ThemeStyled as _;
+use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled as _, Window, div, px,
+    AnyElement, App, Axis, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use super::Action;
+use super::Callback;
+use super::feedback::{Hover, focus_frame, focus_of};
 use crate::{TextRole, TextStyled as _, metrics, tokens};
 
-/// The parts every radio button here shares: the name, the keys and the focus ring.
-fn radio(
-    id: ElementId,
-    name: SharedString,
-    checked: bool,
-    on_choose: Action,
-    window: &mut Window,
-    cx: &mut App,
-) -> Radio {
-    let focus = window
-        .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle())
-        .read(cx)
-        .clone();
-    let show_focus = focus.is_focused(window) && window.last_input_was_keyboard();
-    Radio::new(id)
-        .track_focus(&focus)
-        .checked(checked)
-        .accessibility_label(name)
-        .on_change(move |_, _, window, cx| on_choose(window, cx))
-        .rounded(metrics::RADIUS)
-        .when(show_focus, |this| this.focus_ring_style(window, cx))
-}
-
-/// The round mark of a radio button.
-fn mark(checked: bool, cx: &App) -> Div {
-    let t = tokens(cx);
-    div().flex_none().size(px(20.)).rounded_full().map(|this| {
-        if checked {
-            this.border(px(6.))
-                .border_color(t.accent.fill)
-                .bg(t.text.on_accent)
-        } else {
-            this.border_1().border_color(t.line.control)
-        }
-    })
-}
-
-/// An answer in words, as wide as its parent. The chosen one stands in water.
-#[derive(IntoElement)]
+/// One answer.
 pub struct Choice {
-    id: ElementId,
-    title: SharedString,
-    hint: SharedString,
-    checked: bool,
-    on_choose: Action,
+    label: SharedString,
+    picture: Option<AnyElement>,
+    chosen: bool,
+    on_choose: Callback,
 }
 
 impl Choice {
-    /// `hint` is one plain sentence about what the answer does.
     pub fn new(
-        id: impl Into<ElementId>,
-        title: impl Into<SharedString>,
-        hint: impl Into<SharedString>,
-        checked: bool,
+        label: impl Into<SharedString>,
+        chosen: bool,
         on_choose: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
-            id: id.into(),
-            title: title.into(),
-            hint: hint.into(),
-            checked,
+            label: label.into(),
+            picture: None,
+            chosen,
             on_choose: Rc::new(on_choose),
         }
     }
-}
 
-impl RenderOnce for Choice {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    #[must_use]
+    pub fn picture(mut self, picture: impl IntoElement) -> Self {
+        self.picture = Some(picture.into_any_element());
+        self
+    }
+
+    fn render(self, id: ElementId, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
-        radio(
-            self.id,
-            self.title.clone(),
-            self.checked,
-            self.on_choose,
-            window,
-            cx,
-        )
-        .flex()
-        .gap(px(14.))
-        .px(px(28.))
-        .py(px(16.))
-        .map(|this| {
-            if self.checked {
-                this.bg(t.water.back)
-            } else {
-                this
-            }
-        })
-        .child(mark(self.checked, cx).mt(px(1.)))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
+        let hover = Hover::of(&id, window, cx);
+        let focus = focus_of(&id, window, cx);
+        let frame = focus_frame(&focus, window, cx);
+        let chosen = self.chosen;
+        let on_choose = self.on_choose;
+        let words = div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_between()
+            .gap(px(14.))
+            .px(metrics::CELL_SMALL)
+            .whitespace_nowrap()
+            .map(|this| {
+                if chosen {
+                    this.bg(t.bg.inverse)
                         .text_role(TextRole::BodyStrong)
+                        .text_color(t.text.on_inverse)
+                } else {
+                    this.text_role(TextRole::Body)
                         .text_color(t.text.primary)
-                        .child(self.title),
-                )
-                .child(
+                        .when(hover.is_on(cx), |this| this.bg(t.bg.hover))
+                }
+            })
+            .child(self.label.clone())
+            // The mark keeps its place, so the words do not move when the answer changes.
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(12.))
+                    .when(chosen, |this| this.bg(t.accent.fill)),
+            );
+        let radio = Radio::new(id)
+            .checked(chosen)
+            .accessibility_label(self.label)
+            .track_focus(&focus)
+            .on_change(move |_, _, window, cx| on_choose(window, cx))
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .border_l_1()
+            .border_color(t.line.cell)
+            .when_some(self.picture, |this, picture| {
+                this.min_w_0().child(
                     div()
-                        .text_role(TextRole::Small)
-                        .text_color(t.text.secondary)
-                        .child(self.hint),
-                ),
-        )
+                        .h(px(104.))
+                        .overflow_hidden()
+                        .border_b_1()
+                        .border_color(t.line.cell)
+                        .child(picture),
+                )
+            })
+            .child(words)
+            .children(frame);
+        hover.track(radio)
     }
 }
 
-/// An answer to look at.
+/// The answers to one question. Arrow keys walk them, `Tab` stops once.
 #[derive(IntoElement)]
-pub struct PictureChoice {
-    id: ElementId,
-    title: SharedString,
-    picture: AnyElement,
-    checked: bool,
-    on_choose: Action,
+pub struct Choices {
+    id: SharedString,
+    name: SharedString,
+    answers: Vec<Choice>,
+    wide: bool,
 }
 
-const PICTURE: (Pixels, Pixels) = (px(196.), px(112.));
-
-impl PictureChoice {
+impl Choices {
+    /// `name` is what a screen reader calls the question.
     pub fn new(
-        id: impl Into<ElementId>,
-        title: impl Into<SharedString>,
-        picture: impl IntoElement,
-        checked: bool,
-        on_choose: impl Fn(&mut Window, &mut App) + 'static,
+        id: impl Into<SharedString>,
+        name: impl Into<SharedString>,
+        answers: impl IntoIterator<Item = Choice>,
     ) -> Self {
         Self {
             id: id.into(),
-            title: title.into(),
-            picture: picture.into_any_element(),
-            checked,
-            on_choose: Rc::new(on_choose),
+            name: name.into(),
+            answers: answers.into_iter().collect(),
+            wide: false,
         }
+    }
+
+    /// Shares the whole width of the row between the answers.
+    #[must_use]
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
     }
 }
 
-impl RenderOnce for PictureChoice {
+impl RenderOnce for Choices {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = tokens(cx);
-        let frame = if self.checked {
-            t.accent.fill
-        } else {
-            t.accent.fill.opacity(0.)
-        };
-        radio(
-            self.id,
-            self.title.clone(),
-            self.checked,
-            self.on_choose,
-            window,
-            cx,
-        )
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(
-            // The frame keeps its place when it is not drawn, so nothing jumps.
-            div()
-                .p(px(3.))
-                .rounded(metrics::RADIUS + px(6.))
-                .border(px(3.))
-                .border_color(frame)
-                .child(
-                    div()
-                        .w(PICTURE.0)
-                        .h(PICTURE.1)
-                        .overflow_hidden()
-                        .rounded(metrics::RADIUS)
-                        .child(self.picture),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(6.))
-                .child(mark(self.checked, cx))
-                .child(
-                    div()
-                        .text_role(TextRole::Body)
-                        .text_color(t.text.primary)
-                        .child(self.title),
-                ),
-        )
+        let id = self.id;
+        let answers: Vec<AnyElement> = self
+            .answers
+            .into_iter()
+            .enumerate()
+            .map(|(ix, choice)| {
+                let id = ElementId::NamedInteger(id.clone(), ix as u64);
+                choice.render(id, window, cx).into_any_element()
+            })
+            .collect();
+        RadioGroup::new((ElementId::from(id), "group"))
+            .axis(Axis::Horizontal)
+            .aria_label(self.name)
+            .flex()
+            .when(self.wide, |this| this.flex_1().min_w_0())
+            .children(answers)
     }
 }

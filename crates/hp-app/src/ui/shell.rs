@@ -1,0 +1,321 @@
+//! What the window shows: the bar with the sections and the page of the open one (07 §2.1).
+
+use gpui_kit::component::input::InputState;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
+    Task, Window, div, px,
+};
+use hp_domain::command::system::SystemReport;
+use hp_domain::settings::Theme;
+use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::banner::Banner;
+use hp_ui::components::cell_list::{CellList, ListItem, ListLook};
+use hp_ui::components::empty_state::EmptyState;
+use hp_ui::components::toast::{self, ToastAnnouncer, ToastKind};
+use hp_ui::components::window_bar::{CaptionNames, WindowButtons, drags_window};
+use hp_ui::{Beast, BeastPicture, TextRole, TextStyled as _, ThemeMode, metrics, theme, tokens};
+
+use super::actions::{
+    CopyReport, FocusSearch, NextRegion, OpenAgents, OpenEngines, OpenExtensions, OpenPalette,
+    OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, SwitchTheme, keys_of,
+};
+use super::section::Section;
+use super::settings_screen::SettingsScreen;
+use super::sounds::{self, Sound};
+use super::{Ui, appearance, i18n, palette, shortcuts, window};
+
+pub struct Shell {
+    /// Belongs to the cell of the open section.
+    bar: FocusHandle,
+    /// Belongs to the list of the bar without the open section, so that `Tab` can reach it.
+    rest_of_bar: FocusHandle,
+    page: FocusHandle,
+    settings: Entity<SettingsScreen>,
+    /// Waits for the window to settle before its place is saved.
+    settling: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Shell {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let section = Ui::global(cx).section.clone();
+        let notes = Ui::global(cx).notes.clone();
+        let subscriptions = vec![
+            cx.observe_in(&section, window, |_, _, window, cx| {
+                name_window(window, cx);
+                cx.notify();
+            }),
+            cx.observe(&notes, |_, _, cx| cx.notify()),
+            cx.observe_window_appearance(window, |_, _, cx| appearance::follow(cx)),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.settling = window::remember_place(window, cx);
+            }),
+            // What had the focus went away, for example with its section.
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.page, cx)),
+        ];
+        name_window(window, cx);
+        cx.defer_in(window, |_, window, cx| tell_about_crash(window, cx));
+        // Keys go to what has the focus: without any, no shortcut would work.
+        let page = cx.focus_handle();
+        window.focus(&page, cx);
+        Self {
+            bar: cx.focus_handle(),
+            rest_of_bar: cx.focus_handle(),
+            page,
+            settings: cx.new(|cx| SettingsScreen::new(window, cx)),
+            settling: Task::ready(()),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// `F6`: from the bar to the page and back.
+    fn next_region(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.contains_focused(window, cx) {
+            window.focus(&self.bar, cx);
+        } else {
+            window.focus(&self.page, cx);
+            window.focus_next(cx);
+        }
+    }
+
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if *Ui::global(cx).section.read(cx) == Section::Settings {
+            let search: Entity<InputState> = self.settings.read(cx).search().clone();
+            search.update(cx, |search, cx| search.focus(window, cx));
+        }
+    }
+
+    fn sections(&self, sections: &'static [Section], id: &'static str, cx: &App) -> CellList {
+        let open = *Ui::global(cx).section.read(cx);
+        let current = sections.iter().position(|&section| section == open);
+        let focus = if current.is_some() {
+            &self.bar
+        } else {
+            &self.rest_of_bar
+        };
+        CellList::new(
+            id,
+            i18n::text("section.region", cx),
+            ListLook::Bar,
+            focus,
+            |ix, _, cx| open_section(sections[ix], cx),
+        )
+        .items(sections.iter().map(|&section| ListItem {
+            label: i18n::text(section.name_key(), cx),
+            icon: section.icon(),
+            keys: keys_of(section),
+        }))
+        .current(current)
+    }
+
+    fn bar(&self, cx: &App) -> impl IntoElement {
+        let t = tokens(cx);
+        let (pages, settings) = Section::ALL.split_at(Section::ALL.len() - 1);
+        div()
+            .flex()
+            .flex_none()
+            .h(metrics::SECTION_BAR)
+            .bg(t.bg.bar)
+            .border_b_1()
+            .border_color(t.line.cell)
+            .child(
+                drags_window(div())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(metrics::CELL_SMALL)
+                    .border_r_1()
+                    .border_color(t.line.cell)
+                    .text_role(TextRole::Name)
+                    .text_color(t.text.primary)
+                    .child(BeastPicture::new(Beast::MARK, metrics::BEAST_SMALL, true))
+                    .child("HiddenPool"),
+            )
+            .child(self.sections(pages, "sections", cx))
+            .child(drags_window(div()).flex_1())
+            .child(
+                div()
+                    .border_l_1()
+                    .border_color(t.line.cell)
+                    .child(self.sections(settings, "settings-section", cx)),
+            )
+            .child(WindowButtons::new(CaptionNames {
+                minimize: i18n::text("window.minimize", cx),
+                maximize: i18n::text("window.maximize", cx),
+                restore: i18n::text("window.restore", cx),
+                close: i18n::text("window.close", cx),
+            }))
+    }
+
+    fn page(&self, cx: &App) -> AnyElement {
+        let title = match *Ui::global(cx).section.read(cx) {
+            Section::Settings => return self.settings.clone().into_any_element(),
+            Section::Profiles => "empty.profiles",
+            Section::Routes => "empty.routes",
+            Section::Extensions => "empty.extensions",
+            Section::Engines => "empty.engines",
+            Section::Agents => "empty.agents",
+        };
+        EmptyState::new(i18n::text(title, cx), i18n::text("empty.hint", cx)).into_any_element()
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(t.bg.page)
+            .text_role(TextRole::Body)
+            .text_color(t.text.primary)
+            .on_action(|_: &OpenProfiles, _, cx| open_section(Section::Profiles, cx))
+            .on_action(|_: &OpenRoutes, _, cx| open_section(Section::Routes, cx))
+            .on_action(|_: &OpenExtensions, _, cx| open_section(Section::Extensions, cx))
+            .on_action(|_: &OpenEngines, _, cx| open_section(Section::Engines, cx))
+            .on_action(|_: &OpenAgents, _, cx| open_section(Section::Agents, cx))
+            .on_action(|_: &OpenSettings, _, cx| open_section(Section::Settings, cx))
+            .on_action(|_: &OpenPalette, window, cx| palette::show(window, cx))
+            .on_action(|_: &ShowShortcuts, window, cx| {
+                // From the palette the action comes while that dialog is still closing.
+                window.defer(cx, shortcuts::show);
+            })
+            .on_action(|_: &SwitchTheme, _, cx| switch_theme(cx))
+            .on_action(|_: &CopyReport, window, cx| copy_report(window, cx))
+            .on_action(|_: &Quit, _, cx| super::quit(cx))
+            .on_action(cx.listener(|this, _: &NextRegion, window, cx| {
+                this.next_region(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.focus_search(window, cx);
+            }))
+            .child(self.bar(cx))
+            .children(banners(cx))
+            .child(
+                div()
+                    .track_focus(&self.page)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.page(cx)),
+            )
+            .child(ToastAnnouncer)
+    }
+}
+
+fn open_section(section: Section, cx: &mut App) {
+    Ui::global(cx).section.clone().update(cx, |open, cx| {
+        if *open != section {
+            *open = section;
+            cx.notify();
+        }
+    });
+}
+
+/// The name of the window for the taskbar and for screen readers.
+fn name_window(window: &mut Window, cx: &App) {
+    let section = *Ui::global(cx).section.read(cx);
+    let name = i18n::text(section.name_key(), cx);
+    window.set_window_title(&i18n::text_with("window.title", "section", &name, cx));
+}
+
+/// Problems from the start that stay on screen until the person has read them.
+fn banners(cx: &App) -> Vec<Banner> {
+    let notes = Ui::global(cx).notes.read(cx);
+    let mut banners = Vec::new();
+    if let Some(backup) = &notes.damaged_settings {
+        let path = backup.display().to_string();
+        let text = i18n::text_with("notice.settings_damaged", "path", &path, cx);
+        banners.push(Banner::new("settings-damaged", text).child(understood(
+            "settings-understood",
+            cx,
+            |notes| {
+                notes.damaged_settings = None;
+            },
+        )));
+    }
+    if notes.log_failed {
+        let text = i18n::text("notice.log_failed", cx);
+        banners.push(Banner::new("log-failed", text).child(understood(
+            "log-understood",
+            cx,
+            |notes| {
+                notes.log_failed = false;
+            },
+        )));
+    }
+    banners
+}
+
+fn understood(
+    id: &'static str,
+    cx: &App,
+    forget: impl Fn(&mut super::StartupNotes) + 'static,
+) -> impl IntoElement {
+    div()
+        .border_l_1()
+        .border_color(tokens(cx).line.cell)
+        .child(Action::new(
+            id,
+            i18n::text("notice.ok", cx),
+            ActionLook::Quiet,
+            move |_, cx| {
+                Ui::global(cx).notes.clone().update(cx, |notes, cx| {
+                    forget(notes);
+                    cx.notify();
+                });
+            },
+        ))
+}
+
+/// Says once that the program crashed last time.
+fn tell_about_crash(window: &mut Window, cx: &mut App) {
+    let notes = Ui::global(cx).notes.clone();
+    let crashed = notes.update(cx, |notes, _| std::mem::take(&mut notes.crashed_last_time));
+    if crashed {
+        let copy = (
+            i18n::text("settings.report.copy", cx),
+            std::rc::Rc::new(copy_report) as hp_ui::components::Callback,
+        );
+        let text = i18n::text("notice.crashed", cx);
+        toast::show(ToastKind::Error, text, Some(copy), window, cx);
+        sounds::play(Sound::Failed, cx);
+    }
+}
+
+/// To the other theme than the one on screen, whatever Windows says.
+fn switch_theme(cx: &mut App) {
+    let next = match theme::mode(cx) {
+        ThemeMode::Light => Theme::Dark,
+        ThemeMode::Dark => Theme::Light,
+    };
+    let settings = Ui::global(cx).settings.clone();
+    settings.update(cx, |settings, cx| settings.set_theme(next, cx));
+}
+
+/// Puts the text for a bug report on the clipboard.
+pub fn copy_report(window: &mut Window, cx: &mut App) {
+    let report = Ui::global(cx).core.call(SystemReport {});
+    window
+        .spawn(cx, async move |cx| {
+            let report = report.await;
+            // The window may be closed by now; then nobody waits for the answer.
+            let _ = cx.update(|window, cx| match report {
+                Ok(report) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(report.text));
+                    let text = i18n::text("settings.report.copied", cx);
+                    toast::show(ToastKind::Info, text, None, window, cx);
+                }
+                Err(error) => {
+                    let text = window::explain(&error, cx);
+                    toast::show(ToastKind::Error, text, None, window, cx);
+                    sounds::play(Sound::Failed, cx);
+                }
+            });
+        })
+        .detach();
+}

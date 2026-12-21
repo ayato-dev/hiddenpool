@@ -10,6 +10,8 @@ use hp_domain::clock::format_utc_compact;
 
 /// Reports kept at start; older ones are deleted.
 pub const KEPT_REPORTS: usize = 20;
+/// Holds the name of the latest report the person has been told about.
+const ANNOUNCED: &str = "announced";
 
 fn report_text(
     version: &str,
@@ -30,19 +32,43 @@ fn write_report(dir: &Path, now_ms: i64, pid: u32, text: &str) -> io::Result<Pat
     Ok(path)
 }
 
-/// Keeps the newest `keep` reports; the UTC-first file names sort by time.
-pub fn prune(dir: &Path, keep: usize) {
+/// The reports in `dir`, the oldest first: their names start with the UTC time.
+fn reports(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+        return Vec::new();
     };
-    let mut names: Vec<_> = entries
+    let mut reports: Vec<_> = entries
         .filter_map(Result::ok)
-        .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
-        .map(|e| e.path())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|x| x == "txt"))
         .collect();
-    names.sort();
-    let excess = names.len().saturating_sub(keep);
-    for old in names.into_iter().take(excess) {
+    reports.sort();
+    reports
+}
+
+/// Whether the program has crashed since the person was last told about a crash. Asking counts
+/// as telling, so the next start is quiet.
+pub fn take_news(dir: &Path) -> bool {
+    let Some(latest) = reports(dir).pop() else {
+        return false;
+    };
+    let latest = latest.file_name().unwrap_or_default().to_string_lossy();
+    let marker = dir.join(ANNOUNCED);
+    let announced = std::fs::read_to_string(&marker).unwrap_or_default();
+    if *latest <= *announced {
+        return false;
+    }
+    if let Err(e) = std::fs::write(&marker, &*latest) {
+        tracing::warn!(error = %e, "cannot remember that the crash was announced");
+    }
+    true
+}
+
+/// Keeps the newest `keep` reports.
+pub fn prune(dir: &Path, keep: usize) {
+    let reports = reports(dir);
+    let excess = reports.len().saturating_sub(keep);
+    for old in reports.into_iter().take(excess) {
         // A report that cannot be deleted now is retried at the next start.
         let _ = std::fs::remove_file(old);
     }

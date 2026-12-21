@@ -1,21 +1,21 @@
-//! The look of HiddenPool: design tokens, the theme and components on top of gpui-kit
-//! (07 §16, §19). Knows nothing about profiles, routes or settings.
+//! The look of HiddenPool: design tokens, the theme, pixel pictures and components on top of
+//! gpui-kit (07 §16, §19). Knows nothing about profiles, routes or settings.
 #![cfg(windows)]
 
-mod assets;
+mod beast;
 pub mod components;
-pub mod mark;
+mod icons;
 pub mod metrics;
+mod pixels;
 mod text;
 pub mod theme;
-pub mod water;
 
-pub use assets::Assets;
-pub use gpui_kit::assets::IconName;
+pub use beast::{Beast, BeastPicture};
+pub use icons::{Icon, PixelIcon};
 pub use text::{TextRole, TextStyled};
 pub use theme::{ThemeMode, Tokens, tokens};
 
-use gpui_kit::{App, SharedString};
+use gpui_kit::App;
 
 /// Prepares gpui-kit and the theme. Call once, before the first window.
 pub fn init(mode: ThemeMode, cx: &mut App) {
@@ -31,9 +31,4 @@ pub fn init(mode: ThemeMode, cx: &mut App) {
 pub fn set_kit_language(code: &str, cx: &mut App) {
     gpui_kit::component::set_locale(code);
     cx.refresh_windows();
-}
-
-/// A name for the element tree built from a fixed prefix and a varying part.
-fn child_id(prefix: &str, name: impl std::fmt::Display) -> SharedString {
-    format!("{prefix}-{name}").into()
 }

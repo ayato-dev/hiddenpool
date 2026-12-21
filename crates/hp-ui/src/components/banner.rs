@@ -1,15 +1,13 @@
 //! A message above the page about something that stays true until it is dealt with (07 §15).
 
-use gpui_kit::assets::IconName;
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use crate::assets::icon;
-use crate::{TextRole, TextStyled as _, metrics, tokens};
+use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
 
-/// Children are the buttons, at most two.
+/// Children are the actions on the right.
 #[derive(IntoElement)]
 pub struct Banner {
     id: SharedString,
@@ -42,22 +40,23 @@ impl RenderOnce for Banner {
             .aria_label(self.text.clone())
             .flex()
             .flex_none()
-            .items_center()
-            .gap(px(12.))
-            .mx(metrics::PAGE)
-            .mb(px(12.))
-            .px(px(16.))
-            .py(px(12.))
-            .rounded(metrics::RADIUS_LARGE)
+            .min_h(metrics::SECTION_BAR)
+            .border_b_1()
+            .border_color(t.line.cell)
             .bg(t.signal.bg)
-            .child(icon(IconName::TriangleAlert, metrics::ICON, t.signal.fg))
+            .text_color(t.text.primary)
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
+                    .items_center()
+                    .gap(px(16.))
+                    .px(metrics::CELL)
+                    .py(px(12.))
                     .text_role(TextRole::Body)
-                    .text_color(t.text.primary)
-                    .child(self.text),
+                    .child(PixelIcon::new(Icon::Alert, metrics::ICON))
+                    .child(div().flex_1().min_w_0().child(self.text)),
             )
             .children(self.actions)
     }

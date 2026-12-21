@@ -1,23 +1,29 @@
-//! The strip a person drags the window by, with the three caption buttons (07 §2.1).
+//! The window without a system caption: what a person drags it by and the three caption
+//! buttons (07 §2.1).
 //!
-//! The window has no system caption, so GPUI answers Windows from the areas marked here: the
-//! strip is the caption, and the buttons are the real minimize, maximize and close buttons.
-//! That is why they need no click handlers and why Windows 11 shows its layouts menu over the
-//! middle one.
+//! GPUI answers Windows from the areas marked here: a drag area is the caption, and the buttons
+//! are the real minimize, maximize and close buttons. That is why they need no click handlers
+//! and why Windows 11 shows its layouts menu over the middle one.
 
-use gpui_kit::component::{Icon, TitleBar};
+use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea, WindowOptions, div,
-    px,
+    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea,
+    WindowOptions, div,
 };
 
-use crate::{metrics, tokens};
+use crate::{Icon, PixelIcon, metrics, tokens};
 
-/// Options for a window that draws [`WindowBar`].
+/// Options for a window that draws [`WindowButtons`].
 #[must_use]
 pub fn window_options() -> WindowOptions {
     TitleBar::window_options()
+}
+
+/// Marks `area` as a place to drag the window by.
+#[must_use]
+pub fn drags_window(area: Div) -> Div {
+    area.window_control_area(WindowControlArea::Drag)
 }
 
 /// What a screen reader calls the buttons.
@@ -29,38 +35,33 @@ pub struct CaptionNames {
     pub close: SharedString,
 }
 
+/// Fills the height of the bar.
 #[derive(Debug, IntoElement)]
-pub struct WindowBar {
+pub struct WindowButtons {
     names: CaptionNames,
 }
 
-impl WindowBar {
+impl WindowButtons {
     #[must_use]
     pub fn new(names: CaptionNames) -> Self {
         Self { names }
     }
 }
 
-impl RenderOnce for WindowBar {
+impl RenderOnce for WindowButtons {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let names = self.names;
         let (middle, middle_name) = if window.is_maximized() {
-            ("icons/window-restore.svg", names.restore)
+            (Icon::Restore, names.restore)
         } else {
-            ("icons/window-maximize.svg", names.maximize)
+            (Icon::Maximize, names.maximize)
         };
         div()
             .flex()
             .flex_none()
-            .h(metrics::WINDOW_BAR)
-            .child(
-                div()
-                    .id("window-drag")
-                    .flex_1()
-                    .window_control_area(WindowControlArea::Drag),
-            )
+            .h_full()
             .child(caption_button(
-                "icons/window-minimize.svg",
+                Icon::Minimize,
                 names.minimize,
                 WindowControlArea::Min,
                 cx,
@@ -72,7 +73,7 @@ impl RenderOnce for WindowBar {
                 cx,
             ))
             .child(caption_button(
-                "icons/window-close.svg",
+                Icon::Close,
                 names.close,
                 WindowControlArea::Close,
                 cx,
@@ -81,7 +82,7 @@ impl RenderOnce for WindowBar {
 }
 
 fn caption_button(
-    glyph: &'static str,
+    icon: Icon,
     name: SharedString,
     area: WindowControlArea,
     cx: &App,
@@ -90,10 +91,10 @@ fn caption_button(
     let hover = if matches!(area, WindowControlArea::Close) {
         t.signal.bg
     } else {
-        t.bg.hover
+        t.bg.pressed
     };
     div()
-        .id(glyph)
+        .id(name.clone())
         .role(Role::Button)
         .aria_label(name)
         .flex()
@@ -102,13 +103,8 @@ fn caption_button(
         .justify_center()
         .w(metrics::CAPTION_BUTTON)
         .h_full()
+        .text_color(t.text.primary)
         .hover(move |style| style.bg(hover))
-        .active(|style| style.bg(t.bg.pressed))
         .window_control_area(area)
-        .child(
-            Icon::empty()
-                .path(glyph)
-                .size(px(16.))
-                .text_color(t.text.secondary),
-        )
+        .child(PixelIcon::new(icon, metrics::ICON_SMALL))
 }

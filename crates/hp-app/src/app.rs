@@ -5,9 +5,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hp_core::{ControlServer, Core, CoreDeps, SettingsService, load_file_settings};
+use hp_core::{
+    AppEnv, ControlServer, Core, CoreDeps, FileSettingsLoad, SettingsService, load_file_settings,
+};
 use hp_domain::command::app::AppQuit;
-use hp_domain::command::{Caller, Command, CommandBus, Envelope};
+use hp_domain::command::{Caller, CommandBus, Envelope};
+use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
 use hp_domain::settings::FileSettings;
 use hp_domain::{Clock, SystemClock};
@@ -19,16 +22,22 @@ use hp_platform::paths::{DataRoots, startup_checks};
 use hp_platform::pipe::PipeClient;
 use hp_store::{Store, StoreError};
 use serde_json::json;
+use tokio::runtime::Runtime;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
 
 use crate::args::{Args, Command as Subcommand};
+use crate::logging::LevelControl;
 use crate::output::err;
 use crate::paths::{control_pipe_name, resolve_root};
+use crate::ui::{self, Start, StartupNotes};
 use crate::{crash, logging};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LOG_ENV: &str = "HIDDENPOOL_LOG";
-/// Tests and scripts set this to get the error on stderr only, without a modal window.
-const NO_MSGBOX_ENV: &str = "HIDDENPOOL_NO_MSGBOX";
+/// Tests and scripts set this to keep the screen free: no message boxes, no window on it, no
+/// icon next to the clock and no sounds.
+const HEADLESS_ENV: &str = "HIDDENPOOL_HEADLESS";
 const SECOND_LAUNCH_TIMEOUT: Duration = Duration::from_secs(3);
 const CONNECT_RETRY: Duration = Duration::from_millis(50);
 /// Time for clients that are still talking to be answered when the application quits.
@@ -47,15 +56,19 @@ fn fatal(text: &str) -> ExitCode {
 
 fn fatal_with(text: &str, code: u8) -> ExitCode {
     err(text);
-    if std::env::var_os(NO_MSGBOX_ENV).is_none() {
+    if !is_headless() {
         hp_platform::msgbox::error("HiddenPool", text);
     }
     ExitCode::from(code)
 }
 
+fn is_headless() -> bool {
+    std::env::var_os(HEADLESS_ENV).is_some()
+}
+
 /// A reason to stop after the runtime started: the text for the user and the exit code.
-struct Stop {
-    text: String,
+pub(crate) struct Stop {
+    pub text: String,
     code: u8,
 }
 
@@ -103,10 +116,8 @@ pub fn run(args: &Args) -> anyhow::Result<ExitCode> {
     if let Err(problem) = startup_checks(&roots, &exe_dir, &std::env::temp_dir()) {
         return Ok(fatal(&problem.to_string()));
     }
-    let logs_dir = data.join("logs");
-    let crash_dir = logs_dir.join("crash");
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    crash::install(crash_dir.clone(), VERSION, Arc::clone(&clock));
+    crash::install(roots.crash_reports(), VERSION, Arc::clone(&clock));
     #[cfg(debug_assertions)]
     if matches!(args.command, Some(Subcommand::DebugPanic)) {
         debug_panic();
@@ -123,14 +134,17 @@ pub fn run(args: &Args) -> anyhow::Result<ExitCode> {
             )));
         }
     };
-    crash::prune(&crash_dir, crash::KEPT_REPORTS);
 
     // Steps 4 and 5 run in the opposite order: the log level lives in settings.toml. The file
     // is read quietly first, and what it found is logged as soon as the log exists.
     let settings_path = data.join("settings.toml");
     let loaded = load_file_settings(&settings_path, clock.as_ref());
     let env_filter = std::env::var(LOG_ENV).ok();
-    let log = logging::init(&logs_dir, loaded.settings.log.level, env_filter.as_deref());
+    let log = logging::init(
+        &roots.logs(),
+        loaded.settings.log.level,
+        env_filter.as_deref(),
+    );
     if let Err(e) = &log {
         err(&format!("Журнал в файл не пишется: {e}"));
     }
@@ -145,20 +159,36 @@ pub fn run(args: &Args) -> anyhow::Result<ExitCode> {
         tracing::warn!(key = %correction.key, value = %correction.value, "settings value corrected");
     }
     tracing::info!(step = "settings", "settings.toml read");
+    let notes = StartupNotes {
+        damaged_settings: loaded.damaged_backup.clone(),
+        log_failed: log.is_err(),
+        crashed_last_time: crash::take_news(&roots.crash_reports()),
+    };
+    crash::prune(&roots.crash_reports(), crash::KEPT_REPORTS);
 
     // Step 6.
-    // 01 §10.1: half of the logical cores, at least 2 and at most 8.
-    let workers = std::thread::available_parallelism()
-        .map_or(2, std::num::NonZero::get)
-        .div_euclid(2)
-        .clamp(2, 8);
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(workers)
+        .worker_threads(core_threads())
         .thread_name("hp-core")
         .enable_all()
         .build()?;
     tracing::info!(step = "runtime", "tokio runtime started");
-    let result = runtime.block_on(serve(&data, &logs_dir, settings_path, loaded, clock));
+    let env = AppEnv {
+        exe,
+        roots,
+        version: VERSION,
+        commit: env!("HP_COMMIT"),
+        built_at: built_at(),
+    };
+    let result = runtime
+        .block_on(start_core(env.clone(), settings_path, loaded, clock))
+        .and_then(|running| {
+            if let Ok(log) = &log {
+                let level = log.level_control();
+                runtime.spawn(follow_log_level(running.core.clone(), level));
+            }
+            show(args, &runtime, running, env, notes)
+        });
     runtime.shutdown_timeout(Duration::from_secs(2));
     drop(lock);
     tracing::info!(step = "stopped", "HiddenPool stopped");
@@ -168,18 +198,39 @@ pub fn run(args: &Args) -> anyhow::Result<ExitCode> {
     })
 }
 
-/// Steps 7 and 8, the control channel, and the wait for the end. An error says why to stop.
-async fn serve(
-    data: &Path,
-    logs_dir: &Path,
+/// 01 §10.1: half of the logical cores, at least 2 and at most 8.
+fn core_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, std::num::NonZero::get)
+        .div_euclid(2)
+        .clamp(2, 8)
+}
+
+/// When the program was built, from the build script.
+fn built_at() -> Option<i64> {
+    let seconds: i64 = env!("HP_BUILD_EPOCH").parse().ok()?;
+    seconds.checked_mul(1000)
+}
+
+/// The core with its control channel.
+pub(crate) struct Running {
+    pub core: Core,
+    pub control: ControlServer,
+    pub activations: mpsc::UnboundedReceiver<()>,
+}
+
+/// Steps 7 to 9. An error says why to stop.
+pub(crate) async fn start_core(
+    env: AppEnv,
     settings_path: PathBuf,
-    loaded: hp_core::FileSettingsLoad,
+    loaded: FileSettingsLoad,
     clock: Arc<dyn Clock>,
-) -> Result<(), Stop> {
+) -> Result<Running, Stop> {
     // Step 7.
-    let store = Store::open(data, Arc::clone(&clock)).await.map_err(|e| {
+    let data = env.roots.data.clone();
+    let store = Store::open(&data, Arc::clone(&clock)).await.map_err(|e| {
         tracing::error!(error = %e, "cannot open the database");
-        Stop::new(database_problem(&e, data, logs_dir))
+        Stop::new(database_problem(&e, &data, &env.roots.logs()))
     })?;
     tracing::info!(step = "database", "database opened");
 
@@ -187,20 +238,23 @@ async fn serve(
     let settings = SettingsService::open(&store, settings_path, loaded)
         .await
         .map_err(|e| Stop::new(format!("Не удалось прочитать настройки: {e}")))?;
-    let core = Core::start(CoreDeps::new(store, clock, settings))
+    let core = Core::start(CoreDeps::new(store, clock, settings, env))
         .map_err(|e| Stop::new(format!("Не удалось запустить ядро: {e}")))?;
     tracing::info!(step = "core", "core started");
 
-    let pipe = control_pipe_name(data).map_err(|e| Stop::new(e.to_string()))?;
+    // Step 9.
+    let pipe = control_pipe_name(&data).map_err(|e| Stop::new(e.to_string()))?;
+    let (activated, activations) = mpsc::unbounded_channel();
     let control = ControlServer::spawn(
         core.clone(),
         &pipe,
-        Box::new(|argv| {
-            // The window arrives with the interface plan; the activation is only recorded.
+        Box::new(move |argv| {
             tracing::info!(
                 arguments = argv.len(),
                 "activation requested by a second launch"
             );
+            // Nobody listens any more while the program is quitting.
+            let _ = activated.send(());
         }),
     )
     .map_err(|e| {
@@ -213,35 +267,79 @@ async fn serve(
         }
     })?;
     tracing::info!(step = "control", "control channel is listening");
-
-    tokio::select! {
-        () = core.shutdown_signal().wait() => {}
-        interrupted = tokio::signal::ctrl_c() => {
-            if let Err(e) = interrupted {
-                tracing::warn!(error = %e, "cannot listen for Ctrl+C");
-            }
-            tracing::info!("Ctrl+C received, quitting");
-            quit(&core).await;
-        }
-    }
-    control.shutdown(SHUTDOWN_GRACE).await;
-    Ok(())
+    Ok(Running {
+        core,
+        control,
+        activations,
+    })
 }
 
-/// The same path as the `app_quit` command, so Ctrl+C closes the store properly.
-async fn quit(core: &Core) {
+/// Step 10: the interface, until the core has shut down.
+fn show(
+    args: &Args,
+    runtime: &Runtime,
+    running: Running,
+    env: AppEnv,
+    notes: StartupNotes,
+) -> Result<(), Stop> {
+    let Running {
+        core,
+        control,
+        activations,
+    } = running;
+    runtime.spawn(quit_on_ctrl_c(core.clone()));
+    let logs = env.roots.logs();
+    let shown = ui::run(Start {
+        runtime: runtime.handle().clone(),
+        settings: runtime.block_on(core.settings().view()),
+        shutdown: core.shutdown_signal().clone(),
+        core: Arc::new(core),
+        activations,
+        env,
+        notes,
+        background: args.background,
+        headless: is_headless(),
+    });
+    runtime.block_on(control.shutdown(SHUTDOWN_GRACE));
+    shown.map_err(|e| {
+        tracing::error!(error = %e, "the interface failed");
+        Stop::new(format!(
+            "HiddenPool не смог открыть окно. Обновите драйвер видеокарты.\nПодробности в журнале: {}",
+            logs.display()
+        ))
+    })
+}
+
+/// Applies the log level from the settings whenever they change, whoever changes them.
+async fn follow_log_level(core: Core, level: LevelControl) {
+    let mut events = core.subscribe();
+    loop {
+        match events.recv().await {
+            Ok(CoreEvent::SettingsChanged { .. }) | Err(RecvError::Lagged(_)) => {
+                level.set(core.settings().view().await.file.log.level);
+            }
+            Ok(_) => {}
+            Err(RecvError::Closed) => return,
+        }
+    }
+}
+
+async fn quit_on_ctrl_c(core: Core) {
+    if let Err(e) = tokio::signal::ctrl_c().await {
+        tracing::warn!(error = %e, "cannot listen for Ctrl+C");
+        return;
+    }
+    tracing::info!("Ctrl+C received, quitting");
     let envelope = Envelope {
         request_id: RequestId::new(),
         caller: Caller::System,
-        command: Command::AppQuit(AppQuit {}),
+        command: AppQuit {}.into(),
         confirmed: true,
     };
     if let Err(e) = core.dispatch(envelope).await {
         tracing::error!(error = %e, "app_quit failed");
         core.shutdown_signal().trigger();
-        return;
     }
-    core.shutdown_signal().wait().await;
 }
 
 /// A second launch asks the first to show itself (01 §9.2).
@@ -251,6 +349,9 @@ fn second_launch(data: &Path) -> ExitCode {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    // The person started this process, so it may put a window in front; the first instance may
+    // not, unless this one passes the right on.
+    hp_platform::desktop::hand_over_foreground();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

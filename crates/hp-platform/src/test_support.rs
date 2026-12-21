@@ -129,6 +129,8 @@ mod tests {
     use super::*;
 
     const CMD: &str = "cmd.exe";
+    /// Runs for half a minute. Started without a shell: killing a shell would leave it behind.
+    const LONG: (&str, &[&str]) = ("ping.exe", &["-n", "30", "127.0.0.1"]);
 
     #[test]
     fn run_returns_exit_code_and_output() {
@@ -145,19 +147,13 @@ mod tests {
 
     #[test]
     fn run_kills_a_process_that_outlives_the_timeout() {
-        let out = run(
-            Path::new(CMD),
-            &["/C", "ping -n 30 127.0.0.1 >nul"],
-            &[],
-            Duration::from_millis(300),
-        )
-        .unwrap();
+        let out = run(Path::new(LONG.0), LONG.1, &[], Duration::from_millis(300)).unwrap();
         assert_eq!(out.code, -1);
     }
 
     #[test]
     fn spawned_process_is_killed_on_drop() {
-        let mut p = spawn(Path::new(CMD), &["/C", "ping -n 30 127.0.0.1 >nul"], &[]).unwrap();
+        let mut p = spawn(Path::new(LONG.0), LONG.1, &[]).unwrap();
         assert!(p.is_running());
         assert!(p.wait_exit(Duration::from_millis(100)).unwrap().is_none());
     }

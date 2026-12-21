@@ -1,0 +1,191 @@
+//! The one window of the program: opening it, remembering its place, and what closing means
+//! (01 §9.3, 07 §2.1).
+
+use std::time::Duration;
+
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Global, SharedString, Task, Window, WindowBounds,
+    WindowOptions,
+};
+use hp_ui::components::toast::{self, ToastKind};
+use hp_ui::components::window_bar;
+
+use super::settings_store::SettingsStore;
+use super::shell::Shell;
+use super::sounds::{self, Sound};
+use super::{Failure, Ui, UiError, appearance, close_question, i18n, placement, tray};
+
+/// The place of the window is saved this long after it was last moved.
+const SETTLED: Duration = Duration::from_millis(500);
+
+/// The window as far as the program knows; the person may have closed an open one.
+enum Presence {
+    Opening,
+    Open(AnyWindowHandle),
+}
+
+impl Global for Presence {}
+
+/// Opens the window at the start of the program. A program without a window and without a way
+/// to say so would be a riddle, so a failure ends it.
+pub fn open_first(failure: Failure, cx: &mut App) {
+    let opening = open(cx);
+    cx.spawn(async move |cx| {
+        if let Err(error) = opening.await {
+            failure.set(Some(error));
+            cx.update(super::quit);
+        }
+    })
+    .detach();
+}
+
+/// Brings the window to the person, opening it if it is closed.
+pub fn show(cx: &mut App) {
+    let is_opening = matches!(cx.try_global::<Presence>(), Some(Presence::Opening));
+    if is_opening || with_window(cx, |window, _| window.activate_window()).is_some() {
+        return;
+    }
+    let opening = open(cx);
+    cx.spawn(async move |_| {
+        if let Err(error) = opening.await {
+            tracing::error!(%error, "cannot open the window again");
+        }
+    })
+    .detach();
+}
+
+/// Runs `act` on the window if it is open.
+pub fn with_window<T>(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) -> T) -> Option<T> {
+    let Some(&Presence::Open(handle)) = cx.try_global::<Presence>() else {
+        return None;
+    };
+    handle.update(cx, |_, window, cx| act(window, cx)).ok()
+}
+
+/// Tells about a failure: with a toast and a sound while the window is open. Without a window
+/// the log has it.
+pub fn tell_error(text: &SharedString, cx: &mut App) {
+    let shown = with_window(cx, |window, cx| {
+        toast::show(ToastKind::Error, text.clone(), None, window, cx);
+    });
+    if shown.is_none() {
+        tracing::warn!(%text, "an error came while the window was closed");
+    }
+    sounds::play(Sound::Failed, cx);
+}
+
+fn open(cx: &mut App) -> Task<Result<(), UiError>> {
+    let saved = &SettingsStore::read(cx).ui.windows;
+    open_at(placement::restore(saved, cx), cx)
+}
+
+pub(super) fn open_at(bounds: Option<WindowBounds>, cx: &mut App) -> Task<Result<(), UiError>> {
+    let headless = Ui::global(cx).headless;
+    let options = WindowOptions {
+        window_bounds: bounds,
+        window_min_size: Some(placement::min_size()),
+        show: !headless,
+        focus: !headless,
+        ..window_bar::window_options()
+    };
+    cx.set_global(Presence::Opening);
+    let opening = gpui_kit::open_window(options, cx, |window, cx| {
+        window.on_window_should_close(cx, should_close);
+        cx.new(|cx| Shell::new(window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| match opened {
+            Ok((handle, _)) => {
+                cx.set_global(Presence::Open(handle));
+                // Windows may have changed its theme while there was no window to notice it.
+                appearance::follow(cx);
+                Ok(())
+            }
+            Err(e) => {
+                cx.remove_global::<Presence>();
+                Err(UiError::Window(e.to_string()))
+            }
+        })
+    })
+}
+
+/// Saves where the window is once it has stopped moving. The returned task is the wait: the
+/// next move replaces it.
+pub fn remember_place(window: &Window, cx: &mut App) -> Task<()> {
+    let bounds = window.window_bounds();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(SETTLED).await;
+        cx.update(|cx| {
+            let saved = &SettingsStore::read(cx).ui.windows;
+            let Some(places) = placement::remember(saved, bounds, cx) else {
+                return;
+            };
+            if places != *saved {
+                let settings = Ui::global(cx).settings.clone();
+                settings.update(cx, |settings, cx| settings.remember_windows(&places, cx));
+            }
+        });
+    })
+}
+
+/// What closing the window does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// The person has not decided yet.
+    Ask,
+    /// The window goes, the program works on next to the clock.
+    KeepWorking,
+    Quit,
+}
+
+impl Closing {
+    /// Without the tray icon nothing could bring the window back, so closing always quits.
+    fn decide(keep_working: Option<bool>, tray_is_there: bool) -> Self {
+        match keep_working {
+            _ if !tray_is_there => Self::Quit,
+            None => Self::Ask,
+            Some(true) => Self::KeepWorking,
+            Some(false) => Self::Quit,
+        }
+    }
+}
+
+fn should_close(window: &mut Window, cx: &mut App) -> bool {
+    let keep_working = SettingsStore::read(cx).app.close_to_tray;
+    match Closing::decide(keep_working, tray::is_there(cx)) {
+        Closing::Ask => {
+            close_question::ask(window, cx);
+            false
+        }
+        Closing::KeepWorking => true,
+        Closing::Quit => {
+            super::quit(cx);
+            // The window stays until the core has saved everything and the program ends.
+            false
+        }
+    }
+}
+
+/// The text of a refusal of the core.
+pub fn explain(error: &hp_domain::error::CommandError, cx: &App) -> SharedString {
+    i18n::text(&error.message.key, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_never_hides_the_window_where_nothing_could_bring_it_back() {
+        assert_eq!(Closing::decide(Some(true), false), Closing::Quit);
+        assert_eq!(Closing::decide(None, false), Closing::Quit);
+    }
+
+    #[test]
+    fn closing_asks_once_and_then_does_what_was_answered() {
+        assert_eq!(Closing::decide(None, true), Closing::Ask);
+        assert_eq!(Closing::decide(Some(true), true), Closing::KeepWorking);
+        assert_eq!(Closing::decide(Some(false), true), Closing::Quit);
+    }
+}

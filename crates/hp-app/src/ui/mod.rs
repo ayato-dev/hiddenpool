@@ -1,0 +1,178 @@
+//! The interface (07 §22): one GPUI application on the main thread. It shows the state of the
+//! core and sends it commands; it never touches files or the database itself.
+
+mod actions;
+mod appearance;
+mod close_question;
+mod core_link;
+mod i18n;
+mod palette;
+mod placement;
+mod section;
+mod settings_screen;
+mod settings_store;
+mod shell;
+mod shortcuts;
+mod sounds;
+#[cfg(feature = "test-support")]
+pub(crate) mod stage;
+#[cfg(all(test, feature = "test-support"))]
+mod tests;
+mod tray;
+mod window;
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::{App, AppContext as _, Entity, Global, QuitMode};
+use hp_core::{AppEnv, ShutdownSignal};
+use hp_domain::command::CommandBus;
+use hp_domain::command::settings::GeneralSettingsView;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+
+use crate::ui::core_link::CoreLink;
+use crate::ui::section::Section;
+use crate::ui::settings_screen::Part;
+use crate::ui::settings_store::SettingsStore;
+
+/// What went wrong before there was a window to say it in.
+#[derive(Debug, Clone, Default)]
+pub struct StartupNotes {
+    /// Where the unreadable `settings.toml` was moved to.
+    pub damaged_settings: Option<PathBuf>,
+    pub log_failed: bool,
+    pub crashed_last_time: bool,
+}
+
+/// Everything the interface needs from the start of the program.
+pub struct Start {
+    pub runtime: Handle,
+    pub core: Arc<dyn CommandBus>,
+    pub shutdown: ShutdownSignal,
+    /// One message for every further start of the program.
+    pub activations: mpsc::UnboundedReceiver<()>,
+    pub settings: GeneralSettingsView,
+    pub env: AppEnv,
+    pub notes: StartupNotes,
+    /// Start next to the clock, without a window.
+    pub background: bool,
+    /// For tests and scripts: nothing appears on the screen, neither window nor tray icon.
+    pub headless: bool,
+}
+
+impl std::fmt::Debug for Start {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Start").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UiError {
+    #[error("the window did not open: {0}")]
+    Window(String),
+}
+
+/// What every part of the interface may use.
+struct Ui {
+    core: CoreLink,
+    settings: Entity<SettingsStore>,
+    /// The section on screen. It outlives the window, which is closed while the program works
+    /// next to the clock.
+    section: Entity<Section>,
+    /// The part of the settings on screen, for the same reason.
+    settings_part: Entity<Part>,
+    env: AppEnv,
+    notes: Entity<StartupNotes>,
+    headless: bool,
+}
+
+impl Global for Ui {}
+
+impl Ui {
+    fn global(cx: &App) -> &Self {
+        cx.global::<Self>()
+    }
+}
+
+/// Runs the interface until the core has shut down. Call on the main thread.
+pub fn run(start: Start) -> Result<(), UiError> {
+    run_and(start, |_| {})
+}
+
+/// [`run`] that calls `then` once everything has started.
+pub(crate) fn run_and(start: Start, then: impl FnOnce(&mut App) + 'static) -> Result<(), UiError> {
+    let failure = Rc::new(Cell::new(None));
+    let report = Rc::clone(&failure);
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx| {
+            launch(start, report, cx);
+            then(cx);
+        });
+    match failure.take() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Where the start leaves the error that ended it.
+type Failure = Rc<Cell<Option<UiError>>>;
+
+fn launch(start: Start, failure: Failure, cx: &mut App) {
+    // The program outlives its window: it goes on next to the clock.
+    cx.set_quit_mode(QuitMode::Explicit);
+    let core = CoreLink::new(start.runtime, start.core);
+    let settings = cx.new(|cx| SettingsStore::new(core.clone(), start.settings, cx));
+    let ui = Ui {
+        core,
+        settings,
+        section: cx.new(|_| Section::Profiles),
+        settings_part: cx.new(|_| Part::Look),
+        env: start.env,
+        notes: cx.new(|_| start.notes),
+        headless: start.headless,
+    };
+    cx.set_global(ui);
+    appearance::init(cx);
+    actions::init(cx);
+    core_link::watch(cx);
+    quit_with_the_core(start.shutdown, cx);
+    show_on_activation(start.activations, cx);
+    if !start.headless {
+        tray::init(cx);
+    }
+    if !start.background {
+        window::open_first(failure, cx);
+    }
+}
+
+/// Asks the core to shut down; the interface follows it.
+pub(crate) fn quit(cx: &mut App) {
+    Ui::global(cx).core.quit();
+}
+
+fn quit_with_the_core(shutdown: ShutdownSignal, cx: &mut App) {
+    let stopped = Ui::global(cx)
+        .core
+        .run(async move { shutdown.wait().await });
+    cx.spawn(async move |cx| {
+        stopped.await;
+        cx.update(|cx| {
+            tray::remove(cx);
+            cx.quit();
+        });
+    })
+    .detach();
+}
+
+fn show_on_activation(mut activations: mpsc::UnboundedReceiver<()>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while activations.recv().await.is_some() {
+            cx.update(window::show);
+        }
+    })
+    .detach();
+}

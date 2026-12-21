@@ -6,7 +6,6 @@
 //! window and take the text of each new toast. A region inside the toast would not do: the kit
 //! moves older toasts when one arrives, and they would be read again.
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::live_region::LiveRegion;
@@ -17,9 +16,8 @@ use gpui_kit::{
     div, px,
 };
 
-use super::Action;
-use crate::assets::icon;
-use crate::{TextRole, TextStyled as _, metrics, tokens};
+use super::Callback;
+use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -83,7 +81,7 @@ impl RenderOnce for ToastAnnouncer {
 pub fn show(
     kind: ToastKind,
     text: impl Into<SharedString>,
-    action: Option<(SharedString, Action)>,
+    action: Option<(SharedString, Callback)>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -96,7 +94,7 @@ pub fn show(
     let toast = Notification::new()
         .autohide(kind == ToastKind::Info)
         .p(px(16.))
-        .rounded(metrics::RADIUS_LARGE)
+        .border_color(tokens(cx).text.primary)
         .content(move |_, _, cx| {
             let t = tokens(cx);
             div()
@@ -104,7 +102,11 @@ pub fn show(
                 .items_start()
                 .gap(px(12.))
                 .when(kind == ToastKind::Error, |this| {
-                    this.child(icon(IconName::CircleAlert, metrics::ICON, t.signal.fg))
+                    this.child(
+                        div()
+                            .text_color(t.signal.fg)
+                            .child(PixelIcon::new(Icon::Alert, metrics::ICON)),
+                    )
                 })
                 .child(
                     div()

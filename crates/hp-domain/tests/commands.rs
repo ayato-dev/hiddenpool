@@ -87,7 +87,7 @@ fn names_are_unique_and_match_the_request_constants() {
     for n in CommandName::ALL {
         let cmd = Command::from_json(
             n.as_str(),
-            json!({"op_id": OperationId::new()}),
+            json!({ "op_id": OperationId::new(), "enabled": true }),
             &Caller::System,
         )
         .unwrap();

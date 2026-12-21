@@ -2,20 +2,18 @@
 
 use gpui_kit::{FontWeight, Styled, px};
 
-use crate::theme::{MONO_FONT, SANS_FONT, SIGN_FONT};
+use crate::theme::{MONO_FONT, UI_FONT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextRole {
-    /// The name of a page.
-    Title,
-    /// The heading of a page with nothing on it.
-    Lead,
-    /// The heading of a dialog, a side panel or a group.
+    /// The one line of an empty page.
+    Display,
+    /// The heading of a dialog.
     Panel,
-    /// Names and numbers worth reading from afar.
+    /// Names of things: profiles, settings, the program.
     Name,
     Body,
-    /// Buttons, settings and the current item.
+    /// Buttons and the current tab.
     BodyStrong,
     /// Explanations and secondary lines.
     Small,
@@ -29,14 +27,13 @@ pub trait TextStyled: Styled + Sized {
     #[must_use]
     fn text_role(self, role: TextRole) -> Self {
         let (font, size, line, weight) = match role {
-            TextRole::Title => (SIGN_FONT, 32., 40., FontWeight::SEMIBOLD),
-            TextRole::Lead => (SIGN_FONT, 28., 36., FontWeight::SEMIBOLD),
-            TextRole::Panel => (SIGN_FONT, 22., 28., FontWeight::SEMIBOLD),
-            TextRole::Name => (SIGN_FONT, 17., 22., FontWeight::SEMIBOLD),
-            TextRole::Body => (SANS_FONT, 15., 22., FontWeight::NORMAL),
-            TextRole::BodyStrong => (SANS_FONT, 15., 22., FontWeight::SEMIBOLD),
-            TextRole::Small => (SANS_FONT, 14., 20., FontWeight::NORMAL),
-            TextRole::Caption => (SANS_FONT, 13., 18., FontWeight::NORMAL),
+            TextRole::Display => (UI_FONT, 52., 56., FontWeight::BOLD),
+            TextRole::Panel => (UI_FONT, 24., 28., FontWeight::BOLD),
+            TextRole::Name => (UI_FONT, 16., 20., FontWeight::SEMIBOLD),
+            TextRole::Body => (UI_FONT, 15., 22., FontWeight::MEDIUM),
+            TextRole::BodyStrong => (UI_FONT, 15., 22., FontWeight::BOLD),
+            TextRole::Small => (UI_FONT, 14., 20., FontWeight::MEDIUM),
+            TextRole::Caption => (UI_FONT, 13., 18., FontWeight::MEDIUM),
             TextRole::Mono => (MONO_FONT, 14., 20., FontWeight::NORMAL),
         };
         self.font_family(font)

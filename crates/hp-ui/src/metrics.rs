@@ -1,34 +1,29 @@
-//! Sizes, spacing and corner radii (07 §16.9, §16.10).
+//! Sizes (07 §16.9). Cells stand edge to edge, so sizes are heights of bars and rows rather
+//! than spaces around things.
 
 use gpui_kit::{Pixels, px};
 
-pub const SIDE_NAV: Pixels = px(232.);
-pub const NAV_ITEM: Pixels = px(44.);
-/// The brand line at the top of the side menu.
-pub const BRAND: Pixels = px(64.);
-pub const WINDOW_BAR: Pixels = px(40.);
+/// The bar with the sections of the program.
+pub const SECTION_BAR: Pixels = px(52.);
 pub const CAPTION_BUTTON: Pixels = px(46.);
-
-/// Side padding of a page.
-pub const PAGE: Pixels = px(32.);
-pub const SEARCH: Pixels = px(264.);
-pub const SECTION_LIST: Pixels = px(176.);
-pub const SETTINGS_WIDTH: Pixels = px(640.);
+/// The bar of a page, its main action, a line of a list of sections.
+pub const PAGE_BAR: Pixels = px(60.);
+pub const ROW: Pixels = px(66.);
+pub const SIDE_LIST: Pixels = px(230.);
+pub const SETTINGS_WIDTH: Pixels = px(800.);
 pub const DIALOG: Pixels = px(520.);
 pub const PALETTE: Pixels = px(640.);
 pub const TOAST: Pixels = px(380.);
 
-/// How deep the water at the bottom of the window is while nothing works.
-pub const WATER: Pixels = px(100.);
+/// Space inside a cell, on the left and on the right.
+pub const CELL: Pixels = px(24.);
+pub const CELL_SMALL: Pixels = px(18.);
 
-/// Buttons, fields and lists of choices.
-pub const CONTROL: Pixels = px(40.);
-pub const ICON: Pixels = px(20.);
-pub const ICON_SMALL: Pixels = px(18.);
-/// The icon in front of a setting.
-pub const ICON_LARGE: Pixels = px(22.);
+/// Pixel icons keep their pixels square at multiples of twelve.
+pub const ICON_SMALL: Pixels = px(12.);
+pub const ICON: Pixels = px(24.);
 
-/// Corners are small, like those of pool tiles: controls, then dialogs and everything that
-/// floats.
-pub const RADIUS: Pixels = px(6.);
-pub const RADIUS_LARGE: Pixels = px(8.);
+/// Beasts keep their pixels square at multiples of ten.
+pub const BEAST_SMALL: Pixels = px(30.);
+pub const BEAST: Pixels = px(50.);
+pub const BEAST_LARGE: Pixels = px(80.);

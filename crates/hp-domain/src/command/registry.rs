@@ -25,6 +25,14 @@ macro_rules! commands {
             $($variant),+
         }
 
+        $(
+            impl From<$ty> for Command {
+                fn from(request: $ty) -> Self {
+                    Self::$variant(request)
+                }
+            }
+        )+
+
         impl CommandName {
             pub const ALL: &'static [CommandName] = &[$(CommandName::$variant),+];
 

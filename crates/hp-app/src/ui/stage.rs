@@ -1,0 +1,122 @@
+//! Sets the interface up for pictures: opens a hidden window of a given size and shows one
+//! scene after another.
+
+use std::path::Path;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{App, Task, px, size};
+use hp_domain::settings::{Language, Theme};
+
+use super::section::Section;
+use super::settings_screen::{Part, show_part};
+use super::{StartupNotes, Ui, UiError, close_question, i18n, palette, shortcuts, window};
+
+/// Something worth a picture.
+#[derive(Debug, Clone, Copy)]
+pub enum Scene {
+    Empty,
+    Settings(Part),
+    Palette,
+    Shortcuts,
+    CloseQuestion,
+    Problems,
+}
+
+impl Scene {
+    pub fn all() -> impl Iterator<Item = Self> {
+        let settings = Part::ALL.into_iter().map(Self::Settings);
+        [
+            Self::Empty,
+            Self::Palette,
+            Self::Shortcuts,
+            Self::CloseQuestion,
+            Self::Problems,
+        ]
+        .into_iter()
+        .chain(settings)
+    }
+
+    pub fn name(self) -> String {
+        match self {
+            Self::Settings(part) => format!("settings-{part:?}").to_lowercase(),
+            other => format!("{other:?}").to_lowercase(),
+        }
+    }
+}
+
+pub fn open_window(cx: &mut App) -> Task<Result<(), UiError>> {
+    window::open_at(None, cx)
+}
+
+/// Windows ignores the size a window is born with until it is shown, and ours never is.
+pub fn resize(width: f32, height: f32, cx: &mut App) {
+    window::with_window(cx, |window, _| window.resize(size(px(width), px(height))));
+}
+
+pub fn choose(theme: Theme, language: Language, cx: &mut App) {
+    Ui::global(cx).settings.clone().update(cx, |settings, cx| {
+        settings.set_theme(theme, cx);
+        settings.set_language(language, cx);
+    });
+}
+
+pub fn show(scene: Scene, cx: &mut App) {
+    let section = match scene {
+        Scene::Settings(part) => {
+            show_part(part, cx);
+            Section::Settings
+        }
+        _ => Section::Profiles,
+    };
+    Ui::global(cx).section.clone().update(cx, |open, cx| {
+        *open = section;
+        cx.notify();
+    });
+    window::with_window(cx, |window, cx| match scene {
+        Scene::Empty | Scene::Settings(_) => {}
+        Scene::Palette => palette::show(window, cx),
+        Scene::Shortcuts => shortcuts::show(window, cx),
+        Scene::CloseQuestion => close_question::ask(window, cx),
+        Scene::Problems => {
+            set_notes(
+                StartupNotes {
+                    damaged_settings: Some(r"C:\Data\settings.toml.damaged-20261222".into()),
+                    log_failed: true,
+                    crashed_last_time: false,
+                },
+                cx,
+            );
+            window::tell_error(&i18n::text("notice.crashed", cx), cx);
+        }
+    });
+}
+
+/// Draws a frame. Nobody asks a hidden window for one, and animations start with the first.
+pub fn draw(cx: &mut App) {
+    window::with_window(cx, |window, cx| window.draw(cx).clear(cx));
+}
+
+/// Puts everything back that [`show`] has laid over the page.
+pub fn clear(cx: &mut App) {
+    set_notes(StartupNotes::default(), cx);
+    window::with_window(cx, |window, cx| {
+        window.close_all_dialogs(cx);
+        window.clear_notifications(cx);
+    });
+}
+
+fn set_notes(notes: StartupNotes, cx: &mut App) {
+    Ui::global(cx).notes.clone().update(cx, |shown, cx| {
+        *shown = notes;
+        cx.notify();
+    });
+}
+
+pub fn save_picture(path: &Path, cx: &mut App) -> anyhow::Result<()> {
+    draw(cx);
+    let picture = window::with_window(cx, |window, _| window.render_to_image());
+    picture
+        .ok_or_else(|| anyhow::anyhow!("the window is closed"))??
+        .save(path)?;
+    Ok(())
+}

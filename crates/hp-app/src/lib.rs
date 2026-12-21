@@ -1,0 +1,70 @@
+//! The HiddenPool application: command line, start order, window and tray.
+#![cfg(windows)]
+
+mod app;
+mod args;
+mod cli;
+mod crash;
+mod logging;
+mod output;
+mod paths;
+#[cfg(feature = "test-support")]
+pub mod shots;
+pub mod ui;
+
+use std::process::ExitCode;
+
+use anyhow::Context as _;
+use clap::Parser as _;
+
+use crate::args::{Args, CliArgs, Command};
+
+rust_i18n::i18n!("locales", fallback = "en");
+
+/// The window program.
+pub fn run() -> ExitCode {
+    with_args(|args| match &args.command {
+        Some(Command::Cli(cli_args)) => run_cli(args, cli_args),
+        _ => app::run(args),
+    })
+}
+
+/// The program for terminals. A window program cannot write to the terminal it was started
+/// from: `hiddenpool cli … > file` would leave the file empty (spike G23). This one answers
+/// `cli` itself and hands everything else to the window program next to it.
+pub fn run_in_console() -> ExitCode {
+    with_args(|args| {
+        if let Some(Command::Cli(cli_args)) = &args.command {
+            return run_cli(args, cli_args);
+        }
+        let program = std::env::current_exe()?.with_file_name("hiddenpool.exe");
+        let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+        hp_platform::desktop::launch(&program, &arguments)
+            .with_context(|| format!("cannot start {}", program.display()))?;
+        Ok(ExitCode::SUCCESS)
+    })
+}
+
+fn run_cli(args: &Args, cli_args: &CliArgs) -> anyhow::Result<ExitCode> {
+    Ok(match paths::resolve_existing_root(args)? {
+        Some(data) => cli::run(&data, cli_args),
+        None => cli::not_running(),
+    })
+}
+
+/// Parses the arguments of the process and reports what `program` could not do.
+fn with_args(program: impl FnOnce(&Args) -> anyhow::Result<ExitCode>) -> ExitCode {
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(e) => {
+            // `--help` and `--version` also come here and are not failures.
+            let code = e.exit_code();
+            let _ = e.print();
+            return ExitCode::from(u8::try_from(code).unwrap_or(2));
+        }
+    };
+    program(&args).unwrap_or_else(|e| {
+        output::err(&format!("HiddenPool: {e:#}"));
+        ExitCode::from(1)
+    })
+}

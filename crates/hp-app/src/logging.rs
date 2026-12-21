@@ -8,7 +8,7 @@ use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, fmt};
+use tracing_subscriber::{EnvFilter, Registry, fmt, reload};
 
 const FILE_PREFIX: &str = "app";
 const FILE_SUFFIX: &str = "log";
@@ -18,6 +18,28 @@ const KEPT_FILES: usize = 7;
 #[derive(Debug)]
 pub struct LogGuard {
     _worker: WorkerGuard,
+    level: LevelControl,
+}
+
+impl LogGuard {
+    pub fn level_control(&self) -> LevelControl {
+        self.level.clone()
+    }
+}
+
+/// Changes what the running log lets through.
+#[derive(Debug, Clone)]
+pub struct LevelControl {
+    filter: FilterHandle,
+    env: Option<String>,
+}
+
+impl LevelControl {
+    pub fn set(&self, level: LogLevel) {
+        if let Err(e) = self.filter.reload(filter_for(level, self.env.as_deref())) {
+            tracing::warn!(error = %e, "cannot change the log level");
+        }
+    }
 }
 
 fn level_name(level: LogLevel) -> &'static str {
@@ -37,10 +59,12 @@ pub fn filter_for(level: LogLevel, env: Option<&str>) -> EnvFilter {
         .unwrap_or_else(|| EnvFilter::new(level_name(level)))
 }
 
+type FilterHandle = reload::Handle<EnvFilter, Registry>;
+
 fn build(
     logs_dir: &Path,
     filter: EnvFilter,
-) -> anyhow::Result<(impl Subscriber + Send + Sync, WorkerGuard)> {
+) -> anyhow::Result<(impl Subscriber + Send + Sync, WorkerGuard, FilterHandle)> {
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(FILE_PREFIX)
@@ -51,18 +75,25 @@ fn build(
     let file = fmt::layer().with_writer(writer).with_ansi(false);
     // Debug builds also write to the console.
     let console = cfg!(debug_assertions).then(|| fmt::layer().with_writer(std::io::stderr));
+    let (filter, handle) = reload::Layer::new(filter);
     let subscriber = tracing_subscriber::registry()
         .with(filter)
         .with(file)
         .with(console);
-    Ok((subscriber, worker))
+    Ok((subscriber, worker, handle))
 }
 
 /// Installs the global subscriber, the one piece of global state the app allows (01 §2.6).
 pub fn init(logs_dir: &Path, level: LogLevel, env: Option<&str>) -> anyhow::Result<LogGuard> {
-    let (subscriber, worker) = build(logs_dir, filter_for(level, env))?;
+    let (subscriber, worker, filter) = build(logs_dir, filter_for(level, env))?;
     subscriber.try_init()?;
-    Ok(LogGuard { _worker: worker })
+    Ok(LogGuard {
+        _worker: worker,
+        level: LevelControl {
+            filter,
+            env: env.map(str::to_owned),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -91,7 +122,7 @@ mod tests {
     fn events_land_in_a_dated_file_with_utc_time_level_and_fields() {
         let dir = tempfile::tempdir().unwrap();
         let logs = dir.path().join("logs");
-        let (subscriber, worker) = build(&logs, filter_for(LogLevel::Info, None)).unwrap();
+        let (subscriber, worker, _) = build(&logs, filter_for(LogLevel::Info, None)).unwrap();
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!(step = "settings", "startup step");
             tracing::debug!("below the level");

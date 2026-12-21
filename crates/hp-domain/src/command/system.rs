@@ -1,22 +1,11 @@
-//! Service commands: status, snapshot, operations and quitting (01 §4.2).
+//! Service commands: status, snapshot, report, storage and operations (01 §4.2).
 
 use serde::{Deserialize, Serialize};
 
-use super::{Ack, CommandKind, CommandMeta, LimiterClass, OperationOutcome, Request, TargetKind};
+use super::{Ack, CommandMeta, OperationOutcome, Request};
 use crate::event::OperationProgress;
 use crate::id::OperationId;
 use crate::settings::Limits;
-
-const fn meta(read_only: bool, kind: CommandKind) -> CommandMeta {
-    CommandMeta {
-        read_only,
-        dangerous: false,
-        kind,
-        target: TargetKind::None,
-        limiter: LimiterClass::None,
-        ui_only: false,
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemStatus {}
@@ -31,7 +20,7 @@ pub struct SystemStatusOutput {
 
 impl Request for SystemStatus {
     const NAME: &'static str = "system_status";
-    const META: CommandMeta = meta(true, CommandKind::Immediate);
+    const META: CommandMeta = CommandMeta::immediate(true);
     type Output = SystemStatusOutput;
 }
 
@@ -66,7 +55,7 @@ pub struct SystemSnapshotOutput {
 
 impl Request for SystemSnapshot {
     const NAME: &'static str = "system_snapshot";
-    const META: CommandMeta = meta(true, CommandKind::Immediate);
+    const META: CommandMeta = CommandMeta::immediate(true);
     type Output = SystemSnapshotOutput;
 }
 
@@ -77,8 +66,56 @@ pub struct OperationGet {
 
 impl Request for OperationGet {
     const NAME: &'static str = "operation_get";
-    const META: CommandMeta = meta(true, CommandKind::Immediate);
+    const META: CommandMeta = CommandMeta::immediate(true);
     type Output = OperationInfo;
+}
+
+/// Text for a bug report: versions, settings that were corrected, the last crash. No secrets
+/// and no user name (01 §11.4).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemReport {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemReportOutput {
+    pub text: String,
+}
+
+impl Request for SystemReport {
+    const NAME: &'static str = "system_report";
+    const META: CommandMeta = CommandMeta::immediate(true);
+    type Output = SystemReportOutput;
+}
+
+/// Where the data lives and how much space it takes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageUsage {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderKind {
+    /// Settings, the database and the logs.
+    Data,
+    Profiles,
+    Components,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderUsage {
+    pub kind: FolderKind,
+    pub path: String,
+    pub bytes: u64,
+}
+
+/// Folders that do not exist yet are left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageUsageOutput {
+    pub folders: Vec<FolderUsage>,
+}
+
+impl Request for StorageUsage {
+    const NAME: &'static str = "storage_usage";
+    const META: CommandMeta = CommandMeta::immediate(true);
+    type Output = StorageUsageOutput;
 }
 
 /// Cancelling twice, or a finished operation, succeeds without effect.
@@ -89,16 +126,6 @@ pub struct OperationCancel {
 
 impl Request for OperationCancel {
     const NAME: &'static str = "operation_cancel";
-    const META: CommandMeta = meta(false, CommandKind::Immediate);
-    type Output = Ack;
-}
-
-/// Quits the application by the rules of 01 §9.4.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppQuit {}
-
-impl Request for AppQuit {
-    const NAME: &'static str = "app_quit";
-    const META: CommandMeta = meta(false, CommandKind::Operation);
+    const META: CommandMeta = CommandMeta::immediate(false);
     type Output = Ack;
 }

@@ -1,6 +1,10 @@
 //! Thin wrappers over Win32. All `unsafe` of the workspace lives here.
 #![allow(unsafe_code, reason = "FFI to the OS")]
 
+pub mod autostart;
+pub mod desktop;
+mod registry;
+
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, Prefix};

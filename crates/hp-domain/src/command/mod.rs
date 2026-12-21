@@ -1,5 +1,6 @@
 //! Command bus types (01 §4.2): requests, metadata, callers, envelopes and the bus trait.
 
+pub mod app;
 pub mod registry;
 pub mod settings;
 pub mod system;
@@ -67,6 +68,21 @@ pub struct CommandMeta {
     pub limiter: LimiterClass,
     /// Only `Caller::Ui` may call it; CLI and MCP get the answer for an unknown command.
     pub ui_only: bool,
+}
+
+impl CommandMeta {
+    /// A harmless command without a target, answered at once.
+    #[must_use]
+    pub const fn immediate(read_only: bool) -> Self {
+        Self {
+            read_only,
+            dangerous: false,
+            kind: CommandKind::Immediate,
+            target: TargetKind::None,
+            limiter: LimiterClass::None,
+            ui_only: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -134,17 +134,18 @@ const ALLOWED_EDGES: [(&str, &[&str]); 16] = [
 ];
 
 /// External crate -> workspace members that may depend on it directly (01 §2.3).
-const EXTERNAL_RULES: [(&str, &[&str]); 25] = [
+const EXTERNAL_RULES: [(&str, &[&str]); 26] = [
     ("windows", &["hp-platform"]),
     ("windows-sys", &["hp-platform"]),
     ("gpui", &["hp-ui", "hp-app"]),
     ("gpui_platform", &["hp-ui", "hp-app"]),
+    ("gpui-kit", &["hp-ui", "hp-app"]),
     ("gpui-component", &["hp-ui", "hp-app"]),
     ("gpui-base", &["hp-ui", "hp-app"]),
     ("gpui-kit-assets", &["hp-ui", "hp-app"]),
     ("tray-icon", &["hp-app"]),
     ("rfd", &["hp-app"]),
-    ("rust-i18n", &["hp-app", "hp-ui"]),
+    ("rust-i18n", &["hp-app"]),
     ("anyhow", &["hp-app"]),
     ("clap", &["hp-app"]),
     ("rusqlite", &["hp-store"]),

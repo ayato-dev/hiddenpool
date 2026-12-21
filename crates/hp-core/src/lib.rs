@@ -1,5 +1,6 @@
 //! The application core: the command bus pipeline, operations and the settings service.
 
+mod app_env;
 mod bus;
 #[cfg(windows)]
 pub mod control_server;
@@ -8,6 +9,7 @@ mod operations;
 mod request_cache;
 pub mod settings;
 
+pub use app_env::AppEnv;
 #[cfg(feature = "test-support")]
 pub use bus::TestHooks;
 pub use bus::{Core, CoreDeps, ShutdownSignal};

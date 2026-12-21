@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_core::{ControlServer, Core, CoreDeps, SettingsService, load_file_settings};
-use hp_domain::command::system::AppQuit;
+use hp_domain::command::app::AppQuit;
 use hp_domain::command::{Caller, Command, CommandBus, Envelope};
 use hp_domain::id::RequestId;
 use hp_domain::settings::FileSettings;

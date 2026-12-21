@@ -359,6 +359,12 @@ fn the_place_of_the_window_is_saved_once_it_rests(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     for width in [1000., 1100., 1200.] {
         stage.window.simulate_resize(size(px(width), px(700.)));
+        // The edge is still being dragged.
+        stage
+            .window
+            .executor()
+            .advance_clock(Duration::from_millis(100));
+        stage.settle();
     }
     stage
         .window

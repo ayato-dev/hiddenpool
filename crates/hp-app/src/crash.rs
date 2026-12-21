@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use hp_core::crash_reports;
 use hp_domain::Clock;
 use hp_domain::clock::format_utc_compact;
 
@@ -32,24 +33,10 @@ fn write_report(dir: &Path, now_ms: i64, pid: u32, text: &str) -> io::Result<Pat
     Ok(path)
 }
 
-/// The reports in `dir`, the oldest first: their names start with the UTC time.
-fn reports(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut reports: Vec<_> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|x| x == "txt"))
-        .collect();
-    reports.sort();
-    reports
-}
-
 /// Whether the program has crashed since the person was last told about a crash. Asking counts
 /// as telling, so the next start is quiet.
 pub fn take_news(dir: &Path) -> bool {
-    let Some(latest) = reports(dir).pop() else {
+    let Some(latest) = crash_reports(dir).pop() else {
         return false;
     };
     let latest = latest.file_name().unwrap_or_default().to_string_lossy();
@@ -66,7 +53,7 @@ pub fn take_news(dir: &Path) -> bool {
 
 /// Keeps the newest `keep` reports.
 pub fn prune(dir: &Path, keep: usize) {
-    let reports = reports(dir);
+    let reports = crash_reports(dir);
     let excess = reports.len().saturating_sub(keep);
     for old in reports.into_iter().take(excess) {
         // A report that cannot be deleted now is retried at the next start.
@@ -153,6 +140,21 @@ mod tests {
         assert_eq!(left.len(), 20);
         assert_eq!(left[0], "20261206T000000Z-1.txt");
         assert!(dir.path().join("notes.md").exists());
+    }
+
+    #[test]
+    fn a_crash_is_told_about_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let crash = |day: u8| {
+            let name = format!("202612{day:02}T000000Z-1.txt");
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        };
+        assert!(!take_news(&dir.path().join("missing")) && !take_news(dir.path()));
+        crash(1);
+        assert!(take_news(dir.path()));
+        assert!(!take_news(dir.path()), "the same crash again");
+        crash(2);
+        assert!(take_news(dir.path()));
     }
 
     #[test]

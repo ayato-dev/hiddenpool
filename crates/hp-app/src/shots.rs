@@ -39,14 +39,12 @@ pub fn take(folder: &Path, data: &Path, size: (u16, u16)) -> anyhow::Result<()> 
     let loaded = load_file_settings(&settings_path, &SystemClock);
     let Running {
         core, activations, ..
-    } = runtime
-        .block_on(start_core(
-            env.clone(),
-            settings_path,
-            loaded,
-            Arc::new(SystemClock),
-        ))
-        .map_err(|stop| anyhow::anyhow!(stop.text))?;
+    } = runtime.block_on(start_core(
+        env.clone(),
+        settings_path,
+        loaded,
+        Arc::new(SystemClock),
+    ))?;
     let start = Start {
         runtime: runtime.handle().clone(),
         settings: runtime.block_on(core.settings().view()),

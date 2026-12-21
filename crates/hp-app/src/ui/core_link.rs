@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::App;
-use hp_domain::command::app::AppQuit;
+use hp_core::ShutdownSignal;
 use hp_domain::command::{Caller, Command, CommandBus, Envelope, Reply, Request};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::{CoreEvent, Level};
@@ -27,11 +27,16 @@ const BATCH: Duration = Duration::from_millis(80);
 pub struct CoreLink {
     runtime: Handle,
     bus: Arc<dyn CommandBus>,
+    shutdown: ShutdownSignal,
 }
 
 impl CoreLink {
-    pub fn new(runtime: Handle, bus: Arc<dyn CommandBus>) -> Self {
-        Self { runtime, bus }
+    pub fn new(runtime: Handle, bus: Arc<dyn CommandBus>, shutdown: ShutdownSignal) -> Self {
+        Self {
+            runtime,
+            bus,
+            shutdown,
+        }
     }
 
     /// Runs `work` on the runtime of the core. `None` means it panicked.
@@ -69,14 +74,18 @@ impl CoreLink {
         }
     }
 
-    /// Asks the core to shut down. The end comes through its shutdown signal.
+    /// Asks the core to shut down; [`Self::stopped`] tells when it has.
     pub fn quit(&self) {
-        let bus = Arc::clone(&self.bus);
+        let link = self.clone();
         self.runtime.spawn(async move {
-            if let Err(e) = bus.dispatch(envelope(AppQuit {})).await {
-                tracing::error!(error = %e, "the core refused to shut down");
-            }
+            hp_core::quit(&*link.bus, &link.shutdown, Caller::Ui).await;
         });
+    }
+
+    /// Waits until the core has shut down, whoever asked it to.
+    pub fn stopped(&self) -> impl Future<Output = Option<()>> + use<> {
+        let shutdown = self.shutdown.clone();
+        self.run(async move { shutdown.wait().await })
     }
 }
 
@@ -215,7 +224,7 @@ mod tests {
     }
 
     fn link(core: FakeCore) -> CoreLink {
-        CoreLink::new(Handle::current(), Arc::new(core))
+        CoreLink::new(Handle::current(), Arc::new(core), ShutdownSignal::default())
     }
 
     #[tokio::test]

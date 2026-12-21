@@ -29,7 +29,7 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    pub fn new(core: CoreLink, view: GeneralSettingsView, _: &mut Context<Self>) -> Self {
+    pub fn new(core: CoreLink, view: GeneralSettingsView) -> Self {
         Self {
             core,
             view,

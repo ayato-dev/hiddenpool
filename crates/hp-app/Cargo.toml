@@ -54,9 +54,8 @@ hp-ui = { workspace = true }
 tray-icon = { workspace = true }
 
 [dev-dependencies]
-rust-i18n-support = { workspace = true }
 hp-core = { workspace = true, features = ["test-support"] }
 hp-platform = { workspace = true, features = ["test-support"] }
-serde_json = { workspace = true }
+rust-i18n-support = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }

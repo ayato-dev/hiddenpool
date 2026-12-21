@@ -7,6 +7,7 @@ use std::time::Duration;
 use hp_domain::command::{OperationOutcome, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::id::RequestId;
+use hp_domain::settings::Language;
 use hp_ipc::control::{BusDispatch, BusWait, Hello};
 use hp_ipc::{IpcError, RpcClient};
 use hp_platform::PlatformError;
@@ -14,6 +15,7 @@ use hp_platform::pipe::PipeClient;
 use serde_json::{Value, json};
 
 use crate::args::CliArgs;
+use crate::locale::Locale;
 use crate::output::{err, out};
 use crate::paths::control_pipe_name;
 
@@ -22,8 +24,6 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long `--wait` waits for an operation.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 const MARGIN: Duration = Duration::from_secs(5);
-
-const NOT_RUNNING: &str = "HiddenPool не запущен. Запустите приложение и повторите";
 
 /// Exit codes of `hiddenpool cli` (01 §7.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,100 +34,109 @@ enum Exit {
     NeedsConfirmation = 4,
 }
 
+/// Why the command brought no answer.
 #[derive(Debug)]
-struct Failure {
-    exit: Exit,
-    text: String,
+enum Failure {
+    NotRunning,
+    NoName,
+    BadJson(serde_json::Error),
+    BadAnswer(serde_json::Error),
+    Connection(String),
+    /// The core rejected the command.
+    Command(CommandError),
+    /// The channel rejected the call.
+    Call(String),
+}
+
+impl From<IpcError> for Failure {
+    fn from(error: IpcError) -> Self {
+        match error {
+            IpcError::Rpc(rpc) => rpc
+                .as_command_error()
+                .map_or_else(|| Self::Call(rpc.to_string()), Self::Command),
+            other => Self::Connection(other.to_string()),
+        }
+    }
+}
+
+impl From<PlatformError> for Failure {
+    fn from(error: PlatformError) -> Self {
+        match error {
+            PlatformError::PipeNotFound => Self::NotRunning,
+            other => Self::Connection(other.to_string()),
+        }
+    }
 }
 
 impl Failure {
-    fn new(exit: Exit, text: impl Into<String>) -> Self {
-        Self {
-            exit,
-            text: text.into(),
+    /// Validation problems are bad arguments, the missing `--yes` has its own code.
+    fn exit(&self) -> Exit {
+        match self {
+            Self::NotRunning => Exit::NotRunning,
+            Self::NoName | Self::BadJson(_) => Exit::BadArguments,
+            Self::Command(error) => match error.code {
+                ErrorCode::ConfirmationRequired => Exit::NeedsConfirmation,
+                ErrorCode::ValidationError => Exit::BadArguments,
+                _ => Exit::CommandFailed,
+            },
+            Self::BadAnswer(_) | Self::Connection(_) | Self::Call(_) => Exit::CommandFailed,
         }
     }
 
-    fn transport(error: &IpcError) -> Self {
-        Self::new(
-            Exit::CommandFailed,
-            format!("связь с HiddenPool прервана: {error}"),
-        )
-    }
-
-    /// A rejected call: validation problems are bad arguments, the missing `--yes` has its own
-    /// code, everything else is a failed command.
-    fn command(error: &CommandError) -> Self {
-        let args: Vec<String> = error
-            .message
-            .args
-            .iter()
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect();
-        let mut text = format!("{error}");
-        if !args.is_empty() {
-            text.push_str(" [");
-            text.push_str(&args.join(", "));
-            text.push(']');
-        }
-        match error.code {
-            ErrorCode::ConfirmationRequired => Self::new(
-                Exit::NeedsConfirmation,
-                format!("{text}\nДействие требует подтверждения. Повторите с --yes"),
-            ),
-            ErrorCode::ValidationError => Self::new(Exit::BadArguments, text),
-            _ => Self::new(Exit::CommandFailed, text),
-        }
-    }
-
-    fn from_call(error: &IpcError) -> Self {
-        match error {
-            IpcError::Rpc(rpc) => rpc.as_command_error().map_or_else(
-                || Self::new(Exit::CommandFailed, rpc.to_string()),
-                |e| Self::command(&e),
-            ),
-            other => Self::transport(other),
+    fn explain(&self, locale: Locale) -> String {
+        match self {
+            Self::NotRunning => locale.text("cli.not_running").into_owned(),
+            Self::NoName => locale.text("cli.no_name").into_owned(),
+            Self::BadJson(e) => locale.fill("cli.bad_json", &[("error", &e.to_string())]),
+            Self::BadAnswer(e) => locale.fill("cli.bad_answer", &[("error", &e.to_string())]),
+            Self::Connection(cause) => locale.fill("cli.connection", &[("error", cause)]),
+            Self::Command(error) if error.code == ErrorCode::ConfirmationRequired => {
+                format!("{}\n{}", in_full(error), locale.text("cli.needs_yes"))
+            }
+            Self::Command(error) => in_full(error),
+            Self::Call(cause) => cause.clone(),
         }
     }
 }
 
-/// The data folder does not exist, so there is nothing to talk to.
-pub fn not_running() -> ExitCode {
-    err(NOT_RUNNING);
-    ExitCode::from(Exit::NotRunning as u8)
+/// The error of a command with its arguments, for people and scripts alike.
+fn in_full(error: &CommandError) -> String {
+    let args: Vec<String> = error
+        .message
+        .args
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    if args.is_empty() {
+        error.to_string()
+    } else {
+        format!("{error} [{}]", args.join(", "))
+    }
 }
 
-pub fn run(data_root: &Path, args: &CliArgs) -> ExitCode {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+/// `data_root` is `None` when the data folder does not exist: then there is nothing to talk to.
+pub fn run(data_root: Option<&Path>, args: &CliArgs) -> anyhow::Result<ExitCode> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(e) => {
-            err(&format!("не удалось запустить клиент: {e}"));
-            return ExitCode::from(Exit::CommandFailed as u8);
-        }
+        .build()?;
+    let done = match data_root {
+        Some(data_root) => runtime.block_on(execute(data_root, args)),
+        None => Err(Failure::NotRunning),
     };
-    match runtime.block_on(execute(data_root, args)) {
+    Ok(match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
-            err(&failure.text);
-            ExitCode::from(failure.exit as u8)
+            // The settings belong to the running program; the client speaks like Windows.
+            err(&failure.explain(Locale::wanted(Language::System)));
+            ExitCode::from(failure.exit() as u8)
         }
-    }
+    })
 }
 
 async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
     let params = parse_params(args.json.as_deref())?;
-    let name = control_pipe_name(data_root)
-        .map_err(|e| Failure::new(Exit::CommandFailed, e.to_string()))?;
-    let pipe = match PipeClient::connect(&name, CONNECT_TIMEOUT).await {
-        Ok(pipe) => pipe,
-        Err(PlatformError::PipeNotFound) => {
-            return Err(Failure::new(Exit::NotRunning, NOT_RUNNING));
-        }
-        Err(e) => return Err(Failure::new(Exit::CommandFailed, e.to_string())),
-    };
+    let name = control_pipe_name(data_root)?;
+    let pipe = PipeClient::connect(&name, CONNECT_TIMEOUT).await?;
     let client = RpcClient::new(pipe);
     client
         .call(
@@ -135,14 +144,12 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
             to_json(&Hello::current(env!("CARGO_PKG_VERSION"))),
             CALL_TIMEOUT,
         )
-        .await
-        .map_err(|e| Failure::from_call(&e))?;
+        .await?;
 
     if args.list {
         let names = client
             .call(hp_ipc::control::BUS_LIST, json!({}), CALL_TIMEOUT)
-            .await
-            .map_err(|e| Failure::from_call(&e))?;
+            .await?;
         for name in names
             .as_array()
             .into_iter()
@@ -154,7 +161,7 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
         return Ok(());
     }
     let Some(command) = &args.name else {
-        return Err(Failure::new(Exit::BadArguments, "не указано имя команды"));
+        return Err(Failure::NoName);
     };
     let dispatch = BusDispatch {
         name: command.clone(),
@@ -168,10 +175,8 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
             to_json(&dispatch),
             CALL_TIMEOUT,
         )
-        .await
-        .map_err(|e| Failure::from_call(&e))?;
-    let reply: Reply = serde_json::from_value(reply)
-        .map_err(|e| Failure::new(Exit::CommandFailed, format!("непонятный ответ: {e}")))?;
+        .await?;
+    let reply = serde_json::from_value(reply).map_err(Failure::BadAnswer)?;
     match reply {
         Reply::Done(value) => print_json(&value),
         Reply::Started(started) if args.wait => {
@@ -185,22 +190,13 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
                     to_json(&wait),
                     WAIT_TIMEOUT + MARGIN,
                 )
-                .await
-                .map_err(|e| Failure::from_call(&e))?;
-            match serde_json::from_value::<OperationOutcome>(outcome) {
-                Ok(OperationOutcome::Succeeded(value)) => print_json(&value),
-                Ok(OperationOutcome::Failed(error)) => return Err(Failure::command(&error)),
-                Ok(OperationOutcome::Cancelled) => {
-                    return Err(Failure::command(&CommandError::new(
-                        ErrorCode::Cancelled,
-                        [],
-                    )));
-                }
-                Err(e) => {
-                    return Err(Failure::new(
-                        Exit::CommandFailed,
-                        format!("непонятный ответ: {e}"),
-                    ));
+                .await?;
+            match serde_json::from_value(outcome).map_err(Failure::BadAnswer)? {
+                OperationOutcome::Succeeded(value) => print_json(&value),
+                OperationOutcome::Failed(error) => return Err(Failure::Command(error)),
+                OperationOutcome::Cancelled => {
+                    let cancelled = CommandError::new(ErrorCode::Cancelled, []);
+                    return Err(Failure::Command(cancelled));
                 }
             }
         }
@@ -213,8 +209,7 @@ fn parse_params(json: Option<&str>) -> Result<Value, Failure> {
     let Some(text) = json else {
         return Ok(json!({}));
     };
-    serde_json::from_str(text)
-        .map_err(|e| Failure::new(Exit::BadArguments, format!("--json: неверный JSON: {e}")))
+    serde_json::from_str(text).map_err(Failure::BadJson)
 }
 
 fn to_json<T: serde::Serialize>(value: &T) -> Value {
@@ -231,27 +226,27 @@ mod tests {
 
     #[test]
     fn missing_yes_has_its_own_exit_code_and_a_hint() {
-        let failure = Failure::command(&CommandError::new(ErrorCode::ConfirmationRequired, []));
-        assert_eq!(failure.exit, Exit::NeedsConfirmation);
-        assert!(failure.text.contains("--yes"));
+        let failure = Failure::Command(CommandError::new(ErrorCode::ConfirmationRequired, []));
+        assert_eq!(failure.exit(), Exit::NeedsConfirmation);
+        assert!(failure.explain(Locale::Ru).contains("--yes"));
     }
 
     #[test]
     fn validation_is_bad_arguments_and_the_rest_is_a_failed_command() {
-        let validation = Failure::command(&CommandError::new(
+        let validation = Failure::Command(CommandError::new(
             ErrorCode::ValidationError,
             [("field", "command")],
         ));
-        assert_eq!(validation.exit, Exit::BadArguments);
-        assert!(validation.text.contains("field=command"));
-        let busy = Failure::command(&CommandError::new(ErrorCode::Busy, []));
-        assert_eq!(busy.exit, Exit::CommandFailed);
+        assert_eq!(validation.exit(), Exit::BadArguments);
+        assert!(validation.explain(Locale::Ru).contains("field=command"));
+        let busy = Failure::Command(CommandError::new(ErrorCode::Busy, []));
+        assert_eq!(busy.exit(), Exit::CommandFailed);
     }
 
     #[test]
     fn bad_json_is_bad_arguments() {
         assert_eq!(
-            parse_params(Some("{oops")).unwrap_err().exit,
+            parse_params(Some("{oops")).unwrap_err().exit(),
             Exit::BadArguments
         );
         assert_eq!(parse_params(None).unwrap(), json!({}));

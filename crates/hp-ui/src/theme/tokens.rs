@@ -14,7 +14,7 @@ pub struct Surfaces {
     pub cell: Hsla,
     pub hover: Hsla,
     pub pressed: Hsla,
-    /// The chosen tab and solid buttons.
+    /// The chosen cell of a list and the chosen answer.
     pub inverse: Hsla,
     /// Behind a modal dialog.
     pub scrim: Hsla,

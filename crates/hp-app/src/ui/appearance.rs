@@ -6,8 +6,9 @@ use hp_ui::ThemeMode;
 use hp_ui::theme;
 
 use super::Ui;
-use super::i18n::{self, Locale};
+use super::i18n;
 use super::settings_store::SettingsStore;
+use crate::locale::Locale;
 
 /// Call once, before the first window.
 pub fn init(cx: &mut App) {
@@ -41,6 +42,5 @@ fn wanted_theme(cx: &App) -> ThemeMode {
 }
 
 fn wanted_locale(cx: &App) -> Locale {
-    let system = hp_platform::desktop::ui_language();
-    Locale::resolve(SettingsStore::read(cx).ui.language, system.as_deref())
+    Locale::wanted(SettingsStore::read(cx).ui.language)
 }

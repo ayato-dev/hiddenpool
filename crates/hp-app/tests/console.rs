@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{run_console, start_hiddenpool_background};
+use common::{run_console, says, start_hiddenpool_background};
 
 #[test]
 fn the_terminal_program_talks_to_the_running_one() {
@@ -11,10 +11,7 @@ fn the_terminal_program_talks_to_the_running_one() {
     let dir_text = dir.path().to_str().unwrap();
     let silent = run_console(&["--data-dir", dir_text, "cli", "system_status"]);
     assert_eq!(silent.code, 3, "{silent:?}");
-    assert!(
-        silent.stderr.contains("HiddenPool не запущен"),
-        "{silent:?}"
-    );
+    assert!(says(&silent.stderr, "cli.not_running"), "{silent:?}");
 
     let app = start_hiddenpool_background(dir.path());
     let list = run_console(&["--data-dir", dir_text, "cli", "--list"]);

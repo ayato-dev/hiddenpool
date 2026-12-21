@@ -1,11 +1,12 @@
 //! The interface on a test platform without a screen, driven by keys, with a core made of a
 //! few lines.
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, Window, px, size};
 use hp_core::{AppEnv, ShutdownSignal};
 use hp_domain::command::app::AutostartView;
 use hp_domain::command::settings::GeneralSettingsView;
@@ -23,6 +24,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, mpsc};
 
 use super::actions::CopyReport;
+use super::settings_screen::{Part, show_part};
 use super::settings_store::{Setting, SettingsStore};
 use super::{Start, StartupNotes, Ui, launch, window};
 
@@ -30,19 +32,24 @@ struct FakeCore {
     view: Mutex<GeneralSettingsView>,
     /// The names of the commands that came.
     asked: Mutex<Vec<&'static str>>,
-    refuses_changes: bool,
+    /// Refuses to change anything and to shut down.
+    refuses: bool,
     events: broadcast::Sender<CoreEvent>,
 }
 
 impl FakeCore {
     fn answer(&self, command: &Command) -> Result<serde_json::Value, CommandError> {
+        let changes = matches!(
+            command,
+            Command::SettingsGeneralSet(_) | Command::AppQuit(_)
+        );
+        if self.refuses && changes {
+            return Err(CommandError::new(ErrorCode::StorageError, []));
+        }
         let lock = || self.view.lock().unwrap_or_else(PoisonError::into_inner);
         let value = match command {
             Command::SettingsGeneralGet(_) => serde_json::to_value(&*lock()),
             Command::SettingsGeneralSet(change) => {
-                if self.refuses_changes {
-                    return Err(CommandError::new(ErrorCode::StorageError, []));
-                }
                 let mut view = lock();
                 let patch = change.file.clone().unwrap_or_else(|| json!({}));
                 view.file = view.file.patched(&patch).unwrap().0;
@@ -91,6 +98,7 @@ struct Stage {
     /// Runs only inside [`Self::settle`], so nothing happens behind the back of a test.
     core_runtime: Runtime,
     core: Arc<FakeCore>,
+    shutdown: ShutdownSignal,
     window: VisualTestContext,
 }
 
@@ -99,7 +107,7 @@ impl Stage {
         Self::with(false, cx)
     }
 
-    fn with(refuses_changes: bool, cx: &mut TestAppContext) -> Self {
+    fn with(refuses: bool, cx: &mut TestAppContext) -> Self {
         let core_runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -116,7 +124,7 @@ impl Stage {
         let core = Arc::new(FakeCore {
             view: Mutex::new(view.clone()),
             asked: Mutex::new(Vec::new()),
-            refuses_changes,
+            refuses,
             events: broadcast::channel(16).0,
         });
         let env = AppEnv {
@@ -126,10 +134,11 @@ impl Stage {
             commit: "",
             built_at: None,
         };
+        let shutdown = ShutdownSignal::default();
         let start = Start {
             runtime: core_runtime.handle().clone(),
             core: Arc::clone(&core) as Arc<dyn CommandBus>,
-            shutdown: ShutdownSignal::default(),
+            shutdown: shutdown.clone(),
             activations: mpsc::unbounded_channel().1,
             settings: view,
             env,
@@ -143,6 +152,7 @@ impl Stage {
         let mut stage = Self {
             core_runtime,
             core,
+            shutdown,
             window,
         };
         stage.settle();
@@ -174,8 +184,7 @@ impl Stage {
     }
 
     fn has_dialog(&mut self) -> bool {
-        self.window
-            .update(|window, cx| window.has_active_dialog(cx))
+        self.window.update(Window::has_active_dialog)
     }
 
     fn was_asked(&self, command: &str) -> bool {
@@ -305,4 +314,65 @@ fn changes_from_outside_reach_the_screen(cx: &mut TestAppContext) {
     stage.settle();
     let mode = stage.window.update(|_, cx| theme::mode(cx));
     assert_eq!(mode, ThemeMode::Dark);
+}
+
+#[gpui_kit::test]
+fn the_program_ends_even_if_the_core_refuses_to_shut_down(cx: &mut TestAppContext) {
+    let mut stage = Stage::with(true, cx);
+    stage.press("ctrl-q");
+    assert!(stage.shutdown.is_triggered());
+}
+
+#[gpui_kit::test]
+fn f6_leads_to_the_bar_and_arrows_walk_its_cells(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.press("f6");
+    stage.press("right");
+    stage.press("enter");
+    // A cell opens when the key comes up again, like a button of Windows.
+    stage.window.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(stage.title(), "HiddenPool: Прокси");
+}
+
+#[gpui_kit::test]
+fn opening_a_part_of_the_settings_asks_the_core_anew(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let asked = |stage: &Stage| {
+        let asked = stage.core.asked.lock().unwrap();
+        asked
+            .iter()
+            .filter(|&&name| name == "storage_usage")
+            .count()
+    };
+    let at_start = asked(&stage);
+    stage.window.update(|_, cx| show_part(Part::Storage, cx));
+    stage.settle();
+    assert_eq!(asked(&stage), at_start, "the settings are not on screen");
+    stage.press("ctrl-,");
+    assert_eq!(asked(&stage), at_start + 1);
+}
+
+#[gpui_kit::test]
+fn the_place_of_the_window_is_saved_once_it_rests(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    for width in [1000., 1100., 1200.] {
+        stage.window.simulate_resize(size(px(width), px(700.)));
+    }
+    stage
+        .window
+        .executor()
+        .advance_clock(Duration::from_secs(1));
+    stage.settle();
+    let view = stage.core.view.lock().unwrap();
+    let widths: Vec<_> = view
+        .file
+        .ui
+        .windows
+        .iter()
+        .map(|place| place.width)
+        .collect();
+    assert_eq!(widths, [1200]);
+    assert_eq!(view.revision, 2, "every step of the way was saved");
 }

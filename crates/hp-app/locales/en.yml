@@ -126,3 +126,25 @@ errors:
   CONFIRMATION_REQUIRED: "This needs a confirmation."
   APP_NOT_RUNNING: "HiddenPool is not running."
   INTERNAL: "Something broke inside. See the log for details."
+
+start:
+  not_writable: "HiddenPool cannot write to the folder %{path}. Check its permissions or run HiddenPool from another folder."
+  network_drive: "The folder %{path} is on a network drive, where the database is not reliable. Choose a folder on this computer."
+  from_archive: "HiddenPool seems to run straight from an archive. Unpack the whole archive into a permanent folder and run it there, or the data will be lost."
+  locked: "Could not take the folder %{path}: %{error}"
+  hung: "HiddenPool is already running but does not answer. End the process hiddenpool.exe without arguments in Task Manager and start again."
+  foreign_file: "The file %{path} is not a HiddenPool database."
+  newer_database: "The database was made by a newer version of HiddenPool (schema %{schema}). Install the latest version of HiddenPool."
+  damaged_database: "The database is damaged: %{path}\nDetails are in the log: %{logs}"
+  database: "Could not open the database in the folder %{path}: %{error}\nDetails are in the log: %{logs}"
+  channel: "Could not open the control channel: %{error}. Another program or session uses its name."
+  window: "HiddenPool could not open its window. Update the driver of the graphics card.\nDetails are in the log: %{logs}"
+  other: "HiddenPool did not start: %{error}"
+
+cli:
+  not_running: "HiddenPool is not running. Start it and try again."
+  connection: "The connection to HiddenPool broke: %{error}"
+  needs_yes: "This action needs a confirmation. Repeat it with --yes"
+  no_name: "The name of the command is missing."
+  bad_json: "The JSON in --json is wrong: %{error}"
+  bad_answer: "HiddenPool sent an answer that makes no sense: %{error}"

@@ -1,9 +1,9 @@
 //! What the interface needs to know about the person's Windows.
 
-use ::windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
+use ::windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use ::windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 use ::windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -11,7 +11,6 @@ use ::windows::Win32::UI::Shell::{
 use ::windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL,
 };
-
 use ::windows::core::{PCWSTR, w};
 
 use super::registry::{self, Hive};

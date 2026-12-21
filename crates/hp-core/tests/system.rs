@@ -84,7 +84,7 @@ async fn storage_counts_every_folder_once_and_leaves_out_missing_ones() {
     assert_eq!(bytes(FolderKind::Profiles), Some(3000));
     // The database is in the data folder, the profiles inside it are counted on their own.
     let data = bytes(FolderKind::Data).unwrap();
-    std::fs::write(profiles.join("four"), [0u8; 50_000]).unwrap();
+    std::fs::write(profiles.join("four"), vec![0u8; 50_000]).unwrap();
     let again = call(&core, StorageUsage {}).await.folders;
     let data_again = again
         .iter()

@@ -9,10 +9,10 @@ mod operations;
 mod request_cache;
 pub mod settings;
 
-pub use app_env::AppEnv;
+pub use app_env::{AppEnv, crash_reports};
 #[cfg(feature = "test-support")]
 pub use bus::TestHooks;
-pub use bus::{Core, CoreDeps, ShutdownSignal};
+pub use bus::{Core, CoreDeps, ShutdownSignal, quit};
 #[cfg(windows)]
 pub use control_server::{ActivateHandler, ControlServer};
 pub use error::CoreError;

@@ -11,14 +11,12 @@ use gpui_kit::{
 
 use super::Callback;
 use super::feedback::{Hover, cover, focus_frame, focus_of};
-use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use crate::{TextRole, TextStyled as _, metrics, tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionLook {
     /// The one thing to press on a page or in a dialog: yellow all the time.
     Main,
-    /// A solid cell next to the main one.
-    Solid,
     /// Looks like the page and turns yellow under the pointer.
     Quiet,
 }
@@ -29,7 +27,6 @@ pub struct Action {
     id: ElementId,
     label: SharedString,
     look: ActionLook,
-    icon: Option<Icon>,
     on_press: Callback,
 }
 
@@ -44,15 +41,8 @@ impl Action {
             id: id.into(),
             label: label.into(),
             look,
-            icon: None,
             on_press: Rc::new(on_press),
         }
-    }
-
-    #[must_use]
-    pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
-        self
     }
 }
 
@@ -61,11 +51,10 @@ impl RenderOnce for Action {
         let t = tokens(cx);
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
-        let covered = hover.is_on(cx) && self.look != ActionLook::Main;
+        let covered = hover.is_on(cx) && self.look == ActionLook::Quiet;
         let (background, text) = match self.look {
             ActionLook::Main => (Some(t.accent.fill), t.accent.on),
-            _ if covered => (None, t.accent.on),
-            ActionLook::Solid => (Some(t.bg.inverse), t.text.on_inverse),
+            ActionLook::Quiet if covered => (None, t.accent.on),
             ActionLook::Quiet => (None, t.text.primary),
         };
         let layer = cover(&self.id, covered, window, cx);
@@ -86,15 +75,10 @@ impl RenderOnce for Action {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(px(12.))
                     .px(metrics::CELL)
                     .whitespace_nowrap()
                     .text_role(TextRole::BodyStrong)
                     .text_color(text)
-                    .children(
-                        self.icon
-                            .map(|icon| PixelIcon::new(icon, metrics::ICON_SMALL)),
-                    )
                     .child(self.label),
             )
             .children(frame)

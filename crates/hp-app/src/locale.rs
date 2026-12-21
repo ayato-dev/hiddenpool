@@ -1,0 +1,77 @@
+//! The languages of the program (07 §20). Every lookup names its language; nothing depends on
+//! a language global to the process.
+
+use std::borrow::Cow;
+
+use hp_domain::settings::Language;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Locale {
+    Ru,
+    En,
+}
+
+impl Locale {
+    /// The language to speak when the settings ask for `language`.
+    pub fn wanted(language: Language) -> Self {
+        Self::resolve(language, hp_platform::desktop::ui_language().as_deref())
+    }
+
+    /// `system` is the language of Windows, such as `ru-RU`. Any language we do not speak
+    /// becomes English.
+    fn resolve(language: Language, system: Option<&str>) -> Self {
+        let system_is_russian = || {
+            system.is_some_and(|tag| {
+                tag.split('-')
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("ru"))
+            })
+        };
+        match language {
+            Language::Ru => Self::Ru,
+            Language::System if system_is_russian() => Self::Ru,
+            Language::En | Language::System => Self::En,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Ru => "ru",
+            Self::En => "en",
+        }
+    }
+
+    /// The text under `key`: in this language, else in English, else the key itself.
+    pub fn text(self, key: &str) -> Cow<'_, str> {
+        rust_i18n::t!(key, locale = self.code())
+    }
+
+    /// [`Self::text`] with every `%{name}` replaced by its value.
+    pub fn fill(self, key: &str, values: &[(&str, &str)]) -> String {
+        values
+            .iter()
+            .fold(self.text(key).into_owned(), |text, (name, value)| {
+                text.replace(&format!("%{{{name}}}"), value)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_language_follows_the_setting_and_then_windows() {
+        let resolve = Locale::resolve;
+        assert_eq!(resolve(Language::System, Some("ru-RU")), Locale::Ru);
+        assert_eq!(resolve(Language::System, Some("de-DE")), Locale::En);
+        assert_eq!(resolve(Language::System, None), Locale::En);
+        assert_eq!(resolve(Language::En, Some("ru-RU")), Locale::En);
+        assert_eq!(resolve(Language::Ru, Some("en-US")), Locale::Ru);
+    }
+
+    #[test]
+    fn an_unknown_key_shows_itself() {
+        assert_eq!(Locale::Ru.text("no.such.key"), "no.such.key");
+    }
+}

@@ -108,3 +108,20 @@ pub fn log_text(dir: &Path) -> String {
         .filter_map(|e| std::fs::read_to_string(e.path()).ok())
         .collect()
 }
+
+/// Whether `output` holds the text under `key`, whatever language Windows speaks here.
+pub fn says(output: &str, key: &str) -> bool {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/locales");
+    let languages = rust_i18n_support::load_locales(folder, |_| false);
+    languages.values().any(|texts| {
+        // The words around the values that were filled in.
+        texts[key]
+            .split("%{")
+            .enumerate()
+            .map(|(ix, part)| match part.split_once('}') {
+                Some((_, words)) if ix > 0 => words,
+                _ => part,
+            })
+            .all(|words| output.contains(words))
+    })
+}

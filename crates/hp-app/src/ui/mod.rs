@@ -9,6 +9,7 @@ mod i18n;
 mod palette;
 mod placement;
 mod section;
+mod settings_controls;
 mod settings_screen;
 mod settings_store;
 mod shell;
@@ -124,8 +125,8 @@ type Failure = Rc<Cell<Option<UiError>>>;
 fn launch(start: Start, failure: Failure, cx: &mut App) {
     // The program outlives its window: it goes on next to the clock.
     cx.set_quit_mode(QuitMode::Explicit);
-    let core = CoreLink::new(start.runtime, start.core);
-    let settings = cx.new(|cx| SettingsStore::new(core.clone(), start.settings, cx));
+    let core = CoreLink::new(start.runtime, start.core, start.shutdown);
+    let settings = cx.new(|_| SettingsStore::new(core.clone(), start.settings));
     let ui = Ui {
         core,
         settings,
@@ -139,7 +140,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     appearance::init(cx);
     actions::init(cx);
     core_link::watch(cx);
-    quit_with_the_core(start.shutdown, cx);
+    quit_with_the_core(cx);
     show_on_activation(start.activations, cx);
     if !start.headless {
         tray::init(cx);
@@ -154,10 +155,8 @@ pub(crate) fn quit(cx: &mut App) {
     Ui::global(cx).core.quit();
 }
 
-fn quit_with_the_core(shutdown: ShutdownSignal, cx: &mut App) {
-    let stopped = Ui::global(cx)
-        .core
-        .run(async move { shutdown.wait().await });
+fn quit_with_the_core(cx: &mut App) {
+    let stopped = Ui::global(cx).core.stopped();
     cx.spawn(async move |cx| {
         stopped.await;
         cx.update(|cx| {

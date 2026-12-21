@@ -111,18 +111,16 @@ impl DataRoots {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StartupProblem {
     #[error(
-        "Нет доступа на запись в папку {}. Проверьте права или запустите HiddenPool из другой папки.",
+        "the folder {} is not writable",
         .0.display()
     )]
     NotWritable(PathBuf),
     #[error(
-        "База не может лежать на сетевом диске {}: SQLite в режиме WAL там работает ненадёжно. Укажите локальную папку.",
+        "{} is on a network drive, where SQLite in WAL mode is not reliable",
         .0.display()
     )]
     NetworkDrive(PathBuf),
-    #[error(
-        "Похоже, HiddenPool запущен прямо из zip-архива. Распакуйте архив целиком в постоянную папку и запустите оттуда, иначе данные пропадут."
-    )]
+    #[error("a portable copy runs from the temporary folder")]
     PortableFromTemp,
 }
 

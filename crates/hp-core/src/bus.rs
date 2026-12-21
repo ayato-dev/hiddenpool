@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hp_domain::Clock;
-use hp_domain::command::app::AppAutostartSet;
+use hp_domain::command::app::{AppAutostartSet, AppQuit};
 use hp_domain::command::registry::CommandName;
 use hp_domain::command::settings::{SettingsGeneralGet, SettingsGeneralSet};
 use hp_domain::command::system::{
@@ -18,7 +18,7 @@ use hp_domain::command::{
 };
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
-use hp_domain::id::OperationId;
+use hp_domain::id::{OperationId, RequestId};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
@@ -132,6 +132,21 @@ impl ShutdownSignal {
 
     pub async fn wait(&self) {
         self.0.cancelled().await;
+    }
+}
+
+/// Asks the core to shut down. Should it refuse, `shutdown` is triggered all the same: whoever
+/// quits must not be left with a program that cannot be closed.
+pub async fn quit(bus: &dyn CommandBus, shutdown: &ShutdownSignal, caller: Caller) {
+    let envelope = Envelope {
+        request_id: RequestId::new(),
+        caller,
+        command: AppQuit {}.into(),
+        confirmed: true,
+    };
+    if let Err(e) = bus.dispatch(envelope).await {
+        tracing::error!(error = %e, "the core refused to shut down, quitting without it");
+        shutdown.trigger();
     }
 }
 

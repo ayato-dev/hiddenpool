@@ -9,7 +9,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{run_hiddenpool, start_hiddenpool_background};
+use common::{run_hiddenpool, says, start_hiddenpool_background};
 use hp_platform::instance::InstanceLock;
 
 #[test]
@@ -22,7 +22,7 @@ fn cli_without_running_app_exits_3() {
         "system_status",
     ]);
     assert_eq!(out.code, 3, "{out:?}");
-    assert!(out.stderr.contains("HiddenPool не запущен"), "{out:?}");
+    assert!(says(&out.stderr, "cli.not_running"), "{out:?}");
     assert!(
         !dir.path().join("instance.lock").exists(),
         "the client must not touch the data folder"
@@ -46,10 +46,7 @@ fn second_instance_exits_1_with_a_clear_text_when_the_first_is_hung() {
     let started = Instant::now();
     let out = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap(), "--background"]);
     assert_eq!(out.code, 1, "{out:?}");
-    assert!(
-        out.stderr.contains("уже запущен, но не отвечает"),
-        "{out:?}"
-    );
+    assert!(says(&out.stderr, "start.hung"), "{out:?}");
     assert!(started.elapsed() < Duration::from_secs(20));
 }
 
@@ -249,14 +246,11 @@ fn foreign_database_is_refused_in_plain_words_and_left_untouched() {
     std::fs::write(&db, &bytes).unwrap();
     let out = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap(), "--background"]);
     assert_eq!(out.code, 1, "{out:?}");
-    assert!(
-        out.stderr.contains("не является базой HiddenPool"),
-        "{out:?}"
-    );
+    assert!(says(&out.stderr, "start.foreign_file"), "{out:?}");
     let last = out.stderr.lines().last().unwrap_or_default();
     assert!(
-        !last.contains("is not a HiddenPool database"),
-        "the English cause belongs to the log: {out:?}"
+        !last.contains("cannot open the database"),
+        "the cause belongs to the log: {out:?}"
     );
     assert_eq!(
         std::fs::read(&db).unwrap(),
@@ -282,5 +276,5 @@ fn a_taken_control_pipe_name_exits_with_11() {
     let _squatter = PipeServer::bind(&name).unwrap();
     let out = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap(), "--background"]);
     assert_eq!(out.code, 11, "{out:?}");
-    assert!(out.stderr.contains("канал управления"), "{out:?}");
+    assert!(says(&out.stderr, "start.channel"), "{out:?}");
 }

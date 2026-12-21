@@ -5,14 +5,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use hp_core::{
     AppEnv, ControlServer, Core, CoreDeps, FileSettingsLoad, SettingsService, load_file_settings,
 };
-use hp_domain::command::app::AppQuit;
-use hp_domain::command::{Caller, CommandBus, Envelope};
+use hp_domain::command::{Caller, CommandBus as _};
 use hp_domain::event::CoreEvent;
-use hp_domain::id::RequestId;
-use hp_domain::settings::FileSettings;
+use hp_domain::settings::{FileSettings, Language};
 use hp_domain::{Clock, SystemClock};
 use hp_ipc::RpcClient;
 use hp_ipc::control::{AppActivate, Hello};
@@ -20,16 +19,18 @@ use hp_platform::PlatformError;
 use hp_platform::instance::InstanceLock;
 use hp_platform::paths::{DataRoots, startup_checks};
 use hp_platform::pipe::PipeClient;
-use hp_store::{Store, StoreError};
+use hp_store::Store;
 use serde_json::json;
 use tokio::runtime::Runtime;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
 use crate::args::{Args, Command as Subcommand};
+use crate::locale::Locale;
 use crate::logging::LevelControl;
 use crate::output::err;
 use crate::paths::{control_pipe_name, resolve_root};
+use crate::start_error::StartError;
 use crate::ui::{self, Start, StartupNotes};
 use crate::{crash, logging};
 
@@ -43,79 +44,41 @@ const CONNECT_RETRY: Duration = Duration::from_millis(50);
 /// Time for clients that are still talking to be answered when the application quits.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
-const FIRST_INSTANCE_HUNG: &str = "HiddenPool уже запущен, но не отвечает. Завершите процесс hiddenpool.exe без аргументов в диспетчере задач и запустите снова.";
-
-/// Exit code of the application when it cannot open its `-ctl` channel (01 §7.1).
-const EXIT_CONTROL_CHANNEL: u8 = 11;
-
-/// Reports a reason to stop where the user can see it: on stderr, and in a message box unless
-/// the environment asks otherwise. The exit code is 1.
-fn fatal(text: &str) -> ExitCode {
-    fatal_with(text, 1)
-}
-
-fn fatal_with(text: &str, code: u8) -> ExitCode {
-    err(text);
+/// Tells the person why the program stopped where they can see it: on stderr, and in a message
+/// box unless the environment asks otherwise.
+fn report(error: &StartError, locale: Locale) -> ExitCode {
+    let text = error.explain(locale);
+    err(&text);
     if !is_headless() {
-        hp_platform::msgbox::error("HiddenPool", text);
+        hp_platform::msgbox::error("HiddenPool", &text);
     }
-    ExitCode::from(code)
+    ExitCode::from(error.exit_code())
 }
 
 fn is_headless() -> bool {
     std::env::var_os(HEADLESS_ENV).is_some()
 }
 
-/// A reason to stop after the runtime started: the text for the user and the exit code.
-pub(crate) struct Stop {
-    pub text: String,
-    code: u8,
-}
-
-impl Stop {
-    fn new(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            code: 1,
-        }
+pub fn run(args: &Args) -> ExitCode {
+    let mut locale = Locale::wanted(Language::System);
+    match start_and_serve(args, &mut locale) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => report(&error, locale),
     }
 }
 
-/// What the user is told when the database cannot be opened (08 §2.12); the English cause
-/// goes to the log.
-fn database_problem(error: &StoreError, data: &Path, logs_dir: &Path) -> String {
-    match error {
-        StoreError::ForeignFile(path) => {
-            format!("Файл {} не является базой HiddenPool.", path.display())
-        }
-        StoreError::NewerSchema { found, .. } => format!(
-            "База создана более новой версией HiddenPool (схема {found}). Установите актуальную версию HiddenPool."
-        ),
-        StoreError::Corrupted(_) => format!(
-            "База данных повреждена: {}. Подробности в журнале: {}",
-            hp_store::database_path(data).display(),
-            logs_dir.display()
-        ),
-        other => format!(
-            "Не удалось открыть базу данных в папке {}: {other}\nПодробности в журнале: {}",
-            data.display(),
-            logs_dir.display()
-        ),
-    }
-}
-
-pub fn run(args: &Args) -> anyhow::Result<ExitCode> {
+/// The whole life of the program. `locale` becomes the language of the settings once they are
+/// read.
+fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<(), StartError> {
     let (data, mode) = resolve_root(args)?;
     // Step 1a: first of all, before keys and secrets exist in memory.
     let wer = hp_platform::wer::no_heap_in_reports();
 
     // Step 2.
     let roots = DataRoots::from(data.clone(), mode, &FileSettings::default());
-    let exe = std::env::current_exe()?;
+    let exe = std::env::current_exe().context("cannot find the program file")?;
     let exe_dir = exe.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-    if let Err(problem) = startup_checks(&roots, &exe_dir, &std::env::temp_dir()) {
-        return Ok(fatal(&problem.to_string()));
-    }
+    startup_checks(&roots, &exe_dir, &std::env::temp_dir())?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     crash::install(roots.crash_reports(), VERSION, Arc::clone(&clock));
     #[cfg(debug_assertions)]
@@ -124,21 +87,19 @@ pub fn run(args: &Args) -> anyhow::Result<ExitCode> {
     }
 
     // Step 3.
-    let lock = match InstanceLock::try_acquire(&data) {
-        Ok(Some(lock)) => lock,
-        Ok(None) => return Ok(second_launch(&data)),
-        Err(e) => {
-            return Ok(fatal(&format!(
-                "Не удалось взять блокировку в папке {}: {e}",
-                data.display()
-            )));
-        }
+    let lock = InstanceLock::try_acquire(&data).map_err(|source| StartError::Lock {
+        data: data.clone(),
+        source,
+    })?;
+    let Some(lock) = lock else {
+        return second_launch(&data);
     };
 
     // Steps 4 and 5 run in the opposite order: the log level lives in settings.toml. The file
     // is read quietly first, and what it found is logged as soon as the log exists.
     let settings_path = data.join("settings.toml");
     let loaded = load_file_settings(&settings_path, clock.as_ref());
+    *locale = Locale::wanted(loaded.settings.ui.language);
     let env_filter = std::env::var(LOG_ENV).ok();
     let log = logging::init(
         &roots.logs(),
@@ -146,7 +107,7 @@ pub fn run(args: &Args) -> anyhow::Result<ExitCode> {
         env_filter.as_deref(),
     );
     if let Err(e) = &log {
-        err(&format!("Журнал в файл не пишется: {e}"));
+        err(&format!("HiddenPool: no log file: {e:#}"));
     }
     tracing::info!(version = VERSION, step = "start", mode = ?mode, "HiddenPool starts");
     if let Err(e) = wer {
@@ -171,7 +132,8 @@ pub fn run(args: &Args) -> anyhow::Result<ExitCode> {
         .worker_threads(core_threads())
         .thread_name("hp-core")
         .enable_all()
-        .build()?;
+        .build()
+        .context("cannot start the runtime")?;
     tracing::info!(step = "runtime", "tokio runtime started");
     let env = AppEnv {
         exe,
@@ -191,11 +153,11 @@ pub fn run(args: &Args) -> anyhow::Result<ExitCode> {
         });
     runtime.shutdown_timeout(Duration::from_secs(2));
     drop(lock);
-    tracing::info!(step = "stopped", "HiddenPool stopped");
-    Ok(match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(stop) => fatal_with(&stop.text, stop.code),
-    })
+    match &result {
+        Ok(()) => tracing::info!(step = "stopped", "HiddenPool stopped"),
+        Err(error) => tracing::error!(step = "stopped", %error, "HiddenPool stopped"),
+    }
+    result
 }
 
 /// 01 §10.1: half of the logical cores, at least 2 and at most 8.
@@ -225,25 +187,28 @@ pub(crate) async fn start_core(
     settings_path: PathBuf,
     loaded: FileSettingsLoad,
     clock: Arc<dyn Clock>,
-) -> Result<Running, Stop> {
+) -> Result<Running, StartError> {
     // Step 7.
     let data = env.roots.data.clone();
-    let store = Store::open(&data, Arc::clone(&clock)).await.map_err(|e| {
-        tracing::error!(error = %e, "cannot open the database");
-        Stop::new(database_problem(&e, &data, &env.roots.logs()))
-    })?;
+    let store = Store::open(&data, Arc::clone(&clock))
+        .await
+        .map_err(|source| StartError::Database {
+            data: data.clone(),
+            logs: env.roots.logs(),
+            source: source.into(),
+        })?;
     tracing::info!(step = "database", "database opened");
 
     // Step 8.
     let settings = SettingsService::open(&store, settings_path, loaded)
         .await
-        .map_err(|e| Stop::new(format!("Не удалось прочитать настройки: {e}")))?;
-    let core = Core::start(CoreDeps::new(store, clock, settings, env))
-        .map_err(|e| Stop::new(format!("Не удалось запустить ядро: {e}")))?;
+        .context("cannot read the settings")?;
+    let core =
+        Core::start(CoreDeps::new(store, clock, settings, env)).context("cannot start the core")?;
     tracing::info!(step = "core", "core started");
 
     // Step 9.
-    let pipe = control_pipe_name(&data).map_err(|e| Stop::new(e.to_string()))?;
+    let pipe = control_pipe_name(&data).context("cannot name the control channel")?;
     let (activated, activations) = mpsc::unbounded_channel();
     let control = ControlServer::spawn(
         core.clone(),
@@ -257,15 +222,7 @@ pub(crate) async fn start_core(
             let _ = activated.send(());
         }),
     )
-    .map_err(|e| {
-        tracing::error!(error = %e, "cannot open the control channel");
-        Stop {
-            text: format!(
-                "Не удалось открыть канал управления: {e}. Имя канала занято другой программой или сеансом."
-            ),
-            code: EXIT_CONTROL_CHANNEL,
-        }
-    })?;
+    .map_err(|e| StartError::Channel(e.into()))?;
     tracing::info!(step = "control", "control channel is listening");
     Ok(Running {
         core,
@@ -281,7 +238,7 @@ fn show(
     running: Running,
     env: AppEnv,
     notes: StartupNotes,
-) -> Result<(), Stop> {
+) -> Result<(), StartError> {
     let Running {
         core,
         control,
@@ -301,13 +258,7 @@ fn show(
         headless: is_headless(),
     });
     runtime.block_on(control.shutdown(SHUTDOWN_GRACE));
-    shown.map_err(|e| {
-        tracing::error!(error = %e, "the interface failed");
-        Stop::new(format!(
-            "HiddenPool не смог открыть окно. Обновите драйвер видеокарты.\nПодробности в журнале: {}",
-            logs.display()
-        ))
-    })
+    shown.map_err(|source| StartError::Window { logs, source })
 }
 
 /// Applies the log level from the settings whenever they change, whoever changes them.
@@ -330,20 +281,11 @@ async fn quit_on_ctrl_c(core: Core) {
         return;
     }
     tracing::info!("Ctrl+C received, quitting");
-    let envelope = Envelope {
-        request_id: RequestId::new(),
-        caller: Caller::System,
-        command: AppQuit {}.into(),
-        confirmed: true,
-    };
-    if let Err(e) = core.dispatch(envelope).await {
-        tracing::error!(error = %e, "app_quit failed");
-        core.shutdown_signal().trigger();
-    }
+    hp_core::quit(&core, core.shutdown_signal(), Caller::System).await;
 }
 
 /// A second launch asks the first to show itself (01 §9.2).
-fn second_launch(data: &Path) -> ExitCode {
+fn second_launch(data: &Path) -> Result<(), StartError> {
     // Not `args()`: that panics on an argument that is not valid Unicode.
     let argv: Vec<String> = std::env::args_os()
         .skip(1)
@@ -352,52 +294,44 @@ fn second_launch(data: &Path) -> ExitCode {
     // The person started this process, so it may put a window in front; the first instance may
     // not, unless this one passes the right on.
     hp_platform::desktop::hand_over_foreground();
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-    {
-        Ok(runtime) => runtime,
-        Err(e) => return fatal(&format!("Не удалось запустить HiddenPool: {e}")),
-    };
-    let attempt = runtime.block_on(async {
-        tokio::time::timeout(SECOND_LAUNCH_TIMEOUT, activate_first(data, argv)).await
-    });
-    match attempt {
-        Ok(Ok(())) => ExitCode::SUCCESS,
-        // Either the channel stayed silent for the whole time or the first instance failed
-        // the call: in both cases it is not serving.
-        Ok(Err(_)) | Err(_) => fatal(FIRST_INSTANCE_HUNG),
-    }
+        .context("cannot start the runtime")?;
+    // Either the channel stays silent for the whole time or the first instance fails the call:
+    // in both cases it does not serve.
+    runtime
+        .block_on(async {
+            tokio::time::timeout(SECOND_LAUNCH_TIMEOUT, activate_first(data, argv)).await
+        })
+        .unwrap_or_else(|elapsed| Err(elapsed.into()))
+        .map_err(StartError::FirstInstanceHung)
 }
 
-async fn activate_first(data: &Path, argv: Vec<String>) -> Result<(), String> {
-    let name = control_pipe_name(data).map_err(|e| e.to_string())?;
+async fn activate_first(data: &Path, argv: Vec<String>) -> anyhow::Result<()> {
+    let name = control_pipe_name(data)?;
     // The first instance takes the lock before it opens the channel, so the pipe may not be
     // there yet.
     let pipe = loop {
         match PipeClient::connect(&name, SECOND_LAUNCH_TIMEOUT).await {
             Ok(pipe) => break pipe,
             Err(PlatformError::PipeNotFound) => tokio::time::sleep(CONNECT_RETRY).await,
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.into()),
         }
     };
     let client = RpcClient::new(pipe);
+    let hello = json!(Hello::current(VERSION));
     client
-        .call(
-            hp_ipc::control::HELLO,
-            json!(Hello::current(VERSION)),
-            SECOND_LAUNCH_TIMEOUT,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
+        .call(hp_ipc::control::HELLO, hello, SECOND_LAUNCH_TIMEOUT)
+        .await?;
+    let activate = json!(AppActivate { argv });
     client
         .call(
             hp_ipc::control::APP_ACTIVATE,
-            json!(AppActivate { argv }),
+            activate,
             SECOND_LAUNCH_TIMEOUT,
         )
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     Ok(())
 }
 
@@ -408,28 +342,4 @@ async fn activate_first(data: &Path, argv: Vec<String>) -> Result<(), String> {
 )]
 fn debug_panic() -> ! {
     panic!("debug panic requested");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn database_failures_are_told_in_the_words_of_08_2_12() {
-        let data = Path::new(r"C:\data");
-        let logs = Path::new(r"C:\data\logs");
-        let newer = database_problem(
-            &StoreError::NewerSchema {
-                found: 999,
-                known: 1,
-            },
-            data,
-            logs,
-        );
-        assert!(newer.starts_with("База создана более новой версией HiddenPool (схема 999)"));
-        let corrupted = database_problem(&StoreError::Corrupted("x".into()), data, logs);
-        assert!(corrupted.starts_with("База данных повреждена"));
-        assert!(corrupted.contains(r"C:\data\hiddenpool.db"));
-        assert!(!newer.contains("schema") && !corrupted.contains("corrupted"));
-    }
 }

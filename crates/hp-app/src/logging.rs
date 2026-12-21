@@ -146,4 +146,25 @@ mod tests {
         assert!(text.contains(" INFO ") && text.contains('Z'), "{text}");
         assert!(!text.contains("below the level"));
     }
+
+    #[test]
+    fn the_running_log_follows_a_new_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let (subscriber, worker, filter) =
+            build(dir.path(), filter_for(LogLevel::Info, None)).unwrap();
+        let level = LevelControl { filter, env: None };
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!("before");
+            level.set(LogLevel::Debug);
+            tracing::debug!("after");
+        });
+        drop(worker);
+        let file = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(text.contains("after") && !text.contains("before"), "{text}");
+    }
 }

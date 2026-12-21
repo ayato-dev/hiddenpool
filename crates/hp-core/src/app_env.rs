@@ -85,6 +85,9 @@ impl AppEnv {
             .iter()
             .map(|fix| format!("{} = {}", fix.key, fix.value))
             .collect();
+        let last_crash = crash_reports(&self.roots.crash_reports())
+            .pop()
+            .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
         let rows = [
             ("HiddenPool", self.full_version()),
             ("System", hp_platform::os::description()),
@@ -94,7 +97,7 @@ impl AppEnv {
             ("Corrected settings", or_none(&corrections.join(", "))),
             (
                 "Last crash report",
-                or_none(&last_report(&self.roots.crash_reports()).unwrap_or_default()),
+                or_none(&last_crash.unwrap_or_default()),
             ),
         ];
         rows.iter().fold(String::new(), |mut text, (name, value)| {
@@ -141,15 +144,19 @@ fn without_user_name(path: &Path) -> String {
     }
 }
 
-/// Report names start with the time, so the last name is the latest report.
-fn last_report(dir: &Path) -> Option<String> {
-    std::fs::read_dir(dir)
-        .ok()?
+/// The crash reports in `dir`, the oldest first: their names start with the UTC time.
+#[must_use]
+pub fn crash_reports(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut reports: Vec<_> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|x| x == "txt"))
-        .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
-        .max()
+        .collect();
+    reports.sort();
+    reports
 }
 
 /// The size of the files under `root`. Links are not followed, folders from `others` are

@@ -15,6 +15,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
 
+use super::profiles::ProfilesStore;
 use super::settings_store::SettingsStore;
 use super::{Ui, i18n, window};
 
@@ -60,18 +61,17 @@ impl CoreLink {
     ) -> impl Future<Output = Result<R::Output, CommandError>> + use<R> {
         let bus = Arc::clone(&self.bus);
         let envelope = envelope(request);
-        let answer = self
-            .run(async move { tokio::time::timeout(ANSWER_TIMEOUT, bus.dispatch(envelope)).await });
-        async move {
-            match answer.await {
-                Some(Ok(reply)) => decode::<R>(reply?),
-                Some(Err(_elapsed)) => Err(CommandError::new(
+        // A list of ten thousand profiles is decoded here as well, away from the window.
+        let answer = self.run(async move {
+            match tokio::time::timeout(ANSWER_TIMEOUT, bus.dispatch(envelope)).await {
+                Ok(reply) => decode::<R>(reply?),
+                Err(_elapsed) => Err(CommandError::new(
                     ErrorCode::Timeout,
                     [("command", R::NAME)],
                 )),
-                None => Err(internal(R::NAME)),
             }
-        }
+        });
+        async move { answer.await.unwrap_or_else(|| Err(internal(R::NAME))) }
     }
 
     /// Asks the core to shut down; [`Self::stopped`] tells when it has.
@@ -116,6 +116,7 @@ fn decode<R: Request>(reply: Reply) -> Result<R::Output, CommandError> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct News {
     settings_changed: bool,
+    profiles_changed: bool,
     /// Text keys of errors to tell about.
     errors: Vec<String>,
 }
@@ -124,6 +125,7 @@ impl News {
     fn add(&mut self, event: CoreEvent) {
         match event {
             CoreEvent::SettingsChanged { .. } => self.settings_changed = true,
+            CoreEvent::ProfilesChanged { .. } => self.profiles_changed = true,
             CoreEvent::Notification {
                 level: Level::Error,
                 message,
@@ -136,6 +138,7 @@ impl News {
     /// Events were lost: whatever could have changed is read again.
     fn assume_everything_changed(&mut self) {
         self.settings_changed = true;
+        self.profiles_changed = true;
     }
 }
 
@@ -179,6 +182,10 @@ fn tell(news: News, cx: &mut App) {
     if news.settings_changed {
         let settings = Ui::global(cx).settings.clone();
         settings.update(cx, SettingsStore::refresh);
+    }
+    if news.profiles_changed {
+        let profiles = Ui::global(cx).profiles.clone();
+        profiles.update(cx, ProfilesStore::refresh);
     }
     for key in news.errors {
         let text = i18n::text(&key, cx);

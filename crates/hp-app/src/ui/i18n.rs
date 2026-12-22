@@ -27,6 +27,46 @@ pub fn text_with(key: &str, name: &str, value: &str, cx: &App) -> SharedString {
     locale(cx).fill(key, &[(name, value)]).into()
 }
 
+/// The text for `count` things: `key` has a form for each kind of number the language tells
+/// apart, such as `key_one` and `key_many`.
+pub fn text_counted(key: &str, count: usize, cx: &App) -> SharedString {
+    let form = plural_form(count, locale(cx));
+    let number = number(count, cx);
+    text_with(&format!("{key}_{form}"), "count", &number, cx)
+}
+
+/// The rules of CLDR for whole numbers.
+fn plural_form(count: usize, locale: Locale) -> &'static str {
+    let (tens, ones) = (count % 100 / 10, count % 10);
+    match locale {
+        Locale::En if count == 1 => "one",
+        Locale::Ru if tens != 1 && ones == 1 => "one",
+        Locale::Ru if tens != 1 && (2..=4).contains(&ones) => "few",
+        Locale::En | Locale::Ru => "many",
+    }
+}
+
+/// With the thousands apart: `1 204`, `1,204`.
+pub fn number(count: usize, cx: &App) -> String {
+    grouped(count, locale(cx))
+}
+
+fn grouped(count: usize, locale: Locale) -> String {
+    let separator = match locale {
+        Locale::Ru => '\u{a0}',
+        Locale::En => ',',
+    };
+    let digits = count.to_string();
+    let mut text = String::new();
+    for (ix, digit) in digits.chars().enumerate() {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
+            text.push(separator);
+        }
+        text.push(digit);
+    }
+    text
+}
+
 /// A size such as `1,2 ГБ`: one digit after the point below ten, none above.
 pub fn file_size(bytes: u64, cx: &App) -> SharedString {
     let locale = locale(cx);
@@ -63,6 +103,26 @@ fn scaled(bytes: u64, locale: Locale) -> (String, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_choose_the_form_of_the_word() {
+        let forms =
+            |locale| [0, 1, 2, 5, 11, 12, 21, 22, 111, 1004].map(|n| plural_form(n, locale));
+        assert_eq!(
+            forms(Locale::Ru),
+            [
+                "many", "one", "few", "many", "many", "many", "one", "few", "many", "few"
+            ]
+        );
+        assert_eq!(forms(Locale::En)[..3], ["many", "one", "many"]);
+    }
+
+    #[test]
+    fn thousands_stand_apart() {
+        assert_eq!(grouped(999, Locale::Ru), "999");
+        assert_eq!(grouped(1204, Locale::Ru), "1\u{a0}204");
+        assert_eq!(grouped(1_000_000, Locale::En), "1,000,000");
+    }
 
     #[test]
     fn sizes_are_short_and_speak_the_language() {

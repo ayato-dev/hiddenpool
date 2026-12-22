@@ -4,10 +4,13 @@
 mod actions;
 mod appearance;
 mod close_question;
+mod confirm;
 mod core_link;
+mod format;
 mod i18n;
 mod palette;
 mod placement;
+mod profiles;
 mod section;
 mod settings_controls;
 mod settings_screen;
@@ -35,6 +38,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::ui::core_link::CoreLink;
+use crate::ui::profiles::ProfilesStore;
 use crate::ui::section::Section;
 use crate::ui::settings_screen::Part;
 use crate::ui::settings_store::SettingsStore;
@@ -80,6 +84,7 @@ pub enum UiError {
 struct Ui {
     core: CoreLink,
     settings: Entity<SettingsStore>,
+    profiles: Entity<ProfilesStore>,
     /// The section on screen. It outlives the window, which is closed while the program works
     /// next to the clock.
     section: Entity<Section>,
@@ -127,9 +132,11 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     cx.set_quit_mode(QuitMode::Explicit);
     let core = CoreLink::new(start.runtime, start.core, start.shutdown);
     let settings = cx.new(|_| SettingsStore::new(core.clone(), start.settings));
+    let profiles = cx.new(|cx| ProfilesStore::new(core.clone(), cx));
     let ui = Ui {
         core,
         settings,
+        profiles,
         section: cx.new(|_| Section::Profiles),
         settings_part: cx.new(|_| Part::Look),
         env: start.env,

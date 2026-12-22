@@ -1,19 +1,24 @@
 //! A page with nothing on it yet: one big line, one action, and a row of sleeping beasts that
 //! open their eyes under the pointer (07 §2.3).
 
+use std::rc::Rc;
+
 use gpui_kit::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     SharedString, Styled as _, Window, div, px,
 };
 
+use super::Callback;
+use super::action::{Action, ActionLook};
 use super::feedback::Hover;
 use crate::{Beast, BeastPicture, TextRole, TextStyled as _, metrics, tokens};
 
 /// Fills the rest of the page.
-#[derive(Debug, IntoElement)]
+#[derive(IntoElement)]
 pub struct EmptyState {
     title: SharedString,
     hint: SharedString,
+    action: Option<(SharedString, Callback)>,
 }
 
 /// Enough beasts to fill the widest screen; those that do not fit are cut off.
@@ -24,7 +29,19 @@ impl EmptyState {
         Self {
             title: title.into(),
             hint: hint.into(),
+            action: None,
         }
+    }
+
+    /// The one thing to do here.
+    #[must_use]
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some((label.into(), Rc::new(run)));
+        self
     }
 }
 
@@ -64,7 +81,19 @@ impl RenderOnce for EmptyState {
                             .text_role(TextRole::Body)
                             .text_color(t.text.secondary)
                             .child(self.hint),
-                    ),
+                    )
+                    .children(self.action.map(|(label, run)| {
+                        div()
+                            .flex()
+                            .mt(px(28.))
+                            .h(metrics::PAGE_BAR)
+                            .child(Action::new(
+                                "empty-action",
+                                label,
+                                ActionLook::Main,
+                                move |window, cx| run(window, cx),
+                            ))
+                    })),
             )
             .child(
                 div()

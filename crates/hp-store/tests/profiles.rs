@@ -83,7 +83,7 @@ async fn what_is_created_is_what_is_read() {
         store.profiles().get(created[1].id).await.unwrap(),
         created[1]
     );
-    assert!(store.profiles().list(true).await.unwrap().is_empty());
+    assert_eq!(store.profiles().list(true).await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -109,7 +109,7 @@ async fn a_profile_starts_at_the_first_stage_unless_told_otherwise() {
         store.stages().delete(stage.id, None).await.unwrap();
     }
     store.stages().add_defaults(defaults).await.unwrap();
-    assert!(store.stages().list().await.unwrap().is_empty());
+    assert_eq!(store.stages().list().await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -128,7 +128,7 @@ async fn an_unknown_group_creates_nothing() {
         .await
         .unwrap_err();
     assert_eq!(failed.code(), ErrorCode::GroupNotFound);
-    assert!(store.profiles().list(false).await.unwrap().is_empty());
+    assert_eq!(store.profiles().list(false).await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -164,9 +164,9 @@ async fn an_update_changes_only_what_it_names() {
     })
     .await
     .unwrap();
-    assert!(untagged.tags.is_empty());
+    assert_eq!(untagged.tags, []);
     assert_eq!(untagged, store.profiles().get(before.id).await.unwrap());
-    assert!(store.profiles().tags().await.unwrap().is_empty());
+    assert_eq!(store.profiles().tags().await.unwrap(), []);
 
     let refused = update(ProfilePatch {
         kind: Some(ProfileKind::Disposable),
@@ -250,7 +250,7 @@ async fn the_bin_gives_back_and_deletes_for_good() {
     let profiles = store.profiles();
     assert_eq!(profiles.trash(ids(&cards)).await.unwrap(), 3);
     assert_eq!(profiles.trash(ids(&cards)).await.unwrap(), 0);
-    assert!(profiles.list(false).await.unwrap().is_empty());
+    assert_eq!(profiles.list(false).await.unwrap(), []);
 
     let edit = ProfileUpdate {
         profile_id: cards[0].id,
@@ -263,7 +263,7 @@ async fn the_bin_gives_back_and_deletes_for_good() {
     // The restored one is asked for as well, and stays.
     assert_eq!(profiles.delete(ids(&cards)).await.unwrap(), 2);
     assert_eq!(ids(&profiles.list(false).await.unwrap()), [cards[0].id]);
-    assert!(profiles.list(true).await.unwrap().is_empty());
+    assert_eq!(profiles.list(true).await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -393,7 +393,7 @@ async fn a_tag_is_renamed_merged_and_taken_away_everywhere() {
     );
     assert_eq!(profiles.get(one.id).await.unwrap().tags, tags(&["seo"]));
     assert_eq!(profiles.replace_tag(tag("seo"), None).await.unwrap(), 2);
-    assert!(profiles.tags().await.unwrap().is_empty());
+    assert_eq!(profiles.tags().await.unwrap(), []);
 }
 
 #[tokio::test]

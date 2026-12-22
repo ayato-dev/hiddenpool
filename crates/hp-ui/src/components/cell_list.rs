@@ -10,7 +10,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, RenderOnce, Role, SharedString,
+    KeyDownEvent, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
@@ -55,6 +55,7 @@ pub struct CellList {
     items: Vec<ListItem>,
     current: Option<usize>,
     focus: FocusHandle,
+    scroll: Option<ScrollHandle>,
     on_open: OnOpen,
 }
 
@@ -75,6 +76,7 @@ impl CellList {
             items: Vec::new(),
             current: None,
             focus: focus.clone(),
+            scroll: None,
             on_open: Rc::new(on_open),
         }
     }
@@ -89,6 +91,13 @@ impl CellList {
     #[must_use]
     pub fn current(mut self, current: Option<usize>) -> Self {
         self.current = current;
+        self
+    }
+
+    /// Lets the row shrink below the width of its cells and scroll.
+    #[must_use]
+    pub fn scroll(mut self, handle: &ScrollHandle) -> Self {
+        self.scroll = Some(handle.clone());
         self
     }
 
@@ -154,6 +163,9 @@ impl RenderOnce for CellList {
             .aria_label(self.name)
             .on_key_down(on_key)
             .flex()
+            .when_some(self.scroll, |this, handle| {
+                this.min_w_0().overflow_x_scroll().track_scroll(&handle)
+            })
             .map(|this| match look {
                 ListLook::Bar | ListLook::Tabs => this.h_full(),
                 ListLook::Column => this.flex_col(),

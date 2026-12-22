@@ -87,7 +87,7 @@ struct Word {
 }
 
 pub(super) fn terms(text: &str) -> Result<Vec<Term>, QueryError> {
-    words(text)?.into_iter().map(term).collect()
+    words(text)?.iter().map(term).collect()
 }
 
 fn words(text: &str) -> Result<Vec<Word>, QueryError> {
@@ -137,7 +137,7 @@ fn push(word: &mut Word, c: char) {
     }
 }
 
-fn term(word: Word) -> Result<Term, QueryError> {
+fn term(word: &Word) -> Result<Term, QueryError> {
     let fail = |kind| QueryError {
         kind,
         at: word.at.clone(),

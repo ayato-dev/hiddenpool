@@ -15,6 +15,8 @@ pub const SIDE_PANEL: Pixels = px(396.);
 pub const BESIDE_PANEL: Pixels = px(600.);
 /// A line of a form in a panel.
 pub const FORM_ROW: Pixels = px(52.);
+/// The width of the names in a form, so that the values line up.
+pub const FORM_NAME: Pixels = px(128.);
 /// The cell at the end of a row that does something with it.
 pub const ROW_ACTION: Pixels = px(156.);
 pub const SETTINGS_WIDTH: Pixels = px(800.);

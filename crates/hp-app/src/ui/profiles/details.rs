@@ -1,0 +1,408 @@
+//! The panel about one profile (07 §3.9). Every field is saved when the person leaves it.
+
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
+};
+use hp_domain::ProfileId;
+use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
+use hp_domain::error::CommandError;
+use hp_domain::profile::{MAX_TAGS, Note, ProfileCard, ProfileName, Tag};
+use hp_domain::text::TextProblem;
+use hp_ui::components::form::{FormRow, TextArea, TextField, Value};
+use hp_ui::components::menu::MenuCell;
+use hp_ui::components::swatch;
+use hp_ui::{Beast, BeastPicture, TextRole, TextStyled as _, metrics, tokens};
+
+use super::entries::is;
+use super::store::{Changed, ProfilesStore};
+use super::{browser, entries, explain_text, label_color};
+use crate::ui::{Ui, format, i18n, window};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Name,
+    Tags,
+    Note,
+}
+
+pub struct Details {
+    id: ProfileId,
+    store: Entity<ProfilesStore>,
+    name: Entity<InputState>,
+    tags: Entity<InputState>,
+    note: Entity<TextareaState>,
+    /// Why a field was not saved.
+    problem: Option<(Field, SharedString)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Details {
+    pub fn new(id: ProfileId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store = Ui::global(cx).profiles.clone();
+        let name = cx.new(|cx| InputState::new(window, cx));
+        let tags = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::text("profiles.tags_hint", cx))
+        });
+        let note = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 12)
+                .placeholder(i18n::text("profiles.note_hint", cx))
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
+                this.fill(window, cx);
+            }),
+            cx.on_release(Self::save_the_rest),
+            cx.subscribe_in(&name, window, |this, _, event, window, cx| {
+                this.on_input(Field::Name, event, window, cx);
+            }),
+            cx.subscribe_in(&tags, window, |this, _, event, window, cx| {
+                this.on_input(Field::Tags, event, window, cx);
+            }),
+            cx.subscribe_in(&note, window, |this, _, event, window, cx| {
+                // `Enter` begins a new line of the note.
+                if matches!(event, InputEvent::Blur) {
+                    this.on_input(Field::Note, event, window, cx);
+                }
+            }),
+        ];
+        let mut details = Self {
+            id,
+            store,
+            name,
+            tags,
+            note,
+            problem: None,
+            _subscriptions: subscriptions,
+        };
+        details.fill(window, cx);
+        details
+    }
+
+    pub fn id(&self) -> ProfileId {
+        self.id
+    }
+
+    pub fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.name.update(cx, |name, cx| {
+            name.focus(window, cx);
+            name.select_all(window, cx);
+        });
+    }
+
+    fn card<'a>(&self, cx: &'a App) -> Option<&'a ProfileCard> {
+        self.store.read(cx).lists().profile(self.id)
+    }
+
+    /// Shows what the core has, except in a field the person is typing in.
+    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.card(cx) else {
+            return;
+        };
+        let name = card.name.to_string();
+        let tags = tags_text(&card.tags);
+        let note = card.note.as_str().to_owned();
+        for (input, text) in [(&self.name, name), (&self.tags, tags)] {
+            input.update(cx, |input, cx| {
+                if !input.focus_handle(cx).is_focused(window) && *input.value() != *text {
+                    input.set_value(text, window, cx);
+                }
+            });
+        }
+        self.note.update(cx, |input, cx| {
+            if !input.focus_handle(cx).is_focused(window) && *input.value() != *note {
+                input.set_value(note, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn on_input(
+        &mut self,
+        field: Field,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Blur | InputEvent::PressEnter { .. } => self.save(field, window, cx),
+            InputEvent::Change => {
+                // What is being corrected needs no blame.
+                if self.problem.as_ref().is_some_and(|(at, _)| *at == field) {
+                    self.problem = None;
+                    cx.notify();
+                }
+            }
+            InputEvent::Focus => {}
+        }
+    }
+
+    /// What saving the field would change; nothing when it says what the core has.
+    fn patch(
+        &self,
+        field: Field,
+        card: &ProfileCard,
+        cx: &App,
+    ) -> Result<Option<ProfilePatch>, SharedString> {
+        let mut patch = ProfilePatch::default();
+        match field {
+            Field::Name => {
+                let name = ProfileName::new(&self.name.read(cx).value())
+                    .map_err(|problem| explain_text(problem, "profiles.name_empty", cx))?;
+                patch.name = (name != card.name).then_some(name);
+            }
+            Field::Tags => {
+                let tags = parse_tags(&self.tags.read(cx).value(), cx)?;
+                patch.tags = (tags != card.tags).then_some(tags);
+            }
+            Field::Note => {
+                let note = Note::new(&self.note.read(cx).value())
+                    .map_err(|problem| explain_text(problem, "", cx))?;
+                patch.note = (note != card.note).then_some(note);
+            }
+        }
+        Ok((patch != ProfilePatch::default()).then_some(patch))
+    }
+
+    fn save(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.card(cx) else {
+            return;
+        };
+        match self.patch(field, card, cx) {
+            Ok(Some(patch)) => self.send(field, patch, window, cx),
+            Ok(None) => {}
+            Err(problem) => {
+                self.problem = Some((field, problem));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The panel goes away together with the field the person was typing in, before the field
+    /// learns that it has been left. What is not valid has nobody to correct it any more.
+    fn save_the_rest(&mut self, cx: &mut App) {
+        let Some(card) = self.card(cx) else {
+            return;
+        };
+        let patches: Vec<ProfilePatch> = [Field::Name, Field::Tags, Field::Note]
+            .into_iter()
+            .filter_map(|field| self.patch(field, card, cx).ok().flatten())
+            .collect();
+        for patch in patches {
+            let profile_id = self.id;
+            super::send(ProfileUpdate { profile_id, patch }, cx, |_, _, _| {});
+        }
+    }
+
+    fn send(
+        &mut self,
+        field: Field,
+        patch: ProfilePatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answer = Ui::global(cx).core.call(ProfileUpdate {
+            profile_id: self.id,
+            patch,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let refused: Option<CommandError> = answer.await.err();
+            // The panel may be closed by now; what was refused is then simply not saved.
+            let _ = this.update(cx, |this, cx| {
+                this.problem = refused.map(|error| (field, window::explain(&error, cx)));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn change(&mut self, patch: ProfilePatch, cx: &mut Context<Self>) {
+        super::send(
+            ProfileUpdate {
+                profile_id: self.id,
+                patch,
+            },
+            cx,
+            |_, _, _| {},
+        );
+    }
+
+    fn problem_of(&self, field: Field) -> Option<SharedString> {
+        self.problem
+            .as_ref()
+            .filter(|(at, _)| *at == field)
+            .map(|(_, text)| text.clone())
+    }
+
+    fn head(&self, card: &ProfileCard, cx: &App) -> impl IntoElement {
+        let t = tokens(cx);
+        let last_launch = match card.last_launch_at {
+            Some(at) => format::moment(at, cx),
+            None => i18n::text("profiles.never_launched", cx),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(125.))
+            .px(px(22.))
+            .border_b_1()
+            .border_color(t.line.cell)
+            .child(BeastPicture::new(
+                Beast::from_id(&self.id.to_string()),
+                metrics::BEAST_LARGE,
+                false,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().h(px(40.)).child(
+                        TextField::new(&self.name, i18n::text("profiles.name", cx)).heading(),
+                    ))
+                    .child(
+                        div()
+                            .px(px(12.))
+                            .truncate()
+                            .text_role(TextRole::Small)
+                            .text_color(t.text.secondary)
+                            .child(last_launch),
+                    ),
+            )
+    }
+
+    fn group_cell(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let group = card
+            .group_id
+            .and_then(|id| self.store.read(cx).lists().group(id));
+        let name = match group {
+            Some(group) => group.name.to_string().into(),
+            None => i18n::text("groups.none", cx),
+        };
+        let color = group.map(|group| label_color(group.color, cx));
+        MenuCell::new(
+            "profile-group",
+            i18n::text_with("profiles.group_is", "name", &name, cx),
+            chosen(name, color),
+            entries::groups(is(card.group_id), move |id, _, cx| {
+                let patch = ProfilePatch {
+                    group_id: Some(id),
+                    ..ProfilePatch::default()
+                };
+                this.update(cx, |this, cx| this.change(patch, cx));
+            }),
+        )
+    }
+
+    fn stage_cell(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let stage = card
+            .stage_id
+            .and_then(|id| self.store.read(cx).lists().stage(id));
+        let name = match stage {
+            Some(stage) => stage.name.to_string().into(),
+            None => i18n::text("stages.none", cx),
+        };
+        let color = stage.map(|stage| label_color(stage.color, cx));
+        MenuCell::new(
+            "profile-stage",
+            i18n::text_with("profiles.stage_is", "name", &name, cx),
+            chosen(name, color),
+            entries::stages(is(card.stage_id), move |id, _, cx| {
+                let patch = ProfilePatch {
+                    stage_id: Some(id),
+                    ..ProfilePatch::default()
+                };
+                this.update(cx, |this, cx| this.change(patch, cx));
+            }),
+        )
+    }
+}
+
+/// The value a [`MenuCell`] shows.
+pub(super) fn chosen(name: SharedString, color: Option<gpui_kit::Hsla>) -> impl IntoElement {
+    div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(px(10.))
+        .text_role(TextRole::Body)
+        .children(color.map(swatch))
+        .child(div().truncate().child(name))
+}
+
+fn tags_text(tags: &[Tag]) -> String {
+    let tags: Vec<&str> = tags.iter().map(Tag::as_str).collect();
+    tags.join(", ")
+}
+
+/// Reads tags typed with commas, in the order of the alphabet and each once, as the core
+/// keeps them.
+pub(super) fn parse_tags(text: &str, cx: &App) -> Result<Vec<Tag>, SharedString> {
+    let mut tags = Vec::new();
+    for part in text.split(',') {
+        match Tag::new(part) {
+            Ok(tag) => tags.push(tag),
+            Err(TextProblem::Empty) => {}
+            Err(problem) => return Err(explain_text(problem, "", cx)),
+        }
+    }
+    tags.sort_by_cached_key(Tag::key);
+    tags.dedup_by_key(|tag| tag.key());
+    if tags.len() > MAX_TAGS {
+        return Err(i18n::text("refusals.too_many_tags", cx));
+    }
+    Ok(tags)
+}
+
+impl Render for Details {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The profile may have gone to the bin while its panel was open.
+        let Some(card) = self.card(cx).cloned() else {
+            return div().into_any_element();
+        };
+        div()
+            .id("profile-details")
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_y_scroll()
+            .child(self.head(&card, cx))
+            .children(self.problem_of(Field::Name).map(|problem| {
+                div()
+                    .px(metrics::CELL)
+                    .py(px(12.))
+                    .border_b_1()
+                    .border_color(tokens(cx).line.cell)
+                    .text_role(TextRole::Small)
+                    .text_color(tokens(cx).signal.fg)
+                    .child(problem)
+            }))
+            .child(FormRow::new(i18n::text("profiles.group", cx)).child(self.group_cell(&card, cx)))
+            .child(FormRow::new(i18n::text("profiles.stage", cx)).child(self.stage_cell(&card, cx)))
+            .child(
+                FormRow::new(i18n::text("profiles.tags", cx))
+                    .problem(self.problem_of(Field::Tags))
+                    .child(TextField::new(&self.tags, i18n::text("profiles.tags", cx))),
+            )
+            .child(
+                FormRow::new(i18n::text("profiles.browser", cx)).child(Value::new(browser(&card))),
+            )
+            .child(
+                FormRow::new(i18n::text("profiles.created", cx))
+                    .child(Value::new(format::moment(card.created_at, cx))),
+            )
+            .child(
+                FormRow::new(i18n::text("profiles.note", cx))
+                    .stacked()
+                    .problem(self.problem_of(Field::Note))
+                    .child(TextArea::new(&self.note, i18n::text("profiles.note", cx))),
+            )
+            .into_any_element()
+    }
+}

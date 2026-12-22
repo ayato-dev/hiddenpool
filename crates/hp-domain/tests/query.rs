@@ -115,6 +115,8 @@ fn words_and_fields_leave_the_others_out() {
         "state:stopped",
         "kind:disposable",
         "id:94f0",
+        // The id begins with it, but so few characters are a number from a name.
+        "019",
     ] {
         assert!(!finds(query), "{query:?}");
     }
@@ -225,5 +227,5 @@ fn every_hint_can_be_typed() {
             assert!(ProfileQuery::parse(&query).is_ok(), "{query}");
         }
     }
-    assert!(field_values("name").is_empty());
+    assert_eq!(field_values("name"), [""; 0]);
 }

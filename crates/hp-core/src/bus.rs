@@ -254,7 +254,7 @@ async fn counted<E>(work: impl Future<Output = Result<usize, E>>) -> Result<Chan
 /// the core.
 async fn keep_trash_tidy(core: Weak<Inner>) {
     const FIRST: Duration = Duration::from_secs(60);
-    const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+    const EVERY: Duration = Duration::from_hours(6);
     let mut pause = FIRST;
     loop {
         tokio::time::sleep(pause).await;

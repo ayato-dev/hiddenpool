@@ -15,6 +15,7 @@ pub mod empty_state;
 mod feedback;
 pub mod form;
 pub mod icon_cell;
+pub mod list_row;
 pub mod menu;
 pub mod search_field;
 pub mod setting_row;

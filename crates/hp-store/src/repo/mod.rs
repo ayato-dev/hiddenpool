@@ -1,5 +1,6 @@
 //! One repository for each part of the database.
 
+pub mod agents;
 pub mod extensions;
 pub mod identities;
 pub mod labels;

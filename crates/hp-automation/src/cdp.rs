@@ -1,112 +1,495 @@
 //! The protocol of Chromium. `Runtime.enable` is never called: pages can notice it.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use hp_domain::page::{Dialog, DialogKind, MouseButton, Point, Stage, Travel};
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 
-use crate::wire::{DriveError, Wire, until};
-use crate::{ANSWERS_IN, EMPTY, EMPTY_BODY, TALLEST, text};
+use crate::keys::Key;
+use crate::link::{Frame, Link, Mouse, Move};
+use crate::tab::{State, Tab, Tabs};
+use crate::wire::{Event, Wire};
+use crate::{ANSWERS_IN, DriveError, EMPTY, EMPTY_BODY, text};
 
 /// Seen by nobody but us.
 const WORLD: &str = "hp";
 
 pub async fn greet(wire: &Wire, patience: Duration) -> Result<(), DriveError> {
     let greeted = wire.call(None, "Browser.getVersion", json!({}), patience);
-    greeted.await.map(|_| ())
+    greeted.await?;
+    let discover = json!({ "discover": true });
+    let discovers = wire.call(None, "Target.setDiscoverTargets", discover, ANSWERS_IN);
+    discovers.await.map(|_| ())
+}
+
+/// The target of the new tab.
+pub async fn open(wire: &Wire) -> Result<String, DriveError> {
+    let page = json!({ "url": "about:blank" });
+    let page = wire.call(None, "Target.createTarget", page, ANSWERS_IN);
+    text(&page.await?["targetId"])
+}
+
+/// A frame with a process of its own is spoken to through a session of its own.
+#[derive(Debug, Clone)]
+struct Child {
+    session: String,
+    frame: String,
+    /// The session of the page around it.
+    around: String,
 }
 
 #[derive(Debug)]
 pub struct Page {
     wire: Arc<Wire>,
     session: String,
+    target: String,
+    children: Mutex<Vec<Child>>,
 }
 
 impl Page {
-    pub async fn open(wire: Arc<Wire>) -> Result<Self, DriveError> {
-        let ask = |method, params| wire.call(None, method, params, ANSWERS_IN);
-        let page = json!({ "url": "about:blank" });
-        let page = ask("Target.createTarget", page).await?;
-        let attach = json!({ "targetId": page["targetId"], "flatten": true });
-        let attached = ask("Target.attachToTarget", attach).await?;
-        let session = text(&attached["sessionId"])?;
-        let page = Self { wire, session };
-        page.ask("Page.enable", json!({})).await?;
-        Ok(page)
+    fn children(&self) -> MutexGuard<'_, Vec<Child>> {
+        self.children.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn ask(&self, method: &str, params: Value) -> Result<Value, DriveError> {
-        let session = Some(self.session.as_str());
-        self.wire.call(session, method, params, ANSWERS_IN).await
+        self.ask_in(&self.session, method, params).await
     }
 
-    pub async fn go(&self, address: &str, patience: Duration) -> Result<(), DriveError> {
-        let mut events = self.wire.events();
-        let went = self.ask("Page.navigate", json!({ "url": address })).await?;
-        if let Some(problem) = went["errorText"].as_str() {
-            return Err(DriveError::NotThere(problem.to_owned()));
-        }
-        until(&mut events, address, patience, |event| {
-            let is_ours = event.method == "Page.loadEventFired"
-                && event.session.as_deref() == Some(&self.session);
-            is_ours.then_some(())
-        })
-        .await
+    async fn ask_in(
+        &self,
+        session: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, DriveError> {
+        let asked = self.wire.call(Some(session), method, params, ANSWERS_IN);
+        asked.await
     }
 
-    pub async fn go_nowhere(&self) -> Result<(), DriveError> {
-        let mut events = self.wire.events();
-        let ours = json!({ "patterns": [{ "urlPattern": format!("{EMPTY}*") }] });
-        self.ask("Fetch.enable", ours).await?;
-        let answer = async {
-            let request = until(&mut events, "a request", ANSWERS_IN, |event| {
-                let is_ours = event.method == "Fetch.requestPaused"
-                    && event.session.as_deref() == Some(&self.session);
-                is_ours.then(|| event.params["requestId"].clone())
-            });
-            let answer = json!({
-                "requestId": request.await?,
-                "responseCode": 200,
-                "responseHeaders": [{ "name": "Content-Type", "value": "text/html" }],
-                "body": EMPTY_BODY,
-            });
-            self.ask("Fetch.fulfillRequest", answer).await.map(|_| ())
-        };
-        tokio::try_join!(self.go(EMPTY, ANSWERS_IN), answer).map(|_| ())
-    }
-
-    pub async fn evaluate(&self, script: &str, patience: Duration) -> Result<Value, DriveError> {
-        let tree = self.ask("Page.getFrameTree", json!({})).await?;
-        let world = json!({
-            "frameId": tree["frameTree"]["frame"]["id"],
-            "worldName": WORLD,
+    async fn enable(&self, session: &str) -> Result<(), DriveError> {
+        let frames_only = json!([{ "type": "iframe" }, { "exclude": true }]);
+        let children = json!({
+            "autoAttach": true,
+            "waitForDebuggerOnStart": false,
+            "flatten": true,
+            "filter": frames_only,
         });
-        let world = self.ask("Page.createIsolatedWorld", world).await?;
+        self.ask_in(session, "Target.setAutoAttach", children)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn frames(&self) -> Result<Vec<Frame>, DriveError> {
+        let tree = self.ask("Page.getFrameTree", json!({})).await?;
+        let mut frames = Vec::new();
+        collect(&tree["frameTree"], &self.session, None, &mut frames);
+        let children = self.children().clone();
+        for child in children {
+            // It may have left meanwhile.
+            let tree = self.ask_in(&child.session, "Page.getFrameTree", json!({}));
+            let Ok(tree) = tree.await else { continue };
+            let tree = &tree["frameTree"];
+            let around = tree["frame"]["parentId"].as_str();
+            let around = around.and_then(|id| frames.iter().position(|frame| frame.id == id));
+            let around = around.or_else(|| {
+                let is_around = |frame: &Frame| frame.session == child.around;
+                frames.iter().position(is_around)
+            });
+            if frames.iter().all(|frame| frame.id != child.frame) {
+                collect(tree, &child.session, around, &mut frames);
+            }
+        }
+        Ok(frames)
+    }
+
+    async fn world(&self, frame: &Frame) -> Result<Value, DriveError> {
+        let world = json!({ "frameId": frame.id, "worldName": WORLD });
+        let world = self.ask_in(&frame.session, "Page.createIsolatedWorld", world);
+        Ok(world.await?["executionContextId"].take())
+    }
+
+    pub async fn evaluate(
+        &self,
+        frame: &Frame,
+        script: &str,
+        patience: Duration,
+    ) -> Result<Value, DriveError> {
         let evaluate = json!({
             "expression": script,
-            "contextId": world["executionContextId"],
+            "contextId": self.world(frame).await?,
             "awaitPromise": true,
             "returnByValue": true,
         });
-        let session = Some(self.session.as_str());
+        let session = Some(frame.session.as_str());
         let answer = self
             .wire
             .call(session, "Runtime.evaluate", evaluate, patience);
-        let mut answer = answer.await?;
-        if let Some(failure) = answer.get("exceptionDetails") {
-            let reason = failure["exception"]["description"].as_str();
-            let reason = reason.or(failure["text"].as_str()).unwrap_or("?");
-            return Err(DriveError::Script(reason.to_owned()));
-        }
-        Ok(answer["result"]["value"].take())
+        result(answer.await?)
     }
 
-    pub async fn picture(&self) -> Result<String, DriveError> {
-        let metrics = self.ask("Page.getLayoutMetrics", json!({})).await?;
-        let size = &metrics["cssContentSize"];
-        let height = size["height"].as_f64().unwrap_or(0.).min(TALLEST);
-        let clip = json!({ "x": 0, "y": 0, "width": size["width"], "height": height, "scale": 1 });
-        let take = json!({ "format": "png", "captureBeyondViewport": true, "clip": clip });
+    pub async fn owner(
+        &self,
+        frame: &Frame,
+        around: &Frame,
+        function: &str,
+    ) -> Result<Value, DriveError> {
+        let session = around.session.as_str();
+        let owner = json!({ "frameId": frame.id });
+        let owner = self.ask_in(session, "DOM.getFrameOwner", owner).await?;
+        let node = json!({
+            "backendNodeId": owner["backendNodeId"],
+            "executionContextId": self.world(around).await?,
+        });
+        let node = self.ask_in(session, "DOM.resolveNode", node).await?;
+        let call = json!({
+            "objectId": node["object"]["objectId"],
+            "functionDeclaration": format!("function() {{ return ({function})(this); }}"),
+            "returnByValue": true,
+        });
+        result(self.ask_in(session, "Runtime.callFunctionOn", call).await?)
+    }
+
+    /// Whether another document is to come.
+    pub async fn go(&self, address: &str) -> Result<bool, DriveError> {
+        let went = self.ask("Page.navigate", json!({ "url": address })).await?;
+        match went["errorText"].as_str() {
+            Some(problem) => Err(DriveError::NotThere(problem.to_owned())),
+            None => Ok(went.get("loaderId").is_some()),
+        }
+    }
+
+    /// `false`: there is nothing in that direction.
+    pub async fn travel(&self, travel: Travel) -> Result<bool, DriveError> {
+        if travel == Travel::Reload {
+            return self.ask("Page.reload", json!({})).await.map(|_| true);
+        }
+        let history = self.ask("Page.getNavigationHistory", json!({})).await?;
+        let now = history["currentIndex"].as_u64().unwrap_or(0);
+        let there = match travel {
+            Travel::Back => now.checked_sub(1),
+            Travel::Forward | Travel::Reload => Some(now + 1),
+        };
+        let entry = there
+            .and_then(|there| usize::try_from(there).ok())
+            .and_then(|there| history["entries"].get(there));
+        let Some(entry) = entry else {
+            return Ok(false);
+        };
+        let entry = json!({ "entryId": entry["id"] });
+        let went = self.ask("Page.navigateToHistoryEntry", entry);
+        went.await.map(|_| true)
+    }
+
+    pub async fn intercept(&self) -> Result<(), DriveError> {
+        let ours = json!({ "patterns": [{ "urlPattern": format!("{EMPTY}*") }] });
+        self.ask("Fetch.enable", ours).await.map(|_| ())
+    }
+
+    async fn fulfill(&self, request: &Value) -> Result<(), DriveError> {
+        let answer = json!({
+            "requestId": request["requestId"],
+            "responseCode": 200,
+            "responseHeaders": [{ "name": "Content-Type", "value": "text/html" }],
+            "body": EMPTY_BODY,
+        });
+        self.ask("Fetch.fulfillRequest", answer).await.map(|_| ())
+    }
+
+    pub async fn mouse(&self, mouse: Mouse) -> Result<(), DriveError> {
+        let name = |button| match button {
+            MouseButton::Left => "left",
+            MouseButton::Middle => "middle",
+            MouseButton::Right => "right",
+        };
+        let kind = match mouse.what {
+            Move::Along => "mouseMoved",
+            Move::Down => "mousePressed",
+            Move::Up => "mouseReleased",
+        };
+        let event = json!({
+            "type": kind,
+            "x": mouse.at.x,
+            "y": mouse.at.y,
+            "button": mouse.button.map_or("none", name),
+            "buttons": mouse.held,
+            "clickCount": mouse.clicks,
+            "modifiers": mouse.modifiers.bits([1, 2, 4, 8]),
+        });
+        self.ask("Input.dispatchMouseEvent", event)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn wheel(&self, at: Point, right: f64, down: f64) -> Result<(), DriveError> {
+        let event = json!({
+            "type": "mouseWheel",
+            "x": at.x,
+            "y": at.y,
+            "deltaX": right,
+            "deltaY": down,
+        });
+        self.ask("Input.dispatchMouseEvent", event)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn key(
+        &self,
+        key: &Key,
+        is_down: bool,
+        modifiers: crate::link::Modifiers,
+    ) -> Result<(), DriveError> {
+        let typed = key.text.filter(|_| is_down);
+        let kind = match (is_down, typed) {
+            (true, Some(_)) => "keyDown",
+            (true, None) => "rawKeyDown",
+            (false, _) => "keyUp",
+        };
+        let mut event = json!({
+            "type": kind,
+            "key": key.name,
+            "code": key.code,
+            "windowsVirtualKeyCode": key.number,
+            "location": key.location,
+            "modifiers": modifiers.bits([1, 2, 4, 8]),
+        });
+        if let Some(typed) = typed {
+            event["text"] = json!(typed);
+        }
+        self.ask("Input.dispatchKeyEvent", event).await.map(|_| ())
+    }
+
+    pub async fn paste(&self, text: &str) -> Result<(), DriveError> {
+        let text = json!({ "text": text });
+        self.ask("Input.insertText", text).await.map(|_| ())
+    }
+
+    /// The window of the page as JPEG, in BASE64.
+    pub async fn picture(&self, _view: &crate::tab::View) -> Result<String, DriveError> {
+        let take = json!({ "format": "jpeg", "quality": 80 });
         text(&self.ask("Page.captureScreenshot", take).await?["data"])
+    }
+
+    pub async fn answer(&self, accept: bool, words: Option<&str>) -> Result<(), DriveError> {
+        let mut answer = json!({ "accept": accept });
+        if let Some(words) = words {
+            answer["promptText"] = json!(words);
+        }
+        self.ask("Page.handleJavaScriptDialog", answer)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn come_forward(&self) -> Result<(), DriveError> {
+        let target = json!({ "targetId": self.target });
+        let comes = self
+            .wire
+            .call(None, "Target.activateTarget", target, ANSWERS_IN);
+        comes.await.map(|_| ())
+    }
+
+    pub async fn close(&self) -> Result<(), DriveError> {
+        let target = json!({ "targetId": self.target });
+        let closes = self
+            .wire
+            .call(None, "Target.closeTarget", target, ANSWERS_IN);
+        closes.await.map(|_| ())
+    }
+}
+
+fn result(mut answer: Value) -> Result<Value, DriveError> {
+    if let Some(failure) = answer.get("exceptionDetails") {
+        let reason = failure["exception"]["description"].as_str();
+        let reason = reason.or(failure["text"].as_str()).unwrap_or("?");
+        return Err(DriveError::Script(reason.to_owned()));
+    }
+    Ok(answer["result"]["value"].take())
+}
+
+fn collect(tree: &Value, session: &str, around: Option<usize>, frames: &mut Vec<Frame>) {
+    let Some(id) = tree["frame"]["id"].as_str() else {
+        return;
+    };
+    let here = frames.len();
+    frames.push(Frame {
+        id: id.to_owned(),
+        session: session.to_owned(),
+        around,
+        address: tree["frame"]["url"].as_str().unwrap_or_default().to_owned(),
+    });
+    for child in tree["childFrames"].as_array().into_iter().flatten() {
+        collect(child, session, Some(here), frames);
+    }
+}
+
+/// Keeps the list of tabs and what is known of each. Ends with the browser.
+pub async fn follow(wire: Arc<Wire>, mut events: mpsc::UnboundedReceiver<Event>, tabs: Arc<Tabs>) {
+    let mut open: HashMap<String, (Arc<Tab>, Arc<Link>)> = HashMap::new();
+    while let Some(event) = events.recv().await {
+        let params = &event.params;
+        let word = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        match (event.method.as_str(), event.session.as_deref()) {
+            ("Target.targetCreated", None) if params["targetInfo"]["type"] == "page" => {
+                let attach =
+                    json!({ "targetId": params["targetInfo"]["targetId"], "flatten": true });
+                let wire = Arc::clone(&wire);
+                // What it answers comes as an event too, in its order among the others.
+                tokio::spawn(async move {
+                    let attached = wire.call(None, "Target.attachToTarget", attach, ANSWERS_IN);
+                    if let Err(error) = attached.await {
+                        tracing::info!(%error, "a tab has gone before it was looked at");
+                    }
+                });
+            }
+            ("Target.attachedToTarget", None) => {
+                let session = word(&params["sessionId"]);
+                let target = word(&params["targetInfo"]["targetId"]);
+                let link = Arc::new(Link::Cdp(Page {
+                    wire: Arc::clone(&wire),
+                    session: session.clone(),
+                    target: target.clone(),
+                    children: Mutex::default(),
+                }));
+                let tab = tabs.make(target, Arc::clone(&link));
+                let address = word(&params["targetInfo"]["url"]);
+                tab.note(|state| state.address = address);
+                open.insert(session, (Arc::clone(&tab), Arc::clone(&link)));
+                tokio::spawn(settle_in(tab, link, Arc::clone(&tabs)));
+            }
+            ("Target.detachedFromTarget", None) => {
+                let session = params["sessionId"].as_str().unwrap_or_default();
+                if let Some((tab, _)) = open.remove(session) {
+                    tabs.remove(&tab);
+                }
+            }
+            ("Target.targetCrashed", None) => {
+                let is_it = |tab: &Tab| params["targetId"] == tab.target();
+                if let Some((tab, _)) = open.values().find(|(tab, _)| is_it(tab)) {
+                    tabs.remove(tab);
+                }
+            }
+            (method, Some(session)) => {
+                let around = open
+                    .iter()
+                    .find(|(own, (_, link))| own.as_str() == session || has_child(link, session));
+                let Some((own, (tab, link))) = around else {
+                    continue;
+                };
+                let Link::Cdp(page) = &**link else { continue };
+                if !hear_of_children(method, session, params, page, link) && own == session {
+                    if method == "Fetch.requestPaused" {
+                        answer_from_here(link, params);
+                    } else {
+                        tab.note(|state| hear(method, params, page, state));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    tabs.clear();
+}
+
+/// A tab is shown to others when it can be worked with.
+async fn settle_in(tab: Arc<Tab>, link: Arc<Link>, tabs: Arc<Tabs>) {
+    let Link::Cdp(page) = &*link else { return };
+    let ready = async {
+        page.ask("Page.enable", json!({})).await?;
+        page.enable(&page.session).await
+    };
+    match ready.await {
+        Ok(()) => {
+            tab.look_at_stage().await;
+            tabs.show(tab);
+        }
+        Err(error) => tracing::info!(%error, "a tab has gone before it was ready"),
+    }
+}
+
+fn has_child(link: &Link, session: &str) -> bool {
+    let Link::Cdp(page) = link else { return false };
+    let children = page.children();
+    children.iter().any(|child| child.session == session)
+}
+
+/// Frames with processes of their own come and go.
+fn hear_of_children(
+    method: &str,
+    around: &str,
+    params: &Value,
+    page: &Page,
+    link: &Arc<Link>,
+) -> bool {
+    let Some(session) = params["sessionId"].as_str() else {
+        return false;
+    };
+    match method {
+        "Target.attachedToTarget" => {
+            let frame = params["targetInfo"]["targetId"].as_str();
+            page.children().push(Child {
+                session: session.to_owned(),
+                frame: frame.unwrap_or_default().to_owned(),
+                around: around.to_owned(),
+            });
+            let (link, session) = (Arc::clone(link), session.to_owned());
+            tokio::spawn(async move {
+                if let Link::Cdp(page) = &*link {
+                    // Gone again: nothing to look into.
+                    let _ = page.enable(&session).await;
+                }
+            });
+        }
+        "Target.detachedFromTarget" => page.children().retain(|child| child.session != session),
+        _ => return false,
+    }
+    true
+}
+
+fn answer_from_here(link: &Arc<Link>, request: &Value) {
+    let (link, request) = (Arc::clone(link), request.clone());
+    tokio::spawn(async move {
+        if let Link::Cdp(page) = &*link
+            && let Err(error) = page.fulfill(&request).await
+        {
+            tracing::warn!(%error, "a request stays without an answer");
+        }
+    });
+}
+
+fn hear(method: &str, params: &Value, page: &Page, state: &mut State) {
+    let is_main = params["frameId"] == page.target.as_str();
+    match method {
+        "Page.frameNavigated" if params["frame"].get("parentId").is_none() => {
+            let address = params["frame"]["url"].as_str();
+            state.begin(address.unwrap_or_default());
+            // Such a page has been there all the time, and nothing of it loads again.
+            if params["type"] == "BackForwardCacheRestore" {
+                state.stage = Stage::Loaded;
+            }
+        }
+        "Page.navigatedWithinDocument" if is_main => {
+            if let Some(address) = params["url"].as_str() {
+                address.clone_into(&mut state.address);
+            }
+        }
+        "Page.frameStartedLoading" if is_main => state.is_moving = true,
+        "Page.frameStoppedLoading" if is_main => state.is_moving = false,
+        "Page.domContentEventFired" => state.stage = state.stage.max(Stage::Ready),
+        "Page.loadEventFired" => state.stage = Stage::Loaded,
+        "Page.javascriptDialogOpening" => {
+            state.dialog = Some(Dialog {
+                kind: match params["type"].as_str() {
+                    Some("confirm") => DialogKind::Confirm,
+                    Some("prompt") => DialogKind::Prompt,
+                    Some("beforeunload") => DialogKind::BeforeUnload,
+                    _ => DialogKind::Alert,
+                },
+                message: params["message"].as_str().unwrap_or_default().to_owned(),
+            });
+        }
+        "Page.javascriptDialogClosed" => state.dialog = None,
+        _ => {}
     }
 }

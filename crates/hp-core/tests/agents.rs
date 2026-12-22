@@ -1,0 +1,371 @@
+//! Agents come in over the protocol, work with profiles and wait for the word of the person.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
+
+mod common;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::{TestCore, test_core, ui_env};
+use hp_domain::RouteId;
+use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::profile::EngineId;
+use hp_engines::Packages;
+use rmcp::model::CallToolRequestParams;
+use rmcp::service::RunningService;
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{RoleClient, ServiceExt as _};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+async fn ask(core: &TestCore, name: &str, params: Value) -> Value {
+    match core.dispatch(ui_env(name, params)).await {
+        Ok(Reply::Done(value)) => value,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// Waits until it is so.
+async fn until(
+    core: &TestCore,
+    name: &str,
+    params: Value,
+    is_so: impl Fn(&Value) -> bool,
+) -> Value {
+    let since = Instant::now();
+    loop {
+        let told = ask(core, name, params.clone()).await;
+        if is_so(&told) {
+            return told;
+        }
+        assert!(since.elapsed() < Duration::from_secs(20), "{name}: {told}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A core with a browser and a free port for agents.
+async fn core() -> TestCore {
+    let core = test_core().await;
+    let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+    let engines = core.dir.path().join("engines");
+    Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    ask(
+        &core,
+        "settings_general_set",
+        json!({ "db": { "mcp.port": port } }),
+    )
+    .await;
+    core
+}
+
+struct Agent {
+    client: RunningService<RoleClient, ()>,
+    id: Value,
+}
+
+async fn come_in(core: &TestCore, key: &str) -> Option<RunningService<RoleClient, ()>> {
+    let port = ask(core, "agent_list", json!({})).await["port"].take();
+    let address = format!("http://127.0.0.1:{port}/mcp");
+    let config = StreamableHttpClientTransportConfig::with_uri(address).auth_header(key);
+    ().serve(StreamableHttpClientTransport::from_config(config))
+        .await
+        .ok()
+}
+
+async fn agent(core: &TestCore, name: &str, level: &str) -> Agent {
+    let made = ask(
+        core,
+        "agent_create",
+        json!({ "name": name, "level": level }),
+    )
+    .await;
+    // The first one opens the door.
+    until(core, "agent_list", json!({}), |list| {
+        list["door"]["state"] == "open"
+    })
+    .await;
+    let client = come_in(core, made["key"].as_str().unwrap()).await.unwrap();
+    Agent {
+        client,
+        id: made["agent"]["id"].clone(),
+    }
+}
+
+impl Agent {
+    /// `Err` with the code when it is refused.
+    async fn call(&self, name: &str, params: Value) -> Result<String, String> {
+        let params = params.as_object().unwrap().clone();
+        let request = CallToolRequestParams::new(name.to_owned()).with_arguments(params);
+        let result = self.client.call_tool(request).await.unwrap();
+        let told = serde_json::to_value(&result.content[0]).unwrap();
+        let text = told["text"].as_str().unwrap().to_owned();
+        if result.is_error == Some(true) {
+            return Err(text);
+        }
+        Ok(text)
+    }
+
+    async fn json(&self, name: &str, params: Value) -> Value {
+        serde_json::from_str(&self.call(name, params).await.unwrap()).unwrap()
+    }
+}
+
+fn code(told: &Result<String, String>) -> &str {
+    let refused = told.as_ref().unwrap_err();
+    refused.split(':').next().unwrap()
+}
+
+/// The readiness of the stage: an agent creates a profile, opens it and works with a page.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_creates_a_profile_opens_it_and_works_with_a_page() {
+    let core = core().await;
+    assert_eq!(
+        ask(&core, "agent_list", json!({})).await["door"]["state"],
+        "closed"
+    );
+    let claude = agent(&core, "Claude", "all").await;
+    let new = json!({ "name": "Shop", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
+    let made = claude.json("profile_create", new).await;
+    let id = made["profiles"][0]["id"].clone();
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    let opened = claude.json("profile_launch", launch).await;
+    assert_eq!(opened[0]["state"], "running", "{opened}");
+    let page = json!({ "profile_id": id, "url": "https://shop.example/cart?user=ada" });
+    claude.call("page_navigate", page).await.unwrap();
+    let snapshot = claude
+        .call("page_snapshot", json!({ "profile_id": id }))
+        .await
+        .unwrap();
+    assert!(snapshot.contains("- button \"Go\" e1\n"), "{snapshot}");
+    let typed = json!({ "profile_id": id, "ref": "e2", "text": "Ada Lovelace" });
+    claude.call("page_type", typed).await.unwrap();
+    let text = claude
+        .call("page_text", json!({ "profile_id": id }))
+        .await
+        .unwrap();
+    assert!(
+        text.contains("<page_content>") && text.contains("Ada Lovelace"),
+        "{text}"
+    );
+
+    // The person sees all of it, but neither the words nor the way inside the site.
+    let is_whole = |journal: &Value| journal.as_array().unwrap().len() == 6;
+    let journal = until(&core, "agent_journal", json!({ "limit": 50 }), is_whole).await;
+    let typed = &journal[1];
+    assert_eq!(
+        (typed["command"].as_str(), typed["agent"].as_str()),
+        (Some("page_type"), Some("Claude"))
+    );
+    assert_eq!(
+        (&typed["site"], &typed["profile_ids"]),
+        (&json!("https://shop.example"), &json!([id]))
+    );
+    assert!(typed.get("error").is_none());
+    let all = journal.to_string();
+    assert!(!all.contains("Lovelace") && !all.contains("cart"), "{all}");
+    let sessions = ask(&core, "session_list", json!({})).await;
+    assert_eq!(
+        sessions[0]["hold"],
+        json!({ "who": "agent", "name": "Claude" })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dangerous_waits_for_the_word_of_the_person() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let new =
+        |name: &str| json!({ "name": name, "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
+    let mut ids = Vec::new();
+    for name in ["A", "B", "C"] {
+        let made = claude.json("profile_create", new(name)).await;
+        ids.push(made["profiles"][0]["id"].clone());
+    }
+    let trash = |id: &Value| json!({ "profile_ids": [id] });
+    let answers = async |is_allowed: bool, remember: &str| {
+        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
+        let list = until(&core, "agent_list", json!({}), asks).await;
+        let ask_of = &list["asks"][0];
+        let word =
+            json!({ "ask_id": ask_of["id"], "is_allowed": is_allowed, "remember": remember });
+        ask(&core, "agent_answer", word).await;
+        ask_of.clone()
+    };
+    let (told, ask_of) = tokio::join!(
+        claude.call("profile_trash", trash(&ids[0])),
+        answers(false, "everywhere")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(
+        (&ask_of["command"], &ask_of["profile_ids"]),
+        (&json!("profile_trash"), &json!([ids[0]]))
+    );
+    assert_eq!(
+        (&ask_of["agent"], &ask_of["can_remember"]),
+        (&json!("Claude"), &json!(true))
+    );
+
+    let (told, _) = tokio::join!(
+        claude.call("profile_trash", trash(&ids[0])),
+        answers(true, "no")
+    );
+    assert_eq!(told.unwrap(), "{\"count\":1}");
+    // For always: with this profile, then with all of them.
+    let (told, _) = tokio::join!(
+        claude.call("profile_trash", trash(&ids[1])),
+        answers(true, "profiles")
+    );
+    told.unwrap();
+    claude
+        .call("profile_restore", trash(&ids[1]))
+        .await
+        .unwrap();
+    claude.call("profile_trash", trash(&ids[1])).await.unwrap();
+    let (told, _) = tokio::join!(
+        claude.call("profile_trash", trash(&ids[2])),
+        answers(true, "everywhere")
+    );
+    told.unwrap();
+    // What cannot be undone is asked about every time, whatever has been said.
+    let (told, ask_of) = tokio::join!(
+        claude.call("trash_empty", json!({})),
+        answers(true, "everywhere")
+    );
+    told.unwrap();
+    assert_eq!(ask_of["can_remember"], false);
+    let (told, _) = tokio::join!(claude.call("trash_empty", json!({})), answers(false, "no"));
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    let list = ask(&core, "agent_list", json!({})).await;
+    let allowed = list["agents"][0]["allowed"].as_array().unwrap();
+    assert!(
+        allowed
+            .iter()
+            .all(|allowed| allowed["command"] == "profile_trash"),
+        "{allowed:?}"
+    );
+}
+
+/// Whatever the person has not saved in a browser of theirs is not for an agent to lose.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_of_the_person_is_closed_only_with_their_word() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let new = json!({ "name": "Mine", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
+    let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    ask(&core, "profile_launch", launch).await;
+    let refuses = async {
+        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
+        let list = until(&core, "agent_list", json!({}), asks).await;
+        let id = &list["asks"][0]["id"];
+        let word = json!({ "ask_id": id, "is_allowed": false, "remember": "no" });
+        ask(&core, "agent_answer", word).await;
+    };
+    let stop = claude.call("profile_stop", json!({ "profile_ids": [id] }));
+    let (told, ()) = tokio::join!(stop, refuses);
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    let sessions = ask(&core, "session_list", json!({})).await;
+    assert_eq!(sessions[0]["state"], "running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_changes_their_mind_about_an_agent() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "look").await;
+    claude.call("profile_list", json!({})).await.unwrap();
+    let new = json!({ "name": "A", "engine": "aliasmode", "route_ids": [] });
+    let told = claude.call("profile_create", new.clone()).await;
+    assert_eq!(code(&told), "NOT_ALLOWED");
+    let update = json!({ "agent_id": claude.id, "level": "work" });
+    ask(&core, "agent_update", update).await;
+    claude.call("profile_create", new).await.unwrap();
+    let wrong = claude
+        .call("profile_get", json!({ "profile_id": "nobody" }))
+        .await;
+    assert_eq!(code(&wrong), "VALIDATION_ERROR");
+
+    // Another key, and the old one opens nothing.
+    let renewed = ask(&core, "agent_renew", json!({ "agent_id": claude.id })).await;
+    let request = || {
+        claude
+            .client
+            .call_tool(CallToolRequestParams::new("group_list"))
+    };
+    assert!(request().await.is_err());
+    let key = renewed["key"].as_str().unwrap().to_owned();
+    assert!(
+        key.starts_with("hpmcp_")
+            && key.len() == 49
+            && key.ends_with(renewed["agent"]["hint"].as_str().unwrap())
+    );
+    assert!(come_in(&core, &key).await.is_some());
+
+    // It is shown out while it waits for an answer.
+    let cursor = agent(&core, "Cursor", "work").await;
+    let shows_out = async {
+        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
+        until(&core, "agent_list", json!({}), asks).await;
+        ask(&core, "agent_delete", json!({ "agent_id": cursor.id })).await;
+    };
+    let (told, ()) = tokio::join!(cursor.call("trash_empty", json!({})), shows_out);
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    let is_kept = |journal: &Value| journal.to_string().contains("Cursor");
+    until(&core, "agent_journal", json!({ "limit": 50 }), is_kept).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_switch_stops_everybody_at_once() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let waits = claude
+        .client
+        .call_tool(CallToolRequestParams::new("trash_empty"));
+    let switches = async {
+        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
+        until(&core, "agent_list", json!({}), asks).await;
+        let since = Instant::now();
+        ask(
+            &core,
+            "settings_general_set",
+            json!({ "db": { "mcp.enabled": false } }),
+        )
+        .await;
+        assert!(since.elapsed() < Duration::from_secs(2));
+    };
+    let (told, ()) = tokio::join!(waits, switches);
+    assert!(told.is_err() || told.unwrap().is_error == Some(true));
+    let list = ask(&core, "agent_list", json!({})).await;
+    assert_eq!(
+        (&list["door"]["state"], &list["asks"]),
+        (&json!("closed"), &json!([]))
+    );
+
+    // Somebody else has taken the port meanwhile: the other door still opens.
+    let port = u16::try_from(list["port"].as_u64().unwrap()).unwrap();
+    let taken = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    ask(
+        &core,
+        "settings_general_set",
+        json!({ "db": { "mcp.enabled": true } }),
+    )
+    .await;
+    let door = ask(&core, "agent_list", json!({})).await["door"].take();
+    assert_eq!(door, json!({ "state": "open", "problem": "taken" }));
+    drop(taken);
+    ask(
+        &core,
+        "settings_general_set",
+        json!({ "db": { "mcp.enabled": true } }),
+    )
+    .await;
+    let door = ask(&core, "agent_list", json!({})).await["door"].take();
+    assert_eq!(door, json!({ "state": "open" }));
+}

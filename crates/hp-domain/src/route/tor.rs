@@ -1,5 +1,6 @@
 //! Tor: a way through three strangers, with the address of the last of them (03 §5.7).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const MOST_BRIDGES: usize = 20;
@@ -8,7 +9,7 @@ const LONGEST_BRIDGE: usize = 1024;
 const TRANSPORTS: [&str; 3] = ["obfs4", "webtunnel", "snowflake"];
 const FINGERPRINT: usize = 40;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Tor {
     /// Where to come out, as two letters: `DE`. Without it Tor chooses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -18,7 +19,7 @@ pub struct Tor {
 }
 
 /// Ways into Tor where it is closed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Bridges {
     #[default]
@@ -31,7 +32,9 @@ pub enum Bridges {
     Own,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum TorProblem {
     #[error("a country is two letters")]

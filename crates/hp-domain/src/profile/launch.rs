@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -6,7 +7,7 @@ pub const LAUNCH_SCHEMA: u32 = 1;
 pub const MAX_START_PAGES: usize = 20;
 
 /// Whether the browser starts with an automation channel (main document §6.1).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LaunchMode {
     #[default]
@@ -15,7 +16,7 @@ pub enum LaunchMode {
 }
 
 /// How the browser window opens and with what.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct LaunchOptions {
     /// `None`: the window follows the fingerprint (02 §9.1).
@@ -24,7 +25,7 @@ pub struct LaunchOptions {
 }
 
 /// In CSS pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowSize {
     pub width: u32,
     pub height: u32,
@@ -32,7 +33,7 @@ pub struct WindowSize {
     pub y: i32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Startup {
     #[default]
@@ -43,7 +44,7 @@ pub enum Startup {
 }
 
 /// An address the browser may open at the start: `http`, `https` or `about:blank`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(into = "String", try_from = "String")]
 pub struct StartPage(String);
 

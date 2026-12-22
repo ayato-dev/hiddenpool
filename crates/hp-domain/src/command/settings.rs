@@ -1,5 +1,6 @@
 //! Commands of the general settings (named after the pattern of `settings_network_get`, 03).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -7,7 +8,7 @@ use super::{CommandMeta, Request};
 use crate::settings::{Correction, FileSettings, Settings};
 
 /// Both halves of the general settings: `settings.toml` and the database keys.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GeneralSettingsView {
     pub file: FileSettings,
     pub db: Settings,
@@ -17,7 +18,7 @@ pub struct GeneralSettingsView {
     pub corrections: Vec<Correction>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsGeneralGet {}
 
 impl Request for SettingsGeneralGet {
@@ -28,7 +29,7 @@ impl Request for SettingsGeneralGet {
 
 /// A patch of either half: only the keys that are given change, nested objects merge. The
 /// shape of each half is checked by the settings service, which answers `VALIDATION_ERROR`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsGeneralSet {
     pub file: Option<Value>,
     pub db: Option<Value>,

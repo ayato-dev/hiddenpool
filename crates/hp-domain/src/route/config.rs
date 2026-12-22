@@ -7,6 +7,7 @@ use std::io::Read as _;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use flate2::read::ZlibDecoder;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -45,7 +46,7 @@ pub fn parse_config(text: &str, kind: &Protocol) -> Option<Vec<(usize, Line)>> {
     let entries: Vec<Read> = if text.starts_with(['{', '[']) {
         from_json(&serde_json::from_str(text).ok()?)?
     } else if text.lines().any(|line| line.starts_with("proxies:")) {
-        #[derive(Deserialize)]
+        #[derive(Deserialize, JsonSchema)]
         struct Clash {
             #[serde(default)]
             proxies: Vec<Map<String, Value>>,

@@ -5,13 +5,14 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::id::{ExtensionId, ExtensionSetId};
 use crate::profile::{EngineId, GroupName};
 
 /// A package is made for the browsers of one family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Family {
     Chromium,
@@ -30,7 +31,7 @@ impl Family {
 }
 
 /// Where an extension comes from, and where its next version is looked for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "origin", rename_all = "snake_case")]
 pub enum Origin {
     ChromeStore,
@@ -43,7 +44,7 @@ pub enum Origin {
 }
 
 /// A text in the languages of the program, and in the one its author thinks of first.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Words {
     pub first: String,
     /// By the language: `ru`, `en`.
@@ -59,7 +60,7 @@ impl Words {
 }
 
 /// What an extension may do.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Rights {
     /// Of the browser: `tabs`, `cookies`.
     pub permissions: Vec<String>,
@@ -96,7 +97,7 @@ impl Rights {
 }
 
 /// What its author says about a package.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Description {
     pub family: Family,
     /// What the browser calls it: 32 letters in Chromium, `name@example.com` or a UUID in
@@ -130,7 +131,7 @@ impl Description {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Misfit {
     /// It is for the browsers of another family.
@@ -166,14 +167,14 @@ pub fn compare_versions(one: &str, other: &str) -> Ordering {
 }
 
 /// A version that waits for a word of the person: it wants more than the present one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Waiting {
     pub version: String,
     pub wants: Rights,
 }
 
 /// An extension of the library.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionCard {
     pub id: ExtensionId,
     #[serde(flatten)]
@@ -195,7 +196,7 @@ pub struct ExtensionCard {
 }
 
 /// Extensions that go together.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionSet {
     pub id: ExtensionSetId,
     pub name: GroupName,
@@ -203,7 +204,7 @@ pub struct ExtensionSet {
 }
 
 /// What a profile has chosen.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Chosen {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -244,7 +245,9 @@ impl Chosen {
 }
 
 /// Why a package does not get into the library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PackageProblem {
     #[error("nobody knows what this text means")]

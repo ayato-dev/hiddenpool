@@ -63,8 +63,8 @@ fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bo
         profile_ids,
         on_geo_mismatch,
         on_computer_change,
-        remove_foreign: false,
         allow_direct,
+        ..ProfileLaunch::default()
     };
     send(request, cx, |_, _, _| {});
 }
@@ -250,10 +250,9 @@ fn ask_about_foreign(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
     let remove = move |_: &mut Window, cx: &mut App| {
         let request = ProfileLaunch {
             profile_ids: ids.clone(),
-            on_geo_mismatch: OnMismatch::Ask,
-            on_computer_change: OnMismatch::Ask,
             remove_foreign: true,
             allow_direct: true,
+            ..ProfileLaunch::default()
         };
         send(request, cx, |_, _, _| {});
     };
@@ -284,10 +283,9 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
                 window.close_dialog(cx);
                 let request = ProfileLaunch {
                     profile_ids: ids.clone(),
-                    on_geo_mismatch: OnMismatch::Ask,
                     on_computer_change: OnMismatch::Fit,
-                    remove_foreign: false,
                     allow_direct: true,
+                    ..ProfileLaunch::default()
                 };
                 send(request, cx, |_, _, _| {});
             },

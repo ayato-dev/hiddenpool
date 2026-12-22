@@ -8,6 +8,7 @@ use std::num::NonZeroU16;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -24,7 +25,7 @@ const SHORT_ID: usize = 16;
 const PORT_RANGES: usize = 16;
 
 /// Everything about a server that is not secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Server {
     #[serde(flatten)]
     pub speech: Speech,
@@ -37,7 +38,7 @@ pub struct Server {
 }
 
 /// How the server is spoken to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "protocol", rename_all = "snake_case")]
 pub enum Speech {
     Vless {
@@ -65,7 +66,7 @@ pub enum Speech {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub enum VmessCipher {
     #[default]
     #[serde(rename = "auto")]
@@ -106,7 +107,7 @@ impl VmessCipher {
 }
 
 /// What the talk is put into.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "network", rename_all = "snake_case")]
 pub enum Carrier {
     #[default]
@@ -133,7 +134,7 @@ pub enum Carrier {
 }
 
 /// Where a site would answer.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Web {
     #[serde(default)]
     pub path: String,
@@ -142,7 +143,7 @@ pub struct Web {
 }
 
 /// What the talk looks like from outside.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "security", rename_all = "snake_case")]
 pub enum Cover {
     #[default]
@@ -177,7 +178,7 @@ pub enum Cover {
 }
 
 /// The browser whose TLS is imitated. Without one the talk is seen to come from Go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Browser {
     #[default]
@@ -253,7 +254,9 @@ impl ServerKeys {
 }
 
 /// What is wrong with a server as it was written down.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerProblem {
     #[error("a key or a password is missing or damaged")]

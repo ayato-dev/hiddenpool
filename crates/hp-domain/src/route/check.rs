@@ -2,12 +2,13 @@
 
 use std::net::{IpAddr, Ipv6Addr};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::HopProblem;
 
 /// The address sites see, asked from several services that know nothing of each other.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "exit", rename_all = "snake_case")]
 pub enum Exit {
     /// At least two services have seen it.
@@ -19,7 +20,7 @@ pub enum Exit {
 }
 
 /// Whether datagrams come back. `WebRTC` and HTTP/3 need them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "datagrams", rename_all = "snake_case")]
 pub enum DatagramCheck {
     Yes,
@@ -40,7 +41,7 @@ impl DatagramCheck {
 }
 
 /// A place on the map, in millionths of a degree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Point {
     pub latitude: i32,
     pub longitude: i32,
@@ -68,7 +69,7 @@ impl Point {
 }
 
 /// Where the exit is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Place {
     /// ISO 3166: `DE`.
     pub country: String,
@@ -86,13 +87,13 @@ pub struct Place {
 }
 
 /// Where a service of the internet believes an address to be.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Told {
     pub ip: IpAddr,
     pub place: Place,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckReport {
     /// Unix milliseconds.
     pub checked_at: i64,

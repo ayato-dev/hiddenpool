@@ -9,7 +9,7 @@ use gpui_kit::{
 use hp_ui::components::dialog;
 use hp_ui::{TextRole, TextStyled as _, metrics};
 
-use super::actions::{CopyReport, SHORTCUTS, ShowShortcuts, SwitchTheme, open};
+use super::actions::{CopyReport, SHORTCUTS, ShowShortcuts, StopAgents, SwitchTheme, open};
 use super::i18n;
 use super::section::Section;
 
@@ -31,6 +31,7 @@ fn groups() -> [(&'static str, Vec<Entry>); 2] {
             "palette.switch_theme",
             Box::new(SwitchTheme) as Box<dyn Action>,
         ),
+        act("agents.stop_all", Box::new(StopAgents)),
         act("palette.copy_report", Box::new(CopyReport)),
         act("shortcuts.title", Box::new(ShowShortcuts)),
     ];

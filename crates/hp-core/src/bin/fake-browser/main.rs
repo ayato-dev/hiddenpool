@@ -3,13 +3,14 @@
 //! itself is, with `run` it is Xray, and with `--defaults-torrc` Tor.
 #![allow(clippy::print_stderr, clippy::exit, reason = "a program for tests")]
 
+mod pages;
+
 use std::fs::OpenOptions;
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hp_platform::test_support::{own_channel, show_until_closed};
+use hp_platform::test_support::show_until_closed;
 use serde_json::{Value, json};
 
 /// Nothing of a failed test stays on the computer longer than this.
@@ -71,40 +72,6 @@ fn seen(args: &[String], lies: bool) -> Value {
     })
 }
 
-/// Speaks as much of CDP as a check of a fingerprint needs.
-fn listen(seen: &Value) -> Option<()> {
-    let (commands, mut answers) = own_channel()?;
-    let mut say = |mut message: Value| {
-        message["sessionId"] = json!("session");
-        let mut bytes = message.to_string().into_bytes();
-        bytes.push(0);
-        answers.write_all(&bytes).ok()
-    };
-    for command in BufReader::new(commands).split(0) {
-        let command: Value = serde_json::from_slice(&command.ok()?).ok()?;
-        let result = match command["method"].as_str()? {
-            "Target.createTarget" => json!({ "targetId": "page" }),
-            "Target.attachToTarget" => json!({ "sessionId": "session" }),
-            "Page.navigate" => {
-                say(json!({ "method": "Fetch.requestPaused", "params": { "requestId": "1" } }))?;
-                json!({ "frameId": "frame" })
-            }
-            "Fetch.fulfillRequest" => {
-                say(json!({ "method": "Page.loadEventFired", "params": {} }))?;
-                json!({})
-            }
-            "Page.createIsolatedWorld" => json!({ "executionContextId": 1 }),
-            "Runtime.evaluate" => json!({ "result": { "value": seen } }),
-            _ => json!({}),
-        };
-        say(json!({ "id": command["id"], "result": result }))?;
-        if command["method"] == "Browser.close" {
-            return Some(());
-        }
-    }
-    None
-}
-
 fn main() {
     let role = std::env::args().nth(1);
     if role.as_deref() == Some("net-worker") {
@@ -138,10 +105,19 @@ fn main() {
         return;
     }
     if args.iter().any(|arg| arg == "--remote-debugging-pipe") {
-        if listen(&seen(&args, is("Lies"))).is_none() {
-            std::process::exit(3);
+        let seen = seen(&args, is("Lies"));
+        let speak = move || {
+            let code = pages::listen(&seen).map_or(3, |()| 0);
+            std::process::exit(code);
+        };
+        // A check of a fingerprint has no window anybody could see.
+        if args
+            .iter()
+            .any(|arg| arg == "--window-position=-32000,-32000")
+        {
+            speak();
         }
-        return;
+        std::thread::spawn(speak);
     }
     if is("Slow") {
         std::thread::sleep(MOMENT * 3);

@@ -38,6 +38,7 @@ actions!(
         CheckProxies,
         RenameProxy,
         DeleteProxies,
+        StopAgents,
     ]
 );
 

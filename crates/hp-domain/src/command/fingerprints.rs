@@ -1,5 +1,6 @@
 //! Commands of fingerprints (06 §7.5, 04 §13).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::profiles::Changed;
@@ -8,12 +9,13 @@ use crate::id::{HistoryId, ProfileId};
 use crate::identity::{Choices, Identity, IdentityEdit, ReplacedIdentity, SelfCheck};
 use crate::session::LaunchProblem;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The fingerprint of a profile: what computer sites see, its history and the last check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FingerprintGet {
     pub profile_id: ProfileId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FingerprintOutput {
     pub identity: Identity,
     /// The latest first.
@@ -29,7 +31,7 @@ pub struct FingerprintOutput {
 }
 
 /// What became of a check that has no result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Checking {
     Running,
@@ -42,8 +44,9 @@ impl Request for FingerprintGet {
     type Output = FingerprintOutput;
 }
 
-/// Gives the profiles new computers. The old ones stay in the history.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Gives closed profiles new fingerprints, so that sites see new computers. The old ones stay in
+/// the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FingerprintRegenerate {
     pub profile_ids: Vec<ProfileId>,
 }
@@ -54,8 +57,8 @@ impl Request for FingerprintRegenerate {
     type Output = Changed;
 }
 
-/// Changes the fingerprint by hand. The one before goes to the history.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Changes the fingerprint of a closed profile by hand. The one before goes to the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FingerprintUpdate {
     pub profile_id: ProfileId,
     #[serde(flatten)]
@@ -68,9 +71,9 @@ impl Request for FingerprintUpdate {
     type Output = FingerprintOutput;
 }
 
-/// Opens a browser of its own with this fingerprint, on the way of the profile, and compares
-/// what a page sees. Answers at once; `fingerprint_get` tells the result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Opens a hidden browser with the fingerprint and the proxy of a profile and compares what a site
+/// sees. Answers at once; `fingerprint_get` tells the result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FingerprintCheck {
     pub profile_id: ProfileId,
 }
@@ -81,8 +84,8 @@ impl Request for FingerprintCheck {
     type Output = Ack;
 }
 
-/// Brings an identity back from the history. The present one takes its place there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Brings a fingerprint back from the history. The present one takes its place there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FingerprintRestore {
     pub profile_id: ProfileId,
     pub history_id: HistoryId,

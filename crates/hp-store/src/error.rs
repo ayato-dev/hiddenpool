@@ -5,7 +5,9 @@ use hp_crypto::CryptoError;
 use hp_domain::profile::{MAX_STAGES, MAX_TAGS};
 use hp_domain::route::LONGEST_CHAIN;
 use hp_domain::settings::SettingsError;
-use hp_domain::{ErrorCode, GroupId, HasErrorCode, ProfileId, RouteId, StageId, SubscriptionId};
+use hp_domain::{
+    AgentId, ErrorCode, GroupId, HasErrorCode, ProfileId, RouteId, StageId, SubscriptionId,
+};
 use hp_platform::PlatformError;
 use rusqlite::ErrorCode as SqliteCode;
 
@@ -55,6 +57,8 @@ pub enum StoreError {
     /// Its password has not been given.
     #[error("profile {0} is locked")]
     Locked(ProfileId),
+    #[error("agent {0} does not exist")]
+    AgentNotFound(AgentId),
     #[error("group {0} does not exist")]
     GroupNotFound(GroupId),
     #[error("stage {0} does not exist")]
@@ -135,6 +139,7 @@ impl HasErrorCode for StoreError {
             Self::ProfileNotFound(_) => ErrorCode::ProfileNotFound,
             Self::ProfileInTrash(_) => ErrorCode::ProfileInTrash,
             Self::Locked(_) => ErrorCode::ProfileLocked,
+            Self::AgentNotFound(_) => ErrorCode::AgentNotFound,
             Self::GroupNotFound(_) => ErrorCode::GroupNotFound,
             Self::StageNotFound(_) => ErrorCode::StageNotFound,
             Self::RouteNotFound(_) | Self::SubscriptionNotFound(_) => ErrorCode::RouteNotFound,

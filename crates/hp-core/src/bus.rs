@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use hp_crypto::password::Effort;
-use hp_domain::Clock;
 use hp_domain::command::app::{AppAutostartSet, AppQuit};
 use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EnginePause, EngineRemove,
@@ -29,6 +28,8 @@ use hp_domain::command::{
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
+use hp_domain::profile::LaunchMode;
+use hp_domain::{AgentId, Clock};
 use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages, TOOLS};
 use hp_extensions::store::Stores;
 use hp_platform::keychain::Keychain;
@@ -38,13 +39,15 @@ use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
 
+use crate::agents::AgentsService;
 use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
-use crate::error::{CoreError, command_error};
+use crate::error::{CoreError, command_error, page_error};
 use crate::extensions::ExtensionsService;
 use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
+use crate::pages::{PagesError, Task, patience};
 use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
@@ -240,6 +243,7 @@ pub async fn quit(bus: &dyn CommandBus, shutdown: &ShutdownSignal, caller: Calle
 }
 
 struct Inner {
+    agents: AgentsService,
     tools: ToolsService,
     subscriptions: SubscriptionsService,
     extensions: ExtensionsService,
@@ -270,6 +274,15 @@ struct Inner {
 #[derive(Clone)]
 pub struct Core {
     inner: Arc<Inner>,
+}
+
+/// For those the core itself keeps: they must not keep it.
+pub(crate) struct WeakCore(Weak<Inner>);
+
+impl WeakCore {
+    pub fn upgrade(&self) -> Option<Core> {
+        self.0.upgrade().map(|inner| Core { inner })
+    }
 }
 
 impl std::fmt::Debug for Core {
@@ -309,9 +322,8 @@ fn gate(
     let may_proceed = match caller {
         // The interface confirms before it calls; the core does not ask twice.
         Caller::Ui | Caller::System => true,
-        Caller::Cli => confirmed,
-        // MCP approval arrives in M8; until then a dangerous command is refused.
-        Caller::Mcp { .. } => false,
+        // Whoever lets agents in has asked the person already (`AgentsService`).
+        Caller::Cli | Caller::Mcp { .. } => confirmed,
     };
     if meta.dangerous && !may_proceed {
         return Err(CommandError::new(
@@ -334,6 +346,20 @@ where
     E: HasErrorCode + Display,
 {
     done(&work.await.map_err(|e| command_error(&e))?)
+}
+
+/// The answer of a page. The work is made and kept apart from the other commands: all of them
+/// together would not fit into the stack of a thread.
+async fn paged<P, T, W>(
+    pages: Result<P, PagesError>,
+    work: impl FnOnce(P) -> W,
+) -> Result<Reply, CommandError>
+where
+    T: Serialize,
+    W: Future<Output = Result<T, PagesError>>,
+{
+    let done_with = async { Box::pin(work(pages?)).await };
+    done(&done_with.await.map_err(|error| page_error(&error))?)
 }
 
 async fn counted<E>(work: impl Future<Output = Result<usize, E>>) -> Result<Changed, E> {
@@ -381,6 +407,32 @@ fn caller_label(caller: &Caller) -> &'static str {
     }
 }
 
+/// What is brought from the network into a folder of the components. Leftovers of the last time
+/// are tidied away.
+fn packages_in(
+    env: &AppEnv,
+    index: EngineIndex,
+    folder: &str,
+    way_out: &ProgramWay,
+    events: &broadcast::Sender<CoreEvent>,
+    news: CoreEvent,
+) -> Packages {
+    let events = events.clone();
+    let packages = Packages::new(
+        index,
+        env.roots.components.join(folder),
+        env.roots.data.join("downloads"),
+        Arc::new(way_out.clone()),
+        move || {
+            // No subscriber is not an error: events are for whoever listens.
+            let _ = events.send(news.clone());
+        },
+    );
+    let leftovers = packages.clone();
+    tokio::task::spawn_blocking(move || leftovers.tidy());
+    packages
+}
+
 impl Core {
     /// Needs a running tokio runtime.
     pub fn start(deps: CoreDeps) -> Result<Self, CoreError> {
@@ -399,6 +451,14 @@ impl Core {
         let sid = hp_platform::instance::current_user_sid()?;
         let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
         let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
+        let clock = Arc::clone(&deps.clock);
+        let agents = AgentsService::new(
+            deps.store.clone(),
+            clock,
+            events.clone(),
+            &deps.env,
+            &instance,
+        );
         let seal_vault = vault.clone();
         let routes = RoutesService::new(
             deps.store.clone(),
@@ -414,30 +474,12 @@ impl Core {
             events.clone(),
         );
         let way_out = ProgramWay::new(deps.settings.clone(), network.clone());
-        let news = events.clone();
-        let packages = Packages::new(
-            deps.index,
-            deps.env.roots.components.join("engines"),
-            deps.env.roots.data.join("downloads"),
-            Arc::new(way_out.clone()),
-            move || {
-                // No subscriber is not an error: events are for whoever listens.
-                let _ = news.send(CoreEvent::EnginesChanged);
-            },
-        );
-        let news = events.clone();
-        let tools = Packages::new(
-            EngineIndex::parse(&deps.tools)?,
-            deps.env.roots.components.join("tools"),
-            deps.env.roots.data.join("downloads"),
-            Arc::new(way_out.clone()),
-            move || {
-                let _ = news.send(CoreEvent::RoutesChanged);
-            },
-        );
-        for leftovers in [packages.clone(), tools.clone()] {
-            tokio::task::spawn_blocking(move || leftovers.tidy());
-        }
+        let bring = |index, folder: &str, news: CoreEvent| {
+            packages_in(&deps.env, index, folder, &way_out, &events, news)
+        };
+        let packages = bring(deps.index, "engines", CoreEvent::EnginesChanged);
+        let index = EngineIndex::parse(&deps.tools)?;
+        let tools = bring(index, "tools", CoreEvent::RoutesChanged);
         let tools = ToolsService::new(tools);
         network.use_tools(tools.clone());
         let news = events.clone();
@@ -505,6 +547,7 @@ impl Core {
         sessions.seal_what_is_left();
         let core = Self {
             inner: Arc::new(Inner {
+                agents,
                 engines: EnginesService::new(deps.store.clone(), packages),
                 sessions,
                 network,
@@ -532,6 +575,10 @@ impl Core {
             }),
         };
         tokio::spawn(keep_trash_tidy(Arc::downgrade(&core.inner)));
+        let agents = core.inner.agents.clone();
+        agents.serve(WeakCore(Arc::downgrade(&core.inner)));
+        let settings = core.inner.settings.clone();
+        tokio::spawn(async move { agents.follow(&settings.view().await.db).await });
         // What was on its way when the program ended the last time.
         core.bring_programs();
         core.tidy_ways();
@@ -648,10 +695,12 @@ impl Core {
         let routes = &self.inner.routes;
         let subscriptions = &self.inner.subscriptions;
         let extensions = &self.inner.extensions;
+        let agents = &self.inner.agents;
         let closed = |ids: &[_]| {
             let closed = sessions.make_sure_closed(ids);
             closed.map_err(|e| command_error(&e))
         };
+        let at = |id| sessions.pages(id, caller);
         match command {
             Command::SystemStatus(_) => self.system_status().await,
             Command::SystemSnapshot(_) => self.system_snapshot().await,
@@ -695,13 +744,160 @@ impl Core {
                 answer(profiles.list(request, &states.collect())).await
             }
             Command::SessionList(_) => done(&sessions.list()),
-            Command::ProfileLaunch(request) => {
-                let launched = sessions.launch(request);
-                answer(async { launched.await.map(|()| Ack {}) }).await
+            Command::ProfileLaunch(mut request) => {
+                if matches!(caller, Caller::Mcp { .. }) {
+                    request.launch_mode.get_or_insert(LaunchMode::Managed);
+                }
+                answer(sessions.launch(request)).await
             }
             Command::ProfileStop(request) => {
                 sessions.stop(&request.profile_ids, request.force);
                 done(&Ack {})
+            }
+            Command::TabList(request) => {
+                paged(
+                    at(request.profile_id),
+                    |task| async move { task.tabs().await },
+                )
+                .await
+            }
+            Command::TabOpen(request) => {
+                paged(at(request.profile_id), |task| async move {
+                    task.open_tab(request).await
+                })
+                .await
+            }
+            Command::TabActivate(request) => {
+                paged(at(request.profile_id), |task| async move {
+                    task.activate_tab(request).await
+                })
+                .await
+            }
+            Command::TabClose(request) => {
+                paged(at(request.profile_id), |task| async move {
+                    task.close_tab(request).await
+                })
+                .await
+            }
+            Command::PageNavigate(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.navigate(request).await
+                })
+                .await
+            }
+            Command::PageGo(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.go(request).await
+                })
+                .await
+            }
+            Command::PageSnapshot(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.snapshot(request).await
+                })
+                .await
+            }
+            Command::PageText(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.text(request).await
+                })
+                .await
+            }
+            Command::PageScreenshot(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.picture(request).await
+                })
+                .await
+            }
+            Command::PageClick(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.click(request).await
+                })
+                .await
+            }
+            Command::PageType(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.write_text(request).await
+                })
+                .await
+            }
+            Command::PagePressKey(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.press(request).await
+                })
+                .await
+            }
+            Command::PageSelect(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.select(request).await
+                })
+                .await
+            }
+            Command::PageHover(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.hover(request).await
+                })
+                .await
+            }
+            Command::PageScroll(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.scroll(request).await
+                })
+                .await
+            }
+            Command::PageDrag(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.drag(request).await
+                })
+                .await
+            }
+            Command::PageWaitFor(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.wait_for(request).await
+                })
+                .await
+            }
+            Command::PageEvaluate(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.evaluate(request).await
+                })
+                .await
+            }
+            Command::DialogRespond(request) => {
+                paged(at(request.place.profile_id), |task| async move {
+                    task.respond(request).await
+                })
+                .await
+            }
+            Command::AgentList(_) => answer(agents.list()).await,
+            Command::AgentCreate(request) => answer(agents.create(request)).await,
+            Command::AgentUpdate(request) => answer(agents.update(request)).await,
+            Command::AgentRenew(request) => answer(agents.renew(request.agent_id)).await,
+            Command::AgentDelete(request) => {
+                let deleted = agents.delete(request.agent_id);
+                answer(async { deleted.await.map(|()| Ack {}) }).await
+            }
+            Command::AgentAnswer(request) => {
+                let answered = agents.answer(request);
+                answer(async { answered.await.map(|()| Ack {}) }).await
+            }
+            Command::AgentJournal(request) => answer(agents.journal(request)).await,
+            Command::AgentJournalClear(_) => {
+                answer(async { agents.clear_journal().await.map(|()| Ack {}) }).await
+            }
+            Command::ProfileHandOver(request) => {
+                let over = |task: Task<_>| async move { task.hand_over(request.reason).await };
+                paged(at(request.profile_id), over).await
+            }
+            Command::ProfileWaitForPerson(request) => {
+                let patience = patience(request.timeout_s);
+                let waits =
+                    |task: Task<_>| async move { Ok(task.pages.until_given_back(patience).await) };
+                paged(at(request.profile_id), waits).await
+            }
+            Command::ProfileTake(request) => {
+                let taken = sessions.take_pages(request.profile_id, request.is_taken);
+                done(&taken.map_err(|error| page_error(&error))?)
             }
             Command::ProfileGet(request) => answer(store.profiles().get(request.profile_id)).await,
             Command::ProfileDataSize(request) => {
@@ -1039,6 +1235,7 @@ impl Core {
             detail: ProgressDetail::None,
         };
         self.inner.registry.progress(report(0.0)).await;
+        self.inner.agents.wind_up().await;
         self.inner.sessions.wind_up().await;
         self.inner.network.wind_up().await;
         let outcome = match self.inner.store.clone().close().await {
@@ -1077,6 +1274,7 @@ impl Core {
                 self.publish(CoreEvent::SettingsChanged {
                     revision: view.revision,
                 });
+                self.inner.agents.follow(&view.db).await;
                 done(&view)
             }
             Err(e) => {
@@ -1089,6 +1287,41 @@ impl Core {
                 Err(command_error(&e))
             }
         }
+    }
+
+    /// Does a command of the program itself.
+    pub(crate) async fn dispatch_ours(&self, command: Command) -> Result<Reply, CommandError> {
+        let envelope = Envelope {
+            request_id: RequestId::new(),
+            caller: Caller::System,
+            command,
+            confirmed: true,
+        };
+        self.dispatch(envelope).await
+    }
+
+    /// The site of the page a command is for.
+    pub(crate) fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
+        let name = command.name().as_str();
+        if !["page_", "dialog_"]
+            .iter()
+            .any(|part| name.starts_with(part))
+        {
+            return None;
+        }
+        let params = command.params();
+        let id = params["profile_id"].as_str()?.parse().ok()?;
+        let tab = params["tab_id"].as_str().and_then(|tab| tab.parse().ok());
+        let task = self.inner.sessions.pages(id, caller).ok()?;
+        task.pages.site(&task.worker, tab)
+    }
+
+    pub(crate) fn is_with_person(&self, ids: &[hp_domain::ProfileId]) -> bool {
+        self.inner.sessions.with_person(ids)
+    }
+
+    pub(crate) fn dismiss_agents(&self, agent: Option<AgentId>) {
+        self.inner.sessions.dismiss_agents(agent);
     }
 
     pub(crate) fn publish(&self, event: CoreEvent) {
@@ -1142,8 +1375,8 @@ mod tests {
 
     fn mcp() -> Caller {
         Caller::Mcp {
-            token_id: "t".to_owned(),
-            client_name: "c".to_owned(),
+            agent_id: AgentId::new(),
+            name: "c".to_owned(),
         }
     }
 
@@ -1158,7 +1391,8 @@ mod tests {
         assert!(gate(meta, NAME, &Caller::Cli, true).is_ok());
         assert!(gate(meta, NAME, &Caller::Ui, false).is_ok());
         assert!(gate(meta, NAME, &Caller::System, false).is_ok());
-        assert!(gate(meta, NAME, &mcp(), true).is_err());
+        assert!(gate(meta, NAME, &mcp(), true).is_ok());
+        assert!(gate(meta, NAME, &mcp(), false).is_err());
     }
 
     #[test]

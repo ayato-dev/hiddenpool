@@ -1,0 +1,161 @@
+//! The commands of the program as tools of the protocol.
+
+use std::sync::{Arc, OnceLock};
+
+use hp_domain::agent::{AgentLevel, Need};
+use hp_domain::command::CommandName;
+use rmcp::model::{Tool, ToolAnnotations};
+use serde_json::{Map, Value, json};
+
+/// What an agent of this level is shown. Whatever it may not do does not take its attention.
+pub fn list(level: AgentLevel) -> Vec<Tool> {
+    let all = all().iter();
+    let theirs = all.filter(|(need, _)| level > AgentLevel::Look || *need == Need::Look);
+    theirs.map(|(_, tool)| tool.clone()).collect()
+}
+
+fn all() -> &'static [(Need, Tool)] {
+    static ALL: OnceLock<Vec<(Need, Tool)>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let names = CommandName::ALL.iter();
+        let tools = names.filter_map(|name| Some((name.need()?, tool(*name, name.need()?))));
+        tools.collect()
+    })
+}
+
+fn tool(name: CommandName, need: Need) -> Tool {
+    let mut schema = match Value::from(name.schema()) {
+        Value::Object(schema) => schema,
+        _ => <_>::default(),
+    };
+    for ours in ["$schema", "title"] {
+        schema.remove(ours);
+    }
+    let words = match schema.remove("description") {
+        Some(Value::String(words)) => words.replace('\n', " "),
+        _ => String::new(),
+    };
+    let mut schema = plain(schema);
+    // A misspelled field is better refused than overlooked.
+    schema.insert("additionalProperties".to_owned(), Value::Bool(false));
+    let is_open = ["page_", "tab_"]
+        .iter()
+        .any(|part| name.as_str().starts_with(part));
+    let hints = ToolAnnotations::default()
+        .read_only(need == Need::Look)
+        .destructive(need >= Need::Consent)
+        .open_world(is_open);
+    Tool::new(name.as_str(), words, Arc::new(schema)).with_annotations(hints)
+}
+
+/// Models of some makers take only one plain object as parameters. Where there are several
+/// kinds of them, this has the fields of all, and tells which belong to which.
+fn plain(mut schema: Map<String, Value>) -> Map<String, Value> {
+    let Some(Value::Array(kinds)) = schema.remove("oneOf") else {
+        return schema;
+    };
+    let mut fields = match schema.remove("properties") {
+        Some(Value::Object(fields)) => fields,
+        _ => Map::new(),
+    };
+    let mut names: Map<String, Value> = Map::new();
+    for kind in &kinds {
+        let Some(own) = kind["properties"].as_object() else {
+            continue;
+        };
+        // The field that tells the kind has one value in each of them.
+        let name = own.values().find_map(|field| field["const"].as_str());
+        for (field, about) in own {
+            if let Some(value) = about.get("const") {
+                let values = names.entry(field.clone()).or_insert_with(|| json!([]));
+                values
+                    .as_array_mut()
+                    .into_iter()
+                    .for_each(|all| all.push(value.clone()));
+                continue;
+            }
+            let known = fields.entry(field.clone()).or_insert_with(|| about.clone());
+            let words = known["description"].as_str().unwrap_or_default();
+            let words = match (words.split_once("] "), name) {
+                (Some((kinds, words)), Some(name)) if kinds.starts_with("[for ") => {
+                    format!("{kinds}, {name}] {words}")
+                }
+                (_, Some(name)) => format!("[for {name}] {words}"),
+                (_, None) => words.to_owned(),
+            };
+            known["description"] = Value::String(words);
+        }
+    }
+    let mut needed = match schema.remove("required") {
+        Some(Value::Array(needed)) => needed,
+        _ => Vec::new(),
+    };
+    for (field, values) in names {
+        needed.push(Value::String(field.clone()));
+        fields.insert(field, json!({ "type": "string", "enum": values }));
+    }
+    schema.insert("type".to_owned(), json!("object"));
+    schema.insert("properties".to_owned(), Value::Object(fields));
+    schema.insert("required".to_owned(), Value::Array(needed));
+    schema
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_sees_what_it_may_do() {
+        let names = |level| -> Vec<_> {
+            let tools = list(level).into_iter();
+            tools.map(|tool| tool.name.into_owned()).collect()
+        };
+        let (look, work) = (names(AgentLevel::Look), names(AgentLevel::Work));
+        assert!(look.contains(&"page_snapshot".to_owned()));
+        assert!(!look.contains(&"page_click".to_owned()));
+        assert!(work.contains(&"page_click".to_owned()));
+        assert!(!work.contains(&"settings_general_set".to_owned()));
+        assert_eq!(work, names(AgentLevel::All));
+    }
+
+    /// Models of some makers refuse a tool whose parameters are not a plain object.
+    #[test]
+    fn parameters_are_plain_objects() {
+        for tool in list(AgentLevel::All) {
+            assert_eq!(tool.input_schema["type"], "object", "{}", tool.name);
+            for strange in ["oneOf", "anyOf", "allOf", "$ref", "$defs"] {
+                assert!(
+                    !tool.input_schema.contains_key(strange),
+                    "{}: {strange}",
+                    tool.name
+                );
+            }
+            assert!(tool.name.len() <= 48);
+        }
+    }
+
+    #[test]
+    fn several_kinds_become_one_object() {
+        let tools = list(AgentLevel::Work);
+        let create = tools
+            .iter()
+            .find(|tool| tool.name == "route_create")
+            .unwrap();
+        let schema = Value::Object((*create.input_schema).clone());
+        let kinds = schema["properties"]["kind"]["enum"].as_array().unwrap();
+        assert!(
+            kinds.contains(&json!("chain")) && kinds.contains(&json!("proxy")),
+            "{kinds:?}"
+        );
+        let hops = schema["properties"]["hops"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(hops.starts_with("[for chain"), "{hops}");
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("kind"))
+        );
+    }
+}

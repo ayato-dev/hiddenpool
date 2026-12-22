@@ -1,5 +1,6 @@
 //! Commands of profiles, the bin, groups, stages and tags (06 §7.2, 07 §3).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{CommandMeta, Request};
@@ -44,8 +45,9 @@ where
     Option::deserialize(deserializer).map(Some)
 }
 
-/// The profiles outside the bin, or those in it, in no particular order.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Lists the profiles with everything about them but their browsing data. `query` filters:
+/// words from the name, `tag:x`, `group:x`, `proxy:x`, `state:running`; several narrow it down.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ProfileList {
     /// The search of the profiles screen (07 §3.3).
@@ -53,7 +55,7 @@ pub struct ProfileList {
     pub in_trash: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileListOutput {
     pub items: Vec<ProfileCard>,
     /// Matches `CoreEvent::ProfilesChanged`.
@@ -62,20 +64,22 @@ pub struct ProfileListOutput {
 
 request!(ProfileList, "profile_list", READ, ProfileListOutput);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Everything about one profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileGet {
     pub profile_id: ProfileId,
 }
 
 request!(ProfileGet, "profile_get", READ, ProfileCard);
 
-/// Creates `count` profiles that differ in the number after the name and in the fingerprint.
-/// All of them are created or none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Creates `count` profiles that differ in the number after the name and in the fingerprint. All of
+/// them are created or none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileCreate {
     pub name: ProfileName,
     #[serde(default = "one")]
     pub count: u32,
+    /// `aliasmode`, with Chromium inside, or `camoucat`, with Firefox.
     pub engine: EngineId,
     /// Without it: the recommended version.
     #[serde(default)]
@@ -114,7 +118,7 @@ fn one() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfilesOutput {
     pub profiles: Vec<ProfileCard>,
 }
@@ -123,7 +127,7 @@ request!(ProfileCreate, "profile_create", WRITE, ProfilesOutput);
 
 /// What to change; a missing field stays as it is.
 #[allow(clippy::option_option, reason = "see `given`")]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ProfilePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,7 +156,9 @@ pub struct ProfilePatch {
     pub route_id: Option<RouteId>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Changes one profile: its name, group, stage, tags, note, proxy and how it opens. An open profile
+/// gets some of it at its next start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileUpdate {
     pub profile_id: ProfileId,
     pub patch: ProfilePatch,
@@ -160,9 +166,10 @@ pub struct ProfileUpdate {
 
 request!(ProfileUpdate, "profile_update", WRITE, ProfileCard);
 
-/// The same change to many profiles, in one transaction.
+/// Makes the same change to many profiles, all or none. Answers with the profiles as they were
+/// before.
 #[allow(clippy::option_option, reason = "see `given`")]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ProfileBulkUpdate {
     pub profile_ids: Vec<ProfileId>,
@@ -185,7 +192,7 @@ request!(
 );
 
 /// Puts the group, the stage, the pin, the tags and the proxy of these profiles back.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileRevert {
     pub profiles: Vec<ProfileCard>,
 }
@@ -200,8 +207,9 @@ request!(
     super::Ack
 );
 
-/// A copy with its own fingerprint. The data of the browser stays with the source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Copies a profile. The copy gets its own fingerprint, and the browsing data stays with the
+/// source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileClone {
     pub profile_id: ProfileId,
     pub name: ProfileName,
@@ -215,33 +223,35 @@ pub struct ProfileClone {
 
 request!(ProfileClone, "profile_clone", WRITE, ProfileCard);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Moves closed profiles to the bin. They can be brought back from there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileTrash {
     pub profile_ids: Vec<ProfileId>,
 }
 
 /// How many profiles a command has changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Changed {
     pub count: usize,
 }
 
 request!(ProfileTrash, "profile_trash", DANGER, Changed);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Brings profiles back from the bin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileRestore {
     pub profile_ids: Vec<ProfileId>,
 }
 
 request!(ProfileRestore, "profile_restore", WRITE, Changed);
 
-/// The space the data of these profiles takes, for the question before they go for good.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Tells how much space the browsing data of these profiles takes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileDataSize {
     pub profile_ids: Vec<ProfileId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DataSize {
     pub bytes: u64,
 }
@@ -249,13 +259,13 @@ pub struct DataSize {
 request!(ProfileDataSize, "profile_data_size", READ, DataSize);
 
 /// Removes profiles from the bin together with the data of their browsers. No way back.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfilePurge {
     pub profile_ids: Vec<ProfileId>,
 }
 
 /// `kept` profiles stay in the bin: their files are in use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Purged {
     pub count: usize,
     pub kept: usize,
@@ -263,18 +273,20 @@ pub struct Purged {
 
 request!(ProfilePurge, "profile_purge", DANGER, Purged);
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Removes everything in the bin together with the browsing data. No way back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TrashEmpty {}
 
 request!(TrashEmpty, "trash_empty", DANGER, Purged);
 
-/// In the order the person gave them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Lists the groups of profiles in the order the person gave them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupList {}
 
 request!(GroupList, "group_list", READ, Vec<Group>);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Adds a group of profiles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupCreate {
     pub name: GroupName,
     #[serde(default)]
@@ -283,7 +295,8 @@ pub struct GroupCreate {
 
 request!(GroupCreate, "group_create", WRITE, Group);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Changes the name, the colour or the place of a group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupUpdate {
     pub group_id: GroupId,
     #[serde(default)]
@@ -297,21 +310,22 @@ pub struct GroupUpdate {
 
 request!(GroupUpdate, "group_update", WRITE, Group);
 
-/// The profiles of the group stay, without a group.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Removes a group. Its profiles stay, without a group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GroupDelete {
     pub group_id: GroupId,
 }
 
 request!(GroupDelete, "group_delete", DANGER, Changed);
 
-/// In the order the person gave them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Lists the stages a profile can be at, such as "new" or "warmed up", in their order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StageList {}
 
 request!(StageList, "stage_list", READ, Vec<Stage>);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Adds a stage at the end of the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StageCreate {
     pub name: StageName,
     #[serde(default)]
@@ -320,7 +334,8 @@ pub struct StageCreate {
 
 request!(StageCreate, "stage_create", WRITE, Stage);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Changes the name, the colour or the place of a stage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StageUpdate {
     pub stage_id: StageId,
     #[serde(default)]
@@ -334,7 +349,8 @@ pub struct StageUpdate {
 
 request!(StageUpdate, "stage_update", WRITE, Stage);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Removes a stage. Its profiles go to another one or stay without a stage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StageDelete {
     pub stage_id: StageId,
     /// Where its profiles go; without it they have no stage.
@@ -344,11 +360,11 @@ pub struct StageDelete {
 
 request!(StageDelete, "stage_delete", DANGER, Changed);
 
-/// In the order of the alphabet.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Lists the tags of the profiles and how many profiles have each.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TagList {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TagUse {
     pub tag: Tag,
     pub count: u32,
@@ -357,7 +373,7 @@ pub struct TagUse {
 request!(TagList, "tag_list", READ, Vec<TagUse>);
 
 /// Renames a tag in every profile; a name that is taken merges the two.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TagRename {
     pub from: Tag,
     pub to: Tag,
@@ -365,7 +381,8 @@ pub struct TagRename {
 
 request!(TagRename, "tag_rename", WRITE, Changed);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Takes a tag away from every profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TagDelete {
     pub tag: Tag,
 }

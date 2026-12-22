@@ -11,10 +11,11 @@ use gpui_kit::{
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::error::CommandError;
-use hp_domain::profile::{MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag};
-use hp_domain::session::SessionState;
+use hp_domain::profile::{LaunchMode, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag};
+use hp_domain::session::{Hold, SessionState};
 use hp_domain::text::TextProblem;
 use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormRow, TextArea, TextField, Value};
 use hp_ui::components::menu::{MenuCell, MenuEntry};
 use hp_ui::components::swatch;
@@ -25,6 +26,7 @@ use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
 use super::{browser, entries, explain_text, gate, label_color, password};
+use crate::ui::agents::asks;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, format, i18n, window};
@@ -390,6 +392,78 @@ impl Details {
         .into_any_element()
     }
 
+    /// An agent works with the profile, or waits until the person gives it back.
+    fn hold(&self, cx: &App) -> Option<impl IntoElement> {
+        let t = tokens(cx);
+        let hold = self.store.read(cx).lists().holds.get(&self.id)?;
+        let text = opening::held_by(Some(hold), cx)?;
+        let is_taken = matches!(hold, Hold::Person { .. });
+        let label = if is_taken {
+            "agents.give_back"
+        } else {
+            "agents.take"
+        };
+        let id = self.id;
+        let button = Action::new(
+            "profile-take",
+            i18n::text(label, cx),
+            ActionLook::Quiet,
+            move |_, cx| asks::take(id, !is_taken, cx),
+        );
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .h(metrics::FORM_ROW)
+                .border_b_1()
+                .border_color(t.line.cell)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .px(metrics::CELL)
+                        .text_role(TextRole::Body)
+                        .child(div().truncate().child(text)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .border_l_1()
+                        .border_color(t.line.cell)
+                        .child(button),
+                ),
+        )
+    }
+
+    /// Whether agents can reach the pages of a profile the person opens. Those who have no
+    /// agents are not asked.
+    fn lets_in(card: &ProfileCard, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let has_agents = !Ui::global(cx).agents.read(cx).list().agents.is_empty();
+        if !has_agents && card.launch_mode == LaunchMode::Normal {
+            return None;
+        }
+        let answers = [
+            (LaunchMode::Normal, "agents.keep_out"),
+            (LaunchMode::Managed, "agents.let_in"),
+        ];
+        let answers = answers.map(|(mode, key)| {
+            let this = cx.entity();
+            let label = i18n::text(key, cx);
+            Choice::new(label, card.launch_mode == mode, move |_, cx| {
+                let patch = ProfilePatch {
+                    launch_mode: Some(mode),
+                    ..ProfilePatch::default()
+                };
+                this.update(cx, |this, cx| this.change(patch, cx));
+            })
+        });
+        let name = i18n::text("section.agents", cx);
+        let choices = Choices::new("profile-agents", name.clone(), answers).wide();
+        Some(FormRow::new(name).child(choices))
+    }
+
     /// What has gone through the proxy since the profile was opened.
     fn traffic(&self, cx: &App) -> Option<impl IntoElement> {
         let network = self.store.read(cx).lists().network(self.id)?;
@@ -490,6 +564,7 @@ impl Render for Details {
                     .text_color(tokens(cx).signal.fg)
                     .child(trouble)
             }))
+            .children(self.hold(cx))
             .children(self.problem_of(Field::Name).map(|problem| {
                 div()
                     .px(metrics::CELL)
@@ -530,6 +605,7 @@ impl Render for Details {
                 FormRow::new(i18n::text("section.extensions", cx))
                     .child(Self::extensions_cell(&card, cx)),
             )
+            .children(Self::lets_in(&card, cx))
             .child(self.fingerprint.clone())
             .child(
                 FormRow::new(i18n::text("profiles.created", cx))

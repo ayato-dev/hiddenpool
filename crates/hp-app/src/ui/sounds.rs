@@ -22,6 +22,8 @@ pub enum Sound {
     Done,
     /// Something went wrong: down.
     Failed,
+    /// Somebody waits for an answer: twice the same.
+    Asks,
 }
 
 /// A note: hertz and milliseconds.
@@ -29,6 +31,7 @@ type Note = (f32, u16);
 
 static DONE: LazyLock<Vec<u8>> = LazyLock::new(|| wav(&[(660., 70), (990., 90)]));
 static FAILED: LazyLock<Vec<u8>> = LazyLock::new(|| wav(&[(330., 90), (220., 130)]));
+static ASKS: LazyLock<Vec<u8>> = LazyLock::new(|| wav(&[(784., 80), (0., 60), (784., 80)]));
 
 #[derive(Default)]
 struct LastPlayed(Cell<Option<Instant>>);
@@ -56,6 +59,7 @@ pub fn play_anyway(sound: Sound, cx: &mut App) {
     hp_platform::desktop::play_sound(match sound {
         Sound::Done => &DONE,
         Sound::Failed => &FAILED,
+        Sound::Asks => &ASKS,
     });
 }
 

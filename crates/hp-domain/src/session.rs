@@ -2,6 +2,7 @@
 
 use std::net::IpAddr;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::InstallProblem;
@@ -11,7 +12,7 @@ use crate::profile::RunState;
 use crate::route::{HopProblem, NetProblem, Place};
 
 /// Why a profile did not open, or what ended it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "problem", rename_all = "snake_case")]
 pub enum LaunchProblem {
     /// The browser of the profile has not been downloaded.
@@ -79,7 +80,7 @@ pub enum LaunchProblem {
 }
 
 /// Why the data of a profile with a password stay as they are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SealProblem {
     Locked,
@@ -108,7 +109,7 @@ impl From<HopProblem> for LaunchProblem {
 }
 
 /// What to do when the fingerprint tells of another place than the address.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OnMismatch {
     /// Do not open and tell what differs. A new profile is fitted without a question.
@@ -123,7 +124,7 @@ pub enum OnMismatch {
 }
 
 /// Where the exit is and what in the fingerprint tells otherwise.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GeoQuestion {
     /// `None`: without a proxy, sites see where this computer is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,7 +135,7 @@ pub struct GeoQuestion {
     pub language: Option<Difference>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Difference {
     /// `None`: the fingerprint does not tell yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,7 +144,7 @@ pub struct Difference {
 }
 
 /// A profile that is not in the list of sessions is closed, and nothing is wrong with it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SessionState {
     /// Waits until fewer browsers are starting.
@@ -177,6 +178,12 @@ impl SessionState {
         !matches!(self, Self::Failed(_))
     }
 
+    /// It is not open yet, but will be soon.
+    #[must_use]
+    pub fn is_opening(&self) -> bool {
+        matches!(self, Self::Queued | Self::Starting | Self::Unsealing { .. })
+    }
+
     /// What the search calls it.
     #[must_use]
     pub fn run_state(&self) -> RunState {
@@ -189,7 +196,7 @@ impl SessionState {
 }
 
 /// How the network of an open profile is doing.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct NetworkState {
     /// Bytes from the browser to sites since the profile was opened.
     pub up: u64,
@@ -202,11 +209,31 @@ pub struct NetworkState {
     pub is_down: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Session {
     pub profile_id: ProfileId,
     #[serde(flatten)]
     pub state: SessionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<NetworkState>,
+    /// `None`: opened in the usual mode, where agents cannot reach the pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
+}
+
+/// Who works with the pages of an open profile now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "who", rename_all = "snake_case")]
+pub enum Hold {
+    /// Whoever comes first.
+    Nobody,
+    Agent {
+        name: String,
+    },
+    /// Agents wait until the person gives it back.
+    Person {
+        /// What an agent has asked them to do.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }

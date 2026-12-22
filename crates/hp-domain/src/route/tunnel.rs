@@ -9,6 +9,7 @@ use std::str::FromStr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -28,7 +29,7 @@ const RESPONSE: u16 = 92;
 const COOKIE: u16 = 64;
 
 /// A public key.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(into = "String", try_from = "String")]
 pub struct PublicKey(pub [u8; 32]);
 
@@ -68,7 +69,7 @@ impl TryFrom<String> for PublicKey {
 }
 
 /// Addresses with the same beginning: `10.0.0.0/8`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(into = "String", try_from = "String")]
 pub struct Net {
     /// As it was written: `10.66.0.2/24` keeps its 2.
@@ -148,7 +149,7 @@ impl TryFrom<String> for Net {
 }
 
 /// Everything about a tunnel that is not secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Tunnel {
     /// Ours inside the tunnel.
     pub addresses: Vec<Net>,
@@ -162,7 +163,7 @@ pub struct Tunnel {
 }
 
 /// A server of the tunnel.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Peer {
     pub public_key: PublicKey,
     pub host: Host,
@@ -215,7 +216,7 @@ impl TunnelKeys {
 }
 
 /// How `AmneziaWG` hides its packets.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Mask {
     /// Packets of rubbish before a handshake and their lengths.
@@ -232,7 +233,7 @@ pub struct Mask {
 }
 
 /// From the first number to the last one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Kind(pub u32, pub u32);
 
 impl Kind {
@@ -243,7 +244,7 @@ impl Kind {
 }
 
 /// `<b 0xc600><r 64>`: what a made-up packet consists of.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(into = "String", try_from = "String")]
 pub struct Signature(pub Vec<Piece>);
 
@@ -348,7 +349,9 @@ impl TryFrom<String> for Signature {
 }
 
 /// What is wrong with a tunnel as it was written down.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum TunnelProblem {
     #[error("a key must be 32 bytes in base64")]

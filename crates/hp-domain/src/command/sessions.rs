@@ -1,14 +1,17 @@
 //! Opening and closing profiles (06 §7.3). The work goes on after the answer: `session_list`
 //! tells how far it is, and `CoreEvent::SessionsChanged` when to look.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Ack, CommandMeta, Request};
 use crate::id::ProfileId;
+use crate::profile::LaunchMode;
 use crate::session::{OnMismatch, Session};
 
-/// The profiles that are open, are opening or did not open.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Lists the profiles that are open, are opening or did not open, and why. A profile that is not in
+/// the list is closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionList {}
 
 impl Request for SessionList {
@@ -17,8 +20,12 @@ impl Request for SessionList {
     type Output = Vec<Session>;
 }
 
-/// Opens the profiles; those that are open stay as they are.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Opens profiles in browsers of their own, each through its proxy. Those that are open stay as
+/// they are. Set `wait_s` to get the answer when they are ready. When one has failed with
+/// `direct_asks`, it has no proxy: give it one, or call again with `allow_direct`. With `geo`,
+/// its fingerprint tells of another country than its proxy: call again with `on_geo_mismatch`
+/// set to `align`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileLaunch {
     pub profile_ids: Vec<ProfileId>,
     #[serde(default)]
@@ -33,17 +40,25 @@ pub struct ProfileLaunch {
     /// The person knows that sites will see the address of this computer.
     #[serde(default)]
     pub allow_direct: bool,
+    /// `managed`: agents can work with the pages. Without it an agent gets `managed`, and a
+    /// person what is set in the profile.
+    #[serde(default)]
+    pub launch_mode: Option<LaunchMode>,
+    /// Wait so many seconds until every profile is open or has failed, 60 at most. Without it
+    /// the answer comes at once, and `session_list` tells how far they are.
+    #[serde(default)]
+    pub wait_s: Option<u16>,
 }
 
 impl Request for ProfileLaunch {
     const NAME: &'static str = "profile_launch";
-    const META: CommandMeta = CommandMeta::immediate(false);
-    type Output = Ack;
+    const META: CommandMeta = CommandMeta::immediate(false).slow();
+    /// How they are now. One that is not there is closed.
+    type Output = Vec<Session>;
 }
 
-/// Closes the profiles as the cross of their windows does. A profile that did not open is
-/// forgotten.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Closes profiles as the cross of their windows does. A profile that did not open is forgotten.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileStop {
     pub profile_ids: Vec<ProfileId>,
     /// Do not wait for the browser: what it has not saved is lost.

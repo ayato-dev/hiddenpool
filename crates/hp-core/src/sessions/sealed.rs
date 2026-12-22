@@ -162,13 +162,7 @@ impl SessionsService {
             if entry.is_some_and(|entry| entry.state.is_active()) {
                 return;
             }
-            let entry = Entry {
-                state: sealing(0, 0),
-                wishes: Wishes::default(),
-                record: None,
-                network: None,
-            };
-            entries.insert(id, entry);
+            entries.insert(id, Entry::new(sealing(0, 0), Wishes::default()));
         }
         self.tell();
         let work = work(self.seals().clone(), self.hears(id, sealing, || true));

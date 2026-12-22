@@ -5,6 +5,7 @@ use std::num::NonZeroU16;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -19,7 +20,7 @@ const LONGEST_PASSWORD: usize = 1024;
 pub const LONGEST_CHAIN: usize = 5;
 
 /// How a proxy is spoken to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "protocol", rename_all = "snake_case")]
 pub enum Protocol {
     Http,
@@ -42,7 +43,7 @@ pub enum Protocol {
 }
 
 /// The ciphers of `Shadowsocks` that are still safe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Cipher {
     #[serde(rename = "aes-128-gcm")]
     Aes128Gcm,
@@ -102,7 +103,7 @@ impl Cipher {
 }
 
 /// Everything about a proxy that is not secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Proxy {
     #[serde(flatten)]
     pub protocol: Protocol,
@@ -114,7 +115,9 @@ pub struct Proxy {
 }
 
 /// What is wrong with a proxy as it was written down.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyProblem {
     #[error("the login is too long or has control characters")]
@@ -202,7 +205,9 @@ pub struct Hop {
 }
 
 /// What went wrong on the way to a site.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum NetProblem {
     #[error("the name of the proxy was not found")]
@@ -270,7 +275,7 @@ impl NetProblem {
 }
 
 /// A problem and the proxy it happened at, counted from zero.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HopProblem {
     pub hop: usize,
     pub problem: NetProblem,

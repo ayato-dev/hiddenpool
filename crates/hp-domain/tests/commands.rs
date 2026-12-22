@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::collections::BTreeSet;
 
 use hp_domain::ErrorCode;
@@ -7,7 +9,7 @@ use hp_domain::command::{
     Caller, Command, CommandKind, CommandName, OperationOutcome, OperationRef, Reply, Request,
 };
 use hp_domain::event::{CoreEvent, OperationEvent, OperationProgress, ProgressDetail, StepKind};
-use hp_domain::{OperationId, UserMessage};
+use hp_domain::{AgentId, OperationId, UserMessage};
 use serde_json::json;
 
 #[test]
@@ -39,8 +41,8 @@ fn ui_only_commands_are_invisible_to_cli_and_mcp() {
             .contains(&CommandName::SettingsGeneralSet)
     );
     let mcp = Caller::Mcp {
-        token_id: "t".into(),
-        client_name: "c".into(),
+        agent_id: AgentId::new(),
+        name: "c".into(),
     };
     assert!(
         !CommandName::visible_to_with(&mcp, |n| n == CommandName::AppQuit)
@@ -93,6 +95,9 @@ fn names_are_unique_and_match_the_request_constants() {
         "text": "198.51.100.1:80", "with_password": false, "url": "https://a.example/b",
         "subscription_id": id, "subscription_ids": [id],
         "password": "a", "old": "a", "new": "b", "source": "a", "extension_id": id, "extension_ids": [id], "set_id": id,
+        "agent_id": id, "ask_id": id, "is_allowed": true, "remember": "no", "limit": 1,
+        "tab_id": "t1", "direction": "back", "keys": "Enter", "options": [], "accept": true,
+        "script": "", "reason": "a", "is_taken": true,
     });
     for n in CommandName::ALL {
         let mut params = params.clone();
@@ -100,6 +105,13 @@ fn names_are_unique_and_match_the_request_constants() {
             // A profile has a kind too, and another one.
             params["kind"] = json!("chain");
             params["hops"] = json!([id, id]);
+        }
+        if *n == CommandName::PageDrag {
+            params["from"] = json!({ "ref": "e1" });
+            params["to"] = json!({ "ref": "e2" });
+        }
+        if *n == CommandName::PageScroll {
+            params["to"] = json!("top");
         }
         let cmd = Command::from_json(n.as_str(), params, &Caller::System).unwrap();
         assert_eq!(cmd.name(), *n);

@@ -1,0 +1,161 @@
+//! The straight way of one profile: from the address this computer has now, and from no other.
+//!
+//! A VPN of the computer that breaks off takes its address with it. The next connection would
+//! go past it and show sites the real one, so there is no next connection.
+
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as StdUdpSocket};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use futures::future::BoxFuture;
+use tokio::net::{TcpSocket, TcpStream, UdpSocket};
+
+use crate::dial::{Dialer, System};
+
+/// How long an answer of Windows about our address is good for.
+const FRESH: Duration = Duration::from_millis(200);
+
+#[derive(Debug)]
+pub struct Here {
+    four: Option<IpAddr>,
+    /// Not every computer has IPv6.
+    six: Option<IpAddr>,
+    seen: Mutex<Seen>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Seen {
+    /// The address was there at that moment.
+    At(Instant),
+    /// It does not come back: the same one may belong to another VPN by then.
+    Gone,
+}
+
+impl Here {
+    /// Sends nothing: Windows only tells where it would send from.
+    pub fn now() -> Self {
+        let four = SocketAddr::from((Ipv4Addr::new(8, 8, 8, 8), 53));
+        let six = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+        Self::at(own_address(four), own_address((six, 53).into()))
+    }
+
+    fn at(four: Option<IpAddr>, six: Option<IpAddr>) -> Self {
+        Self {
+            four,
+            six,
+            seen: Mutex::new(Seen::At(Instant::now())),
+        }
+    }
+
+    fn own(&self, to: IpAddr) -> io::Result<SocketAddr> {
+        let own = if to.is_ipv4() { self.four } else { self.six };
+        let own = own.ok_or(io::ErrorKind::NetworkUnreachable)?;
+        Ok((own, 0).into())
+    }
+}
+
+fn own_address(to: SocketAddr) -> Option<IpAddr> {
+    let any = match to {
+        SocketAddr::V4(_) => IpAddr::from(Ipv4Addr::UNSPECIFIED),
+        SocketAddr::V6(_) => IpAddr::from(Ipv6Addr::UNSPECIFIED),
+    };
+    let socket = StdUdpSocket::bind((any, 0)).ok()?;
+    socket.connect(to).ok()?;
+    let own = socket.local_addr().ok()?.ip();
+    (!own.is_unspecified()).then_some(own)
+}
+
+impl Dialer for Here {
+    fn lookup<'a>(&'a self, name: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
+        System.lookup(name)
+    }
+
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<TcpStream>> {
+        Box::pin(async move {
+            let socket = if to.is_ipv4() {
+                TcpSocket::new_v4()
+            } else {
+                TcpSocket::new_v6()
+            }?;
+            socket.bind(self.own(to.ip())?)?;
+            let stream = socket.connect(to).await?;
+            stream.set_nodelay(true)?;
+            Ok(stream)
+        })
+    }
+
+    fn datagrams(&self, to: IpAddr) -> BoxFuture<'_, io::Result<UdpSocket>> {
+        Box::pin(async move { UdpSocket::bind(self.own(to)?).await })
+    }
+
+    fn is_gone(&self) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        match *seen {
+            Seen::Gone => return true,
+            Seen::At(moment) if moment.elapsed() < FRESH => return false,
+            Seen::At(_) => {}
+        }
+        let mut own = [self.four, self.six].into_iter().flatten().peekable();
+        // Without any address the profile has begun offline, and nobody knows its place.
+        let is_gone = own.peek().is_none() || own.any(|ip| StdUdpSocket::bind((ip, 0)).is_err());
+        *seen = if is_gone {
+            Seen::Gone
+        } else {
+            Seen::At(Instant::now())
+        };
+        is_gone
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    #[tokio::test]
+    async fn everything_leaves_from_the_address_of_the_beginning() {
+        let here = Here::at(Some(LOOPBACK), None);
+        let listener = TcpListener::bind((LOOPBACK, 0)).await.unwrap();
+        let (stream, accepted) = tokio::join!(
+            here.connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
+        assert_eq!(stream.unwrap().local_addr().unwrap(), accepted.unwrap().1);
+        let datagrams = here.datagrams(LOOPBACK).await.unwrap();
+        assert_eq!(datagrams.local_addr().unwrap().ip(), LOOPBACK);
+        assert!(here.connect("[::1]:9".parse().unwrap()).await.is_err());
+        tokio::time::sleep(FRESH).await;
+        assert!(!here.is_gone());
+    }
+
+    #[tokio::test]
+    async fn an_address_that_is_gone_is_gone_for_good() {
+        // Nobody has it: it is kept for examples.
+        let here = Here::at(Some([192, 0, 2, 50].into()), None);
+        assert!(!here.is_gone(), "it has been there a moment ago");
+        tokio::time::sleep(FRESH).await;
+        assert!(here.is_gone());
+        assert!(here.connect((LOOPBACK, 9).into()).await.is_err());
+        *here.seen.lock().unwrap() = Seen::Gone;
+        assert!(here.is_gone());
+        let offline = Here::at(None, None);
+        tokio::time::sleep(FRESH).await;
+        assert!(offline.is_gone());
+    }
+
+    #[tokio::test]
+    #[ignore = "asks the real internet"]
+    async fn this_computer_goes_online_from_its_own_address() {
+        use crate::check::{Depth, Probes, check};
+
+        let route = crate::Route::straight(|| std::sync::Arc::new(Here::now()));
+        let report = check(&route, &Probes::default(), Depth::LAUNCH, 0).await;
+        assert!(report.ip().is_some(), "{:?}", report.problem);
+        assert!(report.datagrams.come_back(), "{:?}", report.datagrams);
+        assert!(!route.has_moved());
+    }
+}

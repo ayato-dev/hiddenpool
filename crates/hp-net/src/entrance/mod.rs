@@ -10,7 +10,7 @@ use std::net::TcpListener as StdListener;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hp_domain::route::HopProblem;
+use hp_domain::route::{HopProblem, NetProblem};
 use tokio::io::{AsyncWriteExt, copy_bidirectional_with_sizes};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
@@ -115,6 +115,10 @@ impl Entrance {
 
     /// What is wrong with a proxy behind this entrance now.
     pub fn trouble(&self) -> Option<HopProblem> {
+        if self.gate.route.has_moved() {
+            let problem = NetProblem::Moved;
+            return Some(HopProblem { hop: 0, problem });
+        }
         *self.gate.trouble.borrow()
     }
 }

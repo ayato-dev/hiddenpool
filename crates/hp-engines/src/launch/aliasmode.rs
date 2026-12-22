@@ -236,6 +236,7 @@ mod tests {
                 "--fingerprint-timezone=Europe/Berlin",
                 "--proxy-server=socks5://127.0.0.1:40123",
                 "--proxy-bypass-list=<-loopback>",
+                "--host-resolver-rules=MAP * 192.0.2.1 , EXCLUDE 127.0.0.1",
                 "--aliasmode-window-label=Shop 1 \u{2014} ",
             ]
         );

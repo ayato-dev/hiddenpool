@@ -20,7 +20,7 @@ use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::event::CoreEvent;
 use hp_domain::identity::{Identity, Monitor, ReplaceReason, ScreenSize};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
-use hp_domain::route::{DatagramCheck, Point, Way};
+use hp_domain::route::{DatagramCheck, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch, Session, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{Clock, ProfileId, RouteId};
@@ -43,6 +43,8 @@ use gate::{Accepted, Verdict};
 
 /// A browser that has not closed after this long is probably asking the person something.
 const CLOSES_IN: Duration = Duration::from_secs(10);
+/// How often a profile that has lost its address looks whether it is back.
+const LOOKS_AGAIN_IN: Duration = Duration::from_secs(10);
 /// The last words of a browser may come after its end.
 const LAST_WORDS_IN: Duration = Duration::from_secs(1);
 /// `STATUS_INVALID_IMAGE_HASH`: Windows does not trust a file of the browser.
@@ -81,8 +83,8 @@ struct Ready {
     browser_version: String,
     /// The address sites will see, when somebody has asked.
     exit: Option<IpAddr>,
-    /// About where it is.
-    point: Option<Point>,
+    /// Where that address is.
+    place: Option<Place>,
     monitor: Option<ScreenSize>,
     datagrams: bool,
 }
@@ -261,7 +263,12 @@ impl SessionsService {
                 match network.find_again(entrance, browser.identity()).await {
                     Ok(entrance) => {
                         this.connect(id, &entrance);
-                        this.follow(id, &browser, &entrance, &wishes).await
+                        // The last check has been the one before its start.
+                        let way = this.inner.parts.store.routes().get(RouteId::DIRECT).await;
+                        let last = way.ok().and_then(|way| way.last_check);
+                        let place = last.and_then(|last| last.place);
+                        this.follow(id, &browser, &entrance, place.as_ref(), &wishes)
+                            .await
                     }
                     Err(problem) => {
                         // Its port may lead somebody else to somewhere else from now on.
@@ -296,7 +303,7 @@ impl SessionsService {
         let limits = self.inner.parts.settings.view().await.file.limits;
         let slots = || async { Semaphore::new(limits.parallel_launches as usize) };
         let slots = self.inner.slots.get_or_init(slots).await;
-        let (browser, entrance) = {
+        let (browser, entrance, place) = {
             let _slot = tokio::select! {
                 slot = slots.acquire() => slot,
                 () = wishes.close.cancelled() => return Ok(()),
@@ -312,13 +319,14 @@ impl SessionsService {
                 .open(start.card.route_id, start.listener_id, start.datagrams)
                 .await?;
             self.connect(id, &entrance);
+            let place = start.place.clone();
             let folder = self.inner.parts.folders.path(id);
             let (spec, patience) = self.prepare(start, folder, &entrance, false).await?;
             let child = spawn(spec, true).await.map_err(|e| start_problem(id, &e))?;
             let (browser, refused) = Browser::started(child);
             entrance.hold(browser.identity());
             match until_open(&browser, refused, patience, wishes).await {
-                Ok(true) => (browser, entrance),
+                Ok(true) => (browser, entrance, place),
                 // Without a window there is nothing a person could lose.
                 other => {
                     browser.end();
@@ -340,7 +348,8 @@ impl SessionsService {
         self.remember();
         self.tell();
         self.note(id, true).await;
-        self.follow(id, &browser, &entrance, wishes).await
+        self.follow(id, &browser, &entrance, place.as_ref(), wishes)
+            .await
     }
 
     fn connect(&self, id: ProfileId, entrance: &Entrance) {
@@ -426,7 +435,7 @@ impl SessionsService {
             executable,
             browser_version,
             exit: None,
-            point: None,
+            place: None,
             monitor: computer.monitor.map(Monitor::css_size),
             datagrams: true,
             listener_id,
@@ -448,8 +457,8 @@ impl SessionsService {
         let verdict = match seen.await {
             Ok((report, place)) => {
                 let verdict = judged(gate::judge(card, identity, &place, accepted, wish))?;
+                ready.place = Some(place);
                 ready.exit = report.ip();
-                ready.point = place.point;
                 // Datagrams that leave this computer past its VPN would show its real address.
                 ready.datagrams = if is_direct {
                     report.datagrams == DatagramCheck::Yes
@@ -501,7 +510,9 @@ impl SessionsService {
             closed_ports: parts.network.ports(),
             onion: ready.onion,
             point: ready
-                .point
+                .place
+                .as_ref()
+                .and_then(|place| place.point)
                 .map(|point| hp_fingerprint::around(point, &ready.identity.seed)),
         };
         let prepared = tokio::task::spawn_blocking(move || {
@@ -538,6 +549,7 @@ impl SessionsService {
         id: ProfileId,
         browser: &Browser,
         entrance: &Entrance,
+        place: Option<&Place>,
         wishes: &Wishes,
     ) -> Result<(), LaunchProblem> {
         let internal = |e| {
@@ -551,6 +563,7 @@ impl SessionsService {
                 self.end(browser).await;
                 return Err(problem);
             }
+            () = self.stay_at(place, entrance) => None,
         };
         if by_itself.is_none() {
             self.set(id, SessionState::Closing { stuck: false });
@@ -571,6 +584,35 @@ impl SessionsService {
         match by_itself {
             None | Some(0) => Ok(()),
             Some(code) => Err(LaunchProblem::Crashed { code }),
+        }
+    }
+
+    /// Without a proxy sites see where this computer is. When its VPN breaks off, the pages wait
+    /// until it goes online from the same place again. Does not end.
+    async fn stay_at(&self, place: Option<&Place>, entrance: &Entrance) {
+        let parts = &self.inner.parts;
+        let seen_as = |place: &Place| {
+            let Place {
+                country,
+                time_zone,
+                network,
+                ..
+            } = place;
+            (country.clone(), time_zone.clone(), network.clone())
+        };
+        loop {
+            entrance.moved().await;
+            let (since, listener_id) = (parts.clock.now_ms(), entrance.record.listener_id);
+            let now = match parts.checks.exit_since(since, listener_id).await {
+                Ok(report) => gate::place_of(&report, &parts.places).await,
+                Err(problem) => Err(problem),
+            };
+            if let (Some(place), Ok(now)) = (place, now)
+                && seen_as(place) == seen_as(&now)
+            {
+                entrance.reopen();
+            }
+            tokio::time::sleep(LOOKS_AGAIN_IN).await;
         }
     }
 

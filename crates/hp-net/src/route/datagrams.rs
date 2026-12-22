@@ -73,6 +73,7 @@ impl Datagrams {
     /// Sends `data` to `target`. A datagram that cannot be sent is lost, as datagrams are.
     pub async fn send(&mut self, target: &Target, data: &[u8]) {
         let sent = match self {
+            Self::Direct { dialer, .. } if dialer.is_gone() => Ok(()),
             Self::Direct { dialer, four, six } => {
                 let found = dial::addresses(&**dialer, &target.host, policy::allows_address).await;
                 let socket = |ip: &IpAddr| {

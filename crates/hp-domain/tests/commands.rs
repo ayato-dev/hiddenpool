@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::collections::BTreeSet;
 
 use hp_domain::ErrorCode;

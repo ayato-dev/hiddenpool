@@ -39,6 +39,8 @@ pub enum ErrorCode {
     VaultLocked,
     /// Pages are there only while the profile is open.
     ProfileNotRunning,
+    /// It has been shown out.
+    AgentNotFound,
     /// It was opened in the usual mode, without a channel for agents.
     ProfileNotManaged,
     ProfileWithPerson,
@@ -76,6 +78,7 @@ impl ErrorCode {
             Self::ExtensionNotFound => "EXTENSION_NOT_FOUND",
             Self::VaultLocked => "VAULT_LOCKED",
             Self::ProfileNotRunning => "PROFILE_NOT_RUNNING",
+            Self::AgentNotFound => "AGENT_NOT_FOUND",
             Self::ProfileNotManaged => "PROFILE_NOT_MANAGED",
             Self::ProfileWithPerson => "PROFILE_WITH_PERSON",
             Self::ProfileWithOtherAgent => "PROFILE_WITH_OTHER_AGENT",

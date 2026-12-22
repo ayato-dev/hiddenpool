@@ -6,7 +6,7 @@
 )]
 
 use gpui_kit::TestAppContext;
-use hp_domain::command::fingerprints::{FingerprintGet, FingerprintRestore};
+use hp_domain::command::fingerprints::{FingerprintGet, FingerprintRestore, FingerprintUpdate};
 use hp_domain::command::profiles::{GroupCreate, ProfileTrash, StageCreate};
 use hp_domain::profile::{GroupName, LabelColor, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
@@ -286,4 +286,30 @@ fn the_list_stands_in_the_wanted_order_and_shows_what_is_wanted(cx: &mut TestApp
     });
     page.settle();
     assert_eq!(page.shown(), ["A"]);
+}
+
+#[gpui_kit::test]
+fn a_place_of_the_person_can_be_given_back(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let id = page.lists().profiles[0].id;
+    let edit = serde_json::json!({ "profile_id": id, "time_zone": "Asia/Tokyo" });
+    let edit: FingerprintUpdate = serde_json::from_value(edit).unwrap();
+    assert!(page.ask(edit).identity.has_own_place);
+    page.window.update(|_, cx| {
+        Ui::global(cx)
+            .fingerprint_open
+            .clone()
+            .update(cx, |open, _| *open = true);
+    });
+    page.press("home");
+    page.press("enter");
+    // Tall enough for the whole panel.
+    page.window
+        .simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(1600.)));
+    page.settle();
+    page.click("fingerprint-follow");
+    let shown = page.ask(FingerprintGet { profile_id: id });
+    assert!(!shown.identity.has_own_place);
+    assert_eq!(shown.history.len(), 2);
 }

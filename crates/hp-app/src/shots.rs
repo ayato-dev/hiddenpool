@@ -21,9 +21,11 @@ use crate::ui::{self, Start, StartupNotes};
 const FRAMES: u8 = 6;
 const FRAME: Duration = Duration::from_millis(60);
 
-/// Writes one PNG for each scene, theme and language into `folder`. `data` is an empty folder
+/// Writes one PNG for each scene, theme and language into `folder`; only the scenes with
+/// `wanted` in their names. `data` is an empty folder
 /// for the core.
-pub fn take(folder: &Path, data: &Path, size: (u16, u16)) -> anyhow::Result<()> {
+pub fn take(folder: &Path, data: &Path, size: (u16, u16), wanted: &str) -> anyhow::Result<()> {
+    let wanted = wanted.to_owned();
     std::fs::create_dir_all(folder)?;
     let settings_path = data.join("settings.toml");
     let env = AppEnv {
@@ -62,7 +64,7 @@ pub fn take(folder: &Path, data: &Path, size: (u16, u16)) -> anyhow::Result<()> 
     let folder = folder.to_path_buf();
     ui::run_and(start, move |cx| {
         cx.spawn(async move |cx| {
-            if let Err(e) = shoot_all(&folder, size, cx).await {
+            if let Err(e) = shoot_all(&folder, size, &wanted, cx).await {
                 crate::output::err(&format!("{e:#}"));
             }
             cx.update(ui::quit);
@@ -145,14 +147,19 @@ async fn settle(cx: &mut AsyncApp) {
     }
 }
 
-async fn shoot_all(folder: &Path, size: (u16, u16), cx: &mut AsyncApp) -> anyhow::Result<()> {
+async fn shoot_all(
+    folder: &Path,
+    size: (u16, u16),
+    wanted: &str,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
     let (width, height) = size;
     cx.update(stage::open_window).await?;
     cx.update(|cx| stage::resize(width.into(), height.into(), cx));
     for (theme, theme_name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
         for (language, language_name) in [(Language::Ru, "ru"), (Language::En, "en")] {
             cx.update(|cx| stage::choose(theme, language, cx));
-            for scene in Scene::all() {
+            for scene in Scene::all().filter(|scene| scene.name().contains(wanted)) {
                 cx.update(|cx| stage::show(scene, cx));
                 settle(cx).await;
                 let scene = scene.name();

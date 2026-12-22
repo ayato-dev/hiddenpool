@@ -9,6 +9,7 @@ use gpui_kit::{
 };
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::command::sessions::ProfileLaunch;
+use hp_domain::identity::{ComputerChange, Os, ScreenSize};
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
@@ -193,6 +194,96 @@ pub fn question_of(state: Option<&SessionState>) -> Option<&GeoQuestion> {
         Some(SessionState::Failed(LaunchProblem::Geo(question))) => Some(question),
         _ => None,
     }
+}
+
+/// Asks about whatever has kept these profiles from opening.
+pub fn ask(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
+    let lists = entries::lists(cx);
+    let has_changed = |id: &ProfileId| changes_of(lists.session(*id)).is_some();
+    let changed: Vec<ProfileId> = ids.iter().copied().filter(has_changed).collect();
+    if changed.is_empty() {
+        ask_about_place(ids, window, cx);
+    } else {
+        ask_about_computer(changed, window, cx);
+    }
+}
+
+/// Whether the profile waits for a word of the person.
+pub fn is_asked(state: Option<&SessionState>) -> bool {
+    question_of(state).is_some() || changes_of(state).is_some()
+}
+
+fn changes_of(state: Option<&SessionState>) -> Option<&Vec<ComputerChange>> {
+    match state {
+        Some(SessionState::Failed(LaunchProblem::Computer { changes })) => Some(changes),
+        _ => None,
+    }
+}
+
+/// What the fingerprint promises and this computer does not have: sites would find out.
+fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let changes = match ids[..] {
+            [id] => changes_of(entries::lists(cx).session(id)).cloned(),
+            _ => None,
+        };
+        let rows: Vec<_> = changes
+            .iter()
+            .flatten()
+            .map(|change| change_row(change, cx))
+            .collect();
+        let ids = ids.clone();
+        let fit = Action::new(
+            "gate-fit-computer",
+            i18n::text("gate.place.fit", cx),
+            ActionLook::Main,
+            move |window, cx| {
+                window.close_dialog(cx);
+                let request = ProfileLaunch {
+                    profile_ids: ids.clone(),
+                    on_geo_mismatch: OnMismatch::Ask,
+                    on_computer_change: OnMismatch::Fit,
+                    allow_direct: true,
+                };
+                send(request, cx, |_, _, _| {});
+            },
+        );
+        let title = i18n::text("gate.computer.title", cx);
+        dialog::titled(dialog, title, px(600.), cx).child(
+            div()
+                .child(text(i18n::text("gate.computer.text", cx), cx))
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(tokens(cx).line.cell)
+                        .children(rows),
+                )
+                .child(answers(vec![cancel(cx), fit.into_any_element()], cx)),
+        )
+    });
+}
+
+fn change_row(change: &ComputerChange, cx: &App) -> AnyElement {
+    let (key, own, wanted) = match change {
+        ComputerChange::Cores { own, real } => ("cpu", own.to_string(), real.to_string()),
+        ComputerChange::Screen { own, real } => {
+            let size = |screen: &ScreenSize| format!("{} × {}", screen.width, screen.height);
+            ("screen", size(own), size(real))
+        }
+        ComputerChange::System { own, real } => {
+            let name = |os: &Os| format!("Windows {}", os.version);
+            ("system", name(own), name(real))
+        }
+    };
+    let values = [("own", &*own), ("wanted", &*wanted)];
+    let text = i18n::locale(cx).fill("gate.place.change", &values);
+    let name = i18n::text(&format!("profiles.fingerprint.{key}"), cx);
+    FormRow::new(name)
+        .child(Value::new(SharedString::from(text)))
+        .into_any_element()
 }
 
 /// Asks what to do with profiles whose fingerprint tells of another place.

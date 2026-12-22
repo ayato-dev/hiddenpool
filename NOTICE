@@ -1,0 +1,27 @@
+HiddenPool
+Copyright 2026 HiddenPool contributors
+
+HiddenPool is offered under the MIT license or the Apache License 2.0, as you like. The texts are
+in LICENSE-MIT and LICENSE-APACHE. The licenses of the libraries inside the program are in
+THIRD_PARTY_LICENSES.txt.
+
+Inside the program, besides libraries:
+
+- The typeface Onest, copyright 2021 The Onest Project Authors, SIL Open Font License 1.1.
+- The borders of time zones, made from OpenStreetMap, copyright OpenStreetMap contributors, Open
+  Database License 1.0: https://www.openstreetmap.org/copyright
+- smoltcp with two repairs, 0BSD: https://github.com/smoltcp-rs/smoltcp
+
+Downloaded when they are needed, each from its author and under its own license:
+
+- AliasMode, a browser made from Chromium, GNU General Public License 3.0:
+  https://github.com/aliasmode/aliasmode-chromium
+- Camoucat, a browser made from Firefox, Mozilla Public License 2.0:
+  https://github.com/daijro/camoufox
+- Xray-core, Mozilla Public License 2.0: https://github.com/XTLS/Xray-core
+- Tor, BSD 3-Clause, and lyrebird, BSD 2-Clause: https://www.torproject.org
+- IP to City Lite and IP to ASN Lite by DB-IP, Creative Commons Attribution 4.0:
+  https://db-ip.com
+
+Chromium, Firefox, Tor, Xray and other names belong to their owners. HiddenPool is not connected
+with them.

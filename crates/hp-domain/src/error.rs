@@ -20,6 +20,8 @@ pub enum ErrorCode {
     StorageError,
     DiskFull,
     ConfirmationRequired,
+    /// An agent wants more than the person lets it.
+    NotAllowed,
     AppNotRunning,
     ProfileNotFound,
     ProfileInTrash,
@@ -64,6 +66,7 @@ impl ErrorCode {
             Self::StorageError => "STORAGE_ERROR",
             Self::DiskFull => "DISK_FULL",
             Self::ConfirmationRequired => "CONFIRMATION_REQUIRED",
+            Self::NotAllowed => "NOT_ALLOWED",
             Self::AppNotRunning => "APP_NOT_RUNNING",
             Self::ProfileNotFound => "PROFILE_NOT_FOUND",
             Self::ProfileInTrash => "PROFILE_IN_TRASH",

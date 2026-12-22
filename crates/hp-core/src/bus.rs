@@ -6,13 +6,11 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use hp_crypto::password::Effort;
-use hp_domain::Clock;
 use hp_domain::command::app::{AppAutostartSet, AppQuit};
 use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EnginePause, EngineRemove,
 };
 use hp_domain::command::fingerprints::FingerprintOutput;
-use hp_domain::command::pages::{ProfileHandOver, ProfileTake, ProfileWaitForPerson, TabList};
 use hp_domain::command::profiles::{
     Changed, GroupCreate, ProfilesOutput, StageCreate, StageDelete, TagRename,
 };
@@ -31,6 +29,7 @@ use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
 use hp_domain::profile::LaunchMode;
+use hp_domain::{AgentId, Clock};
 use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages, TOOLS};
 use hp_extensions::store::Stores;
 use hp_platform::keychain::Keychain;
@@ -40,6 +39,7 @@ use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
 
+use crate::agents::AgentsService;
 use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
@@ -47,7 +47,7 @@ use crate::error::{CoreError, command_error, page_error};
 use crate::extensions::ExtensionsService;
 use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
-use crate::pages::{PagesError, patience};
+use crate::pages::{PagesError, Task, patience};
 use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
@@ -243,6 +243,7 @@ pub async fn quit(bus: &dyn CommandBus, shutdown: &ShutdownSignal, caller: Calle
 }
 
 struct Inner {
+    agents: AgentsService,
     tools: ToolsService,
     subscriptions: SubscriptionsService,
     extensions: ExtensionsService,
@@ -273,6 +274,15 @@ struct Inner {
 #[derive(Clone)]
 pub struct Core {
     inner: Arc<Inner>,
+}
+
+/// For those the core itself keeps: they must not keep it.
+pub(crate) struct WeakCore(Weak<Inner>);
+
+impl WeakCore {
+    pub fn upgrade(&self) -> Option<Core> {
+        self.0.upgrade().map(|inner| Core { inner })
+    }
 }
 
 impl std::fmt::Debug for Core {
@@ -313,8 +323,8 @@ fn gate(
         // The interface confirms before it calls; the core does not ask twice.
         Caller::Ui | Caller::System => true,
         Caller::Cli => confirmed,
-        // MCP approval arrives in M8; until then a dangerous command is refused.
-        Caller::Mcp { .. } => false,
+        // Whoever lets agents in has asked the person already (`AgentsService`).
+        Caller::Mcp { .. } => confirmed,
     };
     if meta.dangerous && !may_proceed {
         return Err(CommandError::new(
@@ -339,11 +349,18 @@ where
     done(&work.await.map_err(|e| command_error(&e))?)
 }
 
-/// The answer of a page.
-async fn paged<T: Serialize>(
-    work: impl Future<Output = Result<T, PagesError>>,
-) -> Result<Reply, CommandError> {
-    done(&work.await.map_err(|error| page_error(&error))?)
+/// The answer of a page. The work is made and kept apart from the other commands: all of them
+/// together would not fit into the stack of a thread.
+async fn paged<P, T, W>(
+    pages: Result<P, PagesError>,
+    work: impl FnOnce(P) -> W,
+) -> Result<Reply, CommandError>
+where
+    T: Serialize,
+    W: Future<Output = Result<T, PagesError>>,
+{
+    let done_with = async { Box::pin(work(pages?)).await };
+    done(&done_with.await.map_err(|error| page_error(&error))?)
 }
 
 async fn counted<E>(work: impl Future<Output = Result<usize, E>>) -> Result<Changed, E> {
@@ -409,6 +426,14 @@ impl Core {
         let sid = hp_platform::instance::current_user_sid()?;
         let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
         let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
+        let clock = Arc::clone(&deps.clock);
+        let agents = AgentsService::new(
+            deps.store.clone(),
+            clock,
+            events.clone(),
+            &deps.env,
+            &instance,
+        );
         let seal_vault = vault.clone();
         let routes = RoutesService::new(
             deps.store.clone(),
@@ -515,6 +540,7 @@ impl Core {
         sessions.seal_what_is_left();
         let core = Self {
             inner: Arc::new(Inner {
+                agents,
                 engines: EnginesService::new(deps.store.clone(), packages),
                 sessions,
                 network,
@@ -542,6 +568,10 @@ impl Core {
             }),
         };
         tokio::spawn(keep_trash_tidy(Arc::downgrade(&core.inner)));
+        let agents = core.inner.agents.clone();
+        agents.serve(WeakCore(Arc::downgrade(&core.inner)));
+        let settings = core.inner.settings.clone();
+        tokio::spawn(async move { agents.follow(&settings.view().await.db).await });
         // What was on its way when the program ended the last time.
         core.bring_programs();
         core.tidy_ways();
@@ -658,6 +688,7 @@ impl Core {
         let routes = &self.inner.routes;
         let subscriptions = &self.inner.subscriptions;
         let extensions = &self.inner.extensions;
+        let agents = &self.inner.agents;
         let closed = |ids: &[_]| {
             let closed = sessions.make_sure_closed(ids);
             closed.map_err(|e| command_error(&e))
@@ -716,77 +747,151 @@ impl Core {
                 sessions.stop(&request.profile_ids, request.force);
                 done(&Ack {})
             }
-            Command::TabList(TabList { profile_id }) => {
-                paged(async { at(profile_id)?.tabs().await }).await
+            Command::TabList(request) => {
+                paged(
+                    at(request.profile_id),
+                    |task| async move { task.tabs().await },
+                )
+                .await
             }
             Command::TabOpen(request) => {
-                paged(async { at(request.profile_id)?.open_tab(request).await }).await
+                paged(at(request.profile_id), |task| async move {
+                    task.open_tab(request).await
+                })
+                .await
             }
             Command::TabActivate(request) => {
-                paged(async { at(request.profile_id)?.activate_tab(request).await }).await
+                paged(at(request.profile_id), |task| async move {
+                    task.activate_tab(request).await
+                })
+                .await
             }
             Command::TabClose(request) => {
-                paged(async { at(request.profile_id)?.close_tab(request).await }).await
+                paged(at(request.profile_id), |task| async move {
+                    task.close_tab(request).await
+                })
+                .await
             }
             Command::PageNavigate(request) => {
-                paged(async { at(request.place.profile_id)?.navigate(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.navigate(request).await
+                })
+                .await
             }
             Command::PageGo(request) => {
-                paged(async { at(request.place.profile_id)?.go(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.go(request).await
+                })
+                .await
             }
             Command::PageSnapshot(request) => {
-                paged(async { at(request.place.profile_id)?.snapshot(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.snapshot(request).await
+                })
+                .await
             }
             Command::PageText(request) => {
-                paged(async { at(request.place.profile_id)?.text(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.text(request).await
+                })
+                .await
             }
             Command::PageScreenshot(request) => {
-                paged(async { at(request.place.profile_id)?.picture(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.picture(request).await
+                })
+                .await
             }
             Command::PageClick(request) => {
-                paged(async { at(request.place.profile_id)?.click(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.click(request).await
+                })
+                .await
             }
             Command::PageType(request) => {
-                paged(async { at(request.place.profile_id)?.write_text(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.write_text(request).await
+                })
+                .await
             }
             Command::PagePressKey(request) => {
-                paged(async { at(request.place.profile_id)?.press(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.press(request).await
+                })
+                .await
             }
             Command::PageSelect(request) => {
-                paged(async { at(request.place.profile_id)?.select(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.select(request).await
+                })
+                .await
             }
             Command::PageHover(request) => {
-                paged(async { at(request.place.profile_id)?.hover(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.hover(request).await
+                })
+                .await
             }
             Command::PageScroll(request) => {
-                paged(async { at(request.place.profile_id)?.scroll(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.scroll(request).await
+                })
+                .await
             }
             Command::PageDrag(request) => {
-                paged(async { at(request.place.profile_id)?.drag(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.drag(request).await
+                })
+                .await
             }
             Command::PageWaitFor(request) => {
-                paged(async { at(request.place.profile_id)?.wait_for(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.wait_for(request).await
+                })
+                .await
             }
             Command::PageEvaluate(request) => {
-                paged(async { at(request.place.profile_id)?.evaluate(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.evaluate(request).await
+                })
+                .await
             }
             Command::DialogRespond(request) => {
-                paged(async { at(request.place.profile_id)?.respond(request).await }).await
+                paged(at(request.place.profile_id), |task| async move {
+                    task.respond(request).await
+                })
+                .await
             }
-            Command::ProfileHandOver(ProfileHandOver { profile_id, reason }) => {
-                paged(async { at(profile_id)?.hand_over(reason).await }).await
+            Command::AgentList(_) => answer(agents.list()).await,
+            Command::AgentCreate(request) => answer(agents.create(request)).await,
+            Command::AgentUpdate(request) => answer(agents.update(request)).await,
+            Command::AgentRenew(request) => answer(agents.renew(request.agent_id)).await,
+            Command::AgentDelete(request) => {
+                let deleted = agents.delete(request.agent_id);
+                answer(async { deleted.await.map(|()| Ack {}) }).await
             }
-            Command::ProfileWaitForPerson(ProfileWaitForPerson {
-                profile_id,
-                timeout_s,
-            }) => {
-                let patience = patience(timeout_s);
-                paged(async { Ok(at(profile_id)?.pages.until_given_back(patience).await) }).await
+            Command::AgentAnswer(request) => {
+                let answered = agents.answer(request);
+                answer(async { answered.await.map(|()| Ack {}) }).await
             }
-            Command::ProfileTake(ProfileTake {
-                profile_id,
-                is_taken,
-            }) => paged(async { sessions.take_pages(profile_id, is_taken) }).await,
+            Command::AgentJournal(request) => answer(agents.journal(request)).await,
+            Command::AgentJournalClear(_) => {
+                answer(async { agents.clear_journal().await.map(|()| Ack {}) }).await
+            }
+            Command::ProfileHandOver(request) => {
+                let over = |task: Task<_>| async move { task.hand_over(request.reason).await };
+                paged(at(request.profile_id), over).await
+            }
+            Command::ProfileWaitForPerson(request) => {
+                let patience = patience(request.timeout_s);
+                let waits =
+                    |task: Task<_>| async move { Ok(task.pages.until_given_back(patience).await) };
+                paged(at(request.profile_id), waits).await
+            }
+            Command::ProfileTake(request) => {
+                let taken = sessions.take_pages(request.profile_id, request.is_taken);
+                done(&taken.map_err(|error| page_error(&error))?)
+            }
             Command::ProfileGet(request) => answer(store.profiles().get(request.profile_id)).await,
             Command::ProfileDataSize(request) => {
                 answer(profiles.data_size(request.profile_ids)).await
@@ -1123,6 +1228,7 @@ impl Core {
             detail: ProgressDetail::None,
         };
         self.inner.registry.progress(report(0.0)).await;
+        self.inner.agents.wind_up().await;
         self.inner.sessions.wind_up().await;
         self.inner.network.wind_up().await;
         let outcome = match self.inner.store.clone().close().await {
@@ -1158,6 +1264,7 @@ impl Core {
                 if view.db.network_app_route != before.db.network_app_route {
                     self.inner.way_out.leave();
                 }
+                self.inner.agents.follow(&view.db).await;
                 self.publish(CoreEvent::SettingsChanged {
                     revision: view.revision,
                 });
@@ -1173,6 +1280,38 @@ impl Core {
                 Err(command_error(&e))
             }
         }
+    }
+
+    /// Does a command of the program itself.
+    pub(crate) async fn dispatch_ours(&self, command: Command) -> Result<Reply, CommandError> {
+        let envelope = Envelope {
+            request_id: RequestId::new(),
+            caller: Caller::System,
+            command,
+            confirmed: true,
+        };
+        self.dispatch(envelope).await
+    }
+
+    /// The site of the page a command is for.
+    pub(crate) fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
+        let name = command.name().as_str();
+        if !["page_", "dialog_"]
+            .iter()
+            .any(|part| name.starts_with(part))
+        {
+            return None;
+        }
+        let params = command.params();
+        let id = params["profile_id"].as_str()?.parse().ok()?;
+        let tab = params["tab_id"].as_str().and_then(|tab| tab.parse().ok());
+        let task = self.inner.sessions.pages(id, caller).ok()?;
+        task.pages.site(&task.worker, tab)
+    }
+
+    pub(crate) fn dismiss_agents(&self, agent: Option<AgentId>) {
+        let key = agent.map(|agent| agent.to_string());
+        self.inner.sessions.dismiss_agents(key.as_deref());
     }
 
     pub(crate) fn publish(&self, event: CoreEvent) {
@@ -1242,7 +1381,8 @@ mod tests {
         assert!(gate(meta, NAME, &Caller::Cli, true).is_ok());
         assert!(gate(meta, NAME, &Caller::Ui, false).is_ok());
         assert!(gate(meta, NAME, &Caller::System, false).is_ok());
-        assert!(gate(meta, NAME, &mcp(), true).is_err());
+        assert!(gate(meta, NAME, &mcp(), true).is_ok());
+        assert!(gate(meta, NAME, &mcp(), false).is_err());
     }
 
     #[test]

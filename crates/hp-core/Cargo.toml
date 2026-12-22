@@ -25,6 +25,7 @@ hp-engines = { workspace = true }
 hp-extensions = { workspace = true }
 hp-fingerprint = { workspace = true }
 hp-ipc = { workspace = true }
+hp-mcp = { workspace = true }
 # only for the made-up browser, which is a network process as well
 hp-net = { workspace = true, optional = true }
 hp-platform = { workspace = true }
@@ -44,6 +45,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 flate2 = { workspace = true }
 hp-net = { workspace = true, features = ["test-support"] }
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 tracing-subscriber = { workspace = true }

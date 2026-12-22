@@ -50,6 +50,9 @@ pub enum DirectPolicy {
 pub struct Settings {
     #[serde(rename = "mcp.enabled")]
     pub mcp_enabled: bool,
+    /// Where agents with an address of ours come in. Their settings know it by heart.
+    #[serde(rename = "mcp.port")]
+    pub mcp_port: u16,
     #[serde(rename = "launch.direct_policy")]
     pub launch_direct_policy: DirectPolicy,
     /// The proxy the program itself downloads through; `None` means straight.
@@ -76,6 +79,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mcp_enabled: false,
+            mcp_port: 47811,
             launch_direct_policy: DirectPolicy::Ask,
             network_app_route: None,
             trash_retention_days: Some(30),

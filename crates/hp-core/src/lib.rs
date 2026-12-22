@@ -1,5 +1,7 @@
 //! The application core: the command bus pipeline, operations and the settings service.
 
+#[cfg(windows)]
+mod agents;
 mod app_env;
 mod bus;
 #[cfg(windows)]

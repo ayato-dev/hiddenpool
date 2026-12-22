@@ -8,6 +8,7 @@ mod close_question;
 mod confirm;
 mod core_link;
 mod engines;
+mod extensions;
 mod format;
 mod i18n;
 mod palette;
@@ -28,6 +29,7 @@ pub(crate) mod stage;
 mod testing;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
+mod tick;
 mod tray;
 mod window;
 
@@ -45,6 +47,7 @@ use tokio::sync::mpsc;
 
 use crate::ui::core_link::CoreLink;
 use crate::ui::engines::EnginesStore;
+use crate::ui::extensions::ExtensionsStore;
 use crate::ui::profiles::ProfilesStore;
 use crate::ui::proxies::ProxiesStore;
 use crate::ui::section::Section;
@@ -95,6 +98,7 @@ struct Ui {
     profiles: Entity<ProfilesStore>,
     engines: Entity<EnginesStore>,
     proxies: Entity<ProxiesStore>,
+    extensions: Entity<ExtensionsStore>,
     /// A search another page wants the page of the profiles to do.
     wanted_profiles: Entity<Option<String>>,
     /// The section on screen. It outlives the window, which is closed while the program works
@@ -149,12 +153,14 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     let profiles = cx.new(|cx| ProfilesStore::new(core.clone(), cx));
     let engines = cx.new(|cx| EnginesStore::new(core.clone(), cx));
     let proxies = cx.new(|cx| ProxiesStore::new(core.clone(), cx));
+    let extensions = cx.new(|cx| ExtensionsStore::new(core.clone(), cx));
     let ui = Ui {
         core,
         settings,
         profiles,
         engines,
         proxies,
+        extensions,
         wanted_profiles: cx.new(|_| None),
         section: cx.new(|_| Section::Profiles),
         settings_part: cx.new(|_| Part::Look),

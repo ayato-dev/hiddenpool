@@ -48,9 +48,11 @@ pub fn button(state: Option<&SessionState>) -> Button {
         Some(SessionState::Failed(LaunchProblem::NotInstalled | LaunchProblem::Damaged)) => {
             (Press::GetBrowser, Icon::Download, "profiles.get_browser")
         }
-        Some(SessionState::Failed(LaunchProblem::Geo(_) | LaunchProblem::Computer { .. })) => {
-            (Press::Decide, Icon::Alert, "profiles.decide")
-        }
+        Some(SessionState::Failed(
+            LaunchProblem::Geo(_)
+            | LaunchProblem::Computer { .. }
+            | LaunchProblem::ForeignExtensions { .. },
+        )) => (Press::Decide, Icon::Alert, "profiles.decide"),
         None | Some(SessionState::Failed(_)) => (Press::Open, Icon::Play, "profiles.launch"),
     };
     Button { press, icon, label }

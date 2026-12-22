@@ -221,6 +221,7 @@ pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries
         }
         entries.extend([
             work("proxies.give", Work::GiveProxy),
+            work("section.extensions", Work::Extensions),
             MenuEntry::menu(i18n::text("profiles.to_group", cx), set_group),
             MenuEntry::menu(i18n::text("profiles.to_stage", cx), set_stage),
             MenuEntry::menu(i18n::text("profiles.tags", cx), tags(&screen, ids.clone())),

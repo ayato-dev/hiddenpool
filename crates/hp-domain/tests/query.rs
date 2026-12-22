@@ -27,6 +27,7 @@ fn card() -> ProfileCard {
         engine: EngineId::ALIASMODE,
         engine_version: "159.0.8154.34-aliasmode.1".to_owned(),
         route_id: hp_domain::RouteId::DIRECT,
+        extensions: hp_domain::extension::Chosen::default(),
         kind: ProfileKind::Persistent,
         launch_mode: LaunchMode::Normal,
         skip_direct_prompt: false,
@@ -46,6 +47,7 @@ fn finds(query: &str) -> bool {
         group: Some("Магазины"),
         stage: None,
         route: Some("Берлин 1"),
+        extensions: &["uBlock Origin", "MetaMask"],
         state: RunState::Running,
     };
     ProfileQuery::parse(query).unwrap().matches(&subject, NOW)
@@ -78,6 +80,9 @@ fn words_and_fields_find_the_profile() {
         "proxy:берлин",
         "прокси:\"=Берлин 1\"",
         "proxy:any",
+        "ext:ublock",
+        "расширение:\"=uBlock Origin\"",
+        "ext:any",
         "pinned:yes",
         "закреплен:yes",
         "note:прогрет",
@@ -114,6 +119,9 @@ fn words_and_fields_leave_the_others_out() {
         "stage:any",
         "proxy:none",
         "proxy:варшава",
+        "ext:adblock",
+        "ext:none",
+        "metamask",
         "берлин",
         "pinned:no",
         "version:<159",
@@ -173,6 +181,7 @@ fn a_profile_that_never_ran_has_no_launch_date() {
         group: None,
         stage: None,
         route: None,
+        extensions: &[],
         state: RunState::Stopped,
     };
     let finds = |query: &str| ProfileQuery::parse(query).unwrap().matches(&subject, NOW);

@@ -224,6 +224,18 @@ fn installed_entries(version: &EngineVersion) -> Entries {
     })
 }
 
+/// The version of Chromium or Firefox inside. Without a `version` it is the one new profiles
+/// get.
+pub fn browser_version(engine: &EngineId, version: Option<&str>, cx: &App) -> Option<String> {
+    let versions = &Ui::global(cx).engines.read(cx).versions;
+    let mut of_engine = versions.iter().filter(|known| known.engine == *engine);
+    let wanted = of_engine.find(|known| match version {
+        Some(version) => known.version == version,
+        None => known.recommended,
+    });
+    wanted.map(|known| known.browser_version.clone())
+}
+
 pub fn explain(problem: InstallProblem, cx: &App) -> SharedString {
     let key = match problem {
         InstallProblem::Network => "engines.problem.network",

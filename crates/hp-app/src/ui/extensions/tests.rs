@@ -1,0 +1,186 @@
+//! The page of extensions as a person uses it.
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+use gpui_kit::TestAppContext;
+use hp_domain::command::extensions::{ExtensionAdd, ExtensionList};
+use hp_domain::extension::Chosen;
+use hp_domain::session::{LaunchProblem, SessionState};
+
+use crate::ui::profiles::opening;
+use crate::ui::section::Section;
+use crate::ui::testing::Page;
+use crate::ui::{Ui, extensions};
+
+/// An extension for this browser in a folder of the test.
+fn folder(root: &std::path::Path, name: &str, for_firefox: bool) -> String {
+    let version = if for_firefox { 2 } else { 3 };
+    write(
+        root,
+        name,
+        &serde_json::json!({ "manifest_version": version }),
+    )
+}
+
+fn write(root: &std::path::Path, name: &str, more: &serde_json::Value) -> String {
+    let folder = root.join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut manifest = serde_json::json!({ "name": name, "version": "1.0",
+        "permissions": ["cookies"] });
+    for (key, value) in more.as_object().unwrap() {
+        manifest[key] = value.clone();
+    }
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    folder.display().to_string()
+}
+
+fn chosen(page: &mut Page) -> Vec<Chosen> {
+    let lists = page.lists();
+    let mut cards: Vec<_> = lists.profiles.iter().collect();
+    cards.sort_by_key(|card| card.name.to_string());
+    cards
+        .into_iter()
+        .map(|card| card.extensions.clone())
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_person_adds_an_extension_and_gives_it_to_a_profile(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let root = tempfile::tempdir().unwrap();
+    page.go_to(Section::Extensions);
+    page.click("add-extension");
+    page.write(&folder(root.path(), "Notes", false));
+    page.press("enter");
+    // Its panel is open, and the yellow button gives it away.
+    page.click("extension-give");
+    assert!(page.has_dialog());
+    page.write("Shop");
+    page.press("down");
+    page.press("enter");
+    assert!(!page.has_dialog());
+    let all = page.ask(ExtensionList {}).extensions;
+    assert_eq!(all.len(), 1);
+    assert_eq!(chosen(&mut page)[0].added, [all[0].id]);
+
+    // The panel leads to the profiles that have it, and only to them.
+    page.create("Other", 1);
+    page.click("extension-profiles");
+    assert_eq!(page.shown(), ["Shop"]);
+}
+
+#[gpui_kit::test]
+fn ticks_at_a_profile_count_at_once(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let root = tempfile::tempdir().unwrap();
+    for (name, for_firefox) in [("Notes", false), ("Fox", true)] {
+        page.ask(ExtensionAdd {
+            source: folder(root.path(), name, for_firefox),
+        });
+    }
+    page.settle();
+    let all = page.ask(ExtensionList {}).extensions;
+    let find = |name: &str| {
+        let found = all.iter().find(|card| card.description.name.first == name);
+        found.unwrap().id
+    };
+    let profile = page.lists().profiles[0].clone();
+    page.window.update(|window, cx| {
+        extensions::for_profiles(vec![profile.id], window, cx);
+        let shown = Ui::global(cx).extensions.read(cx).cards().len();
+        assert_eq!(shown, 2);
+    });
+    page.settle();
+    // Only what its browser can take is offered.
+    let (ours, other) = if hp_domain::extension::Family::of(&profile.engine)
+        == hp_domain::extension::Family::Chromium
+    {
+        (find("Notes"), find("Fox"))
+    } else {
+        (find("Fox"), find("Notes"))
+    };
+    let line = |id| &*format!("tick-{id}").leak();
+    assert!(page.window.debug_bounds(line(other)).is_none());
+    page.click(line(ours));
+    assert_eq!(chosen(&mut page)[0].added, [ours]);
+    page.click(line(ours));
+    assert_eq!(chosen(&mut page)[0], Chosen::default());
+}
+
+#[gpui_kit::test]
+fn a_new_set_is_filled_at_once_and_brings_its_extensions_to_a_profile(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let root = tempfile::tempdir().unwrap();
+    page.ask(ExtensionAdd {
+        source: folder(root.path(), "Notes", false),
+    });
+    let notes = page.ask(ExtensionList {}).extensions[0].id;
+    page.go_to(Section::Extensions);
+    page.click("extension-sets-open");
+    page.write("Wallets");
+    page.press("enter");
+    assert!(page.has_dialog(), "an empty set asks what goes into it");
+    page.click(&*format!("tick-{notes}").leak());
+    page.click("ticks-done");
+    let sets = page.ask(ExtensionList {}).sets;
+    assert_eq!(sets[0].extensions, [notes]);
+
+    let id = page.lists().profiles[0].id;
+    page.window
+        .update(|window, cx| extensions::for_profiles(vec![id], window, cx));
+    page.settle();
+    page.click(&*format!("tick-set-{}", sets[0].id).leak());
+    let chosen = chosen(&mut page).remove(0);
+    assert_eq!(chosen.sets, [sets[0].id]);
+    assert_eq!(chosen.all(&sets), [notes]);
+}
+
+#[gpui_kit::test]
+fn an_extension_that_may_change_the_proxy_is_asked_about(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let id = page.lists().profiles[0].id;
+    let names = vec!["Switch".to_owned()];
+    page.window.update(|_, cx| {
+        let profiles = Ui::global(cx).profiles.clone();
+        let problem = LaunchProblem::ForeignExtensions { names };
+        profiles.update(cx, |profiles, cx| profiles.pretend_failed(problem, cx));
+        let button = opening::button(profiles.read(cx).lists().session(id));
+        opening::press(button.press, vec![id], cx);
+    });
+    page.window.run_until_parked();
+    page.click("confirm-yes");
+    // It goes on to open. There is no browser in this test, and that is as far as it gets.
+    let missing = SessionState::Failed(LaunchProblem::NotInstalled);
+    assert_eq!(page.lists().session(id), Some(&missing));
+}
+
+#[gpui_kit::test]
+fn an_extension_for_a_newer_browser_cannot_be_ticked(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let root = tempfile::tempdir().unwrap();
+    let future = serde_json::json!({ "manifest_version": 3, "minimum_chrome_version": "900" });
+    page.ask(ExtensionAdd {
+        source: write(root.path(), "Future", &future),
+    });
+    page.ask(ExtensionAdd {
+        source: folder(root.path(), "Notes", false),
+    });
+    let all = page.ask(ExtensionList {}).extensions;
+    let find = |name: &str| all.iter().find(|card| card.description.name.first == name);
+    let id = page.lists().profiles[0].id;
+    page.window
+        .update(|window, cx| extensions::for_profiles(vec![id], window, cx));
+    page.settle();
+    let line = |name: &str| &*format!("tick-{}", find(name).unwrap().id).leak();
+    page.click(line("Future"));
+    assert_eq!(chosen(&mut page)[0], Chosen::default());
+    // The keyboard ticks as well as the mouse: the first line that can be ticked is next.
+    page.click(line("Notes"));
+    page.press("space");
+    page.press("space");
+    assert_eq!(chosen(&mut page)[0].added, [find("Notes").unwrap().id]);
+}

@@ -21,6 +21,7 @@ use super::actions::{
     OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, SwitchTheme, keys_of,
 };
 use super::engines::EnginesScreen;
+use super::extensions::ExtensionsScreen;
 use super::profiles::ProfilesScreen;
 use super::proxies::ProxiesScreen;
 use super::section::Section;
@@ -38,6 +39,7 @@ pub struct Shell {
     profiles: Entity<ProfilesScreen>,
     engines: Entity<EnginesScreen>,
     proxies: Entity<ProxiesScreen>,
+    extensions: Entity<ExtensionsScreen>,
     /// Waits for the window to settle before its place is saved.
     settling: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -75,6 +77,7 @@ impl Shell {
             profiles: cx.new(|cx| ProfilesScreen::new(window, cx)),
             engines: cx.new(|cx| EnginesScreen::new(window, cx)),
             proxies: cx.new(|cx| ProxiesScreen::new(window, cx)),
+            extensions: cx.new(|cx| ExtensionsScreen::new(window, cx)),
             settling: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -92,11 +95,17 @@ impl Shell {
         &self.proxies
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn extensions(&self) -> &Entity<ExtensionsScreen> {
+        &self.extensions
+    }
+
     /// What has the focus when nothing else does.
     fn home(&self, cx: &App) -> FocusHandle {
         match *Ui::global(cx).section.read(cx) {
             Section::Profiles => self.profiles.read(cx).home().clone(),
             Section::Routes => self.proxies.read(cx).home().clone(),
+            Section::Extensions => self.extensions.read(cx).home().clone(),
             _ => self.page.clone(),
         }
     }
@@ -125,7 +134,11 @@ impl Shell {
                 let proxies = self.proxies.clone();
                 proxies.update(cx, |proxies, cx| proxies.focus_search(window, cx));
             }
-            Section::Extensions | Section::Engines | Section::Agents => {}
+            Section::Extensions => {
+                let extensions = self.extensions.clone();
+                extensions.update(cx, |extensions, cx| extensions.focus_search(window, cx));
+            }
+            Section::Engines | Section::Agents => {}
         }
     }
 
@@ -199,7 +212,7 @@ impl Shell {
             Section::Profiles => return self.profiles.clone().into_any_element(),
             Section::Engines => return self.engines.clone().into_any_element(),
             Section::Routes => return self.proxies.clone().into_any_element(),
-            Section::Extensions => "empty.extensions",
+            Section::Extensions => return self.extensions.clone().into_any_element(),
             Section::Agents => "empty.agents",
         };
         EmptyState::new(i18n::text(title, cx), i18n::text("empty.hint", cx)).into_any_element()

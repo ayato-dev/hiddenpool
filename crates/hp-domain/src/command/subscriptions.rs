@@ -61,7 +61,7 @@ request!(
 request!(
     SubscriptionAdd,
     "subscription_add",
-    CommandMeta::immediate(false),
+    CommandMeta::immediate(false).slow(),
     SubscriptionCard
 );
 request!(

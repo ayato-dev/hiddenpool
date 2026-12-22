@@ -42,7 +42,7 @@ pub struct ExtensionAdd {
     pub source: String,
 }
 
-request!(ExtensionAdd, "extension_add", WRITE, ExtensionCard);
+request!(ExtensionAdd, "extension_add", WRITE.slow(), ExtensionCard);
 
 /// The profiles lose them at their next start, together with their data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +67,7 @@ pub struct ExtensionUpdates {
 request!(
     ExtensionCheckUpdates,
     "extension_check_updates",
-    WRITE,
+    WRITE.slow(),
     ExtensionUpdates
 );
 

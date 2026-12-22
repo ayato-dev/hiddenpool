@@ -1,6 +1,7 @@
 //! Everything between the wish to open a profile and the start of its browser: whether it may
 //! open at all, what sites will see, and the files the browser reads.
 
+use std::ffi::OsStr;
 use std::fmt::Display;
 use std::fs::OpenOptions;
 use std::net::IpAddr;
@@ -344,13 +345,29 @@ impl Parts {
                 is_driven,
                 extensions: &extensions,
             };
-            Ok::<_, std::io::Error>((launch.prepare()?, launch.patience()))
+            let mut spec = launch.prepare()?;
+            if card.seal.is_some() {
+                keep_inside(&mut spec, &folder)?;
+            }
+            Ok::<_, std::io::Error>((spec, launch.patience()))
         });
         prepared.await.map_err(internal(id))?.map_err(|error| {
             tracing::error!(profile = %id, %error, "cannot write the files of a profile");
             LaunchProblem::Disk
         })
     }
+}
+
+/// What the browser throws down while it runs goes away with the rest of its open data.
+fn keep_inside(spec: &mut SpawnSpec, folder: &Path) -> std::io::Result<()> {
+    let place = folder.join("tmp");
+    std::fs::create_dir_all(&place)?;
+    let names = ["TMP", "TEMP"];
+    let is_ours = |name: &OsStr| names.iter().any(|ours| name.eq_ignore_ascii_case(ours));
+    spec.env.retain(|(name, _)| !is_ours(name));
+    let ours = names.map(|name| (name.into(), place.clone().into()));
+    spec.env.extend(ours);
+    Ok(())
 }
 
 /// Whether a browser we do not follow works with the data of the profile. It would take our

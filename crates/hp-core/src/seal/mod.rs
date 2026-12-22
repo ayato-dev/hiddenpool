@@ -282,8 +282,10 @@ impl SealService {
             return Ok(false);
         };
         let seals = self.inner.store.seals();
-        if locked(&self.inner.fresh).remove(&id) {
-            // The browser has not started after all.
+        let is_fresh = locked(&self.inner.fresh).remove(&id);
+        if is_fresh || !self.inner.folders.path(id).exists() {
+            // The browser has not started after all, or somebody has deleted its data. An empty
+            // archive must not take the place of the one that has them.
             let folders = self.inner.folders.clone();
             blocking(move || files::drop_open(&folders, id)).await?;
             self.stays_sealed(id).await;
@@ -399,11 +401,12 @@ impl SealService {
         let (envelope, unlocked) = with.new_key(id)?;
         let folders = self.inner.folders.clone();
         let found = files::find(&folders, id, row.generation, old.key.id);
-        if found.is_none() && !row.is_open && row.generation > 0 {
+        let is_there = folders.path(id).exists();
+        if found.is_none() && !is_there && row.generation > 0 {
             // There were data. An empty archive in their place would hide that they are gone.
             return Err(SealProblem::Missing);
         }
-        let written = match found.filter(|_| !row.is_open) {
+        let written = match found.filter(|_| !is_there) {
             // Open data are newer than their archive; a new profile has neither.
             None => {
                 let next = files::next(&folders, id, row.generation);

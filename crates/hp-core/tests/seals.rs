@@ -377,6 +377,24 @@ async fn a_profile_whose_proxy_is_gone_does_not_open() {
     ask(&shop.core, "profile_update", note).await;
 }
 
+/// Whoever deletes the open data does not delete the archive with them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_archive_never_takes_the_place_of_the_data() {
+    let shop = Shop::sealed().await;
+    for name in ["profile_lock", "profile_password"] {
+        // The database says that the data lie open, and there are none.
+        let seals = shop.core.store.seals();
+        seals.opens(shop.card.id, None).await.unwrap();
+        shop.ask(name, json!({ "old": PASSWORD, "new": PASSWORD }))
+            .await;
+        shop.is_closed().await;
+        shop.unlock(PASSWORD).await;
+        shop.open().await;
+        assert_eq!(shop.kept("Cookies").unwrap(), b"cookies", "{name}");
+        shop.close().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_left_of_a_deleted_profile() {
     let shop = Shop::sealed().await;

@@ -1,7 +1,7 @@
 //! Fingerprints of profiles and those they had before.
 
 use hp_domain::identity::{
-    Geo, IDENTITY_SCHEMA, Identity, MAX_HISTORY, ReplaceReason, ReplacedIdentity,
+    Geo, IDENTITY_SCHEMA, Identity, MAX_HISTORY, ReplaceReason, ReplacedIdentity, SelfCheck,
 };
 use hp_domain::{HistoryId, ProfileId};
 use rusqlite::{Connection, OptionalExtension as _};
@@ -25,7 +25,7 @@ pub(super) fn write(
          ON CONFLICT(profile_id) DO UPDATE SET seed = excluded.seed, \
          data_version = excluded.data_version, schema = excluded.schema, \
          payload = excluded.payload, created_at = excluded.created_at, \
-         updated_at = excluded.updated_at",
+         updated_at = excluded.updated_at, checked = NULL",
     )?
     .execute((
         profile.to_string(),
@@ -116,6 +116,40 @@ impl IdentitiesRepo {
     ) -> Result<(Identity, Vec<ReplacedIdentity>), StoreError> {
         self.store
             .read(move |conn| Ok((read(conn, profile)?, history(conn, profile)?)))
+            .await
+    }
+
+    /// What a page saw of the present identity last.
+    pub async fn last_check(&self, profile: ProfileId) -> Result<Option<SelfCheck>, StoreError> {
+        self.store
+            .read(move |conn| {
+                let check: Option<String> = conn
+                    .prepare_cached("SELECT checked FROM identity WHERE profile_id = ?1")?
+                    .query_row([profile.to_string()], |row| row.get(0))
+                    .optional()?
+                    .flatten();
+                Ok(check
+                    .map(|check| serde_json::from_str(&check))
+                    .transpose()?)
+            })
+            .await
+    }
+
+    /// Keeps what a page saw of `identity`, unless the profile has another one by now.
+    pub async fn note_check(
+        &self,
+        profile: ProfileId,
+        identity: Identity,
+        check: SelfCheck,
+    ) -> Result<(), StoreError> {
+        self.store
+            .write(move |conn| {
+                if read(conn, profile)? == identity {
+                    conn.prepare_cached("UPDATE identity SET checked = ?2 WHERE profile_id = ?1")?
+                        .execute((profile.to_string(), serde_json::to_string(&check)?))?;
+                }
+                Ok(((), changed([profile])))
+            })
             .await
     }
 

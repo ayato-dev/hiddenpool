@@ -17,6 +17,7 @@ test-support = ["dep:hp-net", "hp-net?/test-support", "hp-engines/test-support",
 bytes = { workspace = true }
 futures = { workspace = true }
 hp-domain = { workspace = true }
+hp-automation = { workspace = true }
 hp-engines = { workspace = true }
 hp-fingerprint = { workspace = true }
 hp-ipc = { workspace = true }

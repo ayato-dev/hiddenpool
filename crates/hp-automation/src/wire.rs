@@ -115,7 +115,7 @@ pub async fn until<T>(
     events: &mut broadcast::Receiver<Event>,
     what: &str,
     patience: Duration,
-    wanted: impl Fn(&Event) -> Option<T>,
+    mut wanted: impl FnMut(&Event) -> Option<T>,
 ) -> Result<T, DriveError> {
     let look = async {
         loop {

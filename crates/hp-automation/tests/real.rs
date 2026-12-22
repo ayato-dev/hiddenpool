@@ -26,7 +26,9 @@ const SCRIPT: &str = r"(async () => {
     setTimeout(() => fail(new Error('the worker is silent')), 5000);
   });
   return { window: navigator.userAgent, frame: frame.contentWindow.navigator.userAgent,
-           worker: heard[0], cores: heard[1], secure: isSecureContext, x: screenX };
+           worker: heard[0], cores: heard[1], secure: isSecureContext, x: screenX,
+           at: location.href, memory: navigator.deviceMemory ?? null,
+           place: (await navigator.permissions.query({ name: 'geolocation' })).state };
 })()";
 
 fn program(engine: &str, name: &str) -> PathBuf {
@@ -67,6 +69,7 @@ async fn answers(program: PathBuf, args: Vec<String>, language: Language) {
         (&answer["window"], &answer["window"]),
         (&answer["frame"], &answer["worker"])
     );
+    assert_eq!(answer["secure"], true);
     let _ = driver.close().await;
     let ended = tokio::time::timeout(Duration::from_secs(20), child.process.exited()).await;
     println!("closed: {ended:?} after {:?}", since.elapsed());

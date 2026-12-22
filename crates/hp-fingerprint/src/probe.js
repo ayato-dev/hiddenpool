@@ -1,0 +1,51 @@
+// What a site can find out by itself: in a page, in a frame inside it and in a worker. An
+// expression that gives a promise.
+(async () => {
+  const facts = scope => {
+    const { navigator, Intl, Date } = scope;
+    return {
+      agent: navigator.userAgent,
+      platform: navigator.platform,
+      cores: navigator.hardwareConcurrency,
+      memory: navigator.deviceMemory ?? null,
+      languages: [...navigator.languages],
+      zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+      offset: new Date(2026, 0, 1).getTimezoneOffset(),
+    };
+  };
+  const within = (milliseconds, work) => Promise.race([
+    work.catch(error => ({ error: String(error) })),
+    new Promise(done => setTimeout(() => done({ error: 'silent' }), milliseconds)),
+  ]);
+  const frame = document.createElement('iframe');
+  (document.body ?? document.documentElement).append(frame);
+  const worker = within(5000, new Promise((done, fail) => {
+    const code = `postMessage((${facts})(self))`;
+    const worker = new Worker(URL.createObjectURL(new Blob([code])));
+    worker.onmessage = event => done(event.data);
+    worker.onerror = event => fail(event.message);
+  }));
+  const calls = within(6000, new Promise(done => {
+    if (typeof RTCPeerConnection === 'undefined') return done(null);
+    const found = [];
+    const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:STUN' }] });
+    peer.createDataChannel('x');
+    setTimeout(() => done(found), 4000);
+    peer.onicecandidate = event => {
+      if (!event.candidate) return done(found);
+      if (event.candidate.candidate) found.push(event.candidate.candidate);
+    };
+    peer.createOffer().then(offer => peer.setLocalDescription(offer));
+  }));
+  const location = within(2000, (async () =>
+    (await navigator.permissions.query({ name: 'geolocation' })).state)());
+  return {
+    page: facts(window),
+    frame: facts(frame.contentWindow),
+    worker: await worker,
+    screen: [screen.width, screen.height],
+    driven: navigator.webdriver ?? false,
+    calls: await calls,
+    location: await location,
+  };
+})()

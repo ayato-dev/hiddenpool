@@ -184,7 +184,7 @@ async fn a_new_profile_takes_the_place_of_its_proxy() {
         (&json!("socks5"), &json!("set"))
     );
     let place = json!({ "country": "US", "city": "Chicago", "time_zone": "America/Chicago",
-        "network": "Example Net" });
+        "point": { "latitude": 41_880_000, "longitude": -87_630_000 }, "network": "Example Net" });
     assert_eq!(card["last_check"]["place"], place);
     let kept = ask(
         &shop.core,

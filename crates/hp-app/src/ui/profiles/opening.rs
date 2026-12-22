@@ -116,71 +116,56 @@ pub fn trouble(
         }
         _ => return None,
     };
+    Some(explain(problem, cx))
+}
+
+pub fn explain(problem: &LaunchProblem, cx: &App) -> SharedString {
     let key = match problem {
         LaunchProblem::NotInstalled => "not_installed",
         LaunchProblem::Damaged => "damaged",
         LaunchProblem::Blocked => "blocked",
         LaunchProblem::InUse => "in_use",
         LaunchProblem::Refused { reason } => {
-            return Some(i18n::text_with(
-                "profiles.problem.refused",
-                "reason",
-                reason,
-                cx,
-            ));
+            return i18n::text_with("profiles.problem.refused", "reason", reason, cx);
         }
         LaunchProblem::NoProgram { reason } => {
             let reason = engines::explain(*reason, cx);
             let key = "profiles.problem.no_program";
-            return Some(i18n::text_with(key, "problem", &reason, cx));
+            return i18n::text_with(key, "problem", &reason, cx);
         }
         LaunchProblem::NoWindow => "no_window",
+        LaunchProblem::Silent => "silent",
         LaunchProblem::Disk => "disk",
         LaunchProblem::NoNetwork => "no_network",
         LaunchProblem::PasswordLost => "password_lost",
-        LaunchProblem::Proxy { reason, .. } => return Some(words::net_problem(*reason, cx)),
+        LaunchProblem::Proxy { reason, .. } => return words::net_problem(*reason, cx),
         LaunchProblem::ExitUnknown => "exit_unknown",
         LaunchProblem::ExitChanging => "exit_changing",
         LaunchProblem::NoGeoBase => "no_geo_base",
         LaunchProblem::PlaceUnknown { ip } => {
             let ip = ip.to_string();
-            return Some(i18n::text_with(
-                "profiles.problem.place_unknown",
-                "ip",
-                &ip,
-                cx,
-            ));
+            return i18n::text_with("profiles.problem.place_unknown", "ip", &ip, cx);
         }
         LaunchProblem::DirectAsks => "direct_asks",
         LaunchProblem::DirectForbidden => "direct_forbidden",
         LaunchProblem::Geo(question) => {
             let place = question.place.as_ref();
             let Some(place) = place else {
-                return Some(i18n::text("profiles.problem.geo_direct", cx));
+                return i18n::text("profiles.problem.geo_direct", cx);
             };
             let country = words::country(&place.country, cx);
-            return Some(i18n::text_with(
-                "profiles.problem.geo",
-                "country",
-                &country,
-                cx,
-            ));
+            return i18n::text_with("profiles.problem.geo", "country", &country, cx);
         }
         LaunchProblem::Computer { .. } => "computer",
         LaunchProblem::PortTaken => "port_taken",
         LaunchProblem::NetworkLost => "network_lost",
         LaunchProblem::Crashed { code } => {
             let code = format!("{code:#x}");
-            return Some(i18n::text_with(
-                "profiles.problem.crashed",
-                "code",
-                &code,
-                cx,
-            ));
+            return i18n::text_with("profiles.problem.crashed", "code", &code, cx);
         }
         LaunchProblem::Internal => "internal",
     };
-    Some(i18n::text(&format!("profiles.problem.{key}"), cx))
+    i18n::text(&format!("profiles.problem.{key}"), cx)
 }
 
 #[cfg(test)]
@@ -214,6 +199,7 @@ mod tests {
                 changes: Vec::new(),
             },
             LaunchProblem::NoWindow,
+            LaunchProblem::Silent,
             LaunchProblem::Disk,
             LaunchProblem::NoNetwork,
             LaunchProblem::PasswordLost,

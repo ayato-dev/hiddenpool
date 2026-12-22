@@ -1,5 +1,6 @@
 //! The section "Profiles" (07 §3).
 
+mod checkup;
 mod create;
 mod details;
 mod entries;

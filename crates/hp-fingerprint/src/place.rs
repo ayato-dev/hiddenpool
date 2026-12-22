@@ -79,7 +79,7 @@ const RENAMED: [(&str, &str); 14] = [
     ("Pacific/Truk", "Pacific/Chuuk"),
 ];
 
-fn current_name(time_zone: &str) -> &str {
+pub fn current_name(time_zone: &str) -> &str {
     let renamed = RENAMED.iter().find(|(old, _)| *old == time_zone);
     renamed.map_or(time_zone, |(_, new)| new)
 }

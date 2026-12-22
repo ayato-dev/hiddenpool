@@ -15,6 +15,11 @@ use cdp::Cdp;
 use juggler::Juggler;
 pub use wire::DriveError;
 
+/// Browsers tell much only to pages of `https`. Names in `.invalid` belong to nobody.
+const PAGE: &str = "https://page.invalid/";
+/// `<!doctype html><title></title><body></body>`
+const BODY: &str = "PCFkb2N0eXBlIGh0bWw+PHRpdGxlPjwvdGl0bGU+PGJvZHk+PC9ib2R5Pg==";
+
 /// Which language the browser of the channel speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Language {
@@ -45,8 +50,9 @@ impl Driver {
         }))
     }
 
-    /// Opens an empty page and evaluates `script` there, in a world pages know nothing of. The
-    /// script is an expression; a promise is waited for.
+    /// Opens an empty page with the address of a real site and evaluates `script` there. The
+    /// script is an expression; a promise is waited for. The site does not exist: the browser is
+    /// answered from here, and nothing goes to the network.
     pub async fn ask_a_page(&self, script: &str, patience: Duration) -> Result<Value, DriveError> {
         match &self.0 {
             Kind::Cdp(cdp) => cdp.ask_a_page(script, patience).await,

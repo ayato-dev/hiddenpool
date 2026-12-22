@@ -14,6 +14,8 @@ use super::{Launch, files, is_unwanted};
 const BLOCK: u8 = 2;
 /// The browser asks the person.
 const ASK: u8 = 3;
+/// Beside every screen; no page asks about it.
+const OUT_OF_SIGHT: &str = "--window-position=-32000,-32000";
 /// How exact a phone or a laptop without satellites is, in metres.
 const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
@@ -127,6 +129,11 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     if let Some(window) = launch.window() {
         add(format!("--window-size={},{}", window.width, window.height));
         add(format!("--window-position={},{}", window.x, window.y));
+    }
+    if launch.is_driven {
+        // The last position wins.
+        add(OUT_OF_SIGHT.to_owned());
+        add("--remote-debugging-pipe".to_owned());
     }
     if launch.options.startup == Startup::RestoreLast {
         add("--restore-last-session".to_owned());

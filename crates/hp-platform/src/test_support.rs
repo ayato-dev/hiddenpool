@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 pub use crate::sys::windows::fake_window::show_until_closed;
+#[cfg(windows)]
+pub use crate::sys::windows::process::own_channel;
 
 const POLL: Duration = Duration::from_millis(20);
 

@@ -49,6 +49,9 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
         args.extend(["-width".into(), window.width.to_string().into()]);
         args.extend(["-height".into(), window.height.to_string().into()]);
     }
+    if launch.is_driven {
+        args.push("-juggler-pipe".into());
+    }
     // A page without a flag of its own is lost: the browser skips whatever follows a flag it
     // does not know, and `-wait-for-browser` is only for its first process.
     args.extend(launch.pages().flat_map(|page| ["-url".into(), page.into()]));

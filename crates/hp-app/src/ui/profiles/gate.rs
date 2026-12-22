@@ -377,10 +377,8 @@ pub fn ask_for_pictures(about_place: bool, window: &mut Window, cx: &mut App) {
     let lists = entries::lists(cx);
     let ids = lists.profiles.iter().map(|card| card.id);
     if about_place {
-        let asked = ids
-            .filter(|id| question_of(lists.session(*id)).is_some())
-            .collect();
-        ask_about_place(asked, window, cx);
+        let asked = ids.filter(|id| is_asked(lists.session(*id))).collect();
+        ask(asked, window, cx);
     } else {
         let bare: Vec<ProfileId> = ids.take(1).collect();
         ask_about_direct(bare.clone(), bare, window, cx);

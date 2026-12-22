@@ -16,13 +16,13 @@ use hp_domain::identity::{Geolocation, IdentityEdit, Machine, Os, OsFamily, Scre
 use hp_domain::profile::EngineId;
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::fold::Fold;
 use hp_ui::components::form::{FormRow, Value};
 use hp_ui::components::menu::{Entries, MenuCell, MenuEntry};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
+use super::checkup::checkup;
 use super::store::Changed;
 use super::{engine_name, entries, send};
 use crate::ui::choose::{self, Offer};
@@ -199,6 +199,16 @@ fn language(tag: &str, cx: &App) -> SharedString {
     format!("{name} ({})", words::country(region, cx)).into()
 }
 
+fn geolocation(answer: Geolocation, cx: &App) -> SharedString {
+    text(
+        match answer {
+            Geolocation::Blocked => "geolocation_blocked",
+            Geolocation::Exit => "geolocation_exit",
+        },
+        cx,
+    )
+}
+
 fn webrtc(mode: WebRtc, cx: &App) -> SharedString {
     text(
         match mode {
@@ -285,6 +295,20 @@ impl Fingerprint {
         ];
         rows.extend(Self::machine_rows(output, &menu, cx));
         rows.extend(place_rows(output, is_open, &save, cx));
+        let own = identity.geo.as_ref().map_or_default(|geo| geo.geolocation);
+        let geolocations = [Geolocation::Blocked, Geolocation::Exit].map(|answer| {
+            let edit = IdentityEdit {
+                geolocation: Some(answer),
+                ..IdentityEdit::default()
+            };
+            (geolocation(answer, cx), own == answer, edit)
+        });
+        rows.push(menu(
+            "fingerprint-geolocation",
+            "geolocation",
+            geolocation(own, cx),
+            geolocations.into(),
+        ));
         let mut modes = vec![WebRtc::Auto, WebRtc::Connections];
         if matches!(identity.machine, Machine::Camoucat { .. }) {
             modes.push(WebRtc::Off);
@@ -469,31 +493,6 @@ fn place_rows(output: &FingerprintOutput, is_open: bool, save: &Save, cx: &App) 
                 .into_any_element(),
         );
     }
-    let answers = [
-        (Geolocation::Blocked, "geolocation_blocked"),
-        (Geolocation::Exit, "geolocation_exit"),
-    ];
-    let own = geo.map_or_default(|geo| geo.geolocation);
-    if is_open {
-        let (_, key) = answers[usize::from(own == Geolocation::Exit)];
-        rows.push(row(text("geolocation", cx), Value::new(text(key, cx))));
-    } else {
-        let answers = answers.map(|(geolocation, key)| {
-            let save = Rc::clone(save);
-            Choice::new(text(key, cx), own == geolocation, move |window, cx| {
-                let edit = IdentityEdit {
-                    geolocation: Some(geolocation),
-                    ..IdentityEdit::default()
-                };
-                save(edit, window, cx);
-            })
-        });
-        let name = text("geolocation", cx);
-        rows.push(row(
-            name.clone(),
-            Choices::new("fingerprint-geolocation", name, answers).wide(),
-        ));
-    }
     rows
 }
 
@@ -507,6 +506,8 @@ impl Render for Fingerprint {
         };
         let details = self.shown.clone().filter(|_| is_open).map(|output| {
             div()
+                // First: a result below the edge of the window would go unnoticed.
+                .children(checkup(self.id, &output, cx))
                 .children(self.rows(&output, cx))
                 .child(self.buttons(&output, cx))
         });

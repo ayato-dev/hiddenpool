@@ -672,7 +672,17 @@ impl Core {
                 self.change(profiles.purge(request.profile_ids)).await
             }
             Command::FingerprintGet(request) => {
-                answer(profiles.fingerprint(request.profile_id)).await
+                let id = request.profile_id;
+                let shown = async {
+                    let mut output = profiles.fingerprint(id).await?;
+                    output.checking = self.inner.sessions.checking(id);
+                    Ok::<_, CoreError>(output)
+                };
+                answer(shown).await
+            }
+            Command::FingerprintCheck(request) => {
+                let begun = self.inner.sessions.check_fingerprint(request.profile_id);
+                answer(begun).await
             }
             Command::FingerprintRegenerate(request) => {
                 closed(&request.profile_ids)?;

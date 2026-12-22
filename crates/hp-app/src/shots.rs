@@ -9,8 +9,9 @@ use gpui_kit::AsyncApp;
 use hp_core::{AppEnv, Core, load_file_settings};
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
 use hp_domain::settings::{FileSettings, Language, Theme};
-use hp_domain::{RequestId, SystemClock};
+use hp_domain::{ProfileId, RequestId, SystemClock};
 use hp_platform::paths::{AppMode, DataRoots};
+use hp_store::Store;
 use serde_json::{Value, json};
 
 use crate::app::{Running, start_core};
@@ -49,7 +50,8 @@ pub fn take(folder: &Path, data: &Path, size: (u16, u16), wanted: &str) -> anyho
         loaded,
         Arc::new(SystemClock),
     ))?;
-    runtime.block_on(fill(&core))?;
+    let checked = runtime.block_on(fill(&core))?;
+    runtime.block_on(pretend_check(data, checked))?;
     let start = Start {
         runtime: runtime.handle().clone(),
         settings: runtime.block_on(core.settings().view()),
@@ -74,8 +76,23 @@ pub fn take(folder: &Path, data: &Path, size: (u16, u16), wanted: &str) -> anyho
     Ok(())
 }
 
-/// Something to look at: a few groups with profiles in them.
-async fn fill(core: &Core) -> anyhow::Result<()> {
+/// A page has seen something else than it should, and could not find out everything.
+async fn pretend_check(data: &Path, profile: Value) -> anyhow::Result<()> {
+    let profile: ProfileId = serde_json::from_value(profile)?;
+    let check = json!({ "checked_at": 0, "findings": [
+        { "aspect": "browser", "outcome": "fine" },
+        { "aspect": "time_zone", "outcome": "wrong", "expected": "Europe/Berlin", "actual": "Asia/Tokyo" },
+        { "aspect": "calls", "outcome": "wrong", "expected": "198.51.100.7", "actual": "192.168.1.20" },
+        { "aspect": "worker", "outcome": "unknown" },
+    ] });
+    let identities = Store::open(data, Arc::new(SystemClock)).await?.identities();
+    let (identity, _) = identities.get(profile).await?;
+    let check = serde_json::from_value(check)?;
+    Ok(identities.note_check(profile, identity, check).await?)
+}
+
+/// Something to look at: a few groups with profiles in them. Answers with the third of them.
+async fn fill(core: &Core) -> anyhow::Result<Value> {
     let ask = async |name: &str, params: Value| -> anyhow::Result<Value> {
         let envelope = Envelope {
             request_id: RequestId::new(),
@@ -103,6 +120,7 @@ async fn fill(core: &Core) -> anyhow::Result<()> {
     )
     .await?;
     let stages = ask("stage_list", json!({})).await?;
+    let mut third = Value::Null;
     for (ix, (group, color, name, count)) in [
         ("Реклама", "orange", "ads-us", 5),
         ("Магазин", "blue", "shop-de", 12),
@@ -113,7 +131,7 @@ async fn fill(core: &Core) -> anyhow::Result<()> {
     {
         let group = ask("group_create", json!({ "name": group, "color": color })).await?;
         let engine = if ix == 1 { "camoucat" } else { "aliasmode" };
-        ask(
+        let created = ask(
             "profile_create",
             json!({
                 "name": name, "count": count, "engine": engine, "group_id": group["id"],
@@ -123,6 +141,9 @@ async fn fill(core: &Core) -> anyhow::Result<()> {
             }),
         )
         .await?;
+        if ix == 2 {
+            third = created["profiles"][2]["id"].clone();
+        }
     }
     let loose = ask(
         "profile_create",
@@ -136,7 +157,7 @@ async fn fill(core: &Core) -> anyhow::Result<()> {
     .await?;
     let ids = [&loose, &extra].map(|answer| answer["profiles"][0]["id"].clone());
     ask("profile_trash", json!({ "profile_ids": [ids[1]] })).await?;
-    Ok(())
+    Ok(third)
 }
 
 /// Lets what has just changed play to its end.

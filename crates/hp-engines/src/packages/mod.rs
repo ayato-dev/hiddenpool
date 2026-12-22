@@ -290,6 +290,13 @@ impl Packages {
         }
     }
 
+    /// The version of Chromium or Firefox inside an installed browser. Reads the disk.
+    #[must_use]
+    pub fn browser_version(&self, engine: &EngineId, version: &str) -> Option<String> {
+        let folder = self.folder(&(engine.clone(), version.to_owned()));
+        Receipt::read(&folder).map(|receipt| receipt.browser_version)
+    }
+
     /// Puts a made-up version in place: a copy of `program` with a receipt.
     #[cfg(feature = "test-support")]
     pub fn pretend_installed(

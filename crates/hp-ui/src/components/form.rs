@@ -11,9 +11,6 @@ use gpui_kit::{
 
 use crate::{TextRole, TextStyled as _, metrics, tokens};
 
-/// The width of the names, so that the values line up.
-const NAME: f32 = 104.;
-
 #[derive(IntoElement)]
 pub struct FormRow {
     name: SharedString,
@@ -75,7 +72,7 @@ impl RenderOnce for FormRow {
                         div()
                             .flex()
                             .h(metrics::FORM_ROW)
-                            .child(name.w(px(NAME) + metrics::CELL))
+                            .child(name.w(metrics::FORM_NAME))
                             .child(div().flex().flex_1().min_w_0().children(self.value)),
                     )
                 }
@@ -121,6 +118,7 @@ impl RenderOnce for Value {
 pub struct TextField {
     state: Entity<InputState>,
     name: SharedString,
+    role: TextRole,
 }
 
 impl TextField {
@@ -129,7 +127,15 @@ impl TextField {
         Self {
             state: state.clone(),
             name: name.into(),
+            role: TextRole::Body,
         }
+    }
+
+    /// The heading of a panel that can be edited in its place.
+    #[must_use]
+    pub fn heading(mut self) -> Self {
+        self.role = TextRole::Panel;
+        self
     }
 }
 
@@ -146,7 +152,7 @@ impl RenderOnce for TextField {
                     .large()
                     .appearance(false)
                     .aria_label(self.name)
-                    .text_role(TextRole::Body),
+                    .text_role(self.role),
             )
     }
 }

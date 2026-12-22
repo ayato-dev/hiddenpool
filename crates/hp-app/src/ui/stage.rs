@@ -4,7 +4,8 @@
 use std::path::Path;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, Task, px, size};
+use gpui_kit::{App, Keystroke, Task, Window, px, size};
+use hp_domain::ProfileId;
 use hp_domain::settings::{Language, Theme};
 
 use super::section::Section;
@@ -14,6 +15,12 @@ use super::{StartupNotes, Ui, UiError, close_question, i18n, palette, shortcuts,
 /// Something worth a picture.
 #[derive(Debug, Clone, Copy)]
 pub enum Scene {
+    Profiles,
+    ProfilesChosen,
+    ProfileDetails,
+    ProfileCreate,
+    Groups,
+    PurgeQuestion,
     Empty,
     Settings(Part),
     Palette,
@@ -26,6 +33,12 @@ impl Scene {
     pub fn all() -> impl Iterator<Item = Self> {
         let settings = Part::ALL.into_iter().map(Self::Settings);
         [
+            Self::Profiles,
+            Self::ProfilesChosen,
+            Self::ProfileDetails,
+            Self::ProfileCreate,
+            Self::Groups,
+            Self::PurgeQuestion,
             Self::Empty,
             Self::Palette,
             Self::Shortcuts,
@@ -66,6 +79,8 @@ pub fn show(scene: Scene, cx: &mut App) {
             show_part(part, cx);
             Section::Settings
         }
+        // The sections that are still to come are empty.
+        Scene::Empty => Section::Agents,
         _ => Section::Profiles,
     };
     Ui::global(cx).section.clone().update(cx, |open, cx| {
@@ -84,7 +99,12 @@ pub fn show(scene: Scene, cx: &mut App) {
         window::tell_error(&i18n::text("notice.crashed", cx), cx);
     }
     window::with_window(cx, |window, cx| match scene {
-        Scene::Empty | Scene::Settings(_) | Scene::Problems => {}
+        Scene::Profiles | Scene::Empty | Scene::Settings(_) | Scene::Problems => {}
+        Scene::ProfilesChosen => press(&["home", "space", "down", "down", "space"], window, cx),
+        Scene::ProfileDetails => press(&["home", "down", "enter"], window, cx),
+        Scene::ProfileCreate => press(&["ctrl-n"], window, cx),
+        Scene::Groups => super::profiles::edit_groups(window, cx),
+        Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
         Scene::Palette => palette::show(window, cx),
         Scene::Shortcuts => shortcuts::show(window, cx),
         Scene::CloseQuestion => close_question::ask(window, cx),
@@ -96,10 +116,19 @@ pub fn draw(cx: &mut App) {
     window::with_window(cx, |window, cx| window.draw(cx).clear(cx));
 }
 
+/// Presses keys one after another, as a person would.
+fn press(keys: &[&'static str], window: &mut Window, cx: &mut App) {
+    for key in keys.iter().filter_map(|key| Keystroke::parse(key).ok()) {
+        window.dispatch_keystroke(key, cx);
+        window.draw(cx).clear(cx);
+    }
+}
+
 /// Puts everything back that [`show`] has laid over the page.
 pub fn clear(cx: &mut App) {
     set_notes(StartupNotes::default(), cx);
     window::with_window(cx, |window, cx| {
+        press(&["escape", "escape", "escape"], window, cx);
         window.close_all_dialogs(cx);
         window.clear_notifications(cx);
     });

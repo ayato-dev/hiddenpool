@@ -170,13 +170,16 @@ where
     element.context_menu(move |menu, window, cx| fill(menu, &entries, window, cx))
 }
 
-/// A cell that opens a menu below itself. Fills its parent.
+/// A cell that opens a menu below itself. The kit wraps it in an element that knows nothing of
+/// the parent, so the cell is told its size; by default it is the value of a form row.
 #[derive(IntoElement)]
 pub struct MenuCell {
     id: ElementId,
     name: SharedString,
     content: AnyElement,
     arrow: bool,
+    width: Pixels,
+    height: Pixels,
     entries: Entries,
 }
 
@@ -193,8 +196,17 @@ impl MenuCell {
             name: name.into(),
             content: content.into_any_element(),
             arrow: true,
+            width: metrics::SIDE_PANEL - metrics::FORM_NAME - px(1.),
+            height: metrics::FORM_ROW - px(1.),
             entries,
         }
+    }
+
+    #[must_use]
+    pub fn size(mut self, width: Pixels, height: Pixels) -> Self {
+        self.width = width;
+        self.height = height;
+        self
     }
 
     /// An icon that everybody knows as a menu needs no arrow.
@@ -207,7 +219,7 @@ impl MenuCell {
     ) -> Self {
         Self {
             arrow: false,
-            ..Self::new(id, name, PixelIcon::new(icon, metrics::ICON), entries)
+            ..Self::new(id, name, PixelIcon::new(icon, metrics::ICON_SMALL), entries)
         }
     }
 }
@@ -219,8 +231,8 @@ impl RenderOnce for MenuCell {
         Button::new(self.id)
             .ghost()
             .accessibility_label(self.name)
-            .h_full()
-            .w_full()
+            .h(self.height)
+            .w(self.width)
             .px(px(12.))
             .child(
                 div()
@@ -228,7 +240,7 @@ impl RenderOnce for MenuCell {
                     .size_full()
                     .items_center()
                     .gap(px(10.))
-                    .when(!self.arrow, |this| this.justify_center())
+                    .when(!self.arrow, Styled::justify_center)
                     .child(self.content)
                     .when(self.arrow, |this| {
                         this.child(

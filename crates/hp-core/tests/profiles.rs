@@ -84,7 +84,7 @@ async fn a_request_outside_the_limits_is_refused_with_its_reason() {
         let refused = ask(&core, "profile_create", request).await.unwrap_err();
         assert_eq!(refused.message.args["reason"], reason, "{params}");
     }
-    assert!(names(&core, json!({})).await.is_empty());
+    assert_eq!(names(&core, json!({})).await, [""; 0]);
 }
 
 #[tokio::test]
@@ -131,7 +131,7 @@ async fn deleting_for_good_takes_the_data_along() {
     );
     let purged = ask(&core, "trash_empty", json!({})).await.unwrap();
     assert_eq!(purged, json!({ "count": 2, "kept": 0 }));
-    assert!(names(&core, json!({ "in_trash": true })).await.is_empty());
+    assert_eq!(names(&core, json!({ "in_trash": true })).await, [""; 0]);
     for card in &cards {
         assert!(!folder(&core, card).exists());
     }

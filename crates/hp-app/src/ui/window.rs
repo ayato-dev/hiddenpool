@@ -167,9 +167,13 @@ fn should_close(window: &mut Window, cx: &mut App) -> bool {
     }
 }
 
-/// The text of a refusal of the core.
+/// The text of a refusal of the core. A refused value comes with a reason that has words of
+/// its own.
 pub fn explain(error: &hp_domain::error::CommandError, cx: &App) -> SharedString {
-    i18n::text(&error.message.key, cx)
+    match error.message.args.get("reason") {
+        Some(reason) => i18n::text(&format!("refusals.{reason}"), cx),
+        None => i18n::text(&error.message.key, cx),
+    }
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ pub struct IconCell {
     id: ElementId,
     icon: Icon,
     name: SharedString,
-    width: Pixels,
+    size: Pixels,
     enabled: bool,
     on_press: Callback,
 }
@@ -37,10 +37,17 @@ impl IconCell {
             id: id.into(),
             icon,
             name: name.into(),
-            width: metrics::SECTION_BAR,
+            size: metrics::ICON_SMALL,
             enabled: true,
             on_press: Rc::new(on_press),
         }
+    }
+
+    /// For an icon with details that are lost at the small size.
+    #[must_use]
+    pub fn large(mut self) -> Self {
+        self.size = metrics::ICON;
+        self
     }
 
     #[must_use]
@@ -59,6 +66,7 @@ impl RenderOnce for IconCell {
         let on_press = self.on_press;
         let name = self.name.clone();
         let enabled = self.enabled;
+        let lit = enabled && hover.is_on(cx);
         hover
             .track(Button::new(self.id).track_focus(&focus))
             .accessibility_label(self.name)
@@ -68,12 +76,16 @@ impl RenderOnce for IconCell {
             .flex()
             .flex_none()
             .h_full()
-            .w(self.width)
+            .w(metrics::SECTION_BAR)
             .items_center()
             .justify_center()
-            .text_color(if enabled { t.text.primary } else { t.line.cell })
-            .when(enabled && hover.is_on(cx), |this| this.bg(t.bg.hover))
-            .child(PixelIcon::new(self.icon, metrics::ICON))
+            .text_color(match (enabled, lit) {
+                (false, _) => t.line.cell,
+                (true, false) => t.text.secondary,
+                (true, true) => t.text.primary,
+            })
+            .when(lit, |this| this.bg(t.bg.hover))
+            .child(PixelIcon::new(self.icon, self.size))
             .children(frame)
             .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
     }

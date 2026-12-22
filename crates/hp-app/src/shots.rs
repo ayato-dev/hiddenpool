@@ -6,10 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::AsyncApp;
-use hp_core::{AppEnv, load_file_settings};
-use hp_domain::SystemClock;
+use hp_core::{AppEnv, Core, load_file_settings};
+use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
 use hp_domain::settings::{FileSettings, Language, Theme};
+use hp_domain::{RequestId, SystemClock};
 use hp_platform::paths::{AppMode, DataRoots};
+use serde_json::{Value, json};
 
 use crate::app::{Running, start_core};
 use crate::ui::stage::{self, Scene};
@@ -45,6 +47,7 @@ pub fn take(folder: &Path, data: &Path, size: (u16, u16)) -> anyhow::Result<()> 
         loaded,
         Arc::new(SystemClock),
     ))?;
+    runtime.block_on(fill(&core))?;
     let start = Start {
         runtime: runtime.handle().clone(),
         settings: runtime.block_on(core.settings().view()),
@@ -66,6 +69,56 @@ pub fn take(folder: &Path, data: &Path, size: (u16, u16)) -> anyhow::Result<()> 
         })
         .detach();
     })?;
+    Ok(())
+}
+
+/// Something to look at: a few groups with profiles in them.
+async fn fill(core: &Core) -> anyhow::Result<()> {
+    let ask = async |name: &str, params: Value| -> anyhow::Result<Value> {
+        let envelope = Envelope {
+            request_id: RequestId::new(),
+            command: Command::from_json(name, params, &Caller::Ui)?,
+            caller: Caller::Ui,
+            confirmed: true,
+        };
+        match core.dispatch(envelope).await? {
+            Reply::Done(value) => Ok(value),
+            Reply::Started(_) => Ok(Value::Null),
+        }
+    };
+    let stages = ask("stage_list", json!({})).await?;
+    for (ix, (group, color, name, count)) in [
+        ("Реклама", "orange", "ads-us", 5),
+        ("Магазин", "blue", "shop-de", 12),
+        ("Почта", "green", "mail", 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let group = ask("group_create", json!({ "name": group, "color": color })).await?;
+        let engine = if ix == 1 { "camoucat" } else { "aliasmode" };
+        ask(
+            "profile_create",
+            json!({
+                "name": name, "count": count, "engine": engine, "group_id": group["id"],
+                "stage_id": stages[ix]["id"], "tags": ["прогрев", "2026"], "pinned": ix == 2,
+                "note": "Вход по паролю, код приходит на почту.",
+            }),
+        )
+        .await?;
+    }
+    let loose = ask(
+        "profile_create",
+        json!({ "name": "Почта Иван", "engine": "aliasmode" }),
+    )
+    .await?;
+    let extra = ask(
+        "profile_create",
+        json!({ "name": "old-shop", "engine": "aliasmode" }),
+    )
+    .await?;
+    let ids = [&loose, &extra].map(|answer| answer["profiles"][0]["id"].clone());
+    ask("profile_trash", json!({ "profile_ids": [ids[1]] })).await?;
     Ok(())
 }
 

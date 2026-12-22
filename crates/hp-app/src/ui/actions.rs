@@ -1,7 +1,9 @@
 //! What a person can do from the keyboard anywhere in the window (07 §21.2). One table feeds
 //! the key bindings, the command palette, the tooltips and the list of shortcuts.
 
-use gpui_kit::{Action, App, KeyBinding, SharedString, actions};
+use std::rc::Rc;
+
+use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, SharedString, actions};
 
 use super::section::Section;
 
@@ -21,10 +23,24 @@ actions!(
         SwitchTheme,
         CopyReport,
         Quit,
+        NewProfile,
+        RenameProfile,
+        CopyProfile,
+        PinProfile,
+        CopyProfileId,
+        TrashProfile,
+        UndoChange,
+        ChooseAll,
     ]
 );
 
+/// The context of the profiles page and that of the list on it.
+pub const PROFILES: &str = "Profiles";
+pub const PROFILE_LIST: &str = "ProfileList";
+
 pub struct Shortcut {
+    /// Where the keys work; `None` is anywhere.
+    context: Option<&'static str>,
     /// In the notation of GPUI, for the physical keys of a US keyboard.
     keys: &'static str,
     /// The key of its name in the texts.
@@ -34,7 +50,14 @@ pub struct Shortcut {
 
 macro_rules! shortcut {
     ($keys:literal, $name:literal, $action:ident) => {
+        shortcut!($keys, $name, $action, None)
+    };
+    ($keys:literal, $name:literal, $action:ident in $context:ident) => {
+        shortcut!($keys, $name, $action, Some($context))
+    };
+    ($keys:literal, $name:literal, $action:ident, $context:expr) => {
         Shortcut {
+            context: $context,
             keys: $keys,
             name: $name,
             action: || Box::new($action),
@@ -54,6 +77,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!("f6", "shortcuts.region", NextRegion),
     shortcut!("ctrl-/", "shortcuts.help", ShowShortcuts),
     shortcut!("ctrl-q", "shortcuts.quit", Quit),
+    shortcut!("ctrl-n", "profiles.new", NewProfile in PROFILES),
+    shortcut!("ctrl-z", "profiles.undo", UndoChange in PROFILES),
+    shortcut!("f2", "profiles.rename", RenameProfile in PROFILE_LIST),
+    shortcut!("ctrl-d", "profiles.copy", CopyProfile in PROFILE_LIST),
+    shortcut!("ctrl-p", "profiles.pin", PinProfile in PROFILE_LIST),
+    shortcut!("ctrl-shift-c", "profiles.copy_id", CopyProfileId in PROFILE_LIST),
+    shortcut!("delete", "profiles.trash", TrashProfile in PROFILE_LIST),
+    shortcut!("ctrl-a", "profiles.choose_all", ChooseAll in PROFILE_LIST),
 ];
 
 impl Shortcut {
@@ -88,9 +119,14 @@ pub fn open(section: Section) -> Box<dyn Action> {
 
 /// The keys that open `section`.
 pub fn keys_of(section: Section) -> Option<SharedString> {
+    keys_for(section.name_key())
+}
+
+/// The keys of the shortcut with this name.
+pub fn keys_for(name: &str) -> Option<SharedString> {
     SHORTCUTS
         .iter()
-        .find(|shortcut| shortcut.name == section.name_key())
+        .find(|shortcut| shortcut.name == name)
         .map(Shortcut::label)
 }
 
@@ -113,7 +149,11 @@ fn bind(cx: &mut App) {
         .filter_map(|shortcut| {
             // With `true` GPUI finds the character the current layout has on the same
             // physical key, so `Ctrl+,` works in a Russian layout, where that key is «б».
-            KeyBinding::load(shortcut.keys, (shortcut.action)(), None, true, None, cx)
+            let context = shortcut
+                .context
+                .and_then(|context| KeyBindingContextPredicate::parse(context).ok())
+                .map(Rc::new);
+            KeyBinding::load(shortcut.keys, (shortcut.action)(), context, true, None, cx)
                 .inspect_err(|e| tracing::error!(keys = shortcut.keys, error = %e, "bad keys"))
                 .ok()
         })

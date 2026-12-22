@@ -189,6 +189,9 @@ impl Test {
     }
 }
 
+/// A shorter beginning of an id is more likely a number from a name.
+const SHORTEST_ID: usize = 4;
+
 fn found_anywhere(word: &str, subject: &Subject<'_>) -> bool {
     [
         TextField::Name,
@@ -203,7 +206,7 @@ fn found_anywhere(word: &str, subject: &Subject<'_>) -> bool {
             .values(subject)
             .iter()
             .any(|value| search_key(value).contains(word))
-    }) || subject.card.id.to_string().starts_with(word)
+    }) || (word.len() >= SHORTEST_ID && subject.card.id.to_string().starts_with(word))
 }
 
 impl TextField {

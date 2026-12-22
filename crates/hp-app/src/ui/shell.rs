@@ -20,6 +20,7 @@ use super::actions::{
     CopyReport, FocusSearch, NextRegion, OpenAgents, OpenEngines, OpenExtensions, OpenPalette,
     OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, SwitchTheme, keys_of,
 };
+use super::profiles::ProfilesScreen;
 use super::section::Section;
 use super::settings_screen::SettingsScreen;
 use super::sounds::{self, Sound};
@@ -32,6 +33,7 @@ pub struct Shell {
     rest_of_bar: FocusHandle,
     page: FocusHandle,
     settings: Entity<SettingsScreen>,
+    profiles: Entity<ProfilesScreen>,
     /// Waits for the window to settle before its place is saved.
     settling: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -42,8 +44,12 @@ impl Shell {
         let section = Ui::global(cx).section.clone();
         let notes = Ui::global(cx).notes.clone();
         let subscriptions = vec![
-            cx.observe_in(&section, window, |_, _, window, cx| {
+            cx.observe_in(&section, window, |this, _, window, cx| {
                 name_window(window, cx);
+                // The page that had the keyboard is gone; its keys belong to the new one.
+                if !this.bar.is_focused(window) && !this.rest_of_bar.is_focused(window) {
+                    window.focus(&this.home(cx), cx);
+                }
                 cx.notify();
             }),
             cx.observe(&notes, |_, _, cx| cx.notify()),
@@ -52,20 +58,34 @@ impl Shell {
                 this.settling = window::remember_place(window, cx);
             }),
             // What had the focus went away, for example with its section.
-            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.page, cx)),
+            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.home(cx), cx)),
         ];
         name_window(window, cx);
         cx.defer_in(window, |_, window, cx| tell_about_crash(window, cx));
         // Keys go to what has the focus: without any, no shortcut would work.
-        let page = cx.focus_handle();
-        window.focus(&page, cx);
-        Self {
+        let shell = Self {
             bar: cx.focus_handle(),
             rest_of_bar: cx.focus_handle(),
-            page,
+            page: cx.focus_handle(),
             settings: cx.new(|cx| SettingsScreen::new(window, cx)),
+            profiles: cx.new(|cx| ProfilesScreen::new(window, cx)),
             settling: Task::ready(()),
             _subscriptions: subscriptions,
+        };
+        window.focus(&shell.home(cx), cx);
+        shell
+    }
+
+    #[cfg(all(test, feature = "test-support"))]
+    pub fn profiles(&self) -> &Entity<ProfilesScreen> {
+        &self.profiles
+    }
+
+    /// What has the focus when nothing else does.
+    fn home(&self, cx: &App) -> FocusHandle {
+        match *Ui::global(cx).section.read(cx) {
+            Section::Profiles => self.profiles.read(cx).home().clone(),
+            _ => self.page.clone(),
         }
     }
 
@@ -80,9 +100,16 @@ impl Shell {
     }
 
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if *Ui::global(cx).section.read(cx) == Section::Settings {
-            let search: Entity<InputState> = self.settings.read(cx).search().clone();
-            search.update(cx, |search, cx| search.focus(window, cx));
+        match *Ui::global(cx).section.read(cx) {
+            Section::Settings => {
+                let search: Entity<InputState> = self.settings.read(cx).search().clone();
+                search.update(cx, |search, cx| search.focus(window, cx));
+            }
+            Section::Profiles => {
+                let profiles = self.profiles.clone();
+                profiles.update(cx, |profiles, cx| profiles.focus_search(window, cx));
+            }
+            Section::Routes | Section::Extensions | Section::Engines | Section::Agents => {}
         }
     }
 
@@ -153,7 +180,7 @@ impl Shell {
     fn page(&self, cx: &App) -> AnyElement {
         let title = match *Ui::global(cx).section.read(cx) {
             Section::Settings => return self.settings.clone().into_any_element(),
-            Section::Profiles => "empty.profiles",
+            Section::Profiles => return self.profiles.clone().into_any_element(),
             Section::Routes => "empty.routes",
             Section::Extensions => "empty.extensions",
             Section::Engines => "empty.engines",

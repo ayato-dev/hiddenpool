@@ -2,22 +2,26 @@
 //! line (07 §4.5). It lives as long as the page, so what was pasted is still there when the
 //! panel opens again.
 
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, px,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteImport};
-use hp_domain::route::{Password, Protocol};
+use hp_domain::error::CommandError;
+use hp_domain::profile::RouteName;
+use hp_domain::route::{ConfProblem, Password, Protocol, is_conf};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormRow, TextArea};
 use hp_ui::components::menu::MenuCell;
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{entries, words};
 use crate::ui::profiles::chosen;
@@ -27,6 +31,23 @@ use crate::ui::{Ui, i18n, window};
 const TYPING: Duration = Duration::from_millis(150);
 /// Bad lines shown one by one; the rest are only counted.
 const SHOWN_PROBLEMS: usize = 6;
+/// Ten thousand proxies take less.
+const LARGEST_FILE: u64 = 4 << 20;
+
+enum FileProblem {
+    Unreadable,
+    Bad(ConfProblem),
+    Refused(CommandError),
+}
+
+/// `None`: too large for a list, not a text or not to be read.
+fn read_text(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(LARGEST_FILE + 1).read_to_end(&mut bytes).ok()?;
+    let fits = u64::try_from(bytes.len()).is_ok_and(|length| length <= LARGEST_FILE);
+    fits.then(|| String::from_utf8(bytes).ok()).flatten()
+}
 
 /// The proxies that were added.
 pub struct Added(pub Vec<RouteId>);
@@ -80,6 +101,85 @@ impl Add {
         self.text
             .update(cx, |field, cx| field.set_value(text, window, cx));
         self.read_soon(cx);
+    }
+
+    fn choose_files(window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // No answer: the person has closed the window of Windows.
+            if let Ok(Ok(Some(files))) = chosen.await {
+                let _ = this.update_in(cx, |this, window, cx| this.take_files(files, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Adds what is in the files at once: there is nothing in them to look at first.
+    pub fn take_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.problem = None;
+        let core = Ui::global(cx).core.clone();
+        let protocol = self.protocol.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (mut added, mut problems) = (Vec::new(), Vec::new());
+            for file in files {
+                let path = file.clone();
+                let text = cx.background_spawn(async move { read_text(&path) }).await;
+                let name = file.file_stem().unwrap_or_default().to_string_lossy();
+                let Some(text) = text else {
+                    problems.push((name.into_owned(), FileProblem::Unreadable));
+                    continue;
+                };
+                let request = RouteImport {
+                    name_prefix: is_conf(&text).then(|| RouteName::new(&name).ok()).flatten(),
+                    text: Password::new(text),
+                    protocol: Some(protocol.clone()),
+                    unclear: Some(Reading::AddressFirst),
+                    dry_run: false,
+                };
+                match core.call(request).await {
+                    Ok(done) => {
+                        for line in done.lines {
+                            match line.result {
+                                LineResult::New { route_id, .. } => added.extend(route_id),
+                                LineResult::BadFile(problem) => {
+                                    problems.push((name.to_string(), FileProblem::Bad(problem)));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        problems.push((name.into_owned(), FileProblem::Refused(error)));
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.busy = false;
+                this.problem = problems.first().map(|(name, problem)| {
+                    let problem = match problem {
+                        FileProblem::Unreadable => i18n::text("proxies.file.unreadable", cx),
+                        FileProblem::Bad(problem) => words::file_problem(problem, cx),
+                        FileProblem::Refused(error) => window::explain(error, cx),
+                    };
+                    let values = [("name", &**name), ("problem", &*problem)];
+                    i18n::locale(cx).fill("proxies.file.at", &values).into()
+                });
+                if !added.is_empty() {
+                    cx.emit(Added(added));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn request(&self, dry_run: bool, cx: &App) -> RouteImport {
@@ -248,6 +348,11 @@ impl Add {
             let text = i18n::text_counted("proxies.already_here", known, cx);
             lines.push(self.line(text, false, cx).into_any_element());
         }
+        let file = self.lines.iter().find_map(|line| match &line.result {
+            LineResult::BadFile(problem) => Some(words::file_problem(problem, cx)),
+            _ => None,
+        });
+        lines.extend(file.map(|text| self.line(text, true, cx).into_any_element()));
         let bad = self.lines.iter().filter_map(|line| match &line.result {
             LineResult::Bad(problem) => Some((line.line, problem)),
             _ => None,
@@ -284,6 +389,16 @@ impl Render for Add {
             ActionLook::Main
         };
         let question = self.question(cx);
+        let choosing = cx.entity();
+        let files = Action::new(
+            "choose-files",
+            i18n::text("proxies.file.choose", cx),
+            ActionLook::Quiet,
+            move |window, cx| {
+                choosing.update(cx, |_, cx| Self::choose_files(window, cx));
+            },
+        )
+        .icon(Icon::Folder);
         div()
             .flex()
             .flex_col()
@@ -308,6 +423,13 @@ impl Render for Add {
                             .stacked()
                             .problem(self.problem.clone())
                             .child(TextArea::new(&self.text, i18n::text("proxies.paste", cx))),
+                    )
+                    .child(
+                        div()
+                            .h(metrics::FORM_ROW)
+                            .border_b_1()
+                            .border_color(t.line.cell)
+                            .child(files),
                     )
                     .child(FormRow::new(i18n::text("proxies.kind", cx)).child(self.kinds(cx)))
                     .children(question)

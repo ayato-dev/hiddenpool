@@ -3,9 +3,10 @@
 use gpui_kit::{App, SharedString};
 use hp_domain::RouteId;
 use hp_domain::host::Host;
+use hp_domain::route::tunnel::{Tunnel, TunnelProblem};
 use hp_domain::route::{
-    CheckReport, DatagramCheck, Exit, HopProblem, LineProblem, NetProblem, Place, Protocol,
-    ProxyProblem, RouteCard, Way,
+    CheckReport, ConfProblem, DatagramCheck, Exit, HopProblem, LineProblem, NetProblem, Place,
+    Protocol, ProxyProblem, RouteCard, Way,
 };
 
 use crate::ui::{Ui, i18n};
@@ -37,6 +38,8 @@ pub fn kind(card: &RouteCard, cx: &App) -> SharedString {
     match &card.way {
         Way::Proxy(proxy) => protocol(&proxy.protocol, cx),
         Way::Chain { .. } => i18n::text("proxies.chain", cx),
+        Way::Tunnel(tunnel) if tunnel.mask.is_some() => "AmneziaWG".into(),
+        Way::Tunnel(_) => "WireGuard".into(),
         Way::Direct => i18n::text("proxies.none", cx),
     }
 }
@@ -46,8 +49,16 @@ pub fn address(card: &RouteCard, cx: &App) -> SharedString {
     match &card.way {
         Way::Proxy(proxy) => proxy.address().into(),
         Way::Chain { hops } => i18n::text_counted("proxies.hops", hops.len(), cx),
+        Way::Tunnel(tunnel) => servers(tunnel).into(),
         Way::Direct => SharedString::default(),
     }
+}
+
+/// Where a tunnel leads: `wg.example.com:51820`.
+pub fn servers(tunnel: &Tunnel) -> String {
+    let servers = tunnel.peers.iter();
+    let servers = servers.map(|peer| format!("{}:{}", peer.host, peer.port));
+    servers.collect::<Vec<_>>().join(", ")
 }
 
 pub fn country(code: &str, cx: &App) -> SharedString {
@@ -88,12 +99,18 @@ pub fn result(report: &CheckReport, cx: &App) -> SharedString {
 }
 
 /// Why profiles cannot go this way.
-pub fn trouble(report: &CheckReport, chain: bool, cx: &App) -> Option<SharedString> {
+pub fn trouble(report: &CheckReport, way: &Way, cx: &App) -> Option<SharedString> {
     if report.works() {
         return None;
     }
     Some(match report.problem {
-        Some(problem) => problem_of(problem, chain, cx),
+        // A VPN server never says what it does not like.
+        Some(problem)
+            if matches!(way, Way::Tunnel(_)) && problem.problem == NetProblem::ServerSilent =>
+        {
+            i18n::text("proxies.problem.vpn_silent", cx)
+        }
+        Some(problem) => problem_of(problem, matches!(way, Way::Chain { .. }), cx),
         None => i18n::text("proxies.problem.exit_unknown", cx),
     })
 }
@@ -180,6 +197,36 @@ pub fn proxy_problem(problem: ProxyProblem, cx: &App) -> SharedString {
         ProxyProblem::Key(_) => "proxy_key",
     };
     i18n::text(&format!("refusals.{key}"), cx)
+}
+
+/// What is wrong with the file of a VPN.
+pub fn file_problem(problem: &ConfProblem, cx: &App) -> SharedString {
+    match problem {
+        ConfProblem::Missing { key } => i18n::text_with("proxies.file.missing", "key", key, cx),
+        ConfProblem::Value { row, key } => {
+            let row = row.to_string();
+            let values = [("line", &*row), ("key", &**key)];
+            i18n::locale(cx).fill("proxies.file.value", &values).into()
+        }
+        ConfProblem::Line { row } => {
+            i18n::text_with("proxies.file.line", "line", &row.to_string(), cx)
+        }
+        ConfProblem::TooNew { .. } => i18n::text("proxies.file.too_new", cx),
+        ConfProblem::Tunnel { reason } => tunnel_problem(*reason, cx),
+    }
+}
+
+fn tunnel_problem(problem: TunnelProblem, cx: &App) -> SharedString {
+    let key = match problem {
+        TunnelProblem::Key => "key",
+        TunnelProblem::Address | TunnelProblem::NoAddress => "address",
+        TunnelProblem::TooManyDns => "dns",
+        TunnelProblem::Mtu => "mtu",
+        TunnelProblem::Peers => "peers",
+        TunnelProblem::NoAllowed | TunnelProblem::AllowedTwice => "allowed",
+        TunnelProblem::Junk | TunnelProblem::KindsMeet | TunnelProblem::Signature => "mask",
+    };
+    i18n::text(&format!("proxies.file.{key}"), cx)
 }
 
 /// Everything about a proxy a person may search for.

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use hp_domain::Secret;
-use hp_domain::route::{Hop, HopProblem};
+use hp_domain::route::{FullWay, Hop, HopProblem};
 use hp_ipc::server::{Notices, Service, parse_params, serve, to_value};
 use hp_ipc::worker::{
     AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LARGEST_INIT,
@@ -79,7 +79,7 @@ pub async fn run_with(init: WorkerInit, probes: Probes, patience: Duration) -> W
     let worker = Arc::new(Worker {
         id: init.worker_id,
         key: init.session_key,
-        hops: tokio::sync::Mutex::new(Some(init.hops)),
+        way: tokio::sync::Mutex::new(Some(init.way)),
         route: OnceLock::new(),
         probes,
         patience,
@@ -114,8 +114,8 @@ pub async fn run_with(init: WorkerInit, probes: Probes, patience: Duration) -> W
 struct Worker {
     id: Uuid,
     key: String,
-    /// Until the route is started with them.
-    hops: tokio::sync::Mutex<Option<Vec<Hop>>>,
+    /// Until the route is started with it.
+    way: tokio::sync::Mutex<Option<FullWay>>,
     route: OnceLock<Arc<Route>>,
     probes: Probes,
     patience: Duration,
@@ -210,27 +210,28 @@ impl Service for Worker {
 impl Worker {
     /// Learns what the proxies are. Asking again after a failure tries again.
     async fn start(&self) -> Result<Value, RpcError> {
-        let mut hops = self.hops.lock().await;
+        let mut way = self.way.lock().await;
         let mut found = Vec::new();
-        if let Some(waiting) = hops.as_ref() {
+        if let Some(waiting) = way.as_ref() {
             let dialer = Arc::new(System);
-            let route = if waiting.is_empty() {
-                Route::direct(dialer)
-            } else {
-                let copies = waiting.iter().map(copy_of).collect();
-                let explored = Route::explore(copies, dialer).await.map_err(|error| {
-                    let mut failed = RpcError::new(ROUTE_FAILED, error.to_string());
-                    if let Unexplored::Problem(problem) = error {
-                        failed.data = serde_json::to_value(problem).ok();
-                    }
-                    failed
-                })?;
-                let kinds = explored.found.into_iter();
-                found = kinds.map(|(hop, kind)| FoundKind { hop, kind }).collect();
-                explored.route
+            let route = match waiting {
+                FullWay::Proxies(hops) if hops.is_empty() => Route::direct(dialer),
+                FullWay::Proxies(hops) => {
+                    let copies = hops.iter().map(copy_of).collect();
+                    let explored = Route::explore(copies, dialer).await;
+                    let explored = explored.map_err(|error| failed(&error))?;
+                    let kinds = explored.found.into_iter();
+                    found = kinds.map(|(hop, kind)| FoundKind { hop, kind }).collect();
+                    explored.route
+                }
+                FullWay::Tunnel(tunnel, keys) => {
+                    let tunnel = Route::tunnel((**tunnel).clone(), keys, dialer).await;
+                    let problem = |problem| Unexplored::Problem(HopProblem { hop: 0, problem });
+                    tunnel.map_err(|error| failed(&problem(error)))?
+                }
             };
             let _ = self.route.set(Arc::new(route));
-            *hops = None;
+            *way = None;
         }
         to_value(&RouteStarted { found })
     }
@@ -311,6 +312,11 @@ impl Worker {
             let application = lock(&self.application)
                 .clone()
                 .filter(|client| !client.is_gone());
+            if self.route.get().is_some_and(|route| route.has_fallen()) {
+                // The next process begins anew on the same ports.
+                tracing::error!("the tunnel has fallen over");
+                self.done.cancel();
+            }
             let mut doors = lock(&self.doors);
             if let Some(application) = application {
                 (alone_since, idle_since) = (Instant::now(), Instant::now());
@@ -338,6 +344,14 @@ impl Worker {
             }
         }
     }
+}
+
+fn failed(error: &Unexplored) -> RpcError {
+    let mut failed = RpcError::new(ROUTE_FAILED, error.to_string());
+    if let Unexplored::Problem(problem) = error {
+        failed.data = serde_json::to_value(problem).ok();
+    }
+    failed
 }
 
 fn copy_of(hop: &Hop) -> Hop {

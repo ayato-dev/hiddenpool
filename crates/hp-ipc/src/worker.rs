@@ -5,13 +5,14 @@
 
 use std::path::PathBuf;
 
-use hp_domain::route::{Hop, HopProblem, Protocol, Proxy};
+use hp_domain::route::tunnel::{Tunnel, TunnelKeys};
+use hp_domain::route::{FullWay, Hop, HopProblem, Password, Protocol, Proxy};
 use hp_domain::{RouteId, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
 pub const PROTO: &str = "hp.worker";
-pub const MAJOR: u32 = 1;
+pub const MAJOR: u32 = 2;
 pub const MINOR: u32 = 0;
 
 /// Has to come before everything that needs the route.
@@ -48,9 +49,8 @@ pub struct WorkerInit {
     pub session_key: String,
     /// The folder of the logs of the application.
     pub logs: PathBuf,
-    /// The proxies in their order. Empty for the straight way.
     #[serde(serialize_with = "expose", deserialize_with = "hide")]
-    pub hops: Vec<Hop>,
+    pub way: FullWay,
 }
 
 impl WorkerInit {
@@ -60,33 +60,49 @@ impl WorkerInit {
     }
 }
 
-/// The only place where the password of a proxy is written out.
+/// The only place where passwords and keys are written out.
 #[derive(Serialize)]
-struct Exposed<'a> {
-    proxy: &'a Proxy,
-    password: &'a str,
+#[serde(rename_all = "snake_case")]
+enum Exposed<'a> {
+    Proxies(Vec<(&'a Proxy, &'a str)>),
+    Tunnel(&'a Tunnel, &'a str),
 }
 
 #[derive(Deserialize)]
-struct Hidden {
-    proxy: Proxy,
-    password: String,
+#[serde(rename_all = "snake_case")]
+enum Hidden {
+    Proxies(Vec<(Proxy, String)>),
+    Tunnel(Box<Tunnel>, Password),
 }
 
-fn expose<S: Serializer>(hops: &[Hop], serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(hops.iter().map(|hop| Exposed {
-        proxy: &hop.proxy,
-        password: hop.password.expose(),
-    }))
+fn expose<S: Serializer>(way: &FullWay, serializer: S) -> Result<S::Ok, S::Error> {
+    match way {
+        FullWay::Proxies(hops) => {
+            let hops = hops
+                .iter()
+                .map(|hop| (&hop.proxy, hop.password.expose().as_str()));
+            Exposed::Proxies(hops.collect()).serialize(serializer)
+        }
+        FullWay::Tunnel(tunnel, keys) => {
+            Exposed::Tunnel(tunnel, keys.write().expose()).serialize(serializer)
+        }
+    }
 }
 
-fn hide<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Hop>, D::Error> {
-    let hops = Vec::<Hidden>::deserialize(deserializer)?.into_iter();
-    let hide = |hop: Hidden| Hop {
-        proxy: hop.proxy,
-        password: Secret::new(hop.password),
-    };
-    Ok(hops.map(hide).collect())
+fn hide<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FullWay, D::Error> {
+    Ok(match Hidden::deserialize(deserializer)? {
+        Hidden::Proxies(hops) => {
+            let hops = hops.into_iter().map(|(proxy, password)| Hop {
+                proxy,
+                password: Secret::new(password),
+            });
+            FullWay::Proxies(hops.collect())
+        }
+        Hidden::Tunnel(tunnel, keys) => {
+            let keys = TunnelKeys::read(keys.expose(), tunnel.peers.len());
+            FullWay::Tunnel(tunnel, keys.map_err(serde::de::Error::custom)?)
+        }
+    })
 }
 
 /// `hello`: who is there and the key that proves it.

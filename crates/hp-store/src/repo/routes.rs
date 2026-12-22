@@ -5,8 +5,9 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use hp_domain::profile::RouteName;
+use hp_domain::route::tunnel::TunnelKeys;
 use hp_domain::route::{
-    CheckReport, Hop, LONGEST_CHAIN, Password, PasswordState, Protocol, Proxy, RouteCard, Way,
+    CheckReport, FullWay, Hop, LONGEST_CHAIN, Password, PasswordState, Protocol, RouteCard, Way,
     free_name,
 };
 use hp_domain::{RouteId, Secret};
@@ -46,6 +47,7 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
         "chain" => Way::Chain {
             hops: serde_json::from_str(&row.get::<_, String>(9)?)?,
         },
+        "tunnel" => Way::Tunnel(serde_json::from_str(&params)?),
         other => return Err(bad_row(format!("unknown kind {other}"))),
     };
     let password = match (row.get(4)?, row.get(8)?) {
@@ -91,12 +93,23 @@ fn password_of(id: &str) -> Place<'_> {
 
 /// The same for the same server with the same login and password, whatever the protocol: a
 /// list without protocols must find what a check has already told apart.
-fn mark(proxy: &Proxy, password: &str, key: Option<&VaultKey>) -> Option<String> {
-    let kind = match &proxy.protocol {
-        Protocol::Shadowsocks { cipher } => cipher.name(),
-        _ => "proxy",
+fn mark(way: &Way, password: &str, key: Option<&VaultKey>) -> Option<String> {
+    let known = match way {
+        Way::Proxy(proxy) => {
+            let kind = match &proxy.protocol {
+                Protocol::Shadowsocks { cipher } => cipher.name(),
+                _ => "proxy",
+            };
+            format!("{kind} {} {}", proxy.address(), proxy.login)
+        }
+        Way::Tunnel(tunnel) => {
+            let servers = tunnel.peers.iter();
+            let servers =
+                servers.map(|peer| format!("{} {}:{}", peer.public_key, peer.host, peer.port));
+            format!("tunnel {}", servers.collect::<Vec<_>>().join(" "))
+        }
+        Way::Direct | Way::Chain { .. } => return None,
     };
-    let known = format!("{kind} {} {}", proxy.address(), proxy.login);
     if password.is_empty() {
         return Some(known);
     }
@@ -145,6 +158,7 @@ fn write_row(conn: &Connection, row: &NewRow<'_>, now: i64) -> Result<(), StoreE
         Way::Direct => return Err(StoreError::RouteIsBuiltIn),
         Way::Proxy(proxy) => ("proxy", serde_json::to_string(proxy)?),
         Way::Chain { .. } => ("chain", "{}".to_owned()),
+        Way::Tunnel(tunnel) => ("tunnel", serde_json::to_string(tunnel)?),
     };
     let id = row.id.to_string();
     conn.prepare_cached(
@@ -243,10 +257,7 @@ impl RoutesRepo {
                     };
                     taken.insert(name.key());
                     check_way(conn, id, &route.way)?;
-                    let mark = match &route.way {
-                        Way::Proxy(proxy) => mark(proxy, route.password.expose(), key.as_deref()),
-                        _ => None,
-                    };
+                    let mark = mark(&route.way, route.password.expose(), key.as_deref());
                     let row = NewRow {
                         id,
                         name: &name,
@@ -299,16 +310,14 @@ impl RoutesRepo {
                     }
                     None => before.password != PasswordState::None,
                 };
-                let mark = match &way {
-                    Way::Proxy(proxy) if has_password => {
-                        let kept = match key.as_deref() {
-                            Some(key) => key.take(conn, password_of(&text))?,
-                            None => None,
-                        };
-                        kept.and_then(|kept| mark(proxy, kept.expose(), key.as_deref()))
-                    }
-                    Way::Proxy(proxy) => mark(proxy, "", None),
-                    _ => None,
+                let mark = if has_password {
+                    let kept = match key.as_deref() {
+                        Some(key) => key.take(conn, password_of(&text))?,
+                        None => None,
+                    };
+                    kept.and_then(|kept| mark(&way, kept.expose(), key.as_deref()))
+                } else {
+                    mark(&way, "", None)
                 };
                 let row = NewRow {
                     id,
@@ -414,44 +423,52 @@ impl RoutesRepo {
             .await
     }
 
-    /// The proxies of a route with their passwords, in their order. Empty for the direct way.
-    pub async fn hops(
+    /// A route with its secrets.
+    pub async fn full_way(
         &self,
         id: RouteId,
         key: Option<Arc<VaultKey>>,
-    ) -> Result<Vec<Hop>, StoreError> {
+    ) -> Result<FullWay, StoreError> {
         self.store
             .read(move |conn| {
-                let ids = match get(conn, id)?.way {
+                let password = |card: &RouteCard| match card.password {
+                    PasswordState::None => Ok(Secret::new(String::new())),
+                    PasswordState::Lost => Err(StoreError::PasswordLost(card.id)),
+                    PasswordState::Set => {
+                        let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
+                        let kept = key.take(conn, password_of(&card.id.to_string()))?;
+                        kept.ok_or(StoreError::PasswordLost(card.id))
+                    }
+                };
+                let card = get(conn, id)?;
+                let ids = match card.way {
                     Way::Direct => Vec::new(),
                     Way::Proxy(_) => vec![id],
                     Way::Chain { hops } => hops,
+                    Way::Tunnel(ref tunnel) => {
+                        let keys = TunnelKeys::read(password(&card)?.expose(), tunnel.peers.len());
+                        let keys = keys.map_err(|_| StoreError::PasswordLost(id))?;
+                        return Ok(FullWay::Tunnel(Box::new(tunnel.clone()), keys));
+                    }
                 };
                 let hop = |id: &RouteId| {
                     let card = get(conn, *id)?;
+                    let password = password(&card)?;
                     let Way::Proxy(proxy) = card.way else {
                         return Err(StoreError::BadChain);
                     };
-                    let password = match card.password {
-                        PasswordState::None => Secret::new(String::new()),
-                        PasswordState::Lost => return Err(StoreError::PasswordLost(*id)),
-                        PasswordState::Set => {
-                            let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
-                            let kept = key.take(conn, password_of(&id.to_string()))?;
-                            kept.ok_or(StoreError::PasswordLost(*id))?
-                        }
-                    };
                     Ok(Hop { proxy, password })
                 };
-                ids.iter().map(hop).collect()
+                let hops = ids.iter().map(hop).collect::<Result<_, StoreError>>()?;
+                Ok(FullWay::Proxies(hops))
             })
             .await
     }
 
-    /// Which of these proxies are saved already, by their place in the list.
+    /// Which of these are saved already, by their place in the list.
     pub async fn known(
         &self,
-        proxies: Vec<(Proxy, Password)>,
+        ways: Vec<(Way, Password)>,
         key: Option<Arc<VaultKey>>,
     ) -> Result<HashMap<usize, RouteId>, StoreError> {
         self.store
@@ -459,8 +476,8 @@ impl RoutesRepo {
                 let sql = "SELECT id FROM route WHERE mark = ?1 LIMIT 1";
                 let mut statement = conn.prepare_cached(sql)?;
                 let mut known = HashMap::new();
-                for (index, (proxy, password)) in proxies.iter().enumerate() {
-                    let Some(mark) = mark(proxy, password.expose(), key.as_deref()) else {
+                for (index, (way, password)) in ways.iter().enumerate() {
+                    let Some(mark) = mark(way, password.expose(), key.as_deref()) else {
                         continue;
                     };
                     let id = statement.query_row([mark], |row| row.get::<_, String>(0));
@@ -494,11 +511,16 @@ fn names(conn: &Connection) -> Result<HashSet<String>, StoreError> {
     Ok(names.collect::<Result<_, _>>()?)
 }
 
-/// `host:port`; a chain has to be named by the person.
+/// The address; a chain has to be named by the person.
 fn own_name(way: &Way) -> Result<RouteName, StoreError> {
-    let Way::Proxy(proxy) = way else {
-        return Err(StoreError::BadChain);
+    let address = match way {
+        Way::Proxy(proxy) => proxy.address(),
+        Way::Tunnel(tunnel) => {
+            let first = tunnel.peers.first();
+            first.map_or_default(|peer| peer.host.to_string())
+        }
+        Way::Direct | Way::Chain { .. } => return Err(StoreError::BadChain),
     };
-    let short: String = proxy.address().chars().take(RouteName::MAX_CHARS).collect();
+    let short: String = address.chars().take(RouteName::MAX_CHARS).collect();
     RouteName::new(&short).map_err(bad_row)
 }

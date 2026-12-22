@@ -12,6 +12,7 @@ mod policy;
 mod route;
 mod target;
 mod tls;
+mod tunnel;
 pub mod worker;
 #[cfg(feature = "test-support")]
 pub mod world;

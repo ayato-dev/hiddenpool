@@ -74,10 +74,17 @@ async fn a_password_is_kept_encrypted_and_comes_back() {
     let states = [added[0].password, added[1].password];
     assert_eq!(states, [PasswordState::Set, PasswordState::None]);
     assert_eq!(added[1].name.as_str(), "2.2.2.2:80");
-    let hops = routes.hops(added[0].id, Some(key)).await.unwrap();
-    assert_eq!(hops[0].password.expose(), "s3cret-word");
-    assert_eq!(hops[0].proxy.login, "alice");
-    assert!(routes.hops(RouteId::DIRECT, None).await.unwrap().is_empty());
+    let hops = routes.full_way(added[0].id, Some(key)).await.unwrap();
+    assert_eq!(hops.proxies()[0].password.expose(), "s3cret-word");
+    assert_eq!(hops.proxies()[0].proxy.login, "alice");
+    assert!(
+        routes
+            .full_way(RouteId::DIRECT, None)
+            .await
+            .unwrap()
+            .proxies()
+            .is_empty()
+    );
 
     // Nothing on the disk gives the password away.
     let Setup {
@@ -103,10 +110,10 @@ async fn a_password_is_kept_encrypted_and_comes_back() {
     let hops = setup
         .store
         .routes()
-        .hops(added[0].id, Some(key))
+        .full_way(added[0].id, Some(key))
         .await
         .unwrap();
-    assert_eq!(hops[0].password.expose(), "s3cret-word");
+    assert_eq!(hops.proxies()[0].password.expose(), "s3cret-word");
 }
 
 #[tokio::test]
@@ -155,7 +162,7 @@ async fn without_the_key_the_passwords_are_asked_for_again() {
     let card = store.routes().get(added[0].id).await.unwrap();
     assert_eq!(card.password, PasswordState::Lost);
     let key = vault.key().await.unwrap();
-    let lost = store.routes().hops(card.id, Some(key.clone())).await;
+    let lost = store.routes().full_way(card.id, Some(key.clone())).await;
     assert!(matches!(lost, Err(StoreError::PasswordLost(_))));
     let edit = RouteEdit {
         password: Some(Password::new("again".to_owned())),
@@ -167,8 +174,8 @@ async fn without_the_key_the_passwords_are_asked_for_again() {
         .await
         .unwrap();
     assert_eq!(card.password, PasswordState::Set);
-    let hops = store.routes().hops(card.id, Some(key)).await.unwrap();
-    assert_eq!(hops[0].password.expose(), "again");
+    let hops = store.routes().full_way(card.id, Some(key)).await.unwrap();
+    assert_eq!(hops.proxies()[0].password.expose(), "again");
 }
 
 #[tokio::test]
@@ -209,20 +216,10 @@ async fn a_saved_proxy_is_found_by_everything_but_its_protocol() {
         "2.2.2.2:80",
         "a@2.2.2.2:80",
     ];
-    let proxies = asked.map(new).map(|route| match route.way {
-        Way::Proxy(proxy) => (proxy, route.password),
-        _ => unreachable_way(),
-    });
+    let proxies = asked.map(new).map(|route| (route.way, route.password));
     let known = routes.known(proxies.into(), Some(key)).await.unwrap();
     assert_eq!(known.len(), 2);
     assert_eq!((known[&0], known[&3]), (added[0].id, added[1].id));
-}
-
-fn unreachable_way() -> (hp_domain::route::Proxy, Password) {
-    let Line::Proxy(listed) = parse_line("9.9.9.9:9", &Protocol::Unknown) else {
-        std::process::abort()
-    };
-    (listed.proxy, listed.password)
 }
 
 #[tokio::test]
@@ -252,8 +249,8 @@ async fn a_chain_holds_its_proxies() {
             hops: vec![ids[1], ids[0]]
         }
     );
-    let hops = routes.hops(made[0].id, None).await.unwrap();
-    assert_eq!(hops[0].proxy.address(), "2.2.2.2:80");
+    let hops = routes.full_way(made[0].id, None).await.unwrap();
+    assert_eq!(hops.proxies()[0].proxy.address(), "2.2.2.2:80");
 
     for bad in [
         vec![ids[0]],
@@ -304,18 +301,16 @@ async fn a_change_keeps_what_is_not_named() {
         ..RouteEdit::default()
     };
     routes.update(id, edit, Some(key.clone())).await.unwrap();
-    let hops = routes.hops(id, Some(key.clone())).await.unwrap();
+    let hops = routes.full_way(id, Some(key.clone())).await.unwrap();
     assert_eq!(
         (
-            hops[0].proxy.address().as_str(),
-            hops[0].password.expose().as_str()
+            hops.proxies()[0].proxy.address().as_str(),
+            hops.proxies()[0].password.expose().as_str()
         ),
         ("4.4.4.4:80", "b")
     );
     // It is found by its new address with the old password.
-    let Way::Proxy(asked) = new("a@4.4.4.4:80").way else {
-        return;
-    };
+    let asked = new("a@4.4.4.4:80").way;
     let asked = vec![(asked, Password::new("b".to_owned()))];
     assert_eq!(
         routes.known(asked, Some(key.clone())).await.unwrap()[&0],
@@ -328,8 +323,8 @@ async fn a_change_keeps_what_is_not_named() {
     };
     let card = routes.update(id, edit, None).await.unwrap();
     assert_eq!(card.password, PasswordState::None);
-    let hops = routes.hops(id, None).await.unwrap();
-    assert_eq!(hops[0].password.expose(), "");
+    let hops = routes.full_way(id, None).await.unwrap();
+    assert_eq!(hops.proxies()[0].password.expose(), "");
     let refused = routes
         .update(RouteId::DIRECT, RouteEdit::default(), None)
         .await;

@@ -19,7 +19,7 @@ use hp_domain::route::NetProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
 use hp_engines::Packages;
 use hp_fingerprint::sample::Entry;
-use hp_net::world::{Kind, Outside, page_with, proxy};
+use hp_net::world::{Kind, Outside, page_with, proxy, vpn};
 use serde_json::{Value, json};
 
 const CHICAGO: Entry = Entry {
@@ -373,4 +373,57 @@ async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
         "{args}"
     );
     assert!(!args.contains("--fingerprint-webrtc-ip"), "{args}");
+}
+
+/// The file of a VPN as a provider gives it, and a profile that goes online with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_goes_through_the_vpn_of_a_file() {
+    let shop = shop().await;
+    let abroad = Outside::default();
+    abroad.exits_at(TOKYO.ip).await;
+    let vpn = vpn(&abroad, None).await;
+    let file = json!({ "text": vpn.conf(), "name_prefix": "wg-tokyo" });
+    let added = ask(&shop.core, "route_import", file.clone()).await["lines"][0].take();
+    assert_eq!(
+        (&added["result"], &added["kind"]),
+        (&json!("new"), &json!("tunnel"))
+    );
+    let route = &added["route_id"];
+    let card = ask(&shop.core, "route_get", json!({ "route_id": route })).await;
+    assert_eq!(
+        (&card["name"], &card["password"]),
+        (&json!("wg-tokyo"), &json!("set"))
+    );
+    let text = card.to_string();
+    let private = vpn
+        .conf()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .replace("PrivateKey = ", "");
+    assert!(!text.contains(&private), "a key is shown");
+    let again = ask(&shop.core, "route_import", file).await["lines"][0].take();
+    assert_eq!(again["result"], "known");
+
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": route } });
+    ask(&shop.core, "profile_update", patch).await;
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    for wanted in [
+        "--fingerprint-timezone=Asia/Tokyo",
+        "--fingerprint-webrtc-ip=198.51.100.2",
+    ] {
+        assert!(
+            args.lines().any(|arg| arg == wanted),
+            "no {wanted} in {args}"
+        );
+    }
+    shop.close().await;
+
+    let wrong = json!({ "text": vpn.conf().replace("Endpoint", "Ende") });
+    let refused = ask(&shop.core, "route_import", wrong).await["lines"][0].take();
+    assert_eq!(
+        (&refused["result"], &refused["key"]),
+        (&json!("bad_file"), &json!("Endpoint"))
+    );
 }

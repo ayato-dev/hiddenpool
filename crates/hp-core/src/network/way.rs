@@ -232,8 +232,8 @@ impl Way {
                 link = Link::find(&known).await;
             }
             if link.is_none() {
-                let hops = self.shared.routes.hops(self.route_id).await?;
-                let started = Link::start(&self.shared.home, self.route_id, hops).await;
+                let way = self.shared.routes.full_way(self.route_id).await?;
+                let started = Link::start(&self.shared.home, self.route_id, way).await;
                 let (new, told, record) = started.map_err(|error| {
                     tracing::error!(%error, route = %self.route_id, "no network process");
                     LaunchProblem::NoNetwork

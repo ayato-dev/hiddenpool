@@ -14,7 +14,7 @@ use super::shadowsocks::{Cryptor, Sealed};
 use super::{Ready, server_problem, socks5};
 use crate::address;
 use crate::dial::{self, Dialer};
-use crate::{Stream, Target, policy};
+use crate::{Stream, Target, policy, tunnel};
 
 /// Windows reports a refused datagram as an error of the next read, so an error does not end
 /// an association. The pause keeps a broken socket from taking a whole processor.
@@ -33,6 +33,7 @@ pub enum Datagrams {
         control: Stream,
     },
     Shadowsocks(Box<Sealed>),
+    Tunnel(tunnel::Datagrams),
 }
 
 impl Datagrams {
@@ -96,6 +97,10 @@ impl Datagrams {
                 socket.send(&packet).await.map(|_| ())
             }
             Self::Shadowsocks(sealed) => sealed.send(target, data).await,
+            Self::Tunnel(tunnel) => {
+                tunnel.send(target, data).await;
+                Ok(())
+            }
         };
         if let Err(error) = sent {
             tracing::debug!(kind = ?error.kind(), "a datagram was not sent");
@@ -127,6 +132,10 @@ impl Datagrams {
                     Err(_) => sleep(AFTER_ERROR).await,
                 }
             },
+            Self::Tunnel(tunnel) => {
+                let (length, from) = tunnel.receive(buffer).await;
+                Ok((from.into(), &buffer[..length]))
+            }
             Self::Shadowsocks(sealed) => loop {
                 match sealed.receive(buffer).await {
                     Ok((length, from)) => return Ok((from, &buffer[..length])),

@@ -93,6 +93,47 @@ fn a_pasted_list_becomes_proxies(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_file_of_a_vpn_is_taken_in_the_same_place(cx: &mut TestAppContext) {
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let mut page = Page::on_proxies(cx);
+    let file = format!(
+        "[Interface]\nPrivateKey = {KEY}\nAddress = 10.0.0.2/32\n\n[Peer]\n\
+         PublicKey = {KEY}\nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0\n"
+    );
+    page.paste(&file.replace("Endpoint", "Nothing"));
+    page.click("add-pasted");
+    assert_eq!(
+        page.proxies().len(),
+        0,
+        "a file with a mistake is not saved"
+    );
+    page.paste(&file);
+    page.click("add-pasted");
+    assert_eq!(page.proxy_names(), ["vpn.example.com"]);
+
+    // Files are added at once and called after themselves.
+    let folder = tempfile::tempdir().unwrap();
+    let paths = [
+        ("wg-oslo.conf", file.replace("vpn.", "oslo.")),
+        ("list.txt", THREE.to_owned()),
+    ];
+    let paths = paths.map(|(name, text)| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    });
+    let shell = page.shell();
+    page.in_window(move |window, cx| {
+        let screen = shell.read(cx).proxies().clone();
+        screen.update(cx, |screen, cx| screen.take_files(paths.into(), window, cx));
+    });
+    assert_eq!(
+        page.proxy_names(),
+        ["Oslo", "Paris", "Rome", "vpn.example.com", "wg-oslo"]
+    );
+}
+
+#[gpui_kit::test]
 fn every_word_of_the_search_narrows_the_list(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);
     page.import(THREE);

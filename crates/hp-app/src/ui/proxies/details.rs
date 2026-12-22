@@ -9,6 +9,7 @@ use gpui_kit::{
 use hp_domain::RouteId;
 use hp_domain::command::routes::{RouteCheck, RouteUpdate};
 use hp_domain::profile::RouteName;
+use hp_domain::route::tunnel::Tunnel;
 use hp_domain::route::{
     CheckReport, Line, Password, PasswordState, Protocol, Proxy, RouteCard, Way, parse_line,
 };
@@ -449,6 +450,26 @@ impl Details {
             .collect()
     }
 
+    /// A tunnel is what its file says: to change it, take another file.
+    fn tunnel_rows(tunnel: &Tunnel, cx: &App) -> Vec<AnyElement> {
+        let row = |key: &str, value: String| {
+            FormRow::new(i18n::text(key, cx))
+                .child(Value::new(SharedString::from(value)))
+                .into_any_element()
+        };
+        let joined = |values: Vec<String>| values.join(", ");
+        let own = tunnel.addresses.iter().map(ToString::to_string).collect();
+        let mut rows = vec![
+            row("proxies.vpn.server", words::servers(tunnel)),
+            row("proxies.vpn.own", joined(own)),
+        ];
+        if !tunnel.dns.is_empty() {
+            let dns = tunnel.dns.iter().map(ToString::to_string).collect();
+            rows.push(row("proxies.vpn.dns", joined(dns)));
+        }
+        rows
+    }
+
     /// What the last check has found out.
     fn exit_rows(report: &CheckReport, cx: &App) -> Vec<AnyElement> {
         let row = |key: &str, value: Option<SharedString>| {
@@ -493,9 +514,8 @@ impl Render for Details {
         };
         let t = tokens(cx);
         let checking = self.store.read(cx).is_checking(self.id);
-        let chain = matches!(card.way, Way::Chain { .. });
         let trouble = card.last_check.as_ref().filter(|_| !checking);
-        let trouble = trouble.and_then(|last| words::trouble(last, chain, cx));
+        let trouble = trouble.and_then(|last| words::trouble(last, &card.way, cx));
         let note = |text: SharedString| {
             div()
                 .px(metrics::CELL)
@@ -509,6 +529,7 @@ impl Render for Details {
         let rows = match &card.way {
             Way::Proxy(proxy) => self.proxy_rows(proxy, cx),
             Way::Chain { hops } => Self::chain_rows(hops, cx),
+            Way::Tunnel(tunnel) => Self::tunnel_rows(tunnel, cx),
             Way::Direct => Vec::new(),
         };
         let exit = card

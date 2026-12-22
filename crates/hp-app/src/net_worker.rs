@@ -29,7 +29,7 @@ pub fn run() -> ExitCode {
     if let Err(error) = wer {
         tracing::warn!(%error, "crash reports may include the process heap");
     }
-    tracing::info!(worker = %init.worker_id, proxies = init.hops.len(), "the network is up");
+    tracing::info!(worker = %init.worker_id, "the network is up");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(THREADS)
         .thread_name("hp-net")

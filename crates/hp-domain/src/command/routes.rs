@@ -7,7 +7,7 @@ use super::{Ack, CommandMeta, Request};
 use crate::geo::GeoBaseState;
 use crate::id::{ProfileId, RouteId};
 use crate::profile::RouteName;
-use crate::route::{LineProblem, Password, Protocol, Proxy, RouteCard, Way};
+use crate::route::{ConfProblem, LineProblem, Password, Protocol, RouteCard, Way};
 
 /// Lines one list may have.
 pub const MAX_LINES: usize = 10_000;
@@ -93,14 +93,16 @@ pub struct RouteDelete {
 
 request!(RouteDelete, "route_delete", DANGER, Changed);
 
-/// Adds the proxies of a list, one a line. With `dry_run` only tells what is in it.
+/// Adds the proxies of a list, one a line, or the VPN of a `.conf` file. With `dry_run` only
+/// tells what is in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteImport {
     pub text: Password,
     /// The protocol of the lines without one. Missing: the first check finds it out.
     #[serde(default)]
     pub protocol: Option<Protocol>,
-    /// Proxies without a name are called `prefix 1`, `prefix 2` and so on.
+    /// Proxies without a name are called `prefix 1`, `prefix 2` and so on. The VPN of a file is
+    /// called so itself.
     #[serde(default)]
     pub name_prefix: Option<RouteName>,
     /// What `1.1.1.1:80:2.2.2.2:90` is. Missing: such lines are left out.
@@ -138,7 +140,8 @@ pub struct ImportedLine {
 pub enum LineResult {
     /// `route_id` is there after the import.
     New {
-        proxy: Proxy,
+        #[serde(flatten)]
+        way: Way,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         has_password: bool,
@@ -157,6 +160,8 @@ pub enum LineResult {
     /// The line may be read in two ways, and nobody said in which.
     Unclear,
     Bad(LineProblem),
+    /// The text is a file of a VPN, and something in it is wrong.
+    BadFile(ConfProblem),
 }
 
 request!(RouteImport, "route_import", WRITE, RouteImportOutput);

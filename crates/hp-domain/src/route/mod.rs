@@ -1,8 +1,10 @@
 //! Ways to the network a person has saved. The interface calls all of them proxies.
 
 mod check;
+mod conf;
 mod list;
 mod proxy;
+pub mod tunnel;
 
 use std::fmt;
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use crate::secret::Secret;
 use crate::text::text_key;
 
 pub use check::{CheckReport, DatagramCheck, Exit, Place};
+pub use conf::{Conf, ConfProblem, is_conf, parse_conf};
 pub use list::{Line, LineProblem, ListedProxy, link, parse_line, parse_list};
 pub use proxy::{
     Cipher, Hop, HopProblem, LONGEST_CHAIN, NetProblem, Protocol, Proxy, ProxyProblem,
@@ -82,6 +85,27 @@ pub enum Way {
     Chain {
         hops: Vec<RouteId>,
     },
+    /// A VPN. Its keys are kept where the passwords are.
+    Tunnel(tunnel::Tunnel),
+}
+
+/// A way together with its secrets: what the network process needs to go it.
+#[derive(Debug)]
+pub enum FullWay {
+    /// One after another. Without any it is the straight way.
+    Proxies(Vec<Hop>),
+    Tunnel(Box<tunnel::Tunnel>, tunnel::TunnelKeys),
+}
+
+impl FullWay {
+    /// Nothing for a tunnel.
+    #[must_use]
+    pub fn proxies(&self) -> &[Hop] {
+        match self {
+            Self::Proxies(hops) => hops,
+            Self::Tunnel(..) => &[],
+        }
+    }
 }
 
 /// A saved route without its secrets.

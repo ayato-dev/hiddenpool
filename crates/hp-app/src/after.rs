@@ -21,7 +21,10 @@ pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
         AfterQuit::Restart => start(&exe, args),
         AfterQuit::Install(installer) => {
             // Without questions, and it starts the program when it is done.
-            let silently = ["/S".into(), "/R".into()];
+            let mut silently: Vec<OsString> = vec!["/S".into(), "/R".into()];
+            if let Some(folder) = &args.data_dir {
+                silently.extend(["/DATA".into(), std::path::absolute(folder)?.into()]);
+            }
             hp_platform::desktop::launch(&installer, &silently)
                 .context("the installer does not start")
         }

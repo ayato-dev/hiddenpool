@@ -2,8 +2,9 @@
 ;
 ;   makensis -DVERSION=0.1.0 -DSOURCE=<folder with the program> -DOUTPUT=<file> hiddenpool.nsi
 ;
-; Silently: /S, with /R to start the program afterwards. The uninstaller takes /S as well; the
-; data of the person stay unless /REMOVEDATA is there.
+; Silently: /S, with /R to start the program afterwards, and with /DATA <folder> if its data lie
+; somewhere else. The uninstaller takes /S as well; the data of the person stay unless
+; /REMOVEDATA is there.
 
 Unicode true
 SetCompressor /SOLID lzma
@@ -172,7 +173,13 @@ Function .onInstSuccess
     ClearErrors
     ${GetOptions} $0 "/R" $1
     ${IfNot} ${Errors}
-      Exec '"$INSTDIR\${EXE}"'
+      ; Its data may lie in another place than usual.
+      ${GetOptions} $0 "/DATA" $2
+      ${If} ${Errors}
+        Exec '"$INSTDIR\${EXE}"'
+      ${Else}
+        Exec '"$INSTDIR\${EXE}" --data-dir "$2"'
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 FunctionEnd

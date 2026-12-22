@@ -16,6 +16,7 @@ $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$Produ
 if ((Test-Path $place) -or (Test-Path $key)) { throw "$Product is installed here already" }
 # The data of whoever runs this stay out of it, and no window appears.
 $data = Join-Path ([IO.Path]::GetTempPath()) "hiddenpool-installer-$PID"
+$elsewhere = "$data in another place"
 $env:HIDDENPOOL_DATA_DIR = $data
 $env:HIDDENPOOL_HEADLESS = '1'
 
@@ -68,6 +69,16 @@ try {
     Invoke-Program @('cli', 'app_quit') *> $null
     Start-Sleep -Seconds 3
 
+    # A program with its data in another place comes back to them.
+    # -Wait would wait for the program as well.
+    (Start-Process $Setup -ArgumentList '/S', '/R', '/DATA', "`"$elsewhere`"" -PassThru).WaitForExit()
+    $env:HIDDENPOOL_DATA_DIR = $elsewhere
+    Wait-Program
+    Assert (Test-Path (Join-Path $elsewhere 'hiddenpool.db')) 'it finds its data in another place'
+    Invoke-Program @('cli', 'app_quit') *> $null
+    Start-Sleep -Seconds 3
+    $env:HIDDENPOOL_DATA_DIR = $data
+
     Assert ((Invoke-Uninstall @('/S')) -eq 0) 'it is removed'
     Assert (-not (Test-Path $key)) 'Windows does not know it any more'
     Assert (-not (Test-Path $shortcut)) 'the shortcut is gone'
@@ -77,5 +88,7 @@ try {
     Assert ((Invoke-Uninstall @('/S', '/REMOVEDATA')) -eq 0) 'it is removed with its data'
     Assert (-not (Test-Path $data)) 'the data are gone'
 } finally {
-    if (Test-Path $data) { Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue }
+    foreach ($folder in $data, $elsewhere) {
+        if (Test-Path $folder) { Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue }
+    }
 }

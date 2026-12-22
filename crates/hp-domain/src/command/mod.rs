@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod app;
+pub mod cookies;
 pub mod engines;
 pub mod extensions;
 pub mod fingerprints;
@@ -14,6 +15,7 @@ pub mod sessions;
 pub mod settings;
 pub mod subscriptions;
 pub mod system;
+pub mod transfer;
 
 use std::future::Future;
 use std::pin::Pin;

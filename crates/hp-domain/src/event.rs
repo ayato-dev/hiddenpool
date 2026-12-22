@@ -14,10 +14,12 @@ pub enum Level {
     Error,
 }
 
-/// The step an operation is in. Later milestones add launch, download and seal steps.
+/// The step an operation is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum StepKind {
     Shutdown,
+    /// Profiles go into a file or come out of one.
+    Transfer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]

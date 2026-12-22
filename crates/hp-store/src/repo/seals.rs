@@ -95,11 +95,73 @@ pub struct SealRow {
 }
 
 /// An archive that lies whole on the disk.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Written {
     pub generation: u64,
     pub archive_bytes: u64,
     pub open_bytes: u64,
+}
+
+/// A sealed profile on its way to another computer. It is as closed there as it is here.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PackedSeal {
+    /// Only what lies in the open.
+    pub card: ProfileCard,
+    #[serde(with = "in_text::envelope")]
+    pub envelope: Envelope,
+    pub written: Written,
+    sealed_at: i64,
+    #[serde(with = "in_text::sealed")]
+    hidden: Sealed,
+}
+
+/// Bytes as BASE64.
+mod in_text {
+    use base64::Engine as _;
+    use base64::prelude::BASE64_STANDARD;
+    use serde::de::Error as _;
+    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+
+    fn read<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u8>, D::Error> {
+        let bytes = BASE64_STANDARD.decode(String::deserialize(from)?);
+        bytes.map_err(D::Error::custom)
+    }
+
+    pub mod envelope {
+        use hp_crypto::envelope::Envelope;
+
+        use super::*;
+
+        pub fn serialize<S: Serializer>(envelope: &Envelope, into: S) -> Result<S::Ok, S::Error> {
+            BASE64_STANDARD.encode(envelope.to_bytes()).serialize(into)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Envelope, D::Error> {
+            let envelope = Envelope::from_bytes(&read(from)?);
+            envelope.ok_or_else(|| D::Error::custom("no envelope"))
+        }
+    }
+
+    pub mod sealed {
+        use hp_crypto::Sealed;
+
+        use super::*;
+
+        pub fn serialize<S: Serializer>(sealed: &Sealed, into: S) -> Result<S::Ok, S::Error> {
+            let bytes = [&sealed.nonce[..], &sealed.ciphertext].concat();
+            BASE64_STANDARD.encode(bytes).serialize(into)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Sealed, D::Error> {
+            let bytes = read(from)?;
+            let parts = bytes.split_first_chunk();
+            let (nonce, ciphertext) = parts.ok_or_else(|| D::Error::custom("too short"))?;
+            Ok(Sealed {
+                nonce: *nonce,
+                ciphertext: ciphertext.to_vec(),
+            })
+        }
+    }
 }
 
 const SELECT: &str = "SELECT profile_id, envelope, generation, archive_bytes, open_bytes, \
@@ -137,12 +199,8 @@ fn seal(id: ProfileId, key: &Unlocked, hidden: &Hidden) -> Result<Sealed, StoreE
     Ok(key.settings.seal(place(id), &text)?)
 }
 
-/// `None`: the profile has no password. Without its key it is an error.
-pub(super) fn hidden(
-    conn: &Connection,
-    keys: &Keyring,
-    id: ProfileId,
-) -> Result<Option<Hidden>, StoreError> {
+/// The hidden part as it lies there. `None`: the profile has no password.
+fn sealed_part(conn: &Connection, id: ProfileId) -> Result<Option<Sealed>, StoreError> {
     let sealed = conn
         .prepare_cached("SELECT nonce, hidden FROM profile_seal WHERE profile_id = ?1")?
         .query_row([id.to_string()], |row| {
@@ -150,9 +208,17 @@ pub(super) fn hidden(
                 nonce: row.get(0)?,
                 ciphertext: row.get(1)?,
             })
-        })
-        .optional()?;
-    let Some(sealed) = sealed else {
+        });
+    Ok(sealed.optional()?)
+}
+
+/// `None`: the profile has no password. Without its key it is an error.
+pub(super) fn hidden(
+    conn: &Connection,
+    keys: &Keyring,
+    id: ProfileId,
+) -> Result<Option<Hidden>, StoreError> {
+    let Some(sealed) = sealed_part(conn, id)? else {
         return Ok(None);
     };
     let key = keys.get(id).ok_or(StoreError::Locked(id))?;
@@ -220,7 +286,17 @@ fn write_new(
     written: Written,
     now: i64,
 ) -> Result<(), StoreError> {
-    let sealed = seal(id, key, hidden)?;
+    write_sealed(conn, id, envelope, seal(id, key, hidden)?, written, now)
+}
+
+fn write_sealed(
+    conn: &Connection,
+    id: ProfileId,
+    envelope: &Envelope,
+    sealed: Sealed,
+    written: Written,
+    sealed_at: i64,
+) -> Result<(), StoreError> {
     conn.prepare_cached(
         "INSERT INTO profile_seal (profile_id, envelope, nonce, hidden, generation, \
          archive_bytes, open_bytes, sealed_at, is_open) \
@@ -237,9 +313,38 @@ fn write_new(
         written.generation,
         written.archive_bytes,
         written.open_bytes,
-        now,
+        sealed_at,
     ))?;
     Ok(())
+}
+
+/// Everything of a sealed profile that lies in the database, still sealed.
+pub(super) fn pack(conn: &Connection, card: &ProfileCard) -> Result<PackedSeal, StoreError> {
+    let missing = || StoreError::ProfileNotFound(card.id);
+    let row = rows(conn, Some(card.id))?.pop().ok_or_else(missing)?;
+    Ok(PackedSeal {
+        card: card.concealed(),
+        envelope: row.envelope,
+        written: Written {
+            generation: row.generation,
+            archive_bytes: row.archive_bytes,
+            open_bytes: row.open_bytes,
+        },
+        sealed_at: row.sealed_at,
+        hidden: sealed_part(conn, card.id)?.ok_or_else(missing)?,
+    })
+}
+
+/// The open part of its row is there already.
+pub(super) fn insert_packed(conn: &Connection, packed: PackedSeal) -> Result<(), StoreError> {
+    let PackedSeal {
+        card,
+        envelope,
+        written,
+        sealed_at,
+        hidden,
+    } = packed;
+    write_sealed(conn, card.id, &envelope, hidden, written, sealed_at)
 }
 
 #[derive(Debug, Clone)]
@@ -441,7 +546,11 @@ impl SealsRepo {
 }
 
 /// What a profile without a password would hide.
-fn collect(conn: &Connection, keys: &Keyring, id: ProfileId) -> Result<Hidden, StoreError> {
+pub(super) fn collect(
+    conn: &Connection,
+    keys: &Keyring,
+    id: ProfileId,
+) -> Result<Hidden, StoreError> {
     let (identity, checked, history) = identities::everything(conn, id)?;
     Ok(Hidden {
         card: profiles::get(conn, keys, id)?,

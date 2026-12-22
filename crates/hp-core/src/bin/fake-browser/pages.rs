@@ -1,6 +1,7 @@
 //! The pages of the made-up browser: as much of CDP as the program speaks.
 
 use std::io::{BufRead as _, BufReader, Write};
+use std::path::{Path, PathBuf};
 
 use hp_platform::test_support::own_channel;
 use serde_json::{Value, json};
@@ -11,17 +12,57 @@ struct Page {
     typed: String,
 }
 
+/// Cookies on the disk, beside the other data of the profile.
+struct Jar(PathBuf);
+
+impl Jar {
+    fn all(&self) -> Vec<Value> {
+        let text = std::fs::read(&self.0).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    fn keep(&self, cookies: &[Value]) {
+        let _ = std::fs::write(&self.0, json!(cookies).to_string());
+    }
+
+    fn put(&self, new: &Value) {
+        let mut all = self.all();
+        for cookie in new.as_array().into_iter().flatten() {
+            let same = |other: &Value| {
+                ["name", "domain", "path"]
+                    .iter()
+                    .all(|part| other[*part] == cookie[*part])
+            };
+            all.retain(|other| !same(other));
+            let mut cookie = cookie.clone();
+            if cookie.get("expires").is_none() {
+                cookie["expires"] = json!(-1);
+            }
+            all.push(cookie);
+        }
+        self.keep(&all);
+    }
+}
+
 /// Answers until it is told to close. `None`: the channel has broken off.
-pub fn listen(seen: &Value) -> Option<()> {
+pub fn listen(seen: &Value, data: &Path) -> Option<()> {
     let (commands, answers) = own_channel()?;
     let mut browser = Browser {
         seen,
         answers,
         pages: Vec::new(),
+        jar: Jar(data.join("cookies.json")),
     };
     for command in BufReader::new(commands).split(0) {
         let command: Value = serde_json::from_slice(&command.ok()?).ok()?;
         let method = command["method"].as_str()?.to_owned();
+        let new = &command["params"]["cookies"];
+        let is_bad = |cookie: &Value| cookie["name"] == "bad";
+        if new.as_array().is_some_and(|new| new.iter().any(is_bad)) {
+            let error = json!({ "code": -32602, "message": "Invalid cookie fields" });
+            browser.say(&json!({ "id": command["id"], "error": error }))?;
+            continue;
+        }
         let result = browser.answer(&method, &command["params"], command["sessionId"].as_str())?;
         let mut answer = json!({ "id": command["id"], "result": result });
         if let Some(session) = command.get("sessionId") {
@@ -29,6 +70,10 @@ pub fn listen(seen: &Value) -> Option<()> {
         }
         browser.say(&answer)?;
         if method == "Browser.close" {
+            // Those without an end of their own end with the browser.
+            let mut kept = browser.jar.all();
+            kept.retain(|cookie| cookie["expires"] != -1);
+            browser.jar.keep(&kept);
             return Some(());
         }
     }
@@ -39,6 +84,7 @@ struct Browser<'a, W> {
     seen: &'a Value,
     answers: W,
     pages: Vec<Page>,
+    jar: Jar,
 }
 
 impl<W: Write> Browser<'_, W> {
@@ -132,6 +178,15 @@ impl<W: Write> Browser<'_, W> {
                 if let Some(typed) = params["text"].as_str() {
                     self.pages[page?].typed.push_str(typed);
                 }
+                json!({})
+            }
+            "Storage.getCookies" => json!({ "cookies": self.jar.all() }),
+            "Storage.setCookies" => {
+                self.jar.put(&params["cookies"]);
+                json!({})
+            }
+            "Storage.clearCookies" => {
+                self.jar.keep(&[]);
                 json!({})
             }
             "Page.createIsolatedWorld" => json!({ "executionContextId": 1 }),

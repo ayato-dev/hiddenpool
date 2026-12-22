@@ -10,6 +10,7 @@ use super::agents::{
     AgentUpdate,
 };
 use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
+use super::cookies::{CookieClear, CookieExport, CookieImport, CookieList};
 use super::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
 };
@@ -45,6 +46,7 @@ use super::subscriptions::{
 use super::system::{
     OperationCancel, OperationGet, StorageUsage, SystemReport, SystemSnapshot, SystemStatus,
 };
+use super::transfer::{ProfileExport, ProfileImport, ProfileImportLook};
 use super::{Caller, CommandMeta, Request};
 use crate::error::{CommandError, ErrorCode};
 
@@ -163,6 +165,13 @@ commands! {
     ProfileRestore(ProfileRestore),
     ProfileDataSize(ProfileDataSize),
     ProfilePurge(ProfilePurge),
+    ProfileExport(ProfileExport),
+    ProfileImportLook(ProfileImportLook),
+    ProfileImport(ProfileImport),
+    CookieList(CookieList),
+    CookieImport(CookieImport),
+    CookieExport(CookieExport),
+    CookieClear(CookieClear),
     ExtensionList(ExtensionList),
     ExtensionAdd(ExtensionAdd),
     ExtensionDelete(ExtensionDelete),

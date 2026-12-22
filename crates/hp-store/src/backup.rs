@@ -1,0 +1,223 @@
+//! Copies of the database (08 §2.11): made once a day and before anything that changes all of
+//! it, and put back when the person wants it or when the database is broken. The data of the
+//! browsers are not in them.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hp_domain::Clock;
+use hp_domain::backup::{Copy, CopyKind};
+use hp_domain::clock::format_utc_dashed;
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+
+use crate::error::StoreError;
+use crate::open::{APPLICATION_ID, database_path};
+
+const FOLDER: &str = "backups";
+/// Names the copy that takes the place of the database at the next start.
+const WANTED: &str = "restore.json";
+
+fn folder(data_root: &Path, kind: CopyKind) -> PathBuf {
+    data_root.join(FOLDER).join(kind.as_str())
+}
+
+/// How many of a kind stay.
+fn kept(kind: CopyKind) -> usize {
+    match kind {
+        CopyKind::Daily => 7,
+        CopyKind::PreMigrate | CopyKind::PreRestore => 3,
+        CopyKind::PreUpdate => 2,
+    }
+}
+
+/// What lies beside a copy, so that nobody has to open it to know what it is.
+#[derive(Debug, Serialize, Deserialize)]
+struct Label {
+    created_at: i64,
+    schema: i64,
+    app_version: String,
+    #[serde(default)]
+    profiles: Option<u32>,
+}
+
+/// Writes a copy of the database behind `conn`. Whoever writes meanwhile is not held up.
+pub(crate) fn make(
+    conn: &Connection,
+    data_root: &Path,
+    kind: CopyKind,
+    clock: &dyn Clock,
+) -> Result<(), StoreError> {
+    let created_at = clock.now_ms();
+    let folder = folder(data_root, kind);
+    fs::create_dir_all(&folder).map_err(StoreError::io_at(&folder))?;
+    let schema: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let stem = format!("hiddenpool-{}-s{schema}", format_utc_dashed(created_at));
+    let half = folder.join(format!("{stem}.db.tmp"));
+    let whole = folder.join(format!("{stem}.db"));
+    if half.exists() {
+        fs::remove_file(&half).map_err(StoreError::io_at(&half))?;
+    }
+    let path = half.to_str().ok_or_else(|| StoreError::Io {
+        path: half.clone(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is not UTF-8"),
+    })?;
+    conn.execute("VACUUM INTO ?1", [path])?;
+    forget_keys(&half)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&half)
+        .and_then(|file| file.sync_all())
+        .map_err(StoreError::io_at(&half))?;
+    fs::rename(&half, &whole).map_err(StoreError::io_at(&whole))?;
+    let count = "SELECT COUNT(*) FROM profile WHERE deleted_at IS NULL";
+    let label = Label {
+        created_at,
+        schema,
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        // An old schema may not have the table yet.
+        profiles: conn.query_row(count, [], |row| row.get(0)).ok(),
+    };
+    let beside = whole.with_extension("json");
+    fs::write(&beside, serde_json::to_vec(&label)?).map_err(StoreError::io_at(&beside))?;
+    drop_old(&folder, kept(kind))
+}
+
+/// The key that a crash may leave for an open profile must not lie around for weeks: with it
+/// and the account of Windows the profile opens without its password.
+fn forget_keys(copy: &Path) -> Result<(), StoreError> {
+    let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let has_keys = conn.prepare("SELECT left_key FROM profile_seal").is_ok();
+    if has_keys {
+        conn.execute_batch(
+            "PRAGMA journal_mode = OFF; PRAGMA secure_delete = ON; \
+             UPDATE profile_seal SET left_version = NULL, left_nonce = NULL, left_key = NULL;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Names sort by their UTC stamp, so the oldest copies are the first ones.
+fn drop_old(folder: &Path, keep: usize) -> Result<(), StoreError> {
+    let mut copies = files(folder)?;
+    copies.sort();
+    let surplus = copies.len().saturating_sub(keep);
+    for copy in copies.into_iter().take(surplus) {
+        fs::remove_file(&copy).map_err(StoreError::io_at(&copy))?;
+        // The label may be missing after a crash between the two writes.
+        let _ = fs::remove_file(copy.with_extension("json"));
+    }
+    Ok(())
+}
+
+fn files(folder: &Path) -> Result<Vec<PathBuf>, StoreError> {
+    let entries = fs::read_dir(folder).map_err(StoreError::io_at(folder))?;
+    let paths = entries.filter_map(Result::ok).map(|entry| entry.path());
+    Ok(paths
+        .filter(|path| path.extension().is_some_and(|ending| ending == "db"))
+        .collect())
+}
+
+/// Every copy there is, the latest first.
+#[must_use]
+pub fn copies(data_root: &Path) -> Vec<Copy> {
+    let mut all = Vec::new();
+    for kind in CopyKind::ALL {
+        for path in files(&folder(data_root, kind)).unwrap_or_default() {
+            let label = fs::read(path.with_extension("json")).ok();
+            let label = label.and_then(|label| serde_json::from_slice::<Label>(&label).ok());
+            let (Some(label), Some(name)) = (label, path.file_name()) else {
+                continue;
+            };
+            all.push(Copy {
+                name: format!("{}/{}", kind.as_str(), name.to_string_lossy()),
+                kind,
+                created_at: label.created_at,
+                profiles: label.profiles,
+                size: path.metadata().map_or(0, |file| file.len()),
+            });
+        }
+    }
+    all.sort_by_key(|copy| std::cmp::Reverse(copy.created_at));
+    all
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Wanted {
+    name: String,
+}
+
+/// The copy with this name takes the place of the database at the next start.
+pub fn want_back(data_root: &Path, name: &str) -> Result<(), StoreError> {
+    let is_known = copies(data_root).iter().any(|copy| copy.name == name);
+    if !is_known {
+        return Err(StoreError::CopyGone);
+    }
+    let path = data_root.join(FOLDER).join(WANTED);
+    let wanted = Wanted {
+        name: name.to_owned(),
+    };
+    fs::write(&path, serde_json::to_vec(&wanted)?).map_err(StoreError::io_at(&path))
+}
+
+/// Before the database is opened: puts the wanted copy in its place. The database of now becomes
+/// a copy itself. When that does not work, everything stays as it is.
+pub(crate) fn bring_back(data_root: &Path, clock: &dyn Clock) {
+    let path = data_root.join(FOLDER).join(WANTED);
+    let Ok(wanted) = fs::read(&path) else {
+        return;
+    };
+    // Once is enough, whatever comes of it: the program must start.
+    if let Err(error) = fs::remove_file(&path) {
+        tracing::error!(%error, "a copy of the database would come back again and again");
+        return;
+    }
+    match replace(data_root, &wanted, clock) {
+        Ok(()) => tracing::info!("a copy has taken the place of the database"),
+        Err(error) => tracing::error!(%error, "the copy of the database does not come back"),
+    }
+}
+
+fn replace(data_root: &Path, wanted: &[u8], clock: &dyn Clock) -> Result<(), StoreError> {
+    let Wanted { name } = serde_json::from_slice(wanted)?;
+    if !copies(data_root).iter().any(|copy| copy.name == name) {
+        return Err(StoreError::CopyGone);
+    }
+    let copy = data_root.join(FOLDER).join(&name);
+    let conn = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let id: i64 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    let verdict: String = conn.pragma_query_value(None, "quick_check", |row| row.get(0))?;
+    drop(conn);
+    if id != APPLICATION_ID || verdict != "ok" {
+        return Err(StoreError::Corrupted(verdict));
+    }
+    let database = database_path(data_root);
+    let new = database.with_extension("db.new");
+    fs::copy(&copy, &new).map_err(StoreError::io_at(&copy))?;
+    if database.exists() {
+        put_aside(data_root, &database, clock)?;
+    }
+    fs::rename(&new, &database).map_err(StoreError::io_at(&database))
+}
+
+/// The database of now, as a copy; when it is too broken for that, as it is.
+fn put_aside(data_root: &Path, database: &Path, clock: &dyn Clock) -> Result<(), StoreError> {
+    let copied = Connection::open(database)
+        .map_err(StoreError::from)
+        .and_then(|conn| make(&conn, data_root, CopyKind::PreRestore, clock));
+    if let Err(error) = copied {
+        tracing::warn!(%error, "the broken database is put aside as it is");
+        let aside = folder(data_root, CopyKind::PreRestore);
+        fs::create_dir_all(&aside).map_err(StoreError::io_at(&aside))?;
+        let name = format!("broken-{}.sqlite", format_utc_dashed(clock.now_ms()));
+        let aside = aside.join(name);
+        fs::copy(database, &aside).map_err(StoreError::io_at(&aside))?;
+    }
+    for ending in ["db-wal", "db-shm"] {
+        let beside = database.with_extension(ending);
+        if beside.exists() {
+            fs::remove_file(&beside).map_err(StoreError::io_at(&beside))?;
+        }
+    }
+    Ok(())
+}

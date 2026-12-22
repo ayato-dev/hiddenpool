@@ -21,7 +21,7 @@ use hp_domain::subscription::FetchProblem;
 use hp_domain::{Clock, ExtensionId, ExtensionSetId};
 use hp_engines::{Packages, WayOut, load};
 use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_mozilla};
-use hp_extensions::{Asked, Files, Installed, Prepared, prepare};
+use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, prepare};
 use hp_store::{Store, Stored, Version};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, broadcast};
@@ -140,12 +140,12 @@ impl ExtensionsService {
         });
     }
 
-    fn tell(&self) {
+    pub fn tell(&self) {
         // No subscriber is not an error: events are for whoever listens.
         let _ = self.inner.events.send(CoreEvent::ExtensionsChanged);
     }
 
-    fn folder(&self, version: Uuid) -> PathBuf {
+    pub fn folder(&self, version: Uuid) -> PathBuf {
         self.inner.root.join(version.to_string())
     }
 
@@ -245,6 +245,40 @@ impl ExtensionsService {
         Ok(self.shown(new))
     }
 
+    /// An extension that has come with profiles from another computer; its files lie in the
+    /// folder `from`. What it says of itself is read anew: the file may come from anybody.
+    pub async fn take_in(
+        &self,
+        card: &ExtensionCard,
+        from: &Path,
+    ) -> Result<Stored, PackageProblem> {
+        let told = &card.description;
+        let files = match told.family {
+            Family::Chromium => Files::Folder(from.join(UNPACKED)),
+            Family::Firefox => {
+                let package = tokio::fs::read(from.join(XPI)).await;
+                Files::Package(package.map_err(|_| PackageProblem::Unreadable)?)
+            }
+        };
+        let asked = Asked {
+            family: Some(told.family),
+            browser_id: Some(told.browser_id.clone()),
+        };
+        let (folder, prepared) = self.prepare(files, asked).await?;
+        Ok(Stored {
+            card: ExtensionCard {
+                description: prepared.description,
+                size: prepared.size,
+                icon: prepared.icon,
+                waiting: None,
+                problem: None,
+                ..card.clone()
+            },
+            folder,
+            waiting: None,
+        })
+    }
+
     /// Writes the new version down and forgets the files of the `old` one.
     async fn put(&self, new: Stored, old: Option<Stored>) -> Result<(), CoreError> {
         self.inner.store.extensions().put(new.clone()).await?;
@@ -261,7 +295,7 @@ impl ExtensionsService {
         Ok(())
     }
 
-    fn throw_away(&self, version: Uuid) {
+    pub fn throw_away(&self, version: Uuid) {
         let folder = self.folder(version);
         tokio::spawn(async move {
             tokio::time::sleep(KEPT_FOR).await;

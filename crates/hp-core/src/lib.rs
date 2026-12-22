@@ -28,6 +28,8 @@ mod sessions;
 pub mod settings;
 mod subscriptions;
 mod tools;
+#[cfg(windows)]
+mod transfer;
 mod way_out;
 
 pub use app_env::{AppEnv, crash_reports};

@@ -15,6 +15,7 @@ use hp_domain::{RouteId, Secret};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use super::profiles;
+use super::transfer::PackedRoute;
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
@@ -87,7 +88,7 @@ pub(super) fn changed(routes: impl IntoIterator<Item = RouteId>) -> Vec<Change> 
     }]
 }
 
-fn get(conn: &Connection, id: RouteId) -> Result<RouteCard, StoreError> {
+pub(super) fn get(conn: &Connection, id: RouteId) -> Result<RouteCard, StoreError> {
     let mut statement = conn.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
     let mut rows = statement.query_and_then([id.to_string()], card)?;
     rows.next().unwrap_or(Err(StoreError::RouteNotFound(id)))
@@ -165,15 +166,20 @@ struct NewRow<'a> {
     mark: Option<String>,
 }
 
-fn write_row(conn: &Connection, row: &NewRow<'_>, now: i64) -> Result<(), StoreError> {
-    let (kind, params) = match row.way {
+/// The kind of a way and its settings, as they are written.
+fn columns(way: &Way) -> Result<(&'static str, String), StoreError> {
+    Ok(match way {
         Way::Direct => return Err(StoreError::RouteIsBuiltIn),
         Way::Proxy(proxy) => ("proxy", serde_json::to_string(proxy)?),
         Way::Chain { .. } => ("chain", "{}".to_owned()),
         Way::Tunnel(tunnel) => ("tunnel", serde_json::to_string(tunnel)?),
         Way::Xray(server) => ("xray", serde_json::to_string(server)?),
         Way::Tor(tor) => ("tor", serde_json::to_string(tor)?),
-    };
+    })
+}
+
+fn write_row(conn: &Connection, row: &NewRow<'_>, now: i64) -> Result<(), StoreError> {
+    let (kind, params) = columns(row.way)?;
     let id = row.id.to_string();
     conn.prepare_cached(
         "INSERT INTO route (id, name, name_key, kind, params, has_password, mark, created_at, \
@@ -554,6 +560,104 @@ pub(super) fn insert(
         added.push(id);
     }
     Ok(added)
+}
+
+/// The routes that are needed, the proxies of a chain before it. Without the `key` they go
+/// without their passwords.
+pub(super) fn pack(
+    conn: &Connection,
+    is_needed: impl Fn(RouteId) -> bool,
+    key: Option<&VaultKey>,
+) -> Result<Vec<PackedRoute>, StoreError> {
+    let mut statement = conn.prepare_cached(&format!("{SELECT} ORDER BY kind = 'chain'"))?;
+    let cards = statement.query_and_then([], card)?;
+    let mut packed = Vec::new();
+    for card in cards {
+        let card = card?;
+        if card.is_built_in() || !is_needed(card.id) {
+            continue;
+        }
+        let password = match key.filter(|_| card.password == PasswordState::Set) {
+            Some(key) => key.take(conn, password_of(&card.id.to_string()))?,
+            None => None,
+        };
+        packed.push(PackedRoute {
+            id: card.id,
+            name: card.name,
+            way: card.way,
+            has_password: card.password != PasswordState::None,
+            password: password.map_or_default(|kept| Password::new(kept.expose().clone())),
+        });
+    }
+    Ok(packed)
+}
+
+/// The same route, if it is here: by its id, or the same server with the same password.
+pub(super) fn find(
+    conn: &Connection,
+    packed: &PackedRoute,
+    key: Option<&VaultKey>,
+) -> Result<Option<RouteId>, StoreError> {
+    let id = packed.id.to_string();
+    if profiles::exists(conn, TABLE, id)? {
+        return Ok(Some(packed.id));
+    }
+    let is_lost = packed.has_password && packed.password.is_empty();
+    let found = if is_lost {
+        // Its password has stayed behind: whatever has the same settings will do.
+        let (kind, params) = columns(&packed.way)?;
+        conn.prepare_cached("SELECT id FROM route WHERE kind = ?1 AND params = ?2 LIMIT 1")?
+            .query_row((kind, params), |row| row.get::<_, String>(0))
+            .optional()?
+            .filter(|_| kind != "chain")
+    } else {
+        let Some(mark) = mark(&packed.way, packed.password.expose(), key) else {
+            return Ok(None);
+        };
+        conn.prepare_cached("SELECT id FROM route WHERE mark = ?1 LIMIT 1")?
+            .query_row([mark], |row| row.get::<_, String>(0))
+            .optional()?
+    };
+    found.map(|id| id.parse().map_err(bad_row)).transpose()
+}
+
+/// Takes the route in, unless the same one is here. `here`: where the proxies of a chain are now.
+pub(super) fn settle(
+    conn: &Connection,
+    packed: &PackedRoute,
+    here: &HashMap<RouteId, RouteId>,
+    key: Option<&VaultKey>,
+    now: i64,
+) -> Result<RouteId, StoreError> {
+    if let Some(known) = find(conn, packed, key)? {
+        return Ok(known);
+    }
+    let way = match &packed.way {
+        Way::Chain { hops } => Way::Chain {
+            hops: hops
+                .iter()
+                .map(|hop| here.get(hop).copied().unwrap_or(*hop))
+                .collect(),
+        },
+        way => way.clone(),
+    };
+    check_way(conn, packed.id, &way)?;
+    let taken = names(conn)?;
+    let password = packed.password.expose();
+    let is_lost = packed.has_password && packed.password.is_empty();
+    let row = NewRow {
+        id: packed.id,
+        name: &free_name(&packed.name, |key| taken.contains(key)),
+        way: &way,
+        has_password: packed.has_password,
+        mark: mark(&way, password, key).filter(|_| !is_lost),
+    };
+    write_row(conn, &row, now)?;
+    if !packed.password.is_empty() {
+        let key = key.ok_or(StoreError::VaultKeyMissing)?;
+        key.put(conn, password_of(&packed.id.to_string()), password, now)?;
+    }
+    Ok(packed.id)
 }
 
 /// A route of a subscription, as far as it is needed to find it in the next answer.

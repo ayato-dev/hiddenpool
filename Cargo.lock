@@ -4352,6 +4352,7 @@ dependencies = [
 name = "hp-engines"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "flate2",
  "hp-domain",
  "hp-platform",
@@ -4365,6 +4366,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "zeroize",
  "zip",
 ]
 
@@ -4485,12 +4487,14 @@ dependencies = [
  "tracing",
  "uuid",
  "windows 0.101.0",
+ "zeroize",
 ]
 
 [[package]]
 name = "hp-store"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "futures",
  "hp-crypto",
  "hp-domain",

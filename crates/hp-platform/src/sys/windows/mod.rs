@@ -6,6 +6,7 @@ pub mod clock;
 pub mod computer;
 pub mod credentials;
 pub mod desktop;
+pub(crate) mod dpapi;
 #[cfg(feature = "test-support")]
 pub mod fake_window;
 pub mod process;

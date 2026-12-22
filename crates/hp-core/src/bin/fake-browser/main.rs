@@ -106,8 +106,9 @@ fn main() {
     }
     if args.iter().any(|arg| arg == "--remote-debugging-pipe") {
         let seen = seen(&args, is("Lies"));
+        let data = data.clone();
         let speak = move || {
-            let code = pages::listen(&seen).map_or(3, |()| 0);
+            let code = pages::listen(&seen, &data).map_or(3, |()| 0);
             std::process::exit(code);
         };
         // A check of a fingerprint has no window anybody could see.

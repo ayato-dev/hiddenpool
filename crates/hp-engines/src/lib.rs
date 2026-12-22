@@ -1,6 +1,7 @@
 //! The browsers HiddenPool drives: which versions there are, and how they get on this computer
 //! (02 §5).
 
+mod cookie_key;
 mod geo_files;
 mod index;
 mod launch;
@@ -9,6 +10,7 @@ mod packages;
 mod page;
 mod way_out;
 
+pub use cookie_key::{bind_cookie_key, cookie_key};
 pub use geo_files::{GEO_SOURCE, GeoFiles, GeoPaths};
 pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile, TOOLS};
 pub use launch::{Hands, Launch, Network, refusal};

@@ -101,7 +101,10 @@ impl crate::command::CommandName {
             | Self::AppAutostartSet
             | Self::AppQuit
             | Self::VaultReset => None,
-            Self::ProfilePurge | Self::TrashEmpty => Some(Need::ConsentEachTime),
+            // Whoever has the cookies is signed in where the profile is.
+            Self::ProfilePurge | Self::TrashEmpty | Self::CookieExport => {
+                Some(Need::ConsentEachTime)
+            }
             // They bring programs of others onto the computer and into the profiles.
             Self::ExtensionAdd
             | Self::ExtensionAcceptUpdate

@@ -18,7 +18,7 @@ use crate::error::CoreError;
 use crate::seal::{Hears, SealService};
 
 /// How often the work with an archive tells how far it is.
-const TELLS_EVERY: Duration = Duration::from_millis(100);
+pub(super) const TELLS_EVERY: Duration = Duration::from_millis(100);
 
 fn refused(reason: &'static str) -> CoreError {
     CoreError::Invalid {
@@ -28,7 +28,10 @@ fn refused(reason: &'static str) -> CoreError {
 }
 
 /// Refuses a password that would not protect anything.
-fn judge(password: &Password, cards: &[ProfileCard]) -> Result<Zeroizing<String>, CoreError> {
+pub(crate) fn judge(
+    password: &Password,
+    cards: &[ProfileCard],
+) -> Result<Zeroizing<String>, CoreError> {
     let mut known: Vec<&str> = cards.iter().map(|card| card.name.as_str()).collect();
     known.push("hiddenpool");
     password::judge(password.expose(), &known).map_err(|weakness| {
@@ -50,7 +53,7 @@ impl SessionsService {
         &self.inner.parts.seals
     }
 
-    async fn cards(&self, ids: &[ProfileId]) -> Result<Vec<ProfileCard>, CoreError> {
+    pub async fn cards(&self, ids: &[ProfileId]) -> Result<Vec<ProfileCard>, CoreError> {
         let mut cards = Vec::new();
         for id in ids {
             cards.push(self.inner.parts.store.profiles().get(*id).await?);

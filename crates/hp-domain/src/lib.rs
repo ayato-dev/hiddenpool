@@ -2,8 +2,10 @@
 
 pub mod agent;
 pub mod app_id;
+pub mod backup;
 pub mod clock;
 pub mod command;
+pub mod cookie;
 pub mod engine;
 pub mod error;
 pub mod event;

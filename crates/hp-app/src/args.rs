@@ -33,6 +33,16 @@ pub enum Command {
         #[arg(long)]
         route: String,
     },
+    /// Tells the installer whether the program runs: 0 when it does not.
+    #[command(hide = true)]
+    InstanceStatus,
+    /// Takes the traces of the program away before its files go.
+    #[command(hide = true)]
+    UninstallCleanup {
+        /// The profiles, the settings and the browsers as well.
+        #[arg(long)]
+        remove_data: bool,
+    },
     /// Panics on purpose to check the crash report.
     #[cfg(debug_assertions)]
     #[command(hide = true)]

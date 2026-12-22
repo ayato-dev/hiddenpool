@@ -75,6 +75,8 @@ pub enum CoreEvent {
     SessionsChanged,
     /// An agent has come or gone, waits for an answer or has done something.
     AgentsChanged,
+    /// There is a newer version of the program, or its way here went on.
+    UpdateChanged,
     /// The library of extensions or a set of them is not what it was.
     ExtensionsChanged,
 }

@@ -1,6 +1,7 @@
 //! The HiddenPool application: command line, start order, window and tray.
 #![cfg(windows)]
 
+mod after;
 mod app;
 mod args;
 mod cli;
@@ -15,6 +16,7 @@ mod paths;
 pub mod shots;
 mod start_error;
 pub mod ui;
+mod uninstall;
 
 use std::process::ExitCode;
 
@@ -31,6 +33,8 @@ pub fn run() -> ExitCode {
         Some(Command::Cli(cli_args)) => run_cli(args, cli_args),
         Some(Command::Mcp) => mcp::run(args),
         Some(Command::NetWorker { .. }) => Ok(net_worker::run()),
+        Some(Command::InstanceStatus) => uninstall::status(args),
+        Some(Command::UninstallCleanup { remove_data }) => uninstall::clean_up(args, *remove_data),
         _ => Ok(app::run(args)),
     })
 }

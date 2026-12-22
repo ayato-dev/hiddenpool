@@ -1,0 +1,444 @@
+//! Newer versions of the program (08 §7): looked for once a day, taken only with the signature
+//! of the author, and put in place when nobody needs this one.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use hp_domain::app_id::{GITHUB_REPO, UPDATE_KEYS};
+use hp_domain::backup::CopyKind;
+use hp_domain::event::CoreEvent;
+use hp_domain::extension::compare_versions;
+use hp_domain::subscription::FetchProblem;
+use hp_domain::update::{Release, UpdateProblem, UpdateState};
+use hp_domain::{Clock, settings::Settings};
+use hp_engines::{WayOut, load};
+use hp_store::Store;
+use minisign_verify::{PublicKey, Signature};
+use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use crate::error::CoreError;
+use crate::settings::SettingsService;
+
+const FIRST_LOOK_IN: Duration = Duration::from_mins(2);
+const LOOK_EVERY: Duration = Duration::from_hours(24);
+/// How often a version that is ready looks whether its turn has come.
+const TURN_EVERY: Duration = Duration::from_secs(2);
+const LARGEST_LIST: usize = 64 << 10;
+const LARGEST_PACKAGE: usize = 256 << 20;
+/// The layout of the list this program understands.
+const SCHEMA: u32 = 1;
+const LIST: &str = "update-manifest.json";
+const SYSTEM: &str = "windows-x64";
+const AGENT: &str = concat!("HiddenPool/", env!("CARGO_PKG_VERSION"));
+
+/// Where newer versions come from, and whose signature they have.
+#[derive(Debug, Clone)]
+pub struct UpdateSource {
+    pub address: String,
+    pub keys: Vec<String>,
+}
+
+impl Default for UpdateSource {
+    fn default() -> Self {
+        Self {
+            address: format!("https://github.com/{GITHUB_REPO}/releases/latest/download"),
+            keys: UPDATE_KEYS.iter().map(ToString::to_string).collect(),
+        }
+    }
+}
+
+/// How this copy of the program has got here, and so how another one takes its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Installed,
+    /// A folder somebody has unpacked.
+    Portable,
+}
+
+impl Kind {
+    /// `None`: it was built here, and nobody but its author replaces it.
+    fn of(exe: &Path) -> Option<Self> {
+        let is_beside = |name: &str| exe.with_file_name(name).is_file();
+        if is_beside("portable.flag") {
+            Some(Self::Portable)
+        } else {
+            is_beside("uninstall.exe").then_some(Self::Installed)
+        }
+    }
+}
+
+/// What happens after the program has ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterQuit {
+    /// It starts again.
+    Restart,
+    /// The installer puts the newer version in place and starts it.
+    Install(PathBuf),
+    /// The files in this folder take the places of ours.
+    Replace(PathBuf),
+}
+
+/// The signed list of what is to be had.
+#[derive(Debug, Deserialize)]
+struct List {
+    schema: u32,
+    product: String,
+    version: String,
+    notes_url: String,
+    artifacts: BTreeMap<String, Packages>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Packages {
+    installer: Package,
+    portable: Package,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Package {
+    name: String,
+    url: String,
+    size: u64,
+    sha256: String,
+}
+
+/// A version that was found, with the way to it.
+#[derive(Debug, Clone)]
+struct Found {
+    release: Release,
+    package: Package,
+}
+
+pub(crate) struct UpdateParts {
+    pub store: Store,
+    pub settings: SettingsService,
+    pub way_out: Arc<dyn WayOut>,
+    pub clock: Arc<dyn Clock>,
+    pub events: broadcast::Sender<CoreEvent>,
+    pub source: UpdateSource,
+    pub exe: PathBuf,
+    pub data: PathBuf,
+    pub version: &'static str,
+}
+
+struct Inner {
+    parts: UpdateParts,
+    kind: Option<Kind>,
+    state: Mutex<UpdateState>,
+    found: Mutex<Option<Found>>,
+    /// Breaks off the wait for the turn of a version.
+    stop: Mutex<CancellationToken>,
+}
+
+/// A cheap handle; clones share one state.
+#[derive(Clone)]
+pub(crate) struct UpdatesService(Arc<Inner>);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn of_fetch(problem: FetchProblem) -> UpdateProblem {
+    match problem {
+        FetchProblem::Proxy => UpdateProblem::Proxy,
+        _ => UpdateProblem::Network,
+    }
+}
+
+impl UpdatesService {
+    pub fn new(parts: UpdateParts) -> Self {
+        let kind = Kind::of(&parts.exe).filter(|_| !parts.source.keys.is_empty());
+        let state = if kind.is_some() {
+            UpdateState::Unknown
+        } else {
+            UpdateState::Off
+        };
+        Self(Arc::new(Inner {
+            parts,
+            kind,
+            state: Mutex::new(state),
+            found: Mutex::default(),
+            stop: Mutex::default(),
+        }))
+    }
+
+    pub fn state(&self) -> UpdateState {
+        lock(&self.0.state).clone()
+    }
+
+    fn set(&self, state: UpdateState) {
+        *lock(&self.0.state) = state;
+        // No subscriber is not an error: events are for whoever listens.
+        let _ = self.0.parts.events.send(CoreEvent::UpdateChanged);
+    }
+
+    /// Looks for newer versions from time to time, unless the person does not want it.
+    pub fn keep_looking(&self) {
+        if self.0.kind.is_none() {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut pause = FIRST_LOOK_IN;
+            loop {
+                tokio::time::sleep(pause).await;
+                pause = LOOK_EVERY;
+                let settings = this.0.parts.settings.view().await.db;
+                let is_idle = !matches!(
+                    this.state(),
+                    UpdateState::Downloading { .. } | UpdateState::Waiting { .. }
+                );
+                if settings.updates_auto_check && is_idle {
+                    this.look(&settings, false).await;
+                }
+            }
+        });
+    }
+
+    /// The person asks, so a version they have skipped is told about as well.
+    pub async fn check(&self) -> UpdateState {
+        let is_busy = matches!(
+            self.state(),
+            UpdateState::Off
+                | UpdateState::Checking
+                | UpdateState::Downloading { .. }
+                | UpdateState::Waiting { .. }
+        );
+        if !is_busy {
+            let settings = self.0.parts.settings.view().await.db;
+            self.look(&settings, true).await;
+        }
+        self.state()
+    }
+
+    async fn look(&self, settings: &Settings, is_asked: bool) {
+        let before = self.state();
+        self.set(UpdateState::Checking);
+        let found = self.find().await;
+        let state = match found {
+            Ok(Some(found)) => {
+                let is_skipped =
+                    settings.updates_skipped_version.as_ref() == Some(&found.release.version);
+                if is_skipped && !is_asked {
+                    self.fresh()
+                } else {
+                    let release = found.release.clone();
+                    *lock(&self.0.found) = Some(found);
+                    UpdateState::Available { release }
+                }
+            }
+            Ok(None) => self.fresh(),
+            // Nobody has asked, and tomorrow is another day.
+            Err(UpdateProblem::Network | UpdateProblem::Proxy) if !is_asked => before,
+            Err(problem) => UpdateState::Failed {
+                problem,
+                release: None,
+            },
+        };
+        self.set(state);
+    }
+
+    fn fresh(&self) -> UpdateState {
+        UpdateState::Fresh {
+            checked_at: self.0.parts.clock.now_ms(),
+        }
+    }
+
+    async fn load(&self, url: &str, largest: usize) -> Result<Vec<u8>, UpdateProblem> {
+        let loaded = load(&*self.0.parts.way_out, url, AGENT, largest).await;
+        Ok(loaded.map_err(of_fetch)?.body)
+    }
+
+    async fn find(&self) -> Result<Option<Found>, UpdateProblem> {
+        let parts = &self.0.parts;
+        let address = format!("{}/{LIST}", parts.source.address);
+        let list = self.load(&address, LARGEST_LIST).await?;
+        let beside = format!("{address}.minisig");
+        let signature = self.load(&beside, LARGEST_LIST).await?;
+        check_signature(&list, &signature, &parts.source.keys)?;
+        let list: List = serde_json::from_slice(&list).map_err(|error| {
+            tracing::warn!(%error, "the list of versions makes no sense");
+            UpdateProblem::Damaged
+        })?;
+        if list.schema != SCHEMA || list.product != "hiddenpool" {
+            return Err(UpdateProblem::Damaged);
+        }
+        // An old list with a good signature changes nothing.
+        if !compare_versions(&list.version, parts.version).is_gt() {
+            return Ok(None);
+        }
+        let packages = list.artifacts.get(SYSTEM);
+        let packages = packages.ok_or(UpdateProblem::NoPackage)?;
+        let package = match self.0.kind {
+            Some(Kind::Portable) => &packages.portable,
+            _ => &packages.installer,
+        };
+        Ok(Some(Found {
+            release: Release {
+                version: list.version,
+                notes: list.notes_url,
+                size: package.size,
+            },
+            package: package.clone(),
+        }))
+    }
+
+    /// Brings the version that was found. `is_free` tells whether nobody needs this program
+    /// now, and `end` ends it with what follows.
+    pub fn install(
+        &self,
+        is_free: impl Fn() -> bool + Send + Sync + 'static,
+        end: impl FnOnce(AfterQuit) + Send + 'static,
+    ) {
+        let Some(found) = lock(&self.0.found).clone() else {
+            return;
+        };
+        let is_ready = |state: &UpdateState| {
+            matches!(
+                state,
+                UpdateState::Available { .. } | UpdateState::Failed { .. }
+            )
+        };
+        if !is_ready(&self.state()) {
+            return;
+        }
+        let stop = CancellationToken::new();
+        *lock(&self.0.stop) = stop.clone();
+        let release = found.release.clone();
+        self.set(UpdateState::Downloading {
+            release: release.clone(),
+        });
+        let this = self.clone();
+        tokio::spawn(async move {
+            let work = async {
+                let after = this.bring(&found).await?;
+                this.set(UpdateState::Waiting {
+                    release: release.clone(),
+                });
+                while !is_free() {
+                    tokio::time::sleep(TURN_EVERY).await;
+                }
+                Ok(after)
+            };
+            let after = tokio::select! {
+                () = stop.cancelled() => return this.set(UpdateState::Available { release }),
+                after = work => after,
+            };
+            let after = match after {
+                Ok(after) => after,
+                Err(problem) => {
+                    let release = Some(release);
+                    return this.set(UpdateState::Failed { problem, release });
+                }
+            };
+            let parts = &this.0.parts;
+            let copied = parts.store.back_up(&parts.data, CopyKind::PreUpdate).await;
+            if let Err(error) = copied {
+                tracing::error!(%error, "no copy of the database before a new version");
+            }
+            end(after);
+        });
+    }
+
+    /// Whoever has changed their mind may still get it later.
+    pub async fn cancel(&self, skip: bool) -> Result<(), CoreError> {
+        lock(&self.0.stop).cancel();
+        let version = lock(&self.0.found)
+            .as_ref()
+            .map(|found| found.release.version.clone());
+        if skip && let Some(version) = version {
+            let skipped = serde_json::json!({ "updates.skipped_version": version });
+            let settings = hp_domain::command::settings::SettingsGeneralSet {
+                db: Some(skipped),
+                file: None,
+            };
+            self.0.parts.settings.set(settings).await?;
+            self.set(self.fresh());
+        }
+        Ok(())
+    }
+
+    /// The package on the disk, checked and ready to take the place of this program.
+    async fn bring(&self, found: &Found) -> Result<AfterQuit, UpdateProblem> {
+        let Found { release, package } = found;
+        let folder = self.0.parts.data.join("updates");
+        let bytes = self.load(&package.url, LARGEST_PACKAGE).await?;
+        if bytes.len() as u64 != package.size || !is_hash(&package.sha256, &bytes) {
+            return Err(UpdateProblem::Damaged);
+        }
+        let kind = self.0.kind;
+        // Neither of them becomes a path of its own.
+        let is_plain = |name: &str| {
+            let good = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            !name.starts_with('.') && name.chars().all(good) && !name.is_empty()
+        };
+        if !is_plain(&package.name) || !is_plain(&release.version) {
+            return Err(UpdateProblem::Damaged);
+        }
+        let (name, version) = (package.name.clone(), release.version.clone());
+        let put = move || {
+            // Older ones are not needed any more.
+            let _ = std::fs::remove_dir_all(&folder);
+            let folder = folder.join(version);
+            std::fs::create_dir_all(&folder)?;
+            if kind == Some(Kind::Portable) {
+                unpack(&bytes, &folder)?;
+                return Ok(AfterQuit::Replace(folder));
+            }
+            let installer = folder.join(name);
+            std::fs::write(&installer, bytes)?;
+            Ok(AfterQuit::Install(installer))
+        };
+        let put = tokio::task::spawn_blocking(put).await;
+        let put = put.map_err(std::io::Error::other).flatten();
+        put.map_err(|error: std::io::Error| {
+            tracing::error!(%error, "a new version is not put on the disk");
+            UpdateProblem::Disk
+        })
+    }
+}
+
+fn check_signature(list: &[u8], signature: &[u8], keys: &[String]) -> Result<(), UpdateProblem> {
+    let signature = std::str::from_utf8(signature).ok();
+    let signature = signature.and_then(|text| Signature::decode(text).ok());
+    let signature = signature.ok_or(UpdateProblem::Signature)?;
+    let fits = |key: &String| {
+        let key = PublicKey::from_base64(key);
+        // The old way of signing is not good enough.
+        key.is_ok_and(|key| key.verify(list, &signature, false).is_ok())
+    };
+    let is_ours = keys.iter().any(fits);
+    is_ours.then_some(()).ok_or(UpdateProblem::Signature)
+}
+
+fn is_hash(expected: &str, content: &[u8]) -> bool {
+    let hash = Sha256::digest(content);
+    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    expected.eq_ignore_ascii_case(&hash)
+}
+
+/// The files of a portable package without the one folder they lie in. What is signed may be
+/// trusted, and still nothing gets out of `into`.
+fn unpack(package: &[u8], into: &Path) -> std::io::Result<()> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package))?;
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index)?;
+        let path = file.enclosed_name();
+        let path = path.ok_or_else(|| std::io::Error::other("a bad name in a package"))?;
+        let inside: PathBuf = path.components().skip(1).collect();
+        if inside.as_os_str().is_empty() || file.is_dir() {
+            continue;
+        }
+        let path = into.join(inside);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::io::copy(&mut file, &mut std::fs::File::create(path)?)?;
+    }
+    Ok(())
+}

@@ -16,6 +16,7 @@ pub mod settings;
 pub mod subscriptions;
 pub mod system;
 pub mod transfer;
+pub mod upkeep;
 
 use std::future::Future;
 use std::pin::Pin;

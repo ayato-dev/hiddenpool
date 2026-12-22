@@ -42,14 +42,17 @@ fn chosen_root(args: &Args) -> anyhow::Result<(PathBuf, AppMode)> {
     }))
 }
 
+/// Tells two folders with data from each other, and two people of one computer.
+pub fn instance_of(data_root: &Path) -> Result<String, PlatformError> {
+    Ok(instance_id(&current_user_sid()?, data_root))
+}
+
 /// `\\.\pipe\hiddenpool-<inst>-ctl` of the instance that owns `data_root`.
 pub fn control_pipe_name(data_root: &Path) -> Result<String, PlatformError> {
-    let inst = instance_id(&current_user_sid()?, data_root);
-    Ok(pipe_name(&inst, "ctl"))
+    Ok(pipe_name(&instance_of(data_root)?, "ctl"))
 }
 
 /// Where agents come in through `hiddenpool mcp`.
 pub fn mcp_pipe_name(data_root: &Path) -> Result<String, PlatformError> {
-    let inst = instance_id(&current_user_sid()?, data_root);
-    Ok(pipe_name(&inst, "mcp"))
+    Ok(pipe_name(&instance_of(data_root)?, "mcp"))
 }

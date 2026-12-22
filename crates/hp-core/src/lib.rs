@@ -30,9 +30,10 @@ mod subscriptions;
 mod tools;
 #[cfg(windows)]
 mod transfer;
+mod updates;
 mod way_out;
 
-pub use app_env::{AppEnv, crash_reports};
+pub use app_env::{AppEnv, crash_reports, forget_autostart};
 #[cfg(feature = "test-support")]
 pub use bus::TestHooks;
 pub use bus::{Core, CoreDeps, ShutdownSignal, quit};
@@ -44,3 +45,4 @@ pub use operations::{OperationRegistry, WaitError};
 pub use profiles::ReadComputer;
 pub use request_cache::{CacheKey, RequestCache};
 pub use settings::{FileSettingsLoad, SettingsService, load_file_settings, save_file_settings};
+pub use updates::{AfterQuit, UpdateSource};

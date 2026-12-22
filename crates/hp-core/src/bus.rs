@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use hp_crypto::password::Effort;
+use hp_domain::backup::{Copy, CopyKind};
 use hp_domain::command::app::{AppAutostartSet, AppQuit};
 use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EnginePause, EngineRemove,
@@ -59,6 +60,7 @@ use crate::settings::SettingsService;
 use crate::subscriptions::SubscriptionsService;
 use crate::tools::ToolsService;
 use crate::transfer::{TransferParts, TransferProblem, TransferService};
+use crate::updates::{AfterQuit, UpdateParts, UpdateSource, UpdatesService};
 use crate::way_out::ProgramWay;
 
 const EVENT_CAPACITY: usize = 4096;
@@ -118,6 +120,7 @@ pub struct CoreDeps {
     stores: Stores,
     /// The list of the programs that ways need.
     tools: String,
+    updates: UpdateSource,
     system_proxy: fn() -> Option<String>,
     measure_password: Measure,
     #[cfg(feature = "test-support")]
@@ -152,6 +155,7 @@ impl CoreDeps {
             geo_source: GEO_SOURCE.to_owned(),
             stores: Stores::default(),
             tools: TOOLS.to_owned(),
+            updates: UpdateSource::default(),
             system_proxy: hp_platform::os::system_proxy,
             measure_password: Effort::measure,
             #[cfg(feature = "test-support")]
@@ -164,6 +168,14 @@ impl CoreDeps {
     #[must_use]
     pub fn with_geo_source(mut self, url: &str) -> Self {
         url.clone_into(&mut self.geo_source);
+        self
+    }
+
+    /// Another place for newer versions, with the key of another author.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_updates(mut self, source: UpdateSource) -> Self {
+        self.updates = source;
         self
     }
 
@@ -211,20 +223,35 @@ impl CoreDeps {
 
 /// Fires once when the application has finished its shutdown work and may exit.
 #[derive(Debug, Clone, Default)]
-pub struct ShutdownSignal(CancellationToken);
+pub struct ShutdownSignal {
+    fired: CancellationToken,
+    after: Arc<Mutex<Option<AfterQuit>>>,
+}
 
 impl ShutdownSignal {
     pub fn trigger(&self) {
-        self.0.cancel();
+        self.fired.cancel();
     }
 
     #[must_use]
     pub fn is_triggered(&self) -> bool {
-        self.0.is_cancelled()
+        self.fired.is_cancelled()
     }
 
     pub async fn wait(&self) {
-        self.0.cancelled().await;
+        self.fired.cancelled().await;
+    }
+
+    /// What is to happen when the program has ended, if it is not simply over.
+    #[must_use]
+    pub fn after(&self) -> Option<AfterQuit> {
+        let after = self.after.lock();
+        after.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn follow_with(&self, after: AfterQuit) {
+        let mut slot = self.after.lock().unwrap_or_else(PoisonError::into_inner);
+        *slot = Some(after);
     }
 }
 
@@ -249,8 +276,10 @@ struct Inner {
     subscriptions: SubscriptionsService,
     extensions: ExtensionsService,
     transfer: TransferService,
+    updates: UpdatesService,
     store: hp_store::Store,
     settings: SettingsService,
+    clock: Arc<dyn Clock>,
     profiles: ProfilesService,
     engines: EnginesService,
     sessions: SessionsService,
@@ -421,6 +450,40 @@ fn caller_label(caller: &Caller) -> &'static str {
     }
 }
 
+/// Copies the database once a day, if the person has not switched it off (08 §2.11). Ends with
+/// the core.
+async fn keep_copies(core: Weak<Inner>) {
+    const EVERY: Duration = Duration::from_hours(1);
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    /// With less than this on the disk the last bytes are for something else.
+    const SPARE: u64 = 200 << 20;
+    let mut pause = Duration::from_mins(1);
+    loop {
+        tokio::time::sleep(pause).await;
+        pause = EVERY;
+        let Some(inner) = core.upgrade() else {
+            return;
+        };
+        if !inner.settings.view().await.db.backup_daily {
+            continue;
+        }
+        let data = &inner.env.roots.data;
+        let copies = hp_store::copies(data);
+        let last = copies.iter().find(|copy| copy.kind == CopyKind::Daily);
+        let is_old = |copy: &Copy| inner.clock.now_ms() - copy.created_at >= DAY_MS;
+        if !last.is_none_or(is_old) {
+            continue;
+        }
+        if hp_platform::os::free_space(data).is_some_and(|free| free < SPARE) {
+            tracing::warn!("no room for the daily copy of the database");
+            continue;
+        }
+        if let Err(error) = inner.store.back_up(data, CopyKind::Daily).await {
+            tracing::error!(%error, "no daily copy of the database");
+        }
+    }
+}
+
 /// What is brought from the network into a folder of the components. Leftovers of the last time
 /// are tidied away.
 fn packages_in(
@@ -468,7 +531,7 @@ impl Core {
         let clock = Arc::clone(&deps.clock);
         let agents = AgentsService::new(
             deps.store.clone(),
-            clock,
+            Arc::clone(&clock),
             events.clone(),
             &deps.env,
             &instance,
@@ -570,10 +633,24 @@ impl Core {
             seals,
             sessions: sessions.clone(),
         });
+        let updates = UpdatesService::new(UpdateParts {
+            store: deps.store.clone(),
+            settings: deps.settings.clone(),
+            way_out: Arc::new(way_out.clone()),
+            clock: Arc::clone(&clock),
+            events: events.clone(),
+            source: deps.updates,
+            exe: deps.env.exe.clone(),
+            data: deps.env.roots.data.clone(),
+            version: deps.env.version,
+        });
+        updates.keep_looking();
         let core = Self {
             inner: Arc::new(Inner {
                 agents,
                 transfer,
+                updates,
+                clock,
                 engines: EnginesService::new(deps.store.clone(), packages),
                 sessions,
                 network,
@@ -601,6 +678,7 @@ impl Core {
             }),
         };
         tokio::spawn(keep_trash_tidy(Arc::downgrade(&core.inner)));
+        tokio::spawn(keep_copies(Arc::downgrade(&core.inner)));
         let agents = core.inner.agents.clone();
         agents.serve(WeakCore(Arc::downgrade(&core.inner)));
         let settings = core.inner.settings.clone();
@@ -765,6 +843,45 @@ impl Core {
                 done(&view.map_err(|e| command_error(&CoreError::from(e)))?)
             }
             Command::AppQuit(_) => self.app_quit(caller).await,
+            Command::BackupList(_) => {
+                let copies = self.with_env(|env| hp_store::copies(&env.roots.data));
+                done(&copies.await?)
+            }
+            Command::BackupMake(_) => {
+                let data = &self.inner.env.roots.data;
+                let made = store.back_up(data, CopyKind::Daily);
+                answer(async { made.await.map(|()| Ack {}) }).await
+            }
+            Command::BackupRestore(request) => {
+                if !self.is_idle() {
+                    return Err(command_error(&CoreError::ProfileRunning));
+                }
+                let wanted =
+                    self.with_env(move |env| hp_store::want_back(&env.roots.data, &request.name));
+                wanted.await?.map_err(|e| command_error(&e))?;
+                self.end_with(AfterQuit::Restart);
+                done(&Ack {})
+            }
+            Command::UpdateStatus(_) => done(&self.inner.updates.state()),
+            Command::UpdateCheck(_) => done(&Box::pin(self.inner.updates.check()).await),
+            Command::UpdateInstall(_) => {
+                let weak = || WeakCore(Arc::downgrade(&self.inner));
+                let (looks, ends) = (weak(), weak());
+                let is_free = move || looks.upgrade().is_none_or(|core| core.is_idle());
+                self.inner.updates.install(is_free, move |after| {
+                    if let Some(core) = ends.upgrade() {
+                        core.end_with(after);
+                    }
+                });
+                done(&Ack {})
+            }
+            Command::UpdateCancel(request) => {
+                let cancelled = self.inner.updates.cancel(request.skip);
+                let answered = answer(async { cancelled.await.map(|()| Ack {}) }).await?;
+                let revision = self.inner.settings.view().await.revision;
+                self.publish(CoreEvent::SettingsChanged { revision });
+                Ok(answered)
+            }
             Command::ProfileList(request) => {
                 let states = sessions.list().into_iter();
                 let states = states.map(|session| (session.profile_id, session.state.run_state()));
@@ -1327,6 +1444,19 @@ impl Core {
             op_id,
             already_running: false,
         }))
+    }
+
+    /// Whether no browser is open and nothing is done with the data of a profile.
+    fn is_idle(&self) -> bool {
+        let sessions = self.inner.sessions.list();
+        !sessions.iter().any(|session| session.state.is_active())
+    }
+
+    /// Ends the program for something that has to come after it.
+    fn end_with(&self, after: AfterQuit) {
+        self.inner.shutdown.follow_with(after);
+        let core = self.clone();
+        tokio::spawn(async move { quit(&core, core.shutdown_signal(), Caller::System).await });
     }
 
     async fn shut_down(&self, op_id: OperationId) {

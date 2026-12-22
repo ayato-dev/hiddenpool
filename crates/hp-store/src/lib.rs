@@ -29,4 +29,4 @@ pub use repo::transfer::{
 #[cfg(any(test, feature = "test-support"))]
 pub use store::WriterHold;
 pub use store::{Store, StoreEvent};
-pub use vault::{Vault, VaultKey};
+pub use vault::{Vault, VaultKey, forget_key};

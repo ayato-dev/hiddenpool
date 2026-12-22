@@ -1,0 +1,18 @@
+//! Browser profiles, their groups and stages (main document §7): what they hold and the limits
+//! of every field.
+
+mod card;
+mod launch;
+mod names;
+mod numbering;
+
+pub use card::{
+    EngineId, EngineIdError, Group, LabelColor, MAX_STAGES, MAX_TAGS, ProfileCard, ProfileKind,
+    RunState, Stage,
+};
+pub use launch::{
+    LAUNCH_SCHEMA, LaunchMode, LaunchOptions, MAX_START_PAGES, StartPage, StartPageProblem,
+    Startup, WindowSize,
+};
+pub use names::{GroupName, Note, ProfileName, StageName, Tag};
+pub use numbering::numbered_names;

@@ -1,0 +1,100 @@
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::text::{TextProblem, checked_name, text_key};
+
+macro_rules! names {
+    ($($(#[$meta:meta])* $name:ident, up to $max:literal $(, without $forbidden:literal)?;)+) => {$(
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(into = "String", try_from = "String")]
+        pub struct $name(String);
+
+        impl $name {
+            pub const MAX_CHARS: usize = $max;
+
+            /// Spaces at both ends are dropped.
+            pub fn new(text: &str) -> Result<Self, TextProblem> {
+                checked_name(text, Self::MAX_CHARS, &[$($forbidden)?]).map(Self)
+            }
+
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+
+            /// See [`text_key`].
+            #[must_use]
+            pub fn key(&self) -> String {
+                text_key(&self.0)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(name: $name) -> Self {
+                name.0
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = TextProblem;
+
+            fn try_from(text: String) -> Result<Self, Self::Error> {
+                Self::new(&text)
+            }
+        }
+    )+};
+}
+
+names! {
+    /// Need not be unique.
+    ProfileName, up to 100;
+    /// Unique among the groups without regard to case.
+    GroupName, up to 100;
+    /// Unique among the stages without regard to case.
+    StageName, up to 40;
+    /// A comma separates tags where they are typed, so a tag cannot hold one.
+    Tag, up to 32, without ',';
+}
+
+/// Free text about a profile; may be empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct Note(String);
+
+impl Note {
+    pub const MAX_CHARS: usize = 4000;
+
+    pub fn new(text: &str) -> Result<Self, TextProblem> {
+        if text.chars().count() > Self::MAX_CHARS {
+            return Err(TextProblem::TooLong(Self::MAX_CHARS));
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<Note> for String {
+    fn from(note: Note) -> Self {
+        note.0
+    }
+}
+
+impl TryFrom<String> for Note {
+    type Error = TextProblem;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::new(&text)
+    }
+}

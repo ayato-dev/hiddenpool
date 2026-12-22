@@ -6,6 +6,7 @@ mod bus;
 pub mod control_server;
 mod error;
 mod operations;
+mod profiles;
 mod request_cache;
 pub mod settings;
 
@@ -17,5 +18,6 @@ pub use bus::{Core, CoreDeps, ShutdownSignal, quit};
 pub use control_server::{ActivateHandler, ControlServer};
 pub use error::CoreError;
 pub use operations::{OperationRegistry, WaitError};
+pub use profiles::EngineCatalogue;
 pub use request_cache::{CacheKey, RequestCache};
 pub use settings::{FileSettingsLoad, SettingsService, load_file_settings, save_file_settings};

@@ -52,6 +52,19 @@ pub struct Signal {
     pub bg: Hsla,
 }
 
+/// The squares of groups and stages. A name always stands next to them.
+#[derive(Debug, Clone, Copy)]
+pub struct Labels {
+    pub gray: Hsla,
+    pub green: Hsla,
+    pub blue: Hsla,
+    pub plum: Hsla,
+    pub red: Hsla,
+    pub orange: Hsla,
+    pub yellow: Hsla,
+    pub brown: Hsla,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Tokens {
     pub bg: Surfaces,
@@ -59,6 +72,7 @@ pub struct Tokens {
     pub line: Lines,
     pub accent: Accent,
     pub signal: Signal,
+    pub label: Labels,
     pub beast_mask: Hsla,
 }
 
@@ -105,6 +119,16 @@ pub(super) static LIGHT: LazyLock<Tokens> = LazyLock::new(|| Tokens {
         fg: hex(0xC0_2C19),
         bg: hex(0xFB_E2DC),
     },
+    label: Labels {
+        gray: hex(0x6E_7777),
+        green: hex(0x3C_7D4A),
+        blue: hex(0x3A_6BB0),
+        plum: hex(0x86_558F),
+        red: hex(0xB6_453A),
+        orange: hex(0xB0_611E),
+        yellow: hex(0x8F_7414),
+        brown: hex(0x87_634A),
+    },
     beast_mask: hex(0x13_1313),
 });
 
@@ -133,6 +157,16 @@ pub(super) static DARK: LazyLock<Tokens> = LazyLock::new(|| Tokens {
     signal: Signal {
         fg: hex(0xFF_8A73),
         bg: hex(0x45_211A),
+    },
+    label: Labels {
+        gray: hex(0x8E_9796),
+        green: hex(0x6F_B07D),
+        blue: hex(0x7A_A0DA),
+        plum: hex(0xB4_8CBC),
+        red: hex(0xE0_7D72),
+        orange: hex(0xD9_9A5C),
+        yellow: hex(0xCD_B25A),
+        brown: hex(0xB9_977D),
     },
     beast_mask: hex(0xF5_F5F1),
 });

@@ -1,0 +1,272 @@
+//! From the text of a query to its terms.
+
+use std::ops::Range;
+
+use super::date::{DateTest, split_comparison};
+use super::{DateField, QueryError, QueryErrorKind, Term, Test, TextField, TextTest, VersionTest};
+use crate::profile::{ProfileKind, RunState};
+use crate::text::search_key;
+
+pub(super) struct Field {
+    pub name: &'static str,
+    /// Accepted as well as `name`; hints show `name`.
+    synonyms: &'static [&'static str],
+    pub kind: FieldKind,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FieldKind {
+    Text(TextField),
+    Version,
+    State,
+    Pinned,
+    Kind,
+    Date(DateField),
+}
+
+impl FieldKind {
+    pub(super) fn values(self) -> &'static [&'static str] {
+        match self {
+            Self::State => &["running", "stopped", "starting", "error"],
+            Self::Pinned => &["yes", "no"],
+            Self::Kind => &["persistent", "disposable"],
+            Self::Text(_) | Self::Version | Self::Date(_) => &[],
+        }
+    }
+}
+
+pub(super) const FIELDS: &[Field] = &[
+    text("name", &["имя"], TextField::Name),
+    text("tag", &["тег"], TextField::Tag),
+    text("group", &["группа"], TextField::Group),
+    text("stage", &["этап"], TextField::Stage),
+    other("pinned", &["закреплён"], FieldKind::Pinned),
+    text("note", &["заметка"], TextField::Note),
+    text("id", &[], TextField::Id),
+    text("engine", &["движок", "браузер"], TextField::Engine),
+    other("version", &["версия"], FieldKind::Version),
+    other("state", &["состояние"], FieldKind::State),
+    other("kind", &[], FieldKind::Kind),
+    other("created", &["создан"], FieldKind::Date(DateField::Created)),
+    other(
+        "launched",
+        &["запуск"],
+        FieldKind::Date(DateField::Launched),
+    ),
+];
+
+const fn text(name: &'static str, synonyms: &'static [&'static str], field: TextField) -> Field {
+    other(name, synonyms, FieldKind::Text(field))
+}
+
+const fn other(name: &'static str, synonyms: &'static [&'static str], kind: FieldKind) -> Field {
+    Field {
+        name,
+        synonyms,
+        kind,
+    }
+}
+
+pub(super) fn field(name: &str) -> Option<&'static Field> {
+    let name = search_key(name);
+    FIELDS.iter().find(|field| {
+        field.name == name || field.synonyms.iter().any(|other| search_key(other) == name)
+    })
+}
+
+/// One word of the query with its quotes taken off.
+struct Word {
+    /// Where it stands in the query, quotes and the leading `-` included.
+    at: Range<usize>,
+    excluded: bool,
+    /// The part before the first `:` outside quotes, if there is one.
+    field: Option<String>,
+    /// The values after the colon, or the whole word; split at commas outside quotes when
+    /// there is a field.
+    values: Vec<String>,
+}
+
+pub(super) fn terms(text: &str) -> Result<Vec<Term>, QueryError> {
+    words(text)?.into_iter().map(term).collect()
+}
+
+fn words(text: &str) -> Result<Vec<Word>, QueryError> {
+    let mut words = Vec::new();
+    let mut word: Option<Word> = None;
+    let mut quote: Option<usize> = None;
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        if quote.is_none() && c.is_whitespace() {
+            words.extend(word.take());
+            continue;
+        }
+        let current = word.get_or_insert_with(|| Word {
+            at: at..end,
+            excluded: false,
+            field: None,
+            values: vec![String::new()],
+        });
+        let starts = current.at.start == at;
+        current.at.end = end;
+        let bare = current.field.is_none();
+        match c {
+            '"' => quote = if quote.is_some() { None } else { Some(at) },
+            _ if quote.is_some() => push(current, c),
+            '-' if starts => current.excluded = true,
+            ':' if bare && current.values.iter().any(|value| !value.is_empty()) => {
+                current.field = current.values.pop();
+                current.values = vec![String::new()];
+            }
+            ',' if !bare => current.values.push(String::new()),
+            _ => push(current, c),
+        }
+    }
+    if let Some(start) = quote {
+        return Err(QueryError {
+            kind: QueryErrorKind::UnclosedQuote,
+            at: start..text.len(),
+        });
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+fn push(word: &mut Word, c: char) {
+    if let Some(value) = word.values.last_mut() {
+        value.push(c);
+    }
+}
+
+fn term(word: Word) -> Result<Term, QueryError> {
+    let fail = |kind| QueryError {
+        kind,
+        at: word.at.clone(),
+    };
+    let Some(name) = &word.field else {
+        let word_key = search_key(&word.values.concat());
+        return Ok(Term {
+            // A lone `-` is the beginning of a word, it excludes nothing yet.
+            excluded: word.excluded && !word_key.is_empty(),
+            test: Test::Anywhere(word_key),
+        });
+    };
+    let field = field(name).ok_or_else(|| {
+        fail(QueryErrorKind::UnknownField {
+            field: name.clone(),
+            suggestion: closest_field(name),
+        })
+    })?;
+    let values: Vec<&str> = word
+        .values
+        .iter()
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+        .collect();
+    if values.is_empty() {
+        // `tag:` while the value is still being typed limits nothing.
+        return Ok(Term {
+            excluded: false,
+            test: Test::Anywhere(String::new()),
+        });
+    }
+    let test = match field.kind {
+        FieldKind::Text(text) => Test::Text(text, values.iter().map(|v| text_test(v)).collect()),
+        FieldKind::Version => {
+            Test::Version(values.iter().map(|value| version_test(value)).collect())
+        }
+        FieldKind::State => Test::State(chosen(field, &values, state).map_err(fail)?),
+        FieldKind::Pinned => Test::Pinned(chosen(field, &values, yes_or_no).map_err(fail)?),
+        FieldKind::Kind => Test::Kind(chosen(field, &values, kind).map_err(fail)?),
+        FieldKind::Date(date) => Test::Date(
+            date,
+            values
+                .iter()
+                .map(|value| {
+                    DateTest::parse(value)
+                        .ok_or_else(|| fail(QueryErrorKind::BadDate((*value).to_owned())))
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+    };
+    Ok(Term {
+        excluded: word.excluded,
+        test,
+    })
+}
+
+fn text_test(value: &str) -> TextTest {
+    match (value, value.strip_prefix('=')) {
+        (_, Some(whole)) => TextTest::Equals(search_key(whole)),
+        ("none", _) => TextTest::Missing,
+        ("any", _) => TextTest::Present,
+        _ => TextTest::Contains(search_key(value)),
+    }
+}
+
+fn version_test(value: &str) -> VersionTest {
+    match split_comparison(value) {
+        (Some(comparison), bound) => VersionTest::Compared(comparison, bound.to_owned()),
+        (None, _) => VersionTest::Text(text_test(value)),
+    }
+}
+
+fn chosen<T>(
+    field: &Field,
+    values: &[&str],
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<Vec<T>, QueryErrorKind> {
+    values
+        .iter()
+        .map(|value| {
+            parse(value.trim_start_matches('=')).ok_or_else(|| QueryErrorKind::BadValue {
+                field: field.name,
+                value: (*value).to_owned(),
+                allowed: field.kind.values(),
+            })
+        })
+        .collect()
+}
+
+fn state(value: &str) -> Option<RunState> {
+    Some(match value {
+        "running" => RunState::Running,
+        "stopped" => RunState::Stopped,
+        "starting" => RunState::Starting,
+        "error" => RunState::Error,
+        _ => return None,
+    })
+}
+
+fn yes_or_no(value: &str) -> Option<bool> {
+    match value {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn kind(value: &str) -> Option<ProfileKind> {
+    match value {
+        "persistent" => Some(ProfileKind::Persistent),
+        "disposable" => Some(ProfileKind::Disposable),
+        _ => None,
+    }
+}
+
+/// The field a person most likely meant: at most two letters away.
+fn closest_field(typed: &str) -> Option<&'static str> {
+    let typed = search_key(typed);
+    FIELDS
+        .iter()
+        .map(|field| {
+            let distance = std::iter::once(&field.name)
+                .chain(field.synonyms)
+                .map(|name| strsim::damerau_levenshtein(&typed, &search_key(name)))
+                .min()
+                .unwrap_or(usize::MAX);
+            (distance, field)
+        })
+        .filter(|(distance, field)| *distance <= 2 && *distance < field.name.chars().count())
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, field)| field.name)
+}

@@ -10,6 +10,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::error::StoreError;
 use crate::open::{database_path, open_database};
 use crate::read_pool::ReadPool;
+use crate::repo::labels::{GroupsRepo, StagesRepo};
+use crate::repo::profiles::ProfilesRepo;
 use crate::repo::settings::SettingsRepo;
 use crate::writer::{Change, Msg, WriterStats, erase, run_writer};
 
@@ -95,6 +97,21 @@ impl Store {
         SettingsRepo::new(self.clone())
     }
 
+    #[must_use]
+    pub fn profiles(&self) -> ProfilesRepo {
+        ProfilesRepo::new(self.clone())
+    }
+
+    #[must_use]
+    pub fn groups(&self) -> GroupsRepo {
+        GroupsRepo::new(self.clone())
+    }
+
+    #[must_use]
+    pub fn stages(&self) -> StagesRepo {
+        StagesRepo::new(self.clone())
+    }
+
     /// Closes the readers, finishes the queued writes, checkpoints the WAL and closes the
     /// writer connection. The readers go first so that the writer is the last connection and
     /// SQLite removes `-wal` and `-shm` with it. Clones of the store get `WriterGone` on writes
@@ -138,10 +155,6 @@ impl Store {
     }
 
     /// A bulk job: its own transaction, all or nothing (08 §2.8).
-    #[allow(
-        dead_code,
-        reason = "the first bulk job arrives with profile operations"
-    )]
     pub(crate) async fn write_bulk<T, F>(&self, f: F) -> Result<T, StoreError>
     where
         T: Send + 'static,

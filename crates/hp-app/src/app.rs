@@ -7,10 +7,12 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use hp_core::{
-    AppEnv, ControlServer, Core, CoreDeps, FileSettingsLoad, SettingsService, load_file_settings,
+    AppEnv, ControlServer, Core, CoreDeps, EngineCatalogue, FileSettingsLoad, SettingsService,
+    load_file_settings,
 };
 use hp_domain::command::{Caller, CommandBus as _};
 use hp_domain::event::CoreEvent;
+use hp_domain::profile::{EngineId, LabelColor, StageName};
 use hp_domain::settings::{FileSettings, Language};
 use hp_domain::{Clock, SystemClock};
 use hp_ipc::RpcClient;
@@ -203,8 +205,14 @@ pub(crate) async fn start_core(
     let settings = SettingsService::open(&store, settings_path, loaded)
         .await
         .context("cannot read the settings")?;
-    let core =
-        Core::start(CoreDeps::new(store, clock, settings, env)).context("cannot start the core")?;
+    let locale = Locale::wanted(settings.view().await.file.ui.language);
+    store
+        .stages()
+        .add_defaults(default_stages(locale)?)
+        .await
+        .context("cannot create the first stages")?;
+    let core = Core::start(CoreDeps::new(store, clock, settings, env, engines()))
+        .context("cannot start the core")?;
     tracing::info!(step = "core", "core started");
 
     // Step 9.
@@ -229,6 +237,28 @@ pub(crate) async fn start_core(
         control,
         activations,
     })
+}
+
+/// The stages of a new database, in the language of the interface (07 §3.17).
+fn default_stages(locale: Locale) -> anyhow::Result<Vec<(StageName, LabelColor)>> {
+    [
+        ("stages.default.new", LabelColor::Gray),
+        ("stages.default.warming", LabelColor::Orange),
+        ("stages.default.ready", LabelColor::Green),
+        ("stages.default.check", LabelColor::Yellow),
+        ("stages.default.limited", LabelColor::Red),
+    ]
+    .into_iter()
+    .map(|(key, color)| Ok((StageName::new(&locale.text(key))?, color)))
+    .collect()
+}
+
+/// The versions new profiles get.
+fn engines() -> EngineCatalogue {
+    EngineCatalogue::new([
+        (EngineId::ALIASMODE, "159.0.8154.34-aliasmode.1".to_owned()),
+        (EngineId::CAMOUCAT, "159.0-beta.43".to_owned()),
+    ])
 }
 
 /// Step 10: the interface, until the core has shut down.

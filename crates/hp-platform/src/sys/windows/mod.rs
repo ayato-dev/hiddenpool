@@ -2,6 +2,7 @@
 #![allow(unsafe_code, reason = "FFI to the OS")]
 
 pub mod autostart;
+pub mod clock;
 pub mod desktop;
 mod registry;
 

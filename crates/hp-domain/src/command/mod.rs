@@ -1,6 +1,7 @@
 //! Command bus types (01 §4.2): requests, metadata, callers, envelopes and the bus trait.
 
 pub mod app;
+pub mod profiles;
 pub mod registry;
 pub mod settings;
 pub mod system;

@@ -1,0 +1,263 @@
+//! Profiles, the bin, groups, stages and tags (07 §3, 08 §5): what the commands do.
+
+mod folders;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use hp_domain::command::profiles::{
+    Changed, DataSize, MAX_CREATED, ProfileClone, ProfileCreate, ProfileList, ProfileListOutput,
+    ProfileUpdate, ProfilesOutput, Purged,
+};
+use hp_domain::profile::{
+    EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup,
+};
+use hp_domain::query::{Now, ProfileQuery, Subject};
+use hp_domain::{Clock, ProfileId};
+use hp_store::Store;
+use tokio::sync::Mutex;
+
+use crate::error::CoreError;
+
+pub(crate) use folders::ProfileFolders;
+
+/// Engine versions new profiles are pinned to.
+#[derive(Debug, Clone, Default)]
+pub struct EngineCatalogue {
+    recommended: BTreeMap<EngineId, String>,
+}
+
+impl EngineCatalogue {
+    pub fn new(recommended: impl IntoIterator<Item = (EngineId, String)>) -> Self {
+        Self {
+            recommended: recommended.into_iter().collect(),
+        }
+    }
+
+    fn recommended(&self, engine: &EngineId) -> Result<String, CoreError> {
+        self.recommended
+            .get(engine)
+            .cloned()
+            .ok_or(CoreError::Invalid {
+                field: "engine",
+                reason: "engine_unknown",
+            })
+    }
+}
+
+/// A cheap handle; clones share one state.
+#[derive(Clone)]
+pub(crate) struct ProfilesService {
+    store: Store,
+    clock: Arc<dyn Clock>,
+    folders: ProfileFolders,
+    catalogue: Arc<EngineCatalogue>,
+    revision: Arc<AtomicU64>,
+    /// Held while folders move in or out of `.purge`: tidying must not put back what a purge
+    /// has just set aside.
+    purging: Arc<Mutex<()>>,
+}
+
+impl ProfilesService {
+    pub fn new(
+        store: Store,
+        clock: Arc<dyn Clock>,
+        folders: ProfileFolders,
+        catalogue: EngineCatalogue,
+    ) -> Self {
+        Self {
+            store,
+            clock,
+            folders,
+            catalogue: Arc::new(catalogue),
+            revision: Arc::new(AtomicU64::new(0)),
+            purging: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// Call after every change. Answers with the new revision.
+    pub fn bump(&self) -> u64 {
+        self.revision.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    pub async fn list(&self, request: ProfileList) -> Result<ProfileListOutput, CoreError> {
+        let query = ProfileQuery::parse(&request.query.unwrap_or_default())?;
+        // Read first: a change in between makes the list newer than its number, never older.
+        let revision = self.revision();
+        let mut items = self.store.profiles().list(request.in_trash).await?;
+        if !query.is_empty() {
+            let groups = names(self.store.groups().list().await?, |group| {
+                (group.id, group.name.to_string())
+            });
+            let stages = names(self.store.stages().list().await?, |stage| {
+                (stage.id, stage.name.to_string())
+            });
+            let unix_ms = self.clock.now_ms();
+            let now = Now {
+                unix_ms,
+                utc_offset_ms: hp_platform::os::utc_offset_ms(unix_ms),
+            };
+            items.retain(|card| {
+                let subject = Subject {
+                    card,
+                    group: card.group_id.and_then(|id| Some(groups.get(&id)?.as_str())),
+                    stage: card.stage_id.and_then(|id| Some(stages.get(&id)?.as_str())),
+                    state: RunState::Stopped,
+                };
+                query.matches(&subject, now)
+            });
+        }
+        Ok(ProfileListOutput { items, revision })
+    }
+
+    pub async fn create(&self, request: ProfileCreate) -> Result<ProfilesOutput, CoreError> {
+        if !(1..=MAX_CREATED).contains(&request.count) {
+            return Err(CoreError::Invalid {
+                field: "count",
+                reason: "count_out_of_range",
+            });
+        }
+        check_launch(&request.launch)?;
+        let version = match &request.engine_version {
+            Some(version) => version.clone(),
+            None => self.catalogue.recommended(&request.engine)?,
+        };
+        let profiles = self.store.profiles().create(request, version).await?;
+        Ok(ProfilesOutput { profiles })
+    }
+
+    pub async fn update(&self, request: ProfileUpdate) -> Result<ProfileCard, CoreError> {
+        if let Some(launch) = &request.patch.launch {
+            check_launch(launch)?;
+        }
+        Ok(self.store.profiles().update(request).await?)
+    }
+
+    pub async fn duplicate(&self, request: ProfileClone) -> Result<ProfileCard, CoreError> {
+        let ProfileClone {
+            profile_id,
+            name,
+            engine,
+            kind,
+        } = request;
+        let engine = engine
+            .map(|engine| Ok::<_, CoreError>((self.catalogue.recommended(&engine)?, engine)))
+            .transpose()?;
+        let copy = self
+            .store
+            .profiles()
+            .duplicate(profile_id, move |card| {
+                card.name = name;
+                if let Some(kind) = kind {
+                    card.kind = kind;
+                }
+                if let Some((version, engine)) = engine
+                    && engine != card.engine
+                {
+                    card.engine = engine;
+                    card.engine_version = version;
+                }
+            })
+            .await?;
+        Ok(copy)
+    }
+
+    pub async fn trash(&self, ids: Vec<ProfileId>) -> Result<Changed, CoreError> {
+        let count = self.store.profiles().trash(ids).await?;
+        Ok(Changed { count })
+    }
+
+    pub async fn restore(&self, ids: Vec<ProfileId>) -> Result<Changed, CoreError> {
+        let count = self.store.profiles().restore(ids).await?;
+        Ok(Changed { count })
+    }
+
+    pub async fn data_size(&self, ids: Vec<ProfileId>) -> Result<DataSize, CoreError> {
+        let folders = self.folders.clone();
+        let bytes = tokio::task::spawn_blocking(move || folders.size(&ids)).await?;
+        Ok(DataSize { bytes })
+    }
+
+    /// Deletes profiles from the bin with their data (08 §5). A profile whose files are in use
+    /// stays in the bin untouched.
+    pub async fn purge(&self, ids: Vec<ProfileId>) -> Result<Purged, CoreError> {
+        let _purging = self.purging.lock().await;
+        let ids: HashSet<ProfileId> = ids.into_iter().collect();
+        let in_trash: Vec<ProfileId> = self
+            .store
+            .profiles()
+            .list(true)
+            .await?
+            .into_iter()
+            .map(|card| card.id)
+            .filter(|id| ids.contains(id))
+            .collect();
+        let wanted = in_trash.len();
+        let folders = self.folders.clone();
+        let set_aside = tokio::task::spawn_blocking(move || folders.set_aside(in_trash)).await?;
+        let deleted = self.store.profiles().delete(set_aside.clone()).await;
+        let folders = self.folders.clone();
+        match deleted {
+            Ok(count) => {
+                // Gigabytes may take a while; whoever asked need not wait for them.
+                tokio::task::spawn_blocking(move || folders.delete_set_aside(&set_aside));
+                Ok(Purged {
+                    count,
+                    kept: wanted - count,
+                })
+            }
+            Err(e) => {
+                tokio::task::spawn_blocking(move || folders.put_back(&set_aside)).await?;
+                Err(e.into())
+            }
+        }
+    }
+
+    pub async fn empty_trash(&self) -> Result<Purged, CoreError> {
+        let everything = self.store.profiles().in_trash_since(i64::MAX).await?;
+        self.purge(everything).await
+    }
+
+    /// Purges what has been in the bin for longer than `days`.
+    pub async fn purge_older_than(&self, days: u16) -> Result<Purged, CoreError> {
+        const DAY: i64 = 24 * 60 * 60 * 1000;
+        let moment = self.clock.now_ms() - i64::from(days) * DAY;
+        let expired = self.store.profiles().in_trash_since(moment).await?;
+        self.purge(expired).await
+    }
+
+    /// Finishes what a crash has interrupted: folders set aside come back to the profiles that
+    /// still exist, the others are deleted.
+    pub async fn tidy_folders(&self) -> Result<(), CoreError> {
+        let _purging = self.purging.lock().await;
+        let mut known = self.store.profiles().list(true).await?;
+        known.extend(self.store.profiles().list(false).await?);
+        let known = known.into_iter().map(|card| card.id).collect();
+        let folders = self.folders.clone();
+        Ok(tokio::task::spawn_blocking(move || folders.tidy(&known)).await?)
+    }
+}
+
+fn names<T, K: std::hash::Hash + Eq>(
+    items: Vec<T>,
+    name: impl Fn(T) -> (K, String),
+) -> HashMap<K, String> {
+    items.into_iter().map(name).collect()
+}
+
+fn check_launch(launch: &LaunchOptions) -> Result<(), CoreError> {
+    match &launch.startup {
+        Startup::Pages(pages) if pages.is_empty() || pages.len() > MAX_START_PAGES => {
+            Err(CoreError::Invalid {
+                field: "launch",
+                reason: "start_pages_out_of_range",
+            })
+        }
+        _ => Ok(()),
+    }
+}

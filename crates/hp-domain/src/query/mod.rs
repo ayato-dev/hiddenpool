@@ -1,0 +1,260 @@
+//! The search of profiles (07 §3.3): words that must all match, fields, exclusions and dates.
+
+mod date;
+mod parse;
+
+use std::ops::Range;
+
+use crate::profile::{ProfileCard, RunState};
+use crate::text::search_key;
+
+use date::DateTest;
+
+/// A parsed query. An empty one matches every profile.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProfileQuery {
+    terms: Vec<Term>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Term {
+    excluded: bool,
+    test: Test,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Test {
+    /// A word without a field.
+    Anywhere(String),
+    Text(TextField, Vec<TextTest>),
+    Version(Vec<VersionTest>),
+    State(Vec<RunState>),
+    /// `true` for `pinned:yes`; both when the query names both.
+    Pinned(Vec<bool>),
+    Kind(Vec<crate::profile::ProfileKind>),
+    Date(DateField, Vec<DateTest>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextField {
+    Name,
+    Tag,
+    Group,
+    Stage,
+    Note,
+    Id,
+    Engine,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DateField {
+    Created,
+    Launched,
+}
+
+/// The texts inside are [`search_key`]s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TextTest {
+    Contains(String),
+    Equals(String),
+    Missing,
+    Present,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VersionTest {
+    Text(TextTest),
+    Compared(Comparison, String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Comparison {
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+impl Comparison {
+    fn holds(self, order: std::cmp::Ordering) -> bool {
+        match self {
+            Self::Less => order.is_lt(),
+            Self::LessOrEqual => order.is_le(),
+            Self::Greater => order.is_gt(),
+            Self::GreaterOrEqual => order.is_ge(),
+        }
+    }
+}
+
+/// A query that cannot be understood, and where in the text the reason is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{kind}")]
+pub struct QueryError {
+    pub kind: QueryErrorKind,
+    /// Bytes of the query text.
+    pub at: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum QueryErrorKind {
+    #[error("unknown field `{field}`")]
+    UnknownField {
+        field: String,
+        suggestion: Option<&'static str>,
+    },
+    #[error("field `{field}` has no value `{value}`")]
+    BadValue {
+        field: &'static str,
+        value: String,
+        allowed: &'static [&'static str],
+    },
+    #[error("`{0}` is not a date")]
+    BadDate(String),
+    #[error("a quote is not closed")]
+    UnclosedQuote,
+}
+
+/// The names of the fields, for hints while typing.
+pub fn field_names() -> impl Iterator<Item = &'static str> {
+    parse::FIELDS.iter().map(|field| field.name)
+}
+
+/// The values a field with a fixed set of them accepts, for hints while typing.
+#[must_use]
+pub fn field_values(name: &str) -> &'static [&'static str] {
+    parse::field(name).map_or(&[], |field| field.kind.values())
+}
+
+/// What a query looks at.
+#[derive(Debug, Clone, Copy)]
+pub struct Subject<'a> {
+    pub card: &'a ProfileCard,
+    pub group: Option<&'a str>,
+    pub stage: Option<&'a str>,
+    pub state: RunState,
+}
+
+/// The present moment and how far the clock on the wall is ahead of UTC.
+#[derive(Debug, Clone, Copy)]
+pub struct Now {
+    pub unix_ms: i64,
+    pub utc_offset_ms: i64,
+}
+
+impl ProfileQuery {
+    pub fn parse(text: &str) -> Result<Self, QueryError> {
+        parse::terms(text).map(|terms| Self { terms })
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+    }
+
+    #[must_use]
+    pub fn matches(&self, subject: &Subject<'_>, now: Now) -> bool {
+        self.terms
+            .iter()
+            .all(|term| term.test.holds(subject, now) != term.excluded)
+    }
+}
+
+impl Test {
+    fn holds(&self, subject: &Subject<'_>, now: Now) -> bool {
+        let card = subject.card;
+        match self {
+            Self::Anywhere(word) => found_anywhere(word, subject),
+            Self::Text(field, tests) => {
+                let values = field.values(subject);
+                tests.iter().any(|test| match test {
+                    // Nobody remembers the middle of an id.
+                    TextTest::Contains(start) if *field == TextField::Id => {
+                        values.iter().any(|id| id.starts_with(start))
+                    }
+                    test => test.holds(&values),
+                })
+            }
+            Self::Version(tests) => tests.iter().any(|test| test.holds(&card.engine_version)),
+            Self::State(states) => states.contains(&subject.state),
+            Self::Pinned(wanted) => wanted.contains(&card.pinned),
+            Self::Kind(kinds) => kinds.contains(&card.kind),
+            Self::Date(field, tests) => {
+                let moment = match field {
+                    DateField::Created => Some(card.created_at),
+                    DateField::Launched => card.last_launch_at,
+                };
+                tests.iter().any(|test| test.holds(moment, now))
+            }
+        }
+    }
+}
+
+fn found_anywhere(word: &str, subject: &Subject<'_>) -> bool {
+    [
+        TextField::Name,
+        TextField::Note,
+        TextField::Tag,
+        TextField::Stage,
+        TextField::Group,
+    ]
+    .into_iter()
+    .any(|field| {
+        field
+            .values(subject)
+            .iter()
+            .any(|value| search_key(value).contains(word))
+    }) || subject.card.id.to_string().starts_with(word)
+}
+
+impl TextField {
+    /// Empty texts are left out: `note:none` finds the profiles without a note.
+    fn values(self, subject: &Subject<'_>) -> Vec<String> {
+        let card = subject.card;
+        let one = |text: &str| vec![text.to_owned()];
+        let mut values = match self {
+            Self::Name => one(card.name.as_str()),
+            Self::Tag => card.tags.iter().map(ToString::to_string).collect(),
+            Self::Group => subject.group.into_iter().map(str::to_owned).collect(),
+            Self::Stage => subject.stage.into_iter().map(str::to_owned).collect(),
+            Self::Note => one(card.note.as_str()),
+            Self::Id => one(&card.id.to_string()),
+            Self::Engine => one(card.engine.as_str()),
+        };
+        values.retain(|value| !value.is_empty());
+        values
+    }
+}
+
+impl TextTest {
+    fn holds(&self, values: &[String]) -> bool {
+        match self {
+            Self::Contains(part) => values.iter().any(|value| search_key(value).contains(part)),
+            Self::Equals(whole) => values.iter().any(|value| search_key(value) == *whole),
+            Self::Missing => values.is_empty(),
+            Self::Present => !values.is_empty(),
+        }
+    }
+}
+
+impl VersionTest {
+    fn holds(&self, version: &str) -> bool {
+        match self {
+            Self::Text(test) => test.holds(&[version.to_owned()]),
+            Self::Compared(comparison, bound) => comparison.holds(compare_versions(version, bound)),
+        }
+    }
+}
+
+/// Compares the numbers of two versions one by one, as far as `bound` goes: `159.0.8` is
+/// neither below nor above `159`.
+fn compare_versions(version: &str, bound: &str) -> std::cmp::Ordering {
+    let numbers = |text: &str| -> Vec<u64> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    };
+    let bound = numbers(bound);
+    let mut version = numbers(version);
+    version.resize(bound.len(), 0);
+    version.cmp(&bound)
+}

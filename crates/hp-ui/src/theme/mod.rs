@@ -6,11 +6,9 @@ mod tokens;
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Global};
 
-pub use tokens::{Accent, Lines, Signal, Surfaces, Texts, Tokens};
+pub use tokens::{Accent, Labels, Lines, Signal, Surfaces, Texts, Tokens};
 
-/// The spec asks for Onest (07 §16.8). Its files are added once the owner agrees to download
-/// them; until then the interface uses the font of Windows.
-pub(crate) const UI_FONT: &str = "Segoe UI Variable Text";
+pub(crate) const UI_FONT: &str = "Onest";
 pub(crate) const MONO_FONT: &str = "Cascadia Mono";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

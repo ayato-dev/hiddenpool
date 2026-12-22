@@ -12,7 +12,9 @@ use crate::locale::Locale;
 
 /// Call once, before the first window.
 pub fn init(cx: &mut App) {
-    hp_ui::init(wanted_theme(cx), cx);
+    if let Err(e) = hp_ui::init(wanted_theme(cx), cx) {
+        tracing::warn!(error = %e, "the typeface of the interface did not load");
+    }
     i18n::set_locale(wanted_locale(cx), cx);
     let settings = Ui::global(cx).settings.clone();
     cx.observe(&settings, |_, cx| follow(cx)).detach();

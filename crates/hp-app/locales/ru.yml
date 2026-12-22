@@ -125,7 +125,19 @@ errors:
   DISK_FULL: "На диске закончилось место."
   CONFIRMATION_REQUIRED: "Нужно подтверждение."
   APP_NOT_RUNNING: "HiddenPool не запущен."
+  PROFILE_NOT_FOUND: "Этого профиля уже нет."
+  PROFILE_IN_TRASH: "Профиль в корзине. Сначала верните его."
+  GROUP_NOT_FOUND: "Этой группы уже нет."
+  STAGE_NOT_FOUND: "Этого этапа уже нет."
   INTERNAL: "Что-то сломалось внутри. Подробности в журнале."
+
+stages:
+  default:
+    new: "Новый"
+    warming: "Прогрев"
+    ready: "Готов"
+    check: "Проверить"
+    limited: "Ограничен"
 
 start:
   not_writable: "Нет доступа на запись в папку %{path}. Проверьте права или запустите HiddenPool из другой папки."

@@ -125,7 +125,19 @@ errors:
   DISK_FULL: "The disk is full."
   CONFIRMATION_REQUIRED: "This needs a confirmation."
   APP_NOT_RUNNING: "HiddenPool is not running."
+  PROFILE_NOT_FOUND: "This profile is gone."
+  PROFILE_IN_TRASH: "The profile is in the bin. Restore it first."
+  GROUP_NOT_FOUND: "This group is gone."
+  STAGE_NOT_FOUND: "This stage is gone."
   INTERNAL: "Something broke inside. See the log for details."
+
+stages:
+  default:
+    new: "New"
+    warming: "Warming up"
+    ready: "Ready"
+    check: "Check"
+    limited: "Limited"
 
 start:
   not_writable: "HiddenPool cannot write to the folder %{path}. Check its permissions or run HiddenPool from another folder."

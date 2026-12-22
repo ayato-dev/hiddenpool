@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use hp_domain::profile::{MAX_STAGES, MAX_TAGS};
 use hp_domain::settings::SettingsError;
-use hp_domain::{ErrorCode, HasErrorCode};
+use hp_domain::{ErrorCode, GroupId, HasErrorCode, ProfileId, StageId};
 use rusqlite::ErrorCode as SqliteCode;
 
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +41,25 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Settings(#[from] SettingsError),
+    /// A stored value breaks a rule of the domain.
+    #[error("a row of `{table}` cannot be read: {reason}")]
+    BadRow { table: &'static str, reason: String },
+    #[error("profile {0} does not exist")]
+    ProfileNotFound(ProfileId),
+    #[error("profile {0} is in the bin")]
+    ProfileInTrash(ProfileId),
+    #[error("group {0} does not exist")]
+    GroupNotFound(GroupId),
+    #[error("stage {0} does not exist")]
+    StageNotFound(StageId),
+    #[error("the name `{0}` is taken")]
+    NameTaken(String),
+    #[error("there may be at most {MAX_STAGES} stages")]
+    TooManyStages,
+    #[error("a profile may have at most {MAX_TAGS} tags")]
+    TooManyTags,
+    #[error("a persistent profile cannot become disposable")]
+    KindIsFinal,
 }
 
 impl StoreError {
@@ -65,8 +85,26 @@ impl HasErrorCode for StoreError {
             Self::CommitFailed {
                 code: Some(code), ..
             } => sqlite_code(*code),
-            Self::Settings(_) => ErrorCode::ValidationError,
+            Self::Settings(_)
+            | Self::NameTaken(_)
+            | Self::TooManyStages
+            | Self::TooManyTags
+            | Self::KindIsFinal => ErrorCode::ValidationError,
+            Self::ProfileNotFound(_) => ErrorCode::ProfileNotFound,
+            Self::ProfileInTrash(_) => ErrorCode::ProfileInTrash,
+            Self::GroupNotFound(_) => ErrorCode::GroupNotFound,
+            Self::StageNotFound(_) => ErrorCode::StageNotFound,
             _ => ErrorCode::StorageError,
+        }
+    }
+
+    fn reason(&self) -> Option<&'static str> {
+        match self {
+            Self::NameTaken(_) => Some("name_taken"),
+            Self::TooManyStages => Some("too_many_stages"),
+            Self::TooManyTags => Some("too_many_tags"),
+            Self::KindIsFinal => Some("kind_is_final"),
+            _ => None,
         }
     }
 }

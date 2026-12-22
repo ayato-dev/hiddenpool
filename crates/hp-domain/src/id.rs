@@ -78,6 +78,21 @@ uuid_id!(
     Uuid::new_v4()
 );
 uuid_id!(
+    /// Identifies a group of profiles (random, v4).
+    GroupId,
+    Uuid::new_v4()
+);
+uuid_id!(
+    /// Identifies a stage in the life of an account (random, v4).
+    StageId,
+    Uuid::new_v4()
+);
+uuid_id!(
+    /// Identifies a route (random, v4), the built-in [`RouteId::DIRECT`] aside.
+    RouteId,
+    Uuid::new_v4()
+);
+uuid_id!(
     /// Identifies one command call; time-ordered (v7) so logs sort by arrival.
     RequestId,
     Uuid::now_v7()
@@ -87,6 +102,11 @@ uuid_id!(
     OperationId,
     Uuid::now_v7()
 );
+
+impl RouteId {
+    /// The built-in route without a proxy. Its row is created together with the table.
+    pub const DIRECT: Self = Self(Uuid::from_u128(1));
+}
 
 /// Short id shown to the user next to an error and written to the log next to its cause.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -65,6 +65,20 @@ pub fn civil_utc(unix_ms: i64) -> CivilUtc {
     }
 }
 
+/// Days since 1970-01-01 of a date; `None` when there is no such day.
+#[must_use]
+pub fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    // The inverse of `civil_utc`, by the same author.
+    let shifted_year = year - i64::from(month <= 2);
+    let era = shifted_year.div_euclid(400);
+    let year_of_era = shifted_year.rem_euclid(400);
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let date = civil_utc(days.checked_mul(86_400_000)?);
+    ((date.year, date.month, date.day) == (year, month, day)).then_some(days)
+}
+
 /// `YYYYMMDDTHHMMSSZ` in UTC: sortable, and valid in Windows file names (no colons).
 #[must_use]
 pub fn format_utc_compact(unix_ms: i64) -> String {

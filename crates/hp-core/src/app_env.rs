@@ -161,7 +161,7 @@ pub fn crash_reports(dir: &Path) -> Vec<PathBuf> {
 
 /// The size of the files under `root`. Links are not followed, folders from `others` are
 /// counted on their own, and what cannot be read counts as empty.
-fn folder_size(root: &Path, others: &[&PathBuf]) -> u64 {
+pub(crate) fn folder_size(root: &Path, others: &[&PathBuf]) -> u64 {
     let mut total = 0;
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {

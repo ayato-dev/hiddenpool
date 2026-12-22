@@ -1,0 +1,168 @@
+use std::borrow::Cow;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use super::{GroupName, LaunchMode, LaunchOptions, Note, ProfileName, StageName, Tag};
+use crate::id::{GroupId, ProfileId, RouteId, StageId};
+
+pub const MAX_TAGS: usize = 20;
+pub const MAX_STAGES: usize = 20;
+
+/// An engine by the name it has in the index of versions (02 §3.1). A new engine is a new
+/// value, not a new type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct EngineId(Cow<'static, str>);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("an engine id is 1 to 32 characters from a-z, 0-9 and -")]
+pub struct EngineIdError;
+
+impl EngineId {
+    pub const ALIASMODE: Self = Self(Cow::Borrowed("aliasmode"));
+    pub const CAMOUCAT: Self = Self(Cow::Borrowed("camoucat"));
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for EngineId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<EngineId> for String {
+    fn from(id: EngineId) -> Self {
+        id.0.into_owned()
+    }
+}
+
+impl TryFrom<String> for EngineId {
+    type Error = EngineIdError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let valid = (1..=32).contains(&text.len())
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if valid {
+            Ok(Self(Cow::Owned(text)))
+        } else {
+            Err(EngineIdError)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileKind {
+    #[default]
+    Persistent,
+    /// A new fingerprint and empty browser data on every start.
+    Disposable,
+}
+
+/// The colours of groups and stages (07 §16.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelColor {
+    #[default]
+    Gray,
+    Green,
+    Blue,
+    Plum,
+    Red,
+    Orange,
+    Yellow,
+    Brown,
+}
+
+impl LabelColor {
+    pub const ALL: [Self; 8] = [
+        Self::Gray,
+        Self::Green,
+        Self::Blue,
+        Self::Plum,
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Brown,
+    ];
+
+    /// The name in the database and in the keys of the texts.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gray => "gray",
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Plum => "plum",
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Brown => "brown",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|color| color.as_str() == name)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub name: GroupName,
+    pub color: LabelColor,
+}
+
+/// A stage in the life of an account, such as "Warming up" (07 §3.17).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stage {
+    pub id: StageId,
+    pub name: StageName,
+    pub color: LabelColor,
+}
+
+/// Everything stored about a profile except its fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCard {
+    pub id: ProfileId,
+    pub name: ProfileName,
+    pub group_id: Option<GroupId>,
+    pub stage_id: Option<StageId>,
+    pub pinned: bool,
+    /// In the order of the alphabet, at most [`MAX_TAGS`].
+    pub tags: Vec<Tag>,
+    pub note: Note,
+    pub engine: EngineId,
+    pub engine_version: String,
+    pub route_id: RouteId,
+    pub kind: ProfileKind,
+    pub launch_mode: LaunchMode,
+    /// "Do not ask for this profile" in the question about a start without a proxy.
+    pub skip_direct_prompt: bool,
+    pub launch: LaunchOptions,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_launch_at: Option<i64>,
+    pub last_stop_at: Option<i64>,
+    /// Set while the profile is in the bin.
+    pub deleted_at: Option<i64>,
+}
+
+/// What a profile is doing, as far as search and sorting care.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunState {
+    Error,
+    Starting,
+    Running,
+    #[default]
+    Stopped,
+}

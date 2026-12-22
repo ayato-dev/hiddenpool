@@ -22,7 +22,7 @@ impl Request for SessionList {
 
 /// Opens profiles in browsers of their own, each through its proxy. Those that are open stay as
 /// they are. Set `wait_s` to get the answer when they are ready.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileLaunch {
     pub profile_ids: Vec<ProfileId>,
     #[serde(default)]

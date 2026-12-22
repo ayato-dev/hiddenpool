@@ -142,7 +142,9 @@ impl ProfilesScreen {
         // A flag in the list means a proxy.
         let proxy_flag = Some(card.route_id).filter(|route| *route != RouteId::DIRECT);
         let proxy_flag = proxy_flag.and_then(|route| proxies::flag(route, cx));
-        let detail = opening::waits_for(session, cx).unwrap_or_else(|| browser(card, cx));
+        let detail = opening::waits_for(session, cx)
+            .or_else(|| opening::held_by(lists.holds.get(&id), cx))
+            .unwrap_or_else(|| browser(card, cx));
         let (on_click, on_check) = (this.clone(), this.clone());
         let row = ListRow::new(
             id_text,

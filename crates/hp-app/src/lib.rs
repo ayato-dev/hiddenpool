@@ -7,6 +7,7 @@ mod cli;
 mod crash;
 mod locale;
 mod logging;
+mod mcp;
 mod net_worker;
 mod output;
 mod paths;
@@ -28,6 +29,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 pub fn run() -> ExitCode {
     with_args(|args| match &args.command {
         Some(Command::Cli(cli_args)) => run_cli(args, cli_args),
+        Some(Command::Mcp) => mcp::run(args),
         Some(Command::NetWorker { .. }) => Ok(net_worker::run()),
         _ => Ok(app::run(args)),
     })
@@ -35,11 +37,13 @@ pub fn run() -> ExitCode {
 
 /// The program for terminals. A window program cannot write to the terminal it was started
 /// from: `hiddenpool cli … > file` would leave the file empty (spike G23). This one answers
-/// `cli` itself and hands everything else to the window program next to it.
+/// `cli` and `mcp` itself and hands everything else to the window program next to it.
 pub fn run_in_console() -> ExitCode {
     with_args(|args| {
-        if let Some(Command::Cli(cli_args)) = &args.command {
-            return run_cli(args, cli_args);
+        match &args.command {
+            Some(Command::Cli(cli_args)) => return run_cli(args, cli_args),
+            Some(Command::Mcp) => return mcp::run(args),
+            _ => {}
         }
         let program = std::env::current_exe()?.with_file_name("hiddenpool.exe");
         let arguments: Vec<_> = std::env::args_os().skip(1).collect();

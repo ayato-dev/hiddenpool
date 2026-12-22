@@ -47,3 +47,9 @@ pub fn control_pipe_name(data_root: &Path) -> Result<String, PlatformError> {
     let inst = instance_id(&current_user_sid()?, data_root);
     Ok(pipe_name(&inst, "ctl"))
 }
+
+/// Where agents come in through `hiddenpool mcp`.
+pub fn mcp_pipe_name(data_root: &Path) -> Result<String, PlatformError> {
+    let inst = instance_id(&current_user_sid()?, data_root);
+    Ok(pipe_name(&inst, "mcp"))
+}

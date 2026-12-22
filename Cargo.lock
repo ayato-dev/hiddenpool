@@ -4237,14 +4237,17 @@ dependencies = [
  "hp-core",
  "hp-domain",
  "hp-ipc",
+ "hp-mcp",
  "hp-net",
  "hp-platform",
  "hp-store",
  "hp-ui",
+ "rmcp",
  "rust-i18n",
  "rust-i18n-support",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -7112,6 +7115,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "process-wrap"
+version = "11.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a09c5e166b18572c1a5a18ba88b6626bb6c869fb63f1f20da7246b173e9e140"
+dependencies = [
+ "futures",
+ "indexmap",
+ "nix 0.32.0",
+ "tokio",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7751,6 +7767,7 @@ dependencies = [
  "pastey 0.2.3",
  "percent-encoding",
  "pin-project-lite",
+ "process-wrap",
  "rand 0.10.5",
  "reqwest 0.13.5",
  "schemars",

@@ -143,6 +143,20 @@ impl Page {
         output
     }
 
+    /// Somebody outside does this while the test goes on.
+    pub fn spawn<T: Send + 'static>(
+        &mut self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        self.runtime.spawn(work)
+    }
+
+    pub fn wait<T>(&mut self, work: tokio::task::JoinHandle<T>) -> T {
+        let done = self.runtime.block_on(work).unwrap();
+        self.settle();
+        done
+    }
+
     pub fn create(&mut self, name: &str, count: u32) -> Vec<ProfileCard> {
         let request = json!({ "name": name, "count": count, "engine": "aliasmode" });
         let request: ProfileCreate = serde_json::from_value(request).unwrap();

@@ -43,6 +43,7 @@ use gpui_kit::{App, AppContext as _, Entity, Global, QuitMode};
 use hp_core::{AppEnv, ShutdownSignal};
 use hp_domain::command::CommandBus;
 use hp_domain::command::settings::GeneralSettingsView;
+use hp_platform::paths::AppMode;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
@@ -151,6 +152,10 @@ type Failure = Rc<Cell<Option<UiError>>>;
 fn launch(start: Start, failure: Failure, cx: &mut App) {
     // The program outlives its window: it goes on next to the clock.
     cx.set_quit_mode(QuitMode::Explicit);
+    // Windows writes the name down for notifications, and a portable program leaves no traces.
+    if !start.headless && start.env.roots.mode != AppMode::Portable {
+        cx.set_app_identity("HiddenPool", "HiddenPool");
+    }
     let core = CoreLink::new(start.runtime, start.core, start.shutdown);
     let settings = cx.new(|_| SettingsStore::new(core.clone(), start.settings));
     let profiles = cx.new(|cx| ProfilesStore::new(core.clone(), cx));
@@ -182,6 +187,8 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     show_on_activation(start.activations, cx);
     if !start.headless {
         tray::init(cx);
+        // A press on "an agent asks" brings the window with its question.
+        cx.on_system_notification_response(|_, cx| window::show(cx));
     }
     if !start.background {
         window::open_first(failure, cx);

@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hp_domain::AgentId;
 use hp_domain::agent::{AgentLevel, PortProblem};
 use hp_domain::command::CommandName;
 use hp_mcp::{BridgeError, Door, Guest, Host, Refusal, bridge};
@@ -69,7 +68,7 @@ async fn open() -> Open {
     );
     let pipe = pipe_name(&own, "mcp");
     let program = Program {
-        guest: Guest(AgentId::new()),
+        guest: Guest([7; 32]),
         level: Arc::new(Mutex::new(Some(AgentLevel::Work))),
     };
     let door = Door::open(program.clone(), port, &pipe, "1.2.3")
@@ -208,7 +207,7 @@ async fn a_taken_port_leaves_the_other_door_open() {
     let port = taken.local_addr().unwrap().port();
     let pipe = pipe_name(&format!("{}-taken", std::process::id()), "mcp");
     let program = Program {
-        guest: Guest(AgentId::new()),
+        guest: Guest([7; 32]),
         level: Arc::new(Mutex::new(Some(AgentLevel::Work))),
     };
     let door = Door::open(program.clone(), port, &pipe, "1").await.unwrap();

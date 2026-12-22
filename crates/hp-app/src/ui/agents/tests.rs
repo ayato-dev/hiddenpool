@@ -74,15 +74,16 @@ fn a_person_lets_an_agent_in_and_shows_it_out(cx: &mut TestAppContext) {
     assert_eq!(names, ["Cursor", "Cursor 2"]);
     assert_eq!(list.door, Door::Open { problem: None });
 
-    let second = &*list.agents[1].id.to_string().leak();
-    page.click(second);
+    page.press("escape");
+    page.press("end");
+    page.press("enter");
     page.click("agent-delete");
     page.click("confirm-yes");
     let left = page.ask(AgentList {}).agents;
     assert_eq!(left.len(), 1);
     // With the keyboard as well.
-    page.click(&*left[0].id.to_string().leak());
     page.press("escape");
+    page.press("home");
     page.press("delete");
     page.click("confirm-yes");
     assert_eq!(page.ask(AgentList {}).agents, []);
@@ -114,7 +115,8 @@ fn a_question_of_an_agent_is_answered_on_any_page(cx: &mut TestAppContext) {
 
     page.go_to(Section::Agents);
     page.click("agents-journal");
-    page.click(&*format!("entry-{}", journal[0].id).leak());
+    page.press("home");
+    page.press("enter");
     page.click("journal-clear");
     page.click("confirm-yes");
     let empty = AgentJournal {

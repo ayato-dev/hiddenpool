@@ -66,7 +66,7 @@ fn question(ask: &Ask, more: usize, cx: &App) -> Banner {
         words::asks_about(ask, cx)
     );
     if more > 0 {
-        let more = i18n::text_with("agents.more_asks", "count", &i18n::number(more, cx), cx);
+        let more = i18n::text_with("agents.more_asks", "more", &i18n::number(more, cx), cx);
         text = format!("{text} ({more})");
     }
     let button = |id, key: &str, look, run: Box<dyn Fn(&mut Window, &mut App)>| {

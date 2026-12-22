@@ -63,9 +63,8 @@ impl Outside {
 
 /// A site for connections and datagrams on one port: it answers with what it hears.
 pub async fn echo() -> SocketAddr {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let (listener, datagrams) = one_port_for_both().await;
     let address = listener.local_addr().unwrap();
-    let datagrams = UdpSocket::bind(address).await.unwrap();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             tokio::spawn(async move {
@@ -86,6 +85,16 @@ pub async fn echo() -> SocketAddr {
     address
 }
 
+/// A port free for connections may be taken for datagrams, so a few are tried.
+async fn one_port_for_both() -> (TcpListener, UdpSocket) {
+    loop {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        if let Ok(datagrams) = UdpSocket::bind(listener.local_addr().unwrap()).await {
+            return (listener, datagrams);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Kind {
     Http,
@@ -104,11 +113,11 @@ pub async fn proxy(
     login: &'static str,
     password: &'static str,
 ) -> SocketAddr {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let (listener, datagrams) = one_port_for_both().await;
     let address = listener.local_addr().unwrap();
     let outside = outside.clone();
     if let Kind::Shadowsocks(cipher) = kind {
-        shadowsocks_server(listener, address, cipher, password, outside).await;
+        shadowsocks_server(listener, datagrams, cipher, password, outside);
         return address;
     }
     let acceptor = matches!(kind, Kind::Https).then(own_certificate);
@@ -315,18 +324,18 @@ async fn relay(mut stream: TcpStream, outside: &Outside) {
     }
 }
 
-async fn shadowsocks_server(
+fn shadowsocks_server(
     listener: TcpListener,
-    address: SocketAddr,
+    datagrams: UdpSocket,
     cipher: Cipher,
     password: &str,
     outside: Outside,
 ) {
     let kind: CipherKind = cipher.name().parse().unwrap();
+    let address = listener.local_addr().unwrap();
     let config = ServerConfig::new(address, password, kind).unwrap();
     let context = Context::new_shared(ServerType::Server);
-    let socket = UdpSocket::bind(address).await.unwrap();
-    let socket: shadowsocks::net::UdpSocket = socket.into();
+    let socket: shadowsocks::net::UdpSocket = datagrams.into();
     let socket = ProxySocket::from_socket(UdpSocketType::Server, context.clone(), &config, socket);
     let world = outside.clone();
     tokio::spawn(async move {

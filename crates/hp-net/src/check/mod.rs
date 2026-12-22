@@ -1,6 +1,7 @@
 //! Checks a route by the same way the connections of profiles go (03 §8).
 
 mod http;
+mod place;
 pub(crate) mod stun;
 
 use std::collections::HashMap;
@@ -13,16 +14,18 @@ use futures::StreamExt as _;
 use futures::future::join_all;
 use futures::stream::FuturesUnordered;
 use hp_domain::host::Host;
-use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem};
+use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Told};
 use tokio::time::{Instant, timeout};
 
 use crate::{Route, Target};
 
 const V4_ANSWERS: Duration = Duration::from_secs(8);
 const V6_ANSWERS: Duration = Duration::from_secs(5);
+const PLACE_ANSWERS: Duration = Duration::from_secs(4);
 const PING_ANSWERS: Duration = Duration::from_secs(10);
 /// The answer of a service: an address and perhaps a line break.
 const ADDRESS_LENGTH: usize = 64;
+const PLACE_LENGTH: usize = 4096;
 
 /// A page to ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +47,8 @@ pub struct Probes {
     /// Answers with nothing, as fast as it can.
     pub ping: Page,
     pub stun: Vec<Target>,
+    /// Each tells where the address is that it sees. The first one is believed most.
+    pub places: Vec<Page>,
 }
 
 fn target(host: &str, port: u16) -> Target {
@@ -80,6 +85,10 @@ impl Default for Probes {
                 target("stun.l.google.com", 19302),
                 target("stun.cloudflare.com", 3478),
             ],
+            places: vec![
+                page("get.geojs.io", "/v1/ip/geo.json"),
+                page("ipwho.is", "/"),
+            ],
         }
     }
 }
@@ -111,14 +120,15 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
         route,
         trouble: &trouble,
     };
-    let nothing = (Exit::Unknown { answers: 0 }, None, None, DatagramCheck::No);
-    let (exit, ipv6, latency_ms, mapped) = {
+    let nothing = |exit| (exit, None, None, DatagramCheck::No, Vec::new());
+    let (exit, ipv6, latency_ms, mapped, told) = {
         let parts = async {
             let mut rest = pin!(async {
                 tokio::join!(
                     asker.ipv6(&probes.v6),
                     asker.latency(&probes.ping, depth.pings),
                     datagrams(route, &probes.stun),
+                    asker.places(&probes.places),
                 )
             });
             let mut found = None;
@@ -131,15 +141,16 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
             };
             // Nothing else matters on a way that leads nowhere, and somebody waits.
             if matches!(exit, Exit::Unknown { .. }) {
-                return (exit, None, None, DatagramCheck::No);
+                return nothing(exit);
             }
-            let (ipv6, latency, mapped) = match found {
+            let (ipv6, latency, mapped, told) = match found {
                 Some(found) => found,
                 None => rest.await,
             };
-            (exit, ipv6, latency, mapped)
+            (exit, ipv6, latency, mapped, told)
         };
-        timeout(depth.limit, parts).await.unwrap_or(nothing)
+        let done = timeout(depth.limit, parts).await;
+        done.unwrap_or_else(|_| nothing(Exit::Unknown { answers: 0 }))
     };
     let datagrams = match (mapped, &exit) {
         (DatagramCheck::OtherAddress { ip }, Exit::Known { ip: seen })
@@ -160,6 +171,7 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
         ipv6,
         latency_ms,
         datagrams,
+        told,
         place: None,
     }
 }
@@ -171,8 +183,8 @@ struct Asker<'a> {
 }
 
 impl Asker<'_> {
-    async fn ask(&self, page: &Page, patience: Duration) -> Option<Vec<u8>> {
-        match timeout(patience, http::get(self.route, page, ADDRESS_LENGTH)).await {
+    async fn ask(&self, page: &Page, limit: usize, patience: Duration) -> Option<Vec<u8>> {
+        match timeout(patience, http::get(self.route, page, limit)).await {
             Ok(Ok(answer)) => Some(answer.body),
             Ok(Err(problem)) => {
                 self.note(problem);
@@ -196,7 +208,7 @@ impl Asker<'_> {
     }
 
     async fn address<A: std::str::FromStr>(&self, page: &Page, patience: Duration) -> Option<A> {
-        let body = self.ask(page, patience).await?;
+        let body = self.ask(page, ADDRESS_LENGTH, patience).await?;
         std::str::from_utf8(&body).ok()?.trim().parse().ok()
     }
 
@@ -247,6 +259,21 @@ impl Asker<'_> {
             .into_iter()
             .flatten()
             .next()
+    }
+
+    async fn places(&self, pages: &[Page]) -> Vec<Told> {
+        // The way works without them.
+        let quiet = Mutex::new(None);
+        let asker = Asker {
+            route: self.route,
+            trouble: &quiet,
+        };
+        let ask = async |page| {
+            let answer = asker.ask(page, PLACE_LENGTH, PLACE_ANSWERS).await?;
+            place::read(&answer)
+        };
+        let told = join_all(pages.iter().map(ask)).await;
+        told.into_iter().flatten().collect()
     }
 
     async fn latency(&self, page: &Page, times: usize) -> Option<u32> {

@@ -1,34 +1,44 @@
 //! The protocol of Firefox as Playwright knows it. It is strict: a field it does not know is an
 //! error.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use hp_platform::process::Channel;
 use serde_json::{Value, json};
+use tokio::sync::{broadcast, watch};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
 
-use crate::wire::{DriveError, Wire, until};
-use crate::{BODY, PAGE};
+use crate::wire::{DriveError, Event, Wire, until};
+use crate::{ANSWERS_IN, EMPTY, EMPTY_BODY, TALLEST, text};
 
-const ANSWERS_IN: Duration = Duration::from_secs(20);
+pub async fn greet(wire: &Wire, patience: Duration) -> Result<(), DriveError> {
+    let enable = json!({ "attachToDefaultContext": true });
+    let greeted = wire.call(None, "Browser.enable", enable, patience);
+    greeted.await.map(|_| ())
+}
 
 #[derive(Debug)]
-pub struct Juggler(Wire);
+pub struct Page {
+    wire: Arc<Wire>,
+    session: String,
+    frame: Value,
+    /// Where scripts of the page live now. Every navigation gives another one.
+    world: watch::Receiver<Value>,
+    listener: JoinHandle<()>,
+}
 
-impl Juggler {
-    pub async fn connect(channel: Channel, patience: Duration) -> Result<Self, DriveError> {
-        let wire = Wire::new(channel);
-        let enable = json!({ "attachToDefaultContext": true });
-        wire.call(None, "Browser.enable", enable, patience).await?;
-        Ok(Self(wire))
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.listener.abort();
     }
+}
 
-    pub async fn ask_a_page(&self, script: &str, patience: Duration) -> Result<Value, DriveError> {
-        let mut events = self.0.events();
-        let page = self
-            .0
-            .call(None, "Browser.newPage", json!({}), ANSWERS_IN)
-            .await?;
-        let target = page["targetId"].clone();
+impl Page {
+    pub async fn open(wire: Arc<Wire>) -> Result<Self, DriveError> {
+        let mut events = wire.events();
+        let page = wire.call(None, "Browser.newPage", json!({}), ANSWERS_IN);
+        let target = page.await?["targetId"].take();
         let session = until(&mut events, "a page", ANSWERS_IN, |event| {
             let is_ours = event.method == "Browser.attachedToTarget"
                 && event.params["targetInfo"]["targetId"] == target;
@@ -41,34 +51,53 @@ impl Juggler {
             is_ours.then(|| event.params["frameId"].clone())
         })
         .await?;
-        let world = self.go_to_the_page(&session, frame).await?;
-        let evaluate = json!({
-            "executionContextId": world,
-            "expression": script,
-            "returnByValue": true,
-        });
-        let mut answer = self
-            .0
-            .call(Some(&session), "Runtime.evaluate", evaluate, patience)
-            .await?;
-        if let Some(failure) = answer.get("exceptionDetails") {
-            let reason = failure["text"].as_str().unwrap_or("?");
-            return Err(DriveError::Script(reason.to_owned()));
-        }
-        Ok(answer["result"]["value"].take())
+        let (tell, world) = watch::channel(Value::Null);
+        let listener = tokio::spawn(follow(events, session.clone(), frame.clone(), tell));
+        Ok(Self {
+            wire,
+            session,
+            frame,
+            world,
+            listener,
+        })
     }
 
-    /// Answers with the world scripts of the page live in.
-    async fn go_to_the_page(&self, session: &str, frame: Value) -> Result<Value, DriveError> {
-        let ask = |method, params| self.0.call(Some(session), method, params, ANSWERS_IN);
-        let mut events = self.0.events();
+    async fn ask(&self, method: &str, params: Value) -> Result<Value, DriveError> {
+        let session = Some(self.session.as_str());
+        self.wire.call(session, method, params, ANSWERS_IN).await
+    }
+
+    pub async fn go(&self, address: &str, patience: Duration) -> Result<(), DriveError> {
+        let mut events = self.wire.events();
+        let page = json!({ "frameId": self.frame, "url": address });
+        self.ask("Page.navigate", page).await?;
+        let is_ours = |event: &Event| {
+            event.session.as_deref() == Some(&self.session) && event.params["frameId"] == self.frame
+        };
+        let loaded = until(&mut events, address, patience, |event| {
+            match event.method.as_str() {
+                _ if !is_ours(event) => None,
+                "Page.eventFired" => (event.params["name"] == "load").then_some(Ok(())),
+                "Page.navigationAborted" => {
+                    let problem = event.params["errorText"].as_str().unwrap_or("?");
+                    Some(Err(DriveError::NotThere(problem.to_owned())))
+                }
+                _ => None,
+            }
+        });
+        loaded.await?
+    }
+
+    pub async fn go_nowhere(&self) -> Result<(), DriveError> {
+        let mut events = self.wire.events();
         let intercept = json!({ "enabled": true });
-        ask("Network.setRequestInterception", intercept).await?;
+        self.ask("Network.setRequestInterception", intercept)
+            .await?;
         let answer = async {
             let request = until(&mut events, "a request", ANSWERS_IN, |event| {
                 let is_ours = event.method == "Network.requestWillBeSent"
-                    && event.session.as_deref() == Some(session)
-                    && event.params["url"] == PAGE;
+                    && event.session.as_deref() == Some(&self.session)
+                    && event.params["url"] == EMPTY;
                 is_ours.then(|| event.params["requestId"].clone())
             });
             let answer = json!({
@@ -76,35 +105,81 @@ impl Juggler {
                 "status": 200,
                 "statusText": "OK",
                 "headers": [{ "name": "Content-Type", "value": "text/html" }],
-                "base64body": BODY,
+                "base64body": EMPTY_BODY,
             });
-            ask("Network.fulfillInterceptedRequest", answer).await?;
-            let mut world = Value::Null;
-            until(&mut events, "a page", ANSWERS_IN, |event| {
-                if event.session.as_deref() != Some(session) {
-                    return None;
-                }
-                let params = &event.params;
-                match event.method.as_str() {
-                    "Runtime.executionContextCreated" if params["auxData"]["frameId"] == frame => {
-                        world = params["executionContextId"].clone();
-                    }
-                    "Page.eventFired" if params["name"] == "load" => return Some(world.clone()),
-                    _ => {}
-                }
-                None
-            })
-            .await
+            let answered = self.ask("Network.fulfillInterceptedRequest", answer);
+            answered.await.map(|_| ())
         };
-        let page = json!({ "frameId": frame, "url": PAGE });
-        let (_, world) = tokio::try_join!(ask("Page.navigate", page), answer)?;
-        Ok(world)
+        tokio::try_join!(self.go(EMPTY, ANSWERS_IN), answer).map(|_| ())
     }
 
-    pub async fn close(&self) -> Result<(), DriveError> {
-        self.0
-            .call(None, "Browser.close", json!({}), ANSWERS_IN)
-            .await
-            .map(|_| ())
+    pub async fn evaluate(&self, script: &str, patience: Duration) -> Result<Value, DriveError> {
+        let mut world = self.world.clone();
+        let there_is_one = async {
+            let world = world.wait_for(|world| !world.is_null()).await;
+            world.map(|world| world.clone())
+        };
+        let world = timeout(ANSWERS_IN, there_is_one).await;
+        let world = world.map_err(|_| DriveError::Silent("a page".to_owned()))?;
+        let world = world.map_err(|_| DriveError::Gone)?;
+        let evaluate = json!({
+            "executionContextId": world,
+            "expression": script,
+            "returnByValue": true,
+        });
+        let session = Some(self.session.as_str());
+        let answer = self
+            .wire
+            .call(session, "Runtime.evaluate", evaluate, patience);
+        let mut answer = answer.await?;
+        if let Some(failure) = answer.get("exceptionDetails") {
+            let reason = failure["text"].as_str().unwrap_or("?");
+            return Err(DriveError::Script(reason.to_owned()));
+        }
+        Ok(answer["result"]["value"].take())
+    }
+
+    pub async fn picture(&self) -> Result<String, DriveError> {
+        let size = "[document.documentElement.scrollWidth, document.documentElement.scrollHeight]";
+        let size = self.evaluate(size, ANSWERS_IN).await?;
+        let height = size[1].as_f64().unwrap_or(0.).min(TALLEST);
+        let clip = json!({ "x": 0, "y": 0, "width": size[0], "height": height });
+        let take = json!({ "mimeType": "image/png", "clip": clip });
+        text(&self.ask("Page.screenshot", take).await?["data"])
+    }
+}
+
+/// Tells in which world the scripts of the page live.
+async fn follow(
+    mut events: broadcast::Receiver<Event>,
+    session: String,
+    frame: Value,
+    world: watch::Sender<Value>,
+) {
+    loop {
+        let event = match events.recv().await {
+            Ok(event) if event.session.as_deref() == Some(&session) => event,
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        let params = &event.params;
+        match event.method.as_str() {
+            "Runtime.executionContextCreated" if params["auxData"]["frameId"] == frame => {
+                world.send_replace(params["executionContextId"].clone());
+            }
+            "Runtime.executionContextDestroyed" => {
+                world.send_if_modified(|world| {
+                    let is_ours = *world == params["executionContextId"];
+                    if is_ours {
+                        *world = Value::Null;
+                    }
+                    is_ours
+                });
+            }
+            "Runtime.executionContextsCleared" => {
+                world.send_replace(Value::Null);
+            }
+            _ => {}
+        }
     }
 }

@@ -35,7 +35,8 @@ use ::windows::Win32::System::Threading::{
     TerminateProcess, UnregisterWaitEx, UpdateProcThreadAttribute, WT_EXECUTEONLYONCE,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CLOSE,
 };
 use ::windows::core::{BOOL, PCWSTR, PWSTR};
 use tokio::sync::oneshot;
@@ -568,6 +569,16 @@ pub fn close_windows(pids: &[u32]) {
     for window in windows_of(&pids.iter().copied().collect()) {
         // SAFETY: a window that has gone meanwhile only makes the call fail.
         let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Moves the windows of these processes beside every screen.
+pub fn put_windows_aside(pids: &[u32]) {
+    const ASIDE: i32 = -32_000;
+    let how = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    for window in windows_of(&pids.iter().copied().collect()) {
+        // SAFETY: a window that has gone meanwhile only makes the call fail.
+        let _ = unsafe { SetWindowPos(window, None, ASIDE, ASIDE, 0, 0, how) };
     }
 }
 

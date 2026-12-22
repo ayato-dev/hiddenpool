@@ -30,6 +30,8 @@ pub enum DriveError {
     Nonsense(&'static str),
     #[error("the script failed: {0}")]
     Script(String),
+    #[error("the page does not open: {0}")]
+    NotThere(String),
 }
 
 /// Something the browser tells without being asked.

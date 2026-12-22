@@ -80,6 +80,22 @@ async fn a_check_tells_what_a_page_sees_and_leaves_nothing_behind() {
     let shown = ask(&core, "fingerprint_get", honest).await;
     assert!(shown.get("checked").is_none(), "{shown}");
 
+    // An open profile is not touched, and an own folder is not in the way.
+    let open = profile(&core, "Open").await;
+    let ids = json!({ "profile_ids": [open["profile_id"]], "allow_direct": true });
+    ask(&core, "profile_launch", ids).await;
+    let state = async || ask(&core, "session_list", json!({})).await[0]["state"].take();
+    while state().await != "running" {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let shown = checked(&core, &open).await;
+    assert_eq!(wrong(&shown), Vec::<&str>::new(), "{shown}");
+    assert_eq!(state().await, "running");
+
+    let vanishes = profile(&core, "Vanishes").await;
+    let shown = checked(&core, &vanishes).await;
+    assert_eq!(shown["checking"]["problem"]["problem"], "silent", "{shown}");
+
     let liar = profile(&core, "Lies").await;
     let shown = checked(&core, &liar).await;
     assert_eq!(wrong(&shown), ["time_zone"], "{shown}");

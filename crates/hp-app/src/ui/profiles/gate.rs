@@ -269,6 +269,7 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
 fn change_row(change: &ComputerChange, cx: &App) -> AnyElement {
     let (key, own, wanted) = match change {
         ComputerChange::Cores { own, real } => ("cpu", own.to_string(), real.to_string()),
+        ComputerChange::Memory { own, real } => ("memory", own.to_string(), real.to_string()),
         ComputerChange::Screen { own, real } => {
             let size = |screen: &ScreenSize| format!("{} × {}", screen.width, screen.height);
             ("screen", size(own), size(real))

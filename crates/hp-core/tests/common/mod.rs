@@ -136,6 +136,10 @@ pub async fn core_with_real_browsers(components: &Path) -> TestCore {
     let dir = tempfile::tempdir().unwrap();
     let mut env = portable_env(dir.path());
     env.roots.components = components.to_path_buf();
+    // The program itself, for those who ask the real internet.
+    if let Some(exe) = std::env::var_os("HIDDENPOOL_EXE") {
+        env.exe = exe.into();
+    }
     let index = EngineIndex::embedded().unwrap();
     // A real browser sees the real monitor.
     let real = hp_platform::os::computer;

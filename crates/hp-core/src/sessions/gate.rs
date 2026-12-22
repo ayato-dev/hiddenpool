@@ -31,7 +31,10 @@ pub struct Accepted {
 /// The place all addresses of the exit are in.
 pub async fn place_of(report: &CheckReport, places: &Places) -> Result<Place, LaunchProblem> {
     let ips = match &report.exit {
-        Exit::Known { ip } => vec![*ip],
+        Exit::Known { ip } => match &report.place {
+            Some(place) if place.time_zone.is_some() => return Ok(place.clone()),
+            _ => vec![*ip],
+        },
         Exit::Changing { ips } => ips.clone(),
         Exit::Unknown { .. } => {
             let proxy = report.problem.filter(|p| p.problem.is_about_the_proxy());

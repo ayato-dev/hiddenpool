@@ -85,6 +85,13 @@ pub struct Place {
     pub network: Option<String>,
 }
 
+/// Where a service of the internet believes an address to be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Told {
+    pub ip: IpAddr,
+    pub place: Place,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckReport {
     /// Unix milliseconds.
@@ -102,7 +109,10 @@ pub struct CheckReport {
     /// What went wrong with a proxy on the way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<HopProblem>,
-    /// `None` when the address is not in the base, or there is no base.
+    /// What services say about the place, until the application has made up its mind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<Told>,
+    /// `None` when nobody knows the address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
 }
@@ -139,6 +149,7 @@ mod tests {
             latency_ms: Some(140),
             datagrams: DatagramCheck::Yes,
             problem: None,
+            told: Vec::new(),
             place: Some(Place {
                 country: "DE".to_owned(),
                 city: None,

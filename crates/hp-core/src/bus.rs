@@ -505,6 +505,20 @@ impl Core {
     }
 
     /// How many times the handler of `name` ran (a cached repeat does not run it).
+    /// Does the `work` in a browser with the fingerprint and the way of the profile.
+    #[cfg(feature = "test-support")]
+    pub async fn in_a_strange_browser<W, T>(
+        &self,
+        id: hp_domain::ProfileId,
+        work: impl FnOnce(hp_automation::Driver) -> W + Send,
+    ) -> Result<T, hp_domain::session::LaunchProblem>
+    where
+        W: Future<Output = Result<T, hp_automation::DriveError>> + Send,
+    {
+        let done = self.inner.sessions.in_a_strange_browser(id, work).await;
+        done.map(|(_, answer)| answer)
+    }
+
     #[cfg(feature = "test-support")]
     #[must_use]
     pub fn handler_calls(&self, name: &str) -> u64 {

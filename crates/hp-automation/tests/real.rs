@@ -57,7 +57,11 @@ async fn answers(program: PathBuf, args: Vec<String>, language: Language) {
     let (child, channel) = spawn_with_channel(spec).await.unwrap();
     let driver = Driver::connect(channel, language, PATIENCE).await.unwrap();
     println!("{language:?} speaks after {:?}", since.elapsed());
-    let answer = driver.ask_a_page(SCRIPT, PATIENCE).await.unwrap();
+    let page = driver.page().await.unwrap();
+    page.go_nowhere().await.unwrap();
+    let answer = page.evaluate(SCRIPT, PATIENCE).await.unwrap();
+    let picture = page.picture().await.unwrap();
+    assert!(picture.starts_with("iVBORw0KGgo"), "not a PNG");
     println!("{answer} after {:?}", since.elapsed());
     assert!(
         answer["window"]

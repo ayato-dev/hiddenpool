@@ -15,8 +15,6 @@ use super::{Launch, files, is_unwanted};
 const BLOCK: u8 = 2;
 /// The browser asks the person.
 const ASK: u8 = 3;
-/// Beside every screen; no page asks about it.
-const OUT_OF_SIGHT: &str = "--window-position=-32000,-32000";
 /// How exact a phone or a laptop without satellites is, in metres.
 const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
@@ -55,10 +53,13 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
             json!(if launch.point().is_some() { ASK } else { BLOCK }),
         ),
     ];
-    let handling = if launch.has_datagrams() {
-        "default_public_interface_only"
+    // As in every Chrome: a call hides the address of this computer behind a made-up name. Any
+    // other value shows it, though replaced. Without anything to replace it with, only the main
+    // one is shown. Datagrams have no way past the proxy in either case.
+    let handling = if launch.network.exit.is_some() {
+        "default"
     } else {
-        "disable_non_proxied_udp"
+        "default_public_interface_only"
     };
     values.push(("webrtc.ip_handling_policy", json!(handling)));
     if let Some(geo) = &launch.identity.geo {
@@ -137,8 +138,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         add(format!("--window-position={},{}", window.x, window.y));
     }
     if launch.is_driven {
-        // The last position wins.
-        add(OUT_OF_SIGHT.to_owned());
+        // Beside every screen from the beginning. The last position wins.
+        add("--window-position=-32000,-32000".to_owned());
         add("--remote-debugging-pipe".to_owned());
     }
     if launch.options.startup == Startup::RestoreLast {
@@ -267,10 +268,7 @@ mod tests {
         ] {
             assert!(args.iter().any(|arg| arg == wanted), "no {wanted}");
         }
-        let policy = (
-            "webrtc.ip_handling_policy",
-            json!("disable_non_proxied_udp"),
-        );
+        let policy = ("webrtc.ip_handling_policy", json!("default"));
         assert!(preferences(&launch).contains(&policy));
     }
 

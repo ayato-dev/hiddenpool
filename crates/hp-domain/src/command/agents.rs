@@ -18,16 +18,6 @@ const WRITE: CommandMeta = CommandMeta {
     ..CommandMeta::immediate(false)
 };
 
-macro_rules! request {
-    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
-        impl Request for $ty {
-            const NAME: &'static str = $name;
-            const META: CommandMeta = $meta;
-            type Output = $output;
-        }
-    };
-}
-
 /// The door, whoever may come in, and what they wait for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentList {}

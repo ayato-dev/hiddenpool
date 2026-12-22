@@ -1,4 +1,4 @@
-//! The application process: the start order of 01 §9.1 for the part that exists in M1.
+//! The application process, started in the order of 01 §9.1.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

@@ -1,7 +1,7 @@
 //! What each command does.
 
 use std::fmt::Display;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use hp_domain::backup::CopyKind;
 use hp_domain::command::app::AppAutostartSet;
@@ -88,19 +88,7 @@ impl Core {
         command: Command,
     ) -> Result<Reply, CommandError> {
         #[cfg(feature = "test-support")]
-        {
-            let name = command.name();
-            *self
-                .inner
-                .calls
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(name.as_str())
-                .or_insert(0) += 1;
-            if let Some(gate) = &self.inner.hooks.before_handler {
-                gate(name).await;
-            }
-        }
+        self.before_handler(command.name()).await;
         let store = &self.inner.store;
         let profiles = &self.inner.profiles;
         let engines = &self.inner.engines;
@@ -705,7 +693,6 @@ impl Core {
         done(&SystemStatusOutput {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             limits: self.inner.settings.view().await.file.limits,
-            process_count: 0,
         })
     }
 

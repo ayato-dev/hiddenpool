@@ -284,7 +284,7 @@ allow-git = ["https://github.com/longbridge/gpui-kit"]   # только до в�
 
 `MPL-2.0` в списке разрешённых нужен потому, что в него попадают транзитивные зависимости вроде `option-ext` (через `directories`). Новая лицензия добавляется в `allow` только через ревью, с комментарием, какой крейт её принёс.
 
-**Шлюзы CI** (Windows x64, каждый PR). Перед сборкой на раннер ставится WinFsp 2.2 из MSI: `build.rs` у `winfsp_wrs_build` читает путь установки из реестра (09 §8.2); если режим «в памяти» не вошёл в v1, шага нет. Затем `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo deny check`, проверка актуальности `THIRD_PARTY_LICENSES` (спецификация 08). Смоук-тесты реальных движков описаны в спецификации 02.
+**Шлюзы CI** (Windows x64, каждый PR). В M9 их пять: формат, `clippy` с тестовыми возможностями и без них, тесты, `cargo deny`, лицензии (`cargo about`). WinFsp не ставится: режима «в памяти» нет. Перед сборкой на раннер ставится WinFsp 2.2 из MSI: `build.rs` у `winfsp_wrs_build` читает путь установки из реестра (09 §8.2); если режим «в памяти» не вошёл в v1, шага нет. Затем `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo deny check`, проверка актуальности `THIRD_PARTY_LICENSES` (спецификация 08). Смоук-тесты реальных движков описаны в спецификации 02.
 
 ### 2.6 Правила кода, которые касаются архитектуры
 

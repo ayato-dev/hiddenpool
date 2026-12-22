@@ -120,17 +120,6 @@ pub enum QueryErrorKind {
     UnclosedQuote,
 }
 
-/// The names of the fields, for hints while typing.
-pub fn field_names() -> impl Iterator<Item = &'static str> {
-    parse::FIELDS.iter().map(|field| field.name)
-}
-
-/// The values a field with a fixed set of them accepts, for hints while typing.
-#[must_use]
-pub fn field_values(name: &str) -> &'static [&'static str] {
-    parse::field(name).map_or(&[], |field| field.kind.values())
-}
-
 /// What a query looks at.
 #[derive(Debug, Clone, Copy)]
 pub struct Subject<'a> {

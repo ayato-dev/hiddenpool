@@ -29,7 +29,9 @@ pub fn cookie_key(folder: &Path) -> Option<Zeroizing<Vec<u8>>> {
     let state: Value = serde_json::from_slice(&std::fs::read(state(folder)).ok()?).ok()?;
     let text = state["os_crypt"]["encrypted_key"].as_str()?;
     let bytes = BASE64_STANDARD.decode(text).ok()?;
-    let key = bound::free(bytes.strip_prefix(MARK)?).ok()?;
+    let key = bound::free(bytes.strip_prefix(MARK)?);
+    let key = key.inspect_err(|error| tracing::warn!(%error, "the key of cookies does not open"));
+    let key = key.ok()?;
     (key.len() == LENGTH).then_some(key)
 }
 

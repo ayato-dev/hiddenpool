@@ -40,10 +40,9 @@ use crate::ui::actions::{
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
 use crate::ui::selection::{Selection, Step};
+use crate::ui::side_panel::{fits_beside, side_panel};
 use crate::ui::{Ui, i18n, profiles, window};
 
-/// Rows a page key goes over.
-const PAGE: usize = 10;
 /// Whom the license of the base wants to be named wherever a place is shown.
 const PLACES_BY: (&str, &str) = ("IP Geolocation by DB-IP", "https://db-ip.com");
 
@@ -386,13 +385,8 @@ impl ProxiesScreen {
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let step = match event.keystroke.key.as_str() {
-            "up" => Step::Up(1),
-            "down" => Step::Down(1),
-            "pageup" => Step::Up(PAGE),
-            "pagedown" => Step::Down(PAGE),
-            "home" => Step::First,
-            "end" => Step::Last,
+        let key = event.keystroke.key.as_str();
+        match key {
             "space" => {
                 if let Some(id) = self.selection.cursor() {
                     self.selection.toggle(id);
@@ -418,7 +412,10 @@ impl ProxiesScreen {
                 cx.stop_propagation();
                 return;
             }
-            _ => return,
+            _ => {}
+        }
+        let Some(step) = Step::of(key) else {
+            return;
         };
         let extend = event.keystroke.modifiers.shift;
         if let Some(ix) = self.selection.step(step, extend, &self.rows) {
@@ -898,40 +895,21 @@ fn copy_link(route_id: RouteId, with_password: bool, cx: &mut App) {
 
 impl Render for ProxiesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let width = window.viewport_size().width;
         let open = self.panel.is_some();
-        // A panel that leaves the list too little room lies over it.
-        let beside = open && width - metrics::SIDE_PANEL >= metrics::BESIDE_PANEL;
+        let beside = open && fits_beside(window);
+        let this = cx.entity();
         let panel = self.panel.as_ref().map(|panel| {
             let content = match panel {
                 Panel::Details(details) => details.clone().into_any_element(),
                 Panel::Add => self.add.clone().into_any_element(),
                 Panel::Subscriptions(all) => all.clone().into_any_element(),
             };
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .h_full()
-                .w(metrics::SIDE_PANEL)
-                .bg(t.bg.cell)
-                .border_l_1()
-                .border_color(t.line.cell)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.close_panel(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .when(!beside, |this| {
-                    this.absolute()
-                        .top_0()
-                        .right_0()
-                        .occlude()
-                        .border_color(t.text.primary)
-                })
-                .child(content)
+            let this = this.clone();
+            let close = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.close_panel(window, cx));
+            };
+            side_panel(content, close, window, cx)
         });
         let knows_places = matches!(self.store.read(cx).places(), GeoBaseState::Ready { .. });
         div()

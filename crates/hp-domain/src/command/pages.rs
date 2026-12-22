@@ -21,16 +21,6 @@ pub const LONGEST_TEXT: usize = 100_000;
 const READ: CommandMeta = CommandMeta::immediate(true).slow();
 const WRITE: CommandMeta = CommandMeta::immediate(false).slow();
 
-macro_rules! request {
-    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
-        impl Request for $ty {
-            const NAME: &'static str = $name;
-            const META: CommandMeta = $meta;
-            type Output = $output;
-        }
-    };
-}
-
 /// Which page is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Place {

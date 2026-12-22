@@ -13,16 +13,6 @@ const FOR_THE_WINDOW: CommandMeta = CommandMeta {
     ..CommandMeta::immediate(false).slow()
 };
 
-macro_rules! request {
-    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
-        impl Request for $ty {
-            const NAME: &'static str = $name;
-            const META: CommandMeta = $meta;
-            type Output = $output;
-        }
-    };
-}
-
 /// Lists the copies of the database, the latest first. The data of the browsers are not in
 /// them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

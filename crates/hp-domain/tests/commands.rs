@@ -30,47 +30,34 @@ fn app_quit_is_an_operation() {
     assert_eq!(AppQuit::META.kind, CommandKind::Operation);
 }
 
-#[test]
-fn ui_only_commands_are_invisible_to_cli_and_mcp() {
-    // M1 has no ui_only commands yet; the rule is tested with the registry's test helper
-    let visible =
-        CommandName::visible_to_with(&Caller::Cli, |n| n == CommandName::SettingsGeneralSet);
-    assert!(!visible.contains(&CommandName::SettingsGeneralSet));
-    assert!(
-        CommandName::visible_to_with(&Caller::Ui, |n| n == CommandName::SettingsGeneralSet)
-            .contains(&CommandName::SettingsGeneralSet)
-    );
-    let mcp = Caller::Mcp {
+fn agent() -> Caller {
+    Caller::Mcp {
         agent_id: AgentId::new(),
         name: "c".into(),
-    };
-    assert!(
-        !CommandName::visible_to_with(&mcp, |n| n == CommandName::AppQuit)
-            .contains(&CommandName::AppQuit)
-    );
+    }
+}
+
+#[test]
+fn ui_only_commands_are_invisible_to_cli_and_mcp() {
+    let sees = |caller: &Caller, name| CommandName::visible_to(caller).contains(&name);
+    for caller in [Caller::Cli, agent()] {
+        assert!(!sees(&caller, CommandName::ProfileSeal), "{caller:?}");
+        assert!(sees(&caller, CommandName::ProfileList), "{caller:?}");
+    }
+    assert!(sees(&Caller::Ui, CommandName::ProfileSeal));
 }
 
 #[test]
 fn ui_only_command_parses_like_an_unknown_one_for_cli_and_mcp() {
-    let is_ui_only = |n| n == CommandName::SettingsGeneralSet;
-    let unknown =
-        Command::parse_with("nope_nope", json!({}), &Caller::Cli, is_ui_only).unwrap_err();
-    let hidden = Command::parse_with("settings_general_set", json!({}), &Caller::Cli, is_ui_only)
-        .unwrap_err();
-    assert_eq!(hidden.code, unknown.code);
-    assert_eq!(hidden.message.key, unknown.message.key);
-    assert!(
-        Command::parse_with("settings_general_set", json!({}), &Caller::Ui, is_ui_only).is_ok()
-    );
-    assert!(
-        Command::parse_with(
-            "settings_general_set",
-            json!({}),
-            &Caller::System,
-            is_ui_only
-        )
-        .is_ok()
-    );
+    let parse = |name, caller| Command::from_json(name, json!({}), &caller);
+    for caller in [Caller::Cli, agent()] {
+        let unknown = parse("nope_nope", caller.clone()).unwrap_err();
+        let hidden = parse("agent_list", caller).unwrap_err();
+        assert_eq!(hidden.code, unknown.code);
+        assert_eq!(hidden.message.key, unknown.message.key);
+    }
+    assert!(parse("agent_list", Caller::Ui).is_ok());
+    assert!(parse("agent_list", Caller::System).is_ok());
 }
 
 #[test]

@@ -1,5 +1,16 @@
 //! Command bus types (01 §4.2): requests, metadata, callers, envelopes and the bus trait.
 
+/// Tells the name of a command, what it is like and what it answers with.
+macro_rules! request {
+    ($ty:ty, $name:expr, $meta:expr, $output:ty) => {
+        impl Request for $ty {
+            const NAME: &'static str = $name;
+            const META: CommandMeta = $meta;
+            type Output = $output;
+        }
+    };
+}
+
 pub mod agents;
 pub mod app;
 pub mod cookies;
@@ -46,27 +57,6 @@ pub enum CommandKind {
     Operation,
 }
 
-/// What a command acts on; the key for per-target serialization (01 §4.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum TargetKind {
-    None,
-    Profile,
-    Route,
-    Engine,
-    Extension,
-}
-
-/// Which concurrency limiter an operation waits on (01 §4.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum LimiterClass {
-    None,
-    Launch,
-    RouteStart,
-    Check,
-    Download,
-    Seal,
-}
-
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent flags of the command registry"
@@ -78,8 +68,6 @@ pub struct CommandMeta {
     /// Needs confirmation from CLI and MCP callers (main document §12).
     pub dangerous: bool,
     pub kind: CommandKind,
-    pub target: TargetKind,
-    pub limiter: LimiterClass,
     /// Only `Caller::Ui` may call it; CLI and MCP get the answer for an unknown command.
     pub ui_only: bool,
     /// Goes online or works through a lot of data: its answer may take minutes.
@@ -94,8 +82,6 @@ impl CommandMeta {
             read_only,
             dangerous: false,
             kind: CommandKind::Immediate,
-            target: TargetKind::None,
-            limiter: LimiterClass::None,
             ui_only: false,
             slow: false,
         }

@@ -3,18 +3,21 @@
 
 mod browser;
 mod check;
+mod cookies;
 mod gate;
+mod held;
 mod ready;
 mod sealed;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::FusedFuture as _;
-use hp_automation::Language;
+use hp_automation::{DriveError, Driver, Language};
 use hp_domain::command::fingerprints::Checking;
 use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::command::{Ack, Caller};
@@ -41,6 +44,9 @@ use crate::run_state::{SessionRecord, StateFile};
 use crate::seal::SealService;
 use crate::settings::SettingsService;
 use browser::{Browser, LOOK_EVERY};
+pub(crate) use cookies::{CookieWork, CookiesDone};
+use ready::Ready;
+pub(crate) use sealed::judge;
 
 /// A browser that has not closed after this long is probably asking the person something.
 const CLOSES_IN: Duration = Duration::from_secs(10);
@@ -50,8 +56,33 @@ const LOOKS_AGAIN_IN: Duration = Duration::from_secs(10);
 const LAST_WORDS_IN: Duration = Duration::from_secs(1);
 /// Clients of agents break a call off after a minute.
 const LONGEST_WAIT_S: u16 = 60;
+/// The first start of a browser reads fonts and builds caches.
+const SPEAKS_IN: Duration = Duration::from_secs(90);
 /// `STATUS_INVALID_IMAGE_HASH`: Windows does not trust a file of the browser.
 const UNTRUSTED: u32 = 0xC000_0428;
+
+/// What a browser is opened for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Purpose {
+    #[default]
+    Work,
+    /// Only the fingerprint is looked at: nothing of the profile changes, and it may be open.
+    Check,
+    /// Only the cookies change. No site is visited, so nobody can see anything of the profile.
+    Cookies,
+}
+
+impl Purpose {
+    /// Whether sites are going to see the profile.
+    fn is_seen(self) -> bool {
+        self == Self::Work
+    }
+
+    /// Whether the browser works with the data of the profile.
+    fn has_data(self) -> bool {
+        self != Self::Check
+    }
+}
 
 /// What a person wants from an open profile.
 #[derive(Debug, Clone, Default)]
@@ -63,8 +94,7 @@ struct Wishes {
     on_computer_change: OnMismatch,
     allow_direct: bool,
     remove_foreign: bool,
-    /// Only the fingerprint is looked at: nothing of the profile changes, and it may be open.
-    is_check: bool,
+    purpose: Purpose,
     /// `None`: as the profile says.
     launch_mode: Option<LaunchMode>,
 }
@@ -298,10 +328,13 @@ impl SessionsService {
         let mut ids: Vec<ProfileId> = self.entries().keys().copied().collect();
         if settings.file.app.keep_browsers_on_exit {
             let mut closed = self.with_password().await;
-            // They end with their channel.
+            // They end with their channel, and a file with the program that writes it.
             let entries = self.entries();
-            let managed = entries.iter().filter(|(_, entry)| entry.pages.is_some());
-            closed.extend(managed.map(|(id, _)| *id));
+            let is_ours = |entry: &Entry| {
+                entry.pages.is_some() || matches!(entry.state, SessionState::Moving { .. })
+            };
+            let ours = entries.iter().filter(|(_, entry)| is_ours(entry));
+            closed.extend(ours.map(|(id, _)| *id));
             ids.retain(|id| closed.contains(id));
         }
         for force in [false, true] {
@@ -485,6 +518,53 @@ impl SessionsService {
         self.note(id, true).await;
         self.follow(id, &browser, &entrance, place.as_ref(), wishes)
             .await
+    }
+
+    /// Does the `work` in a browser nobody sees. Its data are in the `folder`.
+    async fn unseen<W, T>(
+        &self,
+        ready: Ready,
+        folder: PathBuf,
+        close: &CancellationToken,
+        work: impl FnOnce(Driver) -> W + Send,
+    ) -> Result<T, LaunchProblem>
+    where
+        W: Future<Output = Result<T, DriveError>> + Send,
+    {
+        let (id, parts) = (ready.card.id, &self.inner.parts);
+        let entrance = parts.network.open(
+            ready.card.route_id,
+            ready.listener_id,
+            ready.surroundings.datagrams,
+        );
+        let entrance = entrance.await?;
+        let language = language(&ready.identity.machine);
+        let prepared = parts.prepare(ready, folder, &entrance, Hands::Ours);
+        let (spec, _) = prepared.await?;
+        let started = spawn_with_channel(spec).await;
+        let (child, channel) = started.map_err(|error| start_problem(id, &error))?;
+        let (browser, refused) = Browser::started(child);
+        entrance.hold(browser.identity());
+        let work = async {
+            // Nobody looks at how its mouse moves.
+            let driver = Driver::connect(channel, language, [0; 32], SPEAKS_IN).await?;
+            work(driver).await
+        };
+        let done = tokio::select! {
+            biased;
+            Ok(reason) = refused => Err(LaunchProblem::Refused { reason }),
+            done = work => done.map_err(|error| {
+                tracing::warn!(profile = %id, %error, "a browser aside does not do its work");
+                LaunchProblem::Silent
+            }),
+            () = close.cancelled() => Err(LaunchProblem::Silent),
+            () = browser.stay_aside() => Err(LaunchProblem::Internal),
+        };
+        // It has been asked to close, or its channel is gone, and it closes for that too.
+        let _ = tokio::time::timeout(CLOSES_IN, browser.exited()).await;
+        browser.end();
+        browser.everybody_left().await;
+        done
     }
 
     fn connect(&self, id: ProfileId, entrance: &Entrance) {

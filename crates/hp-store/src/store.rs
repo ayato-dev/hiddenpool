@@ -4,9 +4,11 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hp_domain::Clock;
+use hp_domain::backup::CopyKind;
 use rusqlite::Connection;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use crate::backup;
 use crate::error::StoreError;
 use crate::open::{database_path, open_database};
 use crate::read_pool::ReadPool;
@@ -19,6 +21,7 @@ use crate::repo::routes::RoutesRepo;
 use crate::repo::seals::{Keyring, SealsRepo};
 use crate::repo::settings::SettingsRepo;
 use crate::repo::subscriptions::SubscriptionsRepo;
+use crate::repo::transfer::TransferRepo;
 use crate::writer::{Change, Msg, WriterStats, erase, run_writer};
 
 const QUEUE_CAPACITY: usize = 1024;
@@ -143,6 +146,18 @@ impl Store {
     #[must_use]
     pub fn subscriptions(&self) -> SubscriptionsRepo {
         SubscriptionsRepo::new(self.clone())
+    }
+
+    #[must_use]
+    pub fn transfer(&self) -> TransferRepo {
+        TransferRepo::new(self.clone())
+    }
+
+    /// Writes a copy of the database into the folder `data_root`.
+    pub async fn back_up(&self, data_root: &Path, kind: CopyKind) -> Result<(), StoreError> {
+        let (root, clock) = (data_root.to_path_buf(), Arc::clone(&self.inner.clock));
+        self.read(move |conn| backup::make(conn, &root, kind, &*clock))
+            .await
     }
 
     #[must_use]

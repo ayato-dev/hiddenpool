@@ -36,7 +36,7 @@ use hp_platform::keychain::Keychain;
 use hp_store::{StoreError, Vault};
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::agents::AgentsService;
@@ -53,11 +53,12 @@ use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
 use crate::routes::RoutesService;
 use crate::run_state::StateFile;
-use crate::seal::{Measure, SealParts, SealService};
+use crate::seal::{Hears, Measure, SealParts, SealService};
 use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
 use crate::subscriptions::SubscriptionsService;
 use crate::tools::ToolsService;
+use crate::transfer::{TransferParts, TransferProblem, TransferService};
 use crate::way_out::ProgramWay;
 
 const EVENT_CAPACITY: usize = 4096;
@@ -247,6 +248,7 @@ struct Inner {
     tools: ToolsService,
     subscriptions: SubscriptionsService,
     extensions: ExtensionsService,
+    transfer: TransferService,
     store: hp_store::Store,
     settings: SettingsService,
     profiles: ProfilesService,
@@ -398,6 +400,18 @@ async fn keep_trash_tidy(core: Weak<Inner>) {
     }
 }
 
+#[allow(clippy::cast_precision_loss, reason = "a part of a whole for a stripe")]
+fn moved(op_id: OperationId, done: u64, total: u64) -> OperationProgress {
+    OperationProgress {
+        op_id,
+        step: StepKind::Transfer,
+        step_index: 0,
+        step_count: 1,
+        fraction: (total > 0).then(|| (done as f32 / total as f32).min(1.)),
+        detail: ProgressDetail::Bytes { done, total },
+    }
+}
+
 fn caller_label(caller: &Caller) -> &'static str {
     match caller {
         Caller::Ui => "ui",
@@ -459,7 +473,8 @@ impl Core {
             &deps.env,
             &instance,
         );
-        let seal_vault = vault.clone();
+        let (seal_vault, transfer_vault) = (vault.clone(), vault.clone());
+        let index = deps.index.clone();
         let routes = RoutesService::new(
             deps.store.clone(),
             vault.clone(),
@@ -478,8 +493,8 @@ impl Core {
             packages_in(&deps.env, index, folder, &way_out, &events, news)
         };
         let packages = bring(deps.index, "engines", CoreEvent::EnginesChanged);
-        let index = EngineIndex::parse(&deps.tools)?;
-        let tools = bring(index, "tools", CoreEvent::RoutesChanged);
+        let tools = EngineIndex::parse(&deps.tools)?;
+        let tools = bring(tools, "tools", CoreEvent::RoutesChanged);
         let tools = ToolsService::new(tools);
         network.use_tools(tools.clone());
         let news = events.clone();
@@ -528,14 +543,14 @@ impl Core {
             measure: deps.measure_password,
         });
         let parts = Parts {
-            seals,
+            seals: seals.clone(),
             checks: checks.clone(),
             places: places.clone(),
             store: deps.store.clone(),
-            clock: deps.clock,
+            clock: Arc::clone(&deps.clock),
             settings: deps.settings.clone(),
             profiles: profiles.clone(),
-            folders,
+            folders: folders.clone(),
             packages: packages.clone(),
             extensions: extensions.clone(),
             network: network.clone(),
@@ -545,9 +560,20 @@ impl Core {
         let sessions = SessionsService::new(parts);
         sessions.find_again();
         sessions.seal_what_is_left();
+        let transfer = TransferService::new(TransferParts {
+            store: deps.store.clone(),
+            vault: transfer_vault,
+            clock: deps.clock,
+            folders,
+            index,
+            extensions: extensions.clone(),
+            seals,
+            sessions: sessions.clone(),
+        });
         let core = Self {
             inner: Arc::new(Inner {
                 agents,
+                transfer,
                 engines: EnginesService::new(deps.store.clone(), packages),
                 sessions,
                 network,
@@ -701,6 +727,7 @@ impl Core {
             closed.map_err(|e| command_error(&e))
         };
         let at = |id| sessions.pages(id, caller);
+        let name = command.name();
         match command {
             Command::SystemStatus(_) => self.system_status().await,
             Command::SystemSnapshot(_) => self.system_snapshot().await,
@@ -932,6 +959,36 @@ impl Core {
             }
             Command::ProfilePurge(request) => {
                 self.change(profiles.purge(request.profile_ids)).await
+            }
+            Command::ProfileExport(request) => {
+                let transfer = self.inner.transfer.clone();
+                let export = async move |hears| transfer.export(request, hears).await;
+                self.begin(name, caller, export).await
+            }
+            Command::ProfileImportLook(request) => {
+                answer(Box::pin(self.inner.transfer.look(request))).await
+            }
+            Command::ProfileImport(request) => {
+                let core = self.clone();
+                let import = async move |hears| {
+                    let done = core.inner.transfer.import(request, hears).await?;
+                    core.publish(CoreEvent::RoutesChanged);
+                    core.publish_profiles();
+                    Ok(done)
+                };
+                self.begin(name, caller, import).await
+            }
+            Command::CookieList(request) => {
+                answer(Box::pin(sessions.cookie_list(request, caller))).await
+            }
+            Command::CookieImport(request) => {
+                answer(Box::pin(sessions.cookie_import(request, caller))).await
+            }
+            Command::CookieExport(request) => {
+                answer(Box::pin(sessions.cookie_export(request, caller))).await
+            }
+            Command::CookieClear(request) => {
+                answer(Box::pin(sessions.cookie_clear(request, caller))).await
             }
             Command::ExtensionList(_) => answer(extensions.list()).await,
             Command::ExtensionAdd(request) => answer(extensions.add(&request.source)).await,
@@ -1202,6 +1259,53 @@ impl Core {
     }
 
     /// Quitting is an operation with one step; it is not cancellable once started.
+    /// Starts something long and answers with its number at once. The events and
+    /// `operation_get` tell how far it is.
+    async fn begin<T, W>(
+        &self,
+        name: CommandName,
+        caller: &Caller,
+        work: impl FnOnce(Hears) -> W,
+    ) -> Result<Reply, CommandError>
+    where
+        T: Serialize + Send + 'static,
+        W: Future<Output = Result<T, CoreError>> + Send + 'static,
+    {
+        let registry = self.inner.registry.clone();
+        let started = registry.start(name.as_str(), caller).await;
+        let (op_id, stop) = started.map_err(|e| command_error(&e))?;
+        let (far, mut heard) = watch::channel((0, 0));
+        let hears = move |done, whole| {
+            far.send_replace((done, whole));
+            !stop.is_cancelled()
+        };
+        let mut work = tokio::spawn(work(Arc::new(hears)));
+        tokio::spawn(async move {
+            let ended = loop {
+                tokio::select! {
+                    ended = &mut work => break ended,
+                    Ok(()) = heard.changed() => {
+                        let (done, total) = *heard.borrow_and_update();
+                        registry.progress(moved(op_id, done, total)).await;
+                    }
+                }
+            };
+            let outcome = match ended.map_err(CoreError::from).flatten() {
+                Err(CoreError::Transfer(TransferProblem::Stopped)) => OperationOutcome::Cancelled,
+                Ok(output) => match serde_json::to_value(output) {
+                    Ok(value) => OperationOutcome::Succeeded(value),
+                    Err(error) => OperationOutcome::Failed(command_error(&CoreError::from(error))),
+                },
+                Err(error) => OperationOutcome::Failed(command_error(&error)),
+            };
+            registry.finish(op_id, outcome).await;
+        });
+        Ok(Reply::Started(OperationRef {
+            op_id,
+            already_running: false,
+        }))
+    }
+
     async fn app_quit(&self, caller: &Caller) -> Result<Reply, CommandError> {
         let mut running = self.inner.quit_op.lock().await;
         if let Some(op_id) = *running {

@@ -15,6 +15,7 @@ use hp_platform::PlatformError;
 use hp_store::StoreError;
 
 use crate::pages::PagesError;
+use crate::transfer::TransferProblem;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
@@ -53,6 +54,10 @@ pub enum CoreError {
     Query(#[from] QueryError),
     #[error(transparent)]
     Packages(#[from] PackagesError),
+    #[error(transparent)]
+    Transfer(#[from] TransferProblem),
+    #[error(transparent)]
+    Pages(#[from] PagesError),
     #[error("Windows gives no random numbers")]
     NoRandomness,
     #[error("the browser of a profile is open")]
@@ -76,6 +81,7 @@ impl HasErrorCode for CoreError {
         match self {
             Self::Store(e) => e.code(),
             Self::Settings(e) => e.code(),
+            Self::Pages(e) => e.code(),
             Self::Query(_)
             | Self::Proxy(_)
             | Self::Invalid { .. }
@@ -83,6 +89,7 @@ impl HasErrorCode for CoreError {
             | Self::Extension(_)
             | Self::Tor(_)
             | Self::Fingerprint(_)
+            | Self::Transfer(_)
             | Self::Packages(PackagesError::Unknown { .. }) => ErrorCode::ValidationError,
             Self::SettingsFile { source, .. }
                 if source.kind() == std::io::ErrorKind::StorageFull =>
@@ -115,6 +122,21 @@ impl HasErrorCode for CoreError {
                 EditProblem::Language => "fingerprint_language",
                 EditProblem::TimeZone => "fingerprint_time_zone",
                 EditProblem::WebRtc => "fingerprint_webrtc",
+            }),
+            Self::Transfer(problem) => Some(match problem {
+                TransferProblem::NotOne => "transfer_not_one",
+                TransferProblem::Newer => "transfer_newer",
+                TransferProblem::Locked => "transfer_locked",
+                TransferProblem::WrongPassword => "transfer_wrong_password",
+                TransferProblem::Damaged => "transfer_damaged",
+                TransferProblem::Unreadable => "transfer_unreadable",
+                TransferProblem::NoAccess => "transfer_no_access",
+                TransferProblem::NoRoom => "transfer_no_room",
+                TransferProblem::Busy => "transfer_busy",
+                TransferProblem::Name => "transfer_name",
+                TransferProblem::Disk => "transfer_disk",
+                TransferProblem::Nothing => "transfer_nothing",
+                TransferProblem::Stopped => "transfer_stopped",
             }),
             Self::Tor(problem) => Some(match problem {
                 TorProblem::Country => "tor_country",

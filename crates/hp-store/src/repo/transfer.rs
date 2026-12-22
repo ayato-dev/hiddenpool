@@ -1,0 +1,435 @@
+//! Profiles on their way to another computer (08 §4): everything the database knows of them, and
+//! how it settles in where a part of it is there already.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+use std::sync::Arc;
+
+use hp_domain::extension::{Chosen, ExtensionCard, ExtensionSet};
+use hp_domain::profile::{Group, ProfileCard, RouteName, Stage};
+use hp_domain::route::{Password, Way};
+use hp_domain::{ExtensionId, ExtensionSetId, GroupId, ProfileId, RouteId, StageId};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::extensions::{self, Stored};
+use super::seals::{self, Hidden, Keyring, PackedSeal};
+use super::{changed, identities, labels, profiles, routes};
+use crate::error::StoreError;
+use crate::store::Store;
+use crate::vault::VaultKey;
+
+/// Everything that some profiles need, as it lies in a file.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Luggage {
+    pub groups: Vec<Group>,
+    pub stages: Vec<Stage>,
+    /// The proxies of a chain come before it.
+    pub routes: Vec<PackedRoute>,
+    pub extensions: Vec<PackedExtension>,
+    pub sets: Vec<ExtensionSet>,
+    pub profiles: Vec<PackedProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackedRoute {
+    pub id: RouteId,
+    pub name: RouteName,
+    pub way: Way,
+    pub has_password: bool,
+    /// Empty in a file without a password, though there is one.
+    #[serde(default, with = "in_the_open")]
+    pub password: Password,
+}
+
+/// A password writes itself as a mark; only here it goes out as it is, into a file that is
+/// encrypted.
+mod in_the_open {
+    use hp_domain::route::Password;
+    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+
+    pub fn serialize<S: Serializer>(password: &Password, into: S) -> Result<S::Ok, S::Error> {
+        password.expose().serialize(into)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Password, D::Error> {
+        String::deserialize(from).map(Password::new)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackedExtension {
+    pub card: ExtensionCard,
+    /// Where its files are.
+    pub folder: Uuid,
+}
+
+/// Everything a profile names: its group and stage, its proxy with those before it, its
+/// extensions and their sets.
+fn needs(conn: &Connection, card: &ProfileCard) -> Result<Vec<Uuid>, StoreError> {
+    let Chosen {
+        sets,
+        added,
+        removed,
+    } = &card.extensions;
+    let mut needs = vec![card.route_id.0];
+    if let Way::Chain { hops } = routes::get(conn, card.route_id)?.way {
+        needs.extend(hops.iter().map(|id| id.0));
+    }
+    needs.extend(card.group_id.map(|id| id.0));
+    needs.extend(card.stage_id.map(|id| id.0));
+    needs.extend(sets.iter().map(|id| id.0));
+    needs.extend(added.iter().chain(removed).map(|id| id.0));
+    Ok(needs)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PackedProfile {
+    /// The ids of everything it cannot do without.
+    needs: Vec<Uuid>,
+    inside: Inside,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Inside {
+    Open(Box<Hidden>),
+    /// It has a password of its own and stays as it is.
+    Sealed(Box<PackedSeal>),
+}
+
+impl PackedProfile {
+    /// Of a sealed profile only what lies in the open.
+    #[must_use]
+    pub fn card(&self) -> &ProfileCard {
+        match &self.inside {
+            Inside::Open(hidden) => &hidden.card,
+            Inside::Sealed(sealed) => &sealed.card,
+        }
+    }
+
+    /// `None` for a sealed one.
+    pub fn open_card(&mut self) -> Option<&mut ProfileCard> {
+        match &mut self.inside {
+            Inside::Open(hidden) => Some(&mut hidden.card),
+            Inside::Sealed(_) => None,
+        }
+    }
+
+    /// The sealed part. `None`: the profile has no password.
+    #[must_use]
+    pub fn sealed(&self) -> Option<&PackedSeal> {
+        match &self.inside {
+            Inside::Open(_) => None,
+            Inside::Sealed(sealed) => Some(sealed),
+        }
+    }
+
+    /// The archive of a sealed profile does not go along.
+    pub fn leave_data(&mut self) {
+        if let Inside::Sealed(sealed) = &mut self.inside {
+            sealed.written = <_>::default();
+        }
+    }
+}
+
+impl Luggage {
+    /// Leaves everything out that only the other profiles need.
+    pub fn keep_only(&mut self, ids: &HashSet<ProfileId>) {
+        self.profiles
+            .retain(|profile| ids.contains(&profile.card().id));
+        let needs = self.profiles.iter().flat_map(|profile| &profile.needs);
+        let mut needs: HashSet<Uuid> = needs.copied().collect();
+        self.sets.retain(|set| needs.contains(&set.id.0));
+        let of_sets = self.sets.iter().flat_map(|set| &set.extensions);
+        needs.extend(of_sets.map(|id| id.0));
+        self.extensions
+            .retain(|extension| needs.contains(&extension.card.id.0));
+        self.groups.retain(|group| needs.contains(&group.id.0));
+        self.stages.retain(|stage| needs.contains(&stage.id.0));
+        self.routes.retain(|route| needs.contains(&route.id.0));
+    }
+}
+
+/// What of a luggage is here already.
+#[derive(Debug, Default)]
+pub struct Known {
+    /// By their ids or by their fingerprints.
+    pub profiles: HashSet<ProfileId>,
+    pub routes: HashSet<RouteId>,
+    pub extensions: HashSet<ExtensionId>,
+}
+
+/// Where the things of the luggage are now.
+#[derive(Default)]
+struct Settled {
+    groups: HashMap<GroupId, GroupId>,
+    stages: HashMap<StageId, StageId>,
+    routes: HashMap<RouteId, RouteId>,
+    sets: HashMap<ExtensionSetId, ExtensionSetId>,
+    extensions: HashMap<ExtensionId, ExtensionId>,
+}
+
+fn all_of<T: Copy + Eq + Hash>(ids: &[T], here: &HashMap<T, T>) -> Vec<T> {
+    ids.iter().filter_map(|id| here.get(id).copied()).collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct TransferRepo {
+    store: Store,
+}
+
+impl TransferRepo {
+    pub(crate) fn new(store: Store) -> Self {
+        Self { store }
+    }
+
+    /// Everything the profiles need. Without `secrets` the proxies go without their passwords,
+    /// and nobody learns what a profile with a password uses.
+    pub async fn pack(
+        &self,
+        ids: Vec<ProfileId>,
+        secrets: Option<Arc<VaultKey>>,
+    ) -> Result<Luggage, StoreError> {
+        let keys = self.store.keys().clone();
+        self.store
+            .read(move |conn| {
+                let mut luggage = Luggage::default();
+                for card in profiles::existing(conn, &keys, &ids)? {
+                    luggage
+                        .profiles
+                        .push(pack_one(conn, &keys, &card, secrets.is_some())?);
+                }
+                let needs = luggage.profiles.iter().flat_map(|profile| &profile.needs);
+                let needs: HashSet<Uuid> = needs.copied().collect();
+                let is_needed = |id: RouteId| needs.contains(&id.0);
+                luggage.routes = routes::pack(conn, is_needed, secrets.as_deref())?;
+                luggage.groups = labels::groups(conn)?;
+                luggage.stages = labels::stages(conn)?;
+                luggage.sets = extensions::sets(conn)?;
+                luggage.extensions = extensions::all(conn)?
+                    .into_iter()
+                    .map(
+                        |Stored {
+                             mut card, folder, ..
+                         }| {
+                            // Another computer looks for newer versions by itself.
+                            (card.waiting, card.problem) = (None, None);
+                            PackedExtension { card, folder }
+                        },
+                    )
+                    .collect();
+                let all = luggage.profiles.iter().map(|profile| profile.card().id);
+                luggage.keep_only(&all.collect());
+                Ok(luggage)
+            })
+            .await
+    }
+
+    /// Without the `key` a proxy with a password looks like a new one.
+    pub async fn known(
+        &self,
+        luggage: &Luggage,
+        key: Option<Arc<VaultKey>>,
+    ) -> Result<Known, StoreError> {
+        let keys = self.store.keys().clone();
+        let fingerprints: Vec<_> = luggage
+            .profiles
+            .iter()
+            .map(|profile| {
+                let seed = match &profile.inside {
+                    Inside::Open(hidden) => Some(hidden.identity.seed),
+                    Inside::Sealed(_) => None,
+                };
+                (profile.card().id, seed)
+            })
+            .collect();
+        let packed = luggage.routes.clone();
+        let extensions = luggage.extensions.clone();
+        self.store
+            .read(move |conn| {
+                let mut known = Known::default();
+                let mut hidden = Vec::new();
+                for card in profiles::unlocked(conn, &keys)? {
+                    hidden.push(identities::read(conn, &keys, card.id)?.seed);
+                }
+                for (id, seed) in fingerprints {
+                    let is_here = profiles::exists(conn, "profile", id.to_string())?
+                        || match &seed {
+                            Some(seed) => {
+                                hidden.contains(seed) || identities::has_seed(conn, *seed)?
+                            }
+                            None => false,
+                        };
+                    if is_here {
+                        known.profiles.insert(id);
+                    }
+                }
+                for route in &packed {
+                    if routes::find(conn, route, key.as_deref())?.is_some() {
+                        known.routes.insert(route.id);
+                    }
+                }
+                for extension in &extensions {
+                    if extensions::find(conn, &extension.card)?.is_some() {
+                        known.extensions.insert(extension.card.id);
+                    }
+                }
+                Ok(known)
+            })
+            .await
+    }
+
+    /// Takes everything in or nothing. The files are in their places already: those of the
+    /// profiles, and those of `extensions`, which are new here.
+    pub async fn unpack(
+        &self,
+        luggage: Luggage,
+        new: Vec<Stored>,
+        key: Option<Arc<VaultKey>>,
+    ) -> Result<Vec<ProfileId>, StoreError> {
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
+        self.store
+            .write_bulk(move |conn| {
+                let here = settle(conn, &luggage, new, key.as_deref(), now)?;
+                let mut added = Vec::new();
+                for profile in luggage.profiles {
+                    let id = profile.card().id;
+                    if profiles::exists(conn, "profile", id.to_string())? {
+                        return Err(StoreError::bad_row("profile", "it is here already"));
+                    }
+                    match profile.inside {
+                        Inside::Open(hidden) => {
+                            let hidden = Hidden {
+                                card: at_home(hidden.card, &here)?,
+                                ..*hidden
+                            };
+                            profiles::insert_open_part(conn, &hidden.card)?;
+                            let place = hidden.accepted_place.as_deref();
+                            let changed = hidden.card.updated_at;
+                            profiles::fill_open_columns(conn, &keys, &hidden.card, place, changed)?;
+                            identities::fill(conn, id, &hidden, now)?;
+                        }
+                        Inside::Sealed(mut sealed) => {
+                            let group = sealed.card.group_id;
+                            sealed.card.group_id =
+                                group.and_then(|id| here.groups.get(&id).copied());
+                            profiles::insert_open_part(conn, &sealed.card)?;
+                            seals::insert_packed(conn, *sealed)?;
+                        }
+                    }
+                    added.push(id);
+                }
+                let changes = changed(added.iter().copied());
+                Ok((added, changes))
+            })
+            .await
+    }
+}
+
+fn pack_one(
+    conn: &Connection,
+    keys: &Keyring,
+    card: &ProfileCard,
+    has_secrets: bool,
+) -> Result<PackedProfile, StoreError> {
+    if card.seal.is_none() {
+        let hidden = seals::collect(conn, keys, card.id)?;
+        return Ok(PackedProfile {
+            needs: needs(conn, card)?,
+            inside: Inside::Open(Box::new(hidden)),
+        });
+    }
+    let told = if has_secrets && !card.is_locked() {
+        needs(conn, card)
+    } else {
+        Err(StoreError::Locked(card.id))
+    };
+    let sealed = seals::pack(conn, card)?;
+    Ok(PackedProfile {
+        needs: match told {
+            Ok(needs) => needs,
+            // Nobody has said what it needs, or its proxy has been deleted meanwhile.
+            Err(StoreError::Locked(_) | StoreError::RouteNotFound(_)) => {
+                needs(conn, &card.concealed())?
+            }
+            Err(other) => return Err(other),
+        },
+        inside: Inside::Sealed(Box::new(sealed)),
+    })
+}
+
+/// Finds a place for everything besides the profiles.
+fn settle(
+    conn: &Connection,
+    luggage: &Luggage,
+    new: Vec<Stored>,
+    key: Option<&VaultKey>,
+    now: i64,
+) -> Result<Settled, StoreError> {
+    let mut here = Settled::default();
+    for group in &luggage.groups {
+        let id = labels::settle_group(conn, group, now)?;
+        here.groups.insert(group.id, id);
+    }
+    for stage in &luggage.stages {
+        // There may be too many of them already.
+        if let Some(id) = labels::settle_stage(conn, stage, now)? {
+            here.stages.insert(stage.id, id);
+        }
+    }
+    for route in &luggage.routes {
+        let id = routes::settle(conn, route, &here.routes, key, now)?;
+        here.routes.insert(route.id, id);
+    }
+    for extension in new {
+        extensions::write(conn, &extension)?;
+    }
+    for PackedExtension { card, .. } in &luggage.extensions {
+        if let Some(id) = extensions::find(conn, card)? {
+            here.extensions.insert(card.id, id);
+        }
+    }
+    for set in &luggage.sets {
+        let set = ExtensionSet {
+            extensions: all_of(&set.extensions, &here.extensions),
+            ..set.clone()
+        };
+        let id = extensions::settle_set(conn, &set, now)?;
+        here.sets.insert(set.id, id);
+    }
+    Ok(here)
+}
+
+/// The card with everything it names as it is called here.
+fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError> {
+    let route_id = if card.route_id == RouteId::DIRECT {
+        RouteId::DIRECT
+    } else {
+        let route = here.routes.get(&card.route_id).copied();
+        route.ok_or(StoreError::RouteNotFound(card.route_id))?
+    };
+    let Chosen {
+        sets,
+        added,
+        removed,
+    } = &card.extensions;
+    Ok(ProfileCard {
+        group_id: card.group_id.and_then(|id| here.groups.get(&id).copied()),
+        stage_id: card.stage_id.and_then(|id| here.stages.get(&id).copied()),
+        route_id,
+        extensions: Chosen {
+            sets: all_of(sets, &here.sets),
+            added: all_of(added, &here.extensions),
+            removed: all_of(removed, &here.extensions),
+        },
+        tags: profiles::distinct(card.tags)?,
+        // Whether sites may see the address of this computer is asked anew.
+        skip_direct_prompt: false,
+        deleted_at: None,
+        seal: None,
+        ..card
+    })
+}

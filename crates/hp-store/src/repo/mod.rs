@@ -9,6 +9,7 @@ pub mod routes;
 pub mod seals;
 pub mod settings;
 pub mod subscriptions;
+pub mod transfer;
 
 use hp_domain::ProfileId;
 use serde::Serialize;

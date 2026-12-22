@@ -14,15 +14,12 @@ use hp_domain::command::fingerprints::Checking;
 use hp_domain::event::CoreEvent;
 use hp_domain::identity::{Identity, SelfCheck};
 use hp_domain::session::LaunchProblem;
-use hp_engines::Hands;
-use hp_platform::process::spawn_with_channel;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
-use super::{Browser, CLOSES_IN, LOOK_EVERY, SessionsService, Wishes, language, start_problem};
+use super::{LOOK_EVERY, Purpose, SessionsService, Wishes};
 use crate::error::CoreError;
 
-/// The first start of a browser reads fonts and builds caches.
-const SPEAKS_IN: Duration = Duration::from_secs(90);
 const ANSWERS_IN: Duration = Duration::from_secs(30);
 /// Asked for the address of datagrams, as in a check of a proxy.
 const STUN: &str = "stun.l.google.com:19302";
@@ -93,7 +90,7 @@ impl SessionsService {
     {
         let parts = &self.inner.parts;
         let wishes = Wishes {
-            is_check: true,
+            purpose: Purpose::Check,
             ..Wishes::default()
         };
         let ready = parts.make_ready(id, &wishes, Arc::new(|_, _| true)).await?;
@@ -102,41 +99,10 @@ impl SessionsService {
             version: ready.browser_version().to_owned(),
             exit: ready.surroundings.exit,
         };
-        let entrance = parts
-            .network
-            .open(
-                ready.card.route_id,
-                ready.listener_id,
-                ready.surroundings.datagrams,
-            )
-            .await?;
         let folder = Folder(parts.folders.temporary());
-        let prepared = parts.prepare(ready, folder.0.clone(), &entrance, Hands::Ours);
-        let (spec, _) = prepared.await?;
-        let started = spawn_with_channel(spec).await;
-        let (child, channel) = started.map_err(|error| start_problem(id, &error))?;
-        let (browser, refused) = Browser::started(child);
-        entrance.hold(browser.identity());
-        let language = language(&stranger.identity.machine);
-        let work = async {
-            // Nobody looks at how its mouse moves.
-            let driver = Driver::connect(channel, language, [0; 32], SPEAKS_IN).await?;
-            work(driver).await
-        };
-        let done = tokio::select! {
-            biased;
-            Ok(reason) = refused => Err(LaunchProblem::Refused { reason }),
-            done = work => done.map_err(|error| {
-                tracing::warn!(profile = %id, %error, "a browser tells nothing about itself");
-                LaunchProblem::Silent
-            }),
-            () = browser.stay_aside() => Err(LaunchProblem::Internal),
-        };
-        // It has been asked to close, or its channel is gone, and it closes for that too.
-        let _ = tokio::time::timeout(CLOSES_IN, browser.exited()).await;
-        browser.end();
-        browser.everybody_left().await;
-        Ok((stranger, done?))
+        let nobody_stops_it = CancellationToken::new();
+        let done = self.unseen(ready, folder.0.clone(), &nobody_stops_it, work);
+        Ok((stranger, done.await?))
     }
 
     fn tell_of_check(&self) {

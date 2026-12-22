@@ -1,0 +1,146 @@
+//! Passwords of profiles as a person meets them.
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+use gpui_kit::TestAppContext;
+use hp_domain::ProfileId;
+use hp_domain::command::seals::{ProfileLock, ProfileSeal};
+use hp_domain::profile::ProfileCard;
+use hp_domain::route::Password;
+use hp_domain::session::{LaunchProblem, SessionState};
+
+use super::password::{self, Work};
+use crate::ui::Ui;
+use crate::ui::testing::Page;
+
+const PASSWORD: &str = "seven quiet lamps under water";
+
+impl Page {
+    fn sealed(&mut self, name: &str) -> ProfileId {
+        let card = self.create(name, 1).remove(0);
+        self.ask(ProfileSeal {
+            profile_ids: vec![card.id],
+            password: Password::new(PASSWORD.to_owned()),
+        });
+        self.until(card.id, |card| card.seal.is_some());
+        card.id
+    }
+
+    fn card(&mut self, id: ProfileId) -> ProfileCard {
+        self.lists().profile(id).unwrap().clone()
+    }
+
+    /// The work with the data goes on after the answer.
+    fn until(&mut self, id: ProfileId, is_so: impl Fn(&ProfileCard) -> bool) {
+        for _ in 0..40 {
+            let is_idle = self.lists().session(id).is_none();
+            if is_idle && is_so(&self.card(id)) {
+                return;
+            }
+            self.settle();
+        }
+        let card = self.card(id);
+        assert!(is_so(&card), "{card:?}");
+    }
+
+    fn password(&mut self, work: Work, id: ProfileId) {
+        self.window
+            .update(|window, cx| password::run(work, vec![id], window, cx));
+        self.settle();
+        assert!(self.has_dialog());
+    }
+}
+
+#[gpui_kit::test]
+fn a_profile_gets_a_password_only_when_the_person_knows_what_it_means(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1).remove(0).id;
+    page.password(Work::Give, id);
+    page.write("short");
+    page.press("enter");
+    page.write("shorter");
+    page.press("enter");
+    assert!(page.has_dialog(), "they differ");
+    // From the second field back to the first one, and once more.
+    page.press("ctrl-a");
+    page.write("short");
+    page.click("password-understand");
+    page.click("password-yes");
+    assert!(page.has_dialog(), "the core does not take a short one");
+    page.press("escape");
+    assert!(!page.has_dialog());
+    assert_eq!(page.card(id).seal, None);
+
+    page.password(Work::Give, id);
+    page.write(PASSWORD);
+    page.press("enter");
+    page.write(PASSWORD);
+    page.press("enter");
+    assert!(page.has_dialog(), "nobody has said that they understand");
+    page.click("password-understand");
+    page.click("password-yes");
+    assert!(!page.has_dialog());
+    page.until(id, |card| card.seal.is_some());
+    assert!(!page.card(id).is_locked());
+}
+
+#[gpui_kit::test]
+fn a_locked_profile_asks_for_its_password_and_opens(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.sealed("Shop");
+    page.press("ctrl-shift-l");
+    assert!(page.card(id).is_locked());
+    page.press("home");
+    page.press("ctrl-enter");
+    assert!(page.has_dialog());
+    page.write("not the password at all");
+    page.press("enter");
+    assert!(page.has_dialog() && page.card(id).is_locked());
+    page.write(PASSWORD);
+    page.press("enter");
+    assert!(!page.card(id).is_locked());
+    // It has no proxy either, and that is the next question.
+    page.click("gate-direct");
+    let missing = SessionState::Failed(LaunchProblem::NotInstalled);
+    assert_eq!(page.lists().session(id), Some(&missing));
+}
+
+#[gpui_kit::test]
+fn a_password_is_taken_away_only_by_whoever_knows_it(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.sealed("Shop");
+    page.password(Work::Take, id);
+    page.write("not the password at all");
+    page.press("enter");
+    assert!(page.has_dialog() && page.card(id).seal.is_some());
+    page.press("ctrl-a");
+    page.write(PASSWORD);
+    page.press("enter");
+    assert!(!page.has_dialog());
+    page.until(id, |card| card.seal.is_none());
+}
+
+#[gpui_kit::test]
+fn of_a_locked_profile_there_is_only_a_name_to_see(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.sealed("Shop");
+    page.ask(ProfileLock::default());
+    page.press("home");
+    page.press("enter");
+    assert!(page.window.debug_bounds("fingerprint-check").is_none());
+    page.click("profile-press");
+    assert!(page.has_dialog());
+    page.press("escape");
+    let screen = page.screen();
+    page.window.update(|window, cx| {
+        let screen = screen.clone();
+        screen.update(cx, |screen, cx| {
+            screen.search_for("engine:aliasmode", window, cx);
+        });
+    });
+    page.settle();
+    assert_eq!(page.shown(), [] as [&str; 0]);
+    let locked = page
+        .window
+        .update(|_, cx| Ui::global(cx).profiles.read(cx).lists().open_count());
+    assert_eq!((locked, page.card(id).is_locked()), (0, true));
+}

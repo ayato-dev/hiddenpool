@@ -19,7 +19,7 @@ use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::event::CoreEvent;
 use hp_domain::profile::ProfileKind;
 use hp_domain::route::Place;
-use hp_domain::session::{LaunchProblem, OnMismatch, Session, SessionState};
+use hp_domain::session::{LaunchProblem, OnMismatch, SealProblem, Session, SessionState};
 use hp_domain::{Clock, ProfileId, RouteId};
 use hp_engines::Packages;
 use hp_platform::process::{SpawnError, spawn};
@@ -310,7 +310,10 @@ impl SessionsService {
             let unsealing = |done, whole| SessionState::Unsealing { done, whole };
             let hears = self.hears(id, unsealing, move || !close.is_cancelled());
             let start = tokio::select! {
-                start = self.inner.parts.make_ready(id, wishes, hears) => start?,
+                start = self.inner.parts.make_ready(id, wishes, hears) => match start {
+                    Err(LaunchProblem::NotOpened(SealProblem::Stopped)) => return Ok(()),
+                    start => start?,
+                },
                 () = wishes.close.cancelled() => return Ok(()),
             };
             self.set(id, SessionState::Starting);

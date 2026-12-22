@@ -11,7 +11,7 @@ use hp_ui::components::menu::{Entries, MenuEntry};
 use super::labels::{self, List};
 use super::opening::{self, Press};
 use super::screen::{ProfilesScreen, Work};
-use super::{engine_name, label_color};
+use super::{engine_name, label_color, password};
 use crate::ui::actions;
 use crate::ui::i18n;
 use crate::ui::{Ui, profiles::store::Lists};
@@ -167,6 +167,30 @@ pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries
             ];
         }
         let cards: Vec<&ProfileCard> = ids.iter().filter_map(|id| lists(cx).profile(*id)).collect();
+        let ask_password = |label: &str, what: password::Work| work(label, Work::Password(what));
+        if cards.iter().any(|card| card.is_locked()) {
+            let (screen, all) = (screen.clone(), ids.clone());
+            let set_group = groups(
+                everywhere(&cards, |card| card.group_id),
+                move |id, _, cx| {
+                    let change = ProfileBulkUpdate {
+                        set_group_id: Some(id),
+                        ..ProfileBulkUpdate::default()
+                    };
+                    screen.update(cx, |screen, cx| screen.change(all.clone(), change, cx));
+                },
+            );
+            return vec![
+                work("profiles.launch", Work::Press(Press::Open)),
+                ask_password("password.enter", password::Work::Unlock),
+                MenuEntry::separator(),
+                work("profiles.rename", Work::Rename),
+                MenuEntry::menu(i18n::text("profiles.to_group", cx), set_group),
+                work("profiles.copy_id", Work::CopyId),
+                MenuEntry::separator(),
+                work("profiles.trash", Work::Trash).danger(),
+            ];
+        }
         let set_group = {
             let (screen, ids) = (screen.clone(), ids.clone());
             groups(
@@ -235,6 +259,19 @@ pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries
             ),
             work("profiles.copy_id", Work::CopyId),
             work("profiles.fingerprint.new", Work::NewFingerprint),
+            MenuEntry::separator(),
+        ]);
+        if cards.iter().any(|card| card.seal.is_none()) {
+            entries.push(ask_password("password.give.title", password::Work::Give));
+        } else {
+            entries.push(ask_password("password.lock", password::Work::Lock));
+            entries.push(ask_password(
+                "password.change.title",
+                password::Work::Change,
+            ));
+            entries.push(ask_password("password.take.title", password::Work::Take));
+        }
+        entries.extend([
             MenuEntry::separator(),
             work("profiles.trash", Work::Trash).danger(),
         ]);

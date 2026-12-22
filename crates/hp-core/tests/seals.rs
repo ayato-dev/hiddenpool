@@ -71,7 +71,7 @@ impl Shop {
         let answer = self
             .ask("profile_unlock", json!({ "password": password }))
             .await;
-        answer["opened"].as_array().unwrap().len()
+        answer["profiles"].as_array().unwrap().len()
     }
 
     async fn state(&self) -> Option<SessionState> {

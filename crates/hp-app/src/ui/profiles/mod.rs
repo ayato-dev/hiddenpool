@@ -8,6 +8,9 @@ mod fingerprint;
 pub mod gate;
 mod labels;
 pub mod opening;
+pub mod password;
+#[cfg(all(test, feature = "test-support"))]
+mod password_tests;
 mod rows;
 mod screen;
 mod store;
@@ -83,7 +86,10 @@ pub fn engine_name(engine: &EngineId) -> SharedString {
 }
 
 /// `AliasMode 159`: the part of the version people know.
-fn browser(card: &ProfileCard) -> SharedString {
+fn browser(card: &ProfileCard, cx: &App) -> SharedString {
+    if card.is_locked() {
+        return i18n::text("password.locked", cx);
+    }
     let major = card.engine_version.split('.').next().unwrap_or_default();
     format!("{} {major}", engine_name(&card.engine)).into()
 }

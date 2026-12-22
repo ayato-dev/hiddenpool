@@ -8,7 +8,7 @@ mod numbering;
 
 pub use card::{
     EngineId, EngineIdError, Group, LabelColor, MAX_STAGES, MAX_TAGS, ProfileCard, ProfileKind,
-    RunState, Stage,
+    RunState, Seal, Stage,
 };
 pub use launch::{
     LAUNCH_SCHEMA, LaunchMode, LaunchOptions, MAX_START_PAGES, StartPage, StartPageProblem,

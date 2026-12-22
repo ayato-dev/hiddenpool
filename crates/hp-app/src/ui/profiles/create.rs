@@ -8,10 +8,12 @@ use gpui_kit::{
     Subscription, Window, div,
 };
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
+use hp_domain::command::seals::ProfileSeal;
 use hp_domain::extension::Chosen;
 use hp_domain::profile::{
     EngineId, LaunchMode, LaunchOptions, Note, ProfileKind, ProfileName, Tag, numbered_names,
 };
+use hp_domain::route::Password;
 use hp_domain::{GroupId, ProfileId, RouteId, StageId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
@@ -22,7 +24,7 @@ use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 use super::details::{chosen, parse_tags};
 use super::entries::is;
 use super::store::ProfilesStore;
-use super::{engine_name, entries, explain_text, label_color};
+use super::{engine_name, entries, explain_text, label_color, password};
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, i18n, window};
@@ -61,6 +63,7 @@ pub struct Create {
     /// One for each profile in turn; empty is without a proxy.
     proxies: Vec<RouteId>,
     extensions: Chosen,
+    password: Password,
     problem: Option<(Field, SharedString)>,
     /// The core is creating the profiles; a second press must not create more.
     busy: bool,
@@ -101,6 +104,7 @@ impl Create {
             kind: ProfileKind::Persistent,
             proxies: Vec::new(),
             extensions: Chosen::default(),
+            password: Password::default(),
             problem: None,
             busy: false,
             _subscriptions: subscriptions,
@@ -199,6 +203,8 @@ impl Create {
             }
         };
         self.busy = true;
+        let is_kept = request.kind == ProfileKind::Persistent;
+        let password = self.password.clone();
         let answer = Ui::global(cx).core.call(request);
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
@@ -207,6 +213,15 @@ impl Create {
                 match answer {
                     Ok(created) => {
                         this.forget(window, cx);
+                        if is_kept && !password.is_empty() {
+                            let profile_ids = created.profiles.iter().map(|card| card.id);
+                            let profile_ids = profile_ids.collect();
+                            let request = ProfileSeal {
+                                profile_ids,
+                                password,
+                            };
+                            super::send(request, cx, |_, _, _| {});
+                        }
                         if let Some(card) = created.profiles.first() {
                             cx.emit(Created(card.id));
                         }
@@ -227,6 +242,8 @@ impl Create {
         self.stage = Wanted::First;
         self.kind = ProfileKind::Persistent;
         self.proxies = Vec::new();
+        self.extensions = Chosen::default();
+        self.password = Password::default();
         for (input, text) in [(&self.name, ""), (&self.count, "1"), (&self.tags, "")] {
             input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
@@ -349,6 +366,26 @@ impl Create {
         })
     }
 
+    fn password_cell(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let key = if self.password.is_empty() {
+            "password.none"
+        } else {
+            "password.has"
+        };
+        let shown = i18n::text(key, cx);
+        proxies::cell_with("new-password", shown, None, cx, move |window, cx| {
+            let this = this.clone();
+            let ready = move |password, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    this.password = password;
+                    cx.notify();
+                });
+            };
+            password::for_new(ready, window, cx);
+        })
+    }
+
     fn kinds(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let answers = [
@@ -433,6 +470,10 @@ impl Render for Create {
                             .text_role(TextRole::Small)
                             .text_color(t.text.secondary)
                             .child(text)
+                    }))
+                    .children((self.kind == ProfileKind::Persistent).then(|| {
+                        FormRow::new(i18n::text("password.password", cx))
+                            .child(self.password_cell(cx))
                     }))
                     .child(
                         FormRow::new(i18n::text("profiles.count", cx))

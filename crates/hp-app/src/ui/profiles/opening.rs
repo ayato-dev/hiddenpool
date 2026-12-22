@@ -3,12 +3,13 @@
 
 use gpui_kit::{App, SharedString};
 use hp_domain::ProfileId;
+use hp_domain::command::seals::ProfileLock;
 use hp_domain::command::sessions::ProfileStop;
 use hp_domain::geo::GeoBaseState;
-use hp_domain::session::{LaunchProblem, NetworkState, SessionState};
+use hp_domain::session::{LaunchProblem, NetworkState, SealProblem, SessionState};
 use hp_ui::Icon;
 
-use super::{gate, send};
+use super::{entries, gate, password, send};
 use crate::ui::proxies::words;
 use crate::ui::section::Section;
 use crate::ui::{Ui, engines, i18n, window};
@@ -24,6 +25,10 @@ pub enum Press {
     GetBrowser,
     /// The fingerprint and the proxy tell of different places.
     Decide,
+    /// The work with its data has to come to an end.
+    Wait,
+    /// Its data lie in the open: try to encrypt them again.
+    Seal,
 }
 
 /// The button of a profile.
@@ -53,6 +58,11 @@ pub fn button(state: Option<&SessionState>) -> Button {
             | LaunchProblem::Computer { .. }
             | LaunchProblem::ForeignExtensions { .. },
         )) => (Press::Decide, Icon::Alert, "profiles.decide"),
+        Some(SessionState::Unsealing { .. }) => (Press::Close, Icon::Close, "profiles.unsealing"),
+        Some(SessionState::Sealing { .. }) => (Press::Wait, Icon::Hourglass, "profiles.sealing"),
+        Some(SessionState::Failed(LaunchProblem::NotSealed(_))) => {
+            (Press::Seal, Icon::Lock, "profiles.seal_again")
+        }
         None | Some(SessionState::Failed(_)) => (Press::Open, Icon::Play, "profiles.launch"),
     };
     Button { press, icon, label }
@@ -73,12 +83,35 @@ pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
             let force = press == Press::End;
             send(ProfileStop { profile_ids, force }, cx, |_, _, _| {});
         }
+        Press::Wait => {}
+        Press::Seal => seal_again(profile_ids, cx),
         Press::GetBrowser => {
             Ui::global(cx).section.clone().update(cx, |section, cx| {
                 *section = Section::Engines;
                 cx.notify();
             });
         }
+    }
+}
+
+/// What could not be encrypted is tried again. A profile that has not got its password yet has
+/// to be given it once more: nobody remembers it.
+fn seal_again(profile_ids: Vec<ProfileId>, cx: &mut App) {
+    let lists = entries::lists(cx);
+    let has_password = |id: &ProfileId| lists.profile(*id).is_some_and(|card| card.seal.is_some());
+    let (sealed, plain): (Vec<_>, Vec<_>) = profile_ids.into_iter().partition(has_password);
+    if !sealed.is_empty() {
+        let request = ProfileLock {
+            profile_ids: sealed,
+        };
+        send(request, cx, |_, _, _| {});
+    }
+    if !plain.is_empty() {
+        cx.defer(|cx| {
+            window::with_window(cx, |window, cx| {
+                password::run(password::Work::Give, plain, window, cx);
+            });
+        });
     }
 }
 
@@ -91,6 +124,13 @@ pub fn waits_for(state: Option<&SessionState>, cx: &App) -> Option<SharedString>
             let values = [("done", &*done), ("total", &*total)];
             let text = i18n::locale(cx).fill("profiles.waits_for_places", &values);
             Some(text.into())
+        }
+        (
+            Some(SessionState::Unsealing { done, whole } | SessionState::Sealing { done, whole }),
+            _,
+        ) if *whole > 0 => {
+            let share = i18n::number(usize::try_from(done * 100 / whole).unwrap_or(100), cx);
+            Some(i18n::text_with("profiles.done_share", "share", &share, cx))
         }
         _ => None,
     }
@@ -169,9 +209,31 @@ pub fn explain(problem: &LaunchProblem, cx: &App) -> SharedString {
             let code = format!("{code:#x}");
             return i18n::text_with("profiles.problem.crashed", "code", &code, cx);
         }
+        LaunchProblem::NoRoute => "no_route",
+        LaunchProblem::Locked => "locked",
+        LaunchProblem::NotOpened(problem) => {
+            return i18n::text(&format!("password.not_opened.{}", key_of(*problem)), cx);
+        }
+        LaunchProblem::NotSealed(problem) => {
+            return i18n::text(&format!("password.not_sealed.{}", key_of(*problem)), cx);
+        }
         LaunchProblem::Internal => "internal",
     };
     i18n::text(&format!("profiles.problem.{key}"), cx)
+}
+
+fn key_of(problem: SealProblem) -> &'static str {
+    match problem {
+        SealProblem::Locked => "locked",
+        SealProblem::NoRoom => "no_room",
+        SealProblem::Damaged => "damaged",
+        SealProblem::Missing => "missing",
+        SealProblem::Newer => "newer",
+        SealProblem::Busy => "busy",
+        SealProblem::Name => "name",
+        SealProblem::Disk => "disk",
+        SealProblem::Stopped => "stopped",
+    }
 }
 
 #[cfg(test)]
@@ -224,8 +286,24 @@ mod tests {
             LaunchProblem::PortTaken,
             LaunchProblem::NetworkLost,
             LaunchProblem::Crashed { code: 1 },
+            LaunchProblem::NoRoute,
+            LaunchProblem::Locked,
             LaunchProblem::Internal,
         ];
+        for problem in [
+            SealProblem::Locked,
+            SealProblem::NoRoom,
+            SealProblem::Damaged,
+            SealProblem::Missing,
+            SealProblem::Newer,
+            SealProblem::Busy,
+            SealProblem::Name,
+            SealProblem::Disk,
+            SealProblem::Stopped,
+        ] {
+            problems.push(LaunchProblem::NotOpened(problem));
+            problems.push(LaunchProblem::NotSealed(problem));
+        }
         let on_the_way = [
             NetProblem::ServerNotFound,
             NetProblem::ServerRefused,

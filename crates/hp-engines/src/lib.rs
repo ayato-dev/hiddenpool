@@ -4,6 +4,7 @@
 mod geo_files;
 mod index;
 mod launch;
+mod made_again;
 mod packages;
 mod page;
 mod way_out;
@@ -11,6 +12,7 @@ mod way_out;
 pub use geo_files::{GEO_SOURCE, GeoFiles, GeoPaths};
 pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile, TOOLS};
 pub use launch::{Launch, Network, refusal};
+pub use made_again::is_made_again;
 pub use packages::{Packages, PackagesError};
 pub use page::{Loaded, Page, load};
 pub use way_out::{Line, NoLine, Opening, WayOut};

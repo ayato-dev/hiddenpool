@@ -10,6 +10,16 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+argon2 = { workspace = true }
 aws-lc-rs = { workspace = true }
+tar = { workspace = true }
 thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
 zeroize = { workspace = true }
+zxcvbn = { workspace = true }
+
+[dev-dependencies]
+# Another implementation of the same format, to compare with.
+aead-stream = { workspace = true }
+aes-gcm = { workspace = true }
+tempfile = { workspace = true }

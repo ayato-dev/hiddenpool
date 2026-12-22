@@ -22,6 +22,7 @@ pub enum ErrorCode {
     AppNotRunning,
     ProfileNotFound,
     ProfileInTrash,
+    ProfileLocked,
     GroupNotFound,
     StageNotFound,
     /// This can be done only while the profile is closed.
@@ -54,6 +55,7 @@ impl ErrorCode {
             Self::AppNotRunning => "APP_NOT_RUNNING",
             Self::ProfileNotFound => "PROFILE_NOT_FOUND",
             Self::ProfileInTrash => "PROFILE_IN_TRASH",
+            Self::ProfileLocked => "PROFILE_LOCKED",
             Self::GroupNotFound => "GROUP_NOT_FOUND",
             Self::StageNotFound => "STAGE_NOT_FOUND",
             Self::ProfileRunning => "PROFILE_RUNNING",

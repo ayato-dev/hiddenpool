@@ -1,5 +1,11 @@
 //! How secrets are kept (08 §3): AES-256-GCM under one key, with a random nonce for every value
-//! and the place of the value bound to it.
+//! and the place of the value bound to it. On top of it, what a profile with a password needs
+//! (09): a key made of the password, an envelope for the key of the data, and an archive.
+
+pub mod archive;
+pub mod envelope;
+pub mod folder;
+pub mod password;
 
 use std::fmt::Write as _;
 
@@ -63,7 +69,7 @@ impl Key {
     }
 
     /// `place` says where the value belongs. It does not open anywhere else.
-    pub fn seal(&self, place: &str, value: &[u8]) -> Result<Sealed, CryptoError> {
+    pub fn seal(&self, place: impl AsRef<[u8]>, value: &[u8]) -> Result<Sealed, CryptoError> {
         let mut nonce = [0; NONCE_LEN];
         rand::fill(&mut nonce).map_err(|_| CryptoError::Failed)?;
         let mut ciphertext = value.to_vec();
@@ -74,7 +80,11 @@ impl Key {
         Ok(Sealed { nonce, ciphertext })
     }
 
-    pub fn open(&self, place: &str, sealed: &Sealed) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    pub fn open(
+        &self,
+        place: impl AsRef<[u8]>,
+        sealed: &Sealed,
+    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         let mut value = Zeroizing::new(sealed.ciphertext.clone());
         let nonce = Nonce::assume_unique_for_key(sealed.nonce);
         let length = self
@@ -91,13 +101,17 @@ impl Key {
     #[must_use]
     pub fn mark(&self, text: &[u8]) -> String {
         let key = hmac::Key::new(hmac::HMAC_SHA256, self.expose());
-        let mark = hmac::sign(&key, text);
-        mark.as_ref().iter().fold(String::new(), |mut text, byte| {
-            // Writing into a String cannot fail.
-            let _ = write!(text, "{byte:02x}");
-            text
-        })
+        digits(hmac::sign(&key, text).as_ref())
     }
+}
+
+/// The bytes in hexadecimal digits.
+fn digits(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing into a String cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 #[cfg(test)]

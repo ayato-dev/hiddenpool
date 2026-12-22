@@ -46,6 +46,8 @@ pub(crate) enum Msg {
     Bulk(Job),
     /// `PRAGMA wal_checkpoint(PASSIVE)` if anything was written since the last one (08 §2.2).
     Checkpoint,
+    /// The same to the end, and the file of the journal becomes empty.
+    Wipe,
     Shutdown(oneshot::Sender<Result<(), StoreError>>),
 }
 
@@ -102,6 +104,11 @@ pub(crate) fn run_writer(
                         }
                         Err(e) => tracing::warn!(error = %e, "idle WAL checkpoint failed"),
                     }
+                }
+            }
+            Msg::Wipe => {
+                if let Err(e) = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
+                    tracing::warn!(error = %e, "the journal keeps what it has");
                 }
             }
             Msg::Bulk(job) => commit_group(&mut conn, vec![job], events, stats),

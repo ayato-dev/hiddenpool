@@ -8,6 +8,7 @@ use hp_domain::Secret;
 use hp_platform::keychain::Keychain;
 use rusqlite::{Connection, OptionalExtension as _};
 use tokio::sync::Mutex;
+use zeroize::Zeroizing;
 
 use crate::error::StoreError;
 use crate::store::Store;
@@ -49,6 +50,21 @@ impl VaultKey {
         self.key.mark(text.as_bytes())
     }
 
+    /// The value for a table of its owner, with the number of the key it is under.
+    pub(crate) fn wrap(&self, place: Place<'_>, value: &[u8]) -> Result<(i64, Sealed), StoreError> {
+        let sealed = self.key.seal(place.bound(self.version), value)?;
+        Ok((self.version, sealed))
+    }
+
+    pub(crate) fn unwrap(
+        &self,
+        place: Place<'_>,
+        version: i64,
+        sealed: &Sealed,
+    ) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+        Ok(self.key.open(place.bound(version), sealed)?)
+    }
+
     pub(crate) fn put(
         &self,
         conn: &Connection,
@@ -56,9 +72,7 @@ impl VaultKey {
         value: &str,
         now: i64,
     ) -> Result<(), StoreError> {
-        let sealed = self
-            .key
-            .seal(&place.bound(self.version), value.as_bytes())?;
+        let sealed = self.key.seal(place.bound(self.version), value.as_bytes())?;
         conn.prepare_cached(
             "INSERT INTO secret VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
              ON CONFLICT DO UPDATE SET key_version = ?4, nonce = ?5, ciphertext = ?6, \
@@ -98,7 +112,7 @@ impl VaultKey {
         let Some((version, sealed)) = row else {
             return Ok(None);
         };
-        let value = self.key.open(&place.bound(version), &sealed)?;
+        let value = self.key.open(place.bound(version), &sealed)?;
         let text = String::from_utf8(value.to_vec());
         let text = text.map_err(|e| StoreError::bad_row("secret", e.utf8_error()))?;
         Ok(Some(Secret::new(text)))
@@ -196,7 +210,7 @@ impl Vault {
         let key = bytes.and_then(|bytes| Key::from_bytes(bytes.expose()));
         let key = key.ok_or(StoreError::VaultKeyMissing)?;
         // The key of another database under our name.
-        key.open(&check_place(version), check)
+        key.open(check_place(version), check)
             .map_err(|_| StoreError::VaultKeyMissing)?;
         Ok(VaultKey { key, version })
     }
@@ -216,7 +230,7 @@ impl Vault {
             Ok(key)
         })
         .await?;
-        let check = key.seal(&check_place(version), CHECK)?;
+        let check = key.seal(check_place(version), CHECK)?;
         let now = self.store.now_ms();
         self.store
             .write(move |conn| {

@@ -2,7 +2,8 @@
 
 use hp_domain::ProfileId;
 use hp_domain::profile::{
-    EngineId, LaunchMode, LaunchOptions, Note, ProfileCard, ProfileKind, ProfileName, RunState, Tag,
+    EngineId, LaunchMode, LaunchOptions, Note, ProfileCard, ProfileKind, ProfileName, RunState,
+    Seal, Tag,
 };
 use hp_domain::query::{Now, ProfileQuery, QueryErrorKind, Subject, field_names, field_values};
 
@@ -37,6 +38,7 @@ fn card() -> ProfileCard {
         last_launch_at: Some(NOW.unix_ms - 2 * DAY),
         last_stop_at: None,
         deleted_at: None,
+        seal: None,
     }
 }
 
@@ -189,6 +191,44 @@ fn a_profile_that_never_ran_has_no_launch_date() {
     assert!(!finds("launched:any"));
     assert!(!finds("launched:>1d"));
     assert!(!finds("launched:<1d"));
+}
+
+#[test]
+fn a_locked_profile_tells_nothing_but_its_name_and_group() {
+    let mut locked = card();
+    locked.seal = Some(Seal {
+        is_locked: true,
+        size: 1,
+        sealed_at: 0,
+    });
+    let subject = Subject {
+        card: &locked.concealed(),
+        group: Some("Магазины"),
+        stage: None,
+        route: None,
+        extensions: &[],
+        state: RunState::Stopped,
+    };
+    let finds = |query: &str| ProfileQuery::parse(query).unwrap().matches(&subject, NOW);
+    for query in [
+        "shop",
+        "group:магаз",
+        "locked:yes",
+        "state:stopped",
+        "-engine:aliasmode",
+    ] {
+        assert!(finds(query), "{query}");
+    }
+    for query in [
+        "прогрет",
+        "engine:aliasmode",
+        "proxy:none",
+        "pinned:no",
+        "launched:none",
+    ] {
+        assert!(!finds(query), "{query}");
+    }
+    assert!(!finds("locked:no"));
 }
 
 #[test]

@@ -1,0 +1,497 @@
+//! The files of a sealed profile on the disk (09 §7). All of it is blocking work.
+//!
+//! The data of the browser lie in the folder of the profile while it is open, and in one archive
+//! beside it while it is not. An archive counts only when the database knows its number.
+
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::Path;
+
+use hp_crypto::archive::{self, ArchiveProblem, HEADER_BYTES, Header, Reader, Writer};
+use hp_crypto::envelope::{DataKey, Envelope, KeyId};
+use hp_crypto::folder::{self, FolderProblem};
+use hp_domain::ProfileId;
+use hp_domain::session::SealProblem;
+use hp_store::Written;
+
+use crate::profiles::ProfileFolders;
+
+/// The disk must not be filled to the last byte: Windows and the browsers need some too.
+const SPARE: u64 = 256 << 20;
+/// How long another program may hold a file of ours, in tries of a second.
+const PATIENCE: u32 = 5;
+
+/// Hears how much is done of how much, and answers whether to go on.
+pub type Progress<'a> = &'a mut dyn FnMut(u64, u64) -> bool;
+
+fn problem(error: &io::Error) -> SealProblem {
+    match archive::problem_in(error) {
+        Some(ArchiveProblem::Newer) => return SealProblem::Newer,
+        Some(_) => return SealProblem::Damaged,
+        None => {}
+    }
+    match error.kind() {
+        io::ErrorKind::NotFound => SealProblem::Missing,
+        io::ErrorKind::StorageFull => SealProblem::NoRoom,
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => SealProblem::Busy,
+        _ => {
+            tracing::error!(%error, "the data of a profile are neither sealed nor opened");
+            SealProblem::Disk
+        }
+    }
+}
+
+fn of_folder(error: FolderProblem) -> SealProblem {
+    match error {
+        FolderProblem::Io(error) => problem(&error),
+        FolderProblem::Busy => SealProblem::Busy,
+        FolderProblem::Stopped => SealProblem::Stopped,
+        FolderProblem::Name => SealProblem::Name,
+        FolderProblem::Outside | FolderProblem::Unknown => SealProblem::Damaged,
+    }
+}
+
+fn make_sure_of_room(at: &Path, wanted: u64) -> Result<(), SealProblem> {
+    let free = hp_platform::os::free_space(at);
+    match free {
+        Some(free) if free < wanted.saturating_add(SPARE) => Err(SealProblem::NoRoom),
+        _ => Ok(()),
+    }
+}
+
+/// What a new archive says of itself and what goes into it besides the files.
+pub struct Contents<'a> {
+    pub envelope: Envelope,
+    pub generation: u64,
+    pub now: i64,
+    pub settings: &'a [u8],
+    /// Caches and the like, which the browser makes again.
+    pub is_left_out: &'a dyn Fn(&str) -> bool,
+}
+
+/// Seals the folder of the profile into a new archive. The folder stays, and so does the
+/// archive before it: they go when the database knows of the new one.
+pub fn pack(
+    folders: &ProfileFolders,
+    id: ProfileId,
+    key: &DataKey,
+    contents: &Contents<'_>,
+    progress: Progress<'_>,
+) -> Result<Written, SealProblem> {
+    let folder = folders.path(id);
+    let open_bytes = folder::weigh(&folder, contents.is_left_out).map_err(of_folder)?;
+    // Writing is a half of the work, reading it again the other.
+    let whole = open_bytes * 2;
+    let archive_bytes = write_new(folders, id, key, contents, open_bytes, |writer| {
+        let mut half = |done| progress(done, whole);
+        folder::pack(
+            contents.settings,
+            &folder,
+            contents.is_left_out,
+            writer,
+            &mut half,
+        )
+        .map_err(of_folder)
+    })?;
+    let mut half = |done: u64| progress(open_bytes + done.min(open_bytes), whole);
+    settle(folders, id, contents.generation, key, &mut half)?;
+    Ok(Written {
+        generation: contents.generation,
+        archive_bytes,
+        open_bytes,
+    })
+}
+
+/// Writes the same data under another key, without a byte of them in the open on the disk.
+pub fn change_key(
+    folders: &ProfileFolders,
+    id: ProfileId,
+    old: (u64, &DataKey),
+    new: &DataKey,
+    contents: &Contents<'_>,
+    progress: Progress<'_>,
+) -> Result<Written, SealProblem> {
+    let (generation, old_key) = old;
+    let old = File::open(folders.archive(id, generation, WHOLE)).map_err(|e| problem(&e))?;
+    let size = old.metadata().map_err(|e| problem(&e))?.len();
+    let (_, mut old) = Reader::new(BufReader::new(old), old_key).map_err(|e| problem(&e))?;
+    let whole = size * 2;
+    let mut open_bytes = 0;
+    let archive_bytes = write_new(folders, id, new, contents, size, |mut writer| {
+        let mut piece = zeroize::Zeroizing::new(vec![0; 256 * 1024]);
+        loop {
+            let length = old.read(&mut piece).map_err(|e| problem(&e))?;
+            if length == 0 {
+                return Ok(writer);
+            }
+            writer
+                .write_all(&piece[..length])
+                .map_err(|e| problem(&e))?;
+            open_bytes += length as u64;
+            if !progress(open_bytes, whole) {
+                return Err(SealProblem::Stopped);
+            }
+        }
+    })?;
+    let mut half = |done: u64| progress(size + done.min(size), whole);
+    settle(folders, id, contents.generation, new, &mut half)?;
+    Ok(Written {
+        generation: contents.generation,
+        archive_bytes,
+        open_bytes,
+    })
+}
+
+/// The endings of an archive that is being written and of a whole one.
+const NEW: &str = "hpa.new";
+const WHOLE: &str = "hpa";
+
+type Sink = Writer<BufWriter<File>>;
+
+/// Answers with the size of the new archive. It does not have its right name yet.
+fn write_new(
+    folders: &ProfileFolders,
+    id: ProfileId,
+    key: &DataKey,
+    contents: &Contents<'_>,
+    expected: u64,
+    fill: impl FnOnce(Sink) -> Result<Sink, SealProblem>,
+) -> Result<u64, SealProblem> {
+    let archives = folders.archives(id);
+    fs::create_dir_all(&archives).map_err(|e| problem(&e))?;
+    make_sure_of_room(&archives, expected + expected / 64)?;
+    let path = folders.archive(id, contents.generation, NEW);
+    let written = (|| {
+        let file = File::create(&path).map_err(|e| problem(&e))?;
+        let header = Header {
+            envelope: contents.envelope.clone(),
+            generation: contents.generation,
+            sealed_at: contents.now,
+        };
+        let writer = Writer::new(BufWriter::new(file), &header, key).map_err(|e| problem(&e))?;
+        let file = fill(writer)?.finish().map_err(|e| problem(&e))?;
+        let file = file.into_inner().map_err(|e| problem(e.error()))?;
+        file.sync_all().map_err(|e| problem(&e))?;
+        Ok(file.metadata().map_err(|e| problem(&e))?.len())
+    })();
+    if written.is_err() {
+        // What is half written only takes the room.
+        let _ = fs::remove_file(path);
+    }
+    written
+}
+
+/// Reads the archive to its end. Only then may anything older be thrown away.
+fn check(
+    path: &Path,
+    key: &DataKey,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<(), SealProblem> {
+    let file = File::open(path).map_err(|e| problem(&e))?;
+    let (_, mut reader) = Reader::new(BufReader::new(file), key).map_err(|e| problem(&e))?;
+    let mut piece = zeroize::Zeroizing::new(vec![0; 256 * 1024]);
+    let mut done = 0;
+    loop {
+        let length = reader.read(&mut piece).map_err(|e| problem(&e))?;
+        if length == 0 {
+            return Ok(());
+        }
+        done += length as u64;
+        if !progress(done) {
+            return Err(SealProblem::Stopped);
+        }
+    }
+}
+
+/// Gives the new archive its name when all of it can be read.
+fn settle(
+    folders: &ProfileFolders,
+    id: ProfileId,
+    generation: u64,
+    key: &DataKey,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<(), SealProblem> {
+    let new = folders.archive(id, generation, NEW);
+    if let Err(problem) = check(&new, key, progress) {
+        let _ = fs::remove_file(new);
+        return Err(problem);
+    }
+    let whole = folders.archive(id, generation, WHOLE);
+    fs::rename(new, &whole).map_err(|e| problem(&e))?;
+    // The name has to reach the disk as well, before the database speaks of it.
+    let file = File::options().write(true).open(whole);
+    file.and_then(|file| file.sync_all())
+        .map_err(|e| problem(&e))
+}
+
+/// Unpacks an archive into the folder of the profile, all of it or nothing.
+pub fn unpack(
+    folders: &ProfileFolders,
+    id: ProfileId,
+    generation: u64,
+    key: &DataKey,
+    open_bytes: u64,
+    progress: Progress<'_>,
+) -> Result<(), SealProblem> {
+    let folder = folders.path(id);
+    let half = folders.opening(id);
+    remove(&half).map_err(|e| problem(&e))?;
+    fs::create_dir_all(&half).map_err(|e| problem(&e))?;
+    // A profile nobody has opened yet has no archive.
+    if generation > 0 {
+        make_sure_of_room(&half, open_bytes)?;
+        let file = File::open(folders.archive(id, generation, WHOLE)).map_err(|e| problem(&e))?;
+        let (_, reader) = Reader::new(BufReader::new(file), key).map_err(|e| problem(&e))?;
+        let mut half_done = |done| progress(done, open_bytes);
+        if let Err(error) = folder::unpack(reader, &half, &mut half_done) {
+            let _ = remove(&half);
+            return Err(of_folder(error));
+        }
+    }
+    fs::rename(&half, folder).map_err(|e| problem(&e))
+}
+
+/// The number of the archive to open: the one the database knows, or, when the database is older
+/// than the files, the newest that belongs to this key.
+pub fn find(folders: &ProfileFolders, id: ProfileId, known: u64, key: KeyId) -> Option<u64> {
+    let belongs = |generation: u64| {
+        let file = File::open(folders.archive(id, generation, WHOLE)).ok()?;
+        let (header, _) = Header::read(&mut BufReader::with_capacity(HEADER_BYTES, file)).ok()?;
+        let is_ours = header.envelope.key_id == key && header.generation == generation;
+        is_ours.then_some(generation)
+    };
+    belongs(known).or_else(|| {
+        let mut others = numbers(folders, id);
+        others.sort_unstable_by(|one, other| other.cmp(one));
+        others.into_iter().find_map(belongs)
+    })
+}
+
+fn numbers(folders: &ProfileFolders, id: ProfileId) -> Vec<u64> {
+    let entries = fs::read_dir(folders.archives(id))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let number = |name: &str| name.strip_suffix(WHOLE)?.strip_suffix('.')?.parse().ok();
+    entries
+        .filter_map(|entry| number(entry.file_name().to_str()?))
+        .collect()
+}
+
+/// The number of the next archive. `known`: the last one the database knows.
+pub fn next(folders: &ProfileFolders, id: ProfileId, known: u64) -> u64 {
+    let newest = numbers(folders, id).into_iter().max();
+    newest.unwrap_or(0).max(known) + 1
+}
+
+/// The archive with this number is the only one that counts.
+pub fn keep_only(folders: &ProfileFolders, id: ProfileId, generation: u64) {
+    let kept = folders.archive(id, generation, WHOLE);
+    let entries = fs::read_dir(folders.archives(id))
+        .into_iter()
+        .flatten()
+        .flatten();
+    for path in entries
+        .map(|entry| entry.path())
+        .filter(|path| *path != kept)
+    {
+        if let Err(error) = fs::remove_file(path) {
+            tracing::info!(profile = %id, %error, "an old archive stays until the next start");
+        }
+    }
+}
+
+/// Takes the open data away. They leave their place at once, so nobody can mistake what is left
+/// of them for the profile.
+pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
+    remove(&folders.opening(id)).map_err(|e| problem(&e))?;
+    let folder = folders.path(id);
+    let mut tries = 0;
+    while folder.exists() {
+        match folders.throw_away(&folder) {
+            Ok(()) => break,
+            // An antivirus may still be looking at them.
+            Err(error) if tries == PATIENCE => return Err(problem(&error)),
+            Err(_) => std::thread::sleep(std::time::Duration::from_secs(1)),
+        }
+        tries += 1;
+    }
+    Ok(())
+}
+
+fn remove(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// All archives of a profile that has no password any more.
+pub fn drop_archives(folders: &ProfileFolders, id: ProfileId) {
+    if let Err(error) = remove(&folders.archives(id)) {
+        tracing::warn!(profile = %id, %error, "the archives of a profile stay");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hp_crypto::Key;
+    use hp_crypto::password::Effort;
+
+    use super::*;
+
+    struct Desk {
+        _root: tempfile::TempDir,
+        folders: ProfileFolders,
+        id: ProfileId,
+        key: DataKey,
+        envelope: Envelope,
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let key = DataKey::random().unwrap();
+            Self {
+                folders: ProfileFolders::new(root.path().to_path_buf()),
+                _root: root,
+                id: ProfileId::new(),
+                envelope: wrapped(&key),
+                key,
+            }
+        }
+
+        fn contents(&self, generation: u64) -> Contents<'static> {
+            Contents {
+                envelope: self.envelope.clone(),
+                generation,
+                now: 1,
+                settings: b"{}",
+                is_left_out: &|name| name == "browser/Cache",
+            }
+        }
+
+        fn write(&self, name: &str, content: &[u8]) {
+            let path = self.folders.path(self.id).join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+
+        fn read(&self, name: &str) -> Option<Vec<u8>> {
+            fs::read(self.folders.path(self.id).join(name)).ok()
+        }
+
+        fn pack(&self, generation: u64) -> Result<Written, SealProblem> {
+            let contents = self.contents(generation);
+            pack(&self.folders, self.id, &self.key, &contents, &mut |_, _| {
+                true
+            })
+        }
+
+        fn unpack(&self, generation: u64) -> Result<(), SealProblem> {
+            unpack(
+                &self.folders,
+                self.id,
+                generation,
+                &self.key,
+                0,
+                &mut |_, _| true,
+            )
+        }
+    }
+
+    fn wrapped(key: &DataKey) -> Envelope {
+        let effort = Effort {
+            memory_kib: 64,
+            passes: 1,
+            lanes: 1,
+            salt: [7; 16],
+        };
+        Envelope::new(effort, &Key::random().unwrap(), key).unwrap()
+    }
+
+    #[test]
+    fn the_data_come_back_from_the_archive_without_the_caches() {
+        let desk = Desk::new();
+        desk.write("browser/Cookies", b"cookies");
+        desk.write("browser/Cache/a", b"cache");
+        let written = desk.pack(1).unwrap();
+        assert_eq!((written.generation, written.open_bytes), (1, 7));
+        drop_open(&desk.folders, desk.id).unwrap();
+        assert_eq!(desk.read("browser/Cookies"), None);
+        // Nothing of them can be read in the archive.
+        let archive = fs::read(desk.folders.archive(desk.id, 1, WHOLE)).unwrap();
+        assert!(!archive.windows(7).any(|part| part == b"cookies"));
+        desk.unpack(1).unwrap();
+        assert_eq!(desk.read("browser/Cookies").unwrap(), b"cookies");
+        assert_eq!(desk.read("browser/Cache/a"), None);
+    }
+
+    #[test]
+    fn a_profile_nobody_has_opened_is_an_empty_folder() {
+        let desk = Desk::new();
+        desk.unpack(0).unwrap();
+        assert_eq!(fs::read_dir(desk.folders.path(desk.id)).unwrap().count(), 0);
+        drop_open(&desk.folders, desk.id).unwrap();
+        assert_eq!(desk.pack(1).unwrap().open_bytes, 0);
+    }
+
+    #[test]
+    fn a_damaged_or_missing_archive_opens_nothing() {
+        let desk = Desk::new();
+        desk.write("browser/Cookies", b"cookies");
+        desk.pack(1).unwrap();
+        drop_open(&desk.folders, desk.id).unwrap();
+        let path = desk.folders.archive(desk.id, 1, WHOLE);
+        let mut archive = fs::read(&path).unwrap();
+        let last = archive.len() - 1;
+        archive[last] ^= 1;
+        fs::write(&path, archive).unwrap();
+        assert_eq!(desk.unpack(1), Err(SealProblem::Damaged));
+        assert!(!desk.folders.path(desk.id).exists());
+        assert!(!desk.folders.opening(desk.id).exists());
+        assert_eq!(desk.unpack(2), Err(SealProblem::Missing));
+    }
+
+    #[test]
+    fn another_key_takes_the_data_over() {
+        let mut desk = Desk::new();
+        desk.write("browser/Cookies", b"cookies");
+        desk.pack(1).unwrap();
+        drop_open(&desk.folders, desk.id).unwrap();
+        let new = DataKey::random().unwrap();
+        desk.envelope = wrapped(&new);
+        let (contents, old) = (desk.contents(2), (1, &desk.key));
+        change_key(&desk.folders, desk.id, old, &new, &contents, &mut |_, _| {
+            true
+        })
+        .unwrap();
+        // Until the database speaks, the old one is still there.
+        assert_eq!(find(&desk.folders, desk.id, 1, desk.key.id), Some(1));
+        keep_only(&desk.folders, desk.id, 2);
+        assert_eq!(find(&desk.folders, desk.id, 1, desk.key.id), None);
+        desk.key = new;
+        assert_eq!(find(&desk.folders, desk.id, 1, desk.key.id), Some(2));
+        desk.unpack(2).unwrap();
+        assert_eq!(desk.read("browser/Cookies").unwrap(), b"cookies");
+    }
+
+    #[test]
+    fn a_person_can_stop_and_nothing_is_left_of_it() {
+        let desk = Desk::new();
+        desk.write("browser/Cookies", b"cookies");
+        let contents = desk.contents(1);
+        let stopped = pack(&desk.folders, desk.id, &desk.key, &contents, &mut |_, _| {
+            false
+        });
+        assert_eq!(stopped, Err(SealProblem::Stopped));
+        assert_eq!(numbers(&desk.folders, desk.id), [] as [u64; 0]);
+        assert_eq!(
+            fs::read_dir(desk.folders.archives(desk.id))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert!(desk.read("browser/Cookies").is_some());
+    }
+}

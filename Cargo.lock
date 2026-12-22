@@ -4276,6 +4276,7 @@ dependencies = [
  "flate2",
  "futures",
  "hp-automation",
+ "hp-crypto",
  "hp-domain",
  "hp-engines",
  "hp-extensions",
@@ -4295,6 +4296,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -134,7 +134,7 @@ fn place(id: ProfileId) -> String {
 
 fn seal(id: ProfileId, key: &Unlocked, hidden: &Hidden) -> Result<Sealed, StoreError> {
     let text = Zeroizing::new(serde_json::to_vec(hidden)?);
-    Ok(key.settings.seal(&place(id), &text)?)
+    Ok(key.settings.seal(place(id), &text)?)
 }
 
 /// `None`: the profile has no password. Without its key it is an error.
@@ -156,7 +156,7 @@ pub(super) fn hidden(
         return Ok(None);
     };
     let key = keys.get(id).ok_or(StoreError::Locked(id))?;
-    let text = key.settings.open(&place(id), &sealed)?;
+    let text = key.settings.open(place(id), &sealed)?;
     Ok(Some(serde_json::from_slice(&text)?))
 }
 

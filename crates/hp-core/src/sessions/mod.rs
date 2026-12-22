@@ -5,6 +5,7 @@ mod browser;
 mod check;
 mod gate;
 mod ready;
+mod sealed;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -33,6 +34,7 @@ use crate::network::{Entrance, NetworkService, Watch};
 use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
+use crate::seal::SealService;
 use crate::settings::SettingsService;
 use browser::{Browser, LOOK_EVERY};
 
@@ -75,6 +77,7 @@ pub(crate) struct Parts {
     pub folders: ProfileFolders,
     pub packages: Packages,
     pub extensions: ExtensionsService,
+    pub seals: SealService,
     pub network: NetworkService,
     pub checks: ChecksService,
     pub places: Places,
@@ -136,6 +139,9 @@ impl SessionsService {
             if card.deleted_at.is_some() {
                 return Err(hp_store::StoreError::ProfileInTrash(*id).into());
             }
+            if card.is_locked() {
+                return Err(hp_store::StoreError::Locked(*id).into());
+            }
         }
         for id in ids {
             let wishes = Wishes {
@@ -196,24 +202,35 @@ impl SessionsService {
         Ok(())
     }
 
-    /// Before the program ends: closes every browser, or leaves them to the next start.
+    /// Before the program ends: closes every browser, or leaves them to the next start. Those
+    /// with a password are always closed and sealed, however long that takes.
     pub async fn wind_up(&self) {
         let settings = self.inner.parts.settings.view().await;
+        let mut ids: Vec<ProfileId> = self.entries().keys().copied().collect();
         if settings.file.app.keep_browsers_on_exit {
-            return;
+            let sealed = self.with_password().await;
+            ids.retain(|id| sealed.contains(id));
         }
-        let ids: Vec<ProfileId> = self.entries().keys().copied().collect();
         for force in [false, true] {
             self.stop(&ids, force);
-            let closed = tokio::time::timeout(CLOSES_IN, self.all_closed()).await;
-            if closed.is_ok() {
-                return;
+            let closed = self.wait_while(&ids, |state| {
+                state.is_active() && !matches!(state, SessionState::Sealing { .. })
+            });
+            if tokio::time::timeout(CLOSES_IN, closed).await.is_ok() {
+                break;
             }
         }
+        self.wait_while(&ids, |state| matches!(state, SessionState::Sealing { .. }))
+            .await;
     }
 
-    async fn all_closed(&self) {
-        while self.entries().values().any(|entry| entry.state.is_active()) {
+    async fn wait_while(&self, ids: &[ProfileId], is_so: impl Fn(&SessionState) -> bool) {
+        let any = || {
+            let entries = self.entries();
+            let mut wanted = ids.iter().filter_map(|id| entries.get(id));
+            wanted.any(|entry| is_so(&entry.state))
+        };
+        while any() {
             tokio::time::sleep(LOOK_EVERY).await;
         }
     }
@@ -289,10 +306,14 @@ impl SessionsService {
                 () = wishes.close.cancelled() => return Ok(()),
             };
             self.set(id, SessionState::Starting);
+            let close = wishes.close.clone();
+            let unsealing = |done, whole| SessionState::Unsealing { done, whole };
+            let hears = self.hears(id, unsealing, move || !close.is_cancelled());
             let start = tokio::select! {
-                start = self.inner.parts.make_ready(id, wishes) => start?,
+                start = self.inner.parts.make_ready(id, wishes, hears) => start?,
                 () = wishes.close.cancelled() => return Ok(()),
             };
+            self.set(id, SessionState::Starting);
             // The network comes first: a browser must not run a moment without it.
             let network = &self.inner.parts.network;
             let entrance = network
@@ -307,6 +328,7 @@ impl SessionsService {
             let parts = &self.inner.parts;
             let prepared = parts.prepare(start, parts.folders.path(id), &entrance, false);
             let (spec, patience) = prepared.await?;
+            parts.seals.touched(id);
             let child = spawn(spec, true).await.map_err(|e| start_problem(id, &e))?;
             let (browser, refused) = Browser::started(child);
             entrance.hold(browser.identity());
@@ -433,9 +455,14 @@ impl SessionsService {
         if ended != Err(LaunchProblem::InUse) {
             self.erase_disposable(id).await;
         }
-        let was_open = {
+        let is_noted = |entry: &Entry| entry.record.is_some();
+        let was_open = self.entries().get(&id).is_some_and(is_noted);
+        if was_open {
+            self.note(id, false).await;
+        }
+        let ended = self.seal_again(id, ended).await;
+        {
             let mut entries = self.entries();
-            let was_open = entries.get(&id).is_some_and(|entry| entry.record.is_some());
             match ended {
                 Ok(()) => {
                     entries.remove(&id);
@@ -449,13 +476,9 @@ impl SessionsService {
                     }
                 }
             }
-            was_open
-        };
+        }
         self.remember();
         self.tell();
-        if was_open {
-            self.note(id, false).await;
-        }
     }
 
     /// A disposable profile leaves nothing behind.

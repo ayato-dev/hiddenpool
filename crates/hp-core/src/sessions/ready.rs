@@ -17,11 +17,14 @@ use hp_domain::{ProfileId, RouteId};
 use hp_engines::{Launch, Network, PackagesError};
 use hp_extensions::{Installed, foreign_with_proxy, install};
 use hp_platform::process::SpawnSpec;
+use hp_store::StoreError;
 use uuid::Uuid;
 
 use super::gate::{self, Accepted, Verdict};
+use super::sealed::opening_problem;
 use super::{Parts, Wishes};
 use crate::network::Entrance;
+use crate::seal::Hears;
 
 /// A profile nothing stands in the way of.
 pub struct Ready {
@@ -73,27 +76,41 @@ impl Parts {
         &self,
         id: ProfileId,
         wishes: &Wishes,
+        hears: Hears,
     ) -> Result<Ready, LaunchProblem> {
         let card = self.store.profiles().get(id).await.map_err(internal(id))?;
+        if card.is_locked() {
+            return Err(LaunchProblem::Locked);
+        }
         self.may_open(&card, wishes).await?;
         let program = self.program(&card, wishes).await?;
-        let extensions = self.extensions(&card, &program, wishes).await?;
         let (identity, monitor) = self.fit_to_computer(&card, wishes).await?;
         let way = self.store.routes().get(card.route_id).await;
-        let onion = matches!(way.map_err(internal(id))?.way, Way::Tor(_));
+        let way = way.map_err(|error| match error {
+            // While a profile is locked nobody knows that it needs the proxy.
+            StoreError::RouteNotFound(_) => LaunchProblem::NoRoute,
+            error => internal(id)(error),
+        });
+        let onion = matches!(way?.way, Way::Tor(_));
         let mut ready = Ready {
             listener_id: Uuid::new_v4(),
             onion,
             card,
             identity,
             program,
-            extensions,
+            extensions: Vec::new(),
             surroundings: Surroundings::default(),
             monitor,
         };
         let (surroundings, verdict) = self.look_around(&ready, wishes).await?;
         ready.surroundings = surroundings;
         self.settle(&mut ready, verdict, wishes).await?;
+        if !wishes.is_check {
+            // The longest comes last: nothing else may keep the profile from opening then.
+            let opened = self.seals.open(id, hears).await;
+            opened.map_err(opening_problem)?;
+        }
+        ready.extensions = self.extensions(&ready.card, &ready.program, wishes).await?;
         Ok(ready)
     }
 

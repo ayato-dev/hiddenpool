@@ -4,6 +4,7 @@
 use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hp_automation::{DriveError, Driver, Language};
@@ -94,7 +95,7 @@ impl SessionsService {
             is_check: true,
             ..Wishes::default()
         };
-        let ready = parts.make_ready(id, &wishes).await?;
+        let ready = parts.make_ready(id, &wishes, Arc::new(|_, _| true)).await?;
         let stranger = Stranger {
             identity: ready.identity.clone(),
             version: ready.browser_version().to_owned(),

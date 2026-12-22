@@ -40,6 +40,22 @@ impl Effort {
         })
     }
 
+    /// As much as this computer does while a person is still patient. It takes a moment itself.
+    pub fn measure() -> Result<Self, CryptoError> {
+        let least = Self::new(*PASSES.start())?;
+        let started = std::time::Instant::now();
+        least.key("how fast is this computer")?;
+        let took = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let passes = u64::from(least.passes) * PATIENCE_MS / took.max(1);
+        Self::new(u32::try_from(passes).unwrap_or(u32::MAX))
+    }
+
+    /// The same for another password.
+    pub fn again(self) -> Result<Self, CryptoError> {
+        let salt = Self::new(self.passes)?.salt;
+        Ok(Self { salt, ..self })
+    }
+
     /// Somebody else's file must not make the program take all the memory there is.
     #[must_use]
     pub fn is_bearable(&self) -> bool {
@@ -61,18 +77,6 @@ impl Effort {
             .map_err(|_| CryptoError::Failed)?;
         Ok(Key(key))
     }
-}
-
-/// How many passes this computer makes while a person is still patient.
-pub fn measure() -> Result<u32, CryptoError> {
-    let effort = Effort::new(*PASSES.start())?;
-    let started = std::time::Instant::now();
-    effort.key("how fast is this computer")?;
-    let took = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let passes = u64::from(*PASSES.start()) * PATIENCE_MS / took.max(1);
-    Ok(u32::try_from(passes)
-        .unwrap_or(u32::MAX)
-        .clamp(*PASSES.start(), *PASSES.end()))
 }
 
 /// Why a password would not protect anything.
@@ -140,13 +144,8 @@ mod tests {
             salt: *b"somesalt12345678",
         };
         let key = effort.key("password").unwrap();
-        let hex: String = key
-            .expose()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
         assert_eq!(
-            hex,
+            crate::digits(key.expose()),
             "d1dd9f4bfa15a408c1ae553f4c84aa83d73afcdb94a3b5b597e8eb201489b96b"
         );
     }

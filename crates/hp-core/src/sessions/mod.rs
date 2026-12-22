@@ -14,15 +14,18 @@ use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::FusedFuture as _;
+use hp_automation::Language;
 use hp_domain::command::fingerprints::Checking;
 use hp_domain::command::sessions::ProfileLaunch;
+use hp_domain::command::{Ack, Caller};
 use hp_domain::event::CoreEvent;
-use hp_domain::profile::ProfileKind;
+use hp_domain::identity::Machine;
+use hp_domain::profile::{LaunchMode, ProfileKind};
 use hp_domain::route::Place;
 use hp_domain::session::{LaunchProblem, OnMismatch, SealProblem, Session, SessionState};
 use hp_domain::{Clock, ProfileId, RouteId};
-use hp_engines::Packages;
-use hp_platform::process::{SpawnError, spawn};
+use hp_engines::{Hands, Packages};
+use hp_platform::process::{SpawnError, spawn, spawn_with_channel};
 use hp_store::Store;
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -31,6 +34,7 @@ use crate::checks::ChecksService;
 use crate::error::CoreError;
 use crate::extensions::ExtensionsService;
 use crate::network::{Entrance, NetworkService, Watch};
+use crate::pages::{Pages, PagesError, Task, Worker};
 use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
@@ -44,6 +48,8 @@ const CLOSES_IN: Duration = Duration::from_secs(10);
 const LOOKS_AGAIN_IN: Duration = Duration::from_secs(10);
 /// The last words of a browser may come after its end.
 const LAST_WORDS_IN: Duration = Duration::from_secs(1);
+/// Clients of agents break a call off after a minute.
+const LONGEST_WAIT_S: u16 = 60;
 /// `STATUS_INVALID_IMAGE_HASH`: Windows does not trust a file of the browser.
 const UNTRUSTED: u32 = 0xC000_0428;
 
@@ -59,6 +65,8 @@ struct Wishes {
     remove_foreign: bool,
     /// Only the fingerprint is looked at: nothing of the profile changes, and it may be open.
     is_check: bool,
+    /// `None`: as the profile says.
+    launch_mode: Option<LaunchMode>,
 }
 
 struct Entry {
@@ -66,6 +74,20 @@ struct Entry {
     wishes: Wishes,
     record: Option<SessionRecord>,
     network: Option<Watch>,
+    /// For agents, when it was opened for them.
+    pages: Option<Arc<Pages>>,
+}
+
+impl Entry {
+    fn new(state: SessionState, wishes: Wishes) -> Self {
+        Self {
+            state,
+            wishes,
+            record: None,
+            network: None,
+            pages: None,
+        }
+    }
 }
 
 /// What the service works with.
@@ -120,18 +142,21 @@ impl SessionsService {
                 profile_id: *id,
                 state: entry.state.clone(),
                 network: entry.network.as_ref().map(Watch::state),
+                hold: entry.pages.as_deref().map(Pages::hold),
             })
             .collect()
     }
 
-    /// Answers at once; [`Self::list`] tells how far each of them is.
-    pub async fn launch(&self, request: ProfileLaunch) -> Result<(), CoreError> {
+    /// Tells how the profiles are after `wait_s`, or at once.
+    pub async fn launch(&self, request: ProfileLaunch) -> Result<Vec<Session>, CoreError> {
         let ProfileLaunch {
             profile_ids: ids,
             on_geo_mismatch,
             on_computer_change,
             remove_foreign,
             allow_direct,
+            launch_mode,
+            wait_s,
         } = request;
         for id in &ids {
             // A profile that is not there or in the bin is refused before anything starts.
@@ -143,34 +168,88 @@ impl SessionsService {
                 return Err(hp_store::StoreError::Locked(*id).into());
             }
         }
-        for id in ids {
-            let wishes = Wishes {
+        for id in &ids {
+            let id = *id;
+            let mut wishes = Wishes {
                 on_mismatch: on_geo_mismatch,
                 on_computer_change,
                 remove_foreign,
                 allow_direct,
+                launch_mode,
                 ..Wishes::default()
             };
             {
                 let mut entries = self.entries();
-                if entries
-                    .get(&id)
-                    .is_some_and(|entry| entry.state.is_active())
-                {
-                    continue;
+                if let Some(entry) = entries.get(&id) {
+                    if entry.state.is_active() {
+                        continue;
+                    }
+                    // A person has answered the question an agent has run into.
+                    wishes.launch_mode = launch_mode.or(entry.wishes.launch_mode);
                 }
-                let entry = Entry {
-                    state: SessionState::Queued,
-                    wishes: wishes.clone(),
-                    record: None,
-                    network: None,
-                };
-                entries.insert(id, entry);
+                entries.insert(id, Entry::new(SessionState::Queued, wishes.clone()));
             }
             self.see_to_the_end(id, move |this| async move { this.open(id, &wishes).await });
         }
         self.tell();
-        Ok(())
+        if let Some(wait_s) = wait_s {
+            let patience = Duration::from_secs(wait_s.min(LONGEST_WAIT_S).into());
+            let opening = self.wait_while(&ids, SessionState::is_opening);
+            // Whoever waits hears how far they are, whatever that is.
+            let _ = tokio::time::timeout(patience, opening).await;
+        }
+        let mut sessions = self.list();
+        sessions.retain(|session| ids.contains(&session.profile_id));
+        Ok(sessions)
+    }
+
+    /// The pages of an open profile, for whoever sends a command to them.
+    pub fn pages(
+        &self,
+        id: ProfileId,
+        caller: &Caller,
+    ) -> Result<Task<impl Fn() + Clone + Send + 'static>, PagesError> {
+        let pages = {
+            let entries = self.entries();
+            let entry = entries.get(&id).ok_or(PagesError::NotOpen)?;
+            match (&entry.state, &entry.pages) {
+                (SessionState::Running { .. }, Some(pages)) => Arc::clone(pages),
+                (SessionState::Running { .. }, None) => return Err(PagesError::NotManaged),
+                (SessionState::Failed(_), _) => return Err(PagesError::NotOpen),
+                _ => return Err(PagesError::NotYet),
+            }
+        };
+        let this = self.clone();
+        Ok(Task {
+            pages,
+            worker: Worker::of(caller),
+            changed: move || this.tell(),
+        })
+    }
+
+    /// The person takes a profile from agents or gives it back.
+    pub fn take_pages(&self, id: ProfileId, is_taken: bool) -> Result<Ack, PagesError> {
+        let task = self.pages(id, &Caller::Ui)?;
+        if is_taken {
+            task.pages.take(None);
+        } else {
+            task.pages.give_back();
+        }
+        self.tell();
+        Ok(Ack {})
+    }
+
+    /// An agent, or all of them, may not work any more. Its browsers stay as they are.
+    pub fn dismiss_agents(&self, key: Option<&str>) {
+        let pages: Vec<_> = self
+            .entries()
+            .values()
+            .filter_map(|entry| entry.pages.clone())
+            .collect();
+        for pages in pages {
+            pages.dismiss(key);
+        }
+        self.tell();
     }
 
     pub fn stop(&self, ids: &[ProfileId], force: bool) {
@@ -208,8 +287,12 @@ impl SessionsService {
         let settings = self.inner.parts.settings.view().await;
         let mut ids: Vec<ProfileId> = self.entries().keys().copied().collect();
         if settings.file.app.keep_browsers_on_exit {
-            let sealed = self.with_password().await;
-            ids.retain(|id| sealed.contains(id));
+            let mut closed = self.with_password().await;
+            // They end with their channel.
+            let entries = self.entries();
+            let managed = entries.iter().filter(|(_, entry)| entry.pages.is_some());
+            closed.extend(managed.map(|(id, _)| *id));
+            ids.retain(|id| closed.contains(id));
         }
         for force in [false, true] {
             self.stop(&ids, force);
@@ -245,13 +328,12 @@ impl SessionsService {
             let (id, wishes) = (record.profile_id, Wishes::default());
             let entrance = record.entrance;
             tracing::info!(profile = %id, "a browser has outlived the program");
+            let state = SessionState::Running {
+                since: record.since,
+            };
             let entry = Entry {
-                state: SessionState::Running {
-                    since: record.since,
-                },
-                wishes: wishes.clone(),
                 record: Some(record),
-                network: None,
+                ..Entry::new(state, wishes.clone())
             };
             self.entries().insert(id, entry);
             let browser = Browser::found(process);
@@ -300,7 +382,7 @@ impl SessionsService {
         let limits = self.inner.parts.settings.view().await.file.limits;
         let slots = || async { Semaphore::new(limits.parallel_launches as usize) };
         let slots = self.inner.slots.get_or_init(slots).await;
-        let (browser, entrance, place) = {
+        let (browser, entrance, place, pages) = {
             let _slot = tokio::select! {
                 slot = slots.acquire() => slot,
                 () = wishes.close.cancelled() => return Ok(()),
@@ -329,14 +411,46 @@ impl SessionsService {
             self.connect(id, &entrance);
             let place = start.surroundings.place.clone();
             let parts = &self.inner.parts;
-            let prepared = parts.prepare(start, parts.folders.path(id), &entrance, false);
+            let mode = wishes.launch_mode.unwrap_or(start.card.launch_mode);
+            let hands = match mode {
+                LaunchMode::Normal => Hands::Person,
+                LaunchMode::Managed => Hands::Both,
+            };
+            let language = language(&start.identity.machine);
+            let prepared = parts.prepare(start, parts.folders.path(id), &entrance, hands);
             let (spec, patience) = prepared.await?;
             parts.seals.touched(id);
-            let child = spawn(spec, true).await.map_err(|e| start_problem(id, &e))?;
+            let started = match hands {
+                Hands::Person => spawn(spec, true).await.map(|child| (child, None)),
+                _ => spawn_with_channel(spec)
+                    .await
+                    .map(|(child, channel)| (child, Some(channel))),
+            };
+            let (child, channel) = started.map_err(|e| start_problem(id, &e))?;
             let (browser, refused) = Browser::started(child);
             entrance.hold(browser.identity());
-            match until_open(&browser, refused, patience, wishes).await {
-                Ok(true) => (browser, entrance, place),
+            let opens = async {
+                let opens = until_open(&browser, refused, patience, wishes);
+                let Some(channel) = channel else {
+                    return opens.await.map(|is_open| is_open.then_some(None));
+                };
+                // It may open its window only after it has been spoken to.
+                let speaks = tokio::spawn(Pages::connect(channel, language));
+                let opened = opens.await;
+                if !matches!(opened, Ok(true)) {
+                    speaks.abort();
+                    return opened.map(|_| None);
+                }
+                match speaks.await {
+                    Ok(Ok(pages)) => Ok(Some(Some(Arc::new(pages)))),
+                    silent => {
+                        tracing::warn!(profile = %id, ?silent, "a browser does not listen");
+                        Err(LaunchProblem::Silent)
+                    }
+                }
+            };
+            match opens.await {
+                Ok(Some(pages)) => (browser, entrance, place, pages),
                 // Without a window there is nothing a person could lose.
                 other => {
                     browser.end();
@@ -347,6 +461,7 @@ impl SessionsService {
         };
         let since = self.inner.parts.clock.now_ms();
         if let Some(entry) = self.entries().get_mut(&id) {
+            entry.pages = pages;
             entry.state = SessionState::Running { since };
             entry.record = Some(SessionRecord {
                 profile_id: id,
@@ -476,6 +591,7 @@ impl SessionsService {
                         entry.state = SessionState::Failed(problem);
                         entry.record = None;
                         entry.network = None;
+                        entry.pages = None;
                     }
                 }
             }
@@ -547,6 +663,14 @@ impl SessionsService {
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a browser speaks through a channel.
+fn language(machine: &Machine) -> Language {
+    match machine {
+        Machine::AliasMode { .. } => Language::Cdp,
+        Machine::Camoucat { .. } => Language::Juggler,
     }
 }
 

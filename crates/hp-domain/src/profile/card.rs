@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{GroupName, LaunchMode, LaunchOptions, Note, ProfileName, StageName, Tag};
@@ -12,7 +13,9 @@ pub const MAX_STAGES: usize = 20;
 
 /// An engine by the name it has in the index of versions (02 §3.1). A new engine is a new
 /// value, not a new type.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(into = "String", try_from = "String")]
 pub struct EngineId(Cow<'static, str>);
 
@@ -61,7 +64,7 @@ impl TryFrom<String> for EngineId {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ProfileKind {
     #[default]
@@ -71,7 +74,7 @@ pub enum ProfileKind {
 }
 
 /// The colours of groups and stages (07 §16.5).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LabelColor {
     #[default]
@@ -118,7 +121,7 @@ impl LabelColor {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Group {
     pub id: GroupId,
     pub name: GroupName,
@@ -126,7 +129,7 @@ pub struct Group {
 }
 
 /// A stage in the life of an account, such as "Warming up" (07 §3.17).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Stage {
     pub id: StageId,
     pub name: StageName,
@@ -134,7 +137,7 @@ pub struct Stage {
 }
 
 /// Everything stored about a profile except its fingerprint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileCard {
     pub id: ProfileId,
     pub name: ProfileName,
@@ -166,7 +169,7 @@ pub struct ProfileCard {
 }
 
 /// What can be told of a profile with a password without it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Seal {
     /// The password has not been given since the program was started. Of the card only the
     /// name, the group and the times are true then.
@@ -225,7 +228,7 @@ impl ProfileCard {
 }
 
 /// What a profile is doing, as far as search and sorting care.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RunState {
     Error,

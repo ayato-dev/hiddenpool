@@ -12,6 +12,8 @@ mod extensions;
 #[cfg(windows)]
 mod network;
 mod operations;
+#[cfg(windows)]
+mod pages;
 mod places;
 mod profiles;
 mod request_cache;

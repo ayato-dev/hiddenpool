@@ -9,7 +9,7 @@ use hp_domain::profile::Startup;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Value, json};
 
-use super::{Launch, files, is_unwanted};
+use super::{Hands, Launch, files, is_unwanted};
 
 /// The browser refuses a site without asking.
 const BLOCK: u8 = 2;
@@ -152,10 +152,14 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         args.push(folders);
     }
     let mut add = |arg: String| args.push(arg.into());
-    if launch.is_driven {
+    if launch.hands.has_channel() {
+        add("--remote-debugging-pipe".to_owned());
+        // A page behind another window would fall asleep under the hand of an agent.
+        add("--disable-backgrounding-occluded-windows".to_owned());
+    }
+    if launch.hands == Hands::Ours {
         // Beside every screen from the beginning. The last position wins.
         add("--window-position=-32000,-32000".to_owned());
-        add("--remote-debugging-pipe".to_owned());
     }
     if launch.options.startup == Startup::RestoreLast {
         add("--restore-last-session".to_owned());

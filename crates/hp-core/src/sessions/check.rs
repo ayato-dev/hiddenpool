@@ -7,17 +7,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use hp_automation::{DriveError, Driver, Language};
+use hp_automation::{DriveError, Driver};
 use hp_domain::ProfileId;
 use hp_domain::command::Ack;
 use hp_domain::command::fingerprints::Checking;
 use hp_domain::event::CoreEvent;
-use hp_domain::identity::{Identity, Machine, SelfCheck};
+use hp_domain::identity::{Identity, SelfCheck};
 use hp_domain::session::LaunchProblem;
+use hp_engines::Hands;
 use hp_platform::process::spawn_with_channel;
 use serde_json::Value;
 
-use super::{Browser, CLOSES_IN, LOOK_EVERY, SessionsService, Wishes, start_problem};
+use super::{Browser, CLOSES_IN, LOOK_EVERY, SessionsService, Wishes, language, start_problem};
 use crate::error::CoreError;
 
 /// The first start of a browser reads fonts and builds caches.
@@ -110,18 +111,16 @@ impl SessionsService {
             )
             .await?;
         let folder = Folder(parts.folders.temporary());
-        let prepared = parts.prepare(ready, folder.0.clone(), &entrance, true);
+        let prepared = parts.prepare(ready, folder.0.clone(), &entrance, Hands::Ours);
         let (spec, _) = prepared.await?;
         let started = spawn_with_channel(spec).await;
         let (child, channel) = started.map_err(|error| start_problem(id, &error))?;
         let (browser, refused) = Browser::started(child);
         entrance.hold(browser.identity());
-        let language = match stranger.identity.machine {
-            Machine::AliasMode { .. } => Language::Cdp,
-            Machine::Camoucat { .. } => Language::Juggler,
-        };
+        let language = language(&stranger.identity.machine);
         let work = async {
-            let driver = Driver::connect(channel, language, SPEAKS_IN).await?;
+            // Nobody looks at how its mouse moves.
+            let driver = Driver::connect(channel, language, [0; 32], SPEAKS_IN).await?;
             work(driver).await
         };
         let done = tokio::select! {
@@ -156,7 +155,7 @@ pub struct Stranger {
 }
 
 async fn look(driver: Driver) -> Result<Value, DriveError> {
-    let page = driver.page().await?;
+    let page = driver.open().await?;
     page.go_nowhere().await?;
     let script = hp_fingerprint::probe(STUN);
     let seen = page.evaluate(&script, ANSWERS_IN).await?;

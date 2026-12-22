@@ -14,6 +14,8 @@ use hp_engines::PackagesError;
 use hp_platform::PlatformError;
 use hp_store::StoreError;
 
+use crate::pages::PagesError;
+
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     #[error("the core needs a running tokio runtime")]
@@ -155,6 +157,16 @@ impl HasErrorCode for CoreError {
             _ => None,
         }
     }
+}
+
+/// The answer to a command for a page. The cause goes to the caller only: it may name what is
+/// on the page, and the log keeps nothing of that.
+pub(crate) fn page_error(error: &PagesError) -> CommandError {
+    let code = error.code();
+    let detail = error.to_string();
+    let told = CommandError::new(code, [("detail", detail.as_str())]);
+    tracing::info!(error_id = %told.error_id, %code, "a page did not do what was wanted");
+    told
 }
 
 /// Turns an internal failure into the error the caller sees. The cause goes to the log next to

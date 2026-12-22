@@ -15,11 +15,11 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use base64::Engine as _;
 use common::{TestCore, core_with_real_browsers, ui_env};
 use hp_automation::{DriveError, Driver};
 use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::page::Stage;
 use serde_json::{Value, json};
 
 /// A name for the files, the address and how long the site thinks, in seconds.
@@ -55,9 +55,9 @@ async fn ask(core: &TestCore, name: &str, params: Value) -> Value {
 
 async fn visit(driver: &Driver, folder: &Path, site: (&str, &str, u64)) -> Result<(), DriveError> {
     let (name, address, thinks) = site;
-    let page = driver.page().await?;
+    let page = driver.open().await?;
     // Some sites load something for ever.
-    match page.go(address, LOADS_IN).await {
+    match page.go(address, Stage::Loaded, LOADS_IN).await {
         Ok(()) | Err(DriveError::Silent(_)) => {}
         Err(problem) => return Err(problem),
     }
@@ -65,9 +65,8 @@ async fn visit(driver: &Driver, folder: &Path, site: (&str, &str, u64)) -> Resul
     let text = page.evaluate("document.body.innerText", ANSWERS_IN).await?;
     let text = text.as_str().unwrap_or_default();
     std::fs::write(folder.join(format!("{name}.txt")), text).unwrap();
-    let picture = page.picture().await?;
-    let picture = base64::engine::general_purpose::STANDARD.decode(picture);
-    std::fs::write(folder.join(format!("{name}.png")), picture.unwrap()).unwrap();
+    let picture = page.picture(u32::MAX).await?;
+    std::fs::write(folder.join(format!("{name}.jpg")), picture).unwrap();
     Ok(())
 }
 

@@ -5,6 +5,7 @@ use std::net::IpAddr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::host::Host;
@@ -16,7 +17,7 @@ use crate::route::{Line, Listed, Protocol, Way, parse_config, parse_list};
 pub const USUAL_HOURS: u32 = 24;
 const HOURS: std::ops::RangeInclusive<u32> = 1..=168;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionCard {
     pub id: SubscriptionId,
     pub name: RouteName,
@@ -40,7 +41,7 @@ pub struct SubscriptionCard {
 }
 
 /// What the provider tells about the plan of the person.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<u64>,
@@ -51,7 +52,9 @@ pub struct Usage {
     pub ends_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
 #[serde(tag = "problem", rename_all = "snake_case")]
 pub enum FetchProblem {
     #[error("this is not the address of a subscription")]

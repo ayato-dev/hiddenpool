@@ -1,5 +1,6 @@
 //! Commands of proxies (06 §7.5). Passwords only go in: no answer has one.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::profiles::{Changed, ProfilesOutput};
@@ -31,10 +32,10 @@ macro_rules! request {
 }
 
 /// Every route with the direct one, in no particular order.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteList {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteListOutput {
     pub items: Vec<RouteCard>,
     /// `false`: the key to the passwords is gone, and `vault_reset` is the only way on.
@@ -50,7 +51,7 @@ pub struct RouteListOutput {
 
 request!(RouteList, "route_list", READ, RouteListOutput);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteGet {
     pub route_id: RouteId,
 }
@@ -58,7 +59,7 @@ pub struct RouteGet {
 request!(RouteGet, "route_get", READ, RouteCard);
 
 /// Adds a proxy or a chain of saved ones.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteCreate {
     /// Without it a proxy is called after its address.
     #[serde(default)]
@@ -72,7 +73,7 @@ pub struct RouteCreate {
 request!(RouteCreate, "route_create", WRITE, RouteCard);
 
 /// What to change; a missing field stays as it is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteUpdate {
     pub route_id: RouteId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,7 +88,7 @@ pub struct RouteUpdate {
 // An open profile keeps the old proxy until it is opened again.
 request!(RouteUpdate, "route_update", DANGER, RouteCard);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteDelete {
     pub route_ids: Vec<RouteId>,
     /// Where the profiles of these routes go. Without it a route in use is not removed.
@@ -99,7 +100,7 @@ request!(RouteDelete, "route_delete", DANGER, Changed);
 
 /// Adds the proxies and the servers of a list, one a line, or the VPN of a `.conf` file. With `dry_run` only
 /// tells what is in it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteImport {
     pub text: Password,
     /// The protocol of the lines without one. Missing: the first check finds it out.
@@ -116,7 +117,7 @@ pub struct RouteImport {
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Reading {
     /// `host:port:login:password`.
@@ -125,13 +126,13 @@ pub enum Reading {
     LoginFirst,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteImportOutput {
     /// Every line that is not empty and not a comment.
     pub lines: Vec<ImportedLine>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ImportedLine {
     /// The number of the line in the list, from one.
     pub line: usize,
@@ -139,7 +140,7 @@ pub struct ImportedLine {
     pub result: LineResult,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum LineResult {
     /// `route_id` is there after the import.
@@ -171,7 +172,7 @@ pub enum LineResult {
 request!(RouteImport, "route_import", WRITE, RouteImportOutput);
 
 /// Checks routes a few at a time. Answers at once; `route_list` tells the results.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteCheck {
     pub route_ids: Vec<RouteId>,
 }
@@ -180,7 +181,7 @@ request!(RouteCheck, "route_check", READ, Ack);
 
 /// Gives routes to profiles: one to each in turn, from the beginning again when there are
 /// fewer routes. Answers with the profiles as they were before.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteDistribute {
     pub profile_ids: Vec<ProfileId>,
     pub route_ids: Vec<RouteId>,
@@ -190,14 +191,14 @@ request!(RouteDistribute, "route_distribute", WRITE, ProfilesOutput);
 
 /// A proxy as a link for another program. The password only when it is asked for, and only
 /// for the interface.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteLink {
     pub route_id: RouteId,
     #[serde(default)]
     pub with_password: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Link {
     pub link: String,
 }
@@ -213,7 +214,7 @@ request!(
 );
 
 /// Forgets all passwords, for when the key to them is gone. The proxies stay.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VaultReset {}
 
 request!(VaultReset, "vault_reset", DANGER, Ack);

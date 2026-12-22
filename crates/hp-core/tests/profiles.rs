@@ -238,3 +238,37 @@ async fn a_copy_has_a_fingerprint_of_its_own_for_its_own_browser() {
     assert_eq!(old["identity"]["machine"]["engine"], "aliasmode");
     assert_eq!(new["identity"]["machine"]["engine"], "camoucat");
 }
+
+#[tokio::test]
+async fn a_browser_that_profiles_need_is_not_deleted() {
+    let core = test_core().await;
+    let versions = ask(&core, "engine_list", json!({})).await.unwrap();
+    assert_eq!(versions.as_array().unwrap().len(), 2);
+    assert_eq!(versions[0]["engine"], "aliasmode");
+    assert_eq!(versions[0]["state"], "available");
+    assert_eq!(versions[0]["profiles"], 0);
+
+    let cards = create(&core, "Shop", 2).await;
+    ask(
+        &core,
+        "profile_trash",
+        json!({ "profile_ids": [cards[0].id] }),
+    )
+    .await
+    .unwrap();
+    let versions = ask(&core, "engine_list", json!({})).await.unwrap();
+    // The one in the bin may come back.
+    assert_eq!(versions[0]["profiles"], 2);
+    let version = |engine: &str, version: &str| json!({ "engine": engine, "version": version });
+    for (request, code) in [
+        (version("aliasmode", "159.0"), ErrorCode::EngineInUse),
+        (version("camoucat", "158.0"), ErrorCode::EngineNotInstalled),
+    ] {
+        let refused = ask(&core, "engine_remove", request).await.unwrap_err();
+        assert_eq!(refused.code, code);
+    }
+    let unknown = ask(&core, "engine_install", version("camoucat", "1"))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.message.args["reason"], "engine_unknown");
+}

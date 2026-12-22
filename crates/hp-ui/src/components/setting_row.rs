@@ -3,7 +3,7 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled as _, Window,
-    div, px,
+    div, px, relative,
 };
 
 use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
@@ -24,6 +24,8 @@ pub struct SettingRow {
     icon: Icon,
     title: SharedString,
     note: Option<Note>,
+    /// How far something that takes time is, from 0 to 1.
+    progress: Option<f32>,
     control: Vec<AnyElement>,
 }
 
@@ -33,6 +35,7 @@ impl SettingRow {
             icon,
             title: title.into(),
             note: None,
+            progress: None,
             control: Vec::new(),
         }
     }
@@ -40,6 +43,12 @@ impl SettingRow {
     #[must_use]
     pub fn note(mut self, note: Option<Note>) -> Self {
         self.note = note;
+        self
+    }
+
+    #[must_use]
+    pub fn progress(mut self, progress: Option<f32>) -> Self {
+        self.progress = progress;
         self
     }
 }
@@ -60,6 +69,7 @@ impl RenderOnce for SettingRow {
             Note::Problem(text) => (text, t.signal.fg, TextRole::Small),
         });
         div()
+            .relative()
             .flex()
             .min_h(metrics::ROW)
             .border_b_1()
@@ -92,5 +102,14 @@ impl RenderOnce for SettingRow {
                     ),
             )
             .children(self.control)
+            .children(self.progress.map(|progress| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .h(metrics::PROGRESS)
+                    .w(relative(progress))
+                    .bg(t.accent.fill)
+            }))
     }
 }

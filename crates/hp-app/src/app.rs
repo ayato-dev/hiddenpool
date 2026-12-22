@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use hp_core::{
-    AppEnv, ControlServer, Core, CoreDeps, EngineCatalogue, FileSettingsLoad, SettingsService,
+    AppEnv, ControlServer, Core, CoreDeps, EngineIndex, FileSettingsLoad, SettingsService,
     load_file_settings,
 };
 use hp_domain::command::{Caller, CommandBus as _};
 use hp_domain::event::CoreEvent;
-use hp_domain::profile::{EngineId, LabelColor, StageName};
+use hp_domain::profile::{LabelColor, StageName};
 use hp_domain::settings::{FileSettings, Language};
 use hp_domain::{Clock, SystemClock};
 use hp_ipc::RpcClient;
@@ -216,7 +216,7 @@ pub(crate) async fn start_core(
         clock,
         settings,
         env,
-        engines(),
+        EngineIndex::embedded().context("the list of browsers is damaged")?,
         hp_platform::os::computer,
     ))
     .context("cannot start the core")?;
@@ -258,14 +258,6 @@ fn default_stages(locale: Locale) -> anyhow::Result<Vec<(StageName, LabelColor)>
     .into_iter()
     .map(|(key, color)| Ok((StageName::new(&locale.text(key))?, color)))
     .collect()
-}
-
-/// The versions new profiles get.
-fn engines() -> EngineCatalogue {
-    EngineCatalogue::new([
-        (EngineId::ALIASMODE, "159.0.8154.34-aliasmode.1".to_owned()),
-        (EngineId::CAMOUCAT, "159.0-beta.43".to_owned()),
-    ])
 }
 
 /// Step 10: the interface, until the core has shut down.

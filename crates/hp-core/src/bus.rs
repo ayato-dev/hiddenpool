@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use hp_domain::Clock;
 use hp_domain::command::app::{AppAutostartSet, AppQuit};
+use hp_domain::command::engines::{
+    EngineCancel, EngineCheck, EngineInstall, EnginePause, EngineRemove,
+};
 use hp_domain::command::profiles::{
     Changed, GroupCreate, ProfilesOutput, StageCreate, StageDelete, TagRename,
 };
@@ -23,6 +26,7 @@ use hp_domain::command::{
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
+use hp_engines::{EngineIndex, Packages};
 use hp_store::StoreError;
 use serde::Serialize;
 use serde_json::json;
@@ -30,9 +34,10 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use crate::app_env::AppEnv;
+use crate::engines::EnginesService;
 use crate::error::{CoreError, command_error};
 use crate::operations::{OperationRegistry, WaitError};
-use crate::profiles::{EngineCatalogue, ProfileFolders, ProfilesService, ReadComputer};
+use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
 use crate::settings::SettingsService;
 
@@ -86,7 +91,7 @@ pub struct CoreDeps {
     pub clock: Arc<dyn Clock>,
     pub settings: SettingsService,
     pub env: AppEnv,
-    pub catalogue: EngineCatalogue,
+    pub index: EngineIndex,
     pub computer: ReadComputer,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
@@ -105,7 +110,7 @@ impl CoreDeps {
         clock: Arc<dyn Clock>,
         settings: SettingsService,
         env: AppEnv,
-        catalogue: EngineCatalogue,
+        index: EngineIndex,
         computer: ReadComputer,
     ) -> Self {
         Self {
@@ -113,7 +118,7 @@ impl CoreDeps {
             clock,
             settings,
             env,
-            catalogue,
+            index,
             computer,
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
@@ -166,6 +171,7 @@ struct Inner {
     store: hp_store::Store,
     settings: SettingsService,
     profiles: ProfilesService,
+    engines: EnginesService,
     env: Arc<AppEnv>,
     registry: OperationRegistry,
     shutdown: ShutdownSignal,
@@ -304,11 +310,25 @@ impl Core {
             deps.store.clone(),
             deps.clock,
             ProfileFolders::new(deps.env.roots.profiles.clone()),
-            deps.catalogue,
+            deps.index.clone(),
             deps.computer,
         );
+        let news = events.clone();
+        let packages = Packages::new(
+            deps.index,
+            deps.env.roots.components.join("engines"),
+            deps.env.roots.data.join("downloads"),
+            move || {
+                // No subscriber is not an error: events are for whoever listens.
+                let _ = news.send(CoreEvent::EnginesChanged);
+            },
+        )
+        .map_err(|e| CoreError::Downloads(e.to_string()))?;
+        let leftovers = packages.clone();
+        tokio::task::spawn_blocking(move || leftovers.tidy());
         let core = Self {
             inner: Arc::new(Inner {
+                engines: EnginesService::new(deps.store.clone(), packages),
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -420,6 +440,7 @@ impl Core {
         }
         let store = &self.inner.store;
         let profiles = &self.inner.profiles;
+        let engines = &self.inner.engines;
         match command {
             Command::SystemStatus(_) => self.system_status().await,
             Command::SystemSnapshot(_) => self.system_snapshot().await,
@@ -499,6 +520,27 @@ impl Core {
             }
             Command::FingerprintRestore(request) => {
                 self.change(profiles.restore_fingerprint(request)).await
+            }
+            Command::EngineList(_) => answer(engines.list()).await,
+            Command::EngineInstall(EngineInstall { engine, version }) => {
+                let begun = engines.packages.install(&engine, &version);
+                answer(async { begun.map(|()| Ack {}).map_err(CoreError::from) }).await
+            }
+            Command::EnginePause(EnginePause { engine, version }) => {
+                engines.packages.pause(&engine, &version);
+                done(&Ack {})
+            }
+            Command::EngineCancel(EngineCancel { engine, version }) => {
+                engines.packages.cancel(&engine, &version);
+                done(&Ack {})
+            }
+            Command::EngineCheck(EngineCheck { engine, version }) => {
+                let begun = engines.packages.check(&engine, &version);
+                answer(async { begun.map(|()| Ack {}).map_err(CoreError::from) }).await
+            }
+            Command::EngineRemove(EngineRemove { engine, version }) => {
+                let removed = engines.remove(engine, version);
+                answer(async { removed.await.map(|()| Ack {}) }).await
             }
             Command::TrashEmpty(_) => self.change(profiles.empty_trash()).await,
             Command::GroupCreate(GroupCreate { name, color }) => {

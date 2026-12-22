@@ -6,6 +6,7 @@ mod appearance;
 mod close_question;
 mod confirm;
 mod core_link;
+mod engines;
 mod format;
 mod i18n;
 mod palette;
@@ -38,6 +39,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::ui::core_link::CoreLink;
+use crate::ui::engines::EnginesStore;
 use crate::ui::profiles::ProfilesStore;
 use crate::ui::section::Section;
 use crate::ui::settings_screen::Part;
@@ -85,6 +87,7 @@ struct Ui {
     core: CoreLink,
     settings: Entity<SettingsStore>,
     profiles: Entity<ProfilesStore>,
+    engines: Entity<EnginesStore>,
     /// The section on screen. It outlives the window, which is closed while the program works
     /// next to the clock.
     section: Entity<Section>,
@@ -135,10 +138,12 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     let core = CoreLink::new(start.runtime, start.core, start.shutdown);
     let settings = cx.new(|_| SettingsStore::new(core.clone(), start.settings));
     let profiles = cx.new(|cx| ProfilesStore::new(core.clone(), cx));
+    let engines = cx.new(|cx| EnginesStore::new(core.clone(), cx));
     let ui = Ui {
         core,
         settings,
         profiles,
+        engines,
         section: cx.new(|_| Section::Profiles),
         settings_part: cx.new(|_| Part::Look),
         fingerprint_open: cx.new(|_| false),

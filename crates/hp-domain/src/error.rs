@@ -24,6 +24,9 @@ pub enum ErrorCode {
     ProfileInTrash,
     GroupNotFound,
     StageNotFound,
+    EngineNotInstalled,
+    /// A version of a browser that profiles or a running program need.
+    EngineInUse,
     Internal,
 }
 
@@ -45,6 +48,8 @@ impl ErrorCode {
             Self::ProfileInTrash => "PROFILE_IN_TRASH",
             Self::GroupNotFound => "GROUP_NOT_FOUND",
             Self::StageNotFound => "STAGE_NOT_FOUND",
+            Self::EngineNotInstalled => "ENGINE_NOT_INSTALLED",
+            Self::EngineInUse => "ENGINE_IN_USE",
             Self::Internal => "INTERNAL",
         }
     }

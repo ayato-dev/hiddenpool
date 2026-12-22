@@ -4,6 +4,7 @@ mod app_env;
 mod bus;
 #[cfg(windows)]
 pub mod control_server;
+mod engines;
 mod error;
 mod operations;
 mod profiles;
@@ -17,7 +18,8 @@ pub use bus::{Core, CoreDeps, ShutdownSignal, quit};
 #[cfg(windows)]
 pub use control_server::{ActivateHandler, ControlServer};
 pub use error::CoreError;
+pub use hp_engines::EngineIndex;
 pub use operations::{OperationRegistry, WaitError};
-pub use profiles::{EngineCatalogue, ReadComputer};
+pub use profiles::ReadComputer;
 pub use request_cache::{CacheKey, RequestCache};
 pub use settings::{FileSettingsLoad, SettingsService, load_file_settings, save_file_settings};

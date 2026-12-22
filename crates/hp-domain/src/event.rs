@@ -64,4 +64,6 @@ pub enum CoreEvent {
     ProfilesChanged {
         revision: u64,
     },
+    /// A version of a browser is in another state, or its download went on.
+    EnginesChanged,
 }

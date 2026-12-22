@@ -32,6 +32,18 @@ pub fn utc_offset_ms(unix_ms: i64) -> i64 {
     0
 }
 
+/// Bytes this person may still write to the disk of `path`, which need not exist yet.
+#[must_use]
+pub fn free_space(path: &std::path::Path) -> Option<u64> {
+    let existing = path.ancestors().find(|path| path.is_dir())?;
+    #[cfg(windows)]
+    return crate::sys::windows::free_space(existing)
+        .inspect_err(|e| tracing::warn!(error = %e, "cannot read the free space"))
+        .ok();
+    #[cfg(not(windows))]
+    None
+}
+
 /// Reads this computer for a fingerprint. Takes some milliseconds: there may be a thousand
 /// fonts.
 #[must_use]

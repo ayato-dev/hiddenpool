@@ -19,7 +19,7 @@ use ::windows::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
     TokenUser,
 };
-use ::windows::Win32::Storage::FileSystem::GetDriveTypeW;
+use ::windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
 use ::windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use ::windows::core::{PCWSTR, PWSTR};
 
@@ -33,6 +33,16 @@ pub(crate) fn os_error(call: &'static str, error: &::windows::core::Error) -> Pl
         call,
         message: error.to_string(),
     }
+}
+
+/// `folder` must exist.
+pub fn free_space(folder: &Path) -> Result<u64, PlatformError> {
+    let folder = wide_os(folder.as_os_str());
+    let mut free = 0;
+    // SAFETY: the path is NUL-terminated and outlives the call; `free` is writable.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(folder.as_ptr()), Some(&raw mut free), None, None) }
+        .map_err(|e| os_error("GetDiskFreeSpaceExW", &e))?;
+    Ok(free)
 }
 
 fn wide(text: &str) -> Vec<u16> {

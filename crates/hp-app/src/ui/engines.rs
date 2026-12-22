@@ -1,0 +1,414 @@
+//! The section "Browsers" (07 §6): which versions there are, and getting them.
+
+use gpui_kit::{
+    AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div,
+};
+use hp_domain::command::engines::{
+    EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
+};
+use hp_domain::command::{Command, Request};
+use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
+use hp_domain::profile::EngineId;
+use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::icon_cell::IconCell;
+use hp_ui::components::menu::{Entries, MenuCell, MenuEntry};
+use hp_ui::components::setting_row::{Note, SettingRow};
+use hp_ui::components::toast::{self, ToastKind};
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+
+use super::confirm::{self, Question};
+use super::core_link::CoreLink;
+use super::{Ui, i18n, window};
+
+/// The versions as the core has them. Lives as long as the program.
+pub struct EnginesStore {
+    core: CoreLink,
+    versions: Vec<EngineVersion>,
+    /// A read is on its way.
+    busy: bool,
+    /// Something changed after the read on its way had begun.
+    again: bool,
+}
+
+/// Work with a version came to a good end; the key of what to say.
+pub struct Finished {
+    name: SharedString,
+    key: &'static str,
+}
+
+impl EventEmitter<Finished> for EnginesStore {}
+
+impl EnginesStore {
+    pub fn new(core: CoreLink, cx: &mut Context<Self>) -> Self {
+        let mut store = Self {
+            core,
+            versions: Vec::new(),
+            busy: false,
+            again: false,
+        };
+        store.refresh(cx);
+        store
+    }
+
+    /// Reads everything again; calls during a read become one more read after it.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.again = true;
+            return;
+        }
+        self.busy = true;
+        let answer = self.core.call(EngineList {});
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            // The store lives as long as the program; there is nobody to tell after its end.
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match answer {
+                    Ok(versions) => this.take(versions, cx),
+                    Err(error) => tracing::error!(%error, "cannot read the browsers"),
+                }
+                if std::mem::take(&mut this.again) {
+                    this.refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn take(&mut self, versions: Vec<EngineVersion>, cx: &mut Context<Self>) {
+        for new in &versions {
+            let old = self
+                .versions
+                .iter()
+                .find(|old| old.engine == new.engine && old.version == new.version);
+            let key = match (old.map(|old| old.state), new.state) {
+                (Some(EngineState::Unpacking { .. }), EngineState::Installed) => "engines.ready",
+                (Some(EngineState::Checking), EngineState::Installed) => "engines.checked",
+                _ => continue,
+            };
+            cx.emit(Finished {
+                name: name(new),
+                key,
+            });
+        }
+        self.versions = versions;
+        cx.notify();
+    }
+}
+
+/// Shows every state there is, for pictures.
+#[cfg(feature = "test-support")]
+pub fn pretend(cx: &mut App) {
+    const MB: u64 = 1_000_000;
+    let states = [
+        EngineState::Installed,
+        EngineState::Downloading { done: 612 * MB },
+        EngineState::Paused { done: 97 * MB },
+        EngineState::Unpacking { done: 1900 * MB },
+        EngineState::Failed(InstallProblem::Network),
+        EngineState::Failed(InstallProblem::Damaged),
+        EngineState::Available,
+    ];
+    let store = Ui::global(cx).engines.clone();
+    store.update(cx, |store, cx| {
+        let known = store.versions.clone();
+        let versions = states.into_iter().enumerate().zip(known.iter().cycle());
+        store.versions = versions
+            .map(|((ix, state), known)| EngineVersion {
+                version: format!("{}-{ix}", known.version),
+                download_size: 1328 * MB,
+                installed_size: 2599 * MB,
+                profiles: ix * 7,
+                state,
+                ..known.clone()
+            })
+            .collect();
+        cx.notify();
+    });
+}
+
+/// `Camoucat 159`: the part of the version people know.
+fn name(version: &EngineVersion) -> SharedString {
+    let major = version
+        .browser_version
+        .split('.')
+        .next()
+        .unwrap_or_default();
+    format!("{} {major}", version.name).into()
+}
+
+/// Sends a request. The page follows by itself; only a refusal has to be told.
+fn send<R: Request + Into<Command>>(request: R, cx: &mut App) {
+    let answer = Ui::global(cx).core.call(request);
+    cx.spawn(async move |cx| {
+        if let Err(error) = answer.await {
+            cx.update(|cx| {
+                let text = window::explain(&error, cx);
+                window::tell_error(&text, cx);
+            });
+        }
+    })
+    .detach();
+}
+
+pub struct EnginesScreen {
+    store: Entity<EnginesStore>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl EnginesScreen {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store = Ui::global(cx).engines.clone();
+        Self {
+            _subscriptions: [
+                cx.observe(&store, |_, _, cx| cx.notify()),
+                cx.subscribe_in(&store, window, |_, _, done: &Finished, window, cx| {
+                    let text = i18n::text_with(done.key, "name", &done.name, cx);
+                    toast::show(ToastKind::Info, text, None, window, cx);
+                }),
+            ],
+            store,
+        }
+    }
+}
+
+fn install(version: &EngineVersion) -> EngineInstall {
+    EngineInstall {
+        engine: version.engine.clone(),
+        version: version.version.clone(),
+    }
+}
+
+/// Begins the first download. The archive of Camoucat needs a word before it.
+fn download(version: &EngineVersion, window: &mut Window, cx: &mut App) {
+    let request = install(version);
+    if version.engine != EngineId::CAMOUCAT {
+        send(request, cx);
+        return;
+    }
+    let size = i18n::file_size(version.installed_size, cx);
+    let question = Question {
+        title: i18n::text_with("engines.ask", "name", &name(version), cx),
+        text: i18n::text_with("engines.ask_fonts", "size", &size, cx),
+        yes: i18n::text("engines.ask_yes", cx),
+    };
+    let run = move |_: &mut Window, cx: &mut App| send(request.clone(), cx);
+    confirm::ask(question, run, window, cx);
+}
+
+fn ask_to_remove(version: &EngineVersion, window: &mut Window, cx: &mut App) {
+    let size = i18n::file_size(version.installed_size, cx);
+    let question = Question {
+        title: i18n::text_with("engines.remove_title", "name", &name(version), cx),
+        text: i18n::text_with("engines.remove_text", "size", &size, cx),
+        yes: i18n::text("engines.remove", cx),
+    };
+    let request = EngineRemove {
+        engine: version.engine.clone(),
+        version: version.version.clone(),
+    };
+    let run = move |_: &mut Window, cx: &mut App| send(request.clone(), cx);
+    confirm::ask(question, run, window, cx);
+}
+
+/// What can be done with an installed version.
+fn installed_entries(version: &EngineVersion) -> Entries {
+    let version = version.clone();
+    std::rc::Rc::new(move |cx| {
+        let (source, removed) = (version.source_url.clone(), version.clone());
+        let check = EngineCheck {
+            engine: version.engine.clone(),
+            version: version.version.clone(),
+        };
+        vec![
+            MenuEntry::item(i18n::text("engines.check", cx), move |_, cx| {
+                send(check.clone(), cx);
+            }),
+            MenuEntry::item(i18n::text("engines.source", cx), move |_, cx| {
+                cx.open_url(&source);
+            }),
+            MenuEntry::separator(),
+            MenuEntry::item(i18n::text("engines.remove", cx), move |window, cx| {
+                ask_to_remove(&removed, window, cx);
+            })
+            .danger()
+            .enabled(version.profiles == 0),
+        ]
+    })
+}
+
+fn explain(problem: InstallProblem, cx: &App) -> SharedString {
+    let key = match problem {
+        InstallProblem::Network => "engines.problem.network",
+        InstallProblem::Refused => "engines.problem.refused",
+        InstallProblem::WrongFile => "engines.problem.wrong_file",
+        InstallProblem::NoSpace { needed } => {
+            let size = i18n::file_size(needed, cx);
+            return i18n::text_with("engines.problem.no_space", "size", &size, cx);
+        }
+        InstallProblem::Disk => "engines.problem.disk",
+        InstallProblem::Damaged => "engines.problem.damaged",
+    };
+    i18n::text(key, cx)
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a bar on the screen has a few hundred pixels"
+)]
+fn share(done: u64, total: u64) -> f32 {
+    (done as f64 / total.max(1) as f64).min(1.) as f32
+}
+
+/// The second line of a version.
+fn note(version: &EngineVersion, cx: &App) -> Note {
+    let of_total = |key: &str, done: u64| {
+        let done = i18n::file_size(done, cx);
+        let total = i18n::file_size(version.download_size, cx);
+        let values = [("done", &*done), ("total", &*total)];
+        SharedString::from(i18n::locale(cx).fill(key, &values))
+    };
+    Note::Plain(match version.state {
+        EngineState::Available => {
+            i18n::text_with("engines.based_on", "browser", &version.based_on, cx)
+        }
+        EngineState::Queued => i18n::text("engines.queued", cx),
+        EngineState::Downloading { done } => of_total("engines.downloading", done),
+        EngineState::Paused { done } => of_total("engines.paused", done),
+        EngineState::Checking => i18n::text("engines.checking", cx),
+        EngineState::Unpacking { .. } => i18n::text("engines.unpacking", cx),
+        EngineState::Installed => {
+            let profiles = i18n::text_counted("engines.profiles", version.profiles, cx);
+            let size = i18n::file_size(version.installed_size, cx);
+            let values = [("profiles", &*profiles), ("size", &*size)];
+            i18n::locale(cx).fill("engines.installed", &values).into()
+        }
+        EngineState::Failed(problem) => return Note::Problem(explain(problem, cx)),
+    })
+}
+
+fn progress(version: &EngineVersion) -> Option<f32> {
+    match version.state {
+        EngineState::Downloading { done } | EngineState::Paused { done } => {
+            Some(share(done, version.download_size))
+        }
+        EngineState::Unpacking { done } => Some(share(done, version.installed_size)),
+        _ => None,
+    }
+}
+
+/// The cells at the end of a row, the main one first.
+fn controls(version: &EngineVersion, only_choice: bool, cx: &App) -> Vec<AnyElement> {
+    let id = |what: &str| SharedString::from(format!("{what}-{}", version.version));
+    let look = if only_choice {
+        ActionLook::Main
+    } else {
+        ActionLook::Quiet
+    };
+    let go_on = |key: &str| {
+        let request = install(version);
+        Action::new(id("install"), i18n::text(key, cx), look, move |_, cx| {
+            send(request.clone(), cx);
+        })
+        .into_any_element()
+    };
+    let cancel = || {
+        let request = EngineCancel {
+            engine: version.engine.clone(),
+            version: version.version.clone(),
+        };
+        let name = i18n::text("engines.cancel", cx);
+        IconCell::new(id("cancel"), Icon::Close, name, move |_, cx| {
+            send(request.clone(), cx);
+        })
+        .into_any_element()
+    };
+    match version.state {
+        EngineState::Available => {
+            let size = i18n::file_size(version.download_size, cx);
+            let label = i18n::text_with("engines.download", "size", &size, cx);
+            let version = version.clone();
+            let press = move |window: &mut Window, cx: &mut App| download(&version, window, cx);
+            vec![Action::new(id("download"), label, look, press).into_any_element()]
+        }
+        EngineState::Downloading { .. } => {
+            let request = EnginePause {
+                engine: version.engine.clone(),
+                version: version.version.clone(),
+            };
+            let label = i18n::text("engines.pause", cx);
+            let pause = Action::new(id("pause"), label, ActionLook::Quiet, move |_, cx| {
+                send(request.clone(), cx);
+            });
+            vec![pause.into_any_element(), cancel()]
+        }
+        EngineState::Queued => vec![cancel()],
+        EngineState::Paused { .. } => vec![go_on("engines.go_on"), cancel()],
+        EngineState::Failed(InstallProblem::Damaged) => vec![go_on("engines.repair")],
+        EngineState::Failed(_) => vec![go_on("engines.again"), cancel()],
+        EngineState::Checking | EngineState::Unpacking { .. } => Vec::new(),
+        EngineState::Installed => {
+            let name = i18n::text("engines.more", cx);
+            vec![
+                MenuCell::icon(id("more"), name, Icon::More, installed_entries(version))
+                    .size(metrics::SECTION_BAR, metrics::ROW)
+                    .into_any_element(),
+            ]
+        }
+    }
+}
+
+impl Render for EnginesScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let versions = self.store.read(cx).versions.clone();
+        // Nothing works without a browser, and nothing here is on its way yet.
+        let nothing_yet = !versions.is_empty()
+            && versions
+                .iter()
+                .all(|version| version.state == EngineState::Available);
+        let rows = versions.iter().enumerate().map(|(ix, version)| {
+            let cells = controls(version, nothing_yet && ix == 0, cx);
+            SettingRow::new(Icon::Globe, name(version))
+                .note(Some(note(version, cx)))
+                .progress(progress(version))
+                .children(cells.into_iter().map(|cell| {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .border_l_1()
+                        .border_color(t.line.cell)
+                        .child(cell)
+                }))
+        });
+        div()
+            .id("engines")
+            .size_full()
+            .overflow_y_scroll()
+            .children(nothing_yet.then(|| {
+                div()
+                    .px(metrics::CELL)
+                    .py(metrics::CELL)
+                    .border_b_1()
+                    .border_color(t.line.cell)
+                    .text_role(TextRole::Panel)
+                    .child(i18n::text("engines.none", cx))
+            }))
+            .children(rows)
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_share_stays_between_nothing_and_everything() {
+        assert!((share(50, 200) - 0.25).abs() < f32::EPSILON);
+        assert!((share(300, 200) - 1.).abs() < f32::EPSILON);
+        assert!(share(0, 0).abs() < f32::EPSILON);
+    }
+}

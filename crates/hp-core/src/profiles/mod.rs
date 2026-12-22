@@ -2,7 +2,7 @@
 
 mod folders;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,36 +17,13 @@ use hp_domain::profile::{
 };
 use hp_domain::query::{Now, ProfileQuery, Subject};
 use hp_domain::{Clock, ProfileId};
+use hp_engines::EngineIndex;
 use hp_store::Store;
 use tokio::sync::Mutex;
 
 use crate::error::CoreError;
 
 pub(crate) use folders::ProfileFolders;
-
-/// Engine versions new profiles are pinned to.
-#[derive(Debug, Clone, Default)]
-pub struct EngineCatalogue {
-    recommended: BTreeMap<EngineId, String>,
-}
-
-impl EngineCatalogue {
-    pub fn new(recommended: impl IntoIterator<Item = (EngineId, String)>) -> Self {
-        Self {
-            recommended: recommended.into_iter().collect(),
-        }
-    }
-
-    fn recommended(&self, engine: &EngineId) -> Result<String, CoreError> {
-        self.recommended
-            .get(engine)
-            .cloned()
-            .ok_or(CoreError::Invalid {
-                field: "engine",
-                reason: "engine_unknown",
-            })
-    }
-}
 
 /// Reads the computer the profiles run on; [`hp_platform::os::computer`] outside the tests.
 pub type ReadComputer = fn() -> Computer;
@@ -57,7 +34,7 @@ pub(crate) struct ProfilesService {
     store: Store,
     clock: Arc<dyn Clock>,
     folders: ProfileFolders,
-    catalogue: Arc<EngineCatalogue>,
+    index: EngineIndex,
     computer: ReadComputer,
     revision: Arc<AtomicU64>,
     /// Held while folders move in or out of `.purge`: tidying must not put back what a purge
@@ -70,18 +47,28 @@ impl ProfilesService {
         store: Store,
         clock: Arc<dyn Clock>,
         folders: ProfileFolders,
-        catalogue: EngineCatalogue,
+        index: EngineIndex,
         computer: ReadComputer,
     ) -> Self {
         Self {
             store,
             clock,
             folders,
-            catalogue: Arc::new(catalogue),
+            index,
             computer,
             revision: Arc::new(AtomicU64::new(0)),
             purging: Arc::new(Mutex::new(())),
         }
+    }
+
+    /// The version a new profile is pinned to.
+    fn recommended(&self, engine: &EngineId) -> Result<String, CoreError> {
+        let entry = self.index.recommended(engine);
+        let entry = entry.ok_or(CoreError::Invalid {
+            field: "engine",
+            reason: "engine_unknown",
+        })?;
+        Ok(entry.version.clone())
     }
 
     /// Call after every change. Answers with the new revision.
@@ -133,7 +120,7 @@ impl ProfilesService {
         check_launch(&request.launch)?;
         let version = match &request.engine_version {
             Some(version) => version.clone(),
-            None => self.catalogue.recommended(&request.engine)?,
+            None => self.recommended(&request.engine)?,
         };
         let generate = self.generator().await?;
         let engine = request.engine.clone();
@@ -162,7 +149,7 @@ impl ProfilesService {
         let source = self.store.profiles().get(profile_id).await?;
         let identity = self.generator().await?(engine.as_ref().unwrap_or(&source.engine));
         let engine = engine
-            .map(|engine| Ok::<_, CoreError>((self.catalogue.recommended(&engine)?, engine)))
+            .map(|engine| Ok::<_, CoreError>((self.recommended(&engine)?, engine)))
             .transpose()?;
         let copy = self
             .store

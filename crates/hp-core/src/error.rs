@@ -5,6 +5,7 @@ use std::fmt::Display;
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::query::QueryError;
 use hp_domain::settings::SettingsError;
+use hp_engines::PackagesError;
 use hp_platform::PlatformError;
 use hp_store::StoreError;
 
@@ -33,6 +34,12 @@ pub enum CoreError {
     Task(#[from] tokio::task::JoinError),
     #[error("{0}")]
     Query(#[from] QueryError),
+    #[error(transparent)]
+    Packages(#[from] PackagesError),
+    #[error("profiles are pinned to this version of the browser")]
+    EnginePinned,
+    #[error("cannot prepare the downloads: {0}")]
+    Downloads(String),
     /// A value of a request is outside its limits; `reason` is for the caller's own words.
     #[error("{field}: {reason}")]
     Invalid {
@@ -46,13 +53,20 @@ impl HasErrorCode for CoreError {
         match self {
             Self::Store(e) => e.code(),
             Self::Settings(e) => e.code(),
-            Self::Query(_) | Self::Invalid { .. } => ErrorCode::ValidationError,
+            Self::Query(_)
+            | Self::Invalid { .. }
+            | Self::Packages(PackagesError::Unknown { .. }) => ErrorCode::ValidationError,
             Self::SettingsFile { source, .. }
                 if source.kind() == std::io::ErrorKind::StorageFull =>
             {
                 ErrorCode::DiskFull
             }
             Self::SettingsFile { .. } => ErrorCode::StorageError,
+            Self::EnginePinned | Self::Packages(PackagesError::InUse { .. }) => {
+                ErrorCode::EngineInUse
+            }
+            Self::Packages(PackagesError::NotInstalled { .. }) => ErrorCode::EngineNotInstalled,
+            Self::Packages(PackagesError::Busy { .. }) => ErrorCode::Busy,
             _ => ErrorCode::Internal,
         }
     }
@@ -61,6 +75,7 @@ impl HasErrorCode for CoreError {
         match self {
             Self::Store(e) => e.reason(),
             Self::Invalid { reason, .. } => Some(reason),
+            Self::Packages(PackagesError::Unknown { .. }) => Some("engine_unknown"),
             _ => None,
         }
     }

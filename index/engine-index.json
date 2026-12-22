@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "sequence": 1,
+  "components": [
+    {
+      "id": "aliasmode",
+      "name": "AliasMode",
+      "based_on": "Chromium",
+      "version": "159.0.8154.34-aliasmode.1",
+      "browser_version": "159.0.8154.34",
+      "recommended": true,
+      "license": "GPL-3.0-only",
+      "source_url": "https://github.com/aliasmode/aliasmode-chromium/tree/7cb4fd0e4efc4fe218acc5fb3abb0959e9fd0990",
+      "platforms": {
+        "windows-x64": {
+          "url": "https://github.com/aliasmode/aliasmode-chromium/releases/download/v159.0.8154.34-aliasmode.1/aliasmode-chromium-159.0.8154.34-windows-x64.zip",
+          "size": 214909917,
+          "sha256": "eb6eb8dc1f11d728f7e4546fefd3433e23e367878c203ab4f2099a41d113b9c3",
+          "archive_root": "aliasmode-chromium-159.0.8154.34-windows-x64",
+          "executable": "chrome.exe",
+          "executable_sha256": "e0a1b141108654a41fc4d03d1f6f95c92f16af954e5d8f16bec73a9aba24afcb",
+          "unpacked_size": 527085109,
+          "entries": 479
+        }
+      }
+    },
+    {
+      "id": "camoucat",
+      "name": "Camoucat",
+      "based_on": "Firefox",
+      "version": "159.0-beta.43",
+      "browser_version": "159.0",
+      "recommended": true,
+      "license": "MPL-2.0",
+      "source_url": "https://github.com/daijro/camoufox/tree/f24d59ce091bb6a8abdb69a9a1943cba501020e9",
+      "platforms": {
+        "windows-x64": {
+          "url": "https://github.com/daijro/camoufox/releases/download/v159.0-beta.43/camoufox-159.0-beta.43-win.x86_64.zip",
+          "size": 1327924520,
+          "sha256": "e9bba4a1057dec1ecb84c40d860529b67ecd18a70a3ad47ad4055522f3b092b4",
+          "archive_root": "",
+          "executable": "camoufox.exe",
+          "unpacked_size": 2599412883,
+          "entries": 2378
+        }
+      }
+    }
+  ]
+}

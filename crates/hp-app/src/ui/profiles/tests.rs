@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{Entity, KeyDownEvent, Keystroke, TestAppContext, VisualTestContext, Window};
-use hp_core::{AppEnv, Core, CoreDeps, EngineCatalogue, SettingsService};
+use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
 use hp_domain::SystemClock;
 use hp_domain::command::fingerprints::{FingerprintGet, FingerprintRestore};
 use hp_domain::command::profiles::{GroupCreate, ProfileCreate, ProfileTrash, StageCreate};
 use hp_domain::command::{Command, Request};
-use hp_domain::profile::{EngineId, GroupName, LabelColor, ProfileCard, StageName};
+use hp_domain::profile::{GroupName, LabelColor, ProfileCard, StageName};
 use hp_domain::settings::{FileSettings, Language, Settings, Theme};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_store::Store;
@@ -59,10 +59,7 @@ impl Page {
             let path = data.path().join("settings.toml");
             let settings = SettingsService::new(store.settings(), path, file, Settings::default());
             let view = settings.view().await;
-            let engines = EngineCatalogue::new([
-                (EngineId::ALIASMODE, "159.0".to_owned()),
-                (EngineId::CAMOUCAT, "158.0".to_owned()),
-            ]);
+            let engines = EngineIndex::sample().unwrap();
             let computer = hp_platform::os::computer;
             let core = Core::start(CoreDeps::new(
                 store,

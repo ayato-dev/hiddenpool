@@ -27,6 +27,10 @@ struct Program {
     level: Arc<Mutex<Option<AgentLevel>>>,
 }
 
+#[allow(
+    clippy::unused_async_trait_impl,
+    reason = "a program of a test knows everything at once"
+)]
 impl Host for Program {
     async fn with_key(&self, key: &str) -> Option<Guest> {
         (key == KEY).then_some(self.guest)

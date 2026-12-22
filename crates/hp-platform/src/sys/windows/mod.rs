@@ -171,8 +171,7 @@ impl Drop for SecurityDescriptor {
     }
 }
 
-/// Owner and DACL of a kernel object as an SDDL string; lets tests check a pipe's protection.
-#[cfg(test)]
+/// Owner and DACL of a kernel object as an SDDL string: who it belongs to and who may use it.
 pub(crate) fn kernel_object_sddl(
     handle: std::os::windows::io::RawHandle,
 ) -> Result<String, PlatformError> {

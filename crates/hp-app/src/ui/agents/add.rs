@@ -88,5 +88,7 @@ fn let_in(program: Program, cx: &mut App) {
         name,
         level: AgentLevel::default(),
     };
-    send(request, cx, connect::show);
+    send(request, cx, |new, window, cx| {
+        connect::show(&new, window, cx);
+    });
 }

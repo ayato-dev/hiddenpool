@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CommandError;
 use crate::event::CoreEvent;
-use crate::id::{OperationId, RequestId};
+use crate::id::{AgentId, OperationId, RequestId};
 
 pub use registry::{Command, CommandName};
 
@@ -109,10 +109,10 @@ impl CommandMeta {
 pub enum Caller {
     Ui,
     Cli,
-    /// `token_id` becomes `McpTokenId` in M8.
     Mcp {
-        token_id: String,
-        client_name: String,
+        agent_id: AgentId,
+        /// As the person knows it.
+        name: String,
     },
     System,
 }

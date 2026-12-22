@@ -510,6 +510,8 @@ CREATE TABLE component_install (
 
 **Токены MCP (владелец 06-mcp-automation), миграция `0004_mcp.sql`:**
 
+**Что есть в M8 (решения исполнителя).** Миграция называется `0008_agents.sql`, таблицы — `agent` (имя, уровень, SHA-256 ключа, последние знаки ключа), `agent_allowed` (запомненные разрешения) и `agent_journal` (что агенты делали). Описание ниже осталось от замысла; почему таблиц и полей меньше — 06-mcp-automation, «Что есть в M8».
+
 ```sql
 CREATE TABLE mcp_token (
   id               TEXT PRIMARY KEY CHECK (length(id) = 36),

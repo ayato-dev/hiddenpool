@@ -55,10 +55,14 @@ impl Page {
     fn main(&self) -> String {
         let frames = self.frames.borrow();
         let main = frames.iter().find(|frame| frame.around.is_none());
-        main.map(|frame| frame.id.clone()).unwrap_or_default()
+        main.map_or_else(String::new, |frame| frame.id.clone())
     }
 
-    #[allow(clippy::unused_async, reason = "the other language has to ask")]
+    #[allow(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "the other language has to ask"
+    )]
     pub async fn frames(&self) -> Result<Vec<Frame>, DriveError> {
         let known = self.frames.borrow().clone();
         let mut frames: Vec<Frame> = Vec::new();

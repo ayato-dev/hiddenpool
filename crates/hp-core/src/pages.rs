@@ -8,6 +8,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hp_automation::{Click, DriveError, Driver, Language, Tab};
+use hp_domain::AgentId;
 use hp_domain::command::pages::{
     DialogRespond, GivenBack, LONGEST_RESULT, LONGEST_TEXT, MOST_ELEMENTS, PageClick, PageDrag,
     PageEvaluate, PageEvaluateOutput, PageGo, PageGoOutput, PageHover, PageNavigate, PagePressKey,
@@ -78,12 +79,13 @@ impl HasErrorCode for PagesError {
             Self::WithPerson => ErrorCode::ProfileWithPerson,
             Self::Stopped => ErrorCode::Cancelled,
             Self::WithOther(_) => ErrorCode::ProfileWithOtherAgent,
-            Self::NoTab(_) | Self::TabGone => ErrorCode::TabNotFound,
+            Self::NoTab(_) | Self::TabGone | Self::Drive(DriveError::Closed) => {
+                ErrorCode::TabNotFound
+            }
             Self::Address | Self::Unclear(_) | Self::NothingMeant | Self::OneCondition => {
                 ErrorCode::ValidationError
             }
             Self::Drive(DriveError::Silent(_)) => ErrorCode::Timeout,
-            Self::Drive(DriveError::Closed) => ErrorCode::TabNotFound,
             Self::TooLong | Self::Drive(_) => ErrorCode::PageProblem,
         }
     }
@@ -92,24 +94,21 @@ impl HasErrorCode for PagesError {
 /// Whoever sends commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worker {
-    key: String,
+    /// `None`: the person, through the window or the command line.
+    agent: Option<AgentId>,
     /// As a person knows it.
     name: String,
 }
 
 impl Worker {
     pub fn of(caller: &Caller) -> Self {
-        let (key, name) = match caller {
-            Caller::Mcp {
-                token_id,
-                client_name,
-            } => (token_id.as_str(), client_name.as_str()),
-            Caller::Cli => ("cli", "hiddenpool cli"),
-            Caller::Ui => ("ui", "HiddenPool"),
-            Caller::System => ("system", "HiddenPool"),
+        let (agent, name) = match caller {
+            Caller::Mcp { agent_id, name } => (Some(*agent_id), name.as_str()),
+            Caller::Cli => (None, "hiddenpool cli"),
+            Caller::Ui | Caller::System => (None, "HiddenPool"),
         };
         Self {
-            key: key.to_owned(),
+            agent,
             name: name.to_owned(),
         }
     }
@@ -130,7 +129,7 @@ pub struct Pages {
     /// Breaks off whatever an agent is doing now.
     stop: Mutex<CancellationToken>,
     /// The tab each of them uses.
-    current: Mutex<HashMap<String, TabId>>,
+    current: Mutex<HashMap<Option<AgentId>, TabId>>,
 }
 
 impl Pages {
@@ -172,9 +171,9 @@ impl Pages {
     }
 
     /// Agents may not work any more. A person who holds the profile keeps it.
-    pub fn dismiss(&self, key: Option<&str>) {
+    pub fn dismiss(&self, agent: Option<AgentId>) {
         let is_theirs = |holder: &Holder| match holder {
-            Holder::Agent { worker, .. } => key.is_none_or(|key| worker.key == key),
+            Holder::Agent { worker, .. } => agent.is_none() || worker.agent == agent,
             Holder::Nobody | Holder::Person { .. } => false,
         };
         let dismissed = self.holder.send_if_modified(|holder| {
@@ -184,7 +183,7 @@ impl Pages {
             }
             is_theirs
         });
-        if dismissed || key.is_none() {
+        if dismissed || agent.is_none() {
             let mut stop = lock(&self.stop);
             stop.cancel();
             *stop = CancellationToken::new();
@@ -277,7 +276,7 @@ impl Pages {
 
     /// The tab that is meant, and from now on the one the worker uses.
     async fn tab(&self, worker: &Worker, wanted: Option<TabId>) -> Result<Arc<Tab>, PagesError> {
-        let current = || lock(&self.current).get(&worker.key).copied();
+        let current = || lock(&self.current).get(&worker.agent).copied();
         let tab = match (wanted, current()) {
             (Some(wanted), _) => self.driver.tab(wanted).ok_or(PagesError::NoTab(wanted))?,
             // Not another one: an agent must not act where it has not meant to.
@@ -290,7 +289,7 @@ impl Pages {
 
     /// Which site the worker is about to touch, as far as that is known without asking.
     pub fn site(&self, worker: &Worker, wanted: Option<TabId>) -> Option<String> {
-        let wanted = wanted.or_else(|| lock(&self.current).get(&worker.key).copied());
+        let wanted = wanted.or_else(|| lock(&self.current).get(&worker.agent).copied());
         let tab = match wanted {
             Some(wanted) => self.driver.tab(wanted),
             None => self.driver.tabs().into_iter().next(),
@@ -299,7 +298,7 @@ impl Pages {
     }
 
     fn use_tab(&self, worker: &Worker, tab: TabId) {
-        lock(&self.current).insert(worker.key.clone(), tab);
+        lock(&self.current).insert(worker.agent, tab);
     }
 
     async fn front(&self) -> Result<Arc<Tab>, PagesError> {

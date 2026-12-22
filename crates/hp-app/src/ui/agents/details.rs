@@ -177,7 +177,10 @@ impl Details {
                     yes: i18n::text("agents.new_key", cx),
                 };
                 let renew = move |_: &mut Window, cx: &mut App| {
-                    send(AgentRenew { agent_id: id }, cx, connect::show);
+                    let request = AgentRenew { agent_id: id };
+                    send(request, cx, |new, window, cx| {
+                        connect::show(&new, window, cx);
+                    });
                 };
                 confirm::ask(question, renew, window, cx);
             },

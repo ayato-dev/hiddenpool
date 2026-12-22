@@ -74,25 +74,23 @@ impl Asks {
             let same = |pending: &&Arc<Pending>| {
                 pending.ask.agent_id == ask.agent_id && pending.wish == wish
             };
-            let known = all.iter().find(same).cloned();
-            match known {
-                Some(known) => known,
-                None => {
-                    let theirs = |pending: &&Arc<Pending>| pending.ask.agent_id == ask.agent_id;
-                    if all.iter().filter(theirs).count() >= MOST {
-                        return Told::TooMany;
-                    }
-                    let new = Arc::new(Pending {
-                        ask,
-                        wish,
-                        answer: watch::Sender::new(Answer::None),
-                        until: Instant::now() + LIVES,
-                    });
-                    all.push(Arc::clone(&new));
-                    drop(all);
-                    changed();
-                    new
+            if let Some(known) = all.iter().find(same) {
+                Arc::clone(known)
+            } else {
+                let theirs = |pending: &&Arc<Pending>| pending.ask.agent_id == ask.agent_id;
+                if all.iter().filter(theirs).count() >= MOST {
+                    return Told::TooMany;
                 }
+                let new = Arc::new(Pending {
+                    ask,
+                    wish,
+                    answer: watch::Sender::new(Answer::None),
+                    until: Instant::now() + LIVES,
+                });
+                all.push(Arc::clone(&new));
+                drop(all);
+                changed();
+                new
             }
         };
         let mut answer = pending.answer.subscribe();

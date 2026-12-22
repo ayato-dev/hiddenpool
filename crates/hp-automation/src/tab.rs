@@ -531,8 +531,7 @@ impl Tab {
             tab_id: self.id,
             title: view
                 .as_ref()
-                .map(|view| view.title.clone())
-                .unwrap_or_default(),
+                .map_or_else(String::new, |view| view.title.clone()),
             url: state.address,
             is_active: view.is_some_and(|view| !view.is_hidden) || state.dialog.is_some(),
             dialog: state.dialog,

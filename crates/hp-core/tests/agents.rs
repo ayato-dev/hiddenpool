@@ -253,6 +253,29 @@ async fn the_dangerous_waits_for_the_word_of_the_person() {
     );
 }
 
+/// Whatever the person has not saved in a browser of theirs is not for an agent to lose.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_of_the_person_is_closed_only_with_their_word() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let new = json!({ "name": "Mine", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
+    let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    ask(&core, "profile_launch", launch).await;
+    let refuses = async {
+        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
+        let list = until(&core, "agent_list", json!({}), asks).await;
+        let id = &list["asks"][0]["id"];
+        let word = json!({ "ask_id": id, "is_allowed": false, "remember": "no" });
+        ask(&core, "agent_answer", word).await;
+    };
+    let stop = claude.call("profile_stop", json!({ "profile_ids": [id] }));
+    let (told, ()) = tokio::join!(stop, refuses);
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    let sessions = ask(&core, "session_list", json!({})).await;
+    assert_eq!(sessions[0]["state"], "running");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_changes_their_mind_about_an_agent() {
     let core = core().await;

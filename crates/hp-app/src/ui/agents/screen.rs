@@ -284,7 +284,7 @@ impl AgentsScreen {
                     "add-agent",
                     i18n::text("agents.add", cx),
                     ActionLook::Main,
-                    move |_, cx| add.update(cx, |this, cx| this.show_add(cx)),
+                    move |_, cx| add.update(cx, Self::show_add),
                 )
                 .icon(Icon::Plus),
             )
@@ -339,7 +339,7 @@ impl AgentsScreen {
         let id = card.id;
         let open = matches!(&self.panel, Some(Panel::Agent(details)) if details.read(cx).id == id);
         let detail = last_seen(card, cx);
-        self.row(
+        Self::row(
             ix,
             id.to_string(),
             card.name.to_string(),
@@ -371,7 +371,7 @@ impl AgentsScreen {
         let failure = failure.map(|failure| format!("{about}: {failure}").into());
         let id = format!("entry-{}", entry.id);
         let does = words::does(&entry.command, cx).to_string();
-        self.row(ix, id, does, icon, RowState { open, ..state }, cx)
+        Self::row(ix, id, does, icon, RowState { open, ..state }, cx)
             .detail(about)
             .trouble(failure)
             .child(cell(format::moment(entry.at, cx), px(150.), cx))
@@ -379,7 +379,6 @@ impl AgentsScreen {
     }
 
     fn row(
-        &self,
         ix: usize,
         id: String,
         name: String,
@@ -434,7 +433,7 @@ impl AgentsScreen {
                 i18n::text("empty.agents_hint", cx),
             )
             .action(i18n::text("agents.add", cx), move |_, cx| {
-                this.update(cx, |this, cx| this.show_add(cx));
+                this.update(cx, Self::show_add);
             })
             .into_any_element(),
         }

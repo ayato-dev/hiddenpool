@@ -71,7 +71,7 @@ impl<H: Host> ServerHandler for Server<H> {
             }
         };
         let result = match told {
-            Ok(value) => answer::done(name, value),
+            Ok(value) => answer::done(name, &value),
             Err(refusal) => answer::refused(name, &refusal),
         };
         Ok(result.into())

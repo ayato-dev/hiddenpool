@@ -495,7 +495,7 @@ pub struct CommandMeta {
 pub enum Caller {
     Ui,
     Cli,
-    Mcp { token_id: McpTokenId, client_name: String },
+    Mcp { agent_id: AgentId, name: String },   // имя, под которым агента знает человек (06, «Что есть в M8»)
     System,
 }
 

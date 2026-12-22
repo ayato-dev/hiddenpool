@@ -2,6 +2,7 @@
 #![allow(unsafe_code, reason = "FFI to the OS")]
 
 use std::io;
+use std::os::windows::io::AsRawHandle as _;
 use std::time::{Duration, Instant};
 
 use tokio::net::windows::named_pipe::{
@@ -10,7 +11,7 @@ use tokio::net::windows::named_pipe::{
 
 use crate::PlatformError;
 use crate::instance::current_user_sid;
-use crate::sys::windows::SecurityDescriptor;
+use crate::sys::windows::{SecurityDescriptor, kernel_object_sddl};
 
 /// `ERROR_PIPE_BUSY`: every instance is connected, a new one appears shortly.
 const ERROR_PIPE_BUSY: i32 = 231;
@@ -77,12 +78,20 @@ pub struct PipeClient;
 
 impl PipeClient {
     /// `PlatformError::PipeNotFound` when nobody listens; a busy pipe is retried until the
-    /// timeout.
+    /// timeout. A pipe that another user of this computer has made under our name is as good as
+    /// none: nothing is said into it.
     pub async fn connect(name: &str, timeout: Duration) -> Result<NamedPipeClient, PlatformError> {
         let deadline = Instant::now() + timeout;
         loop {
             match ClientOptions::new().open(name) {
-                Ok(client) => return Ok(client),
+                Ok(client) => {
+                    let owner = kernel_object_sddl(client.as_raw_handle())?;
+                    if !owner.starts_with(&format!("O:{}", current_user_sid()?)) {
+                        tracing::warn!(pipe = name, "another user has taken the name of our pipe");
+                        return Err(PlatformError::PipeNotFound);
+                    }
+                    return Ok(client);
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     return Err(PlatformError::PipeNotFound);
                 }
@@ -100,10 +109,7 @@ impl PipeClient {
 
 #[cfg(test)]
 mod tests {
-    use std::os::windows::io::AsRawHandle;
-
     use super::*;
-    use crate::sys::windows::kernel_object_sddl;
 
     #[tokio::test]
     async fn pipe_is_protected_to_the_current_user_only() {

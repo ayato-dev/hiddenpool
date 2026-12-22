@@ -22,8 +22,8 @@ use hp_domain::event::CoreEvent;
 use hp_domain::identity::Machine;
 use hp_domain::profile::{LaunchMode, ProfileKind};
 use hp_domain::route::Place;
-use hp_domain::session::{LaunchProblem, OnMismatch, SealProblem, Session, SessionState};
-use hp_domain::{Clock, ProfileId, RouteId};
+use hp_domain::session::{Hold, LaunchProblem, OnMismatch, SealProblem, Session, SessionState};
+use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_engines::{Hands, Packages};
 use hp_platform::process::{SpawnError, spawn, spawn_with_channel};
 use hp_store::Store;
@@ -227,6 +227,16 @@ impl SessionsService {
         })
     }
 
+    /// The person has opened one of these for themselves, or has taken it from an agent.
+    pub fn with_person(&self, ids: &[ProfileId]) -> bool {
+        let entries = self.entries();
+        ids.iter().filter_map(|id| entries.get(id)).any(|entry| {
+            let is_open = matches!(entry.state, SessionState::Running { .. });
+            let hold = entry.pages.as_deref().map(Pages::hold);
+            is_open && matches!(hold, None | Some(Hold::Person { .. }))
+        })
+    }
+
     /// The person takes a profile from agents or gives it back.
     pub fn take_pages(&self, id: ProfileId, is_taken: bool) -> Result<Ack, PagesError> {
         let task = self.pages(id, &Caller::Ui)?;
@@ -240,14 +250,14 @@ impl SessionsService {
     }
 
     /// An agent, or all of them, may not work any more. Its browsers stay as they are.
-    pub fn dismiss_agents(&self, key: Option<&str>) {
+    pub fn dismiss_agents(&self, agent: Option<AgentId>) {
         let pages: Vec<_> = self
             .entries()
             .values()
             .filter_map(|entry| entry.pages.clone())
             .collect();
         for pages in pages {
-            pages.dismiss(key);
+            pages.dismiss(agent);
         }
         self.tell();
     }

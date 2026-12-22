@@ -35,18 +35,18 @@ impl Journal {
     /// Reads the latest ones again. Older ones that are on the screen stay.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.turns.begin() {
-            self.read(None, cx);
+            Self::read(None, cx);
         }
     }
 
     pub fn read_older(&mut self, cx: &mut Context<Self>) {
         let last = self.entries.last().map(|entry| entry.id);
         if last.is_some() && self.turns.begin() {
-            self.read(last, cx);
+            Self::read(last, cx);
         }
     }
 
-    fn read(&mut self, before: Option<i64>, cx: &mut Context<Self>) {
+    fn read(before: Option<i64>, cx: &mut Context<Self>) {
         let request = AgentJournal {
             agent_id: None,
             before,
@@ -93,7 +93,7 @@ impl Journal {
     }
 }
 
-/// Who and where: "Claude Code, Shop 1, https://shop.example".
+/// Who and where: "Claude Code, Shop 1" and the site.
 pub fn about(entry: &JournalEntry, cx: &App) -> SharedString {
     let profiles = words::profiles(&entry.profile_ids, cx);
     let site = entry.site.clone().map(SharedString::from);

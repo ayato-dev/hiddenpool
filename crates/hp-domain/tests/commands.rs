@@ -9,7 +9,7 @@ use hp_domain::command::{
     Caller, Command, CommandKind, CommandName, OperationOutcome, OperationRef, Reply, Request,
 };
 use hp_domain::event::{CoreEvent, OperationEvent, OperationProgress, ProgressDetail, StepKind};
-use hp_domain::{OperationId, UserMessage};
+use hp_domain::{AgentId, OperationId, UserMessage};
 use serde_json::json;
 
 #[test]
@@ -41,8 +41,8 @@ fn ui_only_commands_are_invisible_to_cli_and_mcp() {
             .contains(&CommandName::SettingsGeneralSet)
     );
     let mcp = Caller::Mcp {
-        token_id: "t".into(),
-        client_name: "c".into(),
+        agent_id: AgentId::new(),
+        name: "c".into(),
     };
     assert!(
         !CommandName::visible_to_with(&mcp, |n| n == CommandName::AppQuit)

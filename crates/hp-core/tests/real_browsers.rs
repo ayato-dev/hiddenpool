@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{TestCore, core_with_real_browsers, put_base, ui_env};
+use hp_domain::AgentId;
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::id::RequestId;
@@ -310,8 +311,8 @@ async fn works_for_an_agent(engine: &str) {
     outside.names("site.test", site.address);
     let (route, _server) = way(&core, &outside, Through::Proxy).await;
     let agent = Caller::Mcp {
-        token_id: "agent".to_owned(),
-        client_name: "Claude".to_owned(),
+        agent_id: AgentId::new(),
+        name: "Claude".to_owned(),
     };
     let call = async |name: &str, params: Value| {
         let envelope = Envelope {

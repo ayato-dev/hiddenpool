@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hp_domain::RouteId;
 use hp_domain::event::CoreEvent;
+use hp_domain::route::CheckReport;
 use hp_domain::session::{LaunchProblem, NetworkState};
-use hp_ipc::worker::Holder;
+use hp_ipc::worker::{CheckDepth, Holder};
 use hp_platform::process::Identity;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
@@ -93,10 +94,33 @@ impl NetworkService {
     }
 
     /// A port that leads to the route.
-    pub async fn open(&self, route_id: RouteId) -> Result<Entrance, LaunchProblem> {
+    pub async fn open(
+        &self,
+        route_id: RouteId,
+        datagrams: bool,
+    ) -> Result<Entrance, LaunchProblem> {
         let (reply, answer) = oneshot::channel();
-        self.ask(route_id, Ask::Open { reply });
+        self.ask(route_id, Ask::Open { datagrams, reply });
         // The way is gone only when the program ends.
+        answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
+    }
+
+    /// Everything about the route but its place.
+    pub async fn check(
+        &self,
+        route_id: RouteId,
+        depth: CheckDepth,
+        now_ms: i64,
+    ) -> Result<CheckReport, LaunchProblem> {
+        let (reply, answer) = oneshot::channel();
+        self.ask(
+            route_id,
+            Ask::Check {
+                depth,
+                now_ms,
+                reply,
+            },
+        );
         answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
     }
 

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use hp_domain::route::{Hop, HopProblem, Proxy};
+use hp_domain::route::{Hop, HopProblem, Protocol, Proxy};
 use hp_domain::{RouteId, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
@@ -14,6 +14,9 @@ pub const PROTO: &str = "hp.worker";
 pub const MAJOR: u32 = 1;
 pub const MINOR: u32 = 0;
 
+/// Has to come before everything that needs the route.
+pub const ROUTE_START: &str = "route.start";
+pub const ROUTE_CHECK: &str = "route.check";
 pub const LISTENER_OPEN: &str = "listener.open";
 pub const LISTENER_ATTACH_HOLDER: &str = "listener.attach_holder";
 pub const LISTENER_CLOSE: &str = "listener.close";
@@ -23,6 +26,10 @@ pub const SHUTDOWN: &str = "shutdown";
 /// A notice of the worker, at most once a second: the entrances that have changed.
 pub const STATS_TICK: &str = "stats.tick";
 
+/// `route.start` has not been called or has not succeeded.
+pub const NOT_READY: i32 = -32001;
+/// The route cannot be started; a [`HopProblem`] in `data` tells why.
+pub const ROUTE_FAILED: i32 = -32003;
 /// The port asked for is taken by somebody else.
 pub const PORT_UNAVAILABLE: i32 = -32002;
 pub const LISTENER_NOT_FOUND: i32 = -32004;
@@ -106,6 +113,36 @@ impl Hello {
     pub fn is_compatible(&self) -> bool {
         self.proto == PROTO && self.major == MAJOR
     }
+}
+
+/// The answer to `route.start`: what the proxies without a kind turned out to be.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteStarted {
+    pub found: Vec<FoundKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundKind {
+    /// The place of the proxy, from zero.
+    pub hop: usize,
+    pub kind: Protocol,
+}
+
+/// `route.check`. The answer is a `CheckReport` without the place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteCheck {
+    pub depth: CheckDepth,
+    /// The time of the report: the worker has no clock of its own.
+    pub now_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckDepth {
+    /// While a person waits for a browser.
+    Launch,
+    /// While a person waits for the check itself.
+    Full,
 }
 
 /// `listener.open`: a new entrance.

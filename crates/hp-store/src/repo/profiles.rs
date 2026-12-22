@@ -509,6 +509,28 @@ impl ProfilesRepo {
             .await
     }
 
+    /// The place the person lets this profile go online from as it is, as JSON.
+    pub async fn accepted_place(&self, id: ProfileId) -> Result<Option<String>, StoreError> {
+        self.store
+            .read(move |conn| {
+                let sql = "SELECT accepted_place FROM profile WHERE id = ?1";
+                let mut statement = conn.prepare_cached(sql)?;
+                let place = statement.query_row([id.to_string()], |row| row.get(0));
+                place.optional()?.ok_or(StoreError::ProfileNotFound(id))
+            })
+            .await
+    }
+
+    pub async fn accept_place(&self, id: ProfileId, place: String) -> Result<(), StoreError> {
+        self.store
+            .write(move |conn| {
+                conn.prepare_cached("UPDATE profile SET accepted_place = ?2 WHERE id = ?1")?
+                    .execute((id.to_string(), place))?;
+                Ok(((), changed([id])))
+            })
+            .await
+    }
+
     pub async fn trash(&self, ids: Vec<ProfileId>) -> Result<usize, StoreError> {
         let now = self.store.now_ms();
         self.set_deleted_at(ids, Some(now)).await

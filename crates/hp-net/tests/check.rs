@@ -1,79 +1,17 @@
 //! What a check finds out, with services of our own instead of those on the internet.
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
-mod world;
-
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Protocol};
-use hp_net::check::{Depth, Page, Probes, check};
-use hp_net::{Route, Target, Unexplored};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, UdpSocket};
-
-use world::{Kind, Outside, Spy, hop, named_hop, proxy, through};
+use hp_net::check::{Depth, check};
+use hp_net::world::{Kind, Outside, Spy, hop, named_hop, page_with, proxy, through};
+use hp_net::{Route, Unexplored};
+use tokio::net::TcpListener;
 
 const EXIT: &str = "198.51.100.20";
-
-/// A page that always answers `text`.
-async fn says(outside: &Outside, name: &str, answer: &'static str) {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    outside.names(name, listener.local_addr().unwrap());
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut request = [0; 1024];
-                let _ = stream.read(&mut request).await;
-                let _ = stream.write_all(answer.as_bytes()).await;
-                let _ = stream.shutdown().await;
-            });
-        }
-    });
-}
-
-/// A STUN server that tells everybody the same address.
-async fn stun(outside: &Outside, name: &str, ip: Ipv4Addr) {
-    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    outside.names(name, socket.local_addr().unwrap());
-    tokio::spawn(async move {
-        let mut packet = [0; 64];
-        while let Ok((20, from)) = socket.recv_from(&mut packet).await {
-            let mut answer = vec![1, 1, 0, 12];
-            answer.extend(&packet[4..20]);
-            // A plain address, as old servers send it.
-            answer.extend([0, 1, 0, 8, 0, 1, 0, 80]);
-            answer.extend(ip.octets());
-            socket.send_to(&answer, from).await.unwrap();
-        }
-    });
-}
-
-fn target(name: &str) -> Target {
-    Target {
-        host: name.parse().unwrap(),
-        port: 80,
-    }
-}
-
-fn page(name: &str) -> Page {
-    Page {
-        secure: false,
-        target: target(name),
-        path: "/".to_owned(),
-    }
-}
-
-fn probes() -> Probes {
-    Probes {
-        v4: ["a.test", "b.test", "c.test"].map(page).into(),
-        v4_spare: page("spare.test"),
-        v6: vec![page("six.test")],
-        ping: page("ping.test"),
-        stun: vec![target("silent.test"), target("stun.test")],
-    }
-}
 
 const SHORT: Depth = Depth {
     limit: Duration::from_secs(9),
@@ -81,31 +19,22 @@ const SHORT: Depth = Depth {
 };
 
 async fn checked(route: &Route) -> CheckReport {
-    check(route, &probes(), SHORT, 7).await
-}
-
-fn ok(ip: &str) -> &'static str {
-    format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{ip}\n",
-        ip.len() + 1
-    )
-    .leak()
+    check(route, &Outside::probes(), SHORT, 7).await
 }
 
 async fn world() -> Outside {
     let outside = Outside::default();
     for name in ["a.test", "b.test"] {
-        says(&outside, name, ok(EXIT)).await;
+        outside.says(name, page_with(EXIT)).await;
     }
-    says(
-        &outside,
-        "c.test",
-        "HTTP/1.1 500 Oh\r\nContent-Length: 0\r\n\r\n",
-    )
-    .await;
-    says(&outside, "six.test", ok("2606:4700::1111")).await;
-    says(&outside, "ping.test", "HTTP/1.1 204 No Content\r\n\r\n").await;
-    stun(&outside, "stun.test", EXIT.parse().unwrap()).await;
+    outside
+        .says("c.test", "HTTP/1.1 500 Oh\r\nContent-Length: 0\r\n\r\n")
+        .await;
+    outside.says("six.test", page_with("2606:4700::1111")).await;
+    outside
+        .says("ping.test", "HTTP/1.1 204 No Content\r\n\r\n")
+        .await;
+    outside.stun("stun.test", EXIT.parse().unwrap()).await;
     outside
 }
 
@@ -142,7 +71,7 @@ async fn a_good_proxy_is_told_whole() {
 async fn datagrams_from_another_address_are_noticed() {
     let outside = world().await;
     let other = Ipv4Addr::new(93, 184, 216, 34);
-    stun(&outside, "stun.test", other).await;
+    outside.stun("stun.test", other).await;
     let server = proxy(&outside, Kind::Socks5, "", "").await;
     let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
     let report = checked(&route).await;
@@ -159,7 +88,7 @@ async fn an_address_needs_two_witnesses() {
     let outside = world().await;
     let server = proxy(&outside, Kind::Http, "", "").await;
     let route = through(&Spy::default(), vec![hop(Kind::Http, server, "", "")]);
-    says(&outside, "b.test", ok("198.51.100.21")).await;
+    outside.says("b.test", page_with("198.51.100.21")).await;
     let report = checked(&route).await;
     let seen = ["198.51.100.20", "198.51.100.21"]
         .map(|ip| ip.parse().unwrap())
@@ -167,9 +96,11 @@ async fn an_address_needs_two_witnesses() {
     assert_eq!(report.exit, Exit::Changing { ips: seen });
 
     // Rubbish is no answer. The spare one decides.
-    says(&outside, "b.test", ok("<html>who are you</html>")).await;
+    outside
+        .says("b.test", page_with("<html>who are you</html>"))
+        .await;
     assert_eq!(checked(&route).await.exit, Exit::Unknown { answers: 1 });
-    says(&outside, "spare.test", ok(EXIT)).await;
+    outside.says("spare.test", page_with(EXIT)).await;
     assert!(matches!(checked(&route).await.exit, Exit::Known { .. }));
 }
 
@@ -226,7 +157,7 @@ async fn an_unknown_proxy_is_found_out_even_behind_another() {
 #[tokio::test]
 async fn what_is_no_proxy_is_said_so() {
     let outside = world().await;
-    says(&outside, "ssh.test", "SSH-2.0-OpenSSH_9.9\r\n").await;
+    outside.says("ssh.test", "SSH-2.0-OpenSSH_9.9\r\n").await;
     let server = outside.find("ssh.test").unwrap();
     let explore = |address| {
         let hops = vec![unknown(hop(Kind::Http, address, "", ""))];

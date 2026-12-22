@@ -26,7 +26,7 @@ use hp_domain::command::{
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
-use hp_engines::{EngineIndex, Packages};
+use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages};
 use hp_platform::keychain::Keychain;
 use hp_store::{StoreError, Vault};
 use serde::Serialize;
@@ -35,10 +35,12 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use crate::app_env::AppEnv;
+use crate::checks::ChecksService;
 use crate::engines::EnginesService;
 use crate::error::{CoreError, command_error};
 use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
+use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
 use crate::routes::RoutesService;
@@ -99,6 +101,7 @@ pub struct CoreDeps {
     pub index: EngineIndex,
     pub computer: ReadComputer,
     pub keychain: Arc<dyn Keychain>,
+    geo_source: String,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -128,9 +131,18 @@ impl CoreDeps {
             index,
             computer,
             keychain,
+            geo_source: GEO_SOURCE.to_owned(),
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
+    }
+
+    /// Another place to get the base of addresses from.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_geo_source(mut self, url: &str) -> Self {
+        url.clone_into(&mut self.geo_source);
+        self
     }
 
     #[cfg(feature = "test-support")]
@@ -182,6 +194,8 @@ struct Inner {
     engines: EnginesService,
     sessions: SessionsService,
     network: NetworkService,
+    checks: ChecksService,
+    places: Places,
     routes: RoutesService,
     env: Arc<AppEnv>,
     registry: OperationRegistry,
@@ -342,7 +356,7 @@ impl Core {
         let sid = hp_platform::instance::current_user_sid()?;
         let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
         let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
-        let routes = RoutesService::new(deps.store.clone(), vault);
+        let routes = RoutesService::new(deps.store.clone(), vault, events.clone());
         let network = NetworkService::new(
             &deps.env,
             instance,
@@ -350,7 +364,27 @@ impl Core {
             Arc::clone(&state),
             events.clone(),
         );
+        let news = events.clone();
+        let files = GeoFiles::from_source(
+            &deps.geo_source,
+            deps.env.roots.data.join("geo"),
+            deps.env.roots.data.join("downloads"),
+            move || {
+                let _ = news.send(CoreEvent::RoutesChanged);
+            },
+        )
+        .map_err(|e| CoreError::Downloads(e.to_string()))?;
+        let places = Places::new(files, Arc::clone(&deps.clock));
+        let checks = ChecksService::new(
+            deps.store.clone(),
+            network.clone(),
+            places.clone(),
+            Arc::clone(&deps.clock),
+            events.clone(),
+        );
         let parts = Parts {
+            checks: checks.clone(),
+            places: places.clone(),
             store: deps.store.clone(),
             clock: deps.clock,
             settings: deps.settings.clone(),
@@ -368,6 +402,8 @@ impl Core {
                 engines: EnginesService::new(deps.store.clone(), packages),
                 sessions,
                 network,
+                checks,
+                places,
                 routes,
                 store: deps.store,
                 settings: deps.settings,
@@ -531,7 +567,7 @@ impl Core {
             }
             Command::SessionList(_) => done(&sessions.list()),
             Command::ProfileLaunch(request) => {
-                let launched = sessions.launch(request.profile_ids);
+                let launched = sessions.launch(request);
                 answer(async { launched.await.map(|()| Ack {}) }).await
             }
             Command::ProfileStop(request) => {
@@ -583,7 +619,14 @@ impl Core {
                 closed(&[request.profile_id])?;
                 self.change(profiles.restore_fingerprint(request)).await
             }
-            Command::RouteList(_) => answer(routes.list()).await,
+            Command::RouteList(_) => {
+                let (checks, places) = (&self.inner.checks, &self.inner.places);
+                answer(routes.list(checks.running(), places.state())).await
+            }
+            Command::RouteCheck(request) => {
+                self.inner.checks.begin(request.route_ids);
+                done(&Ack {})
+            }
             Command::RouteGet(request) => answer(store.routes().get(request.route_id)).await,
             Command::RouteLink(request) => answer(routes.link(request)).await,
             Command::RouteCreate(request) => self.change_routes(routes.create(request)).await,

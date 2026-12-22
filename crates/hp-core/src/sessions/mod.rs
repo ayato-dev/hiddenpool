@@ -2,32 +2,40 @@
 //! end and finding them again after a crash of HiddenPool.
 
 mod browser;
+mod gate;
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::FusedFuture as _;
+use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::event::CoreEvent;
+use hp_domain::identity::Identity;
 use hp_domain::profile::{ProfileCard, ProfileKind};
-use hp_domain::session::{LaunchProblem, Session, SessionState};
-use hp_domain::{Clock, ProfileId};
+use hp_domain::session::{LaunchProblem, OnMismatch, Session, SessionState};
+use hp_domain::settings::DirectPolicy;
+use hp_domain::{Clock, ProfileId, RouteId};
 use hp_engines::{Launch, Network, Packages, PackagesError};
 use hp_platform::process::{SpawnError, SpawnSpec, spawn};
 use hp_store::Store;
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::checks::ChecksService;
 use crate::error::CoreError;
 use crate::network::{Entrance, NetworkService, Watch};
+use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
 use crate::settings::SettingsService;
 use browser::{Browser, LOOK_EVERY};
+use gate::{Accepted, Verdict};
 
 /// A browser that has not closed after this long is probably asking the person something.
 const CLOSES_IN: Duration = Duration::from_secs(10);
@@ -42,6 +50,8 @@ struct Wishes {
     close: CancellationToken,
     /// Without waiting for the browser.
     force: CancellationToken,
+    on_mismatch: OnMismatch,
+    allow_direct: bool,
 }
 
 struct Entry {
@@ -49,6 +59,16 @@ struct Entry {
     wishes: Wishes,
     record: Option<SessionRecord>,
     network: Option<Watch>,
+}
+
+/// A profile nothing stands in the way of.
+struct Ready {
+    card: ProfileCard,
+    identity: Identity,
+    executable: PathBuf,
+    /// The address sites will see, when somebody has asked.
+    exit: Option<IpAddr>,
+    datagrams: bool,
 }
 
 /// What the service works with.
@@ -60,6 +80,8 @@ pub(crate) struct Parts {
     pub folders: ProfileFolders,
     pub packages: Packages,
     pub network: NetworkService,
+    pub checks: ChecksService,
+    pub places: Places,
     pub state: Arc<StateFile>,
     pub events: broadcast::Sender<CoreEvent>,
 }
@@ -99,7 +121,12 @@ impl SessionsService {
     }
 
     /// Answers at once; [`Self::list`] tells how far each of them is.
-    pub async fn launch(&self, ids: Vec<ProfileId>) -> Result<(), CoreError> {
+    pub async fn launch(&self, request: ProfileLaunch) -> Result<(), CoreError> {
+        let ProfileLaunch {
+            profile_ids: ids,
+            on_geo_mismatch,
+            allow_direct,
+        } = request;
         for id in &ids {
             // A profile that is not there or in the bin is refused before anything starts.
             let card = self.inner.parts.store.profiles().get(*id).await?;
@@ -108,7 +135,11 @@ impl SessionsService {
             }
         }
         for id in ids {
-            let wishes = Wishes::default();
+            let wishes = Wishes {
+                on_mismatch: on_geo_mismatch,
+                allow_direct,
+                ..Wishes::default()
+            };
             {
                 let mut entries = self.entries();
                 if entries
@@ -248,9 +279,15 @@ impl SessionsService {
                 () = wishes.close.cancelled() => return Ok(()),
             };
             self.set(id, SessionState::Starting);
+            let start = tokio::select! {
+                start = self.make_ready(id, wishes) => start?,
+                () = wishes.close.cancelled() => return Ok(()),
+            };
             // The network comes first: a browser must not run a moment without it.
-            let entrance = self.enter(id).await?;
-            let (spec, patience) = self.prepare(id, &entrance).await?;
+            let network = &self.inner.parts.network;
+            let entrance = network.open(start.card.route_id, start.datagrams).await?;
+            self.connect(id, &entrance);
+            let (spec, patience) = self.prepare(start, &entrance).await?;
             let child = spawn(spec, true).await.map_err(|e| {
                 tracing::warn!(profile = %id, error = %e, "a browser does not start");
                 match e {
@@ -287,59 +324,33 @@ impl SessionsService {
         self.follow(id, &browser, &entrance, wishes).await
     }
 
-    /// Opens the way to the network that the profile has chosen.
-    async fn enter(&self, id: ProfileId) -> Result<Entrance, LaunchProblem> {
-        let parts = &self.inner.parts;
-        let card = parts.store.profiles().get(id).await.map_err(|e| {
-            tracing::error!(profile = %id, error = %e, "cannot read a profile");
-            LaunchProblem::Internal
-        })?;
-        let entrance = parts.network.open(card.route_id).await?;
-        self.connect(id, &entrance);
-        Ok(entrance)
-    }
-
     fn connect(&self, id: ProfileId, entrance: &Entrance) {
         if let Some(entry) = self.entries().get_mut(&id) {
             entry.network = Some(entrance.watch());
         }
     }
 
-    /// Everything before the program itself: which one, with what, and what it reads.
-    async fn prepare(
-        &self,
-        id: ProfileId,
-        entrance: &Entrance,
-    ) -> Result<(SpawnSpec, Duration), LaunchProblem> {
+    /// Everything that may stand in the way of a start, the quickest first.
+    async fn make_ready(&self, id: ProfileId, wishes: &Wishes) -> Result<Ready, LaunchProblem> {
         let internal = |e: &dyn std::fmt::Display| {
-            tracing::error!(profile = %id, error = %e, "cannot prepare a profile");
+            tracing::error!(profile = %id, error = %e, "cannot get a profile ready");
             LaunchProblem::Internal
         };
         let parts = &self.inner.parts;
         let card = parts.store.profiles().get(id).await;
         let card = card.map_err(|e| internal(&e))?;
-        if card.kind == ProfileKind::Disposable {
-            // Each start begins from nothing, as another computer.
-            let renewed = parts.profiles.regenerate(vec![id]).await;
-            renewed.map_err(|e| internal(&e))?;
+        let is_direct = card.route_id == RouteId::DIRECT;
+        if is_direct && !wishes.allow_direct && !card.skip_direct_prompt {
+            match parts.settings.view().await.db.launch_direct_policy {
+                DirectPolicy::Allow => {}
+                DirectPolicy::Ask => return Err(LaunchProblem::DirectAsks),
+                DirectPolicy::Deny => return Err(LaunchProblem::DirectForbidden),
+            }
         }
-        let identity = parts.store.identities().get(id).await;
-        let (identity, _) = identity.map_err(|e| internal(&e))?;
-        let packages = parts.packages.clone();
-        let folder = parts.folders.path(id);
-        let network = Network {
-            port: entrance.record.port,
-            datagrams: entrance.record.datagrams,
-            exit: None,
-            closed_ports: parts.network.ports(),
-        };
-        let prepared = tokio::task::spawn_blocking(move || {
-            let ProfileCard {
-                engine,
-                engine_version,
-                ..
-            } = &card;
-            let executable = packages.trusted_executable(engine, engine_version);
+        let (packages, folder) = (parts.packages.clone(), parts.folders.path(id));
+        let (engine, version) = (card.engine.clone(), card.engine_version.clone());
+        let executable = tokio::task::spawn_blocking(move || {
+            let executable = packages.trusted_executable(&engine, &version);
             let executable = executable.map_err(|e| match e {
                 PackagesError::NotInstalled { .. } => LaunchProblem::NotInstalled,
                 _ => LaunchProblem::Damaged,
@@ -347,24 +358,94 @@ impl SessionsService {
             if is_taken(&folder) {
                 return Err(LaunchProblem::InUse);
             }
-            let disk = |e: std::io::Error| {
-                tracing::error!(profile = %id, error = %e, "cannot write the files of a profile");
-                LaunchProblem::Disk
-            };
+            Ok(executable)
+        });
+        let executable = executable.await.map_err(|e| internal(&e))??;
+        if card.kind == ProfileKind::Disposable {
+            // Each start begins from nothing, as another computer.
+            let renewed = parts.profiles.regenerate(vec![id]).await;
+            renewed.map_err(|e| internal(&e))?;
+        }
+        let identity = parts.store.identities().get(id).await;
+        let (identity, _) = identity.map_err(|e| internal(&e))?;
+        let accepted = parts.store.profiles().accepted_place(id).await;
+        let accepted = accepted.map_err(|e| internal(&e))?;
+        let accepted: Option<Accepted> =
+            accepted.and_then(|accepted| serde_json::from_str(&accepted).ok());
+        let accepted = accepted.as_ref();
+        let wish = wishes.on_mismatch;
+
+        let mut ready = Ready {
+            executable,
+            exit: None,
+            datagrams: true,
+            card,
+            identity,
+        };
+        let Ready { card, identity, .. } = &ready;
+        let verdict = if is_direct {
+            let here = parts.profiles.here().await.map_err(|e| internal(&e))?;
+            gate::judge_direct(card, identity, here, accepted, wish)?
+        } else {
+            let report = parts.checks.for_launch(card.route_id).await?;
+            let place = gate::place_of(&report, &parts.places).await?;
+            let verdict = gate::judge(card, identity, &place, accepted, wish)?;
+            (ready.exit, ready.datagrams) = (report.ip(), report.datagrams.come_back());
+            verdict
+        };
+        match verdict {
+            Verdict::Agrees => {}
+            Verdict::Fit(geo) => {
+                let fitted = parts.store.identities().fit(id, geo).await;
+                ready.identity = fitted.map_err(|e| internal(&e))?;
+            }
+            Verdict::Accept(place) => {
+                let place = serde_json::to_string(&place).map_err(|e| internal(&e))?;
+                let noted = parts.store.profiles().accept_place(id, place).await;
+                noted.map_err(|e| internal(&e))?;
+            }
+        }
+        Ok(ready)
+    }
+
+    /// Writes what the browser reads and tells how to start it.
+    async fn prepare(
+        &self,
+        ready: Ready,
+        entrance: &Entrance,
+    ) -> Result<(SpawnSpec, Duration), LaunchProblem> {
+        let parts = &self.inner.parts;
+        let id = ready.card.id;
+        let folder = parts.folders.path(id);
+        let network = Network {
+            port: entrance.record.port,
+            datagrams: entrance.record.datagrams,
+            exit: ready.exit,
+            closed_ports: parts.network.ports(),
+        };
+        let prepared = tokio::task::spawn_blocking(move || {
+            let card = &ready.card;
             if card.kind == ProfileKind::Disposable && folder.exists() {
-                std::fs::remove_dir_all(&folder).map_err(disk)?;
+                std::fs::remove_dir_all(&folder)?;
             }
             let launch = Launch {
-                executable: &executable,
+                executable: &ready.executable,
                 folder: &folder,
-                identity: &identity,
+                identity: &ready.identity,
                 options: &card.launch,
                 network: &network,
                 label: card.name.as_str(),
             };
-            Ok((launch.prepare().map_err(disk)?, launch.patience()))
+            Ok::<_, std::io::Error>((launch.prepare()?, launch.patience()))
         });
-        prepared.await.map_err(|e| internal(&e))?
+        let prepared = prepared.await.map_err(|e| {
+            tracing::error!(profile = %id, error = %e, "cannot prepare a profile");
+            LaunchProblem::Internal
+        })?;
+        prepared.map_err(|e| {
+            tracing::error!(profile = %id, error = %e, "cannot write the files of a profile");
+            LaunchProblem::Disk
+        })
     }
 
     /// Until the browser has ended, by itself or because somebody wanted it to.

@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use hp_domain::profile::RouteName;
 use hp_domain::route::{
-    Hop, LONGEST_CHAIN, Password, PasswordState, Protocol, Proxy, RouteCard, Way, free_name,
+    CheckReport, Hop, LONGEST_CHAIN, Password, PasswordState, Protocol, Proxy, RouteCard, Way,
+    free_name,
 };
 use hp_domain::{RouteId, Secret};
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -17,14 +18,21 @@ use crate::vault::{Place, VaultKey};
 use crate::writer::Change;
 
 const TABLE: &str = "route";
+const KEPT_CHECKS: u32 = 20;
 
 /// The columns [`card`] reads, in its order.
 const SELECT: &str = "SELECT id, name, kind, params, has_password, created_at, updated_at, \
      (SELECT COUNT(*) FROM profile WHERE route_id = route.id AND deleted_at IS NULL), \
      EXISTS (SELECT 1 FROM secret WHERE owner_kind = 'route' AND owner_id = route.id), \
      (SELECT json_group_array(hop_id) FROM (SELECT hop_id FROM route_hop \
-      WHERE chain_id = route.id ORDER BY position)) \
+      WHERE chain_id = route.id ORDER BY position)), \
+     (SELECT report FROM route_check WHERE route_id = route.id \
+      ORDER BY checked_at DESC, id DESC LIMIT 1) \
      FROM route";
+
+fn to_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
+    Ok(serde_json::to_string(value)?)
+}
 
 fn bad_row(reason: impl Display) -> StoreError {
     StoreError::bad_row(TABLE, reason)
@@ -53,6 +61,10 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
         profiles: row.get(7)?,
+        last_check: row
+            .get::<_, Option<String>>(10)?
+            .map(|report| serde_json::from_str(&report))
+            .transpose()?,
     })
 }
 
@@ -271,6 +283,7 @@ impl RoutesRepo {
                 }
                 let name = edit.name.unwrap_or(before.name);
                 check_name(conn, id, &name)?;
+                let is_another = edit.way.as_ref().is_some_and(|way| *way != before.way);
                 let way = edit.way.unwrap_or(before.way);
                 check_way(conn, id, &way)?;
                 let text = id.to_string();
@@ -305,7 +318,51 @@ impl RoutesRepo {
                     mark,
                 };
                 write_row(conn, &row, now)?;
+                if edit.password.is_some() || is_another {
+                    forget_checks(conn, id)?;
+                }
                 Ok((get(conn, id)?, changed([id])))
+            })
+            .await
+    }
+
+    /// Keeps the result of a check, the latest few of every route.
+    pub async fn note_check(&self, id: RouteId, report: CheckReport) -> Result<(), StoreError> {
+        self.store
+            .write(move |conn| {
+                // The route may be gone since the check began.
+                get(conn, id)?;
+                let (route, report) = (id.to_string(), (report.checked_at, to_json(&report)?));
+                conn.prepare_cached(
+                    "INSERT INTO route_check (route_id, checked_at, report) VALUES (?1, ?2, ?3)",
+                )?
+                .execute((&route, report.0, report.1))?;
+                conn.prepare_cached(
+                    "DELETE FROM route_check WHERE route_id = ?1 AND id NOT IN \
+                     (SELECT id FROM route_check WHERE route_id = ?1 \
+                      ORDER BY checked_at DESC, id DESC LIMIT ?2)",
+                )?
+                .execute((&route, KEPT_CHECKS))?;
+                Ok(((), changed([id])))
+            })
+            .await
+    }
+
+    /// Writes down what a proxy without a kind turned out to be. Its checks stay true.
+    pub async fn note_kind(&self, id: RouteId, kind: Protocol) -> Result<(), StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write(move |conn| {
+                if let Way::Proxy(mut proxy) = get(conn, id)?.way
+                    && proxy.protocol == Protocol::Unknown
+                {
+                    proxy.protocol = kind;
+                    conn.prepare_cached(
+                        "UPDATE route SET params = ?2, updated_at = ?3 WHERE id = ?1",
+                    )?
+                    .execute((id.to_string(), to_json(&proxy)?, now))?;
+                }
+                Ok(((), changed([id])))
             })
             .await
     }
@@ -415,6 +472,14 @@ impl RoutesRepo {
             })
             .await
     }
+}
+
+/// The checks of a route, and of the chains it is a part of, tell nothing any more.
+fn forget_checks(conn: &Connection, id: RouteId) -> Result<(), StoreError> {
+    let sql = "DELETE FROM route_check WHERE route_id = ?1 \
+         OR route_id IN (SELECT chain_id FROM route_hop WHERE hop_id = ?1)";
+    conn.prepare_cached(sql)?.execute([id.to_string()])?;
+    Ok(())
 }
 
 fn forget_password(conn: &Connection, id: &str) -> Result<(), StoreError> {

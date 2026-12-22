@@ -5,16 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::RouteId;
+use hp_domain::route::CheckReport;
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{
-    Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, STATS_TICK,
+    CheckDepth, Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, STATS_TICK,
 };
 use hp_ipc::{IpcError, RpcRequest};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 use uuid::Uuid;
 
-use super::link::{Link, Told};
+use super::link::{CHECKS_IN, Link, NotBegun, Told};
 use super::{Door, Entrance, Shared, lock};
 use crate::run_state::EntranceRecord;
 
@@ -37,6 +38,8 @@ pub(super) type Answer = oneshot::Sender<Result<Entrance, LaunchProblem>>;
 #[derive(Debug)]
 pub(super) enum Ask {
     Open {
+        /// Whether datagrams come back this way.
+        datagrams: bool,
         reply: Answer,
     },
     FindAgain {
@@ -50,6 +53,11 @@ pub(super) enum Ask {
     },
     Close {
         listener_id: Uuid,
+    },
+    Check {
+        depth: CheckDepth,
+        now_ms: i64,
+        reply: oneshot::Sender<Result<CheckReport, LaunchProblem>>,
     },
     /// The route is not what the process was started with.
     Renew,
@@ -143,8 +151,8 @@ impl Way {
 
     async fn answer(&mut self, ask: Ask) {
         match ask {
-            Ask::Open { reply } => {
-                let opened = self.open().await;
+            Ask::Open { datagrams, reply } => {
+                let opened = self.open(datagrams).await;
                 let _ = reply.send(opened);
             }
             Ask::FindAgain {
@@ -179,6 +187,27 @@ impl Way {
                 self.idle_since = Instant::now();
                 self.renew().await;
             }
+            Ask::Check {
+                depth,
+                now_ms,
+                reply,
+            } => match self.linked().await {
+                Ok(link) => {
+                    let check = link.check(depth, now_ms);
+                    // The process has to live as long as the check may take.
+                    self.idle_since = Instant::now() + CHECKS_IN;
+                    tokio::spawn(async move {
+                        let checked = check.await.map_err(|error| {
+                            tracing::error!(%error, "a check came to nothing");
+                            LaunchProblem::NoNetwork
+                        });
+                        let _ = reply.send(checked);
+                    });
+                }
+                Err(problem) => {
+                    let _ = reply.send(Err(problem));
+                }
+            },
             Ask::Renew => {
                 self.is_old = self.link.is_some();
                 self.renew().await;
@@ -215,6 +244,21 @@ impl Way {
                         .retain(|worker| worker.route_id != record.route_id);
                     state.workers.push(record);
                 });
+                let found = match new.begin().await {
+                    Ok(found) => found,
+                    Err(not_begun) => {
+                        new.shut_down().await;
+                        self.forget();
+                        return Err(match not_begun {
+                            NotBegun::Proxy(problem) => problem.into(),
+                            NotBegun::Impossible(reason) => {
+                                tracing::error!(reason, route = %self.route_id, "no route");
+                                LaunchProblem::NoNetwork
+                            }
+                        });
+                    }
+                };
+                self.shared.routes.note_kinds(self.route_id, found).await;
                 link = Some((new, told));
             }
             self.link = link;
@@ -226,12 +270,12 @@ impl Way {
         link.ok_or(LaunchProblem::NoNetwork)
     }
 
-    async fn open(&mut self) -> Result<Entrance, LaunchProblem> {
+    async fn open(&mut self, datagrams: bool) -> Result<Entrance, LaunchProblem> {
         let wanted = ListenerOpen {
             listener_id: Uuid::new_v4(),
             port: 0,
             avoid_ports: lock(&self.shared.ports).iter().copied().collect(),
-            datagrams: true,
+            datagrams,
         };
         let port = self.linked().await?.open(&wanted).await.map_err(|error| {
             tracing::error!(%error, "no entrance");

@@ -3,16 +3,18 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use hp_domain::route::HopProblem;
+use hp_domain::Secret;
+use hp_domain::route::{Hop, HopProblem};
 use hp_ipc::server::{Notices, Service, parse_params, serve, to_value};
 use hp_ipc::worker::{
-    AttachHolder, HEALTH, Hello, Holder, LARGEST_INIT, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE,
-    LISTENER_NOT_FOUND, LISTENER_OPEN, ListenerClose, ListenerOpen, ListenerOpened, ListenerState,
-    Listeners, MAJOR, MINOR, PORT_UNAVAILABLE, PROTO, SHUTDOWN, STATE_DUMP, STATS_TICK,
-    UNAUTHORIZED, WorkerInit,
+    AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LARGEST_INIT,
+    LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_NOT_FOUND, LISTENER_OPEN, ListenerClose,
+    ListenerOpen, ListenerOpened, ListenerState, Listeners, MAJOR, MINOR, NOT_READY,
+    PORT_UNAVAILABLE, PROTO, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted,
+    SHUTDOWN, STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
 };
 use hp_ipc::{RpcError, RpcRequest};
 use hp_platform::net::listen_on_loopback;
@@ -26,7 +28,8 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::{Counts, Entrance, Limits, Route, System};
+use crate::check::{Depth, Probes, check};
+use crate::{Counts, Entrance, Limits, Route, System, Unexplored};
 
 /// How often the application learns what has changed.
 const TICK: Duration = Duration::from_secs(1);
@@ -46,7 +49,6 @@ pub enum WorkerExit {
     Done = 0,
     BadInit = 10,
     PipeTaken = 11,
-    ImpossibleRoute = 20,
 }
 
 /// Reads what the application says at the start. Ends with the input.
@@ -62,18 +64,11 @@ pub fn read_init(input: impl Read) -> io::Result<WorkerInit> {
 
 /// Works until the application says goodbye or nobody needs the route any more.
 pub async fn run(init: WorkerInit) -> WorkerExit {
-    let dialer = Arc::new(System);
-    let route = if init.hops.is_empty() {
-        Route::direct(dialer)
-    } else {
-        match Route::through(init.hops, dialer) {
-            Ok(route) => route,
-            Err(error) => {
-                tracing::error!(%error, "this route cannot work");
-                return WorkerExit::ImpossibleRoute;
-            }
-        }
-    };
+    run_with(init, Probes::default(), PATIENCE).await
+}
+
+/// Like [`run`], with other services to ask in a check and another patience.
+pub async fn run_with(init: WorkerInit, probes: Probes, patience: Duration) -> WorkerExit {
     let mut pipe = match PipeServer::bind(&init.pipe_name) {
         Ok(pipe) => pipe,
         Err(error) => {
@@ -84,7 +79,10 @@ pub async fn run(init: WorkerInit) -> WorkerExit {
     let worker = Arc::new(Worker {
         id: init.worker_id,
         key: init.session_key,
-        route: Arc::new(route),
+        hops: tokio::sync::Mutex::new(Some(init.hops)),
+        route: OnceLock::new(),
+        probes,
+        patience,
         everywhere: Arc::new(Semaphore::new(Limits::CONNECTIONS_EVERYWHERE)),
         doors: Arc::default(),
         application: Mutex::new(None),
@@ -116,7 +114,11 @@ pub async fn run(init: WorkerInit) -> WorkerExit {
 struct Worker {
     id: Uuid,
     key: String,
-    route: Arc<Route>,
+    /// Until the route is started with them.
+    hops: tokio::sync::Mutex<Option<Vec<Hop>>>,
+    route: OnceLock<Arc<Route>>,
+    probes: Probes,
+    patience: Duration,
     everywhere: Arc<Semaphore>,
     doors: Arc<Mutex<HashMap<Uuid, Door>>>,
     /// The application, while it is connected.
@@ -177,6 +179,8 @@ impl Service for Worker {
 
     async fn handle(&self, request: RpcRequest) -> Result<Value, RpcError> {
         match request.method.as_str() {
+            ROUTE_START => self.start().await,
+            ROUTE_CHECK => self.check(parse_params(request.params)?).await,
             LISTENER_OPEN => self.open(parse_params(request.params)?).await,
             LISTENER_ATTACH_HOLDER => self.attach(parse_params(request.params)?),
             LISTENER_CLOSE => {
@@ -204,13 +208,53 @@ impl Service for Worker {
 }
 
 impl Worker {
+    /// Learns what the proxies are. Asking again after a failure tries again.
+    async fn start(&self) -> Result<Value, RpcError> {
+        let mut hops = self.hops.lock().await;
+        let mut found = Vec::new();
+        if let Some(waiting) = hops.as_ref() {
+            let dialer = Arc::new(System);
+            let route = if waiting.is_empty() {
+                Route::direct(dialer)
+            } else {
+                let copies = waiting.iter().map(copy_of).collect();
+                let explored = Route::explore(copies, dialer).await.map_err(|error| {
+                    let mut failed = RpcError::new(ROUTE_FAILED, error.to_string());
+                    if let Unexplored::Problem(problem) = error {
+                        failed.data = serde_json::to_value(problem).ok();
+                    }
+                    failed
+                })?;
+                let kinds = explored.found.into_iter();
+                found = kinds.map(|(hop, kind)| FoundKind { hop, kind }).collect();
+                explored.route
+            };
+            let _ = self.route.set(Arc::new(route));
+            *hops = None;
+        }
+        to_value(&RouteStarted { found })
+    }
+
+    fn route(&self) -> Result<Arc<Route>, RpcError> {
+        let route = self.route.get().map(Arc::clone);
+        route.ok_or_else(|| RpcError::new(NOT_READY, "the route is not started"))
+    }
+
+    async fn check(&self, wanted: RouteCheck) -> Result<Value, RpcError> {
+        let depth = match wanted.depth {
+            CheckDepth::Launch => Depth::LAUNCH,
+            CheckDepth::Full => Depth::FULL,
+        };
+        to_value(&check(&*self.route()?, &self.probes, depth, wanted.now_ms).await)
+    }
+
     async fn open(&self, wanted: ListenerOpen) -> Result<Value, RpcError> {
         let taken = |error: io::Error| RpcError::new(PORT_UNAVAILABLE, error.to_string());
         let listener = bind(wanted.port, &wanted.avoid_ports)
             .await
             .map_err(taken)?;
         let limits = Limits::new(Arc::clone(&self.everywhere));
-        let route = Arc::clone(&self.route);
+        let route = self.route()?;
         let entrance = Entrance::open(listener, route, wanted.datagrams, limits).map_err(taken)?;
         let port = entrance.port();
         let door = Door {
@@ -284,15 +328,22 @@ impl Worker {
             }
             doors.retain(|_, door| {
                 let waited_for = door.waiting_since.max(alone_since).elapsed();
-                door.holder.is_some() || waited_for < PATIENCE
+                door.holder.is_some() || waited_for < self.patience
             });
-            if !doors.is_empty() {
+            if doors.values().any(|door| door.holder.is_some()) {
                 idle_since = Instant::now();
-            } else if idle_since.elapsed() >= PATIENCE {
+            } else if idle_since.elapsed() >= self.patience {
                 tracing::info!("nobody needs this route any more");
                 self.done.cancel();
             }
         }
+    }
+}
+
+fn copy_of(hop: &Hop) -> Hop {
+    Hop {
+        proxy: hop.proxy.clone(),
+        password: Secret::new(hop.password.expose().clone()),
     }
 }
 

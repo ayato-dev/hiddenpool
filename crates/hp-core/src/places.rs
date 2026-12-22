@@ -1,0 +1,92 @@
+//! Where the exits of proxies are: the base of addresses and its way onto this computer.
+
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use hp_domain::Clock;
+use hp_domain::geo::GeoBaseState;
+use hp_domain::route::Place;
+use hp_engines::{GeoFiles, GeoPaths};
+use hp_fingerprint::{GeoBase, GeoError};
+use hp_platform::mapped::MappedFile;
+
+/// An old base serves well: a newer one is asked for no more often than this.
+const ASK_AGAIN: Duration = Duration::from_hours(12);
+
+/// There is no base to ask yet.
+#[derive(Debug)]
+pub(crate) struct NoBase;
+
+/// A cheap handle; clones share one state.
+#[derive(Clone)]
+pub(crate) struct Places {
+    files: GeoFiles,
+    clock: Arc<dyn Clock>,
+    asked: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Places {
+    pub fn new(files: GeoFiles, clock: Arc<dyn Clock>) -> Self {
+        Self {
+            files,
+            clock,
+            asked: Arc::default(),
+        }
+    }
+
+    pub fn state(&self) -> GeoBaseState {
+        self.files.state()
+    }
+
+    /// Gets the base in the background when somebody needs it. Call as often as you like.
+    pub fn bring(&self) {
+        let is_here = matches!(self.state(), GeoBaseState::Ready { .. });
+        {
+            let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            if is_here && asked.is_some_and(|asked| asked.elapsed() < ASK_AGAIN) {
+                return;
+            }
+            *asked = Some(Instant::now());
+        }
+        let (files, now) = (self.files.clone(), self.clock.now_ms());
+        tokio::spawn(async move { files.bring(now, is_good).await });
+    }
+
+    /// Opens the base for every question, so that a new one can take its place at any time.
+    pub async fn find(&self, ip: IpAddr) -> Result<Option<Place>, NoBase> {
+        let files = self.files.clone();
+        let looked = tokio::task::spawn_blocking(move || {
+            let paths = files.paths().ok_or(NoBase)?;
+            open(&paths).map(|base| base.find(ip)).map_err(|error| {
+                tracing::error!(%error, "the base of places cannot be read");
+                NoBase
+            })
+        });
+        looked.await.unwrap_or(Err(NoBase))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum OpenError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Geo(#[from] GeoError),
+}
+
+fn open(paths: &GeoPaths) -> Result<GeoBase<MappedFile>, OpenError> {
+    let cities = MappedFile::open(&paths.cities)?;
+    let networks = MappedFile::open(&paths.networks)?;
+    Ok(GeoBase::new(cities, networks)?)
+}
+
+fn is_good(paths: &GeoPaths) -> bool {
+    match open(paths) {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::error!(%error, "a downloaded base of places is not good");
+            false
+        }
+    }
+}

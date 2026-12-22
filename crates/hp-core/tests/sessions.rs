@@ -64,7 +64,7 @@ async fn one(core: &TestCore, name: &str) -> ProfileCard {
 }
 
 async fn launch(core: &TestCore, card: &ProfileCard) {
-    let params = json!({ "profile_ids": [card.id] });
+    let params = json!({ "profile_ids": [card.id], "allow_direct": true });
     ask(core, "profile_launch", params).await.unwrap();
 }
 
@@ -234,9 +234,13 @@ async fn only_a_few_browsers_start_at_once_and_waiting_can_be_given_up() {
     )
     .await;
     let ids: Vec<_> = cards.iter().map(|card| card.id).collect();
-    ask(&core, "profile_launch", json!({ "profile_ids": ids }))
-        .await
-        .unwrap();
+    ask(
+        &core,
+        "profile_launch",
+        json!({ "profile_ids": ids, "allow_direct": true }),
+    )
+    .await
+    .unwrap();
     let count = |all: &[Session], wanted: &SessionState| {
         all.iter()
             .filter(|session| session.state == *wanted)

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Ack, CommandMeta, Request};
 use crate::id::ProfileId;
-use crate::session::Session;
+use crate::session::{OnMismatch, Session};
 
 /// The profiles that are open, are opening or did not open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +21,11 @@ impl Request for SessionList {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileLaunch {
     pub profile_ids: Vec<ProfileId>,
+    #[serde(default)]
+    pub on_geo_mismatch: OnMismatch,
+    /// The person knows that sites will see the address of this computer.
+    #[serde(default)]
+    pub allow_direct: bool,
 }
 
 impl Request for ProfileLaunch {

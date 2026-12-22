@@ -18,6 +18,20 @@ CREATE TABLE route_hop (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX route_hop_by_hop ON route_hop(hop_id);
 
+-- The latest checks of each route, for its page and for the starts that follow soon.
+CREATE TABLE route_check (
+  id         INTEGER PRIMARY KEY,
+  route_id   TEXT NOT NULL REFERENCES route(id) ON DELETE CASCADE,
+  checked_at INTEGER NOT NULL,
+  report     TEXT NOT NULL CHECK (json_valid(report))
+) STRICT;
+CREATE INDEX route_check_by_route ON route_check(route_id, checked_at DESC);
+
+-- "Open as it is": the place a profile may go online from although its fingerprint tells of
+-- another one.
+ALTER TABLE profile ADD COLUMN accepted_place TEXT
+  CHECK (accepted_place IS NULL OR json_valid(accepted_place));
+
 CREATE TABLE secret (
   owner_kind  TEXT NOT NULL CHECK (owner_kind IN ('route','subscription','app')),
   owner_id    TEXT NOT NULL,

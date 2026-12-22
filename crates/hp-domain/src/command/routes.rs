@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::profiles::{Changed, ProfilesOutput};
 use super::{Ack, CommandMeta, Request};
+use crate::geo::GeoBaseState;
 use crate::id::{ProfileId, RouteId};
 use crate::profile::RouteName;
 use crate::route::{LineProblem, Password, Protocol, Proxy, RouteCard, Way};
@@ -37,6 +38,10 @@ pub struct RouteListOutput {
     pub items: Vec<RouteCard>,
     /// `false`: the key to the passwords is gone, and `vault_reset` is the only way on.
     pub passwords_readable: bool,
+    /// The routes that are being checked now.
+    pub checking: Vec<RouteId>,
+    /// The base that tells the countries.
+    pub places: GeoBaseState,
 }
 
 request!(RouteList, "route_list", READ, RouteListOutput);
@@ -155,6 +160,14 @@ pub enum LineResult {
 }
 
 request!(RouteImport, "route_import", WRITE, RouteImportOutput);
+
+/// Checks routes a few at a time. Answers at once; `route_list` tells the results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteCheck {
+    pub route_ids: Vec<RouteId>,
+}
+
+request!(RouteCheck, "route_check", READ, Ack);
 
 /// Gives routes to profiles: one to each in turn, from the beginning again when there are
 /// fewer routes. Answers with the profiles as they were before.

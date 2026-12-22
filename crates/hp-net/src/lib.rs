@@ -13,6 +13,8 @@ mod route;
 mod target;
 mod tls;
 pub mod worker;
+#[cfg(feature = "test-support")]
+pub mod world;
 
 pub use dial::{Dialer, System};
 pub use entrance::{Counts, Entrance, Limits};

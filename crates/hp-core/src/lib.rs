@@ -3,12 +3,15 @@
 mod app_env;
 mod bus;
 #[cfg(windows)]
+mod checks;
+#[cfg(windows)]
 pub mod control_server;
 mod engines;
 mod error;
 #[cfg(windows)]
 mod network;
 mod operations;
+mod places;
 mod profiles;
 mod request_cache;
 mod routes;

@@ -2,15 +2,14 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
-mod world;
-
 use std::time::Duration;
 
 use hp_domain::RouteId;
 use hp_ipc::server::HELLO;
 use hp_ipc::worker::{
     HEALTH, Hello, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN, Listeners, MAJOR,
-    PORT_UNAVAILABLE, SHUTDOWN, STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
+    NOT_READY, PORT_UNAVAILABLE, ROUTE_FAILED, ROUTE_START, SHUTDOWN, STATE_DUMP, STATS_TICK,
+    UNAUTHORIZED, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcError, RpcRequest};
 use hp_net::worker::{self, WorkerExit};
@@ -23,7 +22,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use world::{Kind, Outside, SITE, ask, hop, proxy, talk};
+use hp_net::world::{Kind, Outside, SITE, ask, hop, proxy, talk};
 
 const SOON: Duration = Duration::from_secs(5);
 const KEY: &str = "the key of this start";
@@ -67,6 +66,7 @@ impl App {
         let app = Self::knock(pipe).await;
         let hello = serde_json::to_value(Hello::current(KEY)).unwrap();
         app.call(HELLO, hello).await.unwrap();
+        app.call(ROUTE_START, json!({})).await.unwrap();
         app
     }
 
@@ -110,6 +110,48 @@ async fn only_the_one_who_started_it_is_served() {
         .call(HEALTH, json!({}))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_route_starts_when_its_proxies_are_known() {
+    let outside = Outside::with_a_site().await;
+    let server = proxy(&outside, Kind::Http, "", "").await;
+    let mut unknown = hop(Kind::Socks5, server, "", "");
+    unknown.proxy.protocol = hp_domain::route::Protocol::Unknown;
+    let (pipe, _running) = start(vec![unknown]);
+    let app = App::knock(&pipe).await;
+    let hello = serde_json::to_value(Hello::current(KEY)).unwrap();
+    app.call(HELLO, hello).await.unwrap();
+    let early = app.open(Uuid::new_v4(), 0, &[]).await.unwrap_err();
+    assert_eq!(early.code, NOT_READY);
+    let started = app.call(ROUTE_START, json!({})).await.unwrap();
+    let kind = json!({ "hop": 0, "kind": { "protocol": "http" } });
+    assert_eq!(started, json!({ "found": [kind] }));
+    app.open(Uuid::new_v4(), 0, &[]).await.unwrap();
+    assert_eq!(
+        app.call(ROUTE_START, json!({})).await.unwrap(),
+        json!({ "found": [] })
+    );
+}
+
+#[tokio::test]
+async fn a_route_that_cannot_start_tells_which_proxy_is_to_blame() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut unknown = hop(Kind::Socks5, closed, "", "");
+    unknown.proxy.protocol = hp_domain::route::Protocol::Unknown;
+    let (pipe, _running) = start(vec![unknown]);
+    let app = App::knock(&pipe).await;
+    let hello = serde_json::to_value(Hello::current(KEY)).unwrap();
+    app.call(HELLO, hello).await.unwrap();
+    let failed = app.call(ROUTE_START, json!({})).await.unwrap_err();
+    assert_eq!(failed.code, ROUTE_FAILED);
+    assert_eq!(
+        failed.data.unwrap(),
+        json!({ "hop": 0, "problem": "server_refused" })
+    );
 }
 
 #[tokio::test]

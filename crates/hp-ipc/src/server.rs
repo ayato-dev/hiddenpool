@@ -11,6 +11,7 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::codec::{FramedRead, FramedWrite};
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::rpc::MAX_IN_FLIGHT;
@@ -35,25 +36,24 @@ pub trait Service: Send + Sync + 'static {
 
 /// Tells a client things it has not asked about.
 #[derive(Debug, Clone)]
-pub struct Notices(mpsc::Sender<Bytes>);
+pub struct Notices {
+    frames: mpsc::Sender<Bytes>,
+    /// Cancelled when the client hangs up, even if a long request of it is still at work.
+    gone: CancellationToken,
+}
 
 impl Notices {
     /// `false` when the client is gone or does not keep up with what it is told.
     pub fn tell(&self, method: &str, params: Value) -> bool {
         match serde_json::to_vec(&RpcRequest::notification(method, params)) {
-            Ok(frame) => self.0.try_send(frame.into()).is_ok(),
+            Ok(frame) => self.frames.try_send(frame.into()).is_ok(),
             Err(_) => false,
         }
     }
 
     #[must_use]
     pub fn is_gone(&self) -> bool {
-        self.0.is_closed()
-    }
-
-    /// Waits until the client is gone.
-    pub async fn gone(&self) {
-        self.0.closed().await;
+        self.gone.is_cancelled() || self.frames.is_closed()
     }
 }
 
@@ -96,6 +96,7 @@ where
             }
         }
     });
+    let gone = CancellationToken::new();
     let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let deadline = tokio::time::Instant::now() + HELLO_DEADLINE;
     let mut greeted = false;
@@ -144,7 +145,10 @@ where
                 break;
             }
             if greeted {
-                service.greeted(&Notices(tell.clone()));
+                service.greeted(&Notices {
+                    frames: tell.clone(),
+                    gone: gone.clone(),
+                });
             }
             continue;
         }
@@ -170,6 +174,7 @@ where
         });
     }
     drop(out);
+    gone.cancel();
     // Answers of requests that are still running go out before the writer stops.
     let _ = writer.await;
 }

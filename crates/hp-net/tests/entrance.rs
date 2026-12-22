@@ -6,8 +6,6 @@
     reason = "a broken helper must fail its test"
 )]
 
-mod world;
-
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::timeout;
 
-use world::{
+use hp_net::world::{
     KEY, Kind, Outside, PUBLIC, SITE, Spy, ask, browse, echo, entrance, entrance_with, hop, limits,
     proxy, talk, through,
 };

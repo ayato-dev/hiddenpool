@@ -1,14 +1,16 @@
 //! A network process and our connection to it.
 
 use std::ffi::OsString;
+use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::RouteId;
-use hp_domain::route::Hop;
+use hp_domain::route::{CheckReport, Hop, HopProblem};
 use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
-    AttachHolder, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN,
-    ListenerClose, ListenerOpen, ListenerOpened, ListenerState, Listeners, MAJOR, SHUTDOWN,
+    AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER,
+    LISTENER_CLOSE, LISTENER_OPEN, ListenerClose, ListenerOpen, ListenerOpened, ListenerState,
+    Listeners, MAJOR, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted, SHUTDOWN,
     STATE_DUMP, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcRequest};
@@ -32,6 +34,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(20);
 const ANSWERS_IN: Duration = Duration::from_secs(2);
 /// Opening an exact port may take a while: its last owner has just ended.
 const OPENS_IN: Duration = Duration::from_secs(10);
+/// Two talks with every proxy of a chain that nobody knows yet.
+const BEGINS_IN: Duration = Duration::from_secs(100);
+pub const CHECKS_IN: Duration = Duration::from_secs(32);
 const LINE: u64 = 4096;
 
 /// Why there is no connection to a network process.
@@ -51,10 +56,17 @@ pub enum NoLink {
     Init(#[from] serde_json::Error),
 }
 
+/// Why a route did not start.
+#[derive(Debug)]
+pub enum NotBegun {
+    Proxy(HopProblem),
+    Impossible(String),
+}
+
 #[derive(Debug)]
 pub struct Link {
     pub process: Process,
-    client: RpcClient<NamedPipeClient>,
+    client: Arc<RpcClient<NamedPipeClient>>,
 }
 
 pub type Told = UnboundedReceiver<RpcRequest>;
@@ -129,7 +141,10 @@ impl Link {
             sleep(LOOK_EVERY).await;
         };
         let (client, told) = RpcClient::with_notices(pipe);
-        let link = Self { process, client };
+        let link = Self {
+            process,
+            client: Arc::new(client),
+        };
         let hello = Hello::current(&record.session_key);
         link.ask::<Value>(HELLO, &hello, ANSWERS_IN).await?;
         Ok((link, told))
@@ -144,6 +159,38 @@ impl Link {
         let params = to_value(params).map_err(IpcError::Rpc)?;
         let answer = self.client.call(method, params, patience).await?;
         parse_params(answer).map_err(IpcError::Rpc)
+    }
+
+    /// Asks the proxies of an unknown kind what they are. Tells which one is to blame when the
+    /// route cannot start.
+    pub async fn begin(&self) -> Result<Vec<FoundKind>, NotBegun> {
+        match self
+            .ask::<RouteStarted>(ROUTE_START, &Value::Null, BEGINS_IN)
+            .await
+        {
+            Ok(started) => Ok(started.found),
+            Err(IpcError::Rpc(error)) if error.code == ROUTE_FAILED => {
+                let problem = error
+                    .data
+                    .and_then(|data| serde_json::from_value(data).ok());
+                Err(problem.map_or(NotBegun::Impossible(error.message), NotBegun::Proxy))
+            }
+            Err(error) => Err(NotBegun::Impossible(error.to_string())),
+        }
+    }
+
+    /// A check goes on while the link does other things.
+    pub fn check(
+        &self,
+        depth: CheckDepth,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<CheckReport, IpcError>> + Send + 'static {
+        let client = Arc::clone(&self.client);
+        async move {
+            let params = to_value(&RouteCheck { depth, now_ms }).map_err(IpcError::Rpc)?;
+            let answer = client.call(ROUTE_CHECK, params, CHECKS_IN).await?;
+            parse_params(answer).map_err(IpcError::Rpc)
+        }
     }
 
     pub async fn open(&self, wanted: &ListenerOpen) -> Result<u16, IpcError> {

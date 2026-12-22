@@ -12,6 +12,8 @@ use hp_platform::test_support::show_until_closed;
 
 /// Nothing of a failed test stays on the computer longer than this.
 const LIFE: Duration = Duration::from_secs(60);
+/// A network process nobody needs any more keeps this file from being built again.
+const PATIENCE: Duration = Duration::from_secs(3);
 const MOMENT: Duration = Duration::from_millis(600);
 
 fn exit_after(pause: Duration, code: u32) {
@@ -24,7 +26,11 @@ fn exit_after(pause: Duration, code: u32) {
 fn net_worker() {
     let runtime = tokio::runtime::Runtime::new();
     if let (Ok(runtime), Ok(init)) = (runtime, hp_net::worker::read_init(std::io::stdin())) {
-        let exit = runtime.block_on(hp_net::worker::run(init));
+        let exit = runtime.block_on(hp_net::worker::run_with(
+            init,
+            hp_net::world::Outside::probes(),
+            PATIENCE,
+        ));
         std::process::exit(exit as i32);
     }
 }

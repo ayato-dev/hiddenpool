@@ -3,6 +3,7 @@
 
 pub mod autostart;
 pub mod clock;
+pub mod computer;
 pub mod desktop;
 mod registry;
 

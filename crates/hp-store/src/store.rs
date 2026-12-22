@@ -10,6 +10,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::error::StoreError;
 use crate::open::{database_path, open_database};
 use crate::read_pool::ReadPool;
+use crate::repo::identities::IdentitiesRepo;
 use crate::repo::labels::{GroupsRepo, StagesRepo};
 use crate::repo::profiles::ProfilesRepo;
 use crate::repo::settings::SettingsRepo;
@@ -95,6 +96,11 @@ impl Store {
     #[must_use]
     pub fn settings(&self) -> SettingsRepo {
         SettingsRepo::new(self.clone())
+    }
+
+    #[must_use]
+    pub fn identities(&self) -> IdentitiesRepo {
+        IdentitiesRepo::new(self.clone())
     }
 
     #[must_use]

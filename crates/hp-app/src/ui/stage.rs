@@ -18,6 +18,7 @@ pub enum Scene {
     Profiles,
     ProfilesChosen,
     ProfileDetails,
+    Fingerprint,
     ProfileCreate,
     Groups,
     PurgeQuestion,
@@ -36,6 +37,7 @@ impl Scene {
             Self::Profiles,
             Self::ProfilesChosen,
             Self::ProfileDetails,
+            Self::Fingerprint,
             Self::ProfileCreate,
             Self::Groups,
             Self::PurgeQuestion,
@@ -102,6 +104,10 @@ pub fn show(scene: Scene, cx: &mut App) {
         Scene::Profiles | Scene::Empty | Scene::Settings(_) | Scene::Problems => {}
         Scene::ProfilesChosen => press(&["home", "space", "down", "down", "space"], window, cx),
         Scene::ProfileDetails => press(&["home", "down", "enter"], window, cx),
+        Scene::Fingerprint => {
+            set_fingerprint_open(true, cx);
+            press(&["home", "down", "enter"], window, cx);
+        }
         Scene::ProfileCreate => press(&["ctrl-n"], window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
         Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
@@ -127,11 +133,22 @@ fn press(keys: &[&'static str], window: &mut Window, cx: &mut App) {
 /// Puts everything back that [`show`] has laid over the page.
 pub fn clear(cx: &mut App) {
     set_notes(StartupNotes::default(), cx);
+    set_fingerprint_open(false, cx);
     window::with_window(cx, |window, cx| {
         press(&["escape", "escape", "escape"], window, cx);
         window.close_all_dialogs(cx);
         window.clear_notifications(cx);
     });
+}
+
+fn set_fingerprint_open(open: bool, cx: &mut App) {
+    Ui::global(cx)
+        .fingerprint_open
+        .clone()
+        .update(cx, |shown, cx| {
+            *shown = open;
+            cx.notify();
+        });
 }
 
 fn set_notes(notes: StartupNotes, cx: &mut App) {

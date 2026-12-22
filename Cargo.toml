@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "crates/hp-domain",
+  "crates/hp-fingerprint",
   "crates/hp-platform",
   "crates/hp-ipc",
   "crates/hp-store",
@@ -20,6 +21,7 @@ repository = "https://github.com/OWNER/hiddenpool"
 [workspace.dependencies]
 # our crates
 hp-domain = { path = "crates/hp-domain" }
+hp-fingerprint = { path = "crates/hp-fingerprint" }
 hp-platform = { path = "crates/hp-platform" }
 hp-ipc = { path = "crates/hp-ipc" }
 hp-store = { path = "crates/hp-store" }
@@ -38,6 +40,8 @@ icu_normalizer = "2.4.0"
 # commit of its main branch (01 §2.4).
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "eb183b773db46013535c014f7204b028b5730694" }
 image = { version = "0.25.10", default-features = false, features = ["ico", "png"] }
+# Pinned: a seed must mean the same identity after an update.
+rand_chacha = "=0.9.0"
 rusqlite = { version = "=0.42.0", features = ["bundled"] }
 rusqlite_migration = "=2.8.0"
 rust-i18n = "4.2.4"

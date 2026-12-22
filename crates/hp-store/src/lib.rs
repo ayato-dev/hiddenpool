@@ -11,6 +11,7 @@ mod writer;
 pub use error::StoreError;
 pub use migrations::{LATEST_SCHEMA, migrations};
 pub use open::{APPLICATION_ID, DB_FILE_NAME, database_path, open_database};
+pub use repo::identities::IdentitiesRepo;
 pub use repo::labels::{GroupsRepo, StagesRepo};
 pub use repo::profiles::ProfilesRepo;
 pub use repo::settings::SettingsRepo;

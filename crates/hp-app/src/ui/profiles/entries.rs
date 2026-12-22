@@ -225,6 +225,7 @@ pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries
                 Work::Pin(!all_pinned),
             ),
             work("profiles.copy_id", Work::CopyId),
+            work("profiles.fingerprint.new", Work::NewFingerprint),
             MenuEntry::separator(),
             work("profiles.trash", Work::Trash).danger(),
         ]);

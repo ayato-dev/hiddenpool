@@ -36,7 +36,7 @@ use super::labels::{self, List};
 use super::rows::{Rows, Tab};
 use super::selection::{Selection, Step};
 use super::store::{Changed, Lists, ProfilesStore, Reading};
-use super::{browser, entries, send};
+use super::{browser, entries, fingerprint, send};
 use crate::ui::actions::{
     ChooseAll, CopyProfile, CopyProfileId, NewProfile, PROFILE_LIST, PROFILES, PinProfile,
     RenameProfile, TrashProfile, UndoChange,
@@ -58,6 +58,7 @@ pub enum Work {
     Copy(EngineId),
     Pin(bool),
     CopyId,
+    NewFingerprint,
     Trash,
     Restore,
     Purge,
@@ -361,6 +362,7 @@ impl ProfilesScreen {
                 let text = i18n::text("profiles.id_copied", cx);
                 toast::show(ToastKind::Info, text, None, window, cx);
             }
+            Work::NewFingerprint => fingerprint::renew(ids, window, cx),
             Work::Trash => self.trash(ids, window, cx),
             Work::Restore => {
                 self.selection.clear();

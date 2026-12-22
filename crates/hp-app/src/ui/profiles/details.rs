@@ -17,6 +17,7 @@ use hp_ui::components::swatch;
 use hp_ui::{Beast, BeastPicture, TextRole, TextStyled as _, metrics, tokens};
 
 use super::entries::is;
+use super::fingerprint::Fingerprint;
 use super::store::{Changed, ProfilesStore};
 use super::{browser, entries, explain_text, label_color};
 use crate::ui::{Ui, format, i18n, window};
@@ -34,6 +35,7 @@ pub struct Details {
     name: Entity<InputState>,
     tags: Entity<InputState>,
     note: Entity<TextareaState>,
+    fingerprint: Entity<Fingerprint>,
     /// Why a field was not saved.
     problem: Option<(Field, SharedString)>,
     _subscriptions: Vec<Subscription>,
@@ -75,6 +77,7 @@ impl Details {
             name,
             tags,
             note,
+            fingerprint: cx.new(|cx| Fingerprint::new(id, cx)),
             problem: None,
             _subscriptions: subscriptions,
         };
@@ -393,6 +396,7 @@ impl Render for Details {
             .child(
                 FormRow::new(i18n::text("profiles.browser", cx)).child(Value::new(browser(&card))),
             )
+            .child(self.fingerprint.clone())
             .child(
                 FormRow::new(i18n::text("profiles.created", cx))
                     .child(Value::new(format::moment(card.created_at, cx))),

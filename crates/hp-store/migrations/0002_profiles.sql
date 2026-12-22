@@ -78,3 +78,26 @@ CREATE TABLE profile_tag (
   PRIMARY KEY (profile_id, tag_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX profile_tag_by_tag ON profile_tag(tag_id);
+
+-- What sites see of the computer behind a profile (04 §3.5). Written together with the profile.
+CREATE TABLE identity (
+  profile_id   TEXT PRIMARY KEY REFERENCES profile(id) ON DELETE CASCADE,
+  seed         TEXT NOT NULL,
+  data_version TEXT NOT NULL,
+  schema       INTEGER NOT NULL,
+  payload      TEXT NOT NULL CHECK (json_valid(payload)),
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+) STRICT;
+CREATE INDEX identity_by_seed ON identity(seed);
+
+-- The latest replaced identities of each profile.
+CREATE TABLE identity_history (
+  id          TEXT PRIMARY KEY CHECK (length(id) = 36),
+  profile_id  TEXT NOT NULL REFERENCES profile(id) ON DELETE CASCADE,
+  schema      INTEGER NOT NULL,
+  payload     TEXT NOT NULL CHECK (json_valid(payload)),
+  reason      TEXT NOT NULL,
+  replaced_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX identity_history_by_profile ON identity_history(profile_id, replaced_at DESC);

@@ -3755,6 +3755,7 @@ dependencies = [
  "bytes",
  "futures",
  "hp-domain",
+ "hp-fingerprint",
  "hp-ipc",
  "hp-platform",
  "hp-store",
@@ -3782,6 +3783,15 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "hp-fingerprint"
+version = "0.1.0"
+dependencies = [
+ "hp-domain",
+ "rand_chacha 0.9.0",
+ "sha2 0.11.3",
 ]
 
 [[package]]

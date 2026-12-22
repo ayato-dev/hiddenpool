@@ -12,6 +12,7 @@ use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{Entity, KeyDownEvent, Keystroke, TestAppContext, VisualTestContext, Window};
 use hp_core::{AppEnv, Core, CoreDeps, EngineCatalogue, SettingsService};
 use hp_domain::SystemClock;
+use hp_domain::command::fingerprints::{FingerprintGet, FingerprintRestore};
 use hp_domain::command::profiles::{GroupCreate, ProfileCreate, ProfileTrash, StageCreate};
 use hp_domain::command::{Command, Request};
 use hp_domain::profile::{EngineId, GroupName, LabelColor, ProfileCard, StageName};
@@ -62,8 +63,16 @@ impl Page {
                 (EngineId::ALIASMODE, "159.0".to_owned()),
                 (EngineId::CAMOUCAT, "158.0".to_owned()),
             ]);
-            let core =
-                Core::start(CoreDeps::new(store, clock, settings, env.clone(), engines)).unwrap();
+            let computer = hp_platform::os::computer;
+            let core = Core::start(CoreDeps::new(
+                store,
+                clock,
+                settings,
+                env.clone(),
+                engines,
+                computer,
+            ))
+            .unwrap();
             Start {
                 runtime: tokio::runtime::Handle::current(),
                 shutdown: core.shutdown_signal().clone(),
@@ -353,4 +362,32 @@ fn a_group_deleted_meanwhile_does_not_stop_the_creation(cx: &mut TestAppContext)
     };
     assert_eq!(card.name.as_str(), "Shop 1");
     assert_eq!((card.group_id, card.stage_id), (None, Some(stage.id)));
+}
+
+#[gpui_kit::test]
+fn a_new_fingerprint_is_shown_and_can_be_taken_back(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let id = page.lists().profiles[0].id;
+    let seed = |page: &mut Page| {
+        let shown = page.ask(FingerprintGet { profile_id: id });
+        (shown.identity.seed, shown.history)
+    };
+    let (first, _) = seed(&mut page);
+    let screen = page.screen();
+    page.window.update(|window, cx| {
+        screen.update(cx, |screen, cx| {
+            screen.run(super::screen::Work::NewFingerprint, vec![id], window, cx);
+        });
+    });
+    page.settle();
+    // Nobody has seen the first one, so there was nothing to ask about.
+    let (second, history) = seed(&mut page);
+    assert_ne!(first, second);
+    assert_eq!(history.len(), 1);
+    page.ask(FingerprintRestore {
+        profile_id: id,
+        history_id: history[0].id,
+    });
+    assert_eq!(seed(&mut page).0, first);
 }

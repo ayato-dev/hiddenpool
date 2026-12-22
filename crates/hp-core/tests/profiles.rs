@@ -169,3 +169,72 @@ async fn the_command_line_needs_yes_to_throw_away() {
     confirmed.confirmed = true;
     core.dispatch(confirmed).await.unwrap();
 }
+
+async fn fingerprint(core: &TestCore, card: &ProfileCard) -> Value {
+    let params = json!({ "profile_id": card.id });
+    ask(core, "fingerprint_get", params).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_fingerprint_is_this_computer_seen_through_a_seed() {
+    let core = test_core().await;
+    let params = json!({ "name": "Shop", "engine": "camoucat" });
+    let mut answer = ask(&core, "profile_create", params).await.unwrap();
+    let cards: Vec<ProfileCard> = serde_json::from_value(answer["profiles"].take()).unwrap();
+    let shown = fingerprint(&core, &cards[0]).await;
+    let identity = &shown["identity"];
+    assert_eq!(
+        identity["os"],
+        json!({ "family": "windows", "version": "11" })
+    );
+    assert_eq!(identity["screen"], json!({ "width": 2048, "height": 1152 }));
+    assert_eq!(identity["geo"]["time_zone"], "Europe/Berlin");
+    assert_eq!(identity["geo"]["geolocation"], "blocked");
+    assert_eq!(identity["machine"]["engine"], "camoucat");
+    assert_eq!(identity["machine"]["fonts"], json!(["Arial", "Segoe UI"]));
+    assert_eq!(identity["seed"].as_str().unwrap().len(), 32);
+}
+
+#[tokio::test]
+async fn a_new_fingerprint_can_be_taken_back() {
+    let core = test_core().await;
+    let cards = create(&core, "Shop", 2).await;
+    let before = fingerprint(&core, &cards[0]).await;
+    let ids: Vec<_> = cards.iter().map(|card| card.id).collect();
+    let changed = ask(
+        &core,
+        "fingerprint_regenerate",
+        json!({ "profile_ids": ids }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(changed["count"], 2);
+    let after = fingerprint(&core, &cards[0]).await;
+    assert_ne!(after["identity"]["seed"], before["identity"]["seed"]);
+
+    let request = json!({ "profile_id": ids[0], "history_id": after["history"][0]["id"] });
+    let restored = ask(&core, "fingerprint_restore", request.clone())
+        .await
+        .unwrap();
+    assert_eq!(restored["identity"], before["identity"]);
+    let again = ask(&core, "fingerprint_restore", request)
+        .await
+        .unwrap_err();
+    assert_eq!(again.message.args["reason"], "history_gone");
+}
+
+#[tokio::test]
+async fn a_copy_has_a_fingerprint_of_its_own_for_its_own_browser() {
+    let core = test_core().await;
+    let card = create(&core, "Shop", 1).await.remove(0);
+    let request = json!({ "profile_id": card.id, "name": "Copy", "engine": "camoucat" });
+    let copy = ask(&core, "profile_clone", request).await.unwrap();
+    let copy: ProfileCard = serde_json::from_value(copy).unwrap();
+    let (old, new) = (
+        fingerprint(&core, &card).await,
+        fingerprint(&core, &copy).await,
+    );
+    assert_ne!(old["identity"]["seed"], new["identity"]["seed"]);
+    assert_eq!(old["identity"]["machine"]["engine"], "aliasmode");
+    assert_eq!(new["identity"]["machine"]["engine"], "camoucat");
+}

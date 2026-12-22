@@ -9,10 +9,9 @@ use hp_domain::RouteId;
 use hp_domain::route::{CheckReport, FullWay, HopProblem};
 use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
-    AttachHolder, FoundKind, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE,
-    LISTENER_OPEN, ListenerClose, ListenerOpen, ListenerOpened, ListenerState, Listeners, MAJOR,
-    ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted, SHUTDOWN, STATE_DUMP,
-    WorkerInit,
+    AttachHolder, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN,
+    ListenerClose, ListenerOpen, ListenerOpened, ListenerState, Listeners, MAJOR, ROUTE_CHECK,
+    ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted, SHUTDOWN, STATE_DUMP, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcRequest};
 use hp_platform::PlatformError;
@@ -168,12 +167,12 @@ impl Link {
 
     /// Asks the proxies of an unknown kind what they are. Tells which one is to blame when the
     /// route cannot start.
-    pub async fn begin(&self) -> Result<Vec<FoundKind>, NotBegun> {
+    pub async fn begin(&self) -> Result<RouteStarted, NotBegun> {
         match self
             .ask::<RouteStarted>(ROUTE_START, &Value::Null, BEGINS_IN)
             .await
         {
-            Ok(started) => Ok(started.found),
+            Ok(started) => Ok(started),
             Err(IpcError::Rpc(error)) if error.code == ROUTE_FAILED => {
                 let problem = error
                     .data

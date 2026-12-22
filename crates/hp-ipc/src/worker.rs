@@ -149,10 +149,14 @@ impl Hello {
     }
 }
 
-/// The answer to `route.start`: what the proxies without a kind turned out to be.
+/// The answer to `route.start`: what the proxies without a kind turned out to be, and what a
+/// page must not notice on this computer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteStarted {
     pub found: Vec<FoundKind>,
+    /// Where a program of somebody else listens for this process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -207,6 +207,12 @@ impl Route {
         })
     }
 
+    /// The port of the program that is a part of this way.
+    pub fn inner_port(&self) -> Option<u16> {
+        let first = self.program.as_ref().and(self.hops.first());
+        first.map(|ready| ready.server.port)
+    }
+
     /// Nothing goes through any more, and nothing will.
     pub fn has_fallen(&self) -> bool {
         let tunnel = self.tunnel.as_ref();

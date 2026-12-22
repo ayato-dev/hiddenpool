@@ -501,6 +501,11 @@ async fn a_profile_goes_through_a_server_of_xray() {
             "no {wanted} in {args}"
         );
     }
+    // Neither the port of the profile nor that of Xray can be noticed by a page.
+    let closed = args
+        .lines()
+        .find_map(|arg| arg.strip_prefix("--aliasmode-closed-loopback-ports="));
+    assert_eq!(closed.unwrap().split(',').count(), 2, "{args}");
     shop.close().await;
 
     let whole = json!({ "route_id": route, "with_password": true });

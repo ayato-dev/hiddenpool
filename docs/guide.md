@@ -1,0 +1,112 @@
+# Guide
+
+[По-русски](guide.ru.md)
+
+## The first profile
+
+1. Open **Browsers** and download AliasMode or Camoucat. AliasMode is made from Chromium and takes
+   about 200 MB. Camoucat is made from Firefox and takes 1.3 GB. One of them is enough to begin.
+2. Open **Proxies** and paste what your provider has given you: `address:port:login:password`, a link,
+   a file of a VPN or the address of a subscription. The program finds out what it is.
+3. On **Profiles** press **New profile**, choose the browser and the proxy and press **Create**.
+4. Press **Open** in the row of the profile.
+
+Without a proxy a profile opens as well, but sites see your real address, so the program asks first.
+
+## The fingerprint
+
+It is made together with the profile. The language and the time follow the country of the proxy. Press
+a profile to see what it shows to sites, and to change that. **Check** opens this browser aside and
+compares it with what sites really see.
+
+Leave the fingerprint of a profile alone once you have used it: to sites it would be another computer.
+
+## A password
+
+**Protect with a password** in the menu of a profile encrypts its cookies, history and settings.
+Without the password only the name and the group can be seen. Nobody can bring a forgotten one back,
+and neither can the program.
+
+When you leave the computer, press `Ctrl+Shift+L`: every profile with a password is locked.
+
+## Another computer
+
+**Save to a file** in the menu of a profile offers two kinds of files:
+
+- **Everything**: with the sign-ins, the history and the passwords of the proxies. Such a file needs a
+  password.
+- **Only settings**: without sign-ins and passwords. You can give it to somebody else.
+
+Close the profiles first: the data of an open browser cannot be taken, and such a profile is saved
+without its sign-ins.
+
+On the other computer press the folder above the list of profiles, or `Ctrl+O`, or drop the file onto
+the window. A profile that is there already does not come a second time: two profiles with one
+fingerprint would tie your accounts together.
+
+## Cookies
+
+**Load cookies** and **Save cookies** are in the menu of a profile. JSON from extensions and other
+antidetect browsers and `cookies.txt` will do. The profile has to be closed: the program opens its
+browser aside for a moment.
+
+A file with cookies is as good as a password: anybody can sign in with it.
+
+## Agents
+
+On **Agents** switch the door on and press **Let an agent in**. Choose your program, and HiddenPool
+shows what to paste into it. The key can be seen once.
+
+What an agent may do:
+
+- **Look**: it sees profiles and pages and changes nothing.
+- **Work**: it works by itself and asks before anything dangerous, such as deleting or a script on a
+  page.
+- **All**: it asks only about what cannot be undone, and about cookies.
+
+An agent never sees passwords of profiles and proxies. **Take over** in the panel of a profile stops an
+agent at once, **Stop the agents** stops all of them.
+
+## The command line
+
+`hiddenpool-console.exe` lies beside the program and talks to the one that is running.
+
+```powershell
+hiddenpool-console cli --list
+hiddenpool-console cli profile_list
+hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
+```
+
+Dangerous commands need `--yes`. In the old PowerShell 5 quotes inside JSON are written as `\"`.
+
+## Where the data are
+
+Usually in `%LOCALAPPDATA%\HiddenPool`, and in the folder `data` beside a portable copy. Another folder
+can be named at the start: `hiddenpool --data-dir D:\HiddenPool`.
+
+Once a day the program copies its database: profiles, proxies and settings, without the data of the
+browsers. A copy comes back in the settings: **Storage**, **Bring back what was**. When the database is
+damaged, the program offers the latest copy as it starts.
+
+The passwords of proxies are encrypted with a key that Windows keeps. When the folder is simply copied
+to another computer, neither these passwords nor the cookies of AliasMode open there. Use a file with
+profiles for that.
+
+## Updates
+
+When there is a new version, a bar appears above the page. **Update** downloads it, checks the
+signature and installs it as soon as all browsers are closed.
+
+## Removing it
+
+Remove HiddenPool in the settings of Windows. Your data stay on the disk unless you tick that they go
+as well. A portable copy is gone together with its folder.
+
+## When something is wrong
+
+| What you see | What to do |
+|---|---|
+| Windows does not let the program start | It has no certificate yet. SmartScreen: **More info**, **Run anyway**. There is no such way around Smart App Control |
+| A profile does not open | Its row tells why |
+| A proxy does not answer | Press **Check** on **Proxies**: the program tells at which step it stopped |
+| Somebody asks for details | Settings, **Diagnostics**, **Details for support**. There are no passwords and no names of profiles in them |

@@ -1,0 +1,82 @@
+name: release
+
+# A tag such as v0.2.0 makes a draft of a release. Nobody sees it until a person publishes it, and
+# only then does the program find it: docs/release.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+# Third-party actions are pinned by full commit SHA (08 §11.6).
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: The tag fits the program
+        shell: bash
+        run: |
+          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+          grep -q "^## ${GITHUB_REF_NAME#v} " CHANGELOG.md
+          ! grep -q '"OWNER/' crates/hp-domain/src/app_id.rs
+          ! grep -q 'UPDATE_KEYS: &\[&str\] = &\[\];' crates/hp-domain/src/app_id.rs
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: nextest@0.9.152
+      - run: cargo nextest run --workspace --locked --all-features --profile ci
+      - name: Build
+        shell: bash
+        run: |
+          export HP_GIT_SHA="$GITHUB_SHA" SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          cargo build --release --locked -p hp-app --bins
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          cargo about generate --workspace --fail -o target/licenses.txt about.hbs
+      - name: Pack
+        run: |
+          choco install nsis --yes --no-progress
+          ./installer/package.ps1 -Build target/release -Out dist -Repo $env:GITHUB_REPOSITORY -Licenses target/licenses.txt -MakeNsis 'C:\Program Files (x86)\NSIS\makensis.exe'
+      - name: Install, update and remove
+        run: ./installer/test.ps1 -Setup (Get-Item dist/*-setup.exe).FullName
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    # A person lets it go on; the key is there only for this job.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: dist
+          path: dist
+      - name: Sign
+        env:
+          KEY: ${{ secrets.MINISIGN_KEY }}
+          PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          sudo apt-get update -q && sudo apt-get install -q -y minisign
+          printf '%s' "$KEY" > "$RUNNER_TEMP/key"
+          for file in dist/update-manifest.json dist/SHA256SUMS.txt; do
+            printf '%s\n' "$PASSWORD" | minisign -S -s "$RUNNER_TEMP/key" -m "$file"
+          done
+          rm "$RUNNER_TEMP/key"
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v start="## $version " 'index($0, start) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --title "HiddenPool $version" --notes-file notes.md dist/*

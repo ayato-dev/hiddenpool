@@ -32,6 +32,7 @@ pub enum ErrorCode {
     RouteNotFound,
     /// Profiles or chains go through it.
     RouteInUse,
+    ExtensionNotFound,
     /// The passwords of proxies cannot be read or written.
     VaultLocked,
     Internal,
@@ -60,6 +61,7 @@ impl ErrorCode {
             Self::EngineInUse => "ENGINE_IN_USE",
             Self::RouteNotFound => "ROUTE_NOT_FOUND",
             Self::RouteInUse => "ROUTE_IN_USE",
+            Self::ExtensionNotFound => "EXTENSION_NOT_FOUND",
             Self::VaultLocked => "VAULT_LOCKED",
             Self::Internal => "INTERNAL",
         }

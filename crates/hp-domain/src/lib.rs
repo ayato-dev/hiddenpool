@@ -6,6 +6,7 @@ pub mod command;
 pub mod engine;
 pub mod error;
 pub mod event;
+pub mod extension;
 pub mod geo;
 pub mod host;
 pub mod id;
@@ -22,7 +23,7 @@ pub mod text;
 pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};
 pub use id::{
-    ErrorId, GroupId, HistoryId, OperationId, ParseIdError, ProfileId, RequestId, RouteId, StageId,
-    SubscriptionId,
+    ErrorId, ExtensionId, ExtensionSetId, GroupId, HistoryId, OperationId, ParseIdError, ProfileId,
+    RequestId, RouteId, StageId, SubscriptionId,
 };
 pub use secret::Secret;

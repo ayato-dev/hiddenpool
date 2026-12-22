@@ -103,6 +103,16 @@ uuid_id!(
     Uuid::new_v4()
 );
 uuid_id!(
+    /// Identifies an extension of the library (random, v4).
+    ExtensionId,
+    Uuid::new_v4()
+);
+uuid_id!(
+    /// Identifies a set of extensions (random, v4).
+    ExtensionSetId,
+    Uuid::new_v4()
+);
+uuid_id!(
     /// Identifies one command call; time-ordered (v7) so logs sort by arrival.
     RequestId,
     Uuid::now_v7()

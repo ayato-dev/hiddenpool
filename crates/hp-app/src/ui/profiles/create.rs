@@ -3,11 +3,12 @@
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div,
 };
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
+use hp_domain::extension::Chosen;
 use hp_domain::profile::{
     EngineId, LaunchMode, LaunchOptions, Note, ProfileKind, ProfileName, Tag, numbered_names,
 };
@@ -22,6 +23,7 @@ use super::details::{chosen, parse_tags};
 use super::entries::is;
 use super::store::ProfilesStore;
 use super::{engine_name, entries, explain_text, label_color};
+use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, i18n, window};
 
@@ -58,6 +60,7 @@ pub struct Create {
     kind: ProfileKind,
     /// One for each profile in turn; empty is without a proxy.
     proxies: Vec<RouteId>,
+    extensions: Chosen,
     problem: Option<(Field, SharedString)>,
     /// The core is creating the profiles; a second press must not create more.
     busy: bool,
@@ -97,6 +100,7 @@ impl Create {
             engine: EngineId::ALIASMODE,
             kind: ProfileKind::Persistent,
             proxies: Vec::new(),
+            extensions: Chosen::default(),
             problem: None,
             busy: false,
             _subscriptions: subscriptions,
@@ -172,6 +176,7 @@ impl Create {
             kind: self.kind,
             launch_mode: LaunchMode::Normal,
             launch: LaunchOptions::default(),
+            extensions: self.extensions.clone(),
             route_ids: {
                 // A proxy may have been deleted since it was chosen.
                 let known = Ui::global(cx).proxies.read(cx);
@@ -328,6 +333,22 @@ impl Create {
         Choices::new("new-engine", i18n::text("profiles.browser", cx), answers).wide()
     }
 
+    fn extensions_cell(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (this, engine) = (cx.entity(), self.engine.clone());
+        let chosen = self.extensions.clone();
+        let shown = extensions::summary(&engine, &chosen, cx);
+        proxies::cell_with("new-extensions", shown, None, cx, move |window, cx| {
+            let this = this.clone();
+            let change = move |chosen, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    this.extensions = chosen;
+                    cx.notify();
+                });
+            };
+            extensions::for_new(&engine, chosen.clone(), change, window, cx);
+        })
+    }
+
     fn kinds(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let answers = [
@@ -398,6 +419,10 @@ impl Render for Create {
                     )
                     .child(FormRow::new(i18n::text("proxies.one", cx)).child(self.proxy_cell(cx)))
                     .child(FormRow::new(i18n::text("profiles.browser", cx)).child(self.engines(cx)))
+                    .child(
+                        FormRow::new(i18n::text("section.extensions", cx))
+                            .child(self.extensions_cell(cx)),
+                    )
                     .child(
                         FormRow::new(i18n::text("profiles.kind.title", cx)).child(self.kinds(cx)),
                     )

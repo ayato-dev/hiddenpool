@@ -39,6 +39,7 @@ fn request(name: &str, count: u32) -> ProfileCreate {
         launch_mode: hp_domain::profile::LaunchMode::Normal,
         launch: hp_domain::profile::LaunchOptions::default(),
         route_ids: Vec::new(),
+        extensions: hp_domain::extension::Chosen::default(),
     }
 }
 

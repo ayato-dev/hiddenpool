@@ -3,6 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{CommandMeta, Request};
+use crate::extension::Chosen;
 use crate::id::{GroupId, ProfileId, RouteId, StageId};
 use crate::profile::{
     EngineId, Group, GroupName, LabelColor, LaunchMode, LaunchOptions, Note, ProfileCard,
@@ -105,6 +106,8 @@ pub struct ProfileCreate {
     /// any the profiles go straight to sites.
     #[serde(default)]
     pub route_ids: Vec<RouteId>,
+    #[serde(default)]
+    pub extensions: Chosen,
 }
 
 fn one() -> u32 {

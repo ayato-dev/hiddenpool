@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use hp_domain::extension::ExtensionSet;
 use hp_domain::profile::{ProfileCard, RunState};
 use hp_domain::query::{Now, ProfileQuery, Subject};
 use hp_domain::session::SessionState;
 use hp_domain::settings::ListOrder;
 use hp_domain::text::natural_key;
-use hp_domain::{Clock as _, GroupId, ProfileId, RouteId, SystemClock};
+use hp_domain::{Clock as _, ExtensionId, GroupId, ProfileId, RouteId, SystemClock};
 
 use super::store::Lists;
 
@@ -39,11 +40,27 @@ pub struct Rows {
     order: Vec<usize>,
 }
 
+/// What the search calls the things of a profile that live on other pages.
+#[derive(Default)]
+pub struct Names {
+    pub proxies: HashMap<RouteId, String>,
+    pub extensions: HashMap<ExtensionId, String>,
+    pub sets: Vec<ExtensionSet>,
+}
+
+impl Names {
+    fn extensions_of(&self, card: &ProfileCard) -> Vec<&str> {
+        let all = card.extensions.all(&self.sets).into_iter();
+        all.filter_map(|id| self.extensions.get(&id).map(String::as_str))
+            .collect()
+    }
+}
+
 impl Rows {
     /// Compares and searches thousands of names: call it away from the window.
     pub fn choose(
         lists: &Lists,
-        proxies: &HashMap<RouteId, String>,
+        names: &Names,
         tab: Tab,
         query: &ProfileQuery,
         by: ListOrder,
@@ -58,7 +75,9 @@ impl Rows {
             utc_offset_ms: hp_platform::os::utc_offset_ms(unix_ms),
         };
         let wanted = |card: &ProfileCard| {
+            let extensions = names.extensions_of(card);
             let subject = Subject {
+                extensions: &extensions,
                 card,
                 group: card
                     .group_id
@@ -66,7 +85,7 @@ impl Rows {
                 stage: card
                     .stage_id
                     .and_then(|id| Some(lists.stage(id)?.name.as_str())),
-                route: proxies.get(&card.route_id).map(String::as_str),
+                route: names.proxies.get(&card.route_id).map(String::as_str),
                 state: lists
                     .session(card.id)
                     .map_or(RunState::Stopped, SessionState::run_state),

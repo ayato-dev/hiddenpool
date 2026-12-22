@@ -31,12 +31,13 @@ use hp_ui::{metrics, tokens};
 use super::create::{Create, Created};
 use super::details::Details;
 use super::opening::{self, Press};
-use super::rows::{Rows, Tab};
+use super::rows::{Names, Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::view;
 use super::{entries, fingerprint, gate, send};
 use crate::ui::actions::{NewProfile, PROFILES, UndoChange};
 use crate::ui::confirm::{self, Question};
+use crate::ui::extensions;
 use crate::ui::proxies::pick;
 use crate::ui::selection::{Selection, Step};
 use crate::ui::{Ui, i18n, window};
@@ -58,6 +59,7 @@ pub enum Work {
     CopyId,
     NewFingerprint,
     GiveProxy,
+    Extensions,
     Trash,
     Restore,
     Purge,
@@ -106,6 +108,7 @@ impl ProfilesScreen {
         let settings = Ui::global(cx).settings.clone();
         let wanted = Ui::global(cx).wanted_profiles.clone();
         let proxies = Ui::global(cx).proxies.clone();
+        let extensions = Ui::global(cx).extensions.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("profiles.search", cx)));
         let create = cx.new(|cx| Create::new(window, cx));
@@ -122,6 +125,7 @@ impl ProfilesScreen {
             }),
             // The flags of the rows are those of their proxies.
             cx.observe(&proxies, |this, _, cx| this.choose_rows(cx)),
+            cx.observe(&extensions, |this, _, cx| this.choose_rows(cx)),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.typing = cx.spawn(async move |this, cx| {
@@ -210,7 +214,13 @@ impl ProfilesScreen {
             self.tab = Tab::All;
         }
         let (tab, query) = (self.tab, self.query.clone());
-        let names = Ui::global(cx).proxies.read(cx).names();
+        let ui = Ui::global(cx);
+        let extensions = ui.extensions.read(cx);
+        let names = Names {
+            proxies: ui.proxies.read(cx).names(),
+            extensions: extensions.names(cx),
+            sets: extensions.sets().to_vec(),
+        };
         self.order = view::settings(cx).order;
         let order = self.order;
         let rows =
@@ -395,6 +405,7 @@ impl ProfilesScreen {
             }
             Work::NewFingerprint => fingerprint::renew(ids, window, cx),
             Work::GiveProxy => self.give_proxy(ids, window, cx),
+            Work::Extensions => extensions::for_profiles(ids, window, cx),
             Work::Trash => self.trash(ids, window, cx),
             Work::Restore => {
                 self.selection.clear();

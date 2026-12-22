@@ -28,6 +28,7 @@ use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
 use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages, TOOLS};
+use hp_extensions::store::Stores;
 use hp_platform::keychain::Keychain;
 use hp_store::{StoreError, Vault};
 use serde::Serialize;
@@ -39,6 +40,7 @@ use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
 use crate::error::{CoreError, command_error};
+use crate::extensions::ExtensionsService;
 use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
 use crate::places::Places;
@@ -106,6 +108,7 @@ pub struct CoreDeps {
     pub computer: ReadComputer,
     pub keychain: Arc<dyn Keychain>,
     geo_source: String,
+    stores: Stores,
     /// The list of the programs that ways need.
     tools: String,
     system_proxy: fn() -> Option<String>,
@@ -139,6 +142,7 @@ impl CoreDeps {
             computer,
             keychain,
             geo_source: GEO_SOURCE.to_owned(),
+            stores: Stores::default(),
             tools: TOOLS.to_owned(),
             system_proxy: hp_platform::os::system_proxy,
             #[cfg(feature = "test-support")]
@@ -151,6 +155,14 @@ impl CoreDeps {
     #[must_use]
     pub fn with_geo_source(mut self, url: &str) -> Self {
         url.clone_into(&mut self.geo_source);
+        self
+    }
+
+    /// Other stores of extensions than the real ones.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_stores(mut self, stores: Stores) -> Self {
+        self.stores = stores;
         self
     }
 
@@ -216,6 +228,7 @@ pub async fn quit(bus: &dyn CommandBus, shutdown: &ShutdownSignal, caller: Calle
 struct Inner {
     tools: ToolsService,
     subscriptions: SubscriptionsService,
+    extensions: ExtensionsService,
     store: hp_store::Store,
     settings: SettingsService,
     profiles: ProfilesService,
@@ -430,6 +443,16 @@ impl Core {
             events.clone(),
         );
         subscriptions.keep_fresh();
+        let extensions = ExtensionsService::new(
+            deps.store.clone(),
+            packages.clone(),
+            Arc::new(way_out.clone()),
+            Arc::clone(&deps.clock),
+            events.clone(),
+            deps.stores,
+            deps.env.roots.data.join("extensions"),
+        );
+        extensions.keep_fresh();
         let places = Places::new(files, Arc::clone(&deps.clock));
         let checks = ChecksService::new(
             deps.store.clone(),
@@ -448,6 +471,7 @@ impl Core {
             profiles: profiles.clone(),
             folders,
             packages: packages.clone(),
+            extensions: extensions.clone(),
             network: network.clone(),
             state,
             events: events.clone(),
@@ -465,6 +489,7 @@ impl Core {
                 way_out,
                 tools,
                 subscriptions,
+                extensions,
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -597,6 +622,7 @@ impl Core {
         let sessions = &self.inner.sessions;
         let routes = &self.inner.routes;
         let subscriptions = &self.inner.subscriptions;
+        let extensions = &self.inner.extensions;
         let closed = |ids: &[_]| {
             let closed = sessions.make_sure_closed(ids);
             closed.map_err(|e| command_error(&e))
@@ -686,6 +712,23 @@ impl Core {
             Command::ProfilePurge(request) => {
                 self.change(profiles.purge(request.profile_ids)).await
             }
+            Command::ExtensionList(_) => answer(extensions.list()).await,
+            Command::ExtensionAdd(request) => answer(extensions.add(&request.source)).await,
+            Command::ExtensionDelete(request) => {
+                let deleted = extensions.delete(request.extension_ids);
+                self.change(async { deleted.await.map(|()| Ack {}) }).await
+            }
+            Command::ExtensionCheckUpdates(_) => answer(extensions.check_updates()).await,
+            Command::ExtensionAcceptUpdate(request) => {
+                answer(extensions.accept_update(request.extension_id)).await
+            }
+            Command::ExtensionSetCreate(request) => answer(extensions.create_set(request)).await,
+            Command::ExtensionSetUpdate(request) => answer(extensions.update_set(request)).await,
+            Command::ExtensionSetDelete(request) => {
+                let deleted = extensions.delete_set(request.set_id);
+                self.change(async { deleted.await.map(|()| Ack {}) }).await
+            }
+            Command::ProfileExtensions(request) => self.change(extensions.choose(request)).await,
             Command::FingerprintGet(request) => {
                 let id = request.profile_id;
                 let shown = async {
@@ -1045,6 +1088,7 @@ mod tests {
         target: TargetKind::None,
         limiter: LimiterClass::None,
         ui_only: false,
+        slow: false,
     };
     const NAME: CommandName = CommandName::SettingsGeneralSet;
 

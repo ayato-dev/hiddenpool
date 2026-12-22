@@ -47,6 +47,8 @@ enum TextField {
     Engine,
     /// The name of the proxy.
     Route,
+    /// The names of its extensions.
+    Extension,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +138,8 @@ pub struct Subject<'a> {
     pub stage: Option<&'a str>,
     /// The name of the proxy; nothing for the direct way.
     pub route: Option<&'a str>,
+    /// The names of its extensions.
+    pub extensions: &'a [&'a str],
     pub state: RunState,
 }
 
@@ -228,6 +232,7 @@ impl TextField {
             Self::Id => one(&card.id.to_string()),
             Self::Engine => one(card.engine.as_str()),
             Self::Route => subject.route.map(search_key).into_iter().collect(),
+            Self::Extension => subject.extensions.iter().map(ToString::to_string).collect(),
         };
         values.retain(|value| !value.is_empty());
         values

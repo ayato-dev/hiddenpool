@@ -7,6 +7,10 @@ use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
 use super::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
 };
+use super::extensions::{
+    ExtensionAcceptUpdate, ExtensionAdd, ExtensionCheckUpdates, ExtensionDelete, ExtensionList,
+    ExtensionSetCreate, ExtensionSetDelete, ExtensionSetUpdate, ProfileExtensions,
+};
 use super::fingerprints::{
     FingerprintCheck, FingerprintGet, FingerprintRegenerate, FingerprintRestore, FingerprintUpdate,
 };
@@ -125,6 +129,15 @@ commands! {
     ProfileRestore(ProfileRestore),
     ProfileDataSize(ProfileDataSize),
     ProfilePurge(ProfilePurge),
+    ExtensionList(ExtensionList),
+    ExtensionAdd(ExtensionAdd),
+    ExtensionDelete(ExtensionDelete),
+    ExtensionCheckUpdates(ExtensionCheckUpdates),
+    ExtensionAcceptUpdate(ExtensionAcceptUpdate),
+    ExtensionSetCreate(ExtensionSetCreate),
+    ExtensionSetUpdate(ExtensionSetUpdate),
+    ExtensionSetDelete(ExtensionSetDelete),
+    ProfileExtensions(ProfileExtensions),
     FingerprintCheck(FingerprintCheck),
     FingerprintGet(FingerprintGet),
     FingerprintRegenerate(FingerprintRegenerate),

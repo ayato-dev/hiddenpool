@@ -33,6 +33,7 @@ actions!(
         UndoChange,
         ChooseAll,
         NewProxy,
+        NewExtension,
         CheckProxies,
         RenameProxy,
         DeleteProxies,
@@ -44,6 +45,7 @@ pub const PROFILES: &str = "Profiles";
 pub const PROFILE_LIST: &str = "ProfileList";
 /// The same for the proxies.
 pub const PROXIES: &str = "Proxies";
+pub const EXTENSIONS: &str = "Extensions";
 pub const PROXY_LIST: &str = "ProxyList";
 
 pub struct Shortcut {
@@ -95,6 +97,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!("delete", "profiles.trash", TrashProfile in PROFILE_LIST),
     shortcut!("ctrl-a", "profiles.choose_all", ChooseAll in PROFILE_LIST),
     shortcut!("ctrl-n", "proxies.add", NewProxy in PROXIES),
+    shortcut!("ctrl-n", "extensions.add", NewExtension in EXTENSIONS),
     shortcut!("ctrl-r", "proxies.check", CheckProxies in PROXY_LIST),
     shortcut!("f2", "proxies.open", RenameProxy in PROXY_LIST),
     shortcut!("delete", "proxies.delete", DeleteProxies in PROXY_LIST),
@@ -112,6 +115,7 @@ impl Shortcut {
         match self.context {
             None => true,
             Some(PROFILES | PROFILE_LIST) => section == Section::Profiles,
+            Some(EXTENSIONS) => section == Section::Extensions,
             Some(_) => section == Section::Routes,
         }
     }

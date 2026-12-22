@@ -1,0 +1,385 @@
+//! What a package says of itself in `manifest.json` (05 §6).
+
+use std::collections::BTreeMap;
+
+use hp_domain::extension::{ALL_SITES, Description, Family, PackageProblem, Rights, Words};
+use serde_json::{Map, Value, json};
+
+use crate::archive::Entry;
+
+pub const NAME: &str = "manifest.json";
+const LONGEST: usize = 1 << 20;
+/// Languages of the program.
+const LANGUAGES: [&str; 2] = ["ru", "en"];
+/// A larger picture only costs time to draw.
+const ENOUGH: u64 = 48;
+
+/// The manifest and the files around it.
+pub struct Manifest<'a> {
+    json: Map<String, Value>,
+    files: &'a [Entry],
+}
+
+impl<'a> Manifest<'a> {
+    pub fn read(files: &'a [Entry]) -> Result<Self, PackageProblem> {
+        let found = files.iter().find(|file| file.path == NAME);
+        let content = &found.ok_or(PackageProblem::NotAnExtension)?.content;
+        let json = parse(content).ok_or(PackageProblem::Broken)?;
+        let is_extension = json.get("theme").is_none() && json.get("langpack_id").is_none();
+        let is_extension = is_extension && json.get("dictionaries").is_none();
+        if !is_extension {
+            return Err(PackageProblem::NotAnExtension);
+        }
+        Ok(Self { json, files })
+    }
+
+    /// `family`: the store the package comes from knows it. Otherwise the package tells by
+    /// itself; one that suits both is for Chromium, for Firefox has a store without limits.
+    pub fn family(&self, known: Option<Family>) -> Result<Family, PackageProblem> {
+        let is_second = self.json.get("manifest_version") == Some(&json!(2));
+        let background = &self.json.get("background").unwrap_or(&Value::Null);
+        let is_for_firefox = is_second
+            || background.get("scripts").is_some() && background.get("service_worker").is_none();
+        match known {
+            Some(Family::Chromium) if is_second => Err(PackageProblem::OldManifest),
+            Some(family) => Ok(family),
+            None if is_for_firefox => Ok(Family::Firefox),
+            None => Ok(Family::Chromium),
+        }
+    }
+
+    pub fn describe(
+        &self,
+        family: Family,
+        browser_id: String,
+    ) -> Result<Description, PackageProblem> {
+        let version = self.text("version").ok_or(PackageProblem::Broken)?;
+        self.check_files()?;
+        let rights = self.rights()?;
+        let gecko = self.gecko();
+        let bound = |name: &str| Some(gecko?.get(name)?.as_str()?.to_owned());
+        let (oldest_browser, newest_browser) = match family {
+            Family::Chromium => (self.text("minimum_chrome_version").map(Into::into), None),
+            Family::Firefox => (bound("strict_min_version"), bound("strict_max_version")),
+        };
+        Ok(Description {
+            family,
+            browser_id,
+            name: self.words("name").ok_or(PackageProblem::Broken)?,
+            about: self.words("description").unwrap_or_default(),
+            version: version.to_owned(),
+            rights,
+            oldest_browser,
+            newest_browser,
+        })
+    }
+
+    fn text(&self, name: &str) -> Option<&str> {
+        self.json.get(name)?.as_str()
+    }
+
+    fn gecko(&self) -> Option<&Value> {
+        ["browser_specific_settings", "applications"]
+            .iter()
+            .find_map(|name| self.json.get(*name)?.get("gecko"))
+    }
+
+    pub fn gecko_id(&self) -> Option<&str> {
+        self.gecko()?.get("id")?.as_str()
+    }
+
+    /// The key the package has brought with it, as Chromium reads it.
+    pub fn key(&self) -> Option<Vec<u8>> {
+        use base64::Engine as _;
+        let key: String = self.text("key")?.split_whitespace().collect();
+        base64::engine::general_purpose::STANDARD.decode(key).ok()
+    }
+
+    /// The manifest with the key, so that the identifier is the same everywhere.
+    pub fn with_key(mut self, key: &[u8]) -> Vec<u8> {
+        use base64::Engine as _;
+        let key = base64::engine::general_purpose::STANDARD.encode(key);
+        self.json.insert("key".into(), json!(key));
+        Value::Object(self.json).to_string().into_bytes()
+    }
+
+    pub fn with_gecko_id(mut self, id: &str) -> Vec<u8> {
+        // Whatever else stands there may be of any shape.
+        let gecko = self.gecko().and_then(Value::as_object);
+        let mut gecko = gecko.cloned().unwrap_or_default();
+        gecko.insert("id".into(), json!(id));
+        let settings = json!({ "gecko": gecko });
+        self.json
+            .insert("browser_specific_settings".into(), settings);
+        Value::Object(self.json).to_string().into_bytes()
+    }
+
+    fn rights(&self) -> Result<Rights, PackageProblem> {
+        let list = |name: &str| {
+            let list = self.json.get(name).and_then(Value::as_array);
+            list.into_iter().flatten().filter_map(Value::as_str)
+        };
+        // Such an extension could lead the browser past the proxy of its profile.
+        if list("permissions")
+            .chain(list("optional_permissions"))
+            .any(|right| right == "proxy")
+        {
+            return Err(PackageProblem::ChangesProxy);
+        }
+        let is_site = |right: &&str| right.contains("://") || *right == ALL_SITES;
+        let scripts = self.json.get("content_scripts").and_then(Value::as_array);
+        let of_scripts = scripts.into_iter().flatten().flat_map(|script| {
+            let matches = script.get("matches").and_then(Value::as_array);
+            matches.into_iter().flatten().filter_map(Value::as_str)
+        });
+        let sites = list("permissions")
+            .filter(is_site)
+            .chain(list("host_permissions"));
+        let mut sites: Vec<String> = sites.chain(of_scripts).map(str::to_owned).collect();
+        sites.sort_unstable();
+        sites.dedup();
+        let has = |site: &str| sites.iter().any(|known| known == site);
+        if has(ALL_SITES) || has("*://*/*") || has("http://*/*") && has("https://*/*") {
+            sites = vec![ALL_SITES.to_owned()];
+        }
+        let mut permissions: Vec<String> = list("permissions")
+            .filter(|right| !is_site(right))
+            .map(str::to_owned)
+            .collect();
+        permissions.sort_unstable();
+        permissions.dedup();
+        Ok(Rights { permissions, sites })
+    }
+
+    fn file(&self, path: &str) -> Option<&'a Entry> {
+        let path = path.trim_start_matches("./").trim_start_matches('/');
+        let path = path.split(['?', '#']).next().unwrap_or(path);
+        self.files.iter().find(|file| file.path == path)
+    }
+
+    /// A browser would stop the start of the profile with a question about a missing file.
+    fn check_files(&self) -> Result<(), PackageProblem> {
+        let json = Value::Object(self.json.clone());
+        let mut named = Vec::new();
+        for pointer in ["/background/service_worker", "/background/page"] {
+            named.extend(json.pointer(pointer));
+        }
+        let scripts = json.pointer("/background/scripts");
+        named.extend(scripts.and_then(Value::as_array).into_iter().flatten());
+        let scripts = json.pointer("/content_scripts").and_then(Value::as_array);
+        for script in scripts.into_iter().flatten() {
+            for kind in ["js", "css"] {
+                named.extend(script[kind].as_array().into_iter().flatten());
+            }
+        }
+        let mut named = named.into_iter().filter_map(Value::as_str);
+        let is_there = named.all(|path| self.file(path).is_some());
+        let first = self.text("default_locale");
+        let has_words = first.is_none_or(|language| self.messages(language).is_some());
+        (is_there && has_words)
+            .then_some(())
+            .ok_or(PackageProblem::Broken)
+    }
+
+    fn messages(&self, language: &str) -> Option<Map<String, Value>> {
+        let path = format!("_locales/{language}/messages.json").to_lowercase();
+        let found = self
+            .files
+            .iter()
+            .find(|file| file.path.to_lowercase() == path);
+        parse(&found?.content)
+    }
+
+    /// `__MSG_name__` is looked up in the languages of the package.
+    fn words(&self, field: &str) -> Option<Words> {
+        let text = self.text(field)?.trim();
+        let name = text
+            .strip_prefix("__MSG_")
+            .and_then(|text| text.strip_suffix("__"));
+        let Some(name) = name else {
+            return Some(Words {
+                first: text.to_owned(),
+                others: BTreeMap::new(),
+            });
+        };
+        let find = |language: &str| {
+            let messages = self.messages(language)?;
+            let found = messages
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name));
+            Some(found?.1.get("message")?.as_str()?.trim().to_owned())
+        };
+        let others = LANGUAGES.into_iter();
+        let others = others.filter_map(|language| Some((language.to_owned(), find(language)?)));
+        Some(Words {
+            first: find(self.text("default_locale")?)?,
+            others: others.collect(),
+        })
+    }
+
+    /// The smallest picture that is large enough, or the largest one.
+    pub fn icon(&self) -> Option<&'a Entry> {
+        let action = |name: &str| self.json.get(name)?.get("default_icon");
+        let lists = [
+            self.json.get("icons"),
+            action("action"),
+            action("browser_action"),
+        ];
+        lists.into_iter().flatten().find_map(|icons| match icons {
+            Value::String(path) => self.file(path),
+            Value::Object(icons) => {
+                let mut icons: Vec<(u64, &str)> = icons
+                    .iter()
+                    .filter_map(|(size, path)| Some((size.parse().ok()?, path.as_str()?)))
+                    .collect();
+                icons.sort_unstable();
+                let enough = icons.iter().find(|(size, _)| *size >= ENOUGH);
+                self.file(enough.or(icons.last())?.1)
+            }
+            _ => None,
+        })
+    }
+}
+
+/// Browsers let authors write comments.
+fn parse(content: &[u8]) -> Option<Map<String, Value>> {
+    if content.len() > LONGEST {
+        return None;
+    }
+    let text = std::str::from_utf8(content).ok()?;
+    let text = without_comments(text.trim_start_matches('\u{feff}'));
+    serde_json::from_str(&text).ok()
+}
+
+fn without_comments(text: &str) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut is_string = false;
+    while let Some(character) = rest.chars().next() {
+        let mut length = character.len_utf8();
+        if is_string {
+            if character == '\\' {
+                length += rest[1..].chars().next().map_or(0, char::len_utf8);
+            }
+            is_string = character != '"';
+        } else if rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            continue;
+        } else if rest.starts_with("/*") {
+            rest = rest.find("*/").map_or("", |end| &rest[end + 2..]);
+            continue;
+        } else {
+            is_string = character == '"';
+        }
+        clean.push_str(&rest[..length]);
+        rest = &rest[length..];
+    }
+    clean
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::unzip;
+    use crate::sample;
+
+    fn files(manifest: &str, others: &[(&str, &str)]) -> Vec<Entry> {
+        let all = [&[(NAME, manifest)], others].concat();
+        unzip(&sample::zip(&all)).unwrap()
+    }
+
+    #[test]
+    fn a_package_tells_everything_about_itself() {
+        let manifest = r#"{
+            // The version of Chromium counts.
+            "manifest_version": 3, "name": "__MSG_appName__", "version": "1.2.3",
+            "default_locale": "de", "minimum_chrome_version": "120", /* yes */
+            "permissions": ["tabs", "storage"], "optional_permissions": ["cookies"],
+            "host_permissions": ["http://*/*", "https://*/*"],
+            "content_scripts": [{ "matches": ["*://a.example/*"], "js": ["js/a.js"] }],
+            "background": { "service_worker": "/js/b.js" },
+            "icons": { "16": "i/16.png", "64": "i/64.png", "128": "i/128.png" }
+        }"#;
+        let files = files(
+            manifest,
+            &[
+                ("js/a.js", ""),
+                ("js/b.js", ""),
+                ("i/16.png", "16"),
+                ("i/64.png", "64"),
+                ("i/128.png", "128"),
+                (
+                    "_locales/de/messages.json",
+                    r#"{ "appname": { "message": "Laden" } }"#,
+                ),
+                (
+                    "_locales/ru/messages.json",
+                    r#"{ "appName": { "message": "Лавка // 1" } }"#,
+                ),
+            ],
+        );
+        let manifest = Manifest::read(&files).unwrap();
+        assert_eq!(manifest.family(None), Ok(Family::Chromium));
+        let told = manifest.describe(Family::Chromium, "id".into()).unwrap();
+        assert_eq!(told.name.in_language("ru"), "Лавка // 1");
+        assert_eq!(told.name.in_language("en"), "Laden");
+        assert_eq!(told.rights.permissions, ["storage", "tabs"]);
+        assert_eq!(told.rights.sites, [ALL_SITES]);
+        assert_eq!(told.oldest_browser.as_deref(), Some("120"));
+        assert_eq!(manifest.icon().unwrap().content, b"64");
+        let with_key = manifest.with_key(b"key");
+        let with_key: Value = serde_json::from_slice(&with_key).unwrap();
+        assert_eq!(with_key["key"], "a2V5");
+    }
+
+    #[test]
+    fn a_package_that_would_not_start_or_does_harm_is_refused() {
+        let read = |manifest: &str, family| {
+            let files = files(manifest, &[]);
+            let manifest = Manifest::read(&files)?;
+            let family = manifest.family(family)?;
+            manifest.describe(family, "id".into()).map(|_| ())
+        };
+        let chrome = Some(Family::Chromium);
+        for (manifest, problem) in [
+            ("[]", PackageProblem::Broken),
+            (r#"{ "name": "a" "#, PackageProblem::Broken),
+            (r#"{ "name": "a" }"#, PackageProblem::Broken),
+            (
+                r#"{ "name": "a", "version": "1", "theme": {} }"#,
+                PackageProblem::NotAnExtension,
+            ),
+            (
+                r#"{ "name": "a", "version": "1", "manifest_version": 2 }"#,
+                PackageProblem::OldManifest,
+            ),
+            (
+                r#"{ "name": "a", "version": "1", "optional_permissions": ["proxy"] }"#,
+                PackageProblem::ChangesProxy,
+            ),
+            (
+                r#"{ "name": "a", "version": "1", "background": { "service_worker": "x.js" } }"#,
+                PackageProblem::Broken,
+            ),
+            (
+                r#"{ "name": "__MSG_a__", "version": "1" }"#,
+                PackageProblem::Broken,
+            ),
+        ] {
+            assert_eq!(read(manifest, chrome), Err(problem), "{manifest}");
+        }
+        assert!(Manifest::read(&[]).is_err());
+    }
+
+    #[test]
+    fn a_package_knows_its_browser() {
+        let family = |manifest: &str| {
+            let files = files(manifest, &[]);
+            Manifest::read(&files).unwrap().family(None).unwrap()
+        };
+        assert_eq!(family(r#"{ "manifest_version": 2 }"#), Family::Firefox);
+        let scripts = r#"{ "manifest_version": 3, "background": { "scripts": ["a.js"] } }"#;
+        assert_eq!(family(scripts), Family::Firefox);
+        assert_eq!(family(r#"{ "manifest_version": 3 }"#), Family::Chromium);
+    }
+}

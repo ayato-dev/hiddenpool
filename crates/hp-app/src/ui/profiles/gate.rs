@@ -3,9 +3,8 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::command::sessions::ProfileLaunch;
@@ -14,12 +13,13 @@ use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch, Ses
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::check::CheckBox;
+use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog;
 use hp_ui::components::form::{FormRow, Value};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::{entries, send};
+use crate::ui::confirm::{self, Question};
 use crate::ui::proxies::{pick, words};
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::{i18n, window};
@@ -52,6 +52,7 @@ fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bo
         profile_ids,
         on_geo_mismatch,
         on_computer_change,
+        remove_foreign: false,
         allow_direct,
     };
     send(request, cx, |_, _, _| {});
@@ -138,29 +139,18 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
             )
         };
         let toggled = never_again.clone();
-        let remember = div()
-            .id("gate-never-again")
-            .debug_selector(|| "gate-never-again".to_owned())
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .px(metrics::CELL)
-            .pb(px(22.))
-            .cursor_pointer()
-            .text_role(TextRole::Body)
-            .on_click(move |_, window, cx| {
-                toggled.update(cx, |on, cx| {
-                    *on = !*on;
-                    cx.notify();
-                });
-                window.refresh();
-            })
-            .child(CheckBox::new(*never_again.read(cx)))
-            .child(i18n::text_counted(
-                "gate.direct.never_again",
-                bare.len(),
-                cx,
-            ));
+        let label = i18n::text_counted("gate.direct.never_again", bare.len(), cx);
+        let change = move |is_on: bool, window: &mut Window, cx: &mut App| {
+            toggled.update(cx, |on, _| *on = is_on);
+            window.refresh();
+        };
+        let remember = CheckRow::new(
+            "gate-never-again",
+            label.clone(),
+            *never_again.read(cx),
+            change,
+        )
+        .child(div().text_role(TextRole::Body).child(label));
         dialog::titled(dialog, title, metrics::DIALOG, cx).child(
             div()
                 .child(text(i18n::text("gate.direct.text", cx), cx))
@@ -199,6 +189,12 @@ pub fn question_of(state: Option<&SessionState>) -> Option<&GeoQuestion> {
 /// Asks about whatever has kept these profiles from opening.
 pub fn ask(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
     let lists = entries::lists(cx);
+    let has_foreign = |id: &ProfileId| foreign_of(lists.session(*id)).is_some();
+    let foreign: Vec<ProfileId> = ids.iter().copied().filter(has_foreign).collect();
+    if !foreign.is_empty() {
+        ask_about_foreign(foreign, window, cx);
+        return;
+    }
     let has_changed = |id: &ProfileId| changes_of(lists.session(*id)).is_some();
     let changed: Vec<ProfileId> = ids.iter().copied().filter(has_changed).collect();
     if changed.is_empty() {
@@ -210,7 +206,7 @@ pub fn ask(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
 
 /// Whether the profile waits for a word of the person.
 pub fn is_asked(state: Option<&SessionState>) -> bool {
-    question_of(state).is_some() || changes_of(state).is_some()
+    question_of(state).is_some() || changes_of(state).is_some() || foreign_of(state).is_some()
 }
 
 fn changes_of(state: Option<&SessionState>) -> Option<&Vec<ComputerChange>> {
@@ -218,6 +214,39 @@ fn changes_of(state: Option<&SessionState>) -> Option<&Vec<ComputerChange>> {
         Some(SessionState::Failed(LaunchProblem::Computer { changes })) => Some(changes),
         _ => None,
     }
+}
+
+fn foreign_of(state: Option<&SessionState>) -> Option<&Vec<String>> {
+    match state {
+        Some(SessionState::Failed(LaunchProblem::ForeignExtensions { names })) => Some(names),
+        _ => None,
+    }
+}
+
+/// The person has put an extension into the browser that may lead it past its proxy.
+fn ask_about_foreign(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
+    let lists = entries::lists(cx);
+    let names = ids.iter().filter_map(|id| foreign_of(lists.session(*id)));
+    let mut names: Vec<String> = names.flatten().cloned().collect();
+    names.sort_unstable();
+    names.dedup();
+    let names = names.join(", ");
+    let question = Question {
+        title: i18n::text_with("gate.foreign.title", "names", &names, cx),
+        text: i18n::text("gate.foreign.text", cx),
+        yes: i18n::text("gate.foreign.yes", cx),
+    };
+    let remove = move |_: &mut Window, cx: &mut App| {
+        let request = ProfileLaunch {
+            profile_ids: ids.clone(),
+            on_geo_mismatch: OnMismatch::Ask,
+            on_computer_change: OnMismatch::Ask,
+            remove_foreign: true,
+            allow_direct: true,
+        };
+        send(request, cx, |_, _, _| {});
+    };
+    confirm::ask(question, remove, window, cx);
 }
 
 /// What the fingerprint promises and this computer does not have: sites would find out.
@@ -246,6 +275,7 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
                     profile_ids: ids.clone(),
                     on_geo_mismatch: OnMismatch::Ask,
                     on_computer_change: OnMismatch::Fit,
+                    remove_foreign: false,
                     allow_direct: true,
                 };
                 send(request, cx, |_, _, _| {});

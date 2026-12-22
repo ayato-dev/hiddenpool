@@ -293,6 +293,23 @@ fn files_of_c(handles: &[HANDLE; 5]) -> Vec<u8> {
     block
 }
 
+/// The files 3 and 4 of this process, for a made-up browser. Call once.
+#[cfg(feature = "test-support")]
+pub fn own_channel() -> Option<(std::fs::File, std::fs::File)> {
+    use std::os::windows::io::FromRawHandle as _;
+    unsafe extern "C" {
+        fn _get_osfhandle(file: i32) -> isize;
+    }
+    let open = |file| {
+        // SAFETY: a number that is no file gives -1 or -2; an open one belongs to nobody else.
+        unsafe {
+            let handle = _get_osfhandle(file);
+            (handle > 0).then(|| std::fs::File::from_raw_handle(handle as *mut _))
+        }
+    };
+    Some((open(3)?, open(4)?))
+}
+
 /// # Safety
 /// `handle` must be open.
 unsafe fn set_inheritable(handle: HANDLE) -> Result<(), PlatformError> {

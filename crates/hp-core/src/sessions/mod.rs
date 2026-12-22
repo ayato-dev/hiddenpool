@@ -2,6 +2,7 @@
 //! end and finding them again after a crash of HiddenPool.
 
 mod browser;
+mod check;
 mod gate;
 
 use std::collections::HashMap;
@@ -14,10 +15,11 @@ use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::FusedFuture as _;
+use hp_domain::command::fingerprints::Checking;
 use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::event::CoreEvent;
 use hp_domain::identity::{Identity, Monitor, ReplaceReason, ScreenSize};
-use hp_domain::profile::{ProfileCard, ProfileKind};
+use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
 use hp_domain::route::{DatagramCheck, Point, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch, Session, SessionState};
 use hp_domain::settings::DirectPolicy;
@@ -55,6 +57,8 @@ struct Wishes {
     on_mismatch: OnMismatch,
     on_computer_change: OnMismatch,
     allow_direct: bool,
+    /// Only the fingerprint is looked at: nothing of the profile changes, and it may be open.
+    is_check: bool,
 }
 
 struct Entry {
@@ -73,6 +77,8 @@ struct Ready {
     card: ProfileCard,
     identity: Identity,
     executable: PathBuf,
+    /// Of Chromium or Firefox inside.
+    browser_version: String,
     /// The address sites will see, when somebody has asked.
     exit: Option<IpAddr>,
     /// About where it is.
@@ -100,6 +106,9 @@ struct Inner {
     parts: Parts,
     slots: OnceCell<Semaphore>,
     entries: Mutex<HashMap<ProfileId, Entry>>,
+    checking: Mutex<HashMap<ProfileId, Checking>>,
+    /// Checks of fingerprints go one after another.
+    turn: tokio::sync::Mutex<()>,
 }
 
 /// A cheap handle; clones share one state.
@@ -115,6 +124,8 @@ impl SessionsService {
                 parts,
                 slots: OnceCell::new(),
                 entries: Mutex::new(HashMap::new()),
+                checking: Mutex::default(),
+                turn: tokio::sync::Mutex::default(),
             }),
         }
     }
@@ -301,15 +312,9 @@ impl SessionsService {
                 .open(start.card.route_id, start.listener_id, start.datagrams)
                 .await?;
             self.connect(id, &entrance);
-            let (spec, patience) = self.prepare(start, &entrance).await?;
-            let child = spawn(spec, true).await.map_err(|e| {
-                tracing::warn!(profile = %id, error = %e, "a browser does not start");
-                match e {
-                    SpawnError::NotFound => LaunchProblem::Damaged,
-                    SpawnError::Blocked => LaunchProblem::Blocked,
-                    SpawnError::Other(_) => LaunchProblem::Internal,
-                }
-            })?;
+            let folder = self.inner.parts.folders.path(id);
+            let (spec, patience) = self.prepare(start, folder, &entrance, false).await?;
+            let child = spawn(spec, true).await.map_err(|e| start_problem(id, &e))?;
             let (browser, refused) = Browser::started(child);
             entrance.hold(browser.identity());
             match until_open(&browser, refused, patience, wishes).await {
@@ -356,26 +361,30 @@ impl SessionsService {
         let is_direct = card.route_id == RouteId::DIRECT;
         if is_direct && !wishes.allow_direct && !card.skip_direct_prompt {
             match parts.settings.view().await.db.launch_direct_policy {
-                DirectPolicy::Allow => {}
-                DirectPolicy::Ask => return Err(LaunchProblem::DirectAsks),
                 DirectPolicy::Deny => return Err(LaunchProblem::DirectForbidden),
+                // A check visits no site.
+                DirectPolicy::Ask if !wishes.is_check => return Err(LaunchProblem::DirectAsks),
+                DirectPolicy::Ask | DirectPolicy::Allow => {}
             }
         }
         let (packages, folder) = (parts.packages.clone(), parts.folders.path(id));
         let (engine, version) = (card.engine.clone(), card.engine_version.clone());
+        let is_check = wishes.is_check;
         let executable = tokio::task::spawn_blocking(move || {
             let executable = packages.trusted_executable(&engine, &version);
             let executable = executable.map_err(|e| match e {
                 PackagesError::NotInstalled { .. } => LaunchProblem::NotInstalled,
                 _ => LaunchProblem::Damaged,
             })?;
-            if is_taken(&folder) {
+            if !is_check && is_taken(&folder) {
                 return Err(LaunchProblem::InUse);
             }
-            Ok(executable)
+            let inside = packages.browser_version(&engine, &version);
+            Ok((executable, inside.unwrap_or(version)))
         });
         let executable = executable.await.map_err(|e| internal(&e))??;
-        if card.kind == ProfileKind::Disposable {
+        let (executable, browser_version) = executable;
+        if card.kind == ProfileKind::Disposable && !is_check {
             // Each start begins from nothing, as another computer.
             let renewed = parts.profiles.regenerate(vec![id]).await;
             renewed.map_err(|e| internal(&e))?;
@@ -392,9 +401,11 @@ impl SessionsService {
                 return Err(LaunchProblem::Computer { changes });
             }
             identity = hp_fingerprint::grown_into(&identity, &computer);
-            let identities = parts.store.identities();
-            let grown = identities.replace(id, identity.clone(), ReplaceReason::Computer);
-            grown.await.map_err(|e| internal(&e))?;
+            if !is_check {
+                let identities = parts.store.identities();
+                let grown = identities.replace(id, identity.clone(), ReplaceReason::Computer);
+                grown.await.map_err(|e| internal(&e))?;
+            }
         }
         let accepted = parts.store.profiles().accepted_place(id).await;
         let accepted = accepted.map_err(|e| internal(&e))?;
@@ -412,6 +423,7 @@ impl SessionsService {
         let listener_id = Uuid::new_v4();
         let mut ready = Ready {
             executable,
+            browser_version,
             exit: None,
             point: None,
             monitor: computer.monitor.map(Monitor::css_size),
@@ -451,6 +463,8 @@ impl SessionsService {
         };
         match verdict {
             Verdict::Agrees => {}
+            Verdict::Fit(geo) if is_check => ready.identity.geo = Some(geo),
+            Verdict::Accept(_) if is_check => {}
             Verdict::Fit(geo) => {
                 let fitted = parts.store.identities().fit(id, geo).await;
                 ready.identity = fitted.map_err(|e| internal(&e))?;
@@ -468,11 +482,12 @@ impl SessionsService {
     async fn prepare(
         &self,
         ready: Ready,
+        folder: PathBuf,
         entrance: &Entrance,
+        is_driven: bool,
     ) -> Result<(SpawnSpec, Duration), LaunchProblem> {
         let parts = &self.inner.parts;
         let id = ready.card.id;
-        let folder = parts.folders.path(id);
         let network = Network {
             port: entrance.record.port,
             datagrams: entrance.record.datagrams,
@@ -488,14 +503,16 @@ impl SessionsService {
             if card.kind == ProfileKind::Disposable && folder.exists() {
                 std::fs::remove_dir_all(&folder)?;
             }
+            let nothing = LaunchOptions::default();
             let launch = Launch {
                 executable: &ready.executable,
                 folder: &folder,
                 identity: &ready.identity,
-                options: &card.launch,
+                options: if is_driven { &nothing } else { &card.launch },
                 network: &network,
                 monitor: ready.monitor,
                 label: card.name.as_str(),
+                is_driven,
             };
             Ok::<_, std::io::Error>((launch.prepare()?, launch.patience()))
         });
@@ -646,11 +663,25 @@ impl SessionsService {
         let _ = self.inner.parts.events.send(CoreEvent::SessionsChanged);
     }
 
+    fn checks(&self) -> MutexGuard<'_, HashMap<ProfileId, Checking>> {
+        let checking = self.inner.checking.lock();
+        checking.unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn entries(&self) -> MutexGuard<'_, HashMap<ProfileId, Entry>> {
         self.inner
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn start_problem(id: ProfileId, error: &SpawnError) -> LaunchProblem {
+    tracing::warn!(profile = %id, %error, "a browser does not start");
+    match error {
+        SpawnError::NotFound => LaunchProblem::Damaged,
+        SpawnError::Blocked => LaunchProblem::Blocked,
+        SpawnError::Other(_) => LaunchProblem::Internal,
     }
 }
 

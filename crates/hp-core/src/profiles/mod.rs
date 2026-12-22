@@ -200,6 +200,8 @@ impl ProfilesService {
         let (identity, history) = self.store.identities().get(id).await?;
         let computer = self.read_computer().await?;
         Ok(FingerprintOutput {
+            checked: self.store.identities().last_check(id).await?,
+            checking: None,
             choices: hp_fingerprint::choices(&identity, &computer),
             identity,
             history,

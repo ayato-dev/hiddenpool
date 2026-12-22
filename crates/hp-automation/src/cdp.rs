@@ -5,7 +5,8 @@ use std::time::Duration;
 use hp_platform::process::Channel;
 use serde_json::{Value, json};
 
-use crate::wire::{DriveError, Wire};
+use crate::wire::{DriveError, Wire, until};
+use crate::{BODY, PAGE};
 
 const ANSWERS_IN: Duration = Duration::from_secs(10);
 /// Seen by nobody but us.
@@ -39,8 +40,7 @@ impl Cdp {
         let attached = self.ask(None, "Target.attachToTarget", attach).await?;
         let session = text(&attached["sessionId"])?;
         let session = Some(session.as_str());
-        let tree = self.ask(session, "Page.getFrameTree", json!({})).await?;
-        let frame = text(&tree["frameTree"]["frame"]["id"])?;
+        let frame = self.go_to_the_page(session).await?;
         let world = json!({ "frameId": frame, "worldName": WORLD });
         let world = self.ask(session, "Page.createIsolatedWorld", world).await?;
         let evaluate = json!({
@@ -62,6 +62,37 @@ impl Cdp {
         // The answer is there; a page that stays open closes with the browser.
         let _ = self.ask(None, "Target.closeTarget", close).await;
         Ok(answer["result"]["value"].take())
+    }
+
+    /// Answers with the frame of the page.
+    async fn go_to_the_page(&self, session: Option<&str>) -> Result<String, DriveError> {
+        let mut events = self.0.events();
+        self.ask(session, "Page.enable", json!({})).await?;
+        let ours = json!({ "patterns": [{ "urlPattern": format!("{PAGE}*") }] });
+        self.ask(session, "Fetch.enable", ours).await?;
+        let answer = async {
+            let request = until(&mut events, "a request", ANSWERS_IN, |event| {
+                let is_ours =
+                    event.method == "Fetch.requestPaused" && event.session.as_deref() == session;
+                is_ours.then(|| event.params["requestId"].clone())
+            });
+            let answer = json!({
+                "requestId": request.await?,
+                "responseCode": 200,
+                "responseHeaders": [{ "name": "Content-Type", "value": "text/html" }],
+                "body": BODY,
+            });
+            self.ask(session, "Fetch.fulfillRequest", answer).await?;
+            until(&mut events, "a page", ANSWERS_IN, |event| {
+                let is_ours =
+                    event.method == "Page.loadEventFired" && event.session.as_deref() == session;
+                is_ours.then_some(())
+            })
+            .await
+        };
+        let navigate = self.ask(session, "Page.navigate", json!({ "url": PAGE }));
+        let (went, ()) = tokio::try_join!(navigate, answer)?;
+        text(&went["frameId"])
     }
 
     pub async fn close(&self) -> Result<(), DriveError> {

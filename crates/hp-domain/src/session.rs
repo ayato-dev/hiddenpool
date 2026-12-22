@@ -26,6 +26,8 @@ pub enum LaunchProblem {
     Refused { reason: String },
     /// No window appeared in time.
     NoWindow,
+    /// The browser has opened for a check and does not answer.
+    Silent,
     /// The files of the profile cannot be written.
     Disk,
     /// The network process does not start.

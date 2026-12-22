@@ -12,6 +12,7 @@ mod languages;
 mod place;
 #[cfg(feature = "test-support")]
 pub mod sample;
+mod selfcheck;
 
 use hp_domain::identity::{Computer, Geo, Geolocation, Identity, IdentitySeed, Machine, WebRtc};
 use hp_domain::profile::EngineId;
@@ -22,6 +23,7 @@ pub use fonts::stock_fonts;
 pub use geo::{GeoBase, GeoError};
 pub use languages::languages;
 pub use place::{around, fitted, main_language, question};
+pub use selfcheck::{compare, probe};
 
 /// Changes when the same seed begins to give another identity.
 pub const DATA_VERSION: &str = "base-1";

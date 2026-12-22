@@ -238,6 +238,54 @@ pub struct ReplacedIdentity {
     pub replaced_at: i64,
 }
 
+/// One thing a page finds out about the browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Aspect {
+    Browser,
+    System,
+    Cores,
+    Memory,
+    Screen,
+    Language,
+    TimeZone,
+    Location,
+    /// A frame inside the page tells the same as the page.
+    Frame,
+    /// A script beside the page tells the same as the page.
+    Worker,
+    /// The addresses a call shows.
+    Calls,
+    /// Whether the browser admits that a program drives it.
+    Driven,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Outcome {
+    Fine,
+    Wrong {
+        expected: String,
+        actual: String,
+    },
+    /// The page could not find it out.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub aspect: Aspect,
+    #[serde(flatten)]
+    pub outcome: Outcome,
+}
+
+/// What a page saw when the fingerprint checked itself (04 §11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfCheck {
+    pub checked_at: i64,
+    pub findings: Vec<Finding>,
+}
+
 /// The main monitor in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Monitor {

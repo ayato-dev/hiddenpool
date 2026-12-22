@@ -8,7 +8,7 @@ use super::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
 };
 use super::fingerprints::{
-    FingerprintGet, FingerprintRegenerate, FingerprintRestore, FingerprintUpdate,
+    FingerprintCheck, FingerprintGet, FingerprintRegenerate, FingerprintRestore, FingerprintUpdate,
 };
 use super::profiles::{
     GroupCreate, GroupDelete, GroupList, GroupUpdate, ProfileBulkUpdate, ProfileClone,
@@ -125,6 +125,7 @@ commands! {
     ProfileRestore(ProfileRestore),
     ProfileDataSize(ProfileDataSize),
     ProfilePurge(ProfilePurge),
+    FingerprintCheck(FingerprintCheck),
     FingerprintGet(FingerprintGet),
     FingerprintRegenerate(FingerprintRegenerate),
     FingerprintRestore(FingerprintRestore),

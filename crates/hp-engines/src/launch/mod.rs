@@ -47,6 +47,9 @@ pub struct Launch<'a> {
     pub monitor: Option<ScreenSize>,
     /// The name of the profile.
     pub label: &'a str,
+    /// The browser listens to a channel (`hp_platform::process::Channel`) and nobody works in
+    /// its window.
+    pub is_driven: bool,
 }
 
 impl Launch<'_> {
@@ -203,6 +206,7 @@ mod tests {
             identity,
             options,
             label: "Shop 1",
+            is_driven: false,
         }
     }
 

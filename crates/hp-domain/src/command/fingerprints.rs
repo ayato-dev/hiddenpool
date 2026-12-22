@@ -3,9 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::profiles::Changed;
-use super::{CommandMeta, Request};
+use super::{Ack, CommandMeta, Request};
 use crate::id::{HistoryId, ProfileId};
-use crate::identity::{Choices, Identity, IdentityEdit, ReplacedIdentity};
+use crate::identity::{Choices, Identity, IdentityEdit, ReplacedIdentity, SelfCheck};
+use crate::session::LaunchProblem;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FingerprintGet {
@@ -20,6 +21,19 @@ pub struct FingerprintOutput {
     /// What it may be changed to on this computer.
     #[serde(default)]
     pub choices: Choices,
+    /// What a page saw last. Another fingerprint begins without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<SelfCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checking: Option<Checking>,
+}
+
+/// What became of a check that has no result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Checking {
+    Running,
+    Failed { problem: LaunchProblem },
 }
 
 impl Request for FingerprintGet {
@@ -52,6 +66,19 @@ impl Request for FingerprintUpdate {
     const NAME: &'static str = "fingerprint_update";
     const META: CommandMeta = CommandMeta::immediate(false);
     type Output = FingerprintOutput;
+}
+
+/// Opens a browser of its own with this fingerprint, on the way of the profile, and compares
+/// what a page sees. Answers at once; `fingerprint_get` tells the result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FingerprintCheck {
+    pub profile_id: ProfileId,
+}
+
+impl Request for FingerprintCheck {
+    const NAME: &'static str = "fingerprint_check";
+    const META: CommandMeta = CommandMeta::immediate(true);
+    type Output = Ack;
 }
 
 /// Brings an identity back from the history. The present one takes its place there.

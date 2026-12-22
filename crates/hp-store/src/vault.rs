@@ -8,6 +8,7 @@ use hp_domain::Secret;
 use hp_platform::keychain::Keychain;
 use rusqlite::{Connection, OptionalExtension as _};
 use tokio::sync::Mutex;
+use zeroize::Zeroizing;
 
 use crate::error::StoreError;
 use crate::store::Store;
@@ -47,6 +48,21 @@ impl VaultKey {
     /// See [`Key::mark`].
     pub(crate) fn mark(&self, text: &str) -> String {
         self.key.mark(text.as_bytes())
+    }
+
+    /// The value for a table of its owner, with the number of the key it is under.
+    pub(crate) fn wrap(&self, place: Place<'_>, value: &[u8]) -> Result<(i64, Sealed), StoreError> {
+        let sealed = self.key.seal(place.bound(self.version), value)?;
+        Ok((self.version, sealed))
+    }
+
+    pub(crate) fn unwrap(
+        &self,
+        place: Place<'_>,
+        version: i64,
+        sealed: &Sealed,
+    ) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+        Ok(self.key.open(place.bound(version), sealed)?)
     }
 
     pub(crate) fn put(

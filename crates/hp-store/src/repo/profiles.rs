@@ -8,11 +8,12 @@ use hp_domain::command::profiles::{
 };
 use hp_domain::identity::Identity;
 use hp_domain::profile::{
-    LAUNCH_SCHEMA, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag, numbered_names,
+    LAUNCH_SCHEMA, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Seal, Tag, numbered_names,
 };
 use hp_domain::{ProfileId, RouteId};
 use rusqlite::{Connection, OptionalExtension as _, Row, ToSql};
 
+use super::seals::{self, Keyring};
 use super::{changed, from_text, identities, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
@@ -25,14 +26,39 @@ const SELECT: &str = "SELECT id, name, group_id, stage_id, pinned, note, engine,
      last_launch_at, last_stop_at, deleted_at, \
      (SELECT json_group_array(name) FROM (SELECT tag.name FROM profile_tag \
       JOIN tag ON tag.id = profile_tag.tag_id WHERE profile_tag.profile_id = profile.id \
-      ORDER BY tag.name_key)), extensions \
+      ORDER BY tag.name_key)), extensions, sealed, \
+     (SELECT archive_bytes FROM profile_seal WHERE profile_id = profile.id), \
+     (SELECT sealed_at FROM profile_seal WHERE profile_id = profile.id) \
      FROM profile";
 
 fn bad_row(reason: impl Display) -> StoreError {
     StoreError::bad_row(TABLE, reason)
 }
 
+/// The part of a sealed profile that lies in the open.
+fn open_part(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
+    let group_id: Option<String> = row.get(2)?;
+    let seal = Seal {
+        is_locked: true,
+        size: row.get(21)?,
+        sealed_at: row.get(22)?,
+    };
+    let id = row.get::<_, String>(0)?.parse().map_err(bad_row)?;
+    let name = ProfileName::new(&row.get::<_, String>(1)?).map_err(bad_row)?;
+    Ok(ProfileCard {
+        group_id: group_id.map(|id| id.parse().map_err(bad_row)).transpose()?,
+        created_at: row.get(13)?,
+        updated_at: row.get(14)?,
+        deleted_at: row.get(17)?,
+        seal: Some(seal),
+        ..ProfileCard::blank(id, name)
+    })
+}
+
 fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
+    if row.get(20)? {
+        return open_part(row);
+    }
     let optional_id = |index: usize| row.get::<_, Option<String>>(index);
     Ok(ProfileCard {
         id: row.get::<_, String>(0)?.parse().map_err(bad_row)?,
@@ -59,17 +85,78 @@ fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
         deleted_at: row.get(17)?,
         tags: serde_json::from_str(&row.get::<_, String>(18)?)?,
         extensions: serde_json::from_str(&row.get::<_, String>(19)?)?,
+        seal: None,
     })
 }
 
 fn select(
     conn: &Connection,
+    keys: &Keyring,
     condition: &str,
     params: &[&dyn ToSql],
 ) -> Result<Vec<ProfileCard>, StoreError> {
     let mut statement = conn.prepare_cached(&format!("{SELECT} {condition}"))?;
     let rows = statement.query_and_then(params, card)?;
-    rows.collect()
+    let cards = rows.map(|card| reveal(conn, keys, card?));
+    cards.collect()
+}
+
+/// The whole card of a sealed profile, if its password has been given.
+fn reveal(conn: &Connection, keys: &Keyring, open: ProfileCard) -> Result<ProfileCard, StoreError> {
+    let Some(seal) = open.seal.filter(|_| keys.get(open.id).is_some()) else {
+        return Ok(open);
+    };
+    let Some(hidden) = seals::hidden(conn, keys, open.id)? else {
+        return Ok(open);
+    };
+    let mut card = ProfileCard {
+        name: open.name,
+        group_id: open.group_id,
+        created_at: open.created_at,
+        updated_at: open.updated_at,
+        deleted_at: open.deleted_at,
+        seal: Some(Seal {
+            is_locked: false,
+            ..seal
+        }),
+        ..hidden.card
+    };
+    // Its stage may have been deleted while nobody could know of it.
+    if let Some(id) = card.stage_id
+        && !exists(conn, "profile_stage", id.to_string())?
+    {
+        card.stage_id = None;
+    }
+    Ok(card)
+}
+
+fn exists(conn: &Connection, table: &str, id: String) -> Result<bool, StoreError> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE id = ?1)");
+    Ok(conn
+        .prepare_cached(&sql)?
+        .query_row([id], |row| row.get(0))?)
+}
+
+/// The profile with this id, wherever it is.
+pub(super) fn get(
+    conn: &Connection,
+    keys: &Keyring,
+    id: ProfileId,
+) -> Result<ProfileCard, StoreError> {
+    select(conn, keys, "WHERE id = ?1", &[&id.to_string()])?
+        .pop()
+        .ok_or(StoreError::ProfileNotFound(id))
+}
+
+/// The profiles with a password that is known. What tables tell of the others is not true of
+/// them.
+pub(super) fn unlocked(conn: &Connection, keys: &Keyring) -> Result<Vec<ProfileCard>, StoreError> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cards = select(conn, keys, "WHERE sealed = 1", &[])?;
+    cards.retain(|card| !card.is_locked());
+    Ok(cards)
 }
 
 /// A list of ids as one JSON parameter: SQLite limits the number of parameters, not their size.
@@ -82,9 +169,10 @@ const IN_LIST: &str = "WHERE id IN (SELECT value FROM json_each(?1))";
 /// The profiles outside the bin with these ids. A missing one fails the whole request.
 pub(super) fn existing(
     conn: &Connection,
+    keys: &Keyring,
     ids: &[ProfileId],
 ) -> Result<Vec<ProfileCard>, StoreError> {
-    let cards = select(conn, IN_LIST, &[&id_list(ids)?])?;
+    let cards = select(conn, keys, IN_LIST, &[&id_list(ids)?])?;
     let found: HashSet<ProfileId> = cards.iter().map(|card| card.id).collect();
     if let Some(missing) = ids.iter().find(|id| !found.contains(id)) {
         return Err(StoreError::ProfileNotFound(*missing));
@@ -96,24 +184,27 @@ pub(super) fn existing(
 }
 
 /// Tags that differ only in case are one tag; the first spelling wins.
-fn distinct(tags: impl IntoIterator<Item = Tag>) -> Vec<Tag> {
+fn distinct(tags: impl IntoIterator<Item = Tag>) -> Result<Vec<Tag>, StoreError> {
     let mut by_key = BTreeMap::new();
     for tag in tags {
         by_key.entry(tag.key()).or_insert(tag);
     }
-    by_key.into_values().collect()
-}
-
-/// Makes `tags` the tags of the profile. Tags nobody has are left for [`drop_unused_tags`].
-fn set_tags(conn: &Connection, id: ProfileId, tags: Vec<Tag>) -> Result<(), StoreError> {
-    let tags = distinct(tags);
-    if tags.len() > MAX_TAGS {
+    if by_key.len() > MAX_TAGS {
         return Err(StoreError::TooManyTags);
     }
-    let id = id.to_string();
+    Ok(by_key.into_values().collect())
+}
+
+/// Writes the tags of the card, which are [`distinct`]. Tags nobody has are left for
+/// [`drop_unused_tags`]. Those of a sealed profile lie with the rest of its card.
+fn write_tags(conn: &Connection, card: &ProfileCard) -> Result<(), StoreError> {
+    if card.seal.is_some() {
+        return Ok(());
+    }
+    let id = card.id.to_string();
     conn.prepare_cached("DELETE FROM profile_tag WHERE profile_id = ?1")?
         .execute([&id])?;
-    for tag in &tags {
+    for tag in &card.tags {
         let key = tag.key();
         conn.prepare_cached(
             "INSERT INTO tag (name, name_key) VALUES (?1, ?2) ON CONFLICT(name_key) DO NOTHING",
@@ -135,16 +226,25 @@ fn drop_unused_tags(conn: &Connection) -> Result<(), StoreError> {
 }
 
 /// The profiles that have chosen anything, the ones in the bin too.
-pub(super) fn with_extensions(conn: &Connection) -> Result<Vec<ProfileCard>, StoreError> {
-    select(conn, "WHERE extensions <> '{}'", &[])
+pub(super) fn with_extensions(
+    conn: &Connection,
+    keys: &Keyring,
+) -> Result<Vec<ProfileCard>, StoreError> {
+    let mut cards = select(conn, keys, "WHERE extensions <> '{}' AND sealed = 0", &[])?;
+    cards.extend(unlocked(conn, keys)?);
+    Ok(cards)
 }
 
-/// Writes every column a person can change; the tags are written by [`set_tags`].
+/// Writes what a person can change; the tags of an open card are written by [`write_tags`].
 pub(super) fn write_card(
     conn: &Connection,
+    keys: &Keyring,
     card: &ProfileCard,
     now: i64,
 ) -> Result<(), StoreError> {
+    if card.seal.is_some() {
+        return write_sealed(conn, keys, card, now);
+    }
     conn.prepare_cached(
         "UPDATE profile SET name = ?2, name_key = ?3, group_id = ?4, stage_id = ?5, \
          pinned = ?6, note = ?7, kind = ?8, launch_mode = ?9, launch = ?10, launch_schema = ?11, \
@@ -171,7 +271,110 @@ pub(super) fn write_card(
     Ok(())
 }
 
-fn insert_card(conn: &Connection, card: &ProfileCard) -> Result<(), StoreError> {
+/// The row of a sealed profile: nothing but what lies in the open.
+fn insert_open_part(conn: &Connection, card: &ProfileCard) -> Result<(), StoreError> {
+    conn.prepare_cached(
+        "INSERT INTO profile (id, name, name_key, group_id, sealed, note, dir_name, \
+         created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 1, NULL, ?1, ?5, ?5)",
+    )?
+    .execute((
+        card.id.to_string(),
+        card.name.as_str(),
+        card.name.key(),
+        card.group_id.map(|id| id.to_string()),
+        card.created_at,
+    ))?;
+    Ok(())
+}
+
+fn write_sealed(
+    conn: &Connection,
+    keys: &Keyring,
+    card: &ProfileCard,
+    now: i64,
+) -> Result<(), StoreError> {
+    if !card.is_locked() {
+        let mut hidden = seals::hidden(conn, keys, card.id)?.ok_or(StoreError::Locked(card.id))?;
+        hidden.card = card.clone();
+        seals::hide(conn, keys, card.id, &hidden)?;
+    } else if *card != card.concealed() {
+        // Somebody wants to change what they cannot even see.
+        return Err(StoreError::Locked(card.id));
+    }
+    conn.prepare_cached(
+        "UPDATE profile SET name = ?2, name_key = ?3, group_id = ?4, updated_at = ?5 \
+         WHERE id = ?1",
+    )?
+    .execute((
+        card.id.to_string(),
+        card.name.as_str(),
+        card.name.key(),
+        card.group_id.map(|id| id.to_string()),
+        now,
+    ))?;
+    Ok(())
+}
+
+/// The profile gets a password: its columns must not tell anything any more.
+pub(super) fn empty_open_columns(conn: &Connection, id: ProfileId) -> Result<(), StoreError> {
+    let id = id.to_string();
+    conn.prepare_cached(
+        "UPDATE profile SET sealed = 1, stage_id = NULL, pinned = NULL, note = NULL, \
+         engine = NULL, engine_version = NULL, route_id = NULL, kind = NULL, \
+         launch_mode = NULL, skip_direct_prompt = NULL, launch = NULL, launch_schema = NULL, \
+         last_launch_at = NULL, last_stop_at = NULL, last_exit = NULL, extensions = '{}', \
+         accepted_place = NULL WHERE id = ?1",
+    )?
+    .execute([&id])?;
+    conn.prepare_cached("DELETE FROM profile_tag WHERE profile_id = ?1")?
+        .execute([&id])?;
+    drop_unused_tags(conn)
+}
+
+/// The profile has no password any more: everything goes back into its columns.
+pub(super) fn fill_open_columns(
+    conn: &Connection,
+    keys: &Keyring,
+    card: &ProfileCard,
+    accepted_place: Option<&str>,
+    now: i64,
+) -> Result<(), StoreError> {
+    let mut card = card.clone();
+    card.seal = None;
+    if !exists(conn, "route", card.route_id.to_string())? {
+        return Err(StoreError::RouteNotFound(card.route_id));
+    }
+    conn.prepare_cached(
+        "UPDATE profile SET sealed = 0, pinned = 0, note = '', engine = ?2, \
+         engine_version = ?3, route_id = ?4, kind = 'persistent', launch_mode = 'normal', \
+         skip_direct_prompt = 0, launch = '{}', launch_schema = ?5, last_launch_at = ?6, \
+         last_stop_at = ?7, accepted_place = ?8 WHERE id = ?1",
+    )?
+    .execute((
+        card.id.to_string(),
+        card.engine.as_str(),
+        &card.engine_version,
+        card.route_id.to_string(),
+        LAUNCH_SCHEMA,
+        card.last_launch_at,
+        card.last_stop_at,
+        accepted_place,
+    ))?;
+    write_card(conn, keys, &card, now)?;
+    write_tags(conn, &card)
+}
+
+/// See [`ProfilesRepo::accepted_place`].
+pub(super) fn open_accepted_place(
+    conn: &Connection,
+    id: ProfileId,
+) -> Result<Option<String>, StoreError> {
+    let mut statement = conn.prepare_cached("SELECT accepted_place FROM profile WHERE id = ?1")?;
+    let place = statement.query_row([id.to_string()], |row| row.get(0));
+    place.optional()?.ok_or(StoreError::ProfileNotFound(id))
+}
+
+fn insert_card(conn: &Connection, keys: &Keyring, card: &ProfileCard) -> Result<(), StoreError> {
     // Name, group and the rest are written by `write_card`; here is what never changes.
     conn.prepare_cached(
         "INSERT INTO profile (id, name, name_key, pinned, note, engine, engine_version, \
@@ -188,8 +391,8 @@ fn insert_card(conn: &Connection, card: &ProfileCard) -> Result<(), StoreError> 
         LAUNCH_SCHEMA,
         card.created_at,
     ))?;
-    write_card(conn, card, card.updated_at)?;
-    set_tags(conn, card.id, card.tags.clone())
+    write_card(conn, keys, card, card.updated_at)?;
+    write_tags(conn, card)
 }
 
 fn apply(card: &mut ProfileCard, patch: ProfilePatch) -> Result<(), StoreError> {
@@ -241,24 +444,29 @@ fn replace<T>(slot: &mut T, new: Option<T>) {
 
 /// Fails with the group or the stage that does not exist, before the database refuses the
 /// foreign key without saying which.
-fn check_links(conn: &Connection, card: &ProfileCard) -> Result<(), StoreError> {
-    let exists = |table: &str, id: String| -> Result<bool, StoreError> {
-        let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE id = ?1)");
-        Ok(conn
-            .prepare_cached(&sql)?
-            .query_row([id], |row| row.get(0))?)
-    };
+///
+/// `before`: only what differs from it is looked at. The proxy of a sealed profile may be gone,
+/// and its note can be changed all the same.
+fn check_links(
+    conn: &Connection,
+    card: &ProfileCard,
+    before: Option<&ProfileCard>,
+) -> Result<(), StoreError> {
     if let Some(id) = card.group_id
-        && !exists("profile_group", id.to_string())?
+        && before.is_none_or(|before| before.group_id != Some(id))
+        && !exists(conn, "profile_group", id.to_string())?
     {
         return Err(StoreError::GroupNotFound(id));
     }
     if let Some(id) = card.stage_id
-        && !exists("profile_stage", id.to_string())?
+        && before.is_none_or(|before| before.stage_id != Some(id))
+        && !exists(conn, "profile_stage", id.to_string())?
     {
         return Err(StoreError::StageNotFound(id));
     }
-    if !exists("route", card.route_id.to_string())? {
+    if before.is_none_or(|before| before.route_id != card.route_id)
+        && !exists(conn, "route", card.route_id.to_string())?
+    {
         return Err(StoreError::RouteNotFound(card.route_id));
     }
     Ok(())
@@ -294,19 +502,15 @@ impl ProfilesRepo {
         } else {
             "WHERE deleted_at IS NULL"
         };
+        let keys = self.store.keys().clone();
         self.store
-            .read(move |conn| select(conn, condition, &[]))
+            .read(move |conn| select(conn, &keys, condition, &[]))
             .await
     }
 
     pub async fn get(&self, id: ProfileId) -> Result<ProfileCard, StoreError> {
-        self.store
-            .read(move |conn| {
-                select(conn, "WHERE id = ?1", &[&id.to_string()])?
-                    .pop()
-                    .ok_or(StoreError::ProfileNotFound(id))
-            })
-            .await
+        let keys = self.store.keys().clone();
+        self.store.read(move |conn| get(conn, &keys, id)).await
     }
 
     /// Creates all the profiles the request asks for, or none. `identity` is asked once for
@@ -317,7 +521,7 @@ impl ProfilesRepo {
         engine_version: String,
         identity: impl Fn() -> Identity + Send + 'static,
     ) -> Result<Vec<ProfileCard>, StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
                 let stage_id = match request.stage_id {
@@ -333,7 +537,7 @@ impl ProfilesRepo {
                         .take(count)
                         .collect()
                 };
-                let tags = distinct(request.tags);
+                let tags = distinct(request.tags)?;
                 let routes = in_turn(&request.route_ids);
                 let cards: Vec<ProfileCard> = names
                     .into_iter()
@@ -359,11 +563,12 @@ impl ProfilesRepo {
                         last_launch_at: None,
                         last_stop_at: None,
                         deleted_at: None,
+                        seal: None,
                     })
                     .collect();
                 for card in &cards {
-                    check_links(conn, card)?;
-                    insert_card(conn, card)?;
+                    check_links(conn, card, None)?;
+                    insert_card(conn, &keys, card)?;
                     identities::write(conn, card.id, &identity(), now)?;
                 }
                 let changes = changed(cards.iter().map(|card| card.id));
@@ -373,21 +578,22 @@ impl ProfilesRepo {
     }
 
     pub async fn update(&self, request: ProfileUpdate) -> Result<ProfileCard, StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write(move |conn| {
                 let id = request.profile_id;
-                let mut card = existing(conn, &[id])?
+                let before = existing(conn, &keys, &[id])?
                     .pop()
                     .ok_or(StoreError::ProfileNotFound(id))?;
+                let mut card = before.clone();
                 let new_tags = request.patch.tags.is_some();
                 apply(&mut card, request.patch)?;
                 card.updated_at = now;
-                check_links(conn, &card)?;
-                write_card(conn, &card, now)?;
+                card.tags = distinct(card.tags)?;
+                check_links(conn, &card, Some(&before))?;
+                write_card(conn, &keys, &card, now)?;
                 if new_tags {
-                    card.tags = distinct(card.tags);
-                    set_tags(conn, id, card.tags.clone())?;
+                    write_tags(conn, &card)?;
                     drop_unused_tags(conn)?;
                 }
                 Ok((card, changed([id])))
@@ -400,24 +606,25 @@ impl ProfilesRepo {
         &self,
         request: ProfileBulkUpdate,
     ) -> Result<Vec<ProfileCard>, StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
-                let before = existing(conn, &request.profile_ids)?;
+                let before = existing(conn, &keys, &request.profile_ids)?;
                 let removed: HashSet<String> = request.remove_tags.iter().map(Tag::key).collect();
                 let new_tags = !request.add_tags.is_empty() || !removed.is_empty();
-                for card in &before {
-                    let mut card = card.clone();
+                for card_before in &before {
+                    let mut card = card_before.clone();
                     replace(&mut card.group_id, request.set_group_id);
                     replace(&mut card.stage_id, request.set_stage_id);
                     replace(&mut card.pinned, request.set_pinned);
-                    check_links(conn, &card)?;
-                    write_card(conn, &card, now)?;
+                    check_links(conn, &card, Some(card_before))?;
                     if new_tags {
                         card.tags.extend(request.add_tags.iter().cloned());
                         card.tags.retain(|tag| !removed.contains(&tag.key()));
-                        set_tags(conn, card.id, card.tags)?;
+                        card.tags = distinct(card.tags)?;
+                        write_tags(conn, &card)?;
                     }
+                    write_card(conn, &keys, &card, now)?;
                 }
                 if new_tags {
                     drop_unused_tags(conn)?;
@@ -428,36 +635,36 @@ impl ProfilesRepo {
             .await
     }
 
-    /// Gives the profiles the group, the stage, the pin and the tags of `before` back. What has
-    /// been deleted since is left out.
     /// Gives the routes to the profiles in turn. Answers with the profiles as they were.
     pub async fn assign_routes(
         &self,
         profiles: Vec<ProfileId>,
         routes: Vec<RouteId>,
     ) -> Result<Vec<ProfileCard>, StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
-                let before = existing(conn, &profiles)?;
+                let before = existing(conn, &keys, &profiles)?;
                 let chosen: HashMap<_, _> = profiles.iter().zip(in_turn(&routes)).collect();
-                for card in &before {
-                    let mut card = card.clone();
+                for card_before in &before {
+                    let mut card = card_before.clone();
                     replace(&mut card.route_id, chosen.get(&card.id).copied());
-                    check_links(conn, &card)?;
-                    write_card(conn, &card, now)?;
+                    check_links(conn, &card, Some(card_before))?;
+                    write_card(conn, &keys, &card, now)?;
                 }
                 Ok((before, changed(profiles)))
             })
             .await
     }
 
+    /// Gives the profiles the group, the stage, the pin and the tags of `before` back. What has
+    /// been deleted since is left out, and so is what has been locked.
     pub async fn revert(&self, before: Vec<ProfileCard>) -> Result<(), StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
                 let ids: Vec<ProfileId> = before.iter().map(|card| card.id).collect();
-                let current = select(conn, IN_LIST, &[&id_list(&ids)?])?;
+                let current = select(conn, &keys, IN_LIST, &[&id_list(&ids)?])?;
                 let mut old: HashMap<ProfileId, ProfileCard> =
                     before.into_iter().map(|card| (card.id, card)).collect();
                 for mut card in current {
@@ -465,14 +672,17 @@ impl ProfilesRepo {
                         continue;
                     };
                     card.group_id = old.group_id;
-                    card.stage_id = old.stage_id;
-                    card.pinned = old.pinned;
-                    card.route_id = old.route_id;
-                    card.extensions = old.extensions;
-                    if check_links(conn, &card).is_ok() {
-                        write_card(conn, &card, now)?;
+                    if !card.is_locked() && !old.is_locked() {
+                        card.stage_id = old.stage_id;
+                        card.pinned = old.pinned;
+                        card.route_id = old.route_id;
+                        card.extensions = old.extensions;
+                        card.tags = distinct(old.tags)?;
+                        write_tags(conn, &card)?;
                     }
-                    set_tags(conn, card.id, old.tags)?;
+                    if check_links(conn, &card, None).is_ok() {
+                        write_card(conn, &keys, &card, now)?;
+                    }
                 }
                 drop_unused_tags(conn)?;
                 Ok(((), changed(ids)))
@@ -481,19 +691,22 @@ impl ProfilesRepo {
     }
 
     /// Copies everything a person has set. The new profile is not pinned, has no history and
-    /// another `identity`.
+    /// another `identity`. The copy of a sealed profile has the same password.
     pub async fn duplicate(
         &self,
         source: ProfileId,
         identity: Identity,
         change: impl FnOnce(&mut ProfileCard) + Send + 'static,
     ) -> Result<ProfileCard, StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write(move |conn| {
-                let mut card = existing(conn, &[source])?
+                let mut card = existing(conn, &keys, &[source])?
                     .pop()
                     .ok_or(StoreError::ProfileNotFound(source))?;
+                if card.is_locked() {
+                    return Err(StoreError::Locked(source));
+                }
                 card.id = ProfileId::new();
                 card.pinned = false;
                 card.created_at = now;
@@ -501,8 +714,13 @@ impl ProfilesRepo {
                 card.last_launch_at = None;
                 card.last_stop_at = None;
                 change(&mut card);
-                insert_card(conn, &card)?;
-                identities::write(conn, card.id, &identity, now)?;
+                if card.seal.is_some() {
+                    insert_open_part(conn, &card)?;
+                    seals::insert_copy(conn, &keys, source, &card, identity, now)?;
+                } else {
+                    insert_card(conn, &keys, &card)?;
+                    identities::write(conn, card.id, &identity, now)?;
+                }
                 let changes = changed([card.id]);
                 Ok((card, changes))
             })
@@ -511,9 +729,20 @@ impl ProfilesRepo {
 
     /// Writes down that the profile was opened, or closed, just now.
     pub async fn note_session(&self, id: ProfileId, opened: bool) -> Result<(), StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write(move |conn| {
+                if let Some(mut hidden) = seals::hidden(conn, &keys, id)? {
+                    let card = &mut hidden.card;
+                    let moment = if opened {
+                        &mut card.last_launch_at
+                    } else {
+                        &mut card.last_stop_at
+                    };
+                    *moment = Some(now);
+                    seals::hide(conn, &keys, id, &hidden)?;
+                    return Ok(((), changed([id])));
+                }
                 let column = if opened {
                     "last_launch_at"
                 } else {
@@ -528,19 +757,24 @@ impl ProfilesRepo {
 
     /// The place the person lets this profile go online from as it is, as JSON.
     pub async fn accepted_place(&self, id: ProfileId) -> Result<Option<String>, StoreError> {
+        let keys = self.store.keys().clone();
         self.store
-            .read(move |conn| {
-                let sql = "SELECT accepted_place FROM profile WHERE id = ?1";
-                let mut statement = conn.prepare_cached(sql)?;
-                let place = statement.query_row([id.to_string()], |row| row.get(0));
-                place.optional()?.ok_or(StoreError::ProfileNotFound(id))
+            .read(move |conn| match seals::hidden(conn, &keys, id)? {
+                Some(hidden) => Ok(hidden.accepted_place),
+                None => open_accepted_place(conn, id),
             })
             .await
     }
 
     pub async fn accept_place(&self, id: ProfileId, place: String) -> Result<(), StoreError> {
+        let keys = self.store.keys().clone();
         self.store
             .write(move |conn| {
+                if let Some(mut hidden) = seals::hidden(conn, &keys, id)? {
+                    hidden.accepted_place = Some(place);
+                    seals::hide(conn, &keys, id, &hidden)?;
+                    return Ok(((), changed([id])));
+                }
                 conn.prepare_cached("UPDATE profile SET accepted_place = ?2 WHERE id = ?1")?
                     .execute((id.to_string(), place))?;
                 Ok(((), changed([id])))
@@ -605,8 +839,9 @@ impl ProfilesRepo {
 
     /// Tags of the profiles outside the bin, in the order of the alphabet.
     pub async fn tags(&self) -> Result<Vec<TagUse>, StoreError> {
+        let keys = self.store.keys().clone();
         self.store
-            .read(|conn| {
+            .read(move |conn| {
                 let mut statement = conn.prepare_cached(
                     "SELECT tag.name, COUNT(*) FROM tag \
                      JOIN profile_tag ON profile_tag.tag_id = tag.id \
@@ -619,7 +854,17 @@ impl ProfilesRepo {
                         count: row.get(1)?,
                     })
                 })?;
-                tags.collect()
+                let mut tags = tags.collect::<Result<Vec<TagUse>, StoreError>>()?;
+                let unlocked = unlocked(conn, &keys)?.into_iter();
+                let unlocked = unlocked.filter(|card| card.deleted_at.is_none());
+                for tag in unlocked.flat_map(|card| card.tags) {
+                    match tags.iter_mut().find(|known| known.tag.key() == tag.key()) {
+                        Some(known) => known.count += 1,
+                        None => tags.push(TagUse { tag, count: 1 }),
+                    }
+                }
+                tags.sort_by_cached_key(|known| known.tag.key());
+                Ok(tags)
             })
             .await
     }
@@ -627,23 +872,34 @@ impl ProfilesRepo {
     /// Renames a tag in every profile or, without `to`, takes it away. Answers with the number
     /// of profiles that had it.
     pub async fn replace_tag(&self, from: Tag, to: Option<Tag>) -> Result<usize, StoreError> {
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
-                let holders = select(
+                let mut holders = select(
                     conn,
+                    &keys,
                     "WHERE id IN (SELECT profile_id FROM profile_tag \
                      JOIN tag ON tag.id = tag_id WHERE tag.name_key = ?1)",
                     &[&from.key()],
                 )?;
                 // Without holders nothing keeps the old spelling, so a change of case alone
                 // is stored as well.
-                for card in &holders {
-                    set_tags(conn, card.id, Vec::new())?;
+                let has_it =
+                    |card: &ProfileCard| card.tags.iter().any(|tag| tag.key() == from.key());
+                holders.extend(unlocked(conn, &keys)?.into_iter().filter(has_it));
+                let all = holders.clone();
+                for card in &mut holders {
+                    card.tags.clear();
+                    write_tags(conn, card)?;
                 }
                 drop_unused_tags(conn)?;
-                for card in &holders {
-                    let kept = card.tags.iter().filter(|tag| tag.key() != from.key());
-                    set_tags(conn, card.id, to.iter().chain(kept).cloned().collect())?;
+                for mut card in all {
+                    card.tags.retain(|tag| tag.key() != from.key());
+                    card.tags = distinct(to.iter().cloned().chain(card.tags))?;
+                    write_tags(conn, &card)?;
+                    if card.seal.is_some() {
+                        write_card(conn, &keys, &card, now)?;
+                    }
                 }
                 drop_unused_tags(conn)?;
                 let changes = changed(holders.iter().map(|card| card.id));

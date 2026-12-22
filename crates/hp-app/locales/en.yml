@@ -150,6 +150,7 @@ errors:
   APP_NOT_RUNNING: "HiddenPool is not running."
   PROFILE_NOT_FOUND: "This profile is gone."
   PROFILE_IN_TRASH: "The profile is in the bin. Restore it first."
+  PROFILE_LOCKED: "The profile has a password. Unlock it first."
   GROUP_NOT_FOUND: "This group is gone."
   STAGE_NOT_FOUND: "This stage is gone."
   PROFILE_RUNNING: "Close this profile first."

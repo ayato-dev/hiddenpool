@@ -32,6 +32,7 @@ enum Test {
     State(Vec<RunState>),
     /// `true` for `pinned:yes`; both when the query names both.
     Pinned(Vec<bool>),
+    Locked(Vec<bool>),
     Kind(Vec<crate::profile::ProfileKind>),
     Date(DateField, Vec<DateTest>),
 }
@@ -169,8 +170,23 @@ impl ProfileQuery {
 }
 
 impl Test {
+    /// Of a locked profile only the name and the group are known: nothing else is true of it.
+    fn is_known_of_locked(&self) -> bool {
+        matches!(
+            self,
+            Self::Anywhere(_)
+                | Self::Text(TextField::Name | TextField::Group | TextField::Id, _)
+                | Self::State(_)
+                | Self::Locked(_)
+                | Self::Date(DateField::Created, _)
+        )
+    }
+
     fn holds(&self, subject: &Subject<'_>, now: Now) -> bool {
         let card = subject.card;
+        if card.is_locked() && !self.is_known_of_locked() {
+            return false;
+        }
         match self {
             Self::Anywhere(word) => found_anywhere(word, subject),
             Self::Text(field, tests) => {
@@ -186,6 +202,7 @@ impl Test {
             Self::Version(tests) => tests.iter().any(|test| test.holds(&card.engine_version)),
             Self::State(states) => states.contains(&subject.state),
             Self::Pinned(wanted) => wanted.contains(&card.pinned),
+            Self::Locked(wanted) => wanted.contains(&card.is_locked()),
             Self::Kind(kinds) => kinds.contains(&card.kind),
             Self::Date(field, tests) => {
                 let moment = match field {

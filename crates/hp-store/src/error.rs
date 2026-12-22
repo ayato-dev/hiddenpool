@@ -52,6 +52,9 @@ pub enum StoreError {
     ProfileNotFound(ProfileId),
     #[error("profile {0} is in the bin")]
     ProfileInTrash(ProfileId),
+    /// Its password has not been given.
+    #[error("profile {0} is locked")]
+    Locked(ProfileId),
     #[error("group {0} does not exist")]
     GroupNotFound(GroupId),
     #[error("stage {0} does not exist")]
@@ -131,6 +134,7 @@ impl HasErrorCode for StoreError {
             | Self::HistoryGone => ErrorCode::ValidationError,
             Self::ProfileNotFound(_) => ErrorCode::ProfileNotFound,
             Self::ProfileInTrash(_) => ErrorCode::ProfileInTrash,
+            Self::Locked(_) => ErrorCode::ProfileLocked,
             Self::GroupNotFound(_) => ErrorCode::GroupNotFound,
             Self::StageNotFound(_) => ErrorCode::StageNotFound,
             Self::RouteNotFound(_) | Self::SubscriptionNotFound(_) => ErrorCode::RouteNotFound,

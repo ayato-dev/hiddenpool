@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::seals::Keyring;
 use super::{changed, profiles};
 use crate::error::StoreError;
 use crate::store::Store;
@@ -70,15 +71,16 @@ fn write_members(conn: &Connection, set: &ExtensionSet) -> Result<(), StoreError
 /// Changes what every profile has chosen, where there is something to change.
 fn forget(
     conn: &Connection,
+    keys: &Keyring,
     now: i64,
     change: impl Fn(&mut Chosen),
 ) -> Result<Vec<ProfileId>, StoreError> {
     let mut touched = Vec::new();
-    for mut card in profiles::with_extensions(conn)? {
+    for mut card in profiles::with_extensions(conn, keys)? {
         let before = card.extensions.clone();
         change(&mut card.extensions);
         if card.extensions != before {
-            profiles::write_card(conn, &card, now)?;
+            profiles::write_card(conn, keys, &card, now)?;
             touched.push(card.id);
         }
     }
@@ -148,7 +150,7 @@ impl ExtensionsRepo {
 
     /// Takes extensions out of the library, the sets and the profiles.
     pub async fn delete(&self, ids: Vec<ExtensionId>) -> Result<(), StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
                 for id in &ids {
@@ -163,7 +165,7 @@ impl ExtensionsRepo {
                         write_members(conn, &set)?;
                     }
                 }
-                let touched = forget(conn, now, |chosen| {
+                let touched = forget(conn, &keys, now, |chosen| {
                     chosen.added.retain(is_there);
                     chosen.removed.retain(is_there);
                 })?;
@@ -204,12 +206,14 @@ impl ExtensionsRepo {
     }
 
     pub async fn delete_set(&self, id: ExtensionSetId) -> Result<(), StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
                 conn.prepare_cached("DELETE FROM extension_set WHERE id = ?1")?
                     .execute([id.to_string()])?;
-                let touched = forget(conn, now, |chosen| chosen.sets.retain(|set| *set != id))?;
+                let touched = forget(conn, &keys, now, |chosen| {
+                    chosen.sets.retain(|set| *set != id)
+                })?;
                 Ok(((), changed(touched)))
             })
             .await
@@ -221,15 +225,15 @@ impl ExtensionsRepo {
         ids: Vec<ProfileId>,
         change: impl Fn(&mut Chosen, &[ExtensionSet]) + Send + 'static,
     ) -> Result<Vec<ProfileCard>, StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
                 let sets = sets(conn)?;
-                let before = profiles::existing(conn, &ids)?;
+                let before = profiles::existing(conn, &keys, &ids)?;
                 for card in &before {
                     let mut card = card.clone();
                     change(&mut card.extensions, &sets);
-                    profiles::write_card(conn, &card, now)?;
+                    profiles::write_card(conn, &keys, &card, now)?;
                 }
                 Ok((before, changed(ids)))
             })

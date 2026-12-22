@@ -150,6 +150,7 @@ errors:
   APP_NOT_RUNNING: "HiddenPool не запущен."
   PROFILE_NOT_FOUND: "Этого профиля уже нет."
   PROFILE_IN_TRASH: "Профиль в корзине. Сначала верните его."
+  PROFILE_LOCKED: "Профиль под паролем. Сначала откройте его."
   GROUP_NOT_FOUND: "Этой группы уже нет."
   STAGE_NOT_FOUND: "Этого этапа уже нет."
   PROFILE_RUNNING: "Сначала закройте этот профиль."

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use hp_domain::page::{Dialog, DialogKind, MouseButton, Point, Stage, Travel};
+use hp_domain::page::{MouseButton, Point, Stage, Travel};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -479,15 +479,7 @@ fn hear(method: &str, params: &Value, page: &Page, state: &mut State) {
         "Page.domContentEventFired" => state.stage = state.stage.max(Stage::Ready),
         "Page.loadEventFired" => state.stage = Stage::Loaded,
         "Page.javascriptDialogOpening" => {
-            state.dialog = Some(Dialog {
-                kind: match params["type"].as_str() {
-                    Some("confirm") => DialogKind::Confirm,
-                    Some("prompt") => DialogKind::Prompt,
-                    Some("beforeunload") => DialogKind::BeforeUnload,
-                    _ => DialogKind::Alert,
-                },
-                message: params["message"].as_str().unwrap_or_default().to_owned(),
-            });
+            state.ask(params);
         }
         "Page.javascriptDialogClosed" => state.dialog = None,
         _ => {}

@@ -9,6 +9,7 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use hp_domain::host::Host;
+use hp_domain::route::NetProblem;
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::Target;
@@ -65,6 +66,29 @@ pub enum Miss {
     Refused,
     Silent,
     NoNetwork,
+}
+
+impl Miss {
+    /// The site a profile goes to is not reached.
+    pub fn of_site(self) -> NetProblem {
+        match self {
+            Self::NotFound => NetProblem::SiteNotFound,
+            Self::Forbidden => NetProblem::Forbidden,
+            Self::Refused => NetProblem::SiteRefused,
+            Self::Silent => NetProblem::SiteSilent,
+            Self::NoNetwork => NetProblem::NoNetwork,
+        }
+    }
+
+    /// A server on the way there is not reached.
+    pub fn of_server(self) -> NetProblem {
+        match self {
+            Self::NotFound | Self::Forbidden => NetProblem::ServerNotFound,
+            Self::Refused => NetProblem::ServerRefused,
+            Self::Silent => NetProblem::ServerSilent,
+            Self::NoNetwork => NetProblem::NoNetwork,
+        }
+    }
 }
 
 impl From<io::Error> for Miss {

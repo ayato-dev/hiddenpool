@@ -26,6 +26,8 @@ use super::store::{Changed, ExtensionsStore, Reading};
 use super::words;
 use crate::ui::actions::{EXTENSIONS, NewExtension};
 use crate::ui::core_link::send;
+use crate::ui::selection::Step;
+use crate::ui::side_panel::{fits_beside, side_panel};
 use crate::ui::{Ui, i18n, window};
 
 enum Panel {
@@ -145,13 +147,8 @@ impl ExtensionsScreen {
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let last = self.rows.len().saturating_sub(1);
         let chosen = self.rows.get(self.cursor).copied();
         match event.keystroke.key.as_str() {
-            "down" => self.cursor = (self.cursor + 1).min(last),
-            "up" => self.cursor = self.cursor.saturating_sub(1),
-            "home" => self.cursor = 0,
-            "end" => self.cursor = last,
             "enter" => {
                 if let Some(id) = chosen {
                     self.show_details(id, cx);
@@ -162,7 +159,14 @@ impl ExtensionsScreen {
                     ask_to_delete(id, window, cx);
                 }
             }
-            _ => return,
+            key => {
+                let step = Step::of(key);
+                let Some(row) = step.and_then(|step| step.from(Some(self.cursor), self.rows.len()))
+                else {
+                    return;
+                };
+                self.cursor = row;
+            }
         }
         cx.stop_propagation();
         cx.notify();
@@ -369,40 +373,21 @@ fn cell(text: SharedString, cx: &App) -> impl IntoElement {
 
 impl Render for ExtensionsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let width = window.viewport_size().width;
         let open = self.panel.is_some();
-        // A panel that leaves the list too little room lies over it.
-        let beside = open && width - metrics::SIDE_PANEL >= metrics::BESIDE_PANEL;
+        let beside = open && fits_beside(window);
+        let this = cx.entity();
         let panel = self.panel.as_ref().map(|panel| {
             let content = match panel {
                 Panel::Details(details) => details.clone().into_any_element(),
                 Panel::Add => self.add.clone().into_any_element(),
                 Panel::Sets(sets) => sets.clone().into_any_element(),
             };
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .h_full()
-                .w(metrics::SIDE_PANEL)
-                .bg(t.bg.cell)
-                .border_l_1()
-                .border_color(t.line.cell)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.close_panel(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .when(!beside, |this| {
-                    this.absolute()
-                        .top_0()
-                        .right_0()
-                        .occlude()
-                        .border_color(t.text.primary)
-                })
-                .child(content)
+            let this = this.clone();
+            let close = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.close_panel(window, cx));
+            };
+            side_panel(content, close, window, cx)
         });
         div()
             .key_context(EXTENSIONS)

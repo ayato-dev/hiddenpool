@@ -11,9 +11,9 @@ use tokio::net::UdpSocket;
 use tokio::time::sleep;
 
 use super::shadowsocks::{Cryptor, Sealed};
-use super::{Ready, server_problem, socks5};
+use super::{Ready, socks5};
 use crate::address;
-use crate::dial::{self, Dialer};
+use crate::dial::{self, Dialer, Miss};
 use crate::{Stream, Target, policy, tunnel};
 
 /// Windows reports a refused datagram as an error of the next read, so an error does not end
@@ -181,7 +181,7 @@ async fn from_either(
 async fn connected(dialer: &dyn Dialer, server: &Target) -> Result<UdpSocket, NetProblem> {
     let found = dial::addresses(dialer, &server.host, |_| true)
         .await
-        .map_err(server_problem)?;
+        .map_err(Miss::of_server)?;
     let Some(&address) = found.first() else {
         return Err(NetProblem::ServerNotFound);
     };

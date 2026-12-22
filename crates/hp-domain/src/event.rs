@@ -25,8 +25,6 @@ pub enum StepKind {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum ProgressDetail {
     None,
-    QueuePosition(u32),
-    TorBootstrap(u8),
     Bytes { done: u64, total: u64 },
 }
 

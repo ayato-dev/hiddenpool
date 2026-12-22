@@ -9,9 +9,7 @@ mod tests;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::{
-    App, AppContext as _, Context, Entity, ParentElement as _, Styled as _, Window, div,
-};
+use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Styled as _, Window, div};
 use hp_domain::command::{Command, Request};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
@@ -52,7 +50,7 @@ pub struct TransferStore {
 impl TransferStore {
     /// What a picture needs.
     #[cfg(feature = "test-support")]
-    pub fn pretend(&mut self, is_at_work: bool, cx: &mut Context<Self>) {
+    pub fn pretend(&mut self, is_at_work: bool, cx: &mut gpui_kit::Context<Self>) {
         self.now = is_at_work.then(|| Now {
             kind: Kind::Export,
             count: 12,

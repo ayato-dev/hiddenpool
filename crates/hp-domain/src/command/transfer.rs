@@ -24,16 +24,6 @@ const LOOK: CommandMeta = CommandMeta {
     ..CommandMeta::immediate(true).slow()
 };
 
-macro_rules! request {
-    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
-        impl Request for $ty {
-            const NAME: &'static str = $name;
-            const META: CommandMeta = $meta;
-            type Output = $output;
-        }
-    };
-}
-
 /// Writes profiles into a file with everything they need. A profile that has a password goes as
 /// it is, sealed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -5,6 +5,8 @@ mod deps;
 mod execute;
 mod shutdown;
 mod start;
+#[cfg(feature = "test-support")]
+mod testing;
 mod upkeep;
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -40,9 +42,9 @@ use crate::updates::UpdatesService;
 use crate::way_out::ProgramWay;
 
 pub use deps::CoreDeps;
-#[cfg(feature = "test-support")]
-pub use deps::TestHooks;
 pub use shutdown::{ShutdownSignal, quit};
+#[cfg(feature = "test-support")]
+pub use testing::TestHooks;
 
 struct Inner {
     agents: AgentsService,
@@ -72,8 +74,6 @@ struct Inner {
     cli_slots: Arc<Semaphore>,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
-    #[cfg(feature = "test-support")]
-    calls: Mutex<std::collections::HashMap<&'static str, u64>>,
 }
 
 #[derive(Clone)]
@@ -163,32 +163,6 @@ impl Core {
     #[must_use]
     pub fn shutdown_signal(&self) -> &ShutdownSignal {
         &self.inner.shutdown
-    }
-
-    /// Does the `work` in a browser with the fingerprint and the way of the profile.
-    #[cfg(feature = "test-support")]
-    pub async fn in_a_strange_browser<W, T>(
-        &self,
-        id: hp_domain::ProfileId,
-        work: impl FnOnce(hp_automation::Driver) -> W + Send,
-    ) -> Result<T, hp_domain::session::LaunchProblem>
-    where
-        W: Future<Output = Result<T, hp_automation::DriveError>> + Send,
-    {
-        let done = self.inner.sessions.in_a_strange_browser(id, work).await;
-        done.map(|(_, answer)| answer)
-    }
-
-    /// How many times the handler of `name` ran (a cached repeat does not run it).
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn handler_calls(&self, name: &str) -> u64 {
-        let calls = self
-            .inner
-            .calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        calls.get(name).copied().unwrap_or(0)
     }
 
     fn cached(&self, key: &CacheKey) -> Option<Reply> {
@@ -311,19 +285,9 @@ impl CommandBus for Core {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::command::{CommandKind, LimiterClass, TargetKind};
-
     use super::*;
 
-    const META: CommandMeta = CommandMeta {
-        read_only: false,
-        dangerous: false,
-        kind: CommandKind::Immediate,
-        target: TargetKind::None,
-        limiter: LimiterClass::None,
-        ui_only: false,
-        slow: false,
-    };
+    const META: CommandMeta = CommandMeta::immediate(false);
     const NAME: CommandName = CommandName::SettingsGeneralSet;
 
     fn mcp() -> Caller {

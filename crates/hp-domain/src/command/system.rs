@@ -15,15 +15,14 @@ pub struct SystemStatus {}
 pub struct SystemStatusOutput {
     pub version: String,
     pub limits: Limits,
-    /// Child processes the core supervises; zero until profiles and workers exist.
-    pub process_count: u32,
 }
 
-impl Request for SystemStatus {
-    const NAME: &'static str = "system_status";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = SystemStatusOutput;
-}
+request!(
+    SystemStatus,
+    "system_status",
+    CommandMeta::immediate(true),
+    SystemStatusOutput
+);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SystemSnapshot {}
@@ -54,22 +53,24 @@ pub struct SystemSnapshotOutput {
     pub settings_revision: u64,
 }
 
-impl Request for SystemSnapshot {
-    const NAME: &'static str = "system_snapshot";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = SystemSnapshotOutput;
-}
+request!(
+    SystemSnapshot,
+    "system_snapshot",
+    CommandMeta::immediate(true),
+    SystemSnapshotOutput
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OperationGet {
     pub op_id: OperationId,
 }
 
-impl Request for OperationGet {
-    const NAME: &'static str = "operation_get";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = OperationInfo;
-}
+request!(
+    OperationGet,
+    "operation_get",
+    CommandMeta::immediate(true),
+    OperationInfo
+);
 
 /// Text for a bug report: versions, settings that were corrected, the last crash. No secrets
 /// and no user name (01 §11.4).
@@ -81,11 +82,12 @@ pub struct SystemReportOutput {
     pub text: String,
 }
 
-impl Request for SystemReport {
-    const NAME: &'static str = "system_report";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = SystemReportOutput;
-}
+request!(
+    SystemReport,
+    "system_report",
+    CommandMeta::immediate(true),
+    SystemReportOutput
+);
 
 /// Where the data lives and how much space it takes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -113,11 +115,12 @@ pub struct StorageUsageOutput {
     pub folders: Vec<FolderUsage>,
 }
 
-impl Request for StorageUsage {
-    const NAME: &'static str = "storage_usage";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = StorageUsageOutput;
-}
+request!(
+    StorageUsage,
+    "storage_usage",
+    CommandMeta::immediate(true),
+    StorageUsageOutput
+);
 
 /// Cancelling twice, or a finished operation, succeeds without effect.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -125,8 +128,9 @@ pub struct OperationCancel {
     pub op_id: OperationId,
 }
 
-impl Request for OperationCancel {
-    const NAME: &'static str = "operation_cancel";
-    const META: CommandMeta = CommandMeta::immediate(false);
-    type Output = Ack;
-}
+request!(
+    OperationCancel,
+    "operation_cancel",
+    CommandMeta::immediate(false),
+    Ack
+);

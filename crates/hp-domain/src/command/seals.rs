@@ -16,16 +16,6 @@ const WITH_PASSWORD: CommandMeta = CommandMeta {
     ..CommandMeta::immediate(false).slow()
 };
 
-macro_rules! request {
-    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
-        impl Request for $ty {
-            const NAME: &'static str = $name;
-            const META: CommandMeta = $meta;
-            type Output = $output;
-        }
-    };
-}
-
 /// Gives the profiles a password. Those that have one already and those that keep nothing are
 /// left alone. Without profiles it only tells whether the password is good enough.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

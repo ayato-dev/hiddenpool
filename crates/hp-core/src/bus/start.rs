@@ -229,8 +229,6 @@ impl Core {
                 cli_slots: Arc::new(Semaphore::new(CLI_IN_FLIGHT)),
                 #[cfg(feature = "test-support")]
                 hooks: deps.hooks,
-                #[cfg(feature = "test-support")]
-                calls: Mutex::new(std::collections::HashMap::new()),
             }),
         };
         core.look_after_itself();

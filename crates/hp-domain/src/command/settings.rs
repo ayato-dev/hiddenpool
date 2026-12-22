@@ -21,11 +21,12 @@ pub struct GeneralSettingsView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SettingsGeneralGet {}
 
-impl Request for SettingsGeneralGet {
-    const NAME: &'static str = "settings_general_get";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = GeneralSettingsView;
-}
+request!(
+    SettingsGeneralGet,
+    "settings_general_get",
+    CommandMeta::immediate(true),
+    GeneralSettingsView
+);
 
 /// A patch of either half: only the keys that are given change, nested objects merge. The
 /// shape of each half is checked by the settings service, which answers `VALIDATION_ERROR`.
@@ -35,8 +36,9 @@ pub struct SettingsGeneralSet {
     pub db: Option<Value>,
 }
 
-impl Request for SettingsGeneralSet {
-    const NAME: &'static str = "settings_general_set";
-    const META: CommandMeta = CommandMeta::immediate(false);
-    type Output = GeneralSettingsView;
-}
+request!(
+    SettingsGeneralSet,
+    "settings_general_set",
+    CommandMeta::immediate(false),
+    GeneralSettingsView
+);

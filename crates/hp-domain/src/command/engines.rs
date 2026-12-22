@@ -19,11 +19,12 @@ const DANGER: CommandMeta = CommandMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EngineList {}
 
-impl Request for EngineList {
-    const NAME: &'static str = "engine_list";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = Vec<EngineVersion>;
-}
+request!(
+    EngineList,
+    "engine_list",
+    CommandMeta::immediate(true),
+    Vec<EngineVersion>
+);
 
 macro_rules! about_one_version {
     ($(#[$meta:meta])* $name:ident, $command:literal, $kind:expr) => {
@@ -34,11 +35,7 @@ macro_rules! about_one_version {
             pub version: String,
         }
 
-        impl Request for $name {
-            const NAME: &'static str = $command;
-            const META: CommandMeta = $kind;
-            type Output = Ack;
-        }
+        request!($name, $command, $kind, Ack);
     };
 }
 

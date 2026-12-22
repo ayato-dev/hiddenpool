@@ -26,6 +26,8 @@ use super::store::{AgentsStore, Changed, Reading};
 use super::words;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
+use crate::ui::selection::Step;
+use crate::ui::side_panel::side_panel;
 use crate::ui::{Ui, format, i18n, window};
 
 enum Panel {
@@ -206,12 +208,7 @@ impl AgentsScreen {
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let last = self.count(cx).saturating_sub(1);
         match event.keystroke.key.as_str() {
-            "down" => self.cursor = (self.cursor + 1).min(last),
-            "up" => self.cursor = self.cursor.saturating_sub(1),
-            "home" => self.cursor = 0,
-            "end" => self.cursor = last,
             "enter" => self.open_row(self.cursor, cx),
             "delete" if self.view == View::Agents => {
                 let agent = self.store.read(cx).list().agents.get(self.cursor);
@@ -219,7 +216,14 @@ impl AgentsScreen {
                     ask_to_delete(id, window, cx);
                 }
             }
-            _ => return,
+            key => {
+                let step = Step::of(key);
+                let Some(row) = step.and_then(|step| step.from(Some(self.cursor), self.count(cx)))
+                else {
+                    return;
+                };
+                self.cursor = row;
+            }
         }
         cx.stop_propagation();
         cx.notify();
@@ -518,39 +522,18 @@ fn cell(text: gpui_kit::SharedString, width: gpui_kit::Pixels, cx: &App) -> impl
 
 impl Render for AgentsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let width = window.viewport_size().width;
-        // A panel that leaves the list too little room lies over it.
-        let beside = width - metrics::SIDE_PANEL >= metrics::BESIDE_PANEL;
+        let this = cx.entity();
         let panel = self.panel.as_ref().map(|panel| {
             let content = match panel {
                 Panel::Add(add) => add.clone().into_any_element(),
                 Panel::Agent(details) => details.clone().into_any_element(),
                 Panel::Entry(entry) => entry.clone().into_any_element(),
             };
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .h_full()
-                .w(metrics::SIDE_PANEL)
-                .bg(t.bg.cell)
-                .border_l_1()
-                .border_color(t.line.cell)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.close_panel(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .when(!beside, |this| {
-                    this.absolute()
-                        .top_0()
-                        .right_0()
-                        .occlude()
-                        .border_color(t.text.primary)
-                })
-                .child(content)
+            let this = this.clone();
+            let close = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.close_panel(window, cx));
+            };
+            side_panel(content, close, window, cx)
         });
         div()
             .relative()

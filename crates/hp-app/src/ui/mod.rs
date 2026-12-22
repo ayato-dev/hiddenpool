@@ -26,6 +26,7 @@ mod settings_screen;
 mod settings_store;
 mod shell;
 mod shortcuts;
+mod side_panel;
 mod sounds;
 #[cfg(feature = "test-support")]
 pub(crate) mod stage;

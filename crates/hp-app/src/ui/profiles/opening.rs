@@ -4,6 +4,7 @@
 use gpui_kit::{App, SharedString};
 use hp_domain::ProfileId;
 use hp_domain::command::sessions::ProfileStop;
+use hp_domain::geo::GeoBaseState;
 use hp_domain::session::{LaunchProblem, NetworkState, SessionState};
 use hp_ui::Icon;
 
@@ -76,6 +77,20 @@ pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
                 cx.notify();
             });
         }
+    }
+}
+
+/// What keeps a profile that is being opened: the first one needs the map of addresses.
+pub fn waits_for(state: Option<&SessionState>, cx: &App) -> Option<SharedString> {
+    let places = Ui::global(cx).proxies.read(cx).places();
+    match (state, places) {
+        (Some(SessionState::Starting), GeoBaseState::Downloading { done, total }) if *total > 0 => {
+            let (done, total) = (i18n::file_size(*done, cx), i18n::file_size(*total, cx));
+            let values = [("done", &*done), ("total", &*total)];
+            let text = i18n::locale(cx).fill("profiles.waits_for_places", &values);
+            Some(text.into())
+        }
+        _ => None,
     }
 }
 

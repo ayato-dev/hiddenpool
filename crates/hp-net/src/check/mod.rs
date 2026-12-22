@@ -5,10 +5,13 @@ mod stun;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
+use std::pin::pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use futures::StreamExt as _;
 use futures::future::join_all;
+use futures::stream::FuturesUnordered;
 use hp_domain::host::Host;
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem};
 use tokio::time::{Instant, timeout};
@@ -111,12 +114,30 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
     let nothing = (Exit::Unknown { answers: 0 }, None, None, DatagramCheck::No);
     let (exit, ipv6, latency_ms, mapped) = {
         let parts = async {
-            tokio::join!(
-                asker.exit(probes),
-                asker.ipv6(&probes.v6),
-                asker.latency(&probes.ping, depth.pings),
-                datagrams(route, &probes.stun),
-            )
+            let mut rest = pin!(async {
+                tokio::join!(
+                    asker.ipv6(&probes.v6),
+                    asker.latency(&probes.ping, depth.pings),
+                    datagrams(route, &probes.stun),
+                )
+            });
+            let mut found = None;
+            let mut exit = pin!(asker.exit(probes));
+            let exit = loop {
+                tokio::select! {
+                    exit = &mut exit => break exit,
+                    all = &mut rest, if found.is_none() => found = Some(all),
+                }
+            };
+            // Nothing else matters on a way that leads nowhere, and somebody waits.
+            if matches!(exit, Exit::Unknown { .. }) {
+                return (exit, None, None, DatagramCheck::No);
+            }
+            let (ipv6, latency, mapped) = match found {
+                Some(found) => found,
+                None => rest.await,
+            };
+            (exit, ipv6, latency, mapped)
         };
         timeout(depth.limit, parts).await.unwrap_or(nothing)
     };
@@ -179,8 +200,18 @@ impl Asker<'_> {
 
     async fn exit(&self, probes: &Probes) -> Exit {
         let ask = |page| self.address::<std::net::Ipv4Addr>(page, V4_ANSWERS);
-        let answers = join_all(probes.v4.iter().map(ask)).await;
-        let mut seen: Vec<IpAddr> = answers.into_iter().flatten().map(IpAddr::V4).collect();
+        let mut answers: FuturesUnordered<_> = probes.v4.iter().map(ask).collect();
+        let mut seen: Vec<IpAddr> = Vec::new();
+        while let Some(answer) = answers.next().await {
+            let Some(ip) = answer.map(IpAddr::V4) else {
+                continue;
+            };
+            // Two are enough. The third may be slow or closed in this country.
+            if seen.contains(&ip) {
+                return Exit::Known { ip };
+            }
+            seen.push(ip);
+        }
         if seen.len() < 2 {
             seen.extend(ask(&probes.v4_spare).await.map(IpAddr::V4));
         }

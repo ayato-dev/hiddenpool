@@ -9,7 +9,7 @@ use hp_domain::error::CommandError;
 use hp_domain::geo::GeoBaseState;
 #[cfg(feature = "test-support")]
 use hp_domain::route::CheckReport;
-use hp_domain::route::RouteCard;
+use hp_domain::route::{Place, RouteCard};
 use hp_domain::text::natural_key;
 
 use crate::ui::core_link::{CoreLink, Turns};
@@ -26,6 +26,8 @@ pub struct ProxiesStore {
     core: CoreLink,
     /// Without the direct way, by name as people count.
     cards: Vec<RouteCard>,
+    /// Tells where this computer itself goes online from.
+    direct: Option<RouteCard>,
     checking: HashSet<RouteId>,
     places: GeoBaseState,
     passwords_readable: bool,
@@ -43,6 +45,7 @@ impl ProxiesStore {
         let mut store = Self {
             core,
             cards: Vec::new(),
+            direct: None,
             checking: HashSet::new(),
             places: GeoBaseState::Missing,
             passwords_readable: true,
@@ -59,6 +62,13 @@ impl ProxiesStore {
 
     pub fn card(&self, id: RouteId) -> Option<&RouteCard> {
         self.cards.iter().find(|card| card.id == id)
+    }
+
+    /// Where a route was seen to go online from by the last check.
+    pub fn place(&self, id: RouteId) -> Option<&Place> {
+        let mut all = self.cards.iter().chain(&self.direct);
+        let card = all.find(|card| card.id == id)?;
+        card.last_check.as_ref()?.place.as_ref()
     }
 
     /// What the proxies are called, for the search among profiles.
@@ -114,8 +124,9 @@ impl ProxiesStore {
     }
 
     fn take(&mut self, answer: RouteListOutput) {
-        let mut cards = answer.items;
-        cards.retain(|card| !card.is_built_in());
+        let (direct, mut cards): (Vec<_>, Vec<_>) =
+            answer.items.into_iter().partition(RouteCard::is_built_in);
+        self.direct = direct.into_iter().next();
         cards.sort_by_cached_key(|card| natural_key(card.name.as_str()));
         self.cards = cards;
         self.checking = answer.checking.into_iter().collect();

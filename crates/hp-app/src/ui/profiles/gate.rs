@@ -210,8 +210,13 @@ pub fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
         };
         let about = match single.and_then(|(question, _)| question.place.as_ref()) {
             Some(place) => {
-                let place = words::place(place, cx);
-                i18n::text_with("gate.place.text", "place", &place, cx)
+                let is_direct = single.is_some_and(|(_, card)| card.route_id == RouteId::DIRECT);
+                let text = if is_direct {
+                    "gate.place.text_here"
+                } else {
+                    "gate.place.text"
+                };
+                i18n::text_with(text, "place", &words::place(place, cx), cx)
             }
             None if single.is_some() => i18n::text("gate.place.text_direct", cx),
             None => i18n::text("gate.place.text_many", cx),

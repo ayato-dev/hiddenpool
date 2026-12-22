@@ -19,6 +19,7 @@ use hp_net::world::{Kind, Outside, proxy};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 const BERLIN: Entry = Entry {
     ip: Ipv4Addr::new(198, 51, 100, 1),
@@ -31,6 +32,8 @@ const BERLIN: Entry = Entry {
 /// Gives out the base of any month and counts the requests.
 struct Library {
     address: SocketAddr,
+    /// Nobody is answered until it is open.
+    is_open: watch::Sender<bool>,
     visits: Arc<Mutex<usize>>,
 }
 
@@ -41,6 +44,8 @@ async fn library() -> Library {
     let address = listener.local_addr().unwrap();
     let visits = Arc::new(Mutex::new(0));
     let count = Arc::clone(&visits);
+    let is_open = watch::Sender::new(true);
+    let mut opens = is_open.subscribe();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             *count.lock().unwrap() += 1;
@@ -56,6 +61,7 @@ async fn library() -> Library {
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 file.len()
             );
+            let _ = opens.wait_for(|is_open| *is_open).await;
             let _ = stream.write_all(head.as_bytes()).await;
             if !request.starts_with("HEAD") {
                 let _ = stream.write_all(file).await;
@@ -63,7 +69,11 @@ async fn library() -> Library {
             let _ = stream.shutdown().await;
         }
     });
-    Library { address, visits }
+    Library {
+        address,
+        is_open,
+        visits,
+    }
 }
 
 fn packed(content: &[u8]) -> Vec<u8> {
@@ -147,4 +157,31 @@ async fn without_the_proxy_nothing_is_loaded() {
     let straight = json!({ "db": { "network.app_route": null } });
     ask(&core, "settings_general_set", straight).await;
     places(&core, "ready").await;
+}
+
+/// The very first proxy is checked while the base of places is still being loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_is_told_as_soon_as_the_base_comes() {
+    let library = library().await;
+    library.is_open.send_replace(false);
+    let core = core_with_places(&format!("http://{}", library.address)).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    let server = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
+    let list = json!({ "text": format!("socks5://alice:s3cret@{server}") });
+    let route = ask(&core, "route_import", list).await["lines"][0]["route_id"].take();
+    ask(&core, "route_check", json!({ "route_ids": [route] })).await;
+
+    let last_check = async || {
+        let card = json!({ "route_id": route });
+        ask(&core, "route_get", card).await["last_check"].take()
+    };
+    while last_check().await["ip"] != "198.51.100.1" {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(last_check().await["place"], Value::Null);
+    library.is_open.send_replace(true);
+    while last_check().await["place"]["country"] != "DE" {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

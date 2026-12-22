@@ -68,10 +68,8 @@ pub fn cell_with(
         .map(IntoElement::into_any_element)
 }
 
-/// A small flag of where a proxy is; nothing for the direct way and before the first check.
+/// A small flag of where a route goes online from; nothing before the first check.
 pub fn flag(route: RouteId, cx: &App) -> Option<AnyElement> {
-    let store = crate::ui::Ui::global(cx).proxies.read(cx);
-    let last = store.card(route)?.last_check.as_ref()?;
-    let country = last.place.as_ref()?.country.clone();
-    Some(hp_ui::Flag::new(country, metrics::FLAG_SMALL).into_any_element())
+    let place = crate::ui::Ui::global(cx).proxies.read(cx).place(route)?;
+    Some(hp_ui::Flag::new(place.country.clone(), metrics::FLAG_SMALL).into_any_element())
 }

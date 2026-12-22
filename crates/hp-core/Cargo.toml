@@ -79,3 +79,7 @@ required-features = ["test-support"]
 [[test]]
 name = "way_out"
 required-features = ["test-support"]
+
+[[test]]
+name = "real_browsers"
+required-features = ["test-support"]

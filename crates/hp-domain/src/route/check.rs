@@ -40,7 +40,7 @@ impl DatagramCheck {
 }
 
 /// Where the exit is.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     /// ISO 3166: `DE`.
     pub country: String,
@@ -54,7 +54,7 @@ pub struct Place {
     pub network: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckReport {
     /// Unix milliseconds.
     pub checked_at: i64,

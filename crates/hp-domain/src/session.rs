@@ -1,10 +1,12 @@
 //! Open profiles: from the press of the button to the end of the browser (01 §5).
 
+use std::net::IpAddr;
+
 use serde::{Deserialize, Serialize};
 
 use crate::id::ProfileId;
 use crate::profile::RunState;
-use crate::route::HopProblem;
+use crate::route::{HopProblem, Place};
 
 /// Why a profile did not open, or what ended it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +30,18 @@ pub enum LaunchProblem {
     NoNetwork,
     /// The password of the proxy is gone or cannot be read.
     PasswordLost,
+    /// The proxy does not let through, so sites cannot be reached.
+    Proxy(HopProblem),
+    /// The way works, but the services that tell its address do not answer.
+    ExitUnknown,
+    /// The proxy changes its address between places with different time zones.
+    ExitChanging,
+    /// The base that tells the country of an address is not here yet.
+    NoGeoBase,
+    /// The base does not know the address.
+    PlaceUnknown { ip: IpAddr },
+    /// The fingerprint tells of another place than the address does. The person decides.
+    Geo(Box<GeoQuestion>),
     /// Another program has taken the port of the profile while its network was down.
     PortTaken,
     /// The network process fell over again and again.
@@ -36,6 +50,24 @@ pub enum LaunchProblem {
     Crashed { code: u32 },
     /// Something nobody has foreseen; the log knows more.
     Internal,
+}
+
+/// Where the exit is and what in the fingerprint tells otherwise.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoQuestion {
+    pub place: Place,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<Difference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<Difference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    /// `None`: the fingerprint does not tell yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<String>,
+    pub wanted: String,
 }
 
 /// A profile that is not in the list of sessions is closed, and nothing is wrong with it.

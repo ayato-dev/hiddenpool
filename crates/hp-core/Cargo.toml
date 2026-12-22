@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # test doubles and hooks (slow handlers, test-only entry points)
-test-support = ["dep:hp-net", "hp-engines/test-support", "hp-store/test-support", "hp-platform/test-support"]
+test-support = ["dep:hp-net", "hp-engines/test-support", "hp-fingerprint/test-support", "hp-store/test-support", "hp-platform/test-support"]
 
 [dependencies]
 bytes = { workspace = true }

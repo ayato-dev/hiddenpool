@@ -49,7 +49,7 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
         args.extend(["-width".into(), window.width.to_string().into()]);
         args.extend(["-height".into(), window.height.to_string().into()]);
     }
-    if launch.is_driven {
+    if launch.hands.has_channel() {
         args.push("-juggler-pipe".into());
     }
     // A page without a flag of its own is lost: the browser skips whatever follows a flag it
@@ -155,7 +155,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         // A page in a window nobody sees would fall asleep.
         (
             "widget.windows.window_occlusion_tracking.enabled",
-            json!(!launch.is_driven),
+            json!(!launch.hands.has_channel()),
         ),
         // No question may stand in the way of closing or starting.
         ("browser.tabs.warnOnClose", json!(false)),

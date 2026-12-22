@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -19,9 +20,13 @@ pub const MAX_HISTORY: u32 = 5;
 
 /// Everything about an identity that is drawn by chance follows from its seed. `AliasMode` gets
 /// the same 32 hexadecimal digits. Never written to the log.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
-pub struct IdentitySeed(#[serde(with = "uuid::serde::simple")] Uuid);
+pub struct IdentitySeed(
+    #[serde(with = "uuid::serde::simple")]
+    #[schemars(with = "String")]
+    Uuid,
+);
 
 impl IdentitySeed {
     #[must_use]
@@ -51,7 +56,7 @@ impl fmt::Debug for IdentitySeed {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OsFamily {
     Windows,
@@ -59,7 +64,7 @@ pub enum OsFamily {
     Linux,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Os {
     pub family: OsFamily,
     /// As people say it: `10` or `11` of Windows.
@@ -67,14 +72,14 @@ pub struct Os {
 }
 
 /// In CSS pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScreenSize {
     pub width: u32,
     pub height: u32,
 }
 
 /// What a site hears when it asks where the person is. Never the real place.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Geolocation {
     /// Sites are refused without a question.
@@ -85,7 +90,7 @@ pub enum Geolocation {
 }
 
 /// How sites may talk to other computers past their own server.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WebRtc {
     /// As the proxy allows: datagrams when it carries them.
@@ -98,7 +103,7 @@ pub enum WebRtc {
 }
 
 /// What must agree with the place a profile goes online from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Geo {
     /// BCP 47 tags, the preferred one first; never empty.
     pub languages: Vec<String>,
@@ -108,7 +113,7 @@ pub struct Geo {
 }
 
 /// What only one of the engines understands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "engine", rename_all = "lowercase")]
 pub enum Machine {
     Camoucat {
@@ -134,7 +139,7 @@ impl Machine {
     };
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Identity {
     pub seed: IdentitySeed,
     /// The generator that drew it.
@@ -155,7 +160,7 @@ pub struct Identity {
 }
 
 /// Changes to an identity by hand; a missing one stays as it is.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IdentityEdit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<ScreenSize>,
@@ -180,7 +185,7 @@ pub struct IdentityEdit {
 }
 
 /// What an identity may be changed to on this computer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Choices {
     pub screens: Vec<ScreenSize>,
     pub cores: Vec<u16>,
@@ -207,7 +212,7 @@ pub enum EditProblem {
 }
 
 /// What a fingerprint promises and the computer does not have any more.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "change", rename_all = "snake_case")]
 pub enum ComputerChange {
     Cores {
@@ -230,7 +235,7 @@ pub enum ComputerChange {
 }
 
 /// Why an identity was replaced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplaceReason {
     Regenerate,
@@ -245,7 +250,7 @@ pub enum ReplaceReason {
 }
 
 /// A replaced identity the profile can go back to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReplacedIdentity {
     pub id: HistoryId,
     pub reason: ReplaceReason,
@@ -253,7 +258,7 @@ pub struct ReplacedIdentity {
 }
 
 /// One thing a page finds out about the browser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Aspect {
     Browser,
@@ -274,7 +279,7 @@ pub enum Aspect {
     Driven,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
     Fine,
@@ -286,7 +291,7 @@ pub enum Outcome {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Finding {
     pub aspect: Aspect,
     #[serde(flatten)]
@@ -294,7 +299,7 @@ pub struct Finding {
 }
 
 /// What a page saw when the fingerprint checked itself (04 §11).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SelfCheck {
     pub checked_at: i64,
     pub findings: Vec<Finding>,

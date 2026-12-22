@@ -34,6 +34,25 @@ pub struct Network {
 /// The task bar of Windows, in CSS pixels.
 const TASK_BAR: u32 = 48;
 
+/// Who works with a browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hands {
+    /// A person, in its window.
+    Person,
+    /// A person and agents: the browser listens to a channel too
+    /// (`hp_platform::process::Channel`).
+    Both,
+    /// Only we, through a channel. Nobody sees its window.
+    Ours,
+}
+
+impl Hands {
+    #[must_use]
+    pub fn has_channel(self) -> bool {
+        self != Self::Person
+    }
+}
+
 /// What a browser is started with.
 #[derive(Debug, Clone, Copy)]
 pub struct Launch<'a> {
@@ -47,9 +66,7 @@ pub struct Launch<'a> {
     pub monitor: Option<ScreenSize>,
     /// The name of the profile.
     pub label: &'a str,
-    /// The browser listens to a channel (`hp_platform::process::Channel`) and nobody works in
-    /// its window.
-    pub is_driven: bool,
+    pub hands: Hands,
     /// Folders of extensions, for the browsers that have to be told.
     pub extensions: &'a [PathBuf],
 }
@@ -208,7 +225,7 @@ mod tests {
             identity,
             options,
             label: "Shop 1",
-            is_driven: false,
+            hands: Hands::Person,
             extensions: &[],
         }
     }

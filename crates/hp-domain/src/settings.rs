@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -29,7 +30,7 @@ impl HasErrorCode for SettingsError {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DirectPolicy {
     Allow,
@@ -40,7 +41,7 @@ pub enum DirectPolicy {
 
 /// Settings stored in the database `setting` table. Only differences from the defaults are
 /// stored; keys are dotted strings in the database and in JSON.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -166,7 +167,7 @@ impl Settings {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
     #[default]
@@ -175,7 +176,7 @@ pub enum Language {
     En,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
@@ -184,7 +185,7 @@ pub enum Theme {
     Dark,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Error,
@@ -195,7 +196,7 @@ pub enum LogLevel {
     Trace,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UiSettings {
     pub language: Language,
@@ -219,7 +220,7 @@ impl Default for UiSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ListOrder {
     #[default]
@@ -233,7 +234,7 @@ pub enum ListOrder {
 }
 
 /// How the list of profiles is shown.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ProfileListSettings {
     /// One line for each profile, with columns.
@@ -244,7 +245,7 @@ pub struct ProfileListSettings {
 }
 
 /// Where the main window was on one monitor, in logical pixels.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowPlacement {
     /// A stable name of the monitor.
     pub display: String,
@@ -255,7 +256,7 @@ pub struct WindowPlacement {
     pub maximized: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct AppSettings {
     /// Unset until the first window close asks the user.
@@ -265,7 +266,7 @@ pub struct AppSettings {
 }
 
 /// Empty means "inside the data root".
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct PathSettings {
     pub profiles_dir: String,
@@ -273,7 +274,7 @@ pub struct PathSettings {
 }
 
 /// Argon2id parameters calibrated for this computer (09 §3.2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KdfCalibration {
     pub kdf_m_kib: u32,
     pub kdf_t: u32,
@@ -284,7 +285,7 @@ pub struct KdfCalibration {
     pub kdf_measured_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct McpFileSettings {
     pub start_app_for_stdio: bool,
@@ -304,7 +305,7 @@ fn lenient_u32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Err
     Ok(u32::try_from(value.max(0)).unwrap_or(u32::MAX))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Limits {
     #[serde(deserialize_with = "lenient_u32")]
@@ -331,14 +332,14 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct LogSettings {
     pub level: LogLevel,
 }
 
 /// The shape of `settings.toml` (01 §13). Unknown keys are ignored when reading.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct FileSettings {
     pub format: u32,
@@ -368,7 +369,7 @@ impl Default for FileSettings {
 }
 
 /// A value that was brought into range, for the log and the settings screen.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Correction {
     pub key: String,
     /// The value now in effect.

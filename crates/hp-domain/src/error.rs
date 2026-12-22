@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::id::ErrorId;
 
 /// Stable error codes (01 §11.2). Later milestones extend the catalog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
     ValidationError,
@@ -36,6 +37,15 @@ pub enum ErrorCode {
     ExtensionNotFound,
     /// The passwords of proxies cannot be read or written.
     VaultLocked,
+    /// Pages are there only while the profile is open.
+    ProfileNotRunning,
+    /// It was opened in the usual mode, without a channel for agents.
+    ProfileNotManaged,
+    ProfileWithPerson,
+    ProfileWithOtherAgent,
+    TabNotFound,
+    /// A page does not do what is wanted; `reason` tells why.
+    PageProblem,
     Internal,
 }
 
@@ -65,6 +75,12 @@ impl ErrorCode {
             Self::RouteInUse => "ROUTE_IN_USE",
             Self::ExtensionNotFound => "EXTENSION_NOT_FOUND",
             Self::VaultLocked => "VAULT_LOCKED",
+            Self::ProfileNotRunning => "PROFILE_NOT_RUNNING",
+            Self::ProfileNotManaged => "PROFILE_NOT_MANAGED",
+            Self::ProfileWithPerson => "PROFILE_WITH_PERSON",
+            Self::ProfileWithOtherAgent => "PROFILE_WITH_OTHER_AGENT",
+            Self::TabNotFound => "TAB_NOT_FOUND",
+            Self::PageProblem => "PAGE_PROBLEM",
             Self::Internal => "INTERNAL",
         }
     }
@@ -83,13 +99,13 @@ impl fmt::Display for ErrorCode {
 }
 
 /// An i18n key with arguments; the UI renders the text, the core never builds sentences.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UserMessage {
     pub key: String,
     pub args: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
 #[error("{code}: {} ({error_id})", message.key)]
 pub struct CommandError {
     pub code: ErrorCode,

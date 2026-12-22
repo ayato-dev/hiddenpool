@@ -1,5 +1,6 @@
 //! Commands of subscriptions (03 §9.7).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Ack, CommandMeta, Request};
@@ -8,10 +9,10 @@ use crate::profile::RouteName;
 use crate::route::Password;
 use crate::subscription::SubscriptionCard;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionList {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionListOutput {
     pub items: Vec<SubscriptionCard>,
     /// The ones that are being read now.
@@ -20,7 +21,7 @@ pub struct SubscriptionListOutput {
 
 /// Reads the address and saves it with everything it gives. Nothing is saved when it cannot
 /// be read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionAdd {
     /// It lets anybody in, so no answer has it.
     pub url: Password,
@@ -30,14 +31,14 @@ pub struct SubscriptionAdd {
 }
 
 /// Reads them again. Answers at once; `subscription_list` tells the results.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionRefresh {
     pub subscription_ids: Vec<SubscriptionId>,
 }
 
 /// Removes a subscription with the servers nobody uses. The others stay as if they had been
 /// added by hand.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionDelete {
     pub subscription_id: SubscriptionId,
 }

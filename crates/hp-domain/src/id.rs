@@ -3,6 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -25,7 +26,7 @@ fn parse_uuid(s: &str) -> Result<Uuid, ParseIdError> {
 macro_rules! uuid_id {
     ($(#[$meta:meta])* $name:ident, $generator:expr) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
         #[serde(into = "String", try_from = "String")]
         pub struct $name(pub Uuid);
 
@@ -129,7 +130,7 @@ impl RouteId {
 }
 
 /// Short id shown to the user next to an error and written to the log next to its cause.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorId(pub String);
 
 impl ErrorId {

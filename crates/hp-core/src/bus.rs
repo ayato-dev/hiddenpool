@@ -12,6 +12,7 @@ use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EnginePause, EngineRemove,
 };
 use hp_domain::command::fingerprints::FingerprintOutput;
+use hp_domain::command::pages::{ProfileHandOver, ProfileTake, ProfileWaitForPerson, TabList};
 use hp_domain::command::profiles::{
     Changed, GroupCreate, ProfilesOutput, StageCreate, StageDelete, TagRename,
 };
@@ -29,6 +30,7 @@ use hp_domain::command::{
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
+use hp_domain::profile::LaunchMode;
 use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages, TOOLS};
 use hp_extensions::store::Stores;
 use hp_platform::keychain::Keychain;
@@ -41,10 +43,11 @@ use tokio_util::sync::CancellationToken;
 use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
-use crate::error::{CoreError, command_error};
+use crate::error::{CoreError, command_error, page_error};
 use crate::extensions::ExtensionsService;
 use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
+use crate::pages::{PagesError, patience};
 use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
@@ -334,6 +337,13 @@ where
     E: HasErrorCode + Display,
 {
     done(&work.await.map_err(|e| command_error(&e))?)
+}
+
+/// The answer of a page.
+async fn paged<T: Serialize>(
+    work: impl Future<Output = Result<T, PagesError>>,
+) -> Result<Reply, CommandError> {
+    done(&work.await.map_err(|error| page_error(&error))?)
 }
 
 async fn counted<E>(work: impl Future<Output = Result<usize, E>>) -> Result<Changed, E> {
@@ -652,6 +662,7 @@ impl Core {
             let closed = sessions.make_sure_closed(ids);
             closed.map_err(|e| command_error(&e))
         };
+        let at = |id| sessions.pages(id, caller);
         match command {
             Command::SystemStatus(_) => self.system_status().await,
             Command::SystemSnapshot(_) => self.system_snapshot().await,
@@ -695,14 +706,87 @@ impl Core {
                 answer(profiles.list(request, &states.collect())).await
             }
             Command::SessionList(_) => done(&sessions.list()),
-            Command::ProfileLaunch(request) => {
-                let launched = sessions.launch(request);
-                answer(async { launched.await.map(|()| Ack {}) }).await
+            Command::ProfileLaunch(mut request) => {
+                if matches!(caller, Caller::Mcp { .. }) {
+                    request.launch_mode.get_or_insert(LaunchMode::Managed);
+                }
+                answer(sessions.launch(request)).await
             }
             Command::ProfileStop(request) => {
                 sessions.stop(&request.profile_ids, request.force);
                 done(&Ack {})
             }
+            Command::TabList(TabList { profile_id }) => {
+                paged(async { at(profile_id)?.tabs().await }).await
+            }
+            Command::TabOpen(request) => {
+                paged(async { at(request.profile_id)?.open_tab(request).await }).await
+            }
+            Command::TabActivate(request) => {
+                paged(async { at(request.profile_id)?.activate_tab(request).await }).await
+            }
+            Command::TabClose(request) => {
+                paged(async { at(request.profile_id)?.close_tab(request).await }).await
+            }
+            Command::PageNavigate(request) => {
+                paged(async { at(request.place.profile_id)?.navigate(request).await }).await
+            }
+            Command::PageGo(request) => {
+                paged(async { at(request.place.profile_id)?.go(request).await }).await
+            }
+            Command::PageSnapshot(request) => {
+                paged(async { at(request.place.profile_id)?.snapshot(request).await }).await
+            }
+            Command::PageText(request) => {
+                paged(async { at(request.place.profile_id)?.text(request).await }).await
+            }
+            Command::PageScreenshot(request) => {
+                paged(async { at(request.place.profile_id)?.picture(request).await }).await
+            }
+            Command::PageClick(request) => {
+                paged(async { at(request.place.profile_id)?.click(request).await }).await
+            }
+            Command::PageType(request) => {
+                paged(async { at(request.place.profile_id)?.write_text(request).await }).await
+            }
+            Command::PagePressKey(request) => {
+                paged(async { at(request.place.profile_id)?.press(request).await }).await
+            }
+            Command::PageSelect(request) => {
+                paged(async { at(request.place.profile_id)?.select(request).await }).await
+            }
+            Command::PageHover(request) => {
+                paged(async { at(request.place.profile_id)?.hover(request).await }).await
+            }
+            Command::PageScroll(request) => {
+                paged(async { at(request.place.profile_id)?.scroll(request).await }).await
+            }
+            Command::PageDrag(request) => {
+                paged(async { at(request.place.profile_id)?.drag(request).await }).await
+            }
+            Command::PageWaitFor(request) => {
+                paged(async { at(request.place.profile_id)?.wait_for(request).await }).await
+            }
+            Command::PageEvaluate(request) => {
+                paged(async { at(request.place.profile_id)?.evaluate(request).await }).await
+            }
+            Command::DialogRespond(request) => {
+                paged(async { at(request.place.profile_id)?.respond(request).await }).await
+            }
+            Command::ProfileHandOver(ProfileHandOver { profile_id, reason }) => {
+                paged(async { at(profile_id)?.hand_over(reason).await }).await
+            }
+            Command::ProfileWaitForPerson(ProfileWaitForPerson {
+                profile_id,
+                timeout_s,
+            }) => {
+                let patience = patience(timeout_s);
+                paged(async { Ok(at(profile_id)?.pages.until_given_back(patience).await) }).await
+            }
+            Command::ProfileTake(ProfileTake {
+                profile_id,
+                is_taken,
+            }) => paged(async { sessions.take_pages(profile_id, is_taken) }).await,
             Command::ProfileGet(request) => answer(store.profiles().get(request.profile_id)).await,
             Command::ProfileDataSize(request) => {
                 answer(profiles.data_size(request.profile_ids)).await

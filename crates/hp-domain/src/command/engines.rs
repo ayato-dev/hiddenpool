@@ -1,6 +1,7 @@
 //! Commands of the browsers (06 §7.10). Work goes on after the answer: `engine_list` tells how
 //! far it is, and `CoreEvent::EnginesChanged` when to look.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Ack, CommandMeta, Request};
@@ -14,7 +15,7 @@ const DANGER: CommandMeta = CommandMeta {
     ..WRITE
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EngineList {}
 
 impl Request for EngineList {
@@ -26,7 +27,7 @@ impl Request for EngineList {
 macro_rules! about_one_version {
     ($(#[$meta:meta])* $name:ident, $command:literal, $kind:expr) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
         pub struct $name {
             pub engine: EngineId,
             pub version: String,

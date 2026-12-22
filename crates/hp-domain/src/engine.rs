@@ -1,11 +1,12 @@
 //! Versions of the browsers and what is happening to them (02 §5.5).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::profile::EngineId;
 
 /// Why a version is not installed, or not fit for use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "problem", rename_all = "snake_case")]
 pub enum InstallProblem {
     /// The server cannot be reached or stopped answering. What has arrived is kept.
@@ -25,7 +26,7 @@ pub enum InstallProblem {
     Damaged,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum EngineState {
     /// Can be downloaded.
@@ -59,7 +60,7 @@ impl EngineState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EngineVersion {
     pub engine: EngineId,
     pub name: String,

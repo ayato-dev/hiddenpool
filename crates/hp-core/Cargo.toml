@@ -14,8 +14,10 @@ workspace = true
 test-support = ["dep:hp-net", "hp-net?/test-support", "hp-engines/test-support", "hp-extensions/test-support", "hp-fingerprint/test-support", "hp-store/test-support", "hp-platform/test-support"]
 
 [dependencies]
+base64 = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
+getrandom = { workspace = true }
 hp-crypto = { workspace = true }
 hp-domain = { workspace = true }
 hp-automation = { workspace = true }
@@ -35,11 +37,11 @@ tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true, features = ["codec", "rt"] }
 toml = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-base64 = { workspace = true }
 flate2 = { workspace = true }
 hp-net = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }

@@ -4281,6 +4281,7 @@ dependencies = [
  "bytes",
  "flate2",
  "futures",
+ "getrandom 0.4.4",
  "hp-automation",
  "hp-crypto",
  "hp-domain",
@@ -4301,6 +4302,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "zeroize",
 ]

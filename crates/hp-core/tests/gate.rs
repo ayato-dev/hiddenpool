@@ -294,6 +294,33 @@ async fn a_browser_does_not_start_without_a_way_it_knows() {
     assert_eq!(shop.args(), None, "the browser has started");
 }
 
+/// Sites ask other bases than ours. An address does not move when nobody answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_is_where_most_services_believe_it() {
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    let west = r#"{ "ip": "198.51.100.1", "country_code": "US", "city": "San Jose",
+        "timezone": "America/Los_Angeles" }"#;
+    for service in ["map.test", "atlas.test"] {
+        shop.outside.says(service, page_with(west)).await;
+    }
+    let first = shop.check().await["place"].take();
+    assert_eq!(
+        (&first["city"], &first["time_zone"], &first["network"]),
+        (
+            &json!("San Jose"),
+            &json!("America/Los_Angeles"),
+            &json!("Example Net")
+        )
+    );
+    for service in ["map.test", "atlas.test"] {
+        shop.outside
+            .says(service, page_with("too many questions"))
+            .await;
+    }
+    assert_eq!(shop.check().await["place"], first);
+}
+
 /// A proxy that changes its address within one time zone is good enough.
 #[tokio::test(flavor = "multi_thread")]
 async fn addresses_of_one_place_are_one_place() {

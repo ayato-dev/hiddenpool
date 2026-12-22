@@ -94,18 +94,22 @@ impl SessionsService {
             is_check: true,
             ..Wishes::default()
         };
-        let ready = self.make_ready(id, &wishes).await?;
+        let ready = parts.make_ready(id, &wishes).await?;
         let stranger = Stranger {
             identity: ready.identity.clone(),
-            version: ready.browser_version.clone(),
-            exit: ready.exit,
+            version: ready.browser_version().to_owned(),
+            exit: ready.surroundings.exit,
         };
         let entrance = parts
             .network
-            .open(ready.card.route_id, ready.listener_id, ready.datagrams)
+            .open(
+                ready.card.route_id,
+                ready.listener_id,
+                ready.surroundings.datagrams,
+            )
             .await?;
         let folder = Folder(parts.folders.temporary());
-        let prepared = self.prepare(ready, folder.0.clone(), &entrance, true);
+        let prepared = parts.prepare(ready, folder.0.clone(), &entrance, true);
         let (spec, _) = prepared.await?;
         let started = spawn_with_channel(spec).await;
         let (child, channel) = started.map_err(|error| start_problem(id, &error))?;

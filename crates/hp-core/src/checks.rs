@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
-use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Proxy, Way};
+use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, Way};
 use hp_domain::session::LaunchProblem;
 use hp_domain::{Clock, RouteId};
 use hp_fingerprint::agreed;
@@ -216,8 +216,9 @@ impl ChecksService {
         listener_id: Uuid,
     ) -> Result<CheckReport, LaunchProblem> {
         let inner = &self.inner;
-        let card = inner.store.routes().get(id).await;
-        let program = card.ok().and_then(|card| card.way.program());
+        let card = inner.store.routes().get(id).await.ok();
+        let program = card.as_ref().and_then(|card| card.way.program());
+        let last = card.and_then(|card| card.last_check);
         inner.tools.ready(program).await?;
         let now = inner.clock.now_ms();
         let wanted = RouteCheck {
@@ -248,7 +249,11 @@ impl ChecksService {
             let ours = inner.places.find(ip).await.ok().flatten();
             // A proxy that changes its address may have shown them another one.
             let told = told.into_iter().filter(|told| told.ip == ip);
-            report.place = agreed(told.map(|told| told.place).collect(), ours);
+            let told: Vec<Place> = told.map(|told| told.place).collect();
+            // Nobody has answered this time. An address does not move for that.
+            let before = last.filter(|last| told.is_empty() && last.ip() == Some(ip));
+            let before = before.and_then(|last| last.place);
+            report.place = before.or_else(|| agreed(told, ours));
         }
         // A route removed meanwhile is no reason to fail.
         if let Err(error) = inner.store.routes().note_check(id, report.clone()).await {

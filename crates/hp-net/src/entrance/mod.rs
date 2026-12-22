@@ -3,6 +3,7 @@
 mod association;
 mod handshake;
 mod meter;
+mod nameless;
 
 use std::io;
 use std::net::TcpListener as StdListener;
@@ -62,6 +63,8 @@ struct Gate {
     route: Arc<Route>,
     /// Whether the check of the route saw datagrams come back.
     datagrams: bool,
+    /// Servers that tell the address of datagrams.
+    stun: Vec<Target>,
     connections: Semaphore,
     associations: Semaphore,
     everywhere: Arc<Semaphore>,
@@ -71,11 +74,13 @@ struct Gate {
 }
 
 impl Entrance {
-    /// Lets connections in at `listener`. Must be called inside a runtime.
+    /// Lets connections in at `listener`. `stun`: servers that tell the address of datagrams.
+    /// Must be called inside a runtime.
     pub fn open(
         listener: StdListener,
         route: Arc<Route>,
         datagrams: bool,
+        stun: Vec<Target>,
         limits: Limits,
     ) -> io::Result<Self> {
         let port = listener.local_addr()?.port();
@@ -83,6 +88,7 @@ impl Entrance {
         let gate = Arc::new(Gate {
             datagrams: datagrams && route.carries_datagrams(),
             route,
+            stun,
             connections: Semaphore::new(limits.connections),
             associations: Semaphore::new(limits.associations),
             everywhere: limits.everywhere,
@@ -204,7 +210,7 @@ impl Gate {
         stream.write_all(&answer).await?;
 
         let _open = self.meter.association();
-        association::serve(stream, &relay, port, way, &self.meter).await;
+        association::serve(stream, &relay, port, way, &self.stun, &self.meter).await;
         Ok(())
     }
 

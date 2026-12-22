@@ -50,6 +50,7 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
         },
         "tunnel" => Way::Tunnel(serde_json::from_str(&params)?),
         "xray" => Way::Xray(serde_json::from_str(&params)?),
+        "tor" => Way::Tor(serde_json::from_str(&params)?),
         other => return Err(bad_row(format!("unknown kind {other}"))),
     };
     let password = match (row.get(4)?, row.get(8)?) {
@@ -118,7 +119,7 @@ fn mark(way: &Way, password: &str, key: Option<&VaultKey>) -> Option<String> {
         }
         // Behind one address there may be several servers, told apart by any of the settings.
         Way::Xray(server) => format!("xray {}", serde_json::to_string(server).ok()?),
-        Way::Direct | Way::Chain { .. } => return None,
+        Way::Direct | Way::Chain { .. } | Way::Tor(_) => return None,
     };
     if password.is_empty() {
         return Some(known);
@@ -170,6 +171,7 @@ fn write_row(conn: &Connection, row: &NewRow<'_>, now: i64) -> Result<(), StoreE
         Way::Chain { .. } => ("chain", "{}".to_owned()),
         Way::Tunnel(tunnel) => ("tunnel", serde_json::to_string(tunnel)?),
         Way::Xray(server) => ("xray", serde_json::to_string(server)?),
+        Way::Tor(tor) => ("tor", serde_json::to_string(tor)?),
     };
     let id = row.id.to_string();
     conn.prepare_cached(
@@ -442,6 +444,10 @@ impl RoutesRepo {
                         let keys = ServerKeys::read(password(&card)?.expose());
                         return Ok(FullWay::Xray(server.clone(), keys));
                     }
+                    Way::Tor(ref tor) => {
+                        let bridges = Password::new(password(&card)?.expose().clone());
+                        return Ok(FullWay::Tor(tor.clone(), bridges));
+                    }
                 };
                 let hop = |id: &RouteId| {
                     let card = get(conn, *id)?;
@@ -549,7 +555,7 @@ pub(super) fn server_of(way: &Way, password: &str) -> String {
             let peers = tunnel.peers.iter().map(|peer| peer.public_key.to_string());
             peers.collect::<Vec<_>>().join(" ")
         }
-        Way::Direct | Way::Chain { .. } => String::new(),
+        Way::Direct | Way::Chain { .. } | Way::Tor(_) => String::new(),
     };
     format!("{server}\n{password}")
 }
@@ -633,6 +639,7 @@ fn own_name(way: &Way) -> Result<RouteName, StoreError> {
             first.map_or_default(|peer| peer.host.to_string())
         }
         Way::Xray(server) => server.address(),
+        Way::Tor(_) => "Tor".to_owned(),
         Way::Direct | Way::Chain { .. } => return Err(StoreError::BadChain),
     };
     let short: String = address.chars().take(RouteName::MAX_CHARS).collect();

@@ -1,6 +1,6 @@
 //! The panel about one proxy (07 §4.3, §4.4). Every field is saved when the person leaves it.
 
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
@@ -9,6 +9,7 @@ use gpui_kit::{
 use hp_domain::RouteId;
 use hp_domain::command::routes::{RouteCheck, RouteUpdate};
 use hp_domain::profile::RouteName;
+use hp_domain::route::tor::{Bridges, Tor};
 use hp_domain::route::tunnel::Tunnel;
 use hp_domain::route::xray::{Cover, Server};
 use hp_domain::route::{
@@ -17,7 +18,7 @@ use hp_domain::route::{
 };
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
-use hp_ui::components::form::{FormRow, TextField, Value};
+use hp_ui::components::form::{FormRow, TextArea, TextField, Value};
 use hp_ui::components::icon_cell::IconCell;
 use hp_ui::components::menu::MenuCell;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
@@ -37,6 +38,7 @@ enum Field {
     Address,
     Login,
     Password,
+    Bridges,
 }
 
 pub struct Details {
@@ -46,6 +48,9 @@ pub struct Details {
     address: Entity<InputState>,
     login: Entity<InputState>,
     password: Entity<InputState>,
+    bridges: Entity<TextareaState>,
+    /// The person is about to give bridges of their own.
+    has_own_bridges: bool,
     /// Why a field was not saved.
     problem: Option<(Field, SharedString)>,
     _subscriptions: Vec<Subscription>,
@@ -58,6 +63,7 @@ impl Details {
             |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx));
         let (name, address, login) = (plain(window, cx), plain(window, cx), plain(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let bridges = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10));
         let mut subscriptions =
             vec![
                 cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
@@ -78,6 +84,16 @@ impl Details {
                 },
             ));
         }
+        subscriptions.push(cx.subscribe_in(
+            &bridges,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                // A new line is no end of the list.
+                if !matches!(event, InputEvent::PressEnter { .. }) {
+                    this.on_input(Field::Bridges, event, window, cx);
+                }
+            },
+        ));
         subscriptions.push(cx.on_release(Self::save_the_rest));
         let mut details = Self {
             id,
@@ -86,6 +102,8 @@ impl Details {
             address,
             login,
             password,
+            bridges,
+            has_own_bridges: false,
             problem: None,
             _subscriptions: subscriptions,
         };
@@ -125,6 +143,9 @@ impl Details {
                 }
             });
         }
+        self.bridges.update(cx, |input, cx| {
+            input.set_placeholder(kept.clone(), window, cx);
+        });
         self.password
             .update(cx, |input, cx| input.set_placeholder(kept, window, cx));
         cx.notify();
@@ -206,6 +227,20 @@ impl Details {
             (Field::Password, Some(_)) => {
                 let password = self.password.read(cx).value();
                 edit.password = (!password.is_empty()).then(|| Password::new(password.to_string()));
+            }
+            (Field::Bridges, _) => {
+                let bridges = self.bridges.read(cx).value();
+                if let Way::Tor(tor) = &card.way
+                    && !bridges.trim().is_empty()
+                {
+                    edit.password = Some(Password::new(bridges.to_string()));
+                    edit.way = (tor.bridges != Bridges::Own).then(|| {
+                        Way::Tor(Tor {
+                            bridges: Bridges::Own,
+                            ..tor.clone()
+                        })
+                    });
+                }
             }
             (_, None) => {}
         }
@@ -472,6 +507,65 @@ impl Details {
         rows
     }
 
+    /// Where to come out of Tor, and how to come in.
+    fn tor_rows(&self, tor: &Tor, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let this = cx.entity();
+        let countries = {
+            let (this, tor) = (this.clone(), tor.clone());
+            entries::countries(tor.country.clone(), move |country, window, cx| {
+                let way = Way::Tor(Tor {
+                    country,
+                    ..tor.clone()
+                });
+                this.update(cx, |this, cx| this.change_way(way, window, cx));
+            })
+        };
+        let is_own = self.has_own_bridges || tor.bridges == Bridges::Own;
+        let current = if is_own { Bridges::Own } else { tor.bridges };
+        let bridges = {
+            let tor = tor.clone();
+            entries::bridges(current, move |bridges, window, cx| {
+                let tor = tor.clone();
+                this.update(cx, |this, cx| {
+                    this.has_own_bridges = bridges == Bridges::Own;
+                    cx.notify();
+                    // Bridges of their own are saved together with the first of them.
+                    if bridges != Bridges::Own && bridges != tor.bridges {
+                        this.change_way(Way::Tor(Tor { bridges, ..tor }), window, cx);
+                    }
+                });
+            })
+        };
+        let menu = |id: &'static str, key: &str, value: SharedString, entries| {
+            let name = i18n::text(key, cx);
+            let cell = MenuCell::new(id, name.clone(), chosen(value, None), entries);
+            FormRow::new(name).child(cell).into_any_element()
+        };
+        let mut rows = vec![
+            menu(
+                "tor-country",
+                "proxies.tor.country",
+                words::tor_country(tor, cx),
+                countries,
+            ),
+            menu(
+                "tor-bridges",
+                "proxies.tor.bridges",
+                words::bridges(current, cx),
+                bridges,
+            ),
+        ];
+        if is_own {
+            let name = i18n::text("proxies.tor.own_lines", cx);
+            let row = FormRow::new(name.clone())
+                .stacked()
+                .problem(self.problem_of(Field::Bridges))
+                .child(TextArea::new(&self.bridges, name));
+            rows.push(row.into_any_element());
+        }
+        rows
+    }
+
     /// The same with a server of Xray and its link.
     fn server_rows(server: &Server, cx: &App) -> Vec<AnyElement> {
         let looks_like = match &server.cover {
@@ -541,6 +635,12 @@ impl Render for Details {
         let program = self.store.read(cx).missing_program(&card);
         let program = program.and_then(|program| words::program(program, cx));
         let trouble = program.map_or(trouble, |(text, _)| Some(text));
+        let gone = card.is_gone.then(|| i18n::text("proxies.subs.is_gone", cx));
+        let from = card.subscription.and_then(|id| {
+            let mut all = self.store.read(cx).subscriptions().iter();
+            let name = all.find(|known| known.id == id)?.name.to_string();
+            Some(told("proxies.subs.one", name, cx))
+        });
         let note = |text: SharedString| {
             div()
                 .px(metrics::CELL)
@@ -556,6 +656,7 @@ impl Render for Details {
             Way::Chain { hops } => Self::chain_rows(hops, cx),
             Way::Tunnel(tunnel) => Self::tunnel_rows(tunnel, cx),
             Way::Xray(server) => Self::server_rows(server, cx),
+            Way::Tor(tor) => self.tor_rows(tor, cx),
             Way::Direct => Vec::new(),
         };
         let exit = card
@@ -582,8 +683,10 @@ impl Render for Details {
                     .overflow_y_scroll()
                     .child(self.head(&card, cx))
                     .children(trouble.map(note))
+                    .children(gone.map(note))
                     .children(self.problem_of(Field::Name).map(note))
                     .children(rows)
+                    .children(from)
                     .children(exit.into_iter().flatten()),
             )
             .child(

@@ -3,15 +3,17 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{Context, EventEmitter};
-use hp_domain::RouteId;
 use hp_domain::command::routes::{RouteList, RouteListOutput};
+use hp_domain::command::subscriptions::SubscriptionList;
 use hp_domain::engine::{EngineState, EngineVersion};
 use hp_domain::error::CommandError;
 use hp_domain::geo::GeoBaseState;
 #[cfg(feature = "test-support")]
 use hp_domain::route::CheckReport;
 use hp_domain::route::{Place, RouteCard};
+use hp_domain::subscription::SubscriptionCard;
 use hp_domain::text::natural_key;
+use hp_domain::{RouteId, SubscriptionId};
 
 use crate::ui::core_link::{CoreLink, Turns};
 use crate::ui::sounds::{self, Sound};
@@ -32,6 +34,8 @@ pub struct ProxiesStore {
     checking: HashSet<RouteId>,
     places: GeoBaseState,
     programs: Vec<EngineVersion>,
+    subscriptions: Vec<SubscriptionCard>,
+    refreshing: HashSet<SubscriptionId>,
     passwords_readable: bool,
     reading: Reading,
     turns: Turns,
@@ -51,6 +55,8 @@ impl ProxiesStore {
             checking: HashSet::new(),
             places: GeoBaseState::Missing,
             programs: Vec::new(),
+            subscriptions: Vec::new(),
+            refreshing: HashSet::new(),
             passwords_readable: true,
             reading: Reading::First,
             turns: Turns::default(),
@@ -88,6 +94,14 @@ impl ProxiesStore {
         &self.places
     }
 
+    pub fn subscriptions(&self) -> &[SubscriptionCard] {
+        &self.subscriptions
+    }
+
+    pub fn is_refreshing(&self, id: SubscriptionId) -> bool {
+        self.refreshing.contains(&id)
+    }
+
     /// The program this way needs and does not have yet.
     pub fn missing_program(&self, card: &RouteCard) -> Option<&EngineVersion> {
         let needed = card.way.program()?;
@@ -113,8 +127,10 @@ impl ProxiesStore {
             return;
         }
         let answer = self.core.call(RouteList {});
+        let subscriptions = self.core.call(SubscriptionList {});
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
+            let subscriptions = subscriptions.await;
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
                 match answer {
@@ -126,6 +142,13 @@ impl ProxiesStore {
                         tracing::error!(%error, "cannot read the proxies");
                         this.reading = Reading::Failed(error);
                     }
+                }
+                match subscriptions {
+                    Ok(answer) => {
+                        this.subscriptions = answer.items;
+                        this.refreshing = answer.refreshing.into_iter().collect();
+                    }
+                    Err(error) => tracing::error!(%error, "cannot read the subscriptions"),
                 }
                 cx.emit(Changed);
                 cx.notify();
@@ -168,6 +191,43 @@ impl ProxiesStore {
         sounds::play(sound, cx);
     }
 
+    /// Shows VPN servers instead of the proxies, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_servers(&mut self, cx: &mut Context<Self>) {
+        let subscription = serde_json::json!({
+            "id": SubscriptionId::new(), "name": "Быстрый VPN", "host": "sub.example.net",
+            "refresh_hours": 24, "fetched_at": 1_797_930_000_000_i64, "routes": 24, "gone": 1,
+            "usage": { "used": 6_630_043_024_u64, "total": 107_374_182_400_u64,
+                       "ends_at": 1_798_675_200_000_i64 }
+        });
+        let broken = serde_json::json!({
+            "id": SubscriptionId::new(), "name": "Запасной", "host": "b.example", "routes": 3,
+            "gone": 0, "refresh_hours": 24, "problem": { "problem": "refused", "status": 403 }
+        });
+        let known = [subscription, broken].map(serde_json::from_value::<SubscriptionCard>);
+        self.subscriptions = known.into_iter().filter_map(Result::ok).collect();
+        self.cards = servers();
+        for (card, report) in self
+            .cards
+            .iter_mut()
+            .skip(1)
+            .zip(sample().into_iter().skip(1))
+        {
+            card.subscription = self.subscriptions.first().map(|known| known.id);
+            card.last_check = report;
+        }
+        self.checking.clear();
+        let xray = serde_json::json!({
+            "engine": "xray", "name": "Xray", "based_on": "", "version": "1",
+            "browser_version": "", "recommended": true, "source_url": "", "license": "",
+            "download_size": 100, "installed_size": 100, "profiles": 0, "state": "downloading",
+            "done": 40
+        });
+        self.programs = serde_json::from_value(xray).into_iter().collect();
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     /// Shows every state of a proxy there is, for pictures.
     #[cfg(feature = "test-support")]
     pub fn pretend(&mut self, cx: &mut Context<Self>) {
@@ -190,6 +250,57 @@ impl ProxiesStore {
         cx.emit(Changed);
         cx.notify();
     }
+}
+
+/// VPN servers of every kind with a subscription, for pictures.
+#[cfg(feature = "test-support")]
+fn servers() -> Vec<RouteCard> {
+    use hp_domain::route::{Line, Listed, Protocol, Way, parse_line};
+
+    let link = |link: &str| match parse_line(link, &Protocol::Unknown) {
+        Line::Other(Listed { way, .. }) => Some(way),
+        _ => None,
+    };
+    let id = "0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f";
+    let key = "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0";
+    let ways = [
+        (
+            "Амстердам",
+            link(&format!(
+                "vless://{id}@198.51.100.20:443?security=reality&sni=www.example.com&pbk={key}"
+            )),
+        ),
+        (
+            "Варшава",
+            link("hy2://a@pl.example.net:443?sni=cdn.example.net"),
+        ),
+        ("Рига", link("trojan://a@lv.example.net:443")),
+        (
+            "Tor",
+            serde_json::from_str::<Way>(r#"{"kind":"tor","country":"DE","bridges":"own"}"#).ok(),
+        ),
+    ];
+    // The same ones every time: the panel remembers what it is about.
+    let id = |number: usize| {
+        format!("00000000-0000-4000-8000-00000000000{number}")
+            .parse()
+            .ok()
+    };
+    let card = |(number, (name, way)): (usize, (&str, Option<Way>))| {
+        Some(RouteCard {
+            id: id(number)?,
+            name: hp_domain::profile::RouteName::new(name).ok()?,
+            way: way?,
+            password: hp_domain::route::PasswordState::Set,
+            created_at: 0,
+            updated_at: 0,
+            subscription: None,
+            is_gone: name == "Рига",
+            profiles: 2,
+            last_check: None,
+        })
+    };
+    ways.into_iter().enumerate().filter_map(card).collect()
 }
 
 /// What the last checks of the proxies may have found.

@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use hp_domain::route::tor::Tor;
 use hp_domain::route::tunnel::{Tunnel, TunnelKeys};
 use hp_domain::route::xray::{Server, ServerKeys};
 use hp_domain::route::{FullWay, Hop, HopProblem, Password, Protocol, Proxy};
@@ -55,6 +56,9 @@ pub struct WorkerInit {
     /// The program that speaks to the server of the way, when it needs one.
     #[serde(default)]
     pub program: Option<PathBuf>,
+    /// A folder of the route for what this program has to remember.
+    #[serde(default)]
+    pub folder: PathBuf,
 }
 
 impl WorkerInit {
@@ -71,6 +75,7 @@ enum Exposed<'a> {
     Proxies(Vec<(&'a Proxy, &'a str)>),
     Tunnel(&'a Tunnel, &'a str),
     Xray(&'a Server, &'a str),
+    Tor(&'a Tor, &'a str),
 }
 
 #[derive(Deserialize)]
@@ -79,6 +84,7 @@ enum Hidden {
     Proxies(Vec<(Proxy, String)>),
     Tunnel(Box<Tunnel>, Password),
     Xray(Box<Server>, Password),
+    Tor(Tor, Password),
 }
 
 fn expose<S: Serializer>(way: &FullWay, serializer: S) -> Result<S::Ok, S::Error> {
@@ -95,6 +101,7 @@ fn expose<S: Serializer>(way: &FullWay, serializer: S) -> Result<S::Ok, S::Error
         FullWay::Xray(server, keys) => {
             Exposed::Xray(server, keys.write().expose()).serialize(serializer)
         }
+        FullWay::Tor(tor, bridges) => Exposed::Tor(tor, bridges.expose()).serialize(serializer),
     }
 }
 
@@ -111,6 +118,7 @@ fn hide<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FullWay, D::Error>
             let keys = TunnelKeys::read(keys.expose(), tunnel.peers.len());
             FullWay::Tunnel(tunnel, keys.map_err(serde::de::Error::custom)?)
         }
+        Hidden::Tor(tor, bridges) => FullWay::Tor(tor, bridges),
         Hidden::Xray(server, keys) => FullWay::Xray(server, ServerKeys::read(keys.expose())),
     })
 }
@@ -160,6 +168,9 @@ pub struct RouteCheck {
     pub depth: CheckDepth,
     /// The time of the report: the worker has no clock of its own.
     pub now_ms: i64,
+    /// The entrance the check is for. In Tor each has an address of its own.
+    #[serde(default)]
+    pub listener_id: Uuid,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

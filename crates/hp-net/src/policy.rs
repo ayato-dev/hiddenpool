@@ -46,11 +46,17 @@ const NAMES: [&str; 3] = ["localhost", "local", "onion"];
 pub fn allows(host: &Host) -> bool {
     match host {
         Host::Ip(address) => allows_address(*address),
-        Host::Name(name) => {
-            let last = name.rsplit('.').next().unwrap_or(name);
-            !NAMES.contains(&last) && name != "localhost.localdomain"
-        }
+        Host::Name(name) => !NAMES.contains(&last_label(name)) && name != "localhost.localdomain",
     }
+}
+
+fn last_label(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+/// A site inside Tor. Any other way would only tell somebody that it was looked for.
+pub(crate) fn is_onion(host: &Host) -> bool {
+    matches!(host, Host::Name(name) if last_label(name) == "onion")
 }
 
 pub(crate) fn allows_address(address: IpAddr) -> bool {

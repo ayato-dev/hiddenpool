@@ -168,7 +168,7 @@ const EXTERNAL_RULES: [(&str, &[&str]); 26] = [
     ("aead-stream", &["hp-crypto"]),
     ("hkdf", &["hp-crypto"]),
     ("secrecy", &["hp-crypto"]),
-    ("tar", &["hp-crypto"]),
+    ("tar", &["hp-crypto", "hp-engines"]),
     ("unicode-normalization", &["hp-crypto"]),
     ("zxcvbn", &["hp-crypto"]),
     ("winfsp_wrs", &["hp-memfs"]),

@@ -12,19 +12,24 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hp_domain::Secret;
+use hp_domain::host::Host;
+use hp_domain::route::tor::Tor;
 use hp_domain::route::tunnel::{self, TunnelKeys};
 use hp_domain::route::xray::{Server, ServerKeys};
 use hp_domain::route::{Hop, HopProblem, NetProblem, Protocol, ProxyProblem};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
+use uuid::Uuid;
 
 pub(crate) use self::datagrams::{Datagrams, unpack};
 pub use self::explore::{Explored, Unexplored};
 use self::shadowsocks::Cryptor;
 pub(crate) use self::socks5::greet;
 use crate::dial::{self, Dialer, Miss};
-use crate::program::{Program, xray};
+use crate::program::{Program, tor, xray};
 use crate::tls::{self, NoTls, Trust};
 use crate::tunnel::Tunnel;
 use crate::{Target, policy};
@@ -59,7 +64,10 @@ pub struct Route {
     hops: Vec<Ready>,
     tunnel: Option<Arc<Tunnel>>,
     /// The program that is the only hop.
-    program: Option<Program>,
+    program: Option<Arc<Program>>,
+    /// Only in Tor: whether somebody has been through already. Connections that begin together
+    /// get circuits, and so addresses, of their own; those that come later follow the first.
+    trodden: Option<Mutex<bool>>,
 }
 
 impl fmt::Debug for Route {
@@ -94,6 +102,7 @@ impl Route {
             hops: Vec::new(),
             tunnel: None,
             program: None,
+            trodden: None,
         }
     }
 
@@ -109,6 +118,7 @@ impl Route {
             hops: Vec::new(),
             tunnel: Some(Arc::new(tunnel)),
             program: None,
+            trodden: None,
         })
     }
 
@@ -119,13 +129,67 @@ impl Route {
         keys: &ServerKeys,
         dialer: Arc<dyn Dialer>,
     ) -> Result<Self, NetProblem> {
-        let started = Program::start(path, |door| xray::start(server, keys, door));
+        let started = Program::start(path, |door| Some(xray::start(server, keys, door)));
         let (program, hop) = started.await?;
+        Self::behind(Arc::new(program), hop, dialer)
+    }
+
+    /// Through Tor, the program at `path`. Waits until it has come into its network. `folder`
+    /// is for what it knows of it.
+    pub async fn tor(
+        path: &Path,
+        folder: &Path,
+        tor: &Tor,
+        bridges: &str,
+        dialer: Arc<dyn Dialer>,
+    ) -> Result<Self, NetProblem> {
+        let started = Program::start(path, |door| tor::start(tor, bridges, folder, path, door));
+        let (program, hop) = started.await?;
+        let route = Self::behind(Arc::new(program), hop, dialer)?;
+        Ok(Self {
+            trodden: Some(Mutex::new(false)),
+            ..route
+        })
+    }
+
+    fn behind(
+        program: Arc<Program>,
+        hop: Hop,
+        dialer: Arc<dyn Dialer>,
+    ) -> Result<Self, NetProblem> {
         let route = Self::through(vec![hop], dialer);
         Ok(Self {
             program: Some(program),
             ..route.map_err(|_| NetProblem::ProgramFailed)?
         })
+    }
+
+    /// The same way for the profile behind one entrance. Tor gives each of them an address of
+    /// its own, so that sites do not see that they belong together.
+    pub fn apart(self: Arc<Self>, listener_id: Uuid) -> Arc<Self> {
+        let hop = self.hops.first().map(|ready| &ready.hop);
+        let (true, Some(program), Some(hop)) = (self.is_tor(), &self.program, hop) else {
+            return self;
+        };
+        let mut proxy = hop.proxy.clone();
+        proxy.login = listener_id.simple().to_string();
+        let hop = Hop {
+            proxy,
+            password: Secret::new(hop.password.expose().clone()),
+        };
+        match Self::behind(Arc::clone(program), hop, Arc::clone(&self.dialer)) {
+            Ok(route) => Arc::new(Self {
+                trodden: Some(Mutex::new(false)),
+                ..route
+            }),
+            // The same hop has been good a moment ago.
+            Err(_) => self,
+        }
+    }
+
+    /// Whether a page may go to `host` this way.
+    pub fn allows(&self, host: &Host) -> bool {
+        policy::allows(host) || self.is_tor() && policy::is_onion(host)
     }
 
     /// Through the proxies, the first one first.
@@ -139,6 +203,7 @@ impl Route {
             hops,
             tunnel: None,
             program: None,
+            trodden: None,
         })
     }
 
@@ -146,14 +211,17 @@ impl Route {
     pub fn has_fallen(&self) -> bool {
         let tunnel = self.tunnel.as_ref();
         tunnel.is_some_and(|tunnel| tunnel.has_fallen())
-            || self.program.as_ref().is_some_and(Program::has_ended)
+            || self
+                .program
+                .as_ref()
+                .is_some_and(|program| program.has_ended())
     }
 
     /// What it means when nothing at all comes through. Xray does not say that its server is
     /// silent: every site seems to be.
     pub(crate) fn told(&self, trouble: HopProblem) -> HopProblem {
         match &self.program {
-            Some(program) if !program.has_ended() => HopProblem {
+            Some(program) if !self.is_tor() && !program.has_ended() => HopProblem {
                 hop: 0,
                 problem: NetProblem::ServerSilent,
             },
@@ -164,7 +232,7 @@ impl Route {
     /// Opens a connection to `target`.
     pub async fn connect(&self, target: &Target) -> Result<Stream, HopProblem> {
         let at = |hop| move |problem| HopProblem { hop, problem };
-        if !policy::allows(&target.host) {
+        if !self.allows(&target.host) {
             return Err(at(0)(NetProblem::Forbidden));
         }
         // Before anything else: with a tunnel there is no straight way.
@@ -177,7 +245,21 @@ impl Route {
                 Err(miss) => Err(at(0)(site_problem(miss))),
             };
         }
-        self.beyond_the_proxies(target).await
+        let Some(trodden) = &self.trodden else {
+            return self.beyond_the_proxies(target).await;
+        };
+        let mut trodden = trodden.lock().await;
+        if *trodden {
+            drop(trodden);
+            return self.beyond_the_proxies(target).await;
+        }
+        let first = self.beyond_the_proxies(target).await;
+        *trodden = first.is_ok();
+        first
+    }
+
+    pub(crate) fn is_tor(&self) -> bool {
+        self.trodden.is_some()
     }
 
     /// A connection to `target` from the last proxy, or from here when there are none yet.
@@ -201,7 +283,7 @@ impl Route {
     pub fn carries_datagrams(&self) -> bool {
         match self.hops.as_slice() {
             [] => true,
-            [hop] => matches!(hop.kit, Kit::Socks5 | Kit::Shadowsocks(_)),
+            [hop] => !self.is_tor() && matches!(hop.kit, Kit::Socks5 | Kit::Shadowsocks(_)),
             _ => false,
         }
     }

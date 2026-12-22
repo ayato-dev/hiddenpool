@@ -6,6 +6,7 @@ mod entries;
 pub mod pick;
 mod screen;
 mod store;
+mod subscriptions;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
 pub mod words;

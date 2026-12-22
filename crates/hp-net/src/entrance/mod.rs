@@ -18,7 +18,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use self::handshake::{Reply, Request};
 use self::meter::{Meter, Metered};
-use crate::{Route, Target, address, policy};
+use crate::{Route, Target, address};
 
 pub use self::meter::Counts;
 
@@ -152,7 +152,7 @@ impl Gate {
     }
 
     async fn connect(&self, mut stream: TcpStream, target: &Target) -> io::Result<()> {
-        if !policy::allows(&target.host) {
+        if !self.route.allows(&target.host) {
             return handshake::answer(&mut stream, Reply::Forbidden).await;
         }
         let (Ok(_here), Ok(_everywhere)) = (

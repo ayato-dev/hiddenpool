@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use hp_domain::RouteId;
 use hp_domain::command::routes::{
     ImportedLine, LineResult, Link, MAX_LINES, Reading, RouteCreate, RouteDelete, RouteImport,
     RouteImportOutput, RouteLink, RouteListOutput, RouteUpdate,
@@ -13,11 +12,12 @@ use hp_domain::event::CoreEvent;
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{
-    Conf, FullWay, Line, Listed, PasswordState, Protocol, RouteCard, Way, is_conf, link,
-    parse_conf, parse_config, parse_list,
+    Conf, FullWay, Hop, Line, Listed, PasswordState, Protocol, Proxy, RouteCard, Way, is_conf,
+    link, parse_conf, parse_config, parse_line, parse_list,
 };
 use hp_domain::session::LaunchProblem;
 use hp_domain::text::text_key;
+use hp_domain::{RouteId, Secret};
 use hp_ipc::worker::FoundKind;
 use hp_store::{NewRoute, RouteEdit, Store, StoreError, Vault, VaultKey};
 
@@ -31,14 +31,21 @@ pub(crate) struct RoutesService {
     store: Store,
     vault: Vault,
     events: broadcast::Sender<CoreEvent>,
+    system_proxy: fn() -> Option<String>,
 }
 
 impl RoutesService {
-    pub fn new(store: Store, vault: Vault, events: broadcast::Sender<CoreEvent>) -> Self {
+    pub fn new(
+        store: Store,
+        vault: Vault,
+        events: broadcast::Sender<CoreEvent>,
+        system_proxy: fn() -> Option<String>,
+    ) -> Self {
         Self {
             store,
             vault,
             events,
+            system_proxy,
         }
     }
 
@@ -94,10 +101,13 @@ impl RoutesService {
         {
             // The kept password has to fit the new protocol as well.
             let kept = self.store.routes().full_way(before.id, key.clone()).await?;
-            let kept = kept
-                .proxies()
-                .first()
-                .map_or("", |hop| hop.password.expose());
+            let kept = match &kept {
+                FullWay::Tor(_, bridges) => bridges.expose(),
+                other => other
+                    .proxies()
+                    .first()
+                    .map_or("", |hop| hop.password.expose()),
+            };
             check(way, kept)?;
         } else if request.way.is_some() || new_password.is_some() {
             let way = request.way.as_ref().unwrap_or(&before.way);
@@ -214,7 +224,7 @@ impl RoutesService {
                 };
                 server.link(name, keys)
             }
-            Way::Direct | Way::Chain { .. } | Way::Tunnel(_) => {
+            Way::Direct | Way::Chain { .. } | Way::Tunnel(_) | Way::Tor(_) => {
                 return Err(CoreError::Invalid {
                     field: "route_id",
                     reason: "no_link",
@@ -228,8 +238,21 @@ impl RoutesService {
         Ok(self.vault.reset().await?)
     }
 
+    /// The proxy every program of this computer is asked to use: some VPN programs work so.
+    /// Without a proxy of its own a profile goes where they go.
+    pub fn system_proxy(&self) -> Option<Proxy> {
+        proxy_of_windows(&(self.system_proxy)()?)
+    }
+
     /// A route with its secrets.
     pub async fn full_way(&self, id: RouteId) -> Result<FullWay, LaunchProblem> {
+        if id == RouteId::DIRECT {
+            let hop = self.system_proxy().map(|proxy| Hop {
+                proxy,
+                password: Secret::new(String::new()),
+            });
+            return Ok(FullWay::Proxies(hop.into_iter().collect()));
+        }
         let read = async {
             let cards = self.store.routes().list().await?;
             let has_password = |id: &RouteId| {
@@ -293,9 +316,28 @@ impl RoutesService {
     }
 }
 
+/// `127.0.0.1:7890` or `http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891`.
+fn proxy_of_windows(text: &str) -> Option<Proxy> {
+    let entries = || text.split(';').map(str::trim);
+    let named =
+        |name: &str| entries().find_map(|entry| entry.strip_prefix(name)?.strip_prefix('='));
+    let plain = || entries().find(|entry| !entry.is_empty() && !entry.contains('='));
+    let (address, protocol) = match named("https").or_else(plain).or_else(|| named("http")) {
+        Some(address) => (address, Protocol::Http),
+        // The fourth version or the fifth: it has to be asked.
+        None => (named("socks")?, Protocol::Unknown),
+    };
+    let address = address.split_once("://").map_or(address, |(_, rest)| rest);
+    match parse_line(address.trim_end_matches('/'), &protocol) {
+        Line::Proxy(listed) => Some(listed.proxy),
+        _ => None,
+    }
+}
+
 fn check(way: &Way, password: &str) -> Result<(), CoreError> {
     match way {
         Way::Proxy(proxy) => Ok(proxy.check(password)?),
+        Way::Tor(tor) => Ok(tor.check(password)?),
         // Whether the proxies of a chain exist is a question to the database.
         Way::Chain { .. } => Ok(()),
         // They are taken from a file or a link as a whole.
@@ -400,6 +442,36 @@ impl Names {
             if !self.taken.contains(&text_key(&name)) {
                 return RouteName::shortened(&name);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_proxy_of_windows_is_read_in_every_form() {
+        for (text, wanted) in [
+            ("127.0.0.1:7890", Some(("127.0.0.1:7890", Protocol::Http))),
+            (
+                "http=127.0.0.1:1;https=127.0.0.1:2;socks=127.0.0.1:3",
+                Some(("127.0.0.1:2", Protocol::Http)),
+            ),
+            (
+                "http://proxy.corp:80/",
+                Some(("proxy.corp:80", Protocol::Http)),
+            ),
+            (
+                "socks=127.0.0.1:3",
+                Some(("127.0.0.1:3", Protocol::Unknown)),
+            ),
+            ("", None),
+            ("ftp=127.0.0.1:3", None),
+        ] {
+            let read = proxy_of_windows(text).map(|proxy| (proxy.address(), proxy.protocol));
+            let wanted = wanted.map(|(address, protocol)| (address.to_owned(), protocol));
+            assert_eq!(read, wanted, "{text}");
         }
     }
 }

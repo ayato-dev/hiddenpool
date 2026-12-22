@@ -44,6 +44,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 rcgen = { workspace = true }
 sha2 = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [[bin]]
@@ -55,7 +56,7 @@ name = "program"
 required-features = ["test-support"]
 
 [[test]]
-name = "real_xray"
+name = "real_programs"
 required-features = ["test-support"]
 
 [[test]]

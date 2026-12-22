@@ -5,7 +5,7 @@ use hp_domain::Secret;
 use hp_domain::route::xray::{Carrier, Cover, Server, ServerKeys, Speech, Web};
 use serde_json::{Map, Value, json};
 
-use super::{Door, Start};
+use super::{Door, Ready, Start};
 
 /// How often Hysteria2 goes over to another port, in seconds.
 const HOP_EVERY: &str = "30";
@@ -15,6 +15,7 @@ pub fn start(server: &Server, keys: &ServerKeys, door: &Door) -> Start {
     Start {
         args: ["run", "-config", "stdin:"].map(Into::into).into(),
         input: Secret::new(settings.into_bytes()),
+        ready: Ready::LetsIn,
     }
 }
 

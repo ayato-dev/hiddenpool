@@ -13,10 +13,13 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use hp_domain::RouteId;
-use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteImport};
+use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteCreate, RouteImport};
+use hp_domain::command::subscriptions::SubscriptionAdd;
 use hp_domain::error::CommandError;
 use hp_domain::profile::RouteName;
-use hp_domain::route::{ConfProblem, Password, Protocol, is_conf};
+use hp_domain::route::tor::Tor;
+use hp_domain::route::{ConfProblem, Password, Protocol, Way, is_conf};
+use hp_domain::subscription::address_of;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormRow, TextArea};
@@ -24,8 +27,10 @@ use hp_ui::components::menu::MenuCell;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{entries, words};
+use crate::ui::core_link::send;
 use crate::ui::profiles::chosen;
 use crate::ui::{Ui, i18n, window};
+use url::Url;
 
 /// The list is read this long after the last letter.
 const TYPING: Duration = Duration::from_millis(150);
@@ -49,8 +54,13 @@ fn read_text(path: &Path) -> Option<String> {
     fits.then(|| String::from_utf8(bytes).ok()).flatten()
 }
 
-/// The proxies that were added.
-pub struct Added(pub Vec<RouteId>);
+/// What has come of the panel.
+pub enum Added {
+    Proxies(Vec<RouteId>),
+    Subscription,
+    /// A way through Tor, to be set up as the person likes.
+    Tor(RouteId),
+}
 
 pub struct Add {
     text: Entity<TextareaState>,
@@ -174,7 +184,7 @@ impl Add {
                     i18n::locale(cx).fill("proxies.file.at", &values).into()
                 });
                 if !added.is_empty() {
-                    cx.emit(Added(added));
+                    cx.emit(Added::Proxies(added));
                 }
                 cx.notify();
             });
@@ -194,6 +204,12 @@ impl Add {
 
     fn read_soon(&mut self, cx: &mut Context<Self>) {
         self.problem = None;
+        if self.subscription(cx).is_some() {
+            self.lines = Vec::new();
+            self.reading = Task::ready(());
+            cx.notify();
+            return;
+        }
         self.reading = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING).await;
             let Ok(answer) = this.update(cx, |this, cx| {
@@ -217,6 +233,49 @@ impl Add {
         cx.notify();
     }
 
+    /// The address of a subscription, when nothing else is pasted.
+    fn subscription(&self, cx: &App) -> Option<Url> {
+        address_of(&self.text.read(cx).value())
+    }
+
+    fn subscribe(&mut self, url: &Url, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        let request = SubscriptionAdd {
+            url: Password::new(url.to_string()),
+            name: None,
+        };
+        let answer = Ui::global(cx).core.call(request);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match answer {
+                    Ok(_) => {
+                        this.text
+                            .update(cx, |text, cx| text.set_value("", window, cx));
+                        cx.emit(Added::Subscription);
+                    }
+                    Err(error) => this.problem = Some(window::explain(&error, cx)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn add_tor(cx: &mut Context<Self>) {
+        let request = RouteCreate {
+            name: None,
+            way: Way::Tor(Tor::default()),
+            password: Password::default(),
+        };
+        let this = cx.weak_entity();
+        send(request, cx, move |card, _, cx| {
+            let _ = this.update(cx, |_, cx| cx.emit(Added::Tor(card.id)));
+        });
+    }
+
     fn count(&self, wanted: impl Fn(&LineResult) -> bool) -> usize {
         self.lines
             .iter()
@@ -229,7 +288,14 @@ impl Add {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.new_ones() == 0 {
+        if self.busy {
+            return;
+        }
+        if let Some(url) = self.subscription(cx) {
+            self.subscribe(&url, window, cx);
+            return;
+        }
+        if self.new_ones() == 0 {
             return;
         }
         self.busy = true;
@@ -248,7 +314,7 @@ impl Add {
                             LineResult::New { route_id, .. } => *route_id,
                             _ => None,
                         });
-                        cx.emit(Added(added.collect()));
+                        cx.emit(Added::Proxies(added.collect()));
                     }
                     Err(error) => this.problem = Some(window::explain(&error, cx)),
                 }
@@ -378,12 +444,18 @@ impl Render for Add {
         let t = tokens(cx);
         let this = cx.entity();
         let count = self.new_ones();
-        let press = if count == 0 {
+        let subscription = self.subscription(cx);
+        let is_subscription = subscription.is_some();
+        let press = if self.busy {
+            i18n::text("proxies.adding", cx)
+        } else if is_subscription {
+            i18n::text("proxies.subs.add", cx)
+        } else if count == 0 {
             i18n::text("proxies.add_none", cx)
         } else {
             i18n::text_counted("proxies.add_many", count, cx)
         };
-        let look = if count == 0 {
+        let look = if self.busy || count == 0 && !is_subscription {
             ActionLook::Quiet
         } else {
             ActionLook::Main
@@ -399,6 +471,21 @@ impl Render for Add {
             },
         )
         .icon(Icon::Folder);
+        let making = cx.entity();
+        let tor = Action::new(
+            "add-tor",
+            i18n::text("proxies.tor.add", cx),
+            ActionLook::Quiet,
+            move |_, cx| making.update(cx, |_, cx| Self::add_tor(cx)),
+        )
+        .icon(Icon::Plus);
+        let about = subscription.map(|url| {
+            let mut told = vec![self.line(i18n::text("proxies.subs.is", cx), false, cx)];
+            if url.scheme() == "http" {
+                told.push(self.line(i18n::text("proxies.subs.open", cx), true, cx));
+            }
+            div().children(told)
+        });
         div()
             .flex()
             .flex_col()
@@ -429,9 +516,14 @@ impl Render for Add {
                             .h(metrics::FORM_ROW)
                             .border_b_1()
                             .border_color(t.line.cell)
-                            .child(files),
+                            .flex()
+                            .child(files)
+                            .child(div().border_l_1().border_color(t.line.cell).child(tor)),
                     )
-                    .child(FormRow::new(i18n::text("proxies.kind", cx)).child(self.kinds(cx)))
+                    .children(about)
+                    .children((!is_subscription).then(|| {
+                        FormRow::new(i18n::text("proxies.kind", cx)).child(self.kinds(cx))
+                    }))
                     .children(question)
                     .children(self.left_out(cx)),
             )

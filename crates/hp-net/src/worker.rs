@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -82,6 +82,7 @@ pub async fn run_with(init: WorkerInit, probes: Probes, patience: Duration) -> W
         key: init.session_key,
         way: tokio::sync::Mutex::new(Some(init.way)),
         program: init.program,
+        folder: init.folder,
         route: OnceLock::new(),
         probes,
         patience,
@@ -119,6 +120,7 @@ struct Worker {
     /// Until the route is started with it.
     way: tokio::sync::Mutex<Option<FullWay>>,
     program: Option<PathBuf>,
+    folder: PathBuf,
     route: OnceLock<Arc<Route>>,
     probes: Probes,
     patience: Duration,
@@ -232,9 +234,16 @@ impl Worker {
                     tunnel.map_err(no_server)?
                 }
                 FullWay::Xray(server, keys) => {
-                    let xray = self.program.as_deref();
-                    let xray = xray.ok_or_else(|| no_server(NetProblem::ProgramMissing))?;
-                    let route = Route::xray(xray, server, keys, dialer).await;
+                    let route = Route::xray(self.program()?, server, keys, dialer).await;
+                    route.map_err(no_server)?
+                }
+                FullWay::Tor(tor, bridges) => {
+                    let folder = &self.folder;
+                    if let Err(error) = std::fs::create_dir_all(folder) {
+                        tracing::error!(%error, "Tor has no folder");
+                    }
+                    let (program, bridges) = (self.program()?, bridges.expose());
+                    let route = Route::tor(program, folder, tor, bridges, dialer).await;
                     route.map_err(no_server)?
                 }
             };
@@ -242,6 +251,11 @@ impl Worker {
             *way = None;
         }
         to_value(&RouteStarted { found })
+    }
+
+    fn program(&self) -> Result<&Path, RpcError> {
+        let program = self.program.as_deref();
+        program.ok_or_else(|| no_server(NetProblem::ProgramMissing))
     }
 
     fn route(&self) -> Result<Arc<Route>, RpcError> {
@@ -254,7 +268,8 @@ impl Worker {
             CheckDepth::Launch => Depth::LAUNCH,
             CheckDepth::Full => Depth::FULL,
         };
-        to_value(&check(&*self.route()?, &self.probes, depth, wanted.now_ms).await)
+        let route = self.route()?.apart(wanted.listener_id);
+        to_value(&check(&route, &self.probes, depth, wanted.now_ms).await)
     }
 
     async fn open(&self, wanted: ListenerOpen) -> Result<Value, RpcError> {
@@ -263,7 +278,7 @@ impl Worker {
             .await
             .map_err(taken)?;
         let limits = Limits::new(Arc::clone(&self.everywhere));
-        let route = self.route()?;
+        let route = self.route()?.apart(wanted.listener_id);
         let entrance = Entrance::open(listener, route, wanted.datagrams, limits).map_err(taken)?;
         let port = entrance.port();
         let door = Door {

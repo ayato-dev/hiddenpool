@@ -96,3 +96,20 @@ fn known<T>(what: &str, read: ::windows::core::Result<T>) -> Option<T> {
     read.inspect_err(|e| tracing::warn!(error = %e, "cannot read {what} of this computer"))
         .ok()
 }
+
+/// The proxy Windows tells every program to use, as it is written in the settings. `None`: there
+/// is none.
+#[must_use]
+pub fn system_proxy() -> Option<String> {
+    crate::sys::windows::system_proxy()
+        .inspect_err(|e| tracing::warn!(error = %e, "cannot read the proxy of Windows"))
+        .ok()
+        .flatten()
+}
+
+/// A text for a program that knows nothing of Unicode, in the letters this Windows uses for
+/// such programs. `None`: they do not have all the letters of the text.
+#[must_use]
+pub fn for_old_programs(text: &str) -> Option<Vec<u8>> {
+    crate::sys::windows::for_old_programs(text)
+}

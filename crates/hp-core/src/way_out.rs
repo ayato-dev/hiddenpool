@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use hp_engines::{Line, NoLine, Opening, WayOut};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::network::NetworkService;
 use crate::settings::SettingsService;
@@ -45,7 +46,7 @@ impl WayOut for ProgramWay {
             let Some(route_id) = self.settings.view().await.db.network_app_route else {
                 return Line::straight(left);
             };
-            let entrance = self.network.open(route_id, false).await;
+            let entrance = self.network.open(route_id, Uuid::new_v4(), false).await;
             let entrance = entrance.map_err(|problem| NoLine(format!("{problem:?}")))?;
             Line::through(entrance.record.port, left, entrance)
         })

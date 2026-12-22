@@ -1,5 +1,5 @@
-//! Every kind of server with the real Xray at both ends. `HIDDENPOOL_XRAY` is the way to the
-//! program; nothing leaves this computer.
+//! Every kind of server with the real Xray at both ends, and the real Tor. `HIDDENPOOL_XRAY`
+//! and `HIDDENPOOL_TOR` are the ways to the programs. Only Tor leaves this computer.
 #![cfg(windows)]
 #![allow(
     clippy::unwrap_used,
@@ -17,14 +17,17 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hp_domain::Secret;
+use hp_domain::route::tor::{Bridges, Tor};
 use hp_domain::route::{Line, Listed, Protocol, Way, parse_line, xray::ServerKeys};
-use hp_net::check::{Depth, check};
+use hp_net::System;
+use hp_net::check::{Depth, Probes, check};
 use hp_net::world::{Outside, SITE, Spy, browse, entrance, talk};
 use hp_net::{Route, Target};
 use hp_platform::net::listen_on_loopback;
 use hp_platform::process::{Child, SpawnSpec, environment_without, spawn_with_input};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
 
 const ID: &str = "0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f";
 const NAME: &str = "vpn.test";
@@ -259,4 +262,66 @@ async fn a_server_that_does_not_let_in_is_told_about() {
         };
         println!("{:?}", route.connect(&direct).await.map(|_| ()));
     }
+}
+
+/// Two profiles come out of the network at different places of one country, and each stays
+/// where it is.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Tor and the internet"]
+async fn profiles_come_out_of_tor_apart() {
+    let program = PathBuf::from(std::env::var_os("HIDDENPOOL_TOR").unwrap());
+    let folder = tempfile::tempdir().unwrap();
+    let tor = Tor {
+        country: Some("DE".into()),
+        bridges: Bridges::None,
+    };
+    let since = std::time::Instant::now();
+    let route = Route::tor(&program, folder.path(), &tor, "", Arc::new(System)).await;
+    let route = Arc::new(route.unwrap());
+    println!("in the network after {:?}", since.elapsed());
+    let seen = [Uuid::new_v4(), Uuid::new_v4()].map(|id| {
+        let route = Arc::clone(&route).apart(id);
+        async move {
+            let first = check(&route, &Probes::default(), Depth::LAUNCH, 1).await;
+            let again = check(&route, &Probes::default(), Depth::LAUNCH, 1).await;
+            println!(
+                "{:?}, then {:?}, {:?} ms",
+                first.exit, again.exit, first.latency_ms
+            );
+            (first.exit, again.exit)
+        }
+    });
+    let seen = futures::future::join_all(seen).await;
+    for (first, again) in &seen {
+        assert!(
+            matches!(first, hp_domain::route::Exit::Known { .. }),
+            "{first:?}"
+        );
+        assert_eq!(first, again, "the address has jumped");
+    }
+}
+
+/// The bridges that come with Tor, for where it is closed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Tor and the internet"]
+async fn tor_comes_in_over_bridges() {
+    let program = PathBuf::from(std::env::var_os("HIDDENPOOL_TOR").unwrap());
+    let program = &program;
+    let ways = [Bridges::Obfs4, Bridges::Snowflake].map(|bridges| async move {
+        let folder = tempfile::tempdir().unwrap();
+        let tor = Tor {
+            country: None,
+            bridges,
+        };
+        let since = std::time::Instant::now();
+        let route = Route::tor(program, folder.path(), &tor, "", Arc::new(System)).await;
+        println!(
+            "{bridges:?}: {:?} after {:?}",
+            route.is_ok(),
+            since.elapsed()
+        );
+        route.is_ok()
+    });
+    let ways = futures::future::join_all(ways).await;
+    assert_eq!(ways, [true, true]);
 }

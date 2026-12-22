@@ -1,7 +1,8 @@
-//! A program of somebody else next to the network process: Xray (03 §5.8). A profile still
+//! Programs of others next to the network process: Xray and Tor (03 §5.7, §5.8). A profile still
 //! comes in at our own entrance; the program is one more proxy behind it, on this computer and
 //! only for us.
 
+pub mod tor;
 pub mod xray;
 
 use std::ffi::OsString;
@@ -19,7 +20,8 @@ use hp_platform::process::{
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::time::{Instant, sleep};
+use tokio::sync::watch;
+use tokio::time::{Instant, sleep, timeout};
 use uuid::Uuid;
 
 use crate::Stream;
@@ -47,6 +49,19 @@ pub struct Start {
     pub args: Vec<OsString>,
     /// Goes into its standard input, where nobody else can read it.
     pub input: Secret<Vec<u8>>,
+    pub ready: Ready,
+}
+
+/// When a program has done what it does before work.
+#[derive(Debug, Clone, Copy)]
+pub enum Ready {
+    /// As soon as it lets us in.
+    LetsIn,
+    /// When it has said these words.
+    Says {
+        words: &'static str,
+        within: Duration,
+    },
 }
 
 /// Ends together with this value, and with the network process.
@@ -60,11 +75,12 @@ impl Program {
     /// Starts the program and waits until it listens. The hop is the proxy it has become.
     pub async fn start(
         path: &Path,
-        with: impl Fn(&Door) -> Start,
+        with: impl Fn(&Door) -> Option<Start>,
     ) -> Result<(Self, Hop), NetProblem> {
         for _ in 0..PORTS {
             let door = Door::new().ok_or(NetProblem::ProgramFailed)?;
-            let Start { args, input } = with(&door);
+            let start = with(&door).ok_or(NetProblem::ProgramFailed)?;
+            let Start { args, input, ready } = start;
             let spec = SpawnSpec {
                 program: path.to_owned(),
                 args,
@@ -79,14 +95,26 @@ impl Program {
                     SpawnError::Other(_) => NetProblem::ProgramFailed,
                 }
             })?;
-            tokio::spawn(listen_to(child.output));
+            let (words, said) = match ready {
+                Ready::LetsIn => (None, watch::Sender::new(true)),
+                Ready::Says { words, .. } => (Some(words), watch::Sender::new(false)),
+            };
+            let mut is_said = said.subscribe();
+            tokio::spawn(listen_to(child.output, words, said));
             let program = Self {
                 process: child.process,
                 _job: child.job,
             };
-            if program.is_ready(&door).await {
-                return Ok((program, door.into_hop()));
+            if !program.is_ready(&door).await {
+                continue;
             }
+            if let Ready::Says { within, .. } = ready {
+                let said = timeout(within, is_said.wait_for(|is_said| *is_said)).await;
+                if !matches!(said, Ok(Ok(_))) {
+                    return Err(NetProblem::TorSilent);
+                }
+            }
+            return Ok((program, door.into_hop()));
         }
         Err(NetProblem::ProgramFailed)
     }
@@ -126,7 +154,9 @@ impl Door {
     }
 
     async fn opens(&self) -> bool {
-        let Ok(stream) = TcpStream::connect(("127.0.0.1", self.port.get())).await else {
+        // Windows thinks for half a second about a port nobody listens at.
+        let connecting = TcpStream::connect(("127.0.0.1", self.port.get()));
+        let Ok(Ok(stream)) = timeout(LOOK_EVERY, connecting).await else {
             return false;
         };
         let mut stream: Stream = Box::new(stream);
@@ -150,13 +180,16 @@ impl Door {
 
 /// A program whose words nobody reads stops at the first one that does not fit. They tell what
 /// sites are visited, so only a log for finding mistakes has them.
-async fn listen_to(output: NamedPipeServer) {
+async fn listen_to(output: NamedPipeServer, words: Option<&str>, said: watch::Sender<bool>) {
     let mut output = BufReader::new(output);
     let mut line = Vec::new();
     // On Windows a pipe whose writers are gone ends with an error.
     while let Ok(1..) = (&mut output).take(LINE).read_until(b'\n', &mut line).await {
         let text = String::from_utf8_lossy(&line);
         tracing::debug!(line = text.trim_end(), "a program says");
+        if words.is_some_and(|words| text.contains(words)) {
+            said.send_replace(true);
+        }
         line.clear();
     }
 }

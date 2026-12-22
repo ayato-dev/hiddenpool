@@ -5,13 +5,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
-use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem};
+use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Proxy, Way};
 use hp_domain::session::LaunchProblem;
 use hp_domain::{Clock, RouteId};
-use hp_ipc::worker::CheckDepth;
+use hp_ipc::worker::{CheckDepth, RouteCheck};
 use hp_store::Store;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 use tokio::time::timeout;
+use uuid::Uuid;
 
 use crate::network::NetworkService;
 use crate::places::Places;
@@ -34,6 +35,8 @@ struct Inner {
     events: broadcast::Sender<CoreEvent>,
     slots: Semaphore,
     running: Mutex<HashSet<RouteId>>,
+    /// The proxy of Windows at the last start without a proxy.
+    system_proxy: Mutex<Option<Proxy>>,
     /// One check of a route at a time: whoever comes second finds the result of the first.
     turns: Mutex<HashMap<RouteId, Arc<AsyncMutex<()>>>>,
 }
@@ -63,6 +66,7 @@ impl ChecksService {
                 events,
                 slots: Semaphore::new(AT_ONCE),
                 running: Mutex::default(),
+                system_proxy: Mutex::default(),
                 turns: Mutex::default(),
             }),
         }
@@ -85,7 +89,7 @@ impl ChecksService {
                 let slot = this.inner.slots.acquire().await;
                 let turn = this.turn(id);
                 let turn = turn.lock().await;
-                let checked = this.check(id, CheckDepth::Full).await;
+                let checked = this.check(id, CheckDepth::Full, Uuid::nil()).await;
                 drop((turn, slot));
                 lock(&this.inner.running).remove(&id);
                 if let Err(problem) = checked {
@@ -98,7 +102,12 @@ impl ChecksService {
     }
 
     /// What is known of the route, asked anew when it is not fresh.
-    pub async fn for_launch(&self, id: RouteId) -> Result<CheckReport, LaunchProblem> {
+    /// `listener_id`: the entrance the profile is going to have.
+    pub async fn for_launch(
+        &self,
+        id: RouteId,
+        listener_id: Uuid,
+    ) -> Result<CheckReport, LaunchProblem> {
         self.bring_places();
         let turn = self.turn(id);
         let _turn = turn.lock().await;
@@ -106,10 +115,11 @@ impl ChecksService {
             tracing::error!(%error, route = %id, "a route cannot be read");
             LaunchProblem::Internal
         })?;
-        let fresh = if id == RouteId::DIRECT {
-            FRESH_DIRECT_MS
-        } else {
-            FRESH_MS
+        let fresh = match last.way {
+            Way::Direct if self.is_same_computer() => FRESH_DIRECT_MS,
+            // In Tor every entrance has an address of its own.
+            Way::Direct | Way::Tor(_) => 0,
+            _ => FRESH_MS,
         };
         self.inner.tools.ready(last.way.program()).await?;
         if let Some(report) = last.last_check
@@ -118,7 +128,7 @@ impl ChecksService {
         {
             return Ok(report);
         }
-        let checked = self.check(id, CheckDepth::Launch);
+        let checked = self.check(id, CheckDepth::Launch, listener_id);
         let report = if id == RouteId::DIRECT {
             let checked = timeout(DIRECT_ANSWERS, checked).await;
             checked.map_err(|_late| LaunchProblem::ExitUnknown)??
@@ -127,6 +137,13 @@ impl ChecksService {
         };
         self.tell();
         Ok(report)
+    }
+
+    /// Whether Windows sends its programs the same way as the last time somebody asked.
+    fn is_same_computer(&self) -> bool {
+        let now = self.inner.network.system_proxy();
+        let before = std::mem::replace(&mut *lock(&self.inner.system_proxy), now.clone());
+        before == now
     }
 
     /// Gets the base of places in the background when somebody needs it.
@@ -172,13 +189,23 @@ impl ChecksService {
         self.tell();
     }
 
-    async fn check(&self, id: RouteId, depth: CheckDepth) -> Result<CheckReport, LaunchProblem> {
+    async fn check(
+        &self,
+        id: RouteId,
+        depth: CheckDepth,
+        listener_id: Uuid,
+    ) -> Result<CheckReport, LaunchProblem> {
         let inner = &self.inner;
         let card = inner.store.routes().get(id).await;
         let program = card.ok().and_then(|card| card.way.program());
         inner.tools.ready(program).await?;
         let now = inner.clock.now_ms();
-        let mut report = match inner.network.check(id, depth, now).await {
+        let wanted = RouteCheck {
+            depth,
+            now_ms: now,
+            listener_id,
+        };
+        let mut report = match inner.network.check(id, wanted).await {
             Ok(report) => report,
             // The proxy did not even let the route start.
             Err(LaunchProblem::Proxy { hop, reason }) => CheckReport {

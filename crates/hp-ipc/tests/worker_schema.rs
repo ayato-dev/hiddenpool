@@ -95,6 +95,7 @@ fn the_password_goes_only_into_the_start() {
             password: Secret::new("s3cret".to_owned()),
         }]),
         program: None,
+        folder: "tor".into(),
     };
     assert!(!format!("{init:?}").contains("s3cret"));
     let bytes = init.expose_for_bootstrap().unwrap();

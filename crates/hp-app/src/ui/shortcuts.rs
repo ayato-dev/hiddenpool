@@ -6,14 +6,18 @@ use hp_ui::components::dialog;
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::actions::{SHORTCUTS, Shortcut};
-use super::i18n;
+use super::{Ui, i18n};
 
 pub fn show(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
     window.open_dialog(cx, |dialog, _, cx| {
-        let rows: Vec<_> = SHORTCUTS.iter().map(|shortcut| row(shortcut, cx)).collect();
+        let section = *Ui::global(cx).section.read(cx);
+        let here = SHORTCUTS
+            .iter()
+            .filter(|shortcut| shortcut.works_in(section));
+        let rows: Vec<_> = here.map(|shortcut| row(shortcut, cx)).collect();
         dialog::titled(
             dialog,
             i18n::text("shortcuts.title", cx),

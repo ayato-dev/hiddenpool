@@ -2,10 +2,12 @@
 //! after the core has saved it; a refused change leaves the old value and an explanation.
 
 use gpui_kit::{App, Context};
+use hp_domain::RouteId;
 use hp_domain::command::settings::{GeneralSettingsView, SettingsGeneralGet, SettingsGeneralSet};
 use hp_domain::error::CommandError;
 use hp_domain::settings::{
-    FileSettings, Language, LogLevel, ProfileListSettings, Theme, WindowPlacement,
+    DirectPolicy, FileSettings, Language, LogLevel, ProfileListSettings, Settings, Theme,
+    WindowPlacement,
 };
 use serde_json::{Value, json};
 
@@ -23,6 +25,8 @@ pub enum Setting {
     /// Kept without the person asking, so a refusal has no place on screen.
     WindowPlace,
     ProfileList,
+    Direct,
+    Downloads,
 }
 
 pub struct SettingsStore {
@@ -45,6 +49,11 @@ impl SettingsStore {
         &Ui::global(cx).settings.read(cx).view.file
     }
 
+    /// The half of the settings that is kept in the database.
+    pub fn db(cx: &App) -> &Settings {
+        &Ui::global(cx).settings.read(cx).view.db
+    }
+
     /// Why the last change of `setting` did not go through.
     pub fn refusal(&self, setting: Setting) -> Option<&CommandError> {
         self.refused
@@ -59,9 +68,12 @@ impl SettingsStore {
             Setting::Theme => "ui.theme",
             Setting::Language => "ui.language",
             Setting::VerboseLog => "log.level",
-            Setting::Sounds | Setting::Closing | Setting::WindowPlace | Setting::ProfileList => {
-                return None;
-            }
+            Setting::Sounds
+            | Setting::Closing
+            | Setting::WindowPlace
+            | Setting::ProfileList
+            | Setting::Direct
+            | Setting::Downloads => return None,
         };
         self.view
             .corrections
@@ -120,11 +132,41 @@ impl SettingsStore {
         );
     }
 
+    pub fn set_direct_policy(&mut self, policy: DirectPolicy, cx: &mut Context<Self>) {
+        self.change_db(
+            Setting::Direct,
+            json!({ "launch.direct_policy": policy }),
+            cx,
+        );
+    }
+
+    /// `None` downloads straight.
+    pub fn set_download_route(&mut self, route: Option<RouteId>, cx: &mut Context<Self>) {
+        self.change_db(
+            Setting::Downloads,
+            json!({ "network.app_route": route }),
+            cx,
+        );
+    }
+
     fn change(&mut self, setting: Setting, patch: Value, cx: &mut Context<Self>) {
-        let answer = self.core.call(SettingsGeneralSet {
+        let request = SettingsGeneralSet {
             file: Some(patch),
             db: None,
-        });
+        };
+        self.save(setting, request, cx);
+    }
+
+    fn change_db(&mut self, setting: Setting, patch: Value, cx: &mut Context<Self>) {
+        let request = SettingsGeneralSet {
+            file: None,
+            db: Some(patch),
+        };
+        self.save(setting, request, cx);
+    }
+
+    fn save(&mut self, setting: Setting, request: SettingsGeneralSet, cx: &mut Context<Self>) {
+        let answer = self.core.call(request);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             // The store lives as long as the program; there is nobody to tell after its end.

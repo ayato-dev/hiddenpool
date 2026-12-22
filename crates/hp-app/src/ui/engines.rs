@@ -20,6 +20,7 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::confirm::{self, Question};
 use super::core_link::{self, CoreLink, Turns};
+use super::format::share;
 use super::{Ui, i18n};
 
 /// The versions as the core has them. Lives as long as the program.
@@ -223,9 +224,10 @@ fn installed_entries(version: &EngineVersion) -> Entries {
     })
 }
 
-fn explain(problem: InstallProblem, cx: &App) -> SharedString {
+pub fn explain(problem: InstallProblem, cx: &App) -> SharedString {
     let key = match problem {
         InstallProblem::Network => "engines.problem.network",
+        InstallProblem::Proxy => "engines.problem.proxy",
         InstallProblem::Refused => "engines.problem.refused",
         InstallProblem::WrongFile => "engines.problem.wrong_file",
         InstallProblem::NoSpace { needed } => {
@@ -236,15 +238,6 @@ fn explain(problem: InstallProblem, cx: &App) -> SharedString {
         InstallProblem::Damaged => "engines.problem.damaged",
     };
     i18n::text(key, cx)
-}
-
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    reason = "a bar on the screen has a few hundred pixels"
-)]
-fn share(done: u64, total: u64) -> f32 {
-    (done as f64 / total.max(1) as f64).min(1.) as f32
 }
 
 /// The second line of a version.

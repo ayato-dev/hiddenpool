@@ -22,6 +22,7 @@ use super::actions::{
 };
 use super::engines::EnginesScreen;
 use super::profiles::ProfilesScreen;
+use super::proxies::ProxiesScreen;
 use super::section::Section;
 use super::settings_screen::SettingsScreen;
 use super::sounds::{self, Sound};
@@ -36,6 +37,7 @@ pub struct Shell {
     settings: Entity<SettingsScreen>,
     profiles: Entity<ProfilesScreen>,
     engines: Entity<EnginesScreen>,
+    proxies: Entity<ProxiesScreen>,
     /// Waits for the window to settle before its place is saved.
     settling: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -72,6 +74,7 @@ impl Shell {
             settings: cx.new(|cx| SettingsScreen::new(window, cx)),
             profiles: cx.new(|cx| ProfilesScreen::new(window, cx)),
             engines: cx.new(|cx| EnginesScreen::new(window, cx)),
+            proxies: cx.new(|cx| ProxiesScreen::new(window, cx)),
             settling: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -84,10 +87,16 @@ impl Shell {
         &self.profiles
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn proxies(&self) -> &Entity<ProxiesScreen> {
+        &self.proxies
+    }
+
     /// What has the focus when nothing else does.
     fn home(&self, cx: &App) -> FocusHandle {
         match *Ui::global(cx).section.read(cx) {
             Section::Profiles => self.profiles.read(cx).home().clone(),
+            Section::Routes => self.proxies.read(cx).home().clone(),
             _ => self.page.clone(),
         }
     }
@@ -112,7 +121,11 @@ impl Shell {
                 let profiles = self.profiles.clone();
                 profiles.update(cx, |profiles, cx| profiles.focus_search(window, cx));
             }
-            Section::Routes | Section::Extensions | Section::Engines | Section::Agents => {}
+            Section::Routes => {
+                let proxies = self.proxies.clone();
+                proxies.update(cx, |proxies, cx| proxies.focus_search(window, cx));
+            }
+            Section::Extensions | Section::Engines | Section::Agents => {}
         }
     }
 
@@ -185,7 +198,7 @@ impl Shell {
             Section::Settings => return self.settings.clone().into_any_element(),
             Section::Profiles => return self.profiles.clone().into_any_element(),
             Section::Engines => return self.engines.clone().into_any_element(),
-            Section::Routes => "empty.routes",
+            Section::Routes => return self.proxies.clone().into_any_element(),
             Section::Extensions => "empty.extensions",
             Section::Agents => "empty.agents",
         };

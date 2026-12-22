@@ -1,0 +1,290 @@
+//! Questions before a profile goes online (07 §12): without a proxy, or with a fingerprint
+//! that tells of another place than the proxy does.
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    px,
+};
+use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
+use hp_domain::command::sessions::ProfileLaunch;
+use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch, SessionState};
+use hp_domain::settings::DirectPolicy;
+use hp_domain::{ProfileId, RouteId};
+use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::check::CheckBox;
+use hp_ui::components::dialog;
+use hp_ui::components::form::{FormRow, Value};
+use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+
+use super::{entries, send};
+use crate::ui::proxies::{pick, words};
+use crate::ui::settings_store::SettingsStore;
+use crate::ui::{i18n, window};
+
+/// Opens the profiles; asks first about those that would show this computer to sites.
+pub fn launch(profile_ids: Vec<ProfileId>, cx: &mut App) {
+    let asks = SettingsStore::db(cx).launch_direct_policy == DirectPolicy::Ask;
+    let lists = entries::lists(cx);
+    let open = |id: &ProfileId| lists.session(*id).is_some_and(SessionState::is_active);
+    let bare = profile_ids.iter().filter(|id| !open(id)).filter(|id| {
+        let card = lists.profile(**id);
+        card.is_some_and(|card| card.route_id == RouteId::DIRECT && !card.skip_direct_prompt)
+    });
+    let bare: Vec<ProfileId> = bare.copied().collect();
+    if asks && !bare.is_empty() {
+        // Whoever has pressed something holds the window until the press is over.
+        cx.defer(|cx| {
+            window::with_window(cx, |window, cx| {
+                ask_about_direct(profile_ids, bare, window, cx);
+            });
+        });
+        return;
+    }
+    go(profile_ids, OnMismatch::Ask, false, cx);
+}
+
+fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bool, cx: &mut App) {
+    let request = ProfileLaunch {
+        profile_ids,
+        on_geo_mismatch,
+        allow_direct,
+    };
+    send(request, cx, |_, _, _| {});
+}
+
+/// The answers at the bottom of a question, edge to edge.
+fn answers(answers: Vec<AnyElement>, cx: &App) -> impl IntoElement {
+    let t = tokens(cx);
+    let mut row = div()
+        .flex()
+        .h(metrics::PAGE_BAR)
+        .border_t_1()
+        .border_color(t.line.cell);
+    for (ix, answer) in answers.into_iter().enumerate() {
+        if ix > 0 {
+            row = row.child(div().w(px(1.)).bg(t.line.cell));
+        }
+        row = row.child(div().flex_1().child(answer));
+    }
+    row
+}
+
+fn text(text: SharedString, cx: &App) -> impl IntoElement {
+    div()
+        .px(metrics::CELL)
+        .pb(px(22.))
+        .text_role(TextRole::Body)
+        .text_color(tokens(cx).text.secondary)
+        .child(text)
+}
+
+fn cancel(cx: &App) -> AnyElement {
+    let label = i18n::text("confirm.cancel", cx);
+    Action::new(
+        "gate-cancel",
+        label,
+        ActionLook::Quiet,
+        Window::close_dialog,
+    )
+    .into_any_element()
+}
+
+fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
+    let never_again: Entity<bool> = cx.new(|_| false);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let title = i18n::text_counted("gate.direct.title", bare.len(), cx);
+        let choose = {
+            let bare = bare.clone();
+            let label = i18n::text("gate.direct.choose", cx);
+            Action::new(
+                "gate-choose",
+                label,
+                ActionLook::Quiet,
+                move |window, cx| {
+                    window.close_dialog(cx);
+                    let bare = bare.clone();
+                    // The next dialog cannot open while this one is still there.
+                    window.defer(cx, move |window, cx| {
+                        pick::open(None, give(bare), window, cx);
+                    });
+                },
+            )
+        };
+        let yes = {
+            let (all, bare, never_again) = (all.clone(), bare.clone(), never_again.clone());
+            let label = i18n::text("gate.direct.yes", cx);
+            Action::new(
+                "gate-direct",
+                label,
+                ActionLook::Quiet,
+                move |window, cx| {
+                    window.close_dialog(cx);
+                    if *never_again.read(cx) {
+                        for profile_id in bare.clone() {
+                            let patch = ProfilePatch {
+                                skip_direct_prompt: Some(true),
+                                ..ProfilePatch::default()
+                            };
+                            send(ProfileUpdate { profile_id, patch }, cx, |_, _, _| {});
+                        }
+                    }
+                    go(all.clone(), OnMismatch::Ask, true, cx);
+                },
+            )
+        };
+        let toggled = never_again.clone();
+        let remember = div()
+            .id("gate-never-again")
+            .debug_selector(|| "gate-never-again".to_owned())
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(metrics::CELL)
+            .pb(px(22.))
+            .cursor_pointer()
+            .text_role(TextRole::Body)
+            .on_click(move |_, window, cx| {
+                toggled.update(cx, |on, cx| {
+                    *on = !*on;
+                    cx.notify();
+                });
+                window.refresh();
+            })
+            .child(CheckBox::new(*never_again.read(cx)))
+            .child(i18n::text_counted(
+                "gate.direct.never_again",
+                bare.len(),
+                cx,
+            ));
+        dialog::titled(dialog, title, metrics::DIALOG, cx).child(
+            div()
+                .child(text(i18n::text("gate.direct.text", cx), cx))
+                .child(remember)
+                .child(answers(
+                    vec![
+                        cancel(cx),
+                        choose.into_any_element(),
+                        yes.into_any_element(),
+                    ],
+                    cx,
+                )),
+        )
+    });
+}
+
+/// Gives the picked proxies to the profiles.
+pub fn give(profile_ids: Vec<ProfileId>) -> impl Fn(Vec<RouteId>, &mut Window, &mut App) {
+    move |route_ids, _, cx| {
+        let request = hp_domain::command::routes::RouteDistribute {
+            profile_ids: profile_ids.clone(),
+            route_ids,
+        };
+        send(request, cx, |_, _, _| {});
+    }
+}
+
+/// The question a profile did not open with.
+pub fn question_of(state: Option<&SessionState>) -> Option<&GeoQuestion> {
+    match state {
+        Some(SessionState::Failed(LaunchProblem::Geo(question))) => Some(question),
+        _ => None,
+    }
+}
+
+/// Asks what to do with profiles whose fingerprint tells of another place.
+pub fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
+    if ids.is_empty() || window.has_active_dialog(cx) {
+        return;
+    }
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let lists = entries::lists(cx);
+        let single = match ids[..] {
+            [id] => question_of(lists.session(id)).zip(lists.profile(id)),
+            _ => None,
+        };
+        let title = match single {
+            Some((_, card)) => i18n::text_with("gate.place.title", "name", card.name.as_str(), cx),
+            None => i18n::text_counted("gate.place.title_many", ids.len(), cx),
+        };
+        let about = match single.and_then(|(question, _)| question.place.as_ref()) {
+            Some(place) => {
+                let place = words::place(place, cx);
+                i18n::text_with("gate.place.text", "place", &place, cx)
+            }
+            None if single.is_some() => i18n::text("gate.place.text_direct", cx),
+            None => i18n::text("gate.place.text_many", cx),
+        };
+        let rows = single.map_or_default(|(question, _)| differences(question, cx));
+        let answer = |id: &'static str, key: &str, look, wish: OnMismatch| {
+            let ids = ids.clone();
+            Action::new(id, i18n::text(key, cx), look, move |window, cx| {
+                window.close_dialog(cx);
+                go(ids.clone(), wish, true, cx);
+            })
+            .into_any_element()
+        };
+        let buttons = vec![
+            cancel(cx),
+            answer(
+                "gate-as-is",
+                "gate.place.as_is",
+                ActionLook::Quiet,
+                OnMismatch::AsIs,
+            ),
+            answer(
+                "gate-fit",
+                "gate.place.fit",
+                ActionLook::Main,
+                OnMismatch::Fit,
+            ),
+        ];
+        dialog::titled(dialog, title, px(600.), cx).child(
+            div()
+                .child(text(about, cx))
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(tokens(cx).line.cell)
+                        .children(rows),
+                )
+                .child(answers(buttons, cx)),
+        )
+    });
+}
+
+fn differences(question: &GeoQuestion, cx: &App) -> Vec<AnyElement> {
+    let row = |key: &str, difference: &Option<Difference>| {
+        let Difference { own, wanted } = difference.as_ref()?;
+        let own = own.clone().unwrap_or_else(|| "?".to_owned());
+        let values = [("own", &*own), ("wanted", &**wanted)];
+        let text = i18n::locale(cx).fill("gate.place.change", &values);
+        Some(
+            FormRow::new(i18n::text(key, cx))
+                .child(Value::new(SharedString::from(text)))
+                .into_any_element(),
+        )
+    };
+    let rows = [
+        row("profiles.fingerprint.time_zone", &question.time_zone),
+        row("profiles.fingerprint.languages", &question.language),
+    ];
+    rows.into_iter().flatten().collect()
+}
+
+/// Asks about the first profile there is something to ask about.
+#[cfg(feature = "test-support")]
+pub fn ask_for_pictures(about_place: bool, window: &mut Window, cx: &mut App) {
+    let lists = entries::lists(cx);
+    let ids = lists.profiles.iter().map(|card| card.id);
+    if about_place {
+        let asked = ids
+            .filter(|id| question_of(lists.session(*id)).is_some())
+            .collect();
+        ask_about_place(asked, window, cx);
+    } else {
+        let bare: Vec<ProfileId> = ids.take(1).collect();
+        ask_about_direct(bare.clone(), bare, window, cx);
+    }
+}

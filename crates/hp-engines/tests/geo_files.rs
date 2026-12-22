@@ -10,13 +10,23 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use hp_domain::engine::InstallProblem;
 use hp_domain::geo::GeoBaseState;
-use hp_engines::{GeoFiles, GeoPaths};
+use hp_engines::{GeoFiles, GeoPaths, Line, Opening, WayOut};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 
 /// 2026-12-22.
 const TODAY: i64 = 1_797_897_600_000;
+
+/// No proxy in between.
+struct Straight;
+
+impl WayOut for Straight {
+    fn open(&self) -> Opening<'_> {
+        Box::pin(async { Line::straight(CancellationToken::new()) })
+    }
+}
 
 fn packed(text: &str) -> Vec<u8> {
     let mut packer = GzEncoder::new(Vec::new(), Compression::fast());
@@ -68,8 +78,9 @@ fn setup(url: &str) -> Setup {
     let told = Arc::new(Mutex::new(0));
     let count = Arc::clone(&told);
     let (folder, downloads) = (dir.path().join("geo"), dir.path().join("downloads"));
-    let files =
-        GeoFiles::from_source(url, folder, downloads, move || *count.lock().unwrap() += 1).unwrap();
+    let files = GeoFiles::from_source(url, folder, downloads, Arc::new(Straight), move || {
+        *count.lock().unwrap() += 1
+    });
     Setup { dir, files, told }
 }
 
@@ -111,9 +122,9 @@ async fn the_newest_month_that_is_out_is_brought() {
         &serve(month("2026-12", "cities of December")).await,
         setup.dir.path().join("geo"),
         setup.dir.path().join("downloads"),
+        Arc::new(Straight),
         || {},
-    )
-    .unwrap();
+    );
     assert_eq!(next.state(), ready);
     next.bring(TODAY, is_good).await;
     let place = setup.dir.path().join("geo");

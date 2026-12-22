@@ -12,6 +12,19 @@ fn workspace_edges_match_allowed_matrix() {
     assert!(violations.is_empty(), "forbidden edges: {violations:?}");
 }
 
+/// The network runs in a process of its own, so the core must not have it inside.
+#[test]
+fn the_core_takes_the_network_only_for_tests() {
+    let metadata = cargo_metadata();
+    let packages = metadata["packages"].as_array().expect("packages");
+    let core = packages.iter().find(|package| package["name"] == "hp-core");
+    let dependencies = core.expect("hp-core")["dependencies"].as_array();
+    let network = dependencies.expect("dependencies").iter();
+    for dependency in network.filter(|dependency| dependency["name"] == "hp-net") {
+        assert!(dependency["kind"] == "dev" || dependency["optional"] == true);
+    }
+}
+
 #[test]
 fn external_crates_only_where_allowed() {
     let metadata = cargo_metadata();
@@ -74,7 +87,7 @@ type Rules<'a> = [(&'a str, &'a [&'a str])];
 
 /// Every allowed edge between our crates (01 §2.2): crate -> crates it may depend on.
 /// Members that do not exist yet simply never appear in the metadata.
-const ALLOWED_EDGES: [(&str, &[&str]); 16] = [
+const ALLOWED_EDGES: [(&str, &[&str]); 15] = [
     ("hp-domain", &[]),
     ("hp-platform", &["hp-domain"]),
     ("hp-crypto", &[]),
@@ -86,7 +99,6 @@ const ALLOWED_EDGES: [(&str, &[&str]); 16] = [
         &["hp-domain", "hp-fingerprint", "hp-platform"],
     ),
     ("hp-net", &["hp-domain", "hp-ipc", "hp-platform"]),
-    ("hp-net-client", &["hp-domain", "hp-ipc", "hp-platform"]),
     (
         "hp-memfs",
         &["hp-domain", "hp-crypto", "hp-ipc", "hp-platform"],
@@ -104,7 +116,8 @@ const ALLOWED_EDGES: [(&str, &[&str]); 16] = [
             "hp-store",
             "hp-fingerprint",
             "hp-engines",
-            "hp-net-client",
+            // Only for the made-up browser of the tests: see the next test.
+            "hp-net",
             "hp-extensions",
             "hp-automation",
             "hp-mcp",
@@ -122,7 +135,6 @@ const ALLOWED_EDGES: [(&str, &[&str]); 16] = [
             "hp-fingerprint",
             "hp-engines",
             "hp-net",
-            "hp-net-client",
             "hp-memfs",
             "hp-extensions",
             "hp-automation",

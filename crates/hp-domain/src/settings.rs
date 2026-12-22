@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::RouteId;
 use crate::error::{ErrorCode, HasErrorCode};
 
 /// How many monitors have their window placement remembered.
@@ -50,6 +51,9 @@ pub struct Settings {
     pub mcp_enabled: bool,
     #[serde(rename = "launch.direct_policy")]
     pub launch_direct_policy: DirectPolicy,
+    /// The proxy the program itself downloads through; `None` means straight.
+    #[serde(rename = "network.app_route")]
+    pub network_app_route: Option<RouteId>,
     /// 1, 7, 30 or 90 days; `None` means never purge.
     #[serde(rename = "trash.retention_days")]
     pub trash_retention_days: Option<u16>,
@@ -72,6 +76,7 @@ impl Default for Settings {
         Self {
             mcp_enabled: false,
             launch_direct_policy: DirectPolicy::Ask,
+            network_app_route: None,
             trash_retention_days: Some(30),
             backup_daily: true,
             updates_auto_check: true,

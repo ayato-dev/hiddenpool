@@ -12,7 +12,9 @@ mod i18n;
 mod palette;
 mod placement;
 mod profiles;
+mod proxies;
 mod section;
+mod selection;
 mod settings_controls;
 mod settings_screen;
 mod settings_store;
@@ -21,6 +23,8 @@ mod shortcuts;
 mod sounds;
 #[cfg(feature = "test-support")]
 pub(crate) mod stage;
+#[cfg(all(test, feature = "test-support"))]
+mod testing;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
 mod tray;
@@ -41,6 +45,7 @@ use tokio::sync::mpsc;
 use crate::ui::core_link::CoreLink;
 use crate::ui::engines::EnginesStore;
 use crate::ui::profiles::ProfilesStore;
+use crate::ui::proxies::ProxiesStore;
 use crate::ui::section::Section;
 use crate::ui::settings_screen::Part;
 use crate::ui::settings_store::SettingsStore;
@@ -88,6 +93,9 @@ struct Ui {
     settings: Entity<SettingsStore>,
     profiles: Entity<ProfilesStore>,
     engines: Entity<EnginesStore>,
+    proxies: Entity<ProxiesStore>,
+    /// A search another page wants the page of the profiles to do.
+    wanted_profiles: Entity<Option<String>>,
     /// The section on screen. It outlives the window, which is closed while the program works
     /// next to the clock.
     section: Entity<Section>,
@@ -139,11 +147,14 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     let settings = cx.new(|_| SettingsStore::new(core.clone(), start.settings));
     let profiles = cx.new(|cx| ProfilesStore::new(core.clone(), cx));
     let engines = cx.new(|cx| EnginesStore::new(core.clone(), cx));
+    let proxies = cx.new(|cx| ProxiesStore::new(core.clone(), cx));
     let ui = Ui {
         core,
         settings,
         profiles,
         engines,
+        proxies,
+        wanted_profiles: cx.new(|_| None),
         section: cx.new(|_| Section::Profiles),
         settings_part: cx.new(|_| Part::Look),
         fingerprint_open: cx.new(|_| false),

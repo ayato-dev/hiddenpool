@@ -86,6 +86,20 @@ async fn fill(core: &Core) -> anyhow::Result<()> {
             Reply::Started(_) => Ok(Value::Null),
         }
     };
+    // Without passwords: those would need a key in the credentials of Windows.
+    let list = "198.51.100.4:8000\nsocks5://198.51.100.5:1080#Берлин 1\n\
+        socks5://198.51.100.6:1080#Берлин 2\nhttp://198.51.100.7:80#Варшава\n\
+        https://198.51.100.8:443#Лондон\nsocks5://198.51.100.9:1080#Нью-Йорк\n\
+        socks4://198.51.100.10:1080#Старый\nhttp://198.51.100.11:80#Токио\n";
+    let imported = ask("route_import", json!({ "text": list })).await?;
+    let routes: Vec<Value> = (0..8)
+        .map(|ix| imported["lines"][ix]["route_id"].clone())
+        .collect();
+    ask(
+        "route_create",
+        json!({ "name": "Цепочка", "kind": "chain", "hops": [routes[1], routes[3]] }),
+    )
+    .await?;
     let stages = ask("stage_list", json!({})).await?;
     for (ix, (group, color, name, count)) in [
         ("Реклама", "orange", "ads-us", 5),
@@ -103,6 +117,7 @@ async fn fill(core: &Core) -> anyhow::Result<()> {
                 "name": name, "count": count, "engine": engine, "group_id": group["id"],
                 "stage_id": stages[ix]["id"], "tags": ["прогрев", "2026"], "pinned": ix == 2,
                 "note": "Вход по паролю, код приходит на почту.",
+                "route_ids": if ix == 2 { &routes[..0] } else { &routes[1..6] },
             }),
         )
         .await?;

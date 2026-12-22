@@ -43,8 +43,8 @@ pub enum CoreError {
     EnginePinned,
     #[error(transparent)]
     Proxy(#[from] ProxyProblem),
-    #[error("cannot prepare the downloads: {0}")]
-    Downloads(String),
+    #[error("the program itself goes online through this proxy")]
+    ProgramGoesThrough,
     /// A value of a request is outside its limits; `reason` is for the caller's own words.
     #[error("{field}: {reason}")]
     Invalid {
@@ -69,6 +69,7 @@ impl HasErrorCode for CoreError {
             }
             Self::SettingsFile { .. } => ErrorCode::StorageError,
             Self::ProfileRunning => ErrorCode::ProfileRunning,
+            Self::ProgramGoesThrough => ErrorCode::RouteInUse,
             Self::EnginePinned | Self::Packages(PackagesError::InUse { .. }) => {
                 ErrorCode::EngineInUse
             }
@@ -84,6 +85,7 @@ impl HasErrorCode for CoreError {
         match self {
             Self::Store(e) => e.reason(),
             Self::Invalid { reason, .. } => Some(reason),
+            Self::ProgramGoesThrough => Some("program_goes_through"),
             Self::Packages(PackagesError::Unknown { .. }) => Some("engine_unknown"),
             Self::Proxy(problem) => Some(match problem {
                 ProxyProblem::Login => "proxy_login",

@@ -64,6 +64,16 @@ pub fn moment(unix_ms: i64, cx: &App) -> SharedString {
     locale.fill(key, &values).into()
 }
 
+/// How far something is, from 0 to 1.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a bar on the screen has a few hundred pixels"
+)]
+pub fn share(done: u64, total: u64) -> f32 {
+    (done as f64 / total.max(1) as f64).min(1.) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

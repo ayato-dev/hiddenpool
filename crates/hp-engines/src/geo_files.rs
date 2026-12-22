@@ -10,11 +10,12 @@ use flate2::read::GzDecoder;
 use hp_domain::clock::format_utc_date;
 use hp_domain::engine::InstallProblem;
 use hp_domain::geo::GeoBaseState;
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use tokio_util::sync::CancellationToken;
 
 use crate::packages::Failure;
-use crate::packages::download::{client, download};
+use crate::packages::download::download;
+use crate::way_out::WayOut;
 
 /// Where the base comes from.
 pub const GEO_SOURCE: &str = "https://download.db-ip.com/free";
@@ -34,7 +35,7 @@ pub struct GeoPaths {
 }
 
 struct Inner {
-    client: Client,
+    way_out: Arc<dyn WayOut>,
     source: String,
     folder: PathBuf,
     downloads: PathBuf,
@@ -61,21 +62,22 @@ impl GeoFiles {
         source: &str,
         folder: PathBuf,
         downloads: PathBuf,
+        way_out: Arc<dyn WayOut>,
         changed: impl Fn() + Send + Sync + 'static,
-    ) -> reqwest::Result<Self> {
+    ) -> Self {
         let state = newest(&folder).map_or(GeoBaseState::Missing, |paths| GeoBaseState::Ready {
             month: paths.month,
         });
-        Ok(Self {
+        Self {
             inner: Arc::new(Inner {
-                client: client()?,
+                way_out,
                 source: source.to_owned(),
                 folder,
                 downloads,
                 state: Mutex::new(state),
                 changed: Box::new(changed),
             }),
-        })
+        }
     }
 
     #[must_use]
@@ -169,7 +171,7 @@ impl GeoFiles {
                 }
             };
             let never = CancellationToken::new();
-            download(&inner.client, url, *size, &part, &never, on_progress).await?;
+            download(&*inner.way_out, url, *size, &part, &never, on_progress).await?;
             before += size;
             let new = new_file(&inner.folder, kind, month);
             tokio::task::spawn_blocking(move || {
@@ -185,7 +187,9 @@ impl GeoFiles {
     }
 
     async fn size(&self, url: &str) -> Result<u64, Failure> {
-        let answer = self.inner.client.head(url).send().await?;
+        let line = self.inner.way_out.open().await?;
+        let answer = line.client.head(url).send().await;
+        let answer = answer.map_err(|error| Failure::from(error).along(&line))?;
         if !answer.status().is_success() {
             return Err(Failure::Refused(answer.status().as_u16()));
         }

@@ -8,7 +8,7 @@ use hp_domain::command::profiles::{GroupList, ProfileList, StageList, TagList, T
 use hp_domain::command::sessions::SessionList;
 use hp_domain::error::CommandError;
 use hp_domain::profile::{Group, ProfileCard, Stage};
-use hp_domain::session::{Session, SessionState};
+use hp_domain::session::{NetworkState, Session, SessionState};
 use hp_domain::{GroupId, ProfileId, StageId};
 
 use crate::ui::core_link::{CoreLink, Turns};
@@ -24,6 +24,7 @@ pub struct Lists {
     pub tags: Vec<TagUse>,
     /// Profiles that are not simply closed.
     pub sessions: Arc<HashMap<ProfileId, SessionState>>,
+    pub networks: Arc<HashMap<ProfileId, NetworkState>>,
 }
 
 impl Lists {
@@ -38,6 +39,11 @@ impl Lists {
     /// What the profile is doing; nothing when it is simply closed.
     pub fn session(&self, id: ProfileId) -> Option<&SessionState> {
         self.sessions.get(&id)
+    }
+
+    /// How the network of an open profile is doing.
+    pub fn network(&self, id: ProfileId) -> Option<&NetworkState> {
+        self.networks.get(&id)
     }
 
     /// Browsers that run or are about to.
@@ -69,7 +75,11 @@ pub struct ProfilesStore {
 /// The lists have changed.
 pub struct Changed;
 
+/// These profiles did not open: the person has to say something about their place first.
+pub struct Asked(pub Vec<ProfileId>);
+
 impl EventEmitter<Changed> for ProfilesStore {}
+impl EventEmitter<Asked> for ProfilesStore {}
 
 impl ProfilesStore {
     pub fn new(core: CoreLink, cx: &mut Context<Self>) -> Self {
@@ -128,9 +138,11 @@ impl ProfilesStore {
     #[cfg(feature = "test-support")]
     pub fn pretend_sessions(&mut self, cx: &mut Context<Self>) {
         use hp_domain::session::LaunchProblem;
+        let question = sample_question();
         let states = [
             SessionState::Running { since: 0 },
             SessionState::Failed(LaunchProblem::NotInstalled),
+            SessionState::Failed(LaunchProblem::Geo(Box::new(question))),
             SessionState::Starting,
             SessionState::Queued,
             SessionState::Closing { stuck: true },
@@ -141,6 +153,18 @@ impl ProfilesStore {
         cards.sort_by_key(|card| (!card.pinned, card.name.to_string()));
         let sessions = cards.iter().map(|card| card.id).zip(states);
         self.lists.sessions = Arc::new(sessions.collect());
+        let network = NetworkState {
+            up: 1_900_000,
+            down: 48_200_000,
+            ..NetworkState::default()
+        };
+        let open = self
+            .lists
+            .sessions
+            .iter()
+            .filter(|(_, state)| **state == SessionState::Running { since: 0 });
+        let networks = open.map(|(id, _)| (*id, network.clone())).collect();
+        self.lists.networks = Arc::new(networks);
         cx.emit(Changed);
         cx.notify();
     }
@@ -149,7 +173,7 @@ impl ProfilesStore {
     pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
         let answer = self.core.call(SessionList {});
         cx.spawn(async move |this, cx| {
-            let sessions = match answer.await {
+            let (sessions, networks) = match answer.await {
                 Ok(sessions) => by_profile(sessions),
                 Err(error) => {
                     tracing::error!(%error, "cannot read which profiles are open");
@@ -158,12 +182,25 @@ impl ProfilesStore {
             };
             let _ = this.update(cx, |this, cx| {
                 this.hear(&sessions, cx);
+                let asked = this.newly_asked(&sessions);
                 this.lists.sessions = sessions;
+                this.lists.networks = networks;
+                if !asked.is_empty() {
+                    cx.emit(Asked(asked));
+                }
                 cx.emit(Changed);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn newly_asked(&self, new: &HashMap<ProfileId, SessionState>) -> Vec<ProfileId> {
+        let is_asked = |state| super::gate::question_of(state).is_some();
+        let asked = new
+            .iter()
+            .filter(|(id, state)| is_asked(Some(*state)) && !is_asked(self.lists.sessions.get(id)));
+        asked.map(|(id, _)| *id).collect()
     }
 
     /// Whoever waits for a profile may look elsewhere.
@@ -184,13 +221,19 @@ impl ProfilesStore {
     }
 }
 
-fn by_profile(sessions: Vec<Session>) -> Arc<HashMap<ProfileId, SessionState>> {
-    let sessions = sessions.into_iter();
-    Arc::new(
-        sessions
-            .map(|session| (session.profile_id, session.state))
-            .collect(),
-    )
+type ByProfile<T> = Arc<HashMap<ProfileId, T>>;
+
+fn by_profile(sessions: Vec<Session>) -> (ByProfile<SessionState>, ByProfile<NetworkState>) {
+    let networks = sessions.iter().filter_map(|session| {
+        let is_open = matches!(session.state, SessionState::Running { .. });
+        let network = session.network.clone().filter(|_| is_open)?;
+        Some((session.profile_id, network))
+    });
+    let networks = Arc::new(networks.collect());
+    let states = sessions
+        .into_iter()
+        .map(|session| (session.profile_id, session.state));
+    (Arc::new(states.collect()), networks)
 }
 
 async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
@@ -206,12 +249,35 @@ async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
     let stages = core.call(StageList {});
     let tags = core.call(TagList {});
     let sessions = core.call(SessionList {});
+    let (sessions, networks) = by_profile(sessions.await?);
     Ok(Lists {
         profiles: Arc::new(profiles.await?.items),
         bin: Arc::new(bin.await?.items),
         groups: Arc::new(groups.await?),
         stages: Arc::new(stages.await?),
         tags: tags.await?,
-        sessions: by_profile(sessions.await?),
+        sessions,
+        networks,
     })
+}
+
+/// A proxy in Berlin and a fingerprint of New York.
+#[cfg(feature = "test-support")]
+fn sample_question() -> hp_domain::session::GeoQuestion {
+    use hp_domain::route::Place;
+    use hp_domain::session::{Difference, GeoQuestion};
+    let difference = |own: &str, wanted: &str| Difference {
+        own: Some(own.to_owned()),
+        wanted: wanted.to_owned(),
+    };
+    GeoQuestion {
+        place: Some(Place {
+            country: "DE".to_owned(),
+            city: Some("Berlin".to_owned()),
+            time_zone: Some("Europe/Berlin".to_owned()),
+            network: None,
+        }),
+        time_zone: Some(difference("America/New_York", "Europe/Berlin")),
+        language: Some(difference("en-US", "de-DE")),
+    }
 }

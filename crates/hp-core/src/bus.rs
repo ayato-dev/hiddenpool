@@ -47,6 +47,7 @@ use crate::routes::RoutesService;
 use crate::run_state::StateFile;
 use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
+use crate::way_out::ProgramWay;
 
 const EVENT_CAPACITY: usize = 4096;
 const CACHE_TTL: Duration = Duration::from_secs(600);
@@ -197,6 +198,7 @@ struct Inner {
     checks: ChecksService,
     places: Places,
     routes: RoutesService,
+    way_out: ProgramWay,
     env: Arc<AppEnv>,
     registry: OperationRegistry,
     shutdown: ShutdownSignal,
@@ -339,19 +341,6 @@ impl Core {
             deps.index.clone(),
             deps.computer,
         );
-        let news = events.clone();
-        let packages = Packages::new(
-            deps.index,
-            deps.env.roots.components.join("engines"),
-            deps.env.roots.data.join("downloads"),
-            move || {
-                // No subscriber is not an error: events are for whoever listens.
-                let _ = news.send(CoreEvent::EnginesChanged);
-            },
-        )
-        .map_err(|e| CoreError::Downloads(e.to_string()))?;
-        let leftovers = packages.clone();
-        tokio::task::spawn_blocking(move || leftovers.tidy());
         let state = Arc::new(StateFile::open(&deps.env.roots.data));
         let sid = hp_platform::instance::current_user_sid()?;
         let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
@@ -364,16 +353,30 @@ impl Core {
             Arc::clone(&state),
             events.clone(),
         );
+        let way_out = ProgramWay::new(deps.settings.clone(), network.clone());
+        let news = events.clone();
+        let packages = Packages::new(
+            deps.index,
+            deps.env.roots.components.join("engines"),
+            deps.env.roots.data.join("downloads"),
+            Arc::new(way_out.clone()),
+            move || {
+                // No subscriber is not an error: events are for whoever listens.
+                let _ = news.send(CoreEvent::EnginesChanged);
+            },
+        );
+        let leftovers = packages.clone();
+        tokio::task::spawn_blocking(move || leftovers.tidy());
         let news = events.clone();
         let files = GeoFiles::from_source(
             &deps.geo_source,
             deps.env.roots.data.join("geo"),
             deps.env.roots.data.join("downloads"),
+            Arc::new(way_out.clone()),
             move || {
                 let _ = news.send(CoreEvent::RoutesChanged);
             },
-        )
-        .map_err(|e| CoreError::Downloads(e.to_string()))?;
+        );
         let places = Places::new(files, Arc::clone(&deps.clock));
         let checks = ChecksService::new(
             deps.store.clone(),
@@ -405,6 +408,7 @@ impl Core {
                 checks,
                 places,
                 routes,
+                way_out,
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -643,7 +647,14 @@ impl Core {
                 self.change_routes(updated).await
             }
             Command::RouteDelete(request) => {
-                let deleted = self.change_routes(counted(routes.delete(request))).await?;
+                let deleted = async {
+                    let used = self.inner.settings.view().await.db.network_app_route;
+                    if used.is_some_and(|used| request.route_ids.contains(&used)) {
+                        return Err(CoreError::ProgramGoesThrough);
+                    }
+                    routes.delete(request).await
+                };
+                let deleted = self.change_routes(counted(deleted)).await?;
                 // Their profiles may go another way now.
                 self.publish_profiles();
                 Ok(deleted)
@@ -829,9 +840,12 @@ impl Core {
     }
 
     async fn settings_set(&self, request: SettingsGeneralSet) -> Result<Reply, CommandError> {
-        let before = self.inner.settings.view().await.revision;
+        let before = self.inner.settings.view().await;
         match self.inner.settings.set(request).await {
             Ok(view) => {
+                if view.db.network_app_route != before.db.network_app_route {
+                    self.inner.way_out.leave();
+                }
                 self.publish(CoreEvent::SettingsChanged {
                     revision: view.revision,
                 });
@@ -841,7 +855,7 @@ impl Core {
                 // One half may have been saved before the other failed: subscribers still
                 // have to learn about the change that happened.
                 let after = self.inner.settings.view().await.revision;
-                if after != before {
+                if after != before.revision {
                     self.publish(CoreEvent::SettingsChanged { revision: after });
                 }
                 Err(command_error(&e))

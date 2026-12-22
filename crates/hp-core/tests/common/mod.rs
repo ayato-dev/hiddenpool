@@ -50,6 +50,18 @@ pub async fn core_in(dir: TempDir, hooks: TestHooks) -> TestCore {
 }
 
 pub async fn core_with(dir: TempDir, env: AppEnv, hooks: TestHooks) -> TestCore {
+    // Nobody answers there: a test never goes to the internet.
+    start(dir, env, hooks, "http://127.0.0.1:1").await
+}
+
+/// A core that gets the base of addresses from `source`.
+pub async fn core_with_places(source: &str) -> TestCore {
+    let dir = tempfile::tempdir().unwrap();
+    let env = portable_env(dir.path());
+    start(dir, env, TestHooks::default(), source).await
+}
+
+async fn start(dir: TempDir, env: AppEnv, hooks: TestHooks, places: &str) -> TestCore {
     let clock = Arc::new(SystemClock);
     let store = Store::open(dir.path(), clock.clone()).await.unwrap();
     let settings = SettingsService::new(
@@ -68,8 +80,7 @@ pub async fn core_with(dir: TempDir, env: AppEnv, hooks: TestHooks) -> TestCore 
         computer,
         Arc::new(MemoryKeychain::default()),
     )
-    // Nobody answers there: a test never goes to the internet.
-    .with_geo_source("http://127.0.0.1:1")
+    .with_geo_source(places)
     .with_hooks(hooks);
     let core = Core::start(deps).unwrap();
     TestCore { core, dir, store }

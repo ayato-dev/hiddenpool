@@ -718,10 +718,7 @@ impl Core {
                 let deleted = extensions.delete(request.extension_ids);
                 self.change(async { deleted.await.map(|()| Ack {}) }).await
             }
-            Command::ExtensionCheckUpdates(_) => {
-                extensions.check_updates();
-                done(&Ack {})
-            }
+            Command::ExtensionCheckUpdates(_) => answer(extensions.check_updates()).await,
             Command::ExtensionAcceptUpdate(request) => {
                 answer(extensions.accept_update(request.extension_id)).await
             }

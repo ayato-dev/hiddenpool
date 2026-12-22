@@ -9,6 +9,7 @@ mod common;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -41,6 +42,7 @@ async fn refused(core: &TestCore, name: &str, params: Value) -> String {
 struct Shelf {
     address: String,
     answers: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    is_broken: Arc<AtomicBool>,
 }
 
 impl Shelf {
@@ -48,7 +50,8 @@ impl Shelf {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let answers: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
-        let shelf = Arc::clone(&answers);
+        let is_broken = Arc::<AtomicBool>::default();
+        let (shelf, broken) = (Arc::clone(&answers), Arc::clone(&is_broken));
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = vec![0; 8192];
@@ -60,7 +63,9 @@ impl Shelf {
                     let found = shelf.iter().find(|(part, _)| path.contains(part.as_str()));
                     found.map(|(_, answer)| answer.clone())
                 };
-                let status = if answer.is_some() {
+                let status = if broken.load(Ordering::Relaxed) {
+                    "503 Service Unavailable"
+                } else if answer.is_some() {
                     "200 OK"
                 } else {
                     "404 Not Found"
@@ -74,7 +79,11 @@ impl Shelf {
                 let _ = stream.shutdown().await;
             }
         });
-        Self { address, answers }
+        Self {
+            address,
+            answers,
+            is_broken,
+        }
     }
 
     fn stores(&self) -> Stores {
@@ -107,13 +116,7 @@ impl Shelf {
 }
 
 async fn library(core: &TestCore) -> Value {
-    loop {
-        let list = ask(core, "extension_list", json!({})).await;
-        if list["is_checking"] == false {
-            return list;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    ask(core, "extension_list", json!({})).await
 }
 
 /// A profile of this browser that has these extensions.
@@ -143,13 +146,15 @@ async fn an_addon_of_firefox_is_added_and_brought_up_to_date() {
 
     // A version without new wishes is simply there.
     shelf.put_addon("1.1", &json!(["storage"]));
-    ask(&core, "extension_check_updates", json!({})).await;
+    let updates = ask(&core, "extension_check_updates", json!({})).await;
+    assert_eq!(updates, json!({ "updated": 1, "waiting": 0 }));
     let list = library(&core).await;
     assert_eq!(list["extensions"][0]["version"], "1.1", "{list}");
 
     // One that wants more waits for a word.
     shelf.put_addon("2.0", &json!(["storage", "cookies"]));
-    ask(&core, "extension_check_updates", json!({})).await;
+    let updates = ask(&core, "extension_check_updates", json!({})).await;
+    assert_eq!(updates, json!({ "updated": 0, "waiting": 1 }));
     let waits = library(&core).await["extensions"][0].take();
     assert_eq!(waits["version"], "1.1");
     let wants = json!({ "version": "2.0", "wants": { "permissions": ["cookies"], "sites": [] } });
@@ -160,6 +165,14 @@ async fn an_addon_of_firefox_is_added_and_brought_up_to_date() {
         (&accepted["version"], accepted.get("waiting")),
         (&json!("2.0"), None)
     );
+
+    // A store in trouble says nothing about its extensions, and the person hears of it.
+    shelf.is_broken.store(true, Ordering::Relaxed);
+    let answer = refused(&core, "extension_check_updates", json!({})).await;
+    assert!(answer.contains("extension_network"), "{answer}");
+    let same = library(&core).await["extensions"][0].take();
+    assert_eq!(same.get("problem"), None);
+    shelf.is_broken.store(false, Ordering::Relaxed);
 
     // One that could lead the browser past its proxy never comes.
     shelf.put_addon("3.0", &json!(["proxy"]));

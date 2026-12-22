@@ -100,6 +100,9 @@ impl crate::command::CommandName {
             | Self::AppAutostartGet
             | Self::AppAutostartSet
             | Self::AppQuit
+            | Self::BackupList
+            | Self::BackupMake
+            | Self::UpdateStatus
             | Self::VaultReset => None,
             // Whoever has the cookies is signed in where the profile is.
             Self::ProfilePurge | Self::TrashEmpty | Self::CookieExport => {

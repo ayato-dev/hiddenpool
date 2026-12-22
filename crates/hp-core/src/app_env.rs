@@ -15,6 +15,11 @@ use hp_platform::paths::{AppMode, DataRoots};
 /// The name of our entry among the programs that start with Windows.
 const AUTOSTART_NAME: &str = "HiddenPool";
 
+/// The program is leaving this computer: Windows must not look for it any more.
+pub fn forget_autostart() -> Result<(), PlatformError> {
+    hp_platform::autostart::write(AUTOSTART_NAME, None)
+}
+
 #[derive(Debug, Clone)]
 pub struct AppEnv {
     pub exe: PathBuf,

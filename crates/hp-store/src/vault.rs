@@ -129,6 +129,15 @@ pub struct Vault {
     key: Arc<Mutex<Option<Arc<VaultKey>>>>,
 }
 
+fn entry(instance: &str, version: i64) -> String {
+    format!("HiddenPool vault-dek-{instance}-v{version}")
+}
+
+/// Takes the key of the secrets out of the system, together with the data they belong to.
+pub fn forget_key(keychain: &dyn Keychain, instance: &str) -> Result<(), StoreError> {
+    Ok(keychain.remove(&entry(instance, FIRST_VERSION))?)
+}
+
 impl Vault {
     #[must_use]
     pub fn new(store: Store, keychain: Arc<dyn Keychain>, instance: &str) -> Self {
@@ -141,7 +150,7 @@ impl Vault {
     }
 
     fn entry(&self, version: i64) -> String {
-        format!("HiddenPool vault-dek-{}-v{version}", self.instance)
+        entry(&self.instance, version)
     }
 
     /// The key; a new one when there has never been a secret.

@@ -23,6 +23,7 @@ pub mod session;
 pub mod settings;
 pub mod subscription;
 pub mod text;
+pub mod update;
 
 pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};

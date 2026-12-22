@@ -47,6 +47,9 @@ use super::system::{
     OperationCancel, OperationGet, StorageUsage, SystemReport, SystemSnapshot, SystemStatus,
 };
 use super::transfer::{ProfileExport, ProfileImport, ProfileImportLook};
+use super::upkeep::{
+    BackupList, BackupMake, BackupRestore, UpdateCancel, UpdateCheck, UpdateInstall, UpdateStatus,
+};
 use super::{Caller, CommandMeta, Request};
 use crate::error::{CommandError, ErrorCode};
 
@@ -146,6 +149,13 @@ commands! {
     AppAutostartGet(AppAutostartGet),
     AppAutostartSet(AppAutostartSet),
     AppQuit(AppQuit),
+    BackupList(BackupList),
+    BackupMake(BackupMake),
+    BackupRestore(BackupRestore),
+    UpdateStatus(UpdateStatus),
+    UpdateCheck(UpdateCheck),
+    UpdateInstall(UpdateInstall),
+    UpdateCancel(UpdateCancel),
     AgentList(AgentList),
     AgentCreate(AgentCreate),
     AgentUpdate(AgentUpdate),

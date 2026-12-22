@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
-  <img alt="Окно HiddenPool со списком профилей" src="docs/images/light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.ru.png">
+  <img alt="Окно HiddenPool со списком профилей" src="docs/images/light.ru.png">
 </picture>
 
 # HiddenPool

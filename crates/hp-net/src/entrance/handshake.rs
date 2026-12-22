@@ -51,6 +51,7 @@ impl From<NetProblem> for Reply {
             | NetProblem::SpeaksHttp
             | NetProblem::SpeaksSocks5
             | NetProblem::Nonsense
+            | NetProblem::UnknownKind
             | NetProblem::HungUp
             | NetProblem::Unreachable => Self::Failed,
         }

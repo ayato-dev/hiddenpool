@@ -223,6 +223,8 @@ pub enum NetProblem {
     SpeaksSocks5,
     #[error("the answer of the proxy makes no sense")]
     Nonsense,
+    #[error("the server is neither a SOCKS5 nor an HTTP proxy")]
+    UnknownKind,
     #[error("the proxy closed the connection")]
     HungUp,
     #[error("the proxy could not reach the site")]
@@ -237,6 +239,22 @@ pub enum NetProblem {
     NoNetwork,
     #[error("the destination is not allowed")]
     Forbidden,
+}
+
+impl NetProblem {
+    /// Whether the proxy is to blame and not the site behind it.
+    #[must_use]
+    pub fn is_about_the_proxy(self) -> bool {
+        !matches!(
+            self,
+            Self::Unreachable
+                | Self::SiteRefused
+                | Self::SiteSilent
+                | Self::SiteNotFound
+                | Self::NoNetwork
+                | Self::Forbidden
+        )
+    }
 }
 
 /// A problem and the proxy it happened at, counted from zero.

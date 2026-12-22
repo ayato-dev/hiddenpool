@@ -1,0 +1,241 @@
+//! Checks a route by the same way the connections of profiles go (03 §8).
+
+mod http;
+mod stun;
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use futures::future::join_all;
+use hp_domain::host::Host;
+use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem};
+use tokio::time::{Instant, timeout};
+
+use crate::{Route, Target};
+
+const V4_ANSWERS: Duration = Duration::from_secs(8);
+const V6_ANSWERS: Duration = Duration::from_secs(5);
+const PING_ANSWERS: Duration = Duration::from_secs(10);
+/// The answer of a service: an address and perhaps a line break.
+const ADDRESS_LENGTH: usize = 64;
+
+/// A page to ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub secure: bool,
+    pub target: Target,
+    pub path: String,
+}
+
+/// The services a check asks. They know nothing of each other.
+#[derive(Debug, Clone)]
+pub struct Probes {
+    /// Each answers with the IPv4 address it sees.
+    pub v4: Vec<Page>,
+    /// Asked when too few of the others have answered.
+    pub v4_spare: Page,
+    /// Reachable only by IPv6.
+    pub v6: Vec<Page>,
+    /// Answers with nothing, as fast as it can.
+    pub ping: Page,
+    pub stun: Vec<Target>,
+}
+
+fn target(host: &str, port: u16) -> Target {
+    Target {
+        host: Host::Name(host.to_owned()),
+        port,
+    }
+}
+
+fn page(host: &str, path: &str) -> Page {
+    Page {
+        secure: true,
+        target: target(host, 443),
+        path: path.to_owned(),
+    }
+}
+
+impl Default for Probes {
+    fn default() -> Self {
+        Self {
+            v4: vec![
+                page("api.ipify.org", "/"),
+                page("checkip.amazonaws.com", "/"),
+                page("ipv4.icanhazip.com", "/"),
+            ],
+            v4_spare: page("v4.ident.me", "/"),
+            v6: vec![page("api6.ipify.org", "/"), page("ipv6.icanhazip.com", "/")],
+            ping: Page {
+                secure: false,
+                target: target("cp.cloudflare.com", 80),
+                path: "/generate_204".to_owned(),
+            },
+            stun: vec![
+                target("stun.l.google.com", 19302),
+                target("stun.cloudflare.com", 3478),
+            ],
+        }
+    }
+}
+
+/// How thorough a check is.
+#[derive(Debug, Clone, Copy)]
+pub struct Depth {
+    pub limit: Duration,
+    pub pings: usize,
+}
+
+impl Depth {
+    /// While a person waits for a browser.
+    pub const LAUNCH: Self = Self {
+        limit: Duration::from_secs(15),
+        pings: 1,
+    };
+    /// While a person waits for the check itself.
+    pub const FULL: Self = Self {
+        limit: Duration::from_secs(30),
+        pings: 3,
+    };
+}
+
+/// Everything about the route but the place: only the application has the base.
+pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) -> CheckReport {
+    let trouble = Mutex::new(None);
+    let asker = Asker {
+        route,
+        trouble: &trouble,
+    };
+    let nothing = (Exit::Unknown { answers: 0 }, None, None, DatagramCheck::No);
+    let (exit, ipv6, latency_ms, mapped) = {
+        let parts = async {
+            tokio::join!(
+                asker.exit(probes),
+                asker.ipv6(&probes.v6),
+                asker.latency(&probes.ping, depth.pings),
+                datagrams(route, &probes.stun),
+            )
+        };
+        timeout(depth.limit, parts).await.unwrap_or(nothing)
+    };
+    let datagrams = match (mapped, &exit) {
+        (DatagramCheck::OtherAddress { ip }, Exit::Known { ip: seen })
+            if ip == *seen || ipv6.is_some_and(|six| ip == six) =>
+        {
+            DatagramCheck::Yes
+        }
+        (mapped, _) => mapped,
+    };
+    let trouble = trouble.into_inner().unwrap_or_default();
+    CheckReport {
+        checked_at: now_ms,
+        // A site that does not answer is no news about a way that works.
+        problem: trouble.filter(|_| matches!(exit, Exit::Unknown { .. })),
+        exit,
+        ipv6,
+        latency_ms,
+        datagrams,
+        place: None,
+    }
+}
+
+struct Asker<'a> {
+    route: &'a Route,
+    /// The first thing that went wrong on the way.
+    trouble: &'a Mutex<Option<HopProblem>>,
+}
+
+impl Asker<'_> {
+    async fn ask(&self, page: &Page, patience: Duration) -> Option<Vec<u8>> {
+        match timeout(patience, http::get(self.route, page, ADDRESS_LENGTH)).await {
+            Ok(Ok(answer)) => Some(answer.body),
+            Ok(Err(problem)) => {
+                self.note(problem);
+                None
+            }
+            Err(_) => {
+                let problem = NetProblem::SiteSilent;
+                self.note(HopProblem { hop: 0, problem });
+                None
+            }
+        }
+    }
+
+    fn note(&self, problem: HopProblem) {
+        if let Ok(mut trouble) = self.trouble.lock() {
+            // What a proxy does wrong matters more than a silent site.
+            if trouble.is_none_or(|kept: HopProblem| !kept.problem.is_about_the_proxy()) {
+                *trouble = Some(problem);
+            }
+        }
+    }
+
+    async fn address<A: std::str::FromStr>(&self, page: &Page, patience: Duration) -> Option<A> {
+        let body = self.ask(page, patience).await?;
+        std::str::from_utf8(&body).ok()?.trim().parse().ok()
+    }
+
+    async fn exit(&self, probes: &Probes) -> Exit {
+        let ask = |page| self.address::<std::net::Ipv4Addr>(page, V4_ANSWERS);
+        let answers = join_all(probes.v4.iter().map(ask)).await;
+        let mut seen: Vec<IpAddr> = answers.into_iter().flatten().map(IpAddr::V4).collect();
+        if seen.len() < 2 {
+            seen.extend(ask(&probes.v4_spare).await.map(IpAddr::V4));
+        }
+        let mut times = HashMap::new();
+        for ip in &seen {
+            *times.entry(*ip).or_insert(0) += 1;
+        }
+        match times.into_iter().max_by_key(|(_, times)| *times) {
+            Some((ip, 2..)) => Exit::Known { ip },
+            _ if seen.len() >= 2 => Exit::Changing { ips: seen },
+            _ => Exit::Unknown {
+                answers: u8::try_from(seen.len()).unwrap_or(u8::MAX),
+            },
+        }
+    }
+
+    async fn ipv6(&self, pages: &[Page]) -> Option<Ipv6Addr> {
+        // A silent IPv6 is no trouble: most proxies have none.
+        let quiet = Mutex::new(None);
+        let asker = Asker {
+            route: self.route,
+            trouble: &quiet,
+        };
+        let ask = |page| asker.address::<Ipv6Addr>(page, V6_ANSWERS);
+        join_all(pages.iter().map(ask))
+            .await
+            .into_iter()
+            .flatten()
+            .next()
+    }
+
+    async fn latency(&self, page: &Page, times: usize) -> Option<u32> {
+        let mut samples = Vec::new();
+        for _ in 0..times {
+            let started = Instant::now();
+            let asked = timeout(PING_ANSWERS, http::get(self.route, page, ADDRESS_LENGTH)).await;
+            let Ok(Ok(answer)) = asked else { break };
+            let took = answer.first_byte.duration_since(started);
+            samples.push(u32::try_from(took.as_millis()).unwrap_or(u32::MAX));
+        }
+        samples.sort_unstable();
+        samples.get(samples.len() / 2).copied()
+    }
+}
+
+/// The address the first server to answer has seen, or that none did.
+async fn datagrams(route: &Route, servers: &[Target]) -> DatagramCheck {
+    if !route.carries_datagrams() {
+        return DatagramCheck::NotSupported;
+    }
+    let asked = servers
+        .iter()
+        .map(|server| Box::pin(stun::ask(route, server)));
+    match futures::future::select_ok(asked).await {
+        Ok((ip, _)) => DatagramCheck::OtherAddress { ip },
+        Err(_) => DatagramCheck::No,
+    }
+}

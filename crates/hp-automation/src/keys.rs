@@ -109,13 +109,11 @@ impl Key {
 
     /// `Enter`, `ArrowDown`, `F5`.
     fn named(name: &str) -> Option<Self> {
-        let number = match NAMED.iter().find(|key| key.1 == name) {
-            Some((number, _)) => *number,
-            None => {
-                let place: u16 = name.strip_prefix('F')?.parse().ok()?;
-                (1..=12).contains(&place).then_some(111 + place)?
-            }
-        };
+        let known = NAMED.iter().find(|key| key.1 == name).map(|key| key.0);
+        let number = known.or_else(|| {
+            let place: u16 = name.strip_prefix('F')?.parse().ok()?;
+            (1..=12).contains(&place).then_some(111 + place)
+        })?;
         Some(Self {
             name: name.to_owned(),
             code: name.to_owned(),

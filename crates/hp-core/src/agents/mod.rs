@@ -118,7 +118,9 @@ impl AgentsService {
     /// Opens or closes the door, as the settings say.
     pub async fn follow(&self, settings: &Settings) {
         let port = settings.mcp_port;
-        self.state().1 = port;
+        if std::mem::replace(&mut self.state().1, port) != port {
+            self.tell();
+        }
         let mut open = self.inner.open.lock().await;
         let is_right = match &*open {
             // One that did not get its port tries again.
@@ -287,9 +289,16 @@ impl AgentsService {
             return Err(refused(ONLY_LOOK));
         }
         let core = self.core().ok_or_else(|| refused(STOPPED))?;
+        let closes = matches!(command, Command::ProfileStop(_));
+        // Whatever they have not saved there would be lost.
+        let need = if closes && core.is_with_person(&call.profile_ids) {
+            need.max(Need::Consent)
+        } else {
+            need
+        };
         let caller = Caller::Mcp {
-            token_id: agent.id.to_string(),
-            client_name: agent.name.to_string(),
+            agent_id: agent.id,
+            name: agent.name.to_string(),
         };
         let is_free = match need {
             Need::Look | Need::Work => true,

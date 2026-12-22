@@ -48,7 +48,7 @@ impl<W: Write> Browser<'_, W> {
         self.answers.write_all(&bytes).ok()
     }
 
-    fn tell(&mut self, page: Option<usize>, method: &str, params: Value) -> Option<()> {
+    fn tell(&mut self, page: Option<usize>, method: &str, params: &Value) -> Option<()> {
         let mut event = json!({ "method": method, "params": params });
         if let Some(page) = page {
             event["sessionId"] = json!(format!("session-{page}"));
@@ -68,16 +68,16 @@ impl<W: Write> Browser<'_, W> {
             typed: String::new(),
         });
         let about = json!({ "targetInfo": self.about(page) });
-        self.tell(None, "Target.targetCreated", about)?;
+        self.tell(None, "Target.targetCreated", &about)?;
         Some(page)
     }
 
     fn arrive(&mut self, page: usize) -> Option<()> {
         let address = self.pages[page].address.clone();
         let frame = json!({ "frame": { "id": format!("page-{page}"), "url": address } });
-        self.tell(Some(page), "Page.frameNavigated", frame)?;
-        self.tell(Some(page), "Page.domContentEventFired", json!({}))?;
-        self.tell(Some(page), "Page.loadEventFired", json!({}))
+        self.tell(Some(page), "Page.frameNavigated", &frame)?;
+        self.tell(Some(page), "Page.domContentEventFired", &json!({}))?;
+        self.tell(Some(page), "Page.loadEventFired", &json!({}))
     }
 
     fn answer(&mut self, method: &str, params: &Value, session: Option<&str>) -> Option<Value> {
@@ -99,12 +99,12 @@ impl<W: Write> Browser<'_, W> {
             "Target.attachToTarget" => {
                 let session = format!("session-{}", target?);
                 let about = json!({ "sessionId": session, "targetInfo": self.about(target?) });
-                self.tell(None, "Target.attachedToTarget", about)?;
+                self.tell(None, "Target.attachedToTarget", &about)?;
                 json!({ "sessionId": session })
             }
             "Target.closeTarget" => {
                 let session = json!({ "sessionId": format!("session-{}", target?) });
-                self.tell(None, "Target.detachedFromTarget", session)?;
+                self.tell(None, "Target.detachedFromTarget", &session)?;
                 json!({ "success": true })
             }
             "Page.getFrameTree" => {
@@ -118,7 +118,7 @@ impl<W: Write> Browser<'_, W> {
                     .clone_into(&mut self.pages[page].address);
                 if self.pages[page].address.contains("page.invalid") {
                     let request = json!({ "requestId": "1" });
-                    self.tell(Some(page), "Fetch.requestPaused", request)?;
+                    self.tell(Some(page), "Fetch.requestPaused", &request)?;
                 } else {
                     self.arrive(page)?;
                 }

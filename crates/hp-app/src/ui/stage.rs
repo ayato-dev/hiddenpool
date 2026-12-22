@@ -254,7 +254,6 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
                 screen.pretend_paste(pasted, window, cx);
             });
         }
-        Scene::AgentDetails => press(&["home", "enter"], window, cx),
         Scene::AgentAdd | Scene::AgentConnect | Scene::AgentsJournal => {
             agents(scene, window, cx);
         }
@@ -283,7 +282,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
                 super::extensions::give(super::extensions::Gift::Extension(id), window, cx);
             }
         }
-        Scene::ServerDetails => press(&["home", "enter"], window, cx),
+        Scene::ServerDetails | Scene::AgentDetails => press(&["home", "enter"], window, cx),
         Scene::Subscriptions => {
             on_proxies(window, cx, |screen, _, cx| screen.show_subscriptions(cx));
         }

@@ -21,6 +21,10 @@ pub struct Frame {
 }
 
 /// The keys that change what others do.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four keys, each up or down by itself"
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Modifiers {
     pub alt: bool,

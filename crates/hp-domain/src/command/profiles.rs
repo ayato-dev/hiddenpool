@@ -79,6 +79,7 @@ pub struct ProfileCreate {
     pub name: ProfileName,
     #[serde(default = "one")]
     pub count: u32,
+    /// `aliasmode`, with Chromium inside, or `camoucat`, with Firefox.
     pub engine: EngineId,
     /// Without it: the recommended version.
     #[serde(default)]

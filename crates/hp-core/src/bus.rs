@@ -322,9 +322,8 @@ fn gate(
     let may_proceed = match caller {
         // The interface confirms before it calls; the core does not ask twice.
         Caller::Ui | Caller::System => true,
-        Caller::Cli => confirmed,
         // Whoever lets agents in has asked the person already (`AgentsService`).
-        Caller::Mcp { .. } => confirmed,
+        Caller::Cli | Caller::Mcp { .. } => confirmed,
     };
     if meta.dangerous && !may_proceed {
         return Err(CommandError::new(
@@ -408,6 +407,32 @@ fn caller_label(caller: &Caller) -> &'static str {
     }
 }
 
+/// What is brought from the network into a folder of the components. Leftovers of the last time
+/// are tidied away.
+fn packages_in(
+    env: &AppEnv,
+    index: EngineIndex,
+    folder: &str,
+    way_out: &ProgramWay,
+    events: &broadcast::Sender<CoreEvent>,
+    news: CoreEvent,
+) -> Packages {
+    let events = events.clone();
+    let packages = Packages::new(
+        index,
+        env.roots.components.join(folder),
+        env.roots.data.join("downloads"),
+        Arc::new(way_out.clone()),
+        move || {
+            // No subscriber is not an error: events are for whoever listens.
+            let _ = events.send(news.clone());
+        },
+    );
+    let leftovers = packages.clone();
+    tokio::task::spawn_blocking(move || leftovers.tidy());
+    packages
+}
+
 impl Core {
     /// Needs a running tokio runtime.
     pub fn start(deps: CoreDeps) -> Result<Self, CoreError> {
@@ -449,30 +474,12 @@ impl Core {
             events.clone(),
         );
         let way_out = ProgramWay::new(deps.settings.clone(), network.clone());
-        let news = events.clone();
-        let packages = Packages::new(
-            deps.index,
-            deps.env.roots.components.join("engines"),
-            deps.env.roots.data.join("downloads"),
-            Arc::new(way_out.clone()),
-            move || {
-                // No subscriber is not an error: events are for whoever listens.
-                let _ = news.send(CoreEvent::EnginesChanged);
-            },
-        );
-        let news = events.clone();
-        let tools = Packages::new(
-            EngineIndex::parse(&deps.tools)?,
-            deps.env.roots.components.join("tools"),
-            deps.env.roots.data.join("downloads"),
-            Arc::new(way_out.clone()),
-            move || {
-                let _ = news.send(CoreEvent::RoutesChanged);
-            },
-        );
-        for leftovers in [packages.clone(), tools.clone()] {
-            tokio::task::spawn_blocking(move || leftovers.tidy());
-        }
+        let bring = |index, folder: &str, news: CoreEvent| {
+            packages_in(&deps.env, index, folder, &way_out, &events, news)
+        };
+        let packages = bring(deps.index, "engines", CoreEvent::EnginesChanged);
+        let index = EngineIndex::parse(&deps.tools)?;
+        let tools = bring(index, "tools", CoreEvent::RoutesChanged);
         let tools = ToolsService::new(tools);
         network.use_tools(tools.clone());
         let news = events.clone();
@@ -1309,9 +1316,12 @@ impl Core {
         task.pages.site(&task.worker, tab)
     }
 
+    pub(crate) fn is_with_person(&self, ids: &[hp_domain::ProfileId]) -> bool {
+        self.inner.sessions.with_person(ids)
+    }
+
     pub(crate) fn dismiss_agents(&self, agent: Option<AgentId>) {
-        let key = agent.map(|agent| agent.to_string());
-        self.inner.sessions.dismiss_agents(key.as_deref());
+        self.inner.sessions.dismiss_agents(agent);
     }
 
     pub(crate) fn publish(&self, event: CoreEvent) {
@@ -1365,8 +1375,8 @@ mod tests {
 
     fn mcp() -> Caller {
         Caller::Mcp {
-            token_id: "t".to_owned(),
-            client_name: "c".to_owned(),
+            agent_id: AgentId::new(),
+            name: "c".to_owned(),
         }
     }
 

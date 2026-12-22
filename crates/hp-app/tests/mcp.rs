@@ -48,6 +48,10 @@ async fn let_in(data: &Path) {
     store.close().await.unwrap();
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "it stands for the program of somebody else, which starts the helper by itself"
+)]
 fn helper(data: &Path, key: &str) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_hiddenpool-console"));
     command

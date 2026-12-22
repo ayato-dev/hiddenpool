@@ -439,7 +439,7 @@ impl Details {
 
     /// Whether agents can reach the pages of a profile the person opens. Those who have no
     /// agents are not asked.
-    fn lets_in(&self, card: &ProfileCard, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn lets_in(card: &ProfileCard, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let has_agents = !Ui::global(cx).agents.read(cx).list().agents.is_empty();
         if !has_agents && card.launch_mode == LaunchMode::Normal {
             return None;
@@ -605,7 +605,7 @@ impl Render for Details {
                 FormRow::new(i18n::text("section.extensions", cx))
                     .child(Self::extensions_cell(&card, cx)),
             )
-            .children(self.lets_in(&card, cx))
+            .children(Self::lets_in(&card, cx))
             .child(self.fingerprint.clone())
             .child(
                 FormRow::new(i18n::text("profiles.created", cx))

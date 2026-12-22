@@ -16,7 +16,7 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 use super::programs::Program;
 use crate::ui::{Ui, i18n};
 
-pub fn show(new: NewKey, window: &mut Window, cx: &mut App) {
+pub fn show(new: &NewKey, window: &mut Window, cx: &mut App) {
     let name = new.agent.name.to_string();
     let door = Ui::global(cx).agents.read(cx).list();
     let recipe = Rc::new(Program::of(&name).recipe(door, &new.key));
@@ -90,6 +90,6 @@ pub fn pretend_new_key(window: &mut Window, cx: &mut App) {
         .cloned();
     if let Some(agent) = agent {
         let key = format!("hpmcp_{}", "Xk7Qp2Lm9".repeat(5));
-        show(NewKey { agent, key }, window, cx);
+        show(&NewKey { agent, key }, window, cx);
     }
 }

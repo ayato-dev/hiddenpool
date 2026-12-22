@@ -99,7 +99,7 @@ async fn a_word_for_always_can_be_taken_back() {
         profile_id: None,
     };
     let allowed = agents.get(claude.id).await.unwrap().allowed;
-    assert_eq!(allowed, [everywhere.clone()]);
+    assert_eq!(allowed, std::slice::from_ref(&everywhere));
     let card = agents
         .update(claude.id, None, None, Some(everywhere))
         .await

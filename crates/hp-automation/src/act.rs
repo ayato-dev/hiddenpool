@@ -327,7 +327,10 @@ impl Tab {
             sleep(SCROLLS_IN).await;
         }
         let spot = self.spot(found).await?;
-        Err(DriveError::Hidden(spot.named().to_string()))
+        match (spot.area, spot.away) {
+            (Some(area), None) => Ok((spot, area)),
+            _ => Err(DriveError::Hidden(spot.named().to_string())),
+        }
     }
 
     /// Turns the wheel notch by notch.

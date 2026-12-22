@@ -11,18 +11,18 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{TestCore, test_core, ui_env};
-use hp_domain::RouteId;
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::id::RequestId;
 use hp_domain::profile::EngineId;
+use hp_domain::{AgentId, RouteId};
 use hp_engines::Packages;
 use serde_json::{Value, json};
 
 fn agent(name: &str) -> Caller {
     Caller::Mcp {
-        token_id: format!("token of {name}"),
-        client_name: name.to_owned(),
+        agent_id: AgentId::new(),
+        name: name.to_owned(),
     }
 }
 
@@ -278,4 +278,27 @@ async fn a_profile_opened_by_a_person_is_theirs() {
     send(&core, &agent("Claude"), "page_snapshot", on)
         .await
         .unwrap();
+}
+
+/// A browser with a channel ends with the program, so it is closed as a person would do it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_managed_browser_is_closed_before_the_program_ends() {
+    let (core, id) = with_profile().await;
+    let keep = json!({ "file": { "app": { "keep_browsers_on_exit": true } } });
+    ask(&core, "settings_general_set", keep).await;
+    launch(&core, &agent("Claude"), &id).await;
+    let quit = Envelope {
+        request_id: RequestId::new(),
+        caller: Caller::Ui,
+        command: Command::from_json("app_quit", json!({}), &Caller::Ui).unwrap(),
+        confirmed: true,
+    };
+    core.dispatch(quit).await.unwrap();
+    let ends = core.shutdown_signal().wait();
+    tokio::time::timeout(Duration::from_secs(20), ends)
+        .await
+        .unwrap();
+    let state = std::fs::read(core.dir.path().join("run/state.json")).unwrap();
+    let state: Value = serde_json::from_slice(&state).unwrap();
+    assert_eq!(state["sessions"], json!([]), "it is left to the next start");
 }

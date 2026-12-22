@@ -58,6 +58,8 @@ fn cell(action: Action, cx: &App) -> impl IntoElement {
         .child(action)
 }
 
+type Press = Box<dyn Fn(&mut Window, &mut App)>;
+
 fn question(ask: &Ask, more: usize, cx: &App) -> Banner {
     let (id, shown) = (ask.id, ask.clone());
     let mut text = format!(
@@ -69,25 +71,21 @@ fn question(ask: &Ask, more: usize, cx: &App) -> Banner {
         let more = i18n::text_with("agents.more_asks", "more", &i18n::number(more, cx), cx);
         text = format!("{text} ({more})");
     }
-    let button = |id, key: &str, look, run: Box<dyn Fn(&mut Window, &mut App)>| {
-        Action::new(id, i18n::text(key, cx), look, run)
-    };
+    let button =
+        |id, key: &str, run: Press| Action::new(id, i18n::text(key, cx), ActionLook::Quiet, run);
     let details = button(
         "ask-details",
         "agents.details",
-        ActionLook::Quiet,
         Box::new(move |window, cx| show(shown.clone(), window, cx)),
     );
     let no = button(
         "ask-no",
         "agents.no",
-        ActionLook::Quiet,
         Box::new(move |_, cx| answer(id, false, Remember::No, cx)),
     );
     let yes = button(
         "ask-yes",
         "agents.yes",
-        ActionLook::Quiet,
         Box::new(move |_, cx| answer(id, true, Remember::No, cx)),
     );
     Banner::new("agent-ask", text)

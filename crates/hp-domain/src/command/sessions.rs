@@ -21,7 +21,10 @@ impl Request for SessionList {
 }
 
 /// Opens profiles in browsers of their own, each through its proxy. Those that are open stay as
-/// they are. Set `wait_s` to get the answer when they are ready.
+/// they are. Set `wait_s` to get the answer when they are ready. When one has failed with
+/// `direct_asks`, it has no proxy: give it one, or call again with `allow_direct`. With `geo`,
+/// its fingerprint tells of another country than its proxy: call again with `on_geo_mismatch`
+/// set to `align`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileLaunch {
     pub profile_ids: Vec<ProfileId>,

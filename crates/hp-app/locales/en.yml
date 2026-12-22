@@ -150,6 +150,21 @@ form:
   too_long_few: "At most %{count}\u00a0characters."
   too_long_many: "At most %{count}\u00a0characters."
 
+view:
+  title: "Order and filters"
+  order: "Order"
+  by_name: "By name"
+  by_launched: "Opened lately"
+  by_created: "Newest first"
+  by_stage: "By stage"
+  dense: "Dense rows"
+  open: "Open"
+  failed: "Did not open"
+  pinned: "Pinned"
+  launched: "Opened"
+  save: "Save this search"
+  forget: "Forget this search"
+
 engines:
   none: "Download a browser to open your profiles"
   based_on: "Made from %{browser}"

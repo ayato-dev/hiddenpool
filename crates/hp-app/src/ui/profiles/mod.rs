@@ -12,15 +12,16 @@ mod selection;
 mod store;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
+mod view;
 
 use gpui_kit::{App, Hsla, SharedString, Window};
-use hp_domain::command::{Command, Request};
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard};
 use hp_domain::text::TextProblem;
 use hp_ui::theme::Labels;
 use hp_ui::tokens;
 
-use super::{Ui, i18n, window};
+use super::core_link::send;
+use super::i18n;
 
 pub use screen::ProfilesScreen;
 #[cfg(feature = "test-support")]
@@ -30,28 +31,6 @@ pub use store::ProfilesStore;
 #[cfg(feature = "test-support")]
 pub fn edit_groups(window: &mut Window, cx: &mut App) {
     labels::open(labels::List::Groups, window, cx);
-}
-
-/// Sends a change to the core. A refusal is told with a toast; after success `then` gets the
-/// answer, and the lists follow by themselves with the next event of the core.
-fn send<R>(request: R, cx: &mut App, then: impl FnOnce(R::Output, &mut Window, &mut App) + 'static)
-where
-    R: Request + Into<Command>,
-{
-    let answer = Ui::global(cx).core.call(request);
-    cx.spawn(async move |cx| {
-        let answer = answer.await;
-        cx.update(|cx| match answer {
-            Ok(output) => {
-                window::with_window(cx, |window, cx| then(output, window, cx));
-            }
-            Err(error) => {
-                let text = window::explain(&error, cx);
-                window::tell_error(&text, cx);
-            }
-        });
-    })
-    .detach();
 }
 
 /// Why a text cannot be saved, for the line under its field. `empty` is the key of what to say

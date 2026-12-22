@@ -17,7 +17,9 @@ use hp_domain::command::profiles::{GroupCreate, ProfileCreate, ProfileTrash, Sta
 use hp_domain::command::{Command, Request};
 use hp_domain::profile::{GroupName, LabelColor, ProfileCard, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
-use hp_domain::settings::{FileSettings, Language, Settings, Theme};
+use hp_domain::settings::{
+    FileSettings, Language, ListOrder, ProfileListSettings, Settings, Theme,
+};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_store::Store;
 use serde_json::json;
@@ -413,4 +415,39 @@ fn a_profile_without_a_browser_says_so_and_leads_to_the_browsers(cx: &mut TestAp
         opening::press(button.press, vec![id], cx);
         assert_eq!(*Ui::global(cx).section.read(cx), Section::Engines);
     });
+}
+
+#[gpui_kit::test]
+fn the_list_stands_in_the_wanted_order_and_shows_what_is_wanted(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("B", 1);
+    page.create("A", 1);
+    assert_eq!(page.shown(), ["A", "B"]);
+    let list = |order, dense| ProfileListSettings {
+        order,
+        dense,
+        ..ProfileListSettings::default()
+    };
+    let set = |page: &mut Page, wanted: ProfileListSettings| {
+        page.window.update(|_, cx| {
+            let settings = Ui::global(cx).settings.clone();
+            settings.update(cx, |settings, cx| settings.set_profile_list(&wanted, cx));
+        });
+        page.settle();
+    };
+    set(&mut page, list(ListOrder::Created, true));
+    assert_eq!(page.shown(), ["A", "B"]);
+    page.create("0", 1);
+    assert_eq!(page.shown(), ["0", "A", "B"]);
+    page.create("Z", 1);
+    assert_eq!(page.shown(), ["Z", "0", "A", "B"]);
+    set(&mut page, list(ListOrder::Name, false));
+    assert_eq!(page.shown(), ["0", "A", "B", "Z"]);
+
+    let screen = page.screen();
+    page.window.update(|window, cx| {
+        screen.update(cx, |screen, cx| screen.search_for("name:=A", window, cx));
+    });
+    page.settle();
+    assert_eq!(page.shown(), ["A"]);
 }

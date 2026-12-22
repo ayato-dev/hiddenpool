@@ -11,7 +11,7 @@ use hp_domain::profile::{Group, ProfileCard, Stage};
 use hp_domain::session::{Session, SessionState};
 use hp_domain::{GroupId, ProfileId, StageId};
 
-use crate::ui::core_link::CoreLink;
+use crate::ui::core_link::{CoreLink, Turns};
 use crate::ui::sounds::{self, Sound};
 
 /// Shared with the search, which runs away from the window.
@@ -63,10 +63,7 @@ pub struct ProfilesStore {
     core: CoreLink,
     lists: Lists,
     reading: Reading,
-    /// A read is on its way.
-    busy: bool,
-    /// Something changed after the read on its way had begun.
-    again: bool,
+    turns: Turns,
 }
 
 /// The lists have changed.
@@ -80,8 +77,7 @@ impl ProfilesStore {
             core,
             lists: Lists::default(),
             reading: Reading::First,
-            busy: false,
-            again: false,
+            turns: Turns::default(),
         };
         store.refresh(cx);
         store
@@ -95,20 +91,16 @@ impl ProfilesStore {
         &self.reading
     }
 
-    /// Reads everything again. While one read is on its way, any number of further calls
-    /// become one more read after it.
+    /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            self.again = true;
+        if !self.turns.begin() {
             return;
         }
-        self.busy = true;
         let core = self.core.clone();
         cx.spawn(async move |this, cx| {
             let lists = read(&core).await;
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
                 match lists {
                     Ok(lists) => {
                         this.hear(&lists.sessions, cx);
@@ -122,7 +114,7 @@ impl ProfilesStore {
                 }
                 cx.emit(Changed);
                 cx.notify();
-                if std::mem::take(&mut this.again) {
+                if this.turns.end() {
                     this.refresh(cx);
                 }
             });

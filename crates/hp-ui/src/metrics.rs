@@ -10,6 +10,10 @@ pub const CAPTION_BUTTON: Pixels = px(46.);
 pub const PAGE_BAR: Pixels = px(60.);
 pub const ROW: Pixels = px(66.);
 pub const SIDE_LIST: Pixels = px(230.);
+/// A row of one line, the names of its columns, and the place of its picture.
+pub const ROW_DENSE: Pixels = px(44.);
+pub const ROW_HEADER: Pixels = px(36.);
+pub const ROW_HEAD_DENSE: Pixels = px(60.);
 /// The panel at the right edge of a page, and the least the page keeps beside it.
 pub const SIDE_PANEL: Pixels = px(396.);
 pub const BESIDE_PANEL: Pixels = px(600.);

@@ -1,6 +1,7 @@
 //! The search of profiles (07 §3.3): words that must all match, fields, exclusions and dates.
 
 mod date;
+pub mod edit;
 mod parse;
 
 use std::ops::Range;

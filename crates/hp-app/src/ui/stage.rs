@@ -20,6 +20,7 @@ pub enum Scene {
     ProfileDetails,
     Fingerprint,
     ProfilesOpen,
+    ProfilesDense,
     ProfileCreate,
     Groups,
     PurgeQuestion,
@@ -42,6 +43,7 @@ impl Scene {
             Self::ProfileDetails,
             Self::Fingerprint,
             Self::ProfilesOpen,
+            Self::ProfilesDense,
             Self::ProfileCreate,
             Self::Groups,
             Self::PurgeQuestion,
@@ -121,6 +123,11 @@ pub fn show(scene: Scene, cx: &mut App) {
             profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
             press(&["home", "down", "enter"], window, cx);
         }
+        Scene::ProfilesDense => {
+            let profiles = Ui::global(cx).profiles.clone();
+            profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
+            set_dense(true, cx);
+        }
         Scene::ProfileCreate => press(&["ctrl-n"], window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
         Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
@@ -151,6 +158,7 @@ pub fn clear(cx: &mut App) {
     profiles.update(cx, super::profiles::ProfilesStore::refresh_sessions);
     set_notes(StartupNotes::default(), cx);
     set_fingerprint_open(false, cx);
+    set_dense(false, cx);
     window::with_window(cx, |window, cx| {
         press(&["escape", "escape", "escape"], window, cx);
         window.close_all_dialogs(cx);
@@ -166,6 +174,15 @@ fn set_fingerprint_open(open: bool, cx: &mut App) {
             *shown = open;
             cx.notify();
         });
+}
+
+fn set_dense(dense: bool, cx: &mut App) {
+    let list = hp_domain::settings::ProfileListSettings {
+        dense,
+        ..Default::default()
+    };
+    let settings = Ui::global(cx).settings.clone();
+    settings.update(cx, |settings, cx| settings.set_profile_list(&list, cx));
 }
 
 fn set_notes(notes: StartupNotes, cx: &mut App) {

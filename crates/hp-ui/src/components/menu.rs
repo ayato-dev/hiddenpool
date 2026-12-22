@@ -22,8 +22,10 @@ const MAX_HEIGHT: Pixels = px(420.);
 /// Makes the entries each time the menu opens, so they are never out of date.
 pub type Entries = Rc<dyn Fn(&App) -> Vec<MenuEntry>>;
 
+#[derive(Clone)]
 pub struct MenuEntry(Kind);
 
+#[derive(Clone)]
 enum Kind {
     Separator,
     Item(Item),
@@ -33,6 +35,7 @@ enum Kind {
     },
 }
 
+#[derive(Clone)]
 struct Item {
     label: SharedString,
     color: Option<Hsla>,

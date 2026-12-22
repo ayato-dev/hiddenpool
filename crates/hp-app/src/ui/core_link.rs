@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::App;
+use gpui_kit::{App, Window};
 use hp_core::ShutdownSignal;
 use hp_domain::command::{Caller, Command, CommandBus, Envelope, Reply, Request};
 use hp_domain::error::{CommandError, ErrorCode};
@@ -110,6 +110,53 @@ fn decode<R: Request>(reply: Reply) -> Result<R::Output, CommandError> {
             internal(R::NAME)
         }),
         Reply::Started(_) => Err(internal(R::NAME)),
+    }
+}
+
+/// Sends a change to the core. A refusal is told with a toast; after success `then` gets the
+/// answer, and the pages follow by themselves with the next event of the core.
+pub fn send<R>(
+    request: R,
+    cx: &mut App,
+    then: impl FnOnce(R::Output, &mut Window, &mut App) + 'static,
+) where
+    R: Request + Into<Command>,
+{
+    let answer = Ui::global(cx).core.call(request);
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        cx.update(|cx| match answer {
+            Ok(output) => {
+                window::with_window(cx, |window, cx| then(output, window, cx));
+            }
+            Err(error) => {
+                let text = window::explain(&error, cx);
+                window::tell_error(&text, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Keeps reads of the core from piling up: any number of wishes during a read become one more
+/// read after it.
+#[derive(Debug, Default)]
+pub struct Turns {
+    busy: bool,
+    again: bool,
+}
+
+impl Turns {
+    /// Whether to read now.
+    pub fn begin(&mut self) -> bool {
+        self.again = self.busy;
+        !std::mem::replace(&mut self.busy, true)
+    }
+
+    /// Call after a read. Whether to read once more.
+    pub fn end(&mut self) -> bool {
+        self.busy = false;
+        std::mem::take(&mut self.again)
     }
 }
 
@@ -251,6 +298,17 @@ mod tests {
 
     fn link(core: FakeCore) -> CoreLink {
         CoreLink::new(Handle::current(), Arc::new(core), ShutdownSignal::default())
+    }
+
+    #[test]
+    fn wishes_during_a_read_become_one_more_read() {
+        let mut turns = Turns::default();
+        assert!(turns.begin());
+        assert!(!turns.begin());
+        assert!(!turns.begin());
+        assert!(turns.end());
+        assert!(turns.begin());
+        assert!(!turns.end());
     }
 
     #[tokio::test]

@@ -4,7 +4,9 @@
 use gpui_kit::{App, Context};
 use hp_domain::command::settings::{GeneralSettingsView, SettingsGeneralGet, SettingsGeneralSet};
 use hp_domain::error::CommandError;
-use hp_domain::settings::{FileSettings, Language, LogLevel, Theme, WindowPlacement};
+use hp_domain::settings::{
+    FileSettings, Language, LogLevel, ProfileListSettings, Theme, WindowPlacement,
+};
 use serde_json::{Value, json};
 
 use super::Ui;
@@ -20,6 +22,7 @@ pub enum Setting {
     VerboseLog,
     /// Kept without the person asking, so a refusal has no place on screen.
     WindowPlace,
+    ProfileList,
 }
 
 pub struct SettingsStore {
@@ -56,7 +59,9 @@ impl SettingsStore {
             Setting::Theme => "ui.theme",
             Setting::Language => "ui.language",
             Setting::VerboseLog => "log.level",
-            Setting::Sounds | Setting::Closing | Setting::WindowPlace => return None,
+            Setting::Sounds | Setting::Closing | Setting::WindowPlace | Setting::ProfileList => {
+                return None;
+            }
         };
         self.view
             .corrections
@@ -103,6 +108,14 @@ impl SettingsStore {
         self.change(
             Setting::WindowPlace,
             json!({ "ui": { "windows": windows } }),
+            cx,
+        );
+    }
+
+    pub fn set_profile_list(&mut self, list: &ProfileListSettings, cx: &mut Context<Self>) {
+        self.change(
+            Setting::ProfileList,
+            json!({ "ui": { "profiles": list } }),
             cx,
         );
     }

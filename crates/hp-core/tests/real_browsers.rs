@@ -1,4 +1,4 @@
-//! Real browsers behind a proxy of this computer. Opens windows and needs installed browsers,
+//! Real browsers behind a proxy and a VPN of this computer. Opens windows and needs installed browsers,
 //! so it runs only when asked: `HIDDENPOOL_BROWSERS=<the folder with "engines">
 //! cargo test -p hp-core --all-features --test real_browsers -- --ignored --test-threads 1`.
 #![allow(
@@ -19,7 +19,7 @@ use common::{TestCore, core_with_real_browsers, put_base, ui_env};
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::session::{Session, SessionState};
 use hp_fingerprint::sample::Entry;
-use hp_net::world::{Kind, Outside, proxy};
+use hp_net::world::{Kind, Outside, proxy, vpn};
 use hp_platform::process::Process;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -153,8 +153,14 @@ fn worker(core: &TestCore) -> Process {
     Process::open(pid.try_into().unwrap()).unwrap()
 }
 
-/// K1: whatever happens, a real browser goes through its proxy or nowhere.
-async fn goes_only_through_its_proxy(engine: &str) {
+#[derive(Clone, Copy)]
+enum Through {
+    Proxy,
+    Vpn,
+}
+
+/// K1: whatever happens, a real browser goes its way or nowhere.
+async fn goes_only_its_way(engine: &str, through: Through) {
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
     let core = core_with_real_browsers(Path::new(&browsers)).await;
     put_base(core.dir.path(), &[BERLIN]);
@@ -164,8 +170,15 @@ async fn goes_only_through_its_proxy(engine: &str) {
     let outside = Outside::default();
     outside.exits_at(BERLIN.ip).await;
     outside.names("site.test", site.address);
-    let address = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
-    let list = json!({ "text": format!("{address}:alice:s3cret") });
+    let server = vpn(&outside, None).await;
+    let text = match through {
+        Through::Proxy => {
+            let address = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
+            format!("{address}:alice:s3cret")
+        }
+        Through::Vpn => server.conf(),
+    };
+    let list = json!({ "text": text });
     let route = ask(&core, "route_import", list).await["lines"][0]["route_id"].take();
     let pages = json!({ "pages": ["http://site.test/"] });
     let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route],
@@ -231,11 +244,23 @@ async fn goes_only_through_its_proxy(engine: &str) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn aliasmode_goes_only_through_its_proxy() {
-    goes_only_through_its_proxy("aliasmode").await;
+    goes_only_its_way("aliasmode", Through::Proxy).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_goes_only_through_its_vpn() {
+    goes_only_its_way("aliasmode", Through::Vpn).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn camoucat_goes_only_through_its_proxy() {
-    goes_only_through_its_proxy("camoucat").await;
+    goes_only_its_way("camoucat", Through::Proxy).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_goes_only_through_its_vpn() {
+    goes_only_its_way("camoucat", Through::Vpn).await;
 }

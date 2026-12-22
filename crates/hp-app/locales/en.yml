@@ -90,6 +90,8 @@ settings:
     title: "License"
   data:
     title: "Data about places"
+  programs:
+    title: "Programs of others"
 
 closing:
   open_one: "Close %{count}\u00a0open profile and quit?"
@@ -583,6 +585,7 @@ proxies:
     snowflake: "Through volunteers"
     own: "My own"
     own_lines: "Bridges, one per line"
+    kept: "Saved"
   subs:
     title: "Subscriptions"
     one: "Subscription"

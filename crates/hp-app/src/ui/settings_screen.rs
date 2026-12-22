@@ -67,7 +67,7 @@ impl Part {
             Self::Network => &[Row::Direct, Row::Downloads, Row::Places],
             Self::Storage => &[Row::Folders],
             Self::Diagnostics => &[Row::VerboseLog, Row::Logs, Row::Report],
-            Self::About => &[Row::Version, Row::License, Row::Data],
+            Self::About => &[Row::Version, Row::License, Row::Data, Row::Programs],
         }
     }
 }
@@ -91,6 +91,8 @@ enum Row {
     License,
     /// Whom the licenses of the data want to be named.
     Data,
+    /// Programs of others that come when they are needed.
+    Programs,
 }
 
 impl Row {
@@ -112,6 +114,7 @@ impl Row {
             Self::Version => "settings.version.title",
             Self::License => "settings.license.title",
             Self::Data => "settings.data.title",
+            Self::Programs => "settings.programs.title",
         }
     }
 }
@@ -337,6 +340,11 @@ impl SettingsScreen {
                 .into_any_element(),
             Row::License => SettingRow::new(Icon::License, title)
                 .note(Some(Note::Data("MIT OR Apache-2.0".into())))
+                .into_any_element(),
+            Row::Programs => SettingRow::new(Icon::Download, title)
+                .note(Some(Note::Data(
+                    "Xray (MPL-2.0), Tor (BSD-3-Clause), lyrebird (BSD-2-Clause)".into(),
+                )))
                 .into_any_element(),
             Row::Data => SettingRow::new(Icon::Globe, title)
                 .note(Some(Note::Data(

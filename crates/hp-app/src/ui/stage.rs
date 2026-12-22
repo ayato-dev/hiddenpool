@@ -158,7 +158,15 @@ pub fn show(scene: Scene, cx: &mut App) {
             proxies.pretend_servers(cx);
         }
     });
-    window::with_window(cx, |window, cx| match scene {
+    // The page takes in what has been pretended first.
+    cx.defer(move |cx| {
+        window::with_window(cx, |window, cx| act(scene, window, cx));
+    });
+}
+
+/// What a person would do to get there.
+fn act(scene: Scene, window: &mut Window, cx: &mut App) {
+    match scene {
         Scene::EnginesAtWork => super::engines::pretend(cx),
         Scene::Profiles
         | Scene::Proxies
@@ -218,7 +226,7 @@ pub fn show(scene: Scene, cx: &mut App) {
         Scene::Palette => palette::show(window, cx),
         Scene::Shortcuts => shortcuts::show(window, cx),
         Scene::CloseQuestion => close_question::ask(window, cx),
-    });
+    }
 }
 
 fn on_proxies(

@@ -90,6 +90,8 @@ settings:
     title: "Лицензия"
   data:
     title: "Данные о местах"
+  programs:
+    title: "Чужие программы"
 
 closing:
   open_one: "Закрыть %{count}\u00a0открытый профиль и выйти?"
@@ -583,6 +585,7 @@ proxies:
     snowflake: "Через волонтёров"
     own: "Свои"
     own_lines: "Мосты, по одному в строке"
+    kept: "Сохранены"
   subs:
     title: "Подписки"
     one: "Подписка"

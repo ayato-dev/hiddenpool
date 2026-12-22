@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
+use std::net::IpAddr;
 
 use hp_domain::identity::Geo;
 use hp_domain::profile::Startup;
@@ -24,7 +25,7 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
     files::drop_prefs(&data.join("prefs.js"), &names)?;
     files::write(&data.join("user.js"), user_js(launch).as_bytes())?;
 
-    let config = config(launch.identity.geo.as_ref(), cores, fonts);
+    let config = config(launch, cores, fonts);
     let mut env = environment_without(is_unwanted);
     env.extend(pieces("CAMOU_CONFIG", &Value::Object(config).to_string()));
     env.extend(pieces(
@@ -54,7 +55,7 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
 
 /// What pages are told. The screen, the graphics card and the voices are those of the
 /// computer, so they are not named.
-fn config(geo: Option<&Geo>, cores: u16, fonts: &[String]) -> Map<String, Value> {
+fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Value> {
     let mut config = Map::new();
     let mut set = |key: &str, value: Value| {
         config.insert(key.to_owned(), value);
@@ -63,7 +64,12 @@ fn config(geo: Option<&Geo>, cores: u16, fonts: &[String]) -> Map<String, Value>
     if !fonts.is_empty() {
         set("fonts", json!(fonts));
     }
-    if let Some(geo) = geo {
+    match launch.network.exit {
+        Some(IpAddr::V4(exit)) => set("webrtc:ipv4", json!(exit)),
+        Some(IpAddr::V6(exit)) => set("webrtc:ipv6", json!(exit)),
+        None => {}
+    }
+    if let Some(geo) = &launch.identity.geo {
         let main = geo.languages.first().map_or("", String::as_str);
         let (language, region) = main.split_once('-').unwrap_or((main, ""));
         set("locale:language", json!(language));
@@ -97,7 +103,27 @@ fn user_js(launch: &Launch<'_>) -> String {
     } else {
         1
     };
-    let prefs: [(&str, Value); 12] = [
+    let network = launch.network;
+    let prefs: [(&str, Value); 26] = [
+        // One proxy and no way around it. Names are looked up behind it.
+        ("network.proxy.type", json!(1)),
+        ("network.proxy.socks", json!("127.0.0.1")),
+        ("network.proxy.socks_port", json!(network.port)),
+        ("network.proxy.socks_version", json!(5)),
+        ("network.proxy.socks5_remote_dns", json!(true)),
+        ("network.proxy.socks_remote_dns", json!(true)),
+        ("network.proxy.no_proxies_on", json!("")),
+        ("network.proxy.allow_hijacking_localhost", json!(true)),
+        ("network.proxy.failover_direct", json!(false)),
+        ("network.proxy.allow_bypass", json!(false)),
+        ("network.trr.mode", json!(5)),
+        ("network.dns.disablePrefetch", json!(true)),
+        // This browser cannot send HTTP/3 through a proxy.
+        ("network.http.http3.enable", json!(false)),
+        (
+            "media.peerconnection.ice.proxy_only",
+            json!(!network.datagrams),
+        ),
         // No question may stand in the way of closing or starting.
         ("browser.tabs.warnOnClose", json!(false)),
         ("browser.warnOnQuit", json!(false)),
@@ -162,11 +188,12 @@ fn ascii(json: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::Machine;
+    use hp_domain::identity::{Identity, Machine};
     use hp_domain::profile::{LaunchOptions, StartPage};
 
     use super::*;
-    use crate::launch::tests::{identity, launch};
+    use crate::launch::Network;
+    use crate::launch::tests::{self, NETWORK, identity, launch};
 
     fn machine() -> Machine {
         Machine::Camoucat {
@@ -178,7 +205,16 @@ mod tests {
     #[test]
     fn pages_are_told_what_the_identity_says() {
         let identity = identity(machine());
-        let config = config(identity.geo.as_ref(), 8, &["Arial".to_owned()]);
+        let options = LaunchOptions::default();
+        let network = Network {
+            exit: Some([198, 51, 100, 20].into()),
+            ..NETWORK.clone()
+        };
+        let launch = Launch {
+            network: &network,
+            ..launch(&identity, &options)
+        };
+        let config = config(&launch, 8, &["Arial".to_owned()]);
         assert_eq!(
             Value::Object(config),
             json!({
@@ -188,6 +224,7 @@ mod tests {
                 "locale:region": "DE",
                 "locale:all": "de-DE, de",
                 "timezone": "Europe/Berlin",
+                "webrtc:ipv4": "198.51.100.20",
             })
         );
         assert_eq!(
@@ -200,7 +237,12 @@ mod tests {
         );
         // Nothing is known: the browser keeps what the computer says.
         let silent = json!({ "navigator.hardwareConcurrency": 4 });
-        assert_eq!(Value::Object(super::config(None, 4, &[])), silent);
+        let nobody = Identity {
+            geo: None,
+            ..identity
+        };
+        let launch = tests::launch(&nobody, &options);
+        assert_eq!(Value::Object(super::config(&launch, 4, &[])), silent);
     }
 
     #[test]
@@ -261,6 +303,14 @@ mod tests {
             user.contains("user_pref(\"browser.startup.page\", 1);\n"),
             "{user}"
         );
+        for line in [
+            "user_pref(\"network.proxy.type\", 1);\n",
+            "user_pref(\"network.proxy.socks_port\", 40123);\n",
+            "user_pref(\"network.proxy.failover_direct\", false);\n",
+            "user_pref(\"media.peerconnection.ice.proxy_only\", false);\n",
+        ] {
+            assert!(user.contains(line), "no {line}");
+        }
         assert!(user.contains("профиль 1\\\\downloads\");\n"), "{user}");
         assert!(folder.join("downloads").is_dir());
         assert_eq!(spec.args.last().unwrap(), "https://a.example/");

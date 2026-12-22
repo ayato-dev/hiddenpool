@@ -6,5 +6,5 @@ mod launch;
 mod packages;
 
 pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile};
-pub use launch::{Launch, refusal};
+pub use launch::{Launch, Network, refusal};
 pub use packages::{Packages, PackagesError};

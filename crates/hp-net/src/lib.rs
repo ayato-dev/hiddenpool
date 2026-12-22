@@ -11,6 +11,7 @@ mod policy;
 mod route;
 mod target;
 mod tls;
+pub mod worker;
 
 pub use dial::{Dialer, System};
 pub use entrance::{Counts, Entrance, Limits};

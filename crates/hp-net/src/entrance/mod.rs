@@ -66,7 +66,7 @@ struct Gate {
     associations: Semaphore,
     everywhere: Arc<Semaphore>,
     meter: Meter,
-    /// The last thing that went wrong with a proxy, not with a site.
+    /// What is wrong with a proxy, not with a site, until a connection succeeds.
     trouble: watch::Sender<Option<HopProblem>>,
 }
 
@@ -107,9 +107,9 @@ impl Entrance {
         self.gate.meter.counts()
     }
 
-    /// Follows the troubles of the proxies behind this entrance.
-    pub fn trouble(&self) -> watch::Receiver<Option<HopProblem>> {
-        self.gate.trouble.subscribe()
+    /// What is wrong with a proxy behind this entrance now.
+    pub fn trouble(&self) -> Option<HopProblem> {
+        *self.gate.trouble.borrow()
     }
 }
 
@@ -164,7 +164,11 @@ impl Gate {
         };
         let _open = self.meter.connection();
         let mut site = match timeout(CONNECTED, self.route.connect(target)).await {
-            Ok(Ok(site)) => site,
+            Ok(Ok(site)) => {
+                self.trouble
+                    .send_if_modified(|trouble| trouble.take().is_some());
+                site
+            }
             Ok(Err(problem)) => {
                 self.note(problem);
                 return handshake::answer(&mut stream, problem.problem.into()).await;

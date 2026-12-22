@@ -3931,6 +3931,7 @@ dependencies = [
  "hp-core",
  "hp-domain",
  "hp-ipc",
+ "hp-net",
  "hp-platform",
  "hp-store",
  "hp-ui",
@@ -3957,6 +3958,7 @@ dependencies = [
  "hp-engines",
  "hp-fingerprint",
  "hp-ipc",
+ "hp-net",
  "hp-platform",
  "hp-store",
  "serde",
@@ -3968,6 +3970,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -4026,6 +4029,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -4035,9 +4039,11 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "hp-domain",
+ "hp-ipc",
  "hp-platform",
  "rcgen",
  "rustls-platform-verifier",
+ "serde_json",
  "shadowsocks",
  "thiserror 2.0.21",
  "tokio",

@@ -14,7 +14,6 @@ pub const PROTO: &str = "hp.control";
 pub const MAJOR: u32 = 1;
 pub const MINOR: u32 = 0;
 
-pub const HELLO: &str = "hello";
 pub const APP_ACTIVATE: &str = "app.activate";
 pub const BUS_LIST: &str = "bus.list";
 pub const BUS_DISPATCH: &str = "bus.dispatch";

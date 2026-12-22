@@ -6,9 +6,13 @@ mod bus;
 pub mod control_server;
 mod engines;
 mod error;
+#[cfg(windows)]
+mod network;
 mod operations;
 mod profiles;
 mod request_cache;
+#[cfg(windows)]
+mod run_state;
 #[cfg(windows)]
 mod sessions;
 pub mod settings;

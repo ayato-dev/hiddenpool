@@ -1,4 +1,5 @@
-//! Application log (01 §12.1): `logs\app.YYYY-MM-DD.log`, daily rotation, seven files.
+//! Logs (01 §12.1), one file a day: `logs\app.YYYY-MM-DD.log` of the application, seven of
+//! them, and `logs\workers\<route>.YYYY-MM-DD.log` of every network process, three of each.
 
 use std::path::Path;
 
@@ -10,9 +11,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Registry, fmt, reload};
 
-const FILE_PREFIX: &str = "app";
 const FILE_SUFFIX: &str = "log";
-const KEPT_FILES: usize = 7;
 
 /// Flushes the log file when dropped; keep it until the end of `main`.
 #[derive(Debug)]
@@ -61,18 +60,35 @@ pub fn filter_for(level: LogLevel, env: Option<&str>) -> EnvFilter {
 
 type FilterHandle = reload::Handle<EnvFilter, Registry>;
 
+/// Whose log it is.
+struct Journal<'a> {
+    folder: &'a Path,
+    name: &'a str,
+    kept_files: usize,
+}
+
+impl<'a> Journal<'a> {
+    fn application(folder: &'a Path) -> Self {
+        Self {
+            folder,
+            name: "app",
+            kept_files: 7,
+        }
+    }
+}
+
 fn build(
-    logs_dir: &Path,
+    journal: &Journal<'_>,
     filter: EnvFilter,
 ) -> anyhow::Result<(impl Subscriber + Send + Sync, WorkerGuard, FilterHandle)> {
     // The library looks for old files before it creates the folder, and complains on stderr.
-    std::fs::create_dir_all(logs_dir)?;
+    std::fs::create_dir_all(journal.folder)?;
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix(FILE_PREFIX)
+        .filename_prefix(journal.name)
         .filename_suffix(FILE_SUFFIX)
-        .max_log_files(KEPT_FILES)
-        .build(logs_dir)?;
+        .max_log_files(journal.kept_files)
+        .build(journal.folder)?;
     let (writer, worker) = tracing_appender::non_blocking(appender);
     let file = fmt::layer().with_writer(writer).with_ansi(false);
     // Debug builds also write to the console.
@@ -87,7 +103,21 @@ fn build(
 
 /// Installs the global subscriber, the one piece of global state the app allows (01 §2.6).
 pub fn init(logs_dir: &Path, level: LogLevel, env: Option<&str>) -> anyhow::Result<LogGuard> {
-    let (subscriber, worker, filter) = build(logs_dir, filter_for(level, env))?;
+    install(&Journal::application(logs_dir), level, env)
+}
+
+/// The log of a network process.
+pub fn init_worker(logs_dir: &Path, route: &str, env: Option<&str>) -> anyhow::Result<LogGuard> {
+    let journal = Journal {
+        folder: &logs_dir.join("workers"),
+        name: route,
+        kept_files: 3,
+    };
+    install(&journal, LogLevel::Info, env)
+}
+
+fn install(journal: &Journal<'_>, level: LogLevel, env: Option<&str>) -> anyhow::Result<LogGuard> {
+    let (subscriber, worker, filter) = build(journal, filter_for(level, env))?;
     subscriber.try_init()?;
     Ok(LogGuard {
         _worker: worker,
@@ -124,7 +154,11 @@ mod tests {
     fn events_land_in_a_dated_file_with_utc_time_level_and_fields() {
         let dir = tempfile::tempdir().unwrap();
         let logs = dir.path().join("logs");
-        let (subscriber, worker, _) = build(&logs, filter_for(LogLevel::Info, None)).unwrap();
+        let (subscriber, worker, _) = build(
+            &Journal::application(&logs),
+            filter_for(LogLevel::Info, None),
+        )
+        .unwrap();
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!(step = "settings", "startup step");
             tracing::debug!("below the level");
@@ -152,8 +186,11 @@ mod tests {
     #[test]
     fn the_running_log_follows_a_new_level() {
         let dir = tempfile::tempdir().unwrap();
-        let (subscriber, worker, filter) =
-            build(dir.path(), filter_for(LogLevel::Info, None)).unwrap();
+        let (subscriber, worker, filter) = build(
+            &Journal::application(dir.path()),
+            filter_for(LogLevel::Info, None),
+        )
+        .unwrap();
         let level = LevelControl { filter, env: None };
         tracing::subscriber::with_default(subscriber, || {
             tracing::debug!("before");

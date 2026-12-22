@@ -89,6 +89,9 @@ pub fn trouble(state: Option<&SessionState>, cx: &App) -> Option<SharedString> {
         }
         LaunchProblem::NoWindow => "no_window",
         LaunchProblem::Disk => "disk",
+        LaunchProblem::NoNetwork => "no_network",
+        LaunchProblem::PortTaken => "port_taken",
+        LaunchProblem::NetworkLost => "network_lost",
         LaunchProblem::Crashed { code } => {
             let code = format!("{code:#x}");
             return Some(i18n::text_with(

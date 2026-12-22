@@ -2,6 +2,7 @@
 exclude = ["vendor"]
 resolver = "3"
 members = [
+  "crates/hp-automation",
   "crates/hp-crypto",
   "crates/hp-domain",
   "crates/hp-engines",
@@ -32,6 +33,7 @@ hp-platform = { path = "crates/hp-platform" }
 hp-ipc = { path = "crates/hp-ipc" }
 hp-net = { path = "crates/hp-net" }
 hp-store = { path = "crates/hp-store" }
+hp-automation = { path = "crates/hp-automation" }
 hp-core = { path = "crates/hp-core" }
 hp-ui = { path = "crates/hp-ui" }
 

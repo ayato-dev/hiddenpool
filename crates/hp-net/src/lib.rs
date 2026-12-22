@@ -5,6 +5,7 @@
 //! code that opens connections is behind [`Dialer`], and only [`Route`] holds one (03 §7).
 
 mod address;
+pub mod check;
 mod dial;
 mod entrance;
 mod policy;

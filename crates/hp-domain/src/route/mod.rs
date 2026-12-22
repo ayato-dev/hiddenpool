@@ -1,5 +1,6 @@
 //! Ways to the network a person has saved. The interface calls all of them proxies.
 
+mod check;
 mod list;
 mod proxy;
 
@@ -13,6 +14,7 @@ use crate::profile::RouteName;
 use crate::secret::Secret;
 use crate::text::text_key;
 
+pub use check::{CheckReport, DatagramCheck, Exit, Place};
 pub use list::{Line, LineProblem, ListedProxy, link, parse_line, parse_list};
 pub use proxy::{
     Cipher, Hop, HopProblem, LONGEST_CHAIN, NetProblem, Protocol, Proxy, ProxyProblem,

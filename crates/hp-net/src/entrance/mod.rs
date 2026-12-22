@@ -9,7 +9,7 @@ use std::net::TcpListener as StdListener;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hp_domain::route::{HopProblem, NetProblem};
+use hp_domain::route::HopProblem;
 use tokio::io::{AsyncWriteExt, copy_bidirectional_with_sizes};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
@@ -209,16 +209,7 @@ impl Gate {
     }
 
     fn note(&self, problem: HopProblem) {
-        let about_the_proxy = !matches!(
-            problem.problem,
-            NetProblem::Unreachable
-                | NetProblem::SiteRefused
-                | NetProblem::SiteSilent
-                | NetProblem::SiteNotFound
-                | NetProblem::NoNetwork
-                | NetProblem::Forbidden
-        );
-        if about_the_proxy {
+        if problem.problem.is_about_the_proxy() {
             self.trouble.send_replace(Some(problem));
         }
     }

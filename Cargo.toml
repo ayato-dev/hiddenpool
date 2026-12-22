@@ -43,6 +43,9 @@ clap = { version = "4", features = ["derive"] }
 directories = "6.0.0"
 embed-resource = "3.0.12"
 futures = "0.3"
+http-body-util = "0.1.5"
+hyper = { version = "1.13", features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
 icu_normalizer = "2.4.0"
 # The official gpui 0.3 through gpui-kit; no release of the kit pins it yet, so a fixed
 # commit of its main branch (01 §2.4).

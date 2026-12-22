@@ -60,6 +60,7 @@ pub fn button(state: Option<&SessionState>) -> Button {
         )) => (Press::Decide, Icon::Alert, "profiles.decide"),
         Some(SessionState::Unsealing { .. }) => (Press::Close, Icon::Close, "profiles.unsealing"),
         Some(SessionState::Sealing { .. }) => (Press::Wait, Icon::Hourglass, "profiles.sealing"),
+        Some(SessionState::Moving { .. }) => (Press::Wait, Icon::Hourglass, "profiles.moving"),
         Some(SessionState::Failed(LaunchProblem::NotSealed(_))) => {
             (Press::Seal, Icon::Lock, "profiles.seal_again")
         }
@@ -126,7 +127,11 @@ pub fn waits_for(state: Option<&SessionState>, cx: &App) -> Option<SharedString>
             Some(text.into())
         }
         (
-            Some(SessionState::Unsealing { done, whole } | SessionState::Sealing { done, whole }),
+            Some(
+                SessionState::Unsealing { done, whole }
+                | SessionState::Sealing { done, whole }
+                | SessionState::Moving { done, whole },
+            ),
             _,
         ) if *whole > 0 => {
             let share = i18n::number(usize::try_from(done * 100 / whole).unwrap_or(100), cx);

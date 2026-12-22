@@ -88,10 +88,13 @@ async fn a_copy_brings_back_what_was() {
     assert_eq!(copies[0]["profiles"], 2);
 }
 
+/// Names and contents of files.
+type Shelf = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
 /// A server with files, and whoever signs them.
 struct Author {
     address: String,
-    files: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+    files: Shelf,
     keys: KeyPair,
 }
 
@@ -99,7 +102,7 @@ impl Author {
     async fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        let files: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+        let files: Shelf = Arc::default();
         let shelf = Arc::clone(&files);
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
@@ -117,7 +120,7 @@ impl Author {
                 } else {
                     "404 Not Found"
                 };
-                let body = found.map(|(_, body)| body).unwrap_or_default();
+                let body = found.map_or_default(|(_, body)| body);
                 let head = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
@@ -142,7 +145,7 @@ impl Author {
     /// Signs a version whose package has this content.
     fn publish(&self, version: &str, package: &[u8], keys: &KeyPair) {
         let hash = Sha256::digest(package);
-        let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        let hash = hp_crypto::digits(&hash);
         let about = |name: &str| {
             json!({ "name": name, "url": format!("{}/{name}", self.address),
                     "size": package.len(), "sha256": hash })

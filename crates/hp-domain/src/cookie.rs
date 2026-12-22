@@ -159,7 +159,9 @@ fn moment(told: f64) -> Option<i64> {
     } else {
         told
     };
-    (seconds >= 1. && seconds < MILLISECONDS).then_some(seconds as i64)
+    (1.0..MILLISECONDS)
+        .contains(&seconds)
+        .then_some(seconds as i64)
 }
 
 fn from_lines(text: &str) -> ReadCookies {

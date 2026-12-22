@@ -21,6 +21,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
+use crate::app_env::AppEnv;
 use crate::error::CoreError;
 use crate::settings::SettingsService;
 
@@ -121,9 +122,7 @@ pub(crate) struct UpdateParts {
     pub clock: Arc<dyn Clock>,
     pub events: broadcast::Sender<CoreEvent>,
     pub source: UpdateSource,
-    pub exe: PathBuf,
-    pub data: PathBuf,
-    pub version: &'static str,
+    pub env: Arc<AppEnv>,
 }
 
 struct Inner {
@@ -152,7 +151,7 @@ fn of_fetch(problem: FetchProblem) -> UpdateProblem {
 
 impl UpdatesService {
     pub fn new(parts: UpdateParts) -> Self {
-        let kind = Kind::of(&parts.exe).filter(|_| !parts.source.keys.is_empty());
+        let kind = Kind::of(&parts.env.exe).filter(|_| !parts.source.keys.is_empty());
         let state = if kind.is_some() {
             UpdateState::Unknown
         } else {
@@ -269,7 +268,7 @@ impl UpdatesService {
             return Err(UpdateProblem::Damaged);
         }
         // An old list with a good signature changes nothing.
-        if !compare_versions(&list.version, parts.version).is_gt() {
+        if !compare_versions(&list.version, parts.env.version).is_gt() {
             return Ok(None);
         }
         let packages = list.artifacts.get(SYSTEM);
@@ -337,7 +336,10 @@ impl UpdatesService {
                 }
             };
             let parts = &this.0.parts;
-            let copied = parts.store.back_up(&parts.data, CopyKind::PreUpdate).await;
+            let copied = parts
+                .store
+                .back_up(&parts.env.roots.data, CopyKind::PreUpdate)
+                .await;
             if let Err(error) = copied {
                 tracing::error!(%error, "no copy of the database before a new version");
             }
@@ -366,7 +368,7 @@ impl UpdatesService {
     /// The package on the disk, checked and ready to take the place of this program.
     async fn bring(&self, found: &Found) -> Result<AfterQuit, UpdateProblem> {
         let Found { release, package } = found;
-        let folder = self.0.parts.data.join("updates");
+        let folder = self.0.parts.env.roots.data.join("updates");
         let bytes = self.load(&package.url, LARGEST_PACKAGE).await?;
         if bytes.len() as u64 != package.size || !is_hash(&package.sha256, &bytes) {
             return Err(UpdateProblem::Damaged);
@@ -418,8 +420,7 @@ fn check_signature(list: &[u8], signature: &[u8], keys: &[String]) -> Result<(),
 
 fn is_hash(expected: &str, content: &[u8]) -> bool {
     let hash = Sha256::digest(content);
-    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
-    expected.eq_ignore_ascii_case(&hash)
+    expected.eq_ignore_ascii_case(&hp_crypto::digits(&hash))
 }
 
 /// The files of a portable package without the one folder they lie in. What is signed may be

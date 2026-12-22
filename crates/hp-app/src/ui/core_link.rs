@@ -7,13 +7,17 @@ use std::time::Duration;
 
 use gpui_kit::{App, Window};
 use hp_core::ShutdownSignal;
-use hp_domain::command::{Caller, Command, CommandBus, Envelope, Reply, Request};
+use hp_domain::command::system::OperationCancel;
+use hp_domain::command::{
+    Caller, Command, CommandBus, Envelope, OperationOutcome, OperationRef, Reply, Request,
+};
 use hp_domain::error::{CommandError, ErrorCode};
-use hp_domain::event::{CoreEvent, Level};
+use hp_domain::event::{CoreEvent, Level, OperationEvent};
 use hp_domain::id::RequestId;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 use super::agents::AgentsStore;
 use super::engines::EnginesStore;
@@ -21,6 +25,7 @@ use super::extensions::ExtensionsStore;
 use super::profiles::ProfilesStore;
 use super::proxies::ProxiesStore;
 use super::settings_store::SettingsStore;
+use super::updates::UpdatesStore;
 use super::{Ui, i18n, window};
 
 /// The core answers simple commands at once; silence for this long means it is stuck.
@@ -82,6 +87,33 @@ impl CoreLink {
         async move { answer.await.unwrap_or_else(|| Err(internal(R::NAME))) }
     }
 
+    /// Starts something long. The answer comes at its end; `None` when it has been stopped.
+    pub fn operate<R: Request + Into<Command>>(
+        &self,
+        request: R,
+    ) -> (
+        Watching,
+        impl Future<Output = Result<Option<R::Output>, CommandError>> + use<R>,
+    ) {
+        let bus = Arc::clone(&self.bus);
+        let envelope = envelope(request);
+        let (share, shown) = watch::channel(None);
+        let watching = Watching {
+            share: shown,
+            stop: CancellationToken::new(),
+        };
+        let stop = watching.stop.clone();
+        let answer = self.run(async move {
+            match follow(&*bus, envelope, &share, &stop).await? {
+                OperationOutcome::Succeeded(value) => decode::<R>(Reply::Done(value)).map(Some),
+                OperationOutcome::Failed(error) => Err(error),
+                OperationOutcome::Cancelled => Ok(None),
+            }
+        });
+        let answer = async move { answer.await.unwrap_or_else(|| Err(internal(R::NAME))) };
+        (watching, answer)
+    }
+
     /// Asks the core to shut down; [`Self::stopped`] tells when it has.
     pub fn quit(&self) {
         let link = self.clone();
@@ -94,6 +126,47 @@ impl CoreLink {
     pub fn stopped(&self) -> impl Future<Output = Option<()>> + use<> {
         let shutdown = self.shutdown.clone();
         self.run(async move { shutdown.wait().await })
+    }
+}
+
+/// How far something long is, and a way to stop it.
+pub struct Watching {
+    /// From nothing to everything; `None` while nobody can tell. Closed at the end.
+    pub share: watch::Receiver<Option<f32>>,
+    pub stop: CancellationToken,
+}
+
+/// From the start of an operation to its end.
+async fn follow(
+    bus: &dyn CommandBus,
+    envelope: Envelope,
+    share: &watch::Sender<Option<f32>>,
+    stop: &CancellationToken,
+) -> Result<OperationOutcome, CommandError> {
+    /// Gigabytes on a slow disk take their time.
+    const LONGEST: Duration = Duration::from_hours(24);
+    let name = envelope.command.name();
+    let mut events = bus.subscribe();
+    let Reply::Started(OperationRef { op_id, .. }) = bus.dispatch(envelope).await? else {
+        return Err(internal(name.as_str()));
+    };
+    let mut ends = bus.wait(op_id, LONGEST);
+    let mut is_stopped = false;
+    loop {
+        tokio::select! {
+            ended = &mut ends => return ended,
+            () = stop.cancelled(), if !is_stopped => {
+                is_stopped = true;
+                bus.dispatch(self::envelope(OperationCancel { op_id })).await?;
+            }
+            Ok(event) = events.recv() => {
+                if let CoreEvent::Operation(OperationEvent::Progress(progress)) = event
+                    && progress.op_id == op_id
+                {
+                    share.send_replace(progress.fraction);
+                }
+            }
+        }
     }
 }
 
@@ -181,6 +254,7 @@ struct News {
     routes_changed: bool,
     extensions_changed: bool,
     agents_changed: bool,
+    update_changed: bool,
     /// Text keys of errors to tell about.
     errors: Vec<String>,
 }
@@ -195,11 +269,12 @@ impl News {
             CoreEvent::RoutesChanged => self.routes_changed = true,
             CoreEvent::ExtensionsChanged => self.extensions_changed = true,
             CoreEvent::AgentsChanged => self.agents_changed = true,
+            CoreEvent::UpdateChanged => self.update_changed = true,
             CoreEvent::Notification {
                 level: Level::Error,
                 message,
             } => self.errors.push(message.key),
-            // Operations and quieter notes have no place on screen before M2.
+            // Whoever has begun an operation follows it (`CoreLink::operate`).
             CoreEvent::Notification { .. } | CoreEvent::Operation(_) => {}
         }
     }
@@ -213,6 +288,7 @@ impl News {
         self.routes_changed = true;
         self.extensions_changed = true;
         self.agents_changed = true;
+        self.update_changed = true;
     }
 }
 
@@ -282,6 +358,10 @@ fn tell(news: News, cx: &mut App) {
         let agents = Ui::global(cx).agents.clone();
         agents.update(cx, AgentsStore::refresh);
     }
+    if news.update_changed {
+        let updates = Ui::global(cx).updates.clone();
+        updates.update(cx, UpdatesStore::refresh);
+    }
     for key in news.errors {
         let text = i18n::text(&key, cx);
         window::tell_error(&text, cx);
@@ -290,9 +370,9 @@ fn tell(news: News, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use hp_domain::command::BusFuture;
     use hp_domain::command::extensions::ExtensionCheckUpdates;
     use hp_domain::command::system::SystemReport;
-    use hp_domain::command::{BusFuture, OperationOutcome};
     use hp_domain::error::UserMessage;
     use hp_domain::id::OperationId;
 

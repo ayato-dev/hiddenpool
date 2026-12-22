@@ -83,7 +83,10 @@ pub fn shown(command: &Command) -> Value {
     match command {
         // Their addresses open them to anybody.
         Command::SubscriptionAdd(_) => params["url"] = json!("…"),
-        Command::PageType(_) | Command::DialogRespond(_) | Command::RouteImport(_) => {
+        Command::PageType(_)
+        | Command::DialogRespond(_)
+        | Command::RouteImport(_)
+        | Command::CookieImport(_) => {
             if let Some(text) = params["text"].as_str() {
                 params["text"] = json!(format!("… {}", text.chars().count()));
             }

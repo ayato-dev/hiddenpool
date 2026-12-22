@@ -17,6 +17,7 @@ test-support = ["hp-store/test-support", "hp-platform/test-support"]
 bytes = { workspace = true }
 futures = { workspace = true }
 hp-domain = { workspace = true }
+hp-fingerprint = { workspace = true }
 hp-ipc = { workspace = true }
 hp-platform = { workspace = true }
 hp-store = { workspace = true }

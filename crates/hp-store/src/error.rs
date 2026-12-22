@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use hp_domain::profile::{MAX_STAGES, MAX_TAGS};
@@ -60,6 +61,8 @@ pub enum StoreError {
     TooManyTags,
     #[error("a persistent profile cannot become disposable")]
     KindIsFinal,
+    #[error("this fingerprint is not in the history any more")]
+    HistoryGone,
 }
 
 impl StoreError {
@@ -67,6 +70,13 @@ impl StoreError {
     pub(crate) fn io_at(path: &Path) -> impl FnOnce(std::io::Error) -> Self {
         let path = path.to_path_buf();
         move |source| Self::Io { path, source }
+    }
+
+    pub(crate) fn bad_row(table: &'static str, reason: impl Display) -> Self {
+        Self::BadRow {
+            table,
+            reason: reason.to_string(),
+        }
     }
 }
 
@@ -89,7 +99,8 @@ impl HasErrorCode for StoreError {
             | Self::NameTaken(_)
             | Self::TooManyStages
             | Self::TooManyTags
-            | Self::KindIsFinal => ErrorCode::ValidationError,
+            | Self::KindIsFinal
+            | Self::HistoryGone => ErrorCode::ValidationError,
             Self::ProfileNotFound(_) => ErrorCode::ProfileNotFound,
             Self::ProfileInTrash(_) => ErrorCode::ProfileInTrash,
             Self::GroupNotFound(_) => ErrorCode::GroupNotFound,
@@ -104,6 +115,7 @@ impl HasErrorCode for StoreError {
             Self::TooManyStages => Some("too_many_stages"),
             Self::TooManyTags => Some("too_many_tags"),
             Self::KindIsFinal => Some("kind_is_final"),
+            Self::HistoryGone => Some("history_gone"),
             _ => None,
         }
     }

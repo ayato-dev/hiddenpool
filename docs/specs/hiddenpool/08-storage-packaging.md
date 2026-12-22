@@ -302,7 +302,6 @@ CREATE INDEX profile_in_trash  ON profile(deleted_at) WHERE deleted_at IS NOT NU
 
 CREATE TABLE identity (
   profile_id   TEXT PRIMARY KEY REFERENCES profile(id) ON DELETE CASCADE,
-  engine       TEXT NOT NULL,
   seed         TEXT NOT NULL,
   data_version TEXT NOT NULL,
   schema       INTEGER NOT NULL,
@@ -321,8 +320,9 @@ CREATE INDEX identity_by_seed ON identity(seed);
 CREATE TABLE identity_history (             -- 5 последних заменённых идентичностей (04-fingerprints §3.5)
   id          TEXT PRIMARY KEY CHECK (length(id) = 36),   -- history_id в MCP (06-mcp-automation fingerprint_restore)
   profile_id  TEXT NOT NULL REFERENCES profile(id) ON DELETE CASCADE,
-  identity    TEXT NOT NULL CHECK (json_valid(identity)), -- schema, seed, data_version, payload, как строка identity
-  reason      TEXT NOT NULL CHECK (reason IN ('regenerate','align','expert_edit','host_changed','import')),
+  schema      INTEGER NOT NULL,
+  payload     TEXT NOT NULL CHECK (json_valid(payload)),  -- как в identity: сид и data_version внутри
+  reason      TEXT NOT NULL,              -- regenerate | restore | align | expert_edit | host_changed | import; проверяет hp-domain
   replaced_at INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX identity_history_by_profile ON identity_history(profile_id, replaced_at DESC);

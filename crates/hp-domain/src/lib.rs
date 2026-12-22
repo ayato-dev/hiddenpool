@@ -6,6 +6,7 @@ pub mod command;
 pub mod error;
 pub mod event;
 pub mod id;
+pub mod identity;
 pub mod profile;
 pub mod query;
 pub mod secret;
@@ -14,5 +15,7 @@ pub mod text;
 
 pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};
-pub use id::{ErrorId, GroupId, OperationId, ParseIdError, ProfileId, RequestId, RouteId, StageId};
+pub use id::{
+    ErrorId, GroupId, HistoryId, OperationId, ParseIdError, ProfileId, RequestId, RouteId, StageId,
+};
 pub use secret::Secret;

@@ -211,8 +211,15 @@ pub(crate) async fn start_core(
         .add_defaults(default_stages(locale)?)
         .await
         .context("cannot create the first stages")?;
-    let core = Core::start(CoreDeps::new(store, clock, settings, env, engines()))
-        .context("cannot start the core")?;
+    let core = Core::start(CoreDeps::new(
+        store,
+        clock,
+        settings,
+        env,
+        engines(),
+        hp_platform::os::computer,
+    ))
+    .context("cannot start the core")?;
     tracing::info!(step = "core", "core started");
 
     // Step 9.

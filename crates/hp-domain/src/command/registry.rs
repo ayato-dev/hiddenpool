@@ -4,6 +4,7 @@
 use serde_json::Value;
 
 use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
+use super::fingerprints::{FingerprintGet, FingerprintRegenerate, FingerprintRestore};
 use super::profiles::{
     GroupCreate, GroupDelete, GroupList, GroupUpdate, ProfileBulkUpdate, ProfileClone,
     ProfileCreate, ProfileDataSize, ProfileGet, ProfileList, ProfilePurge, ProfileRestore,
@@ -111,6 +112,9 @@ commands! {
     ProfileRestore(ProfileRestore),
     ProfileDataSize(ProfileDataSize),
     ProfilePurge(ProfilePurge),
+    FingerprintGet(FingerprintGet),
+    FingerprintRegenerate(FingerprintRegenerate),
+    FingerprintRestore(FingerprintRestore),
     TrashEmpty(TrashEmpty),
     GroupList(GroupList),
     GroupCreate(GroupCreate),

@@ -1,4 +1,13 @@
-//! What the program asks the operating system about itself: its name and its clock.
+//! What the program asks the operating system about itself and about the computer.
+
+#[cfg(not(windows))]
+use std::collections::BTreeSet;
+
+use hp_domain::identity::{Computer, Os, OsFamily};
+
+/// The first build of Windows 11.
+#[cfg(windows)]
+const WINDOWS_11: u32 = 22000;
 
 /// For example `Windows, build 26300`.
 #[must_use]
@@ -21,4 +30,57 @@ pub fn utc_offset_ms(unix_ms: i64) -> i64 {
     #[cfg(not(windows))]
     let _ = unix_ms;
     0
+}
+
+/// Reads this computer for a fingerprint. Takes some milliseconds: there may be a thousand
+/// fonts.
+#[must_use]
+pub fn computer() -> Computer {
+    let cores = std::thread::available_parallelism()
+        .ok()
+        .and_then(|cores| u16::try_from(cores.get()).ok())
+        .unwrap_or(1);
+    #[cfg(windows)]
+    {
+        use crate::sys::windows::{computer, desktop};
+
+        let build = desktop::windows_build().and_then(|build| build.parse::<u32>().ok());
+        let version = match build {
+            Some(build) if build < WINDOWS_11 => "10",
+            _ => "11",
+        };
+        Computer {
+            os: Os {
+                family: OsFamily::Windows,
+                version: version.to_owned(),
+            },
+            cores,
+            monitor: computer::main_monitor(),
+            fonts: known("the fonts", computer::font_families()).unwrap_or_default(),
+            language: desktop::ui_language(),
+            time_zone: known("the time zone", computer::time_zone()),
+        }
+    }
+    #[cfg(not(windows))]
+    Computer {
+        os: Os {
+            family: if cfg!(target_os = "macos") {
+                OsFamily::Macos
+            } else {
+                OsFamily::Linux
+            },
+            version: String::new(),
+        },
+        cores,
+        monitor: None,
+        fonts: BTreeSet::new(),
+        language: None,
+        time_zone: None,
+    }
+}
+
+#[cfg(windows)]
+fn known<T>(what: &str, read: ::windows::core::Result<T>) -> Option<T> {
+    read.inspect_err(|e| tracing::warn!(error = %e, "cannot read {what} of this computer"))
+        .ok()
 }

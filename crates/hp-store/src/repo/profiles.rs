@@ -6,18 +6,16 @@ use std::fmt::Display;
 use hp_domain::command::profiles::{
     ProfileBulkUpdate, ProfileCreate, ProfilePatch, ProfileUpdate, TagUse,
 };
+use hp_domain::identity::Identity;
 use hp_domain::profile::{
     LAUNCH_SCHEMA, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag, numbered_names,
 };
 use hp_domain::{ProfileId, RouteId};
 use rusqlite::{Connection, OptionalExtension as _, Row, ToSql};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use serde_json::Value;
 
+use super::{changed, from_text, identities, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
-use crate::writer::Change;
 
 const TABLE: &str = "profile";
 
@@ -31,22 +29,7 @@ const SELECT: &str = "SELECT id, name, group_id, stage_id, pinned, note, engine,
      FROM profile";
 
 fn bad_row(reason: impl Display) -> StoreError {
-    StoreError::BadRow {
-        table: TABLE,
-        reason: reason.to_string(),
-    }
-}
-
-/// An enumeration as the text serde gives it: `persistent`, `normal`.
-fn to_text<T: Serialize>(value: T) -> Result<String, StoreError> {
-    match serde_json::to_value(value)? {
-        Value::String(text) => Ok(text),
-        other => Err(bad_row(format!("{other} is not a text"))),
-    }
-}
-
-fn from_text<T: DeserializeOwned>(text: String) -> Result<T, StoreError> {
-    serde_json::from_value(Value::String(text)).map_err(bad_row)
+    StoreError::bad_row(TABLE, reason)
 }
 
 fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
@@ -65,8 +48,8 @@ fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
         engine: row.get::<_, String>(6)?.try_into().map_err(bad_row)?,
         engine_version: row.get(7)?,
         route_id: row.get::<_, String>(8)?.parse().map_err(bad_row)?,
-        kind: from_text(row.get(9)?)?,
-        launch_mode: from_text(row.get(10)?)?,
+        kind: from_text(TABLE, row.get(9)?)?,
+        launch_mode: from_text(TABLE, row.get(10)?)?,
         skip_direct_prompt: row.get(11)?,
         launch: serde_json::from_str(&row.get::<_, String>(12)?)?,
         created_at: row.get(13)?,
@@ -106,13 +89,6 @@ fn existing(conn: &Connection, ids: &[ProfileId]) -> Result<Vec<ProfileCard>, St
         return Err(StoreError::ProfileInTrash(card.id));
     }
     Ok(cards)
-}
-
-fn changed(ids: impl IntoIterator<Item = ProfileId>) -> Vec<Change> {
-    vec![Change {
-        table: TABLE,
-        ids: ids.into_iter().map(|id| id.to_string()).collect(),
-    }]
 }
 
 /// Tags that differ only in case are one tag; the first spelling wins.
@@ -169,8 +145,8 @@ fn write_card(conn: &Connection, card: &ProfileCard, now: i64) -> Result<(), Sto
         card.stage_id.map(|id| id.to_string()),
         card.pinned,
         card.note.as_str(),
-        to_text(card.kind)?,
-        to_text(card.launch_mode)?,
+        to_text(TABLE, card.kind)?,
+        to_text(TABLE, card.launch_mode)?,
         serde_json::to_string(&card.launch)?,
         LAUNCH_SCHEMA,
         card.skip_direct_prompt,
@@ -302,11 +278,13 @@ impl ProfilesRepo {
             .await
     }
 
-    /// Creates all the profiles the request asks for, or none.
+    /// Creates all the profiles the request asks for, or none. `identity` is asked once for
+    /// each of them.
     pub async fn create(
         &self,
         request: ProfileCreate,
         engine_version: String,
+        identity: impl Fn() -> Identity + Send + 'static,
     ) -> Result<Vec<ProfileCard>, StoreError> {
         let now = self.store.now_ms();
         self.store
@@ -354,6 +332,7 @@ impl ProfilesRepo {
                 }
                 for card in &cards {
                     insert_card(conn, card)?;
+                    identities::write(conn, card.id, &identity(), now)?;
                 }
                 let changes = changed(cards.iter().map(|card| card.id));
                 Ok((cards, changes))
@@ -445,10 +424,12 @@ impl ProfilesRepo {
             .await
     }
 
-    /// Copies everything a person has set. The new profile is not pinned and has no history.
+    /// Copies everything a person has set. The new profile is not pinned, has no history and
+    /// another `identity`.
     pub async fn duplicate(
         &self,
         source: ProfileId,
+        identity: Identity,
         change: impl FnOnce(&mut ProfileCard) + Send + 'static,
     ) -> Result<ProfileCard, StoreError> {
         let now = self.store.now_ms();
@@ -465,6 +446,7 @@ impl ProfilesRepo {
                 card.last_stop_at = None;
                 change(&mut card);
                 insert_card(conn, &card)?;
+                identities::write(conn, card.id, &identity, now)?;
                 let changes = changed([card.id]);
                 Ok((card, changes))
             })

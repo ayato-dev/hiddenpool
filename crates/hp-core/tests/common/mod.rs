@@ -15,6 +15,7 @@ use hp_domain::SystemClock;
 use hp_domain::command::{Caller, Command, CommandBus, Envelope};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
+use hp_domain::identity::{Computer, Monitor, Os, OsFamily};
 use hp_domain::profile::EngineId;
 use hp_domain::settings::{FileSettings, Settings};
 use hp_platform::paths::{AppMode, DataRoots};
@@ -53,9 +54,31 @@ pub async fn build_core(hooks: TestHooks) -> TestCore {
         (EngineId::ALIASMODE, "159.0".to_owned()),
         (EngineId::CAMOUCAT, "158.0".to_owned()),
     ]);
-    let deps = CoreDeps::new(store.clone(), clock, settings, env, catalogue).with_hooks(hooks);
+    let deps =
+        CoreDeps::new(store.clone(), clock, settings, env, catalogue, computer).with_hooks(hooks);
     let core = Core::start(deps).unwrap();
     TestCore { core, dir, store }
+}
+
+/// The same computer in every test.
+pub fn computer() -> Computer {
+    Computer {
+        os: Os {
+            family: OsFamily::Windows,
+            version: "11".to_owned(),
+        },
+        cores: 16,
+        monitor: Some(Monitor {
+            width: 2560,
+            height: 1440,
+            scale_percent: 125,
+        }),
+        fonts: ["Arial", "Company Sans", "Segoe UI"]
+            .map(String::from)
+            .into(),
+        language: Some("de-DE".to_owned()),
+        time_zone: Some("Europe/Berlin".to_owned()),
+    }
 }
 
 /// A portable program: the tests must not touch what starts with Windows on this computer.

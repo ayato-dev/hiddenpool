@@ -6,6 +6,9 @@ use std::time::Instant;
 use hp_domain::command::profiles::{
     GroupUpdate, ProfileBulkUpdate, ProfileCreate, ProfilePatch, ProfileUpdate, StageUpdate,
 };
+use hp_domain::identity::{
+    Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason,
+};
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, Note, ProfileCard, ProfileKind, ProfileName, StageName, Tag,
 };
@@ -40,7 +43,33 @@ fn request(name: &str, count: u32) -> ProfileCreate {
 
 async fn create(store: &Store, request: ProfileCreate) -> Vec<ProfileCard> {
     let version = "159.0".to_owned();
-    store.profiles().create(request, version).await.unwrap()
+    store
+        .profiles()
+        .create(request, version, || identity("Europe/Berlin"))
+        .await
+        .unwrap()
+}
+
+fn identity(time_zone: &str) -> Identity {
+    Identity {
+        seed: IdentitySeed::random(),
+        data_version: "test".to_owned(),
+        created_at: 1,
+        os: Os {
+            family: OsFamily::Windows,
+            version: "11".to_owned(),
+        },
+        screen: None,
+        geo: Some(Geo {
+            languages: vec!["de-DE".to_owned()],
+            time_zone: time_zone.to_owned(),
+            geolocation: Geolocation::Blocked,
+        }),
+        machine: Machine::Camoucat {
+            cores: 8,
+            fonts: vec!["Arial".to_owned()],
+        },
+    }
 }
 
 fn tags(names: &[&str]) -> Vec<Tag> {
@@ -124,6 +153,7 @@ async fn an_unknown_group_creates_nothing() {
                 ..request("A", 3)
             },
             "1".to_owned(),
+            || identity("UTC"),
         )
         .await
         .unwrap_err();
@@ -413,4 +443,90 @@ async fn ten_thousand_profiles_are_read_quickly() {
     // An unoptimized build under load; the plan asks for 200 ms from the release build.
     assert!(took.as_millis() < 2_000, "{took:?}");
     eprintln!("10 000 profiles in {took:?}");
+}
+
+#[tokio::test]
+async fn every_profile_has_its_own_identity_and_keeps_the_last_five() {
+    let (_dir, store) = new_store().await;
+    let cards = create(&store, request("Shop", 2)).await;
+    let identities = store.identities();
+    let (first, history) = identities.get(cards[0].id).await.unwrap();
+    let (other, _) = identities.get(cards[1].id).await.unwrap();
+    assert_ne!(first.seed, other.seed);
+    assert_eq!(history, []);
+
+    let new: Vec<Identity> = (0..7).map(|n| identity(&format!("Etc/{n}"))).collect();
+    for new in &new {
+        let count = identities
+            .regenerate(vec![(cards[0].id, new.clone())])
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+    let (present, history) = identities.get(cards[0].id).await.unwrap();
+    assert_eq!(present, new[6]);
+    assert_eq!(history.len(), 5);
+    assert!(
+        history
+            .iter()
+            .all(|old| old.reason == ReplaceReason::Regenerate)
+    );
+    // The other profile has nothing to do with it.
+    assert_eq!(identities.get(cards[1].id).await.unwrap().0, other);
+
+    // The latest is the first: it is the one before the present.
+    identities
+        .restore(cards[0].id, history[0].id)
+        .await
+        .unwrap();
+    let (restored, after) = identities.get(cards[0].id).await.unwrap();
+    assert_eq!(restored, new[5]);
+    assert_eq!(after.len(), 5);
+    assert_eq!(after[0].reason, ReplaceReason::Restore);
+    // And the way back again.
+    identities.restore(cards[0].id, after[0].id).await.unwrap();
+    assert_eq!(identities.get(cards[0].id).await.unwrap().0, new[6]);
+}
+
+#[tokio::test]
+async fn an_identity_comes_back_only_to_its_own_profile() {
+    let (_dir, store) = new_store().await;
+    let cards = create(&store, request("Shop", 2)).await;
+    let identities = store.identities();
+    identities
+        .regenerate(vec![(cards[0].id, identity("UTC"))])
+        .await
+        .unwrap();
+    let (present, history) = identities.get(cards[0].id).await.unwrap();
+    let stolen = identities.restore(cards[1].id, history[0].id).await;
+    assert!(matches!(stolen, Err(StoreError::HistoryGone)), "{stolen:?}");
+    assert_eq!(identities.get(cards[0].id).await.unwrap().1, history);
+
+    // One missing profile leaves the others as they were.
+    let missing = ProfileId::new();
+    let failed = identities
+        .regenerate(vec![
+            (cards[0].id, identity("Etc/1")),
+            (missing, identity("Etc/2")),
+        ])
+        .await;
+    assert!(
+        matches!(failed, Err(StoreError::ProfileNotFound(id)) if id == missing),
+        "{failed:?}"
+    );
+    assert_eq!(identities.get(cards[0].id).await.unwrap().0, present);
+}
+
+#[tokio::test]
+async fn an_identity_is_deleted_with_its_profile() {
+    let (_dir, store) = new_store().await;
+    let id = create(&store, request("Shop", 1)).await[0].id;
+    store.profiles().trash(vec![id]).await.unwrap();
+    assert!(store.identities().get(id).await.is_ok());
+    store.profiles().delete(vec![id]).await.unwrap();
+    let gone = store.identities().get(id).await;
+    assert!(
+        matches!(gone, Err(StoreError::ProfileNotFound(_))),
+        "{gone:?}"
+    );
 }

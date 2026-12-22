@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 use crate::app_env::AppEnv;
 use crate::error::{CoreError, command_error};
 use crate::operations::{OperationRegistry, WaitError};
-use crate::profiles::{EngineCatalogue, ProfileFolders, ProfilesService};
+use crate::profiles::{EngineCatalogue, ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
 use crate::settings::SettingsService;
 
@@ -87,6 +87,7 @@ pub struct CoreDeps {
     pub settings: SettingsService,
     pub env: AppEnv,
     pub catalogue: EngineCatalogue,
+    pub computer: ReadComputer,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -105,6 +106,7 @@ impl CoreDeps {
         settings: SettingsService,
         env: AppEnv,
         catalogue: EngineCatalogue,
+        computer: ReadComputer,
     ) -> Self {
         Self {
             store,
@@ -112,6 +114,7 @@ impl CoreDeps {
             settings,
             env,
             catalogue,
+            computer,
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
@@ -302,6 +305,7 @@ impl Core {
             deps.clock,
             ProfileFolders::new(deps.env.roots.profiles.clone()),
             deps.catalogue,
+            deps.computer,
         );
         let core = Self {
             inner: Arc::new(Inner {
@@ -486,6 +490,15 @@ impl Core {
             }
             Command::ProfilePurge(request) => {
                 self.change(profiles.purge(request.profile_ids)).await
+            }
+            Command::FingerprintGet(request) => {
+                answer(profiles.fingerprint(request.profile_id)).await
+            }
+            Command::FingerprintRegenerate(request) => {
+                self.change(profiles.regenerate(request.profile_ids)).await
+            }
+            Command::FingerprintRestore(request) => {
+                self.change(profiles.restore_fingerprint(request)).await
             }
             Command::TrashEmpty(_) => self.change(profiles.empty_trash()).await,
             Command::GroupCreate(GroupCreate { name, color }) => {

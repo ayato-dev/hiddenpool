@@ -13,6 +13,7 @@ pub mod choice;
 pub mod dialog;
 pub mod empty_state;
 mod feedback;
+pub mod fold;
 pub mod form;
 pub mod icon_cell;
 pub mod list_row;

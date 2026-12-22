@@ -88,6 +88,11 @@ uuid_id!(
     Uuid::new_v4()
 );
 uuid_id!(
+    /// Identifies a replaced identity in the history of a profile (random, v4).
+    HistoryId,
+    Uuid::new_v4()
+);
+uuid_id!(
     /// Identifies a route (random, v4), the built-in [`RouteId::DIRECT`] aside.
     RouteId,
     Uuid::new_v4()

@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use hp_domain::command::fingerprints::{FingerprintOutput, FingerprintRestore};
 use hp_domain::command::profiles::{
     Changed, DataSize, MAX_CREATED, ProfileClone, ProfileCreate, ProfileList, ProfileListOutput,
     ProfileUpdate, ProfilesOutput, Purged,
 };
+use hp_domain::identity::{Computer, Identity, IdentitySeed};
 use hp_domain::profile::{
     EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup,
 };
@@ -46,6 +48,9 @@ impl EngineCatalogue {
     }
 }
 
+/// Reads the computer the profiles run on; [`hp_platform::os::computer`] outside the tests.
+pub type ReadComputer = fn() -> Computer;
+
 /// A cheap handle; clones share one state.
 #[derive(Clone)]
 pub(crate) struct ProfilesService {
@@ -53,6 +58,7 @@ pub(crate) struct ProfilesService {
     clock: Arc<dyn Clock>,
     folders: ProfileFolders,
     catalogue: Arc<EngineCatalogue>,
+    computer: ReadComputer,
     revision: Arc<AtomicU64>,
     /// Held while folders move in or out of `.purge`: tidying must not put back what a purge
     /// has just set aside.
@@ -65,12 +71,14 @@ impl ProfilesService {
         clock: Arc<dyn Clock>,
         folders: ProfileFolders,
         catalogue: EngineCatalogue,
+        computer: ReadComputer,
     ) -> Self {
         Self {
             store,
             clock,
             folders,
             catalogue: Arc::new(catalogue),
+            computer,
             revision: Arc::new(AtomicU64::new(0)),
             purging: Arc::new(Mutex::new(())),
         }
@@ -127,7 +135,13 @@ impl ProfilesService {
             Some(version) => version.clone(),
             None => self.catalogue.recommended(&request.engine)?,
         };
-        let profiles = self.store.profiles().create(request, version).await?;
+        let generate = self.generator().await?;
+        let engine = request.engine.clone();
+        let profiles = self
+            .store
+            .profiles()
+            .create(request, version, move || generate(&engine))
+            .await?;
         Ok(ProfilesOutput { profiles })
     }
 
@@ -145,13 +159,15 @@ impl ProfilesService {
             engine,
             kind,
         } = request;
+        let source = self.store.profiles().get(profile_id).await?;
+        let identity = self.generator().await?(engine.as_ref().unwrap_or(&source.engine));
         let engine = engine
             .map(|engine| Ok::<_, CoreError>((self.catalogue.recommended(&engine)?, engine)))
             .transpose()?;
         let copy = self
             .store
             .profiles()
-            .duplicate(profile_id, move |card| {
+            .duplicate(profile_id, identity, move |card| {
                 card.name = name;
                 if let Some(kind) = kind {
                     card.kind = kind;
@@ -165,6 +181,46 @@ impl ProfilesService {
             })
             .await?;
         Ok(copy)
+    }
+
+    /// What draws identities on this computer, each from its own seed.
+    async fn generator(&self) -> Result<impl Fn(&EngineId) -> Identity + Send + use<>, CoreError> {
+        let computer = tokio::task::spawn_blocking(self.computer).await?;
+        let now = self.clock.now_ms();
+        Ok(move |engine: &EngineId| {
+            hp_fingerprint::generate(engine, &computer, IdentitySeed::random(), now)
+        })
+    }
+
+    pub async fn fingerprint(&self, id: ProfileId) -> Result<FingerprintOutput, CoreError> {
+        let (identity, history) = self.store.identities().get(id).await?;
+        Ok(FingerprintOutput { identity, history })
+    }
+
+    pub async fn regenerate(&self, ids: Vec<ProfileId>) -> Result<Changed, CoreError> {
+        let generate = self.generator().await?;
+        let mut identities = Vec::with_capacity(ids.len());
+        for id in ids {
+            let engine = self.store.profiles().get(id).await?.engine;
+            identities.push((id, generate(&engine)));
+        }
+        let count = self.store.identities().regenerate(identities).await?;
+        Ok(Changed { count })
+    }
+
+    pub async fn restore_fingerprint(
+        &self,
+        request: FingerprintRestore,
+    ) -> Result<FingerprintOutput, CoreError> {
+        let FingerprintRestore {
+            profile_id,
+            history_id,
+        } = request;
+        self.store
+            .identities()
+            .restore(profile_id, history_id)
+            .await?;
+        self.fingerprint(profile_id).await
     }
 
     pub async fn trash(&self, ids: Vec<ProfileId>) -> Result<Changed, CoreError> {

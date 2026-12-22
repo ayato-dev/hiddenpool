@@ -3,6 +3,7 @@
 mod create;
 mod details;
 mod entries;
+mod fingerprint;
 mod labels;
 mod rows;
 mod screen;

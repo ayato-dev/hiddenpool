@@ -27,6 +27,9 @@ pub struct ProfileLaunch {
     /// same as to ask.
     #[serde(default)]
     pub on_computer_change: OnMismatch,
+    /// Take the extensions out of the browser that may change its proxy.
+    #[serde(default)]
+    pub remove_foreign: bool,
     /// The person knows that sites will see the address of this computer.
     #[serde(default)]
     pub allow_direct: bool,

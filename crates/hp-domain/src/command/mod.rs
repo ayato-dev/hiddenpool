@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod engines;
+pub mod extensions;
 pub mod fingerprints;
 pub mod profiles;
 pub mod registry;
@@ -74,6 +75,8 @@ pub struct CommandMeta {
     pub limiter: LimiterClass,
     /// Only `Caller::Ui` may call it; CLI and MCP get the answer for an unknown command.
     pub ui_only: bool,
+    /// Goes online or works through a lot of data: its answer may take minutes.
+    pub slow: bool,
 }
 
 impl CommandMeta {
@@ -87,7 +90,14 @@ impl CommandMeta {
             target: TargetKind::None,
             limiter: LimiterClass::None,
             ui_only: false,
+            slow: false,
         }
+    }
+
+    /// The same command, but nobody may take its silence for a fault.
+    #[must_use]
+    pub const fn slow(self) -> Self {
+        Self { slow: true, ..self }
     }
 }
 

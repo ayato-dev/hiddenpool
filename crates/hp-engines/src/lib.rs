@@ -12,5 +12,5 @@ pub use geo_files::{GEO_SOURCE, GeoFiles, GeoPaths};
 pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile, TOOLS};
 pub use launch::{Launch, Network, refusal};
 pub use packages::{Packages, PackagesError};
-pub use page::Page;
+pub use page::{Loaded, Page, load};
 pub use way_out::{Line, NoLine, Opening, WayOut};

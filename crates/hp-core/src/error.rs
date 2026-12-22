@@ -3,6 +3,7 @@
 use std::fmt::Display;
 
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
+use hp_domain::extension::PackageProblem;
 use hp_domain::identity::EditProblem;
 use hp_domain::query::QueryError;
 use hp_domain::route::ProxyProblem;
@@ -27,6 +28,8 @@ pub enum CoreError {
     Settings(#[from] SettingsError),
     #[error(transparent)]
     Subscription(#[from] FetchProblem),
+    #[error(transparent)]
+    Extension(#[from] PackageProblem),
     #[error(transparent)]
     Fingerprint(#[from] EditProblem),
     #[error(transparent)]
@@ -73,6 +76,7 @@ impl HasErrorCode for CoreError {
             | Self::Proxy(_)
             | Self::Invalid { .. }
             | Self::Subscription(_)
+            | Self::Extension(_)
             | Self::Tor(_)
             | Self::Fingerprint(_)
             | Self::Packages(PackagesError::Unknown { .. }) => ErrorCode::ValidationError,
@@ -121,6 +125,23 @@ impl HasErrorCode for CoreError {
                 FetchProblem::Refused { .. } => "subscription_refused",
                 FetchProblem::TooLarge => "subscription_too_large",
                 FetchProblem::Nothing => "subscription_nothing",
+            }),
+            Self::Extension(problem) => Some(match problem {
+                PackageProblem::Unclear => "extension_unclear",
+                PackageProblem::NotFound => "extension_not_found",
+                PackageProblem::Network => "extension_network",
+                PackageProblem::Proxy => "extension_proxy",
+                PackageProblem::Unreadable => "extension_unreadable",
+                PackageProblem::NotAnExtension => "extension_not_an_extension",
+                PackageProblem::OldFormat => "extension_old_format",
+                PackageProblem::Signature => "extension_signature",
+                PackageProblem::AnotherOne => "extension_another_one",
+                PackageProblem::TooLarge => "extension_too_large",
+                PackageProblem::Unsafe => "extension_unsafe",
+                PackageProblem::Broken => "extension_broken",
+                PackageProblem::OldManifest => "extension_old_manifest",
+                PackageProblem::ChangesProxy => "extension_changes_proxy",
+                PackageProblem::Disk => "extension_disk",
             }),
             Self::Packages(PackagesError::Unknown { .. }) => Some("engine_unknown"),
             Self::Proxy(problem) => Some(match problem {

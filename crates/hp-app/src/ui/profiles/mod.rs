@@ -22,7 +22,8 @@ use hp_ui::theme::Labels;
 use hp_ui::tokens;
 
 use super::core_link::send;
-use super::i18n;
+use super::section::Section;
+use super::{Ui, i18n};
 
 pub use details::chosen;
 pub use screen::ProfilesScreen;
@@ -71,7 +72,7 @@ fn label_color(color: LabelColor, cx: &App) -> Hsla {
 }
 
 /// The names of engines are the same in every language.
-fn engine_name(engine: &EngineId) -> SharedString {
+pub fn engine_name(engine: &EngineId) -> SharedString {
     if *engine == EngineId::ALIASMODE {
         "AliasMode".into()
     } else if *engine == EngineId::CAMOUCAT {
@@ -85,4 +86,19 @@ fn engine_name(engine: &EngineId) -> SharedString {
 fn browser(card: &ProfileCard) -> SharedString {
     let major = card.engine_version.split('.').next().unwrap_or_default();
     format!("{} {major}", engine_name(&card.engine)).into()
+}
+
+/// Opens the page of the profiles with those whose `field` of the search has exactly this name.
+pub fn show_with(field: &str, name: &str, cx: &mut App) {
+    let query = format!("{field}:\"={}\"", name.replace('"', ""));
+    let ui = Ui::global(cx);
+    let (section, wanted) = (ui.section.clone(), ui.wanted_profiles.clone());
+    section.update(cx, |section, cx| {
+        *section = Section::Profiles;
+        cx.notify();
+    });
+    wanted.update(cx, |wanted, cx| {
+        *wanted = Some(query);
+        cx.notify();
+    });
 }

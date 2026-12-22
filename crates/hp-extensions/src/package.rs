@@ -1,0 +1,268 @@
+//! From what somebody gives to what a browser takes (05 §5, §7): the files of one version in a
+//! folder of the library.
+
+use std::io::{Cursor, Write as _};
+use std::path::{Path, PathBuf};
+
+use hp_domain::extension::{Description, Family, PackageProblem};
+use uuid::Uuid;
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+use crate::archive::{self, Entry};
+use crate::crx::{ChromeId, Crx};
+use crate::manifest::{self, Manifest};
+
+/// The unpacked files of a version for Chromium.
+pub const UNPACKED: &str = "files";
+/// The package of a version for Firefox.
+pub const XPI: &str = "package.xpi";
+/// A picture larger than this is no icon.
+const LARGEST_ICON: usize = 2 << 20;
+
+/// What is known of the package before it is opened: a store has promised it.
+#[derive(Debug, Clone, Default)]
+pub struct Asked {
+    pub family: Option<Family>,
+    pub browser_id: Option<String>,
+}
+
+/// What to prepare.
+#[derive(Debug)]
+pub enum Files {
+    /// A CRX, a XPI or a ZIP.
+    Package(Vec<u8>),
+    Folder(PathBuf),
+}
+
+/// A version that lies in its folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    pub description: Description,
+    /// Of all its files, in bytes.
+    pub size: u64,
+    /// The name of the picture in the same folder.
+    pub icon: Option<String>,
+    /// Signed by the Chrome Web Store, wherever it comes from.
+    pub is_from_store: bool,
+}
+
+/// Checks everything and writes the version into the empty folder `into`.
+pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, PackageProblem> {
+    let bytes = match files {
+        Files::Package(bytes) => &bytes[..],
+        Files::Folder(_) => &[],
+    };
+    let crx = Crx::open(bytes).transpose()?;
+    let entries = match (files, &crx) {
+        (Files::Folder(folder), _) => archive::read_folder(folder)?,
+        (_, Some(crx)) => archive::unzip(crx.zip)?,
+        (_, None) => archive::unzip(bytes)?,
+    };
+    let manifest = Manifest::read(&entries)?;
+    let known = asked.family.or(crx.as_ref().map(|_| Family::Chromium));
+    let family = manifest.family(known)?;
+    let icon = manifest.icon();
+    let disk = |error: std::io::Error| {
+        tracing::error!(%error, "an extension cannot be written");
+        PackageProblem::Disk
+    };
+    let description = match family {
+        Family::Chromium => {
+            let key = crx.as_ref().map(|crx| crx.key.clone());
+            // Chromium takes any bytes for a key; they only have to stay the same.
+            let new = || {
+                [Uuid::new_v4(), Uuid::new_v4()]
+                    .map(Uuid::into_bytes)
+                    .concat()
+            };
+            let key = key.or_else(|| manifest.key()).unwrap_or_else(new);
+            let id = ChromeId::of_key(&key).to_string();
+            let description = manifest.describe(family, id)?;
+            let mut entries = entries.clone();
+            replace_manifest(&mut entries, manifest.with_key(&key));
+            archive::write_all(&entries, &into.join(UNPACKED)).map_err(disk)?;
+            description
+        }
+        Family::Firefox => {
+            let own = manifest.gecko_id().map(str::to_owned);
+            let id = own
+                .clone()
+                .unwrap_or_else(|| format!("{{{}}}", Uuid::new_v4()));
+            if !is_gecko_id(&id) {
+                return Err(PackageProblem::Broken);
+            }
+            let description = manifest.describe(family, id.clone())?;
+            // A package of the store stays as it is, with its signature.
+            let is_whole = own.is_some() && matches!(files, Files::Package(_));
+            let package = if is_whole {
+                bytes.to_vec()
+            } else {
+                let mut entries = entries.clone();
+                replace_manifest(&mut entries, manifest.with_gecko_id(&id));
+                pack(&entries).map_err(disk)?
+            };
+            std::fs::write(into.join(XPI), package).map_err(disk)?;
+            description
+        }
+    };
+    if asked
+        .browser_id
+        .as_ref()
+        .is_some_and(|asked| *asked != description.browser_id)
+    {
+        return Err(PackageProblem::AnotherOne);
+    }
+    let icon = icon.and_then(|icon| {
+        let kind = icon.path.rsplit_once('.')?.1.to_ascii_lowercase();
+        let is_known = ["png", "svg", "jpg", "jpeg", "webp"].contains(&kind.as_str());
+        let name = format!("icon.{kind}");
+        let is_good = is_known && icon.content.len() <= LARGEST_ICON;
+        // Without its picture an extension works all the same.
+        (is_good && std::fs::write(into.join(&name), &icon.content).is_ok()).then_some(name)
+    });
+    let size = entries.iter().map(|entry| entry.content.len() as u64).sum();
+    Ok(Prepared {
+        description,
+        size,
+        icon,
+        is_from_store: crx.is_some_and(|crx| crx.is_from_store),
+    })
+}
+
+fn replace_manifest(entries: &mut [Entry], manifest: Vec<u8>) {
+    let old = entries
+        .iter_mut()
+        .find(|entry| entry.path == manifest::NAME);
+    if let Some(old) = old {
+        old.content = manifest;
+    }
+}
+
+fn pack(entries: &[Entry]) -> std::io::Result<Vec<u8>> {
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    for entry in entries {
+        archive.start_file(entry.path.as_str(), SimpleFileOptions::default())?;
+        archive.write_all(&entry.content)?;
+    }
+    Ok(archive.finish()?.into_inner())
+}
+
+/// `{UUID}` or `name@example.com`, as Firefox wants it. It becomes the name of a file.
+pub(crate) fn is_gecko_id(id: &str) -> bool {
+    let is_uuid = id.len() == 38
+        && id
+            .strip_prefix('{')
+            .and_then(|id| id.strip_suffix('}'))
+            .is_some_and(|id| id.parse::<Uuid>().is_ok());
+    let is_name = |part: &str| {
+        part.bytes()
+            .all(|letter| letter.is_ascii_alphanumeric() || b"._-".contains(&letter))
+    };
+    let is_address = id.len() <= 80
+        && !id.ends_with('.')
+        && id
+            .split_once('@')
+            .is_some_and(|(name, host)| is_name(name) && is_name(host) && !host.is_empty());
+    is_uuid || is_address
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample;
+
+    const PLAIN: &str = r#"{ "manifest_version": 3, "name": "A", "version": "1",
+        "icons": { "48": "a.png" } }"#;
+
+    fn made(files: &Files, asked: &Asked) -> (tempfile::TempDir, Result<Prepared, PackageProblem>) {
+        let folder = tempfile::tempdir().unwrap();
+        let prepared = prepare(files, asked, folder.path());
+        (folder, prepared)
+    }
+
+    fn manifest_of(folder: &Path) -> serde_json::Value {
+        let file = std::fs::read(folder.join(UNPACKED).join("manifest.json")).unwrap();
+        serde_json::from_slice(&file).unwrap()
+    }
+
+    #[test]
+    fn a_package_of_chromium_keeps_the_identifier_of_its_author() {
+        let author = sample::Author::new();
+        let crx = author.crx(&sample::zip(&[
+            ("manifest.json", PLAIN),
+            ("a.png", "picture"),
+        ]));
+        let asked = Asked {
+            family: Some(Family::Chromium),
+            browser_id: Some(author.id().to_string()),
+        };
+        let (folder, prepared) = made(&Files::Package(crx.clone()), &asked);
+        let prepared = prepared.unwrap();
+        assert_eq!(prepared.description.browser_id, author.id().to_string());
+        assert_eq!(prepared.icon.as_deref(), Some("icon.png"));
+        assert!(folder.path().join("icon.png").exists() && !prepared.is_from_store);
+        assert!(manifest_of(folder.path())["key"].is_string());
+
+        let another = Asked {
+            browser_id: Some("a".repeat(32)),
+            ..asked
+        };
+        let (_folder, refused) = made(&Files::Package(crx), &another);
+        assert_eq!(refused.unwrap_err(), PackageProblem::AnotherOne);
+    }
+
+    #[test]
+    fn a_package_without_a_key_gets_one_and_keeps_it() {
+        let zip = sample::zip(&[("manifest.json", PLAIN), ("a.png", "")]);
+        let (folder, prepared) = made(&Files::Package(zip), &Asked::default());
+        let id = prepared.unwrap().description.browser_id;
+        // The same files as a folder: the key is in the manifest now.
+        let files = Files::Folder(folder.path().join(UNPACKED));
+        let (_folder, again) = made(&files, &Asked::default());
+        assert_eq!(again.unwrap().description.browser_id, id);
+    }
+
+    #[test]
+    fn a_package_of_firefox_is_left_as_it_is_or_gets_a_name() {
+        let named = r#"{ "manifest_version": 2, "name": "A", "version": "1",
+            "browser_specific_settings": { "gecko": { "id": "a@example.com" } } }"#;
+        let xpi = sample::zip(&[("manifest.json", named)]);
+        let (folder, prepared) = made(&Files::Package(xpi.clone()), &Asked::default());
+        assert_eq!(prepared.unwrap().description.browser_id, "a@example.com");
+        assert_eq!(std::fs::read(folder.path().join(XPI)).unwrap(), xpi);
+
+        for settings in [
+            "{}",
+            "\"odd\"",
+            r#"{ "gecko": "odd" }"#,
+            r#"{ "gecko": {} }"#,
+        ] {
+            let nameless = format!(
+                r#"{{ "manifest_version": 2, "name": "A", "version": "1",
+                "browser_specific_settings": {settings} }}"#
+            );
+            let xpi = sample::zip(&[("manifest.json", &nameless)]);
+            let (folder, prepared) = made(&Files::Package(xpi), &Asked::default());
+            let id = prepared.unwrap().description.browser_id;
+            assert!(is_gecko_id(&id), "{id}");
+            let written = std::fs::read(folder.path().join(XPI)).unwrap();
+            let entries = archive::unzip(&written).unwrap();
+            assert_eq!(Manifest::read(&entries).unwrap().gecko_id(), Some(&*id));
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_a_path_is_no_identifier() {
+        for id in ["../x@y", "a/b@c", "a@", "a", "", "{1}", "a:b@c", "a@b."] {
+            assert!(!is_gecko_id(id), "{id}");
+        }
+        for id in [
+            "uBlock0@raymondhill.net",
+            "@x",
+            "{446900e4-71c2-419f-a6a7-df9c091e268b}",
+        ] {
+            assert!(is_gecko_id(id), "{id}");
+        }
+    }
+}

@@ -4,6 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::{GroupName, LaunchMode, LaunchOptions, Note, ProfileName, StageName, Tag};
+use crate::extension::Chosen;
 use crate::id::{GroupId, ProfileId, RouteId, StageId};
 
 pub const MAX_TAGS: usize = 20;
@@ -146,6 +147,8 @@ pub struct ProfileCard {
     pub engine: EngineId,
     pub engine_version: String,
     pub route_id: RouteId,
+    #[serde(default)]
+    pub extensions: Chosen,
     pub kind: ProfileKind,
     pub launch_mode: LaunchMode,
     /// "Do not ask for this profile" in the question about a start without a proxy.

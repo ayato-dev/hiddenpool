@@ -134,22 +134,15 @@ impl ProfilesStore {
 }
 
 impl ProfilesStore {
-    /// The computer has become smaller than the first profile promises, for pictures.
+    /// The first profile could not be opened because of this, for pictures and tests.
     #[cfg(feature = "test-support")]
-    pub fn pretend_another_computer(&mut self, cx: &mut Context<Self>) {
-        use hp_domain::identity::{ComputerChange, ScreenSize};
-        use hp_domain::session::LaunchProblem;
-        let screen = |width, height| ScreenSize { width, height };
-        let changes = vec![
-            ComputerChange::Cores { own: 24, real: 8 },
-            ComputerChange::Screen {
-                own: screen(2560, 1440),
-                real: screen(1920, 1080),
-            },
-        ];
+    pub fn pretend_failed(
+        &mut self,
+        problem: hp_domain::session::LaunchProblem,
+        cx: &mut Context<Self>,
+    ) {
         let first = self.lists.profiles.iter().map(|card| card.id).take(1);
-        let failed = SessionState::Failed(LaunchProblem::Computer { changes });
-        self.lists.sessions = Arc::new(first.zip([failed]).collect());
+        self.lists.sessions = Arc::new(first.zip([SessionState::Failed(problem)]).collect());
         cx.emit(Changed);
         cx.notify();
     }

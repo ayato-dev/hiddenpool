@@ -23,6 +23,7 @@ use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
 use super::{browser, entries, explain_text, gate, label_color};
+use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, format, i18n, window};
 
@@ -340,6 +341,15 @@ impl Details {
         })
     }
 
+    /// The extensions of the profile. A press opens the list to tick them.
+    fn extensions_cell(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
+        let id = card.id;
+        let chosen = extensions::summary(&card.engine, &card.extensions, cx);
+        proxies::cell_with("profile-extensions", chosen, None, cx, move |window, cx| {
+            extensions::for_profiles(vec![id], window, cx);
+        })
+    }
+
     /// What has gone through the proxy since the profile was opened.
     fn traffic(&self, cx: &App) -> Option<impl IntoElement> {
         let network = self.store.read(cx).lists().network(self.id)?;
@@ -462,6 +472,10 @@ impl Render for Details {
             )
             .child(FormRow::new(i18n::text("proxies.one", cx)).child(Self::proxy_cell(&card, cx)))
             .children(self.traffic(cx))
+            .child(
+                FormRow::new(i18n::text("section.extensions", cx))
+                    .child(Self::extensions_cell(&card, cx)),
+            )
             .child(self.fingerprint.clone())
             .child(
                 FormRow::new(i18n::text("profiles.created", cx))

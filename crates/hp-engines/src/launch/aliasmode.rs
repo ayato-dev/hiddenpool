@@ -56,6 +56,10 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
     // As in every Chrome: a call hides the address of this computer behind a made-up name. Any
     // other value shows it, though replaced. Without anything to replace it with, only the main
     // one is shown. Datagrams have no way past the proxy in either case.
+    if !launch.extensions.is_empty() {
+        // With this protection on, Chromium passes over the extensions it is told about.
+        values.push(("safebrowsing.enhanced", json!(false)));
+    }
     let handling = if launch.network.exit.is_some() {
         "default"
     } else {
@@ -137,6 +141,17 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         add(format!("--window-size={},{}", window.width, window.height));
         add(format!("--window-position={},{}", window.x, window.y));
     }
+    if !launch.extensions.is_empty() {
+        let mut folders = OsString::from("--load-extension=");
+        for (ix, folder) in launch.extensions.iter().enumerate() {
+            if ix > 0 {
+                folders.push(",");
+            }
+            folders.push(folder);
+        }
+        args.push(folders);
+    }
+    let mut add = |arg: String| args.push(arg.into());
     if launch.is_driven {
         // Beside every screen from the beginning. The last position wins.
         add("--window-position=-32000,-32000".to_owned());

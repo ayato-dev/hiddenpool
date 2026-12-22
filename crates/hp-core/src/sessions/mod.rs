@@ -28,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::checks::ChecksService;
 use crate::error::CoreError;
+use crate::extensions::ExtensionsService;
 use crate::network::{Entrance, NetworkService, Watch};
 use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService};
@@ -53,6 +54,7 @@ struct Wishes {
     on_mismatch: OnMismatch,
     on_computer_change: OnMismatch,
     allow_direct: bool,
+    remove_foreign: bool,
     /// Only the fingerprint is looked at: nothing of the profile changes, and it may be open.
     is_check: bool,
 }
@@ -72,6 +74,7 @@ pub(crate) struct Parts {
     pub profiles: ProfilesService,
     pub folders: ProfileFolders,
     pub packages: Packages,
+    pub extensions: ExtensionsService,
     pub network: NetworkService,
     pub checks: ChecksService,
     pub places: Places,
@@ -124,6 +127,7 @@ impl SessionsService {
             profile_ids: ids,
             on_geo_mismatch,
             on_computer_change,
+            remove_foreign,
             allow_direct,
         } = request;
         for id in &ids {
@@ -137,6 +141,7 @@ impl SessionsService {
             let wishes = Wishes {
                 on_mismatch: on_geo_mismatch,
                 on_computer_change,
+                remove_foreign,
                 allow_direct,
                 ..Wishes::default()
             };

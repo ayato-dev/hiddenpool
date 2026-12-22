@@ -70,6 +70,10 @@ pub enum StoreError {
     RouteNotFound(RouteId),
     #[error("there is no subscription {0}")]
     SubscriptionNotFound(SubscriptionId),
+    #[error("no extension {0}")]
+    ExtensionNotFound(hp_domain::ExtensionId),
+    #[error("no set of extensions {0}")]
+    ExtensionSetNotFound(hp_domain::ExtensionSetId),
     #[error("{profiles} profiles and {chains} chains use this route")]
     RouteInUse { profiles: u32, chains: u32 },
     #[error("the direct way cannot be changed")]
@@ -130,6 +134,9 @@ impl HasErrorCode for StoreError {
             Self::GroupNotFound(_) => ErrorCode::GroupNotFound,
             Self::StageNotFound(_) => ErrorCode::StageNotFound,
             Self::RouteNotFound(_) | Self::SubscriptionNotFound(_) => ErrorCode::RouteNotFound,
+            Self::ExtensionNotFound(_) | Self::ExtensionSetNotFound(_) => {
+                ErrorCode::ExtensionNotFound
+            }
             Self::RouteInUse { .. } => ErrorCode::RouteInUse,
             Self::PasswordLost(_) | Self::VaultKeyMissing | Self::Keychain(_) | Self::Crypto(_) => {
                 ErrorCode::VaultLocked

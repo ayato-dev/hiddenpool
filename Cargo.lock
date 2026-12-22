@@ -4148,6 +4148,7 @@ dependencies = [
  "hp-automation",
  "hp-domain",
  "hp-engines",
+ "hp-extensions",
  "hp-fingerprint",
  "hp-ipc",
  "hp-net",
@@ -4155,6 +4156,7 @@ dependencies = [
  "hp-store",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4210,6 +4212,24 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "zip",
+]
+
+[[package]]
+name = "hp-extensions"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "hp-domain",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
+ "uuid",
  "zip",
 ]
 
@@ -4310,6 +4330,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -6,8 +6,11 @@ use std::path::Path;
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{App, Context, Keystroke, Task, Window, px, size};
 use hp_domain::ProfileId;
+use hp_domain::identity::{ComputerChange, ScreenSize};
+use hp_domain::session::LaunchProblem;
 use hp_domain::settings::{Language, Theme};
 
+use super::extensions::ExtensionsScreen;
 use super::proxies::ProxiesScreen;
 use super::section::Section;
 use super::settings_screen::{Part, show_part};
@@ -40,7 +43,15 @@ pub enum Scene {
     DirectQuestion,
     PlaceQuestion,
     ComputerQuestion,
+    ForeignQuestion,
     PurgeQuestion,
+    Extensions,
+    ExtensionDetails,
+    ExtensionWaits,
+    ExtensionAdd,
+    ExtensionSets,
+    ExtensionTicks,
+    ExtensionGive,
     Engines,
     EnginesAtWork,
     Empty,
@@ -78,7 +89,15 @@ impl Scene {
             Self::DirectQuestion,
             Self::PlaceQuestion,
             Self::ComputerQuestion,
+            Self::ForeignQuestion,
             Self::PurgeQuestion,
+            Self::Extensions,
+            Self::ExtensionDetails,
+            Self::ExtensionWaits,
+            Self::ExtensionAdd,
+            Self::ExtensionSets,
+            Self::ExtensionTicks,
+            Self::ExtensionGive,
             Self::Engines,
             Self::EnginesAtWork,
             Self::Empty,
@@ -124,6 +143,12 @@ pub fn show(scene: Scene, cx: &mut App) {
         // The sections that are still to come are empty.
         Scene::Empty => Section::Agents,
         Scene::Engines | Scene::EnginesAtWork => Section::Engines,
+        Scene::Extensions
+        | Scene::ExtensionDetails
+        | Scene::ExtensionWaits
+        | Scene::ExtensionAdd
+        | Scene::ExtensionSets
+        | Scene::ExtensionGive => Section::Extensions,
         Scene::Proxies
         | Scene::ProxiesChosen
         | Scene::ProxyDetails
@@ -162,6 +187,8 @@ pub fn show(scene: Scene, cx: &mut App) {
             proxies.pretend_servers(cx);
         }
     });
+    let extensions = Ui::global(cx).extensions.clone();
+    extensions.update(cx, super::extensions::ExtensionsStore::pretend);
     // The page takes in what has been pretended first.
     cx.defer(move |cx| {
         window::with_window(cx, |window, cx| act(scene, window, cx));
@@ -176,16 +203,33 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         | Scene::Proxies
         | Scene::Servers
         | Scene::Engines
+        | Scene::Extensions
         | Scene::Empty
         | Scene::Settings(_)
         | Scene::Problems => {}
-        Scene::ProxyChain | Scene::TorDetails => press(&["end", "enter"], window, cx),
+        Scene::ProxyChain | Scene::TorDetails | Scene::ExtensionDetails => {
+            press(&["end", "enter"], window, cx);
+        }
         Scene::ProxyAdd => {
             let pasted = "198.51.100.40:1080:alice:s3cret\n203.0.113.9:80:192.0.2.7:90\n\
                 socks5://alice:s3cret@198.51.100.41:1080\nне прокси\n198.51.100.42:99999\n";
             on_proxies(window, cx, |screen, window, cx| {
                 screen.pretend_paste(pasted, window, cx);
             });
+        }
+        Scene::ExtensionWaits => press(&["home", "down", "enter"], window, cx),
+        Scene::ExtensionAdd => on_extensions(window, cx, ExtensionsScreen::show_add),
+        Scene::ExtensionSets => on_extensions(window, cx, ExtensionsScreen::show_sets),
+        Scene::ExtensionTicks => {
+            let lists = Ui::global(cx).profiles.read(cx).lists();
+            let ids = lists.profiles.iter().take(1).map(|card| card.id).collect();
+            super::extensions::for_profiles(ids, window, cx);
+        }
+        Scene::ExtensionGive => {
+            let first = Ui::global(cx).extensions.read(cx).cards().first();
+            if let Some(id) = first.map(|card| card.id) {
+                super::extensions::give(super::extensions::Gift::Extension(id), window, cx);
+            }
         }
         Scene::ServerDetails => press(&["home", "enter"], window, cx),
         Scene::Subscriptions => {
@@ -219,9 +263,19 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             press(&["home", "down", "down", "enter"], window, cx);
         }
         Scene::ComputerQuestion => {
-            let profiles = Ui::global(cx).profiles.clone();
-            profiles.update(cx, super::profiles::ProfilesStore::pretend_another_computer);
-            super::profiles::gate::ask_for_pictures(true, window, cx);
+            let size = |width, height| ScreenSize { width, height };
+            let changes = vec![
+                ComputerChange::Cores { own: 24, real: 8 },
+                ComputerChange::Screen {
+                    own: size(2560, 1440),
+                    real: size(1920, 1080),
+                },
+            ];
+            ask_about(LaunchProblem::Computer { changes }, window, cx);
+        }
+        Scene::ForeignQuestion => {
+            let names = vec!["Proxy SwitchyOmega".to_owned()];
+            ask_about(LaunchProblem::ForeignExtensions { names }, window, cx);
         }
         Scene::ProfilesOpen => {
             let profiles = Ui::global(cx).profiles.clone();
@@ -254,6 +308,25 @@ fn on_proxies(
     }
 }
 
+fn on_extensions(
+    window: &mut Window,
+    cx: &mut App,
+    act: impl FnOnce(&mut ExtensionsScreen, &mut Window, &mut Context<ExtensionsScreen>),
+) {
+    let shell = Root::read(window, cx).view().clone().downcast::<Shell>();
+    if let Ok(shell) = shell {
+        let screen = shell.read(cx).extensions().clone();
+        screen.update(cx, |screen, cx| act(screen, window, cx));
+    }
+}
+
+/// The question that keeps the first profile from opening.
+fn ask_about(problem: LaunchProblem, window: &mut Window, cx: &mut App) {
+    let profiles = Ui::global(cx).profiles.clone();
+    profiles.update(cx, |profiles, cx| profiles.pretend_failed(problem, cx));
+    super::profiles::gate::ask_for_pictures(true, window, cx);
+}
+
 /// Draws a frame. Nobody asks a hidden window for one, and animations start with the first.
 pub fn draw(cx: &mut App) {
     window::with_window(cx, |window, cx| window.draw(cx).clear(cx));
@@ -275,6 +348,8 @@ pub fn clear(cx: &mut App) {
     profiles.update(cx, super::profiles::ProfilesStore::refresh_sessions);
     let proxies = Ui::global(cx).proxies.clone();
     proxies.update(cx, super::proxies::ProxiesStore::refresh);
+    let extensions = Ui::global(cx).extensions.clone();
+    extensions.update(cx, super::extensions::ExtensionsStore::refresh);
     set_notes(StartupNotes::default(), cx);
     set_fingerprint_open(false, cx);
     set_dense(false, cx);

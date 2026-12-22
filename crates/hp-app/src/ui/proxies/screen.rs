@@ -39,9 +39,8 @@ use crate::ui::actions::{
 };
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::section::Section;
 use crate::ui::selection::{Selection, Step};
-use crate::ui::{Ui, i18n, window};
+use crate::ui::{Ui, i18n, profiles, window};
 
 /// Rows a page key goes over.
 const PAGE: usize = 10;
@@ -255,7 +254,7 @@ impl ProxiesScreen {
             Work::Check => send(RouteCheck { route_ids: ids }, cx, |_, _, _| {}),
             Work::ShowProfiles => {
                 let name = words::name(first, cx);
-                show_profiles_of(&name, cx);
+                profiles::show_with("proxy", &name, cx);
             }
             Work::CopyLink { whole: false } => copy_link(first, false, cx),
             Work::CopyLink { whole: true } => {
@@ -879,21 +878,6 @@ fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {
                 .w(relative(crate::ui::format::share(done, total)))
                 .bg(t.accent.fill),
         )
-}
-
-/// Opens the page of the profiles with those that go through the proxy.
-fn show_profiles_of(name: &str, cx: &mut App) {
-    let query = format!("proxy:\"={}\"", name.replace('"', ""));
-    let ui = Ui::global(cx);
-    let (section, wanted) = (ui.section.clone(), ui.wanted_profiles.clone());
-    section.update(cx, |section, cx| {
-        *section = Section::Profiles;
-        cx.notify();
-    });
-    wanted.update(cx, |wanted, cx| {
-        *wanted = Some(query);
-        cx.notify();
-    });
 }
 
 fn copy_link(route_id: RouteId, with_password: bool, cx: &mut App) {

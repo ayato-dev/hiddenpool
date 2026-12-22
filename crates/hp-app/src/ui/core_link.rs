@@ -16,6 +16,7 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
 
 use super::engines::EnginesStore;
+use super::extensions::ExtensionsStore;
 use super::profiles::ProfilesStore;
 use super::proxies::ProxiesStore;
 use super::settings_store::SettingsStore;
@@ -65,7 +66,11 @@ impl CoreLink {
         let envelope = envelope(request);
         // A list of ten thousand profiles is decoded here as well, away from the window.
         let answer = self.run(async move {
-            match tokio::time::timeout(ANSWER_TIMEOUT, bus.dispatch(envelope)).await {
+            let answer = bus.dispatch(envelope);
+            if R::META.slow {
+                return decode::<R>(answer.await?);
+            }
+            match tokio::time::timeout(ANSWER_TIMEOUT, answer).await {
                 Ok(reply) => decode::<R>(reply?),
                 Err(_elapsed) => Err(CommandError::new(
                     ErrorCode::Timeout,
@@ -173,6 +178,7 @@ struct News {
     engines_changed: bool,
     sessions_changed: bool,
     routes_changed: bool,
+    extensions_changed: bool,
     /// Text keys of errors to tell about.
     errors: Vec<String>,
 }
@@ -185,6 +191,7 @@ impl News {
             CoreEvent::EnginesChanged => self.engines_changed = true,
             CoreEvent::SessionsChanged => self.sessions_changed = true,
             CoreEvent::RoutesChanged => self.routes_changed = true,
+            CoreEvent::ExtensionsChanged => self.extensions_changed = true,
             CoreEvent::Notification {
                 level: Level::Error,
                 message,
@@ -201,6 +208,7 @@ impl News {
         self.engines_changed = true;
         self.sessions_changed = true;
         self.routes_changed = true;
+        self.extensions_changed = true;
     }
 }
 
@@ -262,6 +270,10 @@ fn tell(news: News, cx: &mut App) {
         let proxies = Ui::global(cx).proxies.clone();
         proxies.update(cx, ProxiesStore::refresh);
     }
+    if news.extensions_changed {
+        let extensions = Ui::global(cx).extensions.clone();
+        extensions.update(cx, ExtensionsStore::refresh);
+    }
     for key in news.errors {
         let text = i18n::text(&key, cx);
         window::tell_error(&text, cx);
@@ -270,6 +282,7 @@ fn tell(news: News, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use hp_domain::command::extensions::ExtensionCheckUpdates;
     use hp_domain::command::system::SystemReport;
     use hp_domain::command::{BusFuture, OperationOutcome};
     use hp_domain::error::UserMessage;
@@ -341,6 +354,14 @@ mod tests {
         let error = core.call(SystemReport {}).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::Timeout);
         assert_eq!(started.elapsed().as_secs(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_may_take_its_time() {
+        let core = link(FakeCore::NeverAnswers);
+        let answer = core.call(ExtensionCheckUpdates {});
+        let hour = Duration::from_secs(3600);
+        assert!(tokio::time::timeout(hour, answer).await.is_err());
     }
 
     #[tokio::test(start_paused = true)]

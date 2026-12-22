@@ -56,6 +56,8 @@ pub enum LaunchProblem {
     DirectForbidden,
     /// The fingerprint tells of another place than the address does. The person decides.
     Geo(Box<GeoQuestion>),
+    /// The person has put extensions into the browser that may lead it past its proxy.
+    ForeignExtensions { names: Vec<String> },
     /// The computer is not what the fingerprint promises. The person decides.
     Computer { changes: Vec<ComputerChange> },
     /// Another program has taken the port of the profile while its network was down.

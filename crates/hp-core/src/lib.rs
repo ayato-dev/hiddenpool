@@ -8,6 +8,7 @@ mod checks;
 pub mod control_server;
 mod engines;
 mod error;
+mod extensions;
 #[cfg(windows)]
 mod network;
 mod operations;

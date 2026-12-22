@@ -1,0 +1,238 @@
+//! The library of extensions and the sets of them.
+
+use hp_domain::extension::{Chosen, Description, ExtensionCard, ExtensionSet};
+use hp_domain::profile::{GroupName, ProfileCard};
+use hp_domain::{ExtensionId, ExtensionSetId, ProfileId};
+use rusqlite::{Connection, OptionalExtension as _, Row};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{changed, profiles};
+use crate::error::StoreError;
+use crate::store::Store;
+
+const TABLE: &str = "extension";
+const SELECT: &str = "SELECT folder, waiting, card FROM extension";
+const SELECT_SET: &str = "SELECT id, name, extensions FROM extension_set";
+
+fn bad_row(reason: impl std::fmt::Display) -> StoreError {
+    StoreError::bad_row(TABLE, reason)
+}
+
+/// A version whose files are there already.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub folder: Uuid,
+    pub description: Description,
+    pub size: u64,
+    pub icon: Option<String>,
+}
+
+/// An extension and where its files are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    pub card: ExtensionCard,
+    pub folder: Uuid,
+    /// A newer version, until the person agrees with it.
+    pub waiting: Option<Version>,
+}
+
+fn stored(row: &Row<'_>) -> Result<Stored, StoreError> {
+    let waiting: Option<String> = row.get(1)?;
+    Ok(Stored {
+        folder: row.get::<_, String>(0)?.parse().map_err(bad_row)?,
+        waiting: waiting
+            .map(|version| serde_json::from_str(&version))
+            .transpose()?,
+        card: serde_json::from_str(&row.get::<_, String>(2)?)?,
+    })
+}
+
+fn set(row: &Row<'_>) -> Result<ExtensionSet, StoreError> {
+    Ok(ExtensionSet {
+        id: row.get::<_, String>(0)?.parse().map_err(bad_row)?,
+        name: GroupName::new(&row.get::<_, String>(1)?).map_err(bad_row)?,
+        extensions: serde_json::from_str(&row.get::<_, String>(2)?)?,
+    })
+}
+
+fn sets(conn: &Connection) -> Result<Vec<ExtensionSet>, StoreError> {
+    let mut statement = conn.prepare_cached(&format!("{SELECT_SET} ORDER BY created_at"))?;
+    statement.query_and_then([], set)?.collect()
+}
+
+fn write_members(conn: &Connection, set: &ExtensionSet) -> Result<(), StoreError> {
+    conn.prepare_cached("UPDATE extension_set SET extensions = ?2 WHERE id = ?1")?
+        .execute((set.id.to_string(), serde_json::to_string(&set.extensions)?))?;
+    Ok(())
+}
+
+/// Changes what every profile has chosen, where there is something to change.
+fn forget(
+    conn: &Connection,
+    now: i64,
+    change: impl Fn(&mut Chosen),
+) -> Result<Vec<ProfileId>, StoreError> {
+    let mut touched = Vec::new();
+    for mut card in profiles::with_extensions(conn)? {
+        let before = card.extensions.clone();
+        change(&mut card.extensions);
+        if card.extensions != before {
+            profiles::write_card(conn, &card, now)?;
+            touched.push(card.id);
+        }
+    }
+    Ok(touched)
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtensionsRepo {
+    store: Store,
+}
+
+impl ExtensionsRepo {
+    pub(crate) fn new(store: Store) -> Self {
+        Self { store }
+    }
+
+    /// In the order they were added.
+    pub async fn list(&self) -> Result<Vec<Stored>, StoreError> {
+        self.store
+            .read(|conn| {
+                let mut statement =
+                    conn.prepare_cached(&format!("{SELECT} ORDER BY created_at, id"))?;
+                statement.query_and_then([], stored)?.collect()
+            })
+            .await
+    }
+
+    pub async fn get(&self, id: ExtensionId) -> Result<Stored, StoreError> {
+        self.store
+            .read(move |conn| {
+                let mut statement = conn.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
+                let mut rows = statement.query_and_then([id.to_string()], stored)?;
+                rows.next()
+                    .unwrap_or(Err(StoreError::ExtensionNotFound(id)))
+            })
+            .await
+    }
+
+    /// Puts a version in place, of a new extension or of one that is there.
+    pub async fn put(&self, extension: Stored) -> Result<(), StoreError> {
+        self.store
+            .write(move |conn| {
+                let Stored {
+                    card,
+                    folder,
+                    waiting,
+                } = &extension;
+                conn.prepare_cached(
+                    "INSERT INTO extension (id, family, browser_id, folder, waiting, card, \
+                     created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                     ON CONFLICT(id) DO UPDATE SET folder = excluded.folder, \
+                     waiting = excluded.waiting, card = excluded.card",
+                )?
+                .execute((
+                    card.id.to_string(),
+                    card.description.family.to_string(),
+                    &card.description.browser_id,
+                    folder.to_string(),
+                    waiting.as_ref().map(serde_json::to_string).transpose()?,
+                    serde_json::to_string(card)?,
+                    card.added_at,
+                ))?;
+                Ok(((), Vec::new()))
+            })
+            .await
+    }
+
+    /// Takes extensions out of the library, the sets and the profiles.
+    pub async fn delete(&self, ids: Vec<ExtensionId>) -> Result<(), StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write_bulk(move |conn| {
+                for id in &ids {
+                    conn.prepare_cached("DELETE FROM extension WHERE id = ?1")?
+                        .execute([id.to_string()])?;
+                }
+                let is_there = |id: &ExtensionId| !ids.contains(id);
+                for mut set in sets(conn)? {
+                    let count = set.extensions.len();
+                    set.extensions.retain(is_there);
+                    if set.extensions.len() != count {
+                        write_members(conn, &set)?;
+                    }
+                }
+                let touched = forget(conn, now, |chosen| {
+                    chosen.added.retain(is_there);
+                    chosen.removed.retain(is_there);
+                })?;
+                Ok(((), changed(touched)))
+            })
+            .await
+    }
+
+    pub async fn sets(&self) -> Result<Vec<ExtensionSet>, StoreError> {
+        self.store.read(sets).await
+    }
+
+    /// Makes a set or changes one that is there.
+    pub async fn put_set(&self, set: ExtensionSet) -> Result<(), StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write(move |conn| {
+                let (id, key) = (set.id.to_string(), set.name.key());
+                let other: Option<String> = conn
+                    .prepare_cached(
+                        "SELECT id FROM extension_set WHERE name_key = ?1 AND id <> ?2",
+                    )?
+                    .query_row((&key, &id), |row| row.get(0))
+                    .optional()?;
+                if other.is_some() {
+                    return Err(StoreError::NameTaken(set.name.to_string()));
+                }
+                conn.prepare_cached(
+                    "INSERT INTO extension_set (id, name, name_key, created_at) \
+                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET \
+                     name = excluded.name, name_key = excluded.name_key",
+                )?
+                .execute((&id, set.name.as_str(), &key, now))?;
+                write_members(conn, &set)?;
+                Ok(((), Vec::new()))
+            })
+            .await
+    }
+
+    pub async fn delete_set(&self, id: ExtensionSetId) -> Result<(), StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write_bulk(move |conn| {
+                conn.prepare_cached("DELETE FROM extension_set WHERE id = ?1")?
+                    .execute([id.to_string()])?;
+                let touched = forget(conn, now, |chosen| chosen.sets.retain(|set| *set != id))?;
+                Ok(((), changed(touched)))
+            })
+            .await
+    }
+
+    /// Changes what the profiles have chosen. Answers with the profiles as they were before.
+    pub async fn choose(
+        &self,
+        ids: Vec<ProfileId>,
+        change: impl Fn(&mut Chosen, &[ExtensionSet]) + Send + 'static,
+    ) -> Result<Vec<ProfileCard>, StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write_bulk(move |conn| {
+                let sets = sets(conn)?;
+                let before = profiles::existing(conn, &ids)?;
+                for card in &before {
+                    let mut card = card.clone();
+                    change(&mut card.extensions, &sets);
+                    profiles::write_card(conn, &card, now)?;
+                }
+                Ok((before, changed(ids)))
+            })
+            .await
+    }
+}

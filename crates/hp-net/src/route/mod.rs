@@ -1,6 +1,7 @@
 //! A way out: straight, or through one proxy after another.
 
 mod datagrams;
+mod explore;
 mod http;
 mod shadowsocks;
 mod socks4;
@@ -16,6 +17,7 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
 pub(crate) use self::datagrams::{Datagrams, unpack};
+pub use self::explore::{Explored, Unexplored};
 use self::shadowsocks::Cryptor;
 use crate::dial::{self, Dialer, Miss};
 use crate::tls::{self, NoTls, Trust};
@@ -98,12 +100,20 @@ impl Route {
         if !policy::allows(&target.host) {
             return Err(at(0)(NetProblem::Forbidden));
         }
-        let Some(first) = self.hops.first() else {
+        if self.hops.is_empty() {
             return match dial::reach(&*self.dialer, target, policy::allows_address).await {
                 Ok(stream) => Ok(Box::new(stream)),
                 Err(miss) => Err(at(0)(site_problem(miss))),
             };
-        };
+        }
+        self.beyond_the_proxies(target).await
+    }
+
+    /// A connection to `target` from the last proxy, or from here when there are none yet.
+    /// `target` may be another proxy, so nobody judges it.
+    async fn beyond_the_proxies(&self, target: &Target) -> Result<Stream, HopProblem> {
+        let at = |hop| move |problem| HopProblem { hop, problem };
+        let first = self.hops.first().map_or(target, |first| &first.server);
         let mut stream = self.reach(first).await.map_err(at(0))?;
         for (number, hop) in self.hops.iter().enumerate() {
             let next = self
@@ -131,7 +141,7 @@ impl Route {
             [] => Datagrams::direct(Arc::clone(&self.dialer)).await,
             [hop] => match &hop.kit {
                 Kit::Socks5 => {
-                    let stream = self.reach(hop).await;
+                    let stream = self.reach(&hop.server).await;
                     match stream {
                         Ok(stream) => Datagrams::socks5(&*self.dialer, hop, stream).await,
                         Err(problem) => Err(problem),
@@ -148,13 +158,8 @@ impl Route {
     }
 
     /// Connects to a proxy itself. Its address is the person's own, so any will do.
-    async fn reach(&self, hop: &Ready) -> Result<Stream, NetProblem> {
-        match timeout(
-            SERVER_ANSWERS,
-            dial::reach(&*self.dialer, &hop.server, |_| true),
-        )
-        .await
-        {
+    async fn reach(&self, server: &Target) -> Result<Stream, NetProblem> {
+        match timeout(SERVER_ANSWERS, dial::reach(&*self.dialer, server, |_| true)).await {
             Ok(Ok(stream)) => Ok(Box::new(stream)),
             Ok(Err(miss)) => Err(server_problem(miss)),
             Err(_) => Err(NetProblem::ServerSilent),

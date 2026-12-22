@@ -45,6 +45,7 @@ fn finds(query: &str) -> bool {
         card: &card,
         group: Some("Магазины"),
         stage: None,
+        route: Some("Берлин 1"),
         state: RunState::Running,
     };
     ProfileQuery::parse(query).unwrap().matches(&subject, NOW)
@@ -74,6 +75,9 @@ fn words_and_fields_find_the_profile() {
         "group:any",
         "stage:none",
         "-stage:any",
+        "proxy:берлин",
+        "прокси:\"=Берлин 1\"",
+        "proxy:any",
         "pinned:yes",
         "закреплен:yes",
         "note:прогрет",
@@ -108,6 +112,9 @@ fn words_and_fields_leave_the_others_out() {
         "tag:none",
         "group:none",
         "stage:any",
+        "proxy:none",
+        "proxy:варшава",
+        "берлин",
         "pinned:no",
         "version:<159",
         "version:>159",
@@ -165,6 +172,7 @@ fn a_profile_that_never_ran_has_no_launch_date() {
         card: &never,
         group: None,
         stage: None,
+        route: None,
         state: RunState::Stopped,
     };
     let finds = |query: &str| ProfileQuery::parse(query).unwrap().matches(&subject, NOW);

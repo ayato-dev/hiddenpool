@@ -45,7 +45,7 @@ pub fn button(state: Option<&SessionState>) -> Button {
         }
         Some(SessionState::Closing { stuck: true }) => (Press::End, Icon::Close, "profiles.end"),
         Some(SessionState::Failed(LaunchProblem::NotInstalled | LaunchProblem::Damaged)) => {
-            (Press::GetBrowser, Icon::Globe, "profiles.get_browser")
+            (Press::GetBrowser, Icon::Download, "profiles.get_browser")
         }
         Some(SessionState::Failed(LaunchProblem::Geo(_))) => {
             (Press::Decide, Icon::Alert, "profiles.decide")

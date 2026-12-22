@@ -89,17 +89,18 @@ async fn go_through(core: &TestCore, proxy: &str) -> Value {
     route
 }
 
-/// Asks for the base and waits until it is here or is not coming.
-async fn places(core: &TestCore) -> Value {
+/// Asks for the base and waits until it is `wanted`.
+async fn places(core: &TestCore, wanted: &str) -> Value {
     ask(core, "route_check", json!({ "route_ids": [] })).await;
+    let mut places = Value::Null;
     for _ in 0..1500 {
-        let places = ask(core, "route_list", json!({})).await["places"].take();
-        if !matches!(places["state"].as_str(), Some("missing" | "downloading")) {
+        places = ask(core, "route_list", json!({})).await["places"].take();
+        if places["state"] == wanted {
             return places;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("the base is neither here nor lost");
+    panic!("not {wanted}: {places}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -111,8 +112,7 @@ async fn the_program_loads_through_the_chosen_proxy() {
     let server = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
     let core = core_with_places("http://places.test").await;
     let route = go_through(&core, &format!("socks5://alice:s3cret@{server}")).await;
-    let places = places(&core).await;
-    assert_eq!(places["state"], "ready", "{places}");
+    places(&core, "ready").await;
     assert!(
         outside
             .asked()
@@ -139,16 +139,12 @@ async fn without_the_proxy_nothing_is_loaded() {
     let address = dead.local_addr().unwrap();
     drop(dead);
     go_through(&core, &format!("socks5://{address}")).await;
-    let lost = places(&core).await;
-    assert_eq!(
-        (&lost["state"], &lost["problem"]),
-        (&json!("failed"), &json!("proxy")),
-        "{lost}"
-    );
+    let lost = places(&core, "failed").await;
+    assert_eq!(lost["problem"]["problem"], "proxy");
     assert_eq!(*library.visits.lock().unwrap(), 0);
 
     // The straight way is there again as soon as it is chosen.
     let straight = json!({ "db": { "network.app_route": null } });
     ask(&core, "settings_general_set", straight).await;
-    assert_eq!(places(&core).await["state"], "ready");
+    places(&core, "ready").await;
 }

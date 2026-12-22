@@ -65,7 +65,7 @@ settings:
   places:
     title: "Map of addresses"
     none: "It will load when it is needed."
-    ready: "For %{month}, IP Geolocation by DB-IP"
+    ready: "Data of %{month}, IP Geolocation by DB-IP"
   shortcuts:
     title: "Keyboard shortcuts"
     show: "Show"
@@ -88,6 +88,8 @@ settings:
     title: "HiddenPool"
   license:
     title: "License"
+  data:
+    title: "Data about places"
 
 closing:
   open_one: "Close %{count}\u00a0open profile and quit?"
@@ -450,7 +452,7 @@ proxies:
   kind: "Type"
   kind_is: "Type: %{name}"
   kind_unknown: "Not known"
-  find_out: "Find out"
+  find_out: "Found out by itself"
   address: "Address"
   login: "Login"
   password: "Password"

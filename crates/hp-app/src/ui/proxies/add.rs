@@ -210,7 +210,14 @@ impl Add {
         Some(
             div()
                 .child(self.line(name, false, cx))
-                .child(div().h(metrics::FORM_ROW).child(choices))
+                .child(
+                    div()
+                        .flex()
+                        .h(metrics::FORM_ROW)
+                        .border_b_1()
+                        .border_color(tokens(cx).line.cell)
+                        .child(choices),
+                )
                 .into_any_element(),
         )
     }

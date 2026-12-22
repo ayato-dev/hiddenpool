@@ -67,7 +67,7 @@ impl Part {
             Self::Network => &[Row::Direct, Row::Downloads, Row::Places],
             Self::Storage => &[Row::Folders],
             Self::Diagnostics => &[Row::VerboseLog, Row::Logs, Row::Report],
-            Self::About => &[Row::Version, Row::License],
+            Self::About => &[Row::Version, Row::License, Row::Data],
         }
     }
 }
@@ -89,6 +89,8 @@ enum Row {
     Report,
     Version,
     License,
+    /// Whom the licenses of the data want to be named.
+    Data,
 }
 
 impl Row {
@@ -109,6 +111,7 @@ impl Row {
             Self::Report => "settings.report.title",
             Self::Version => "settings.version.title",
             Self::License => "settings.license.title",
+            Self::Data => "settings.data.title",
         }
     }
 }
@@ -334,6 +337,12 @@ impl SettingsScreen {
                 .into_any_element(),
             Row::License => SettingRow::new(Icon::License, title)
                 .note(Some(Note::Data("MIT OR Apache-2.0".into())))
+                .into_any_element(),
+            Row::Data => SettingRow::new(Icon::Globe, title)
+                .note(Some(Note::Data(
+                    "IP Geolocation by DB-IP (CC BY 4.0), © OpenStreetMap contributors (ODbL)"
+                        .into(),
+                )))
                 .into_any_element(),
         })
     }

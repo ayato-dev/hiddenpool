@@ -20,7 +20,7 @@ use hp_ui::components::menu::MenuCell;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::entries::{self, PROTOCOLS, same_kind};
-use super::screen::{picture, places_by};
+use super::screen::picture;
 use super::store::{Changed, ProxiesStore};
 use super::words;
 use crate::ui::core_link::send;
@@ -481,11 +481,7 @@ impl Details {
                 works.then(|| words::datagrams(report.datagrams, cx)),
             ),
         ];
-        let mut rows: Vec<AnyElement> = rows.into_iter().flatten().collect();
-        if place.is_some() {
-            rows.push(places_by(cx).into_any_element());
-        }
-        rows
+        rows.into_iter().flatten().collect()
     }
 }
 

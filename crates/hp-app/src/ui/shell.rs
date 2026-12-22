@@ -11,15 +11,16 @@ use hp_domain::settings::Theme;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::cell_list::{CellList, ListItem, ListLook};
-use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::toast::{self, ToastAnnouncer, ToastKind};
 use hp_ui::components::window_bar::{CaptionNames, WindowButtons, drags_window};
 use hp_ui::{Beast, BeastPicture, TextRole, TextStyled as _, ThemeMode, metrics, theme, tokens};
 
 use super::actions::{
     CopyReport, FocusSearch, LockProfiles, NextRegion, OpenAgents, OpenEngines, OpenExtensions,
-    OpenPalette, OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, SwitchTheme, keys_of,
+    OpenPalette, OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, StopAgents,
+    SwitchTheme, keys_of,
 };
+use super::agents::{AgentsScreen, asks};
 use super::engines::EnginesScreen;
 use super::extensions::ExtensionsScreen;
 use super::profiles::{ProfilesScreen, password};
@@ -40,6 +41,7 @@ pub struct Shell {
     engines: Entity<EnginesScreen>,
     proxies: Entity<ProxiesScreen>,
     extensions: Entity<ExtensionsScreen>,
+    agents: Entity<AgentsScreen>,
     /// Waits for the window to settle before its place is saved.
     settling: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -59,6 +61,9 @@ impl Shell {
                 cx.notify();
             }),
             cx.observe(&notes, |_, _, cx| cx.notify()),
+            // Their questions are over every page.
+            cx.observe(&Ui::global(cx).agents.clone(), |_, _, cx| cx.notify()),
+            cx.observe(&Ui::global(cx).profiles.clone(), |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| appearance::follow(cx)),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.settling = window::remember_place(window, cx);
@@ -78,6 +83,7 @@ impl Shell {
             engines: cx.new(|cx| EnginesScreen::new(window, cx)),
             proxies: cx.new(|cx| ProxiesScreen::new(window, cx)),
             extensions: cx.new(|cx| ExtensionsScreen::new(window, cx)),
+            agents: cx.new(|cx| AgentsScreen::new(window, cx)),
             settling: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -100,12 +106,18 @@ impl Shell {
         &self.extensions
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn agents(&self) -> &Entity<AgentsScreen> {
+        &self.agents
+    }
+
     /// What has the focus when nothing else does.
     fn home(&self, cx: &App) -> FocusHandle {
         match *Ui::global(cx).section.read(cx) {
             Section::Profiles => self.profiles.read(cx).home().clone(),
             Section::Routes => self.proxies.read(cx).home().clone(),
             Section::Extensions => self.extensions.read(cx).home().clone(),
+            Section::Agents => self.agents.read(cx).home().clone(),
             _ => self.page.clone(),
         }
     }
@@ -207,15 +219,14 @@ impl Shell {
     }
 
     fn page(&self, cx: &App) -> AnyElement {
-        let title = match *Ui::global(cx).section.read(cx) {
-            Section::Settings => return self.settings.clone().into_any_element(),
-            Section::Profiles => return self.profiles.clone().into_any_element(),
-            Section::Engines => return self.engines.clone().into_any_element(),
-            Section::Routes => return self.proxies.clone().into_any_element(),
-            Section::Extensions => return self.extensions.clone().into_any_element(),
-            Section::Agents => "empty.agents",
-        };
-        EmptyState::new(i18n::text(title, cx), i18n::text("empty.hint", cx)).into_any_element()
+        match *Ui::global(cx).section.read(cx) {
+            Section::Settings => self.settings.clone().into_any_element(),
+            Section::Profiles => self.profiles.clone().into_any_element(),
+            Section::Engines => self.engines.clone().into_any_element(),
+            Section::Routes => self.proxies.clone().into_any_element(),
+            Section::Extensions => self.extensions.clone().into_any_element(),
+            Section::Agents => self.agents.clone().into_any_element(),
+        }
     }
 }
 
@@ -244,6 +255,7 @@ impl Render for Shell {
             .on_action(|_: &CopyReport, window, cx| copy_report(window, cx))
             .on_action(|_: &Quit, _, cx| super::quit(cx))
             .on_action(|_: &LockProfiles, _, cx| password::lock_all(cx))
+            .on_action(|_: &StopAgents, _, cx| super::agents::stop_all(cx))
             .on_action(cx.listener(|this, _: &NextRegion, window, cx| {
                 this.next_region(window, cx);
             }))
@@ -252,6 +264,7 @@ impl Render for Shell {
             }))
             .child(self.bar(cx))
             .children(banners(cx))
+            .children(asks::bars(cx))
             .child(
                 div()
                     .track_focus(&self.page)

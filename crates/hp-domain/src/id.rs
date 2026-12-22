@@ -3,6 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -25,7 +26,7 @@ fn parse_uuid(s: &str) -> Result<Uuid, ParseIdError> {
 macro_rules! uuid_id {
     ($(#[$meta:meta])* $name:ident, $generator:expr) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
         #[serde(into = "String", try_from = "String")]
         pub struct $name(pub Uuid);
 
@@ -118,6 +119,18 @@ uuid_id!(
     Uuid::now_v7()
 );
 uuid_id!(
+    /// Identifies an agent (random, v4).
+    AgentId,
+    Uuid::new_v4()
+);
+
+uuid_id!(
+    /// Identifies a question of an agent to the person (random, v4).
+    AskId,
+    Uuid::new_v4()
+);
+
+uuid_id!(
     /// Identifies a long-running operation; time-ordered (v7).
     OperationId,
     Uuid::now_v7()
@@ -129,7 +142,7 @@ impl RouteId {
 }
 
 /// Short id shown to the user next to an error and written to the log next to its cause.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorId(pub String);
 
 impl ErrorId {

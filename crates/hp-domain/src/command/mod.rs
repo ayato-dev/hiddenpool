@@ -1,9 +1,11 @@
 //! Command bus types (01 §4.2): requests, metadata, callers, envelopes and the bus trait.
 
+pub mod agents;
 pub mod app;
 pub mod engines;
 pub mod extensions;
 pub mod fingerprints;
+pub mod pages;
 pub mod profiles;
 pub mod registry;
 pub mod routes;
@@ -17,31 +19,32 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CommandError;
 use crate::event::CoreEvent;
-use crate::id::{OperationId, RequestId};
+use crate::id::{AgentId, OperationId, RequestId};
 
 pub use registry::{Command, CommandName};
 
 /// A typed command. Implemented by one struct per command and listed once in `commands!`.
-pub trait Request: Serialize + DeserializeOwned + Send + 'static {
+pub trait Request: Serialize + DeserializeOwned + JsonSchema + Send + 'static {
     /// Shared name for MCP, CLI and audit, formatted `area_action`.
     const NAME: &'static str;
     const META: CommandMeta;
     type Output: Serialize + DeserializeOwned + Send + 'static;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum CommandKind {
     Immediate,
     Operation,
 }
 
 /// What a command acts on; the key for per-target serialization (01 §4.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum TargetKind {
     None,
     Profile,
@@ -51,7 +54,7 @@ pub enum TargetKind {
 }
 
 /// Which concurrency limiter an operation waits on (01 §4.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum LimiterClass {
     None,
     Launch,
@@ -65,7 +68,7 @@ pub enum LimiterClass {
     clippy::struct_excessive_bools,
     reason = "independent flags of the command registry"
 )]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CommandMeta {
     /// Read-only commands are not audited (except for MCP) and carry the MCP `readOnly` hint.
     pub read_only: bool,
@@ -102,14 +105,14 @@ impl CommandMeta {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Caller {
     Ui,
     Cli,
-    /// `token_id` becomes `McpTokenId` in M8.
     Mcp {
-        token_id: String,
-        client_name: String,
+        agent_id: AgentId,
+        /// As the person knows it.
+        name: String,
     },
     System,
 }
@@ -125,20 +128,20 @@ pub struct Envelope {
     pub confirmed: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OperationRef {
     pub op_id: OperationId,
     pub already_running: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum Reply {
     /// Result of an `Immediate` command (the typed `Output` as JSON).
     Done(serde_json::Value),
     Started(OperationRef),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum OperationOutcome {
     Succeeded(serde_json::Value),
     Failed(CommandError),
@@ -146,7 +149,7 @@ pub enum OperationOutcome {
 }
 
 /// Empty result of commands that only acknowledge.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Ack {}
 
 pub type BusFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;

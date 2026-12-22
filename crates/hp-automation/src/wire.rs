@@ -10,29 +10,15 @@ use hp_platform::process::Channel;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::sync::{Mutex as AsyncMutex, broadcast, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+use crate::DriveError;
 
 /// A page may answer with a picture, but not with a film.
 const LARGEST: u64 = 64 << 20;
-const EVENTS: usize = 1024;
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DriveError {
-    #[error("the browser does not listen any more")]
-    Gone,
-    #[error("the browser does not answer {0}")]
-    Silent(String),
-    #[error("the browser refuses {method}: {reason}")]
-    Refused { method: String, reason: String },
-    #[error("the answer of the browser makes no sense: {0}")]
-    Nonsense(&'static str),
-    #[error("the script failed: {0}")]
-    Script(String),
-    #[error("the page does not open: {0}")]
-    NotThere(String),
-}
 
 /// Something the browser tells without being asked.
 #[derive(Debug, Clone)]
@@ -46,36 +32,51 @@ type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
 #[derive(Debug)]
 pub struct Wire {
-    to: AsyncMutex<NamedPipeServer>,
+    /// Written by a task of its own: a question that nobody waits for any more must not stop in
+    /// the middle of a message.
+    to: mpsc::UnboundedSender<Vec<u8>>,
     waiting: Waiting,
     next: AtomicU64,
-    events: broadcast::Sender<Event>,
-    reader: JoinHandle<()>,
+    gone: CancellationToken,
+    workers: [JoinHandle<()>; 2],
 }
 
 impl Drop for Wire {
     fn drop(&mut self) {
-        self.reader.abort();
+        for worker in &self.workers {
+            worker.abort();
+        }
     }
 }
 
 impl Wire {
-    /// Needs a runtime.
-    pub fn new(channel: Channel) -> Self {
+    /// Needs a runtime. The second value gives everything the browser tells, in its order.
+    pub fn open(channel: Channel) -> (Arc<Self>, mpsc::UnboundedReceiver<Event>) {
         let waiting = Waiting::default();
-        let events = broadcast::Sender::new(EVENTS);
-        let reader = tokio::spawn(read(channel.from, Arc::clone(&waiting), events.clone()));
-        Self {
-            to: AsyncMutex::new(channel.to),
+        let gone = CancellationToken::new();
+        let (tell, events) = mpsc::unbounded_channel();
+        let (to, messages) = mpsc::unbounded_channel();
+        let reader = {
+            let (waiting, gone) = (Arc::clone(&waiting), gone.clone());
+            tokio::spawn(async move {
+                read(channel.from, &waiting, &tell).await;
+                gone.cancel();
+            })
+        };
+        let writer = tokio::spawn(write(channel.to, messages));
+        let wire = Self {
+            to,
             waiting,
             next: AtomicU64::new(1),
-            events,
-            reader,
-        }
+            gone,
+            workers: [reader, writer],
+        };
+        (Arc::new(wire), events)
     }
 
-    pub fn events(&self) -> broadcast::Receiver<Event> {
-        self.events.subscribe()
+    /// Waits until the browser does not listen any more.
+    pub async fn gone(&self) {
+        self.gone.cancelled().await;
     }
 
     pub async fn call(
@@ -94,50 +95,38 @@ impl Wire {
         lock(&self.waiting).insert(id, reply);
         let mut bytes = message.to_string().into_bytes();
         bytes.push(0);
-        let asked = async {
-            self.to.lock().await.write_all(&bytes).await?;
-            Ok::<_, std::io::Error>(answer.await)
+        self.to.send(bytes).map_err(|_| DriveError::Gone)?;
+        let answered = tokio::select! {
+            biased;
+            answered = timeout(patience, answer) => answered,
+            () = self.gone.cancelled() => return Err(DriveError::Gone),
         };
-        let answered = timeout(patience, asked).await;
-        lock(&self.waiting).remove(&id);
         match answered {
-            Ok(Ok(Ok(Ok(result)))) => Ok(result),
-            Ok(Ok(Ok(Err(reason)))) => Err(DriveError::Refused {
+            Ok(Ok(Ok(result))) => Ok(result),
+            Ok(Ok(Err(reason))) => Err(DriveError::Refused {
                 method: method.to_owned(),
                 reason,
             }),
-            Ok(Ok(Err(_)) | Err(_)) => Err(DriveError::Gone),
-            Err(_) => Err(DriveError::Silent(method.to_owned())),
+            Ok(Err(_)) => Err(DriveError::Gone),
+            Err(_) => {
+                lock(&self.waiting).remove(&id);
+                Err(DriveError::Silent(method.to_owned()))
+            }
         }
     }
 }
 
-/// The first of the events that `wanted` finds something in.
-pub async fn until<T>(
-    events: &mut broadcast::Receiver<Event>,
-    what: &str,
-    patience: Duration,
-    mut wanted: impl FnMut(&Event) -> Option<T>,
-) -> Result<T, DriveError> {
-    let look = async {
-        loop {
-            match events.recv().await {
-                Ok(event) => {
-                    if let Some(found) = wanted(&event) {
-                        return Ok(found);
-                    }
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => return Err(DriveError::Gone),
-            }
+async fn write(mut to: NamedPipeServer, mut messages: mpsc::UnboundedReceiver<Vec<u8>>) {
+    while let Some(message) = messages.recv().await {
+        // The reader hears of the end as well and tells everybody.
+        if to.write_all(&message).await.is_err() {
+            return;
         }
-    };
-    let found = timeout(patience, look).await;
-    found.unwrap_or_else(|_| Err(DriveError::Silent(what.to_owned())))
+    }
 }
 
-/// Ends with the browser: whoever still waits hears that it is gone.
-async fn read(from: NamedPipeServer, waiting: Waiting, events: broadcast::Sender<Event>) {
+/// Ends with the browser.
+async fn read(from: NamedPipeServer, waiting: &Waiting, events: &mpsc::UnboundedSender<Event>) {
     let mut from = BufReader::new(from);
     let mut message = Vec::new();
     while let Ok(1..) = (&mut from).take(LARGEST).read_until(0, &mut message).await {
@@ -146,15 +135,14 @@ async fn read(from: NamedPipeServer, waiting: Waiting, events: broadcast::Sender
             break;
         }
         match serde_json::from_slice::<Map<String, Value>>(&message) {
-            Ok(told) => hear(told, &waiting, &events),
+            Ok(told) => hear(told, waiting, events),
             Err(error) => tracing::warn!(%error, "a browser speaks nonsense"),
         }
         message.clear();
     }
-    lock(&waiting).clear();
 }
 
-fn hear(mut told: Map<String, Value>, waiting: &Waiting, events: &broadcast::Sender<Event>) {
+fn hear(mut told: Map<String, Value>, waiting: &Waiting, events: &mpsc::UnboundedSender<Event>) {
     if let Some(id) = told.get("id").and_then(Value::as_u64) {
         let answer = match told.remove("error") {
             Some(error) => Err(error["message"].as_str().unwrap_or("?").to_owned()),

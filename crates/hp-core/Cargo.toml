@@ -14,8 +14,10 @@ workspace = true
 test-support = ["dep:hp-net", "hp-net?/test-support", "hp-engines/test-support", "hp-extensions/test-support", "hp-fingerprint/test-support", "hp-store/test-support", "hp-platform/test-support"]
 
 [dependencies]
+base64 = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
+getrandom = { workspace = true }
 hp-crypto = { workspace = true }
 hp-domain = { workspace = true }
 hp-automation = { workspace = true }
@@ -23,6 +25,7 @@ hp-engines = { workspace = true }
 hp-extensions = { workspace = true }
 hp-fingerprint = { workspace = true }
 hp-ipc = { workspace = true }
+hp-mcp = { workspace = true }
 # only for the made-up browser, which is a network process as well
 hp-net = { workspace = true, optional = true }
 hp-platform = { workspace = true }
@@ -35,13 +38,14 @@ tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true, features = ["codec", "rt"] }
 toml = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-base64 = { workspace = true }
 flate2 = { workspace = true }
 hp-net = { workspace = true, features = ["test-support"] }
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 tracing-subscriber = { workspace = true }

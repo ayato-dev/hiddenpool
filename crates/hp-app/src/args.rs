@@ -23,6 +23,9 @@ pub struct Args {
 pub enum Command {
     /// Send one command to the running application.
     Cli(CliArgs),
+    /// Connect a program with agents, such as Claude Code or Cursor, over its standard streams.
+    /// The key of the agent is read from `HIDDENPOOL_MCP_KEY`.
+    Mcp,
     /// Becomes the network of one route. The program starts it itself.
     #[command(hide = true)]
     NetWorker {

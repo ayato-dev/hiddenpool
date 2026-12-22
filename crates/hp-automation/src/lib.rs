@@ -1,28 +1,82 @@
-//! Speaks to a browser that was started with a channel (06 §9, §10): CDP to `AliasMode`,
-//! Juggler to Camoucat. No port of the computer is opened for it, and scripts live beside the
-//! pages, so that these do not notice.
+//! Speaks to a browser that was started with a channel (06 §8–§10): CDP to `AliasMode`, Juggler
+//! to Camoucat. No port of the computer is opened for it, and scripts live beside the pages, so
+//! that these do not notice.
 
+mod act;
 mod cdp;
+mod hand;
 mod juggler;
+mod keys;
+mod link;
+mod picture;
+mod tab;
 mod wire;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use hp_domain::page::{Dialog, ElementId, Named, TabId};
 use hp_platform::process::Channel;
+use rand_chacha::ChaCha8Rng;
+use rand_chacha::rand_core::SeedableRng as _;
 use serde_json::Value;
+use tokio::task::JoinHandle;
 
-pub use wire::DriveError;
+pub use act::Click;
+pub use tab::{Tab, View};
+
+use hand::Hand;
+use tab::Tabs;
 use wire::Wire;
 
 /// How long a browser that works may think about something small.
 const ANSWERS_IN: Duration = Duration::from_secs(20);
+const MAKES_A_TAB_IN: Duration = Duration::from_secs(5);
 /// Browsers tell much only to pages of `https`. Names in `.invalid` belong to nobody.
 const EMPTY: &str = "https://page.invalid/";
 /// `<!doctype html><title></title><body></body>`
 const EMPTY_BODY: &str = "PCFkb2N0eXBlIGh0bWw+PHRpdGxlPjwvdGl0bGU+PGJvZHk+PC9ib2R5Pg==";
-/// The longest picture of a page, in its pixels.
-const TALLEST: f64 = 8000.;
+
+/// Why something with a page did not work. An agent reads these words.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DriveError {
+    #[error("the browser does not listen any more")]
+    Gone,
+    #[error("no answer in time: {0}")]
+    Silent(String),
+    #[error("the browser refuses {method}: {reason}")]
+    Refused { method: String, reason: String },
+    #[error("the answer of the browser makes no sense: {0}")]
+    Nonsense(&'static str),
+    #[error("the script failed: {0}")]
+    Script(String),
+    #[error("the page does not open: {0}")]
+    NotThere(String),
+    #[error("the tab is closed")]
+    Closed,
+    #[error("the page asks something and waits: {:?} {:?}", .0.kind, .0.message)]
+    Asks(Dialog),
+    #[error("the page does not ask anything")]
+    NoQuestion,
+    #[error("{0} is not on the page any more: take a new snapshot")]
+    Stale(ElementId),
+    #[error("nothing on the page matches {0:?}")]
+    NoMatch(String),
+    #[error("{0} cannot be seen")]
+    Hidden(String),
+    #[error("something else lies over it: {0}")]
+    Covered(Named),
+    #[error("{0} is disabled")]
+    Disabled(Named),
+    #[error("nothing can be typed into {0}")]
+    NotEditable(Named),
+    #[error("{0} is not a list of options")]
+    NotAList(Named),
+    #[error("the list has no option {0:?} that can be chosen")]
+    NoOption(String),
+    #[error("there is no key {0:?}")]
+    NoKey(String),
+}
 
 /// Which language the browser of the channel speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,85 +85,89 @@ pub enum Language {
     Juggler,
 }
 
-/// A browser at the other end of a channel. It closes when this value and its pages are gone.
+/// A browser at the other end of a channel. It closes when this value and its tabs are gone.
 #[derive(Debug)]
 pub struct Driver {
     wire: Arc<Wire>,
     language: Language,
+    tabs: Arc<Tabs>,
+    follower: JoinHandle<()>,
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.follower.abort();
+        self.tabs.clear();
+    }
 }
 
 impl Driver {
-    /// Waits until the browser answers.
+    /// Waits until the browser answers. The `seed` makes its hand another one every time.
     pub async fn connect(
         channel: Channel,
         language: Language,
+        seed: [u8; 32],
         patience: Duration,
     ) -> Result<Self, DriveError> {
-        let wire = Arc::new(Wire::new(channel));
+        let (wire, events) = Wire::open(channel);
+        let tabs = Arc::new(Tabs::new(Hand::new(ChaCha8Rng::from_seed(seed))));
+        let (speaks, list) = (Arc::clone(&wire), Arc::clone(&tabs));
+        let follower = match language {
+            Language::Cdp => tokio::spawn(cdp::follow(speaks, events, list)),
+            Language::Juggler => tokio::spawn(juggler::follow(speaks, events, list)),
+        };
+        let driver = Self {
+            wire,
+            language,
+            tabs,
+            follower,
+        };
         match language {
-            Language::Cdp => cdp::greet(&wire, patience).await?,
-            Language::Juggler => juggler::greet(&wire, patience).await?,
+            Language::Cdp => cdp::greet(&driver.wire, patience).await?,
+            Language::Juggler => juggler::greet(&driver.wire, patience).await?,
         }
-        Ok(Self { wire, language })
+        Ok(driver)
+    }
+
+    /// In the order they have been opened.
+    #[must_use]
+    pub fn tabs(&self) -> Vec<Arc<Tab>> {
+        self.tabs.list()
+    }
+
+    #[must_use]
+    pub fn tab(&self, id: TabId) -> Option<Arc<Tab>> {
+        self.tabs().into_iter().find(|tab| tab.id() == id)
+    }
+
+    /// The first tab. A browser that has just opened may still be making it, and one that has
+    /// lost all of its tabs gets a new one.
+    pub async fn first_tab(&self) -> Result<Arc<Tab>, DriveError> {
+        match self.tabs.first(MAKES_A_TAB_IN).await {
+            Some(tab) => Ok(tab),
+            None => self.open().await,
+        }
     }
 
     /// Opens a new tab with nothing in it.
-    pub async fn page(&self) -> Result<Page, DriveError> {
-        let wire = Arc::clone(&self.wire);
-        Ok(Page(match self.language {
-            Language::Cdp => Kind::Cdp(cdp::Page::open(wire).await?),
-            Language::Juggler => Kind::Juggler(juggler::Page::open(wire).await?),
-        }))
+    pub async fn open(&self) -> Result<Arc<Tab>, DriveError> {
+        let target = match self.language {
+            Language::Cdp => cdp::open(&self.wire).await?,
+            Language::Juggler => juggler::open(&self.wire).await?,
+        };
+        let tab = self.tabs.with_target(&target).await;
+        tab.ok_or_else(|| DriveError::Silent("a new tab".to_owned()))
+    }
+
+    /// Waits until the browser does not listen any more.
+    pub async fn gone(&self) {
+        self.wire.gone().await;
     }
 
     pub async fn close(&self) -> Result<(), DriveError> {
         let nothing = Value::Object(<_>::default());
         let closed = self.wire.call(None, "Browser.close", nothing, ANSWERS_IN);
         closed.await.map(|_| ())
-    }
-}
-
-#[derive(Debug)]
-pub struct Page(Kind);
-
-#[derive(Debug)]
-enum Kind {
-    Cdp(cdp::Page),
-    Juggler(juggler::Page),
-}
-
-impl Page {
-    /// Opens `address` and waits until it has loaded.
-    pub async fn go(&self, address: &str, patience: Duration) -> Result<(), DriveError> {
-        match &self.0 {
-            Kind::Cdp(page) => page.go(address, patience).await,
-            Kind::Juggler(page) => page.go(address, patience).await,
-        }
-    }
-
-    /// Opens an empty page with the address of a real site. The site does not exist: the
-    /// browser is answered from here, and nothing goes to the network.
-    pub async fn go_nowhere(&self) -> Result<(), DriveError> {
-        match &self.0 {
-            Kind::Cdp(page) => page.go_nowhere().await,
-            Kind::Juggler(page) => page.go_nowhere().await,
-        }
-    }
-
-    /// The script is an expression; a promise is waited for.
-    pub async fn evaluate(&self, script: &str, patience: Duration) -> Result<Value, DriveError> {
-        match &self.0 {
-            Kind::Cdp(page) => page.evaluate(script, patience).await,
-            Kind::Juggler(page) => page.evaluate(script, patience).await,
-        }
-    }
-
-    /// The whole page as PNG, in BASE64.
-    pub async fn picture(&self) -> Result<String, DriveError> {
-        match &self.0 {
-            Kind::Cdp(page) => page.picture().await,
-            Kind::Juggler(page) => page.picture().await,
-        }
     }
 }
 

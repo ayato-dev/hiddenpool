@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use hp_domain::command::{Caller, Reply};
-use hp_domain::id::RequestId;
+use hp_domain::id::{AgentId, RequestId};
 use tokio::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum CallerKey {
     Ui,
     Cli,
-    Mcp(String),
+    Mcp(AgentId),
     System,
 }
 
@@ -28,7 +28,7 @@ impl CacheKey {
         let caller = match caller {
             Caller::Ui => CallerKey::Ui,
             Caller::Cli => CallerKey::Cli,
-            Caller::Mcp { token_id, .. } => CallerKey::Mcp(token_id.clone()),
+            Caller::Mcp { agent_id, .. } => CallerKey::Mcp(*agent_id),
             Caller::System => CallerKey::System,
         };
         Self { caller, request_id }

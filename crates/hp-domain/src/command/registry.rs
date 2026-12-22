@@ -1,8 +1,14 @@
 //! The command registry: one line per `Request` generates `Command`, `CommandName`, parsing
 //! from JSON and the visibility filter.
 
+use schemars::Schema;
+use schemars::generate::SchemaSettings;
 use serde_json::Value;
 
+use super::agents::{
+    AgentAnswer, AgentCreate, AgentDelete, AgentJournal, AgentJournalClear, AgentList, AgentRenew,
+    AgentUpdate,
+};
 use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
 use super::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
@@ -13,6 +19,12 @@ use super::extensions::{
 };
 use super::fingerprints::{
     FingerprintCheck, FingerprintGet, FingerprintRegenerate, FingerprintRestore, FingerprintUpdate,
+};
+use super::pages::{
+    DialogRespond, PageClick, PageDrag, PageEvaluate, PageGo, PageHover, PageNavigate,
+    PagePressKey, PageScreenshot, PageScroll, PageSelect, PageSnapshot, PageText, PageType,
+    PageWaitFor, ProfileHandOver, ProfileTake, ProfileWaitForPerson, TabActivate, TabClose,
+    TabList, TabOpen,
 };
 use super::profiles::{
     GroupCreate, GroupDelete, GroupList, GroupUpdate, ProfileBulkUpdate, ProfileClone,
@@ -75,6 +87,19 @@ macro_rules! commands {
                 }
             }
 
+            /// What its parameters look like and what it is for, in the words of the comments
+            /// beside them. Agents read it.
+            #[must_use]
+            pub fn schema(self) -> Schema {
+                let settings = SchemaSettings::draft2020_12();
+                let mut generator = settings
+                    .with(|settings| settings.inline_subschemas = true)
+                    .into_generator();
+                match self {
+                    $(Self::$variant => generator.root_schema_for::<$ty>()),+
+                }
+            }
+
             #[must_use]
             pub fn parse(name: &str) -> Option<Self> {
                 Self::ALL.iter().copied().find(|n| n.as_str() == name)
@@ -119,6 +144,14 @@ commands! {
     AppAutostartGet(AppAutostartGet),
     AppAutostartSet(AppAutostartSet),
     AppQuit(AppQuit),
+    AgentList(AgentList),
+    AgentCreate(AgentCreate),
+    AgentUpdate(AgentUpdate),
+    AgentRenew(AgentRenew),
+    AgentDelete(AgentDelete),
+    AgentAnswer(AgentAnswer),
+    AgentJournal(AgentJournal),
+    AgentJournalClear(AgentJournalClear),
     ProfileList(ProfileList),
     ProfileGet(ProfileGet),
     ProfileCreate(ProfileCreate),
@@ -153,6 +186,28 @@ commands! {
     SessionList(SessionList),
     ProfileLaunch(ProfileLaunch),
     ProfileStop(ProfileStop),
+    ProfileHandOver(ProfileHandOver),
+    ProfileWaitForPerson(ProfileWaitForPerson),
+    ProfileTake(ProfileTake),
+    TabList(TabList),
+    TabOpen(TabOpen),
+    TabActivate(TabActivate),
+    TabClose(TabClose),
+    PageNavigate(PageNavigate),
+    PageGo(PageGo),
+    PageSnapshot(PageSnapshot),
+    PageText(PageText),
+    PageScreenshot(PageScreenshot),
+    PageClick(PageClick),
+    PageType(PageType),
+    PagePressKey(PagePressKey),
+    PageSelect(PageSelect),
+    PageHover(PageHover),
+    PageScroll(PageScroll),
+    PageDrag(PageDrag),
+    PageWaitFor(PageWaitFor),
+    PageEvaluate(PageEvaluate),
+    DialogRespond(DialogRespond),
     RouteList(RouteList),
     RouteGet(RouteGet),
     RouteCreate(RouteCreate),

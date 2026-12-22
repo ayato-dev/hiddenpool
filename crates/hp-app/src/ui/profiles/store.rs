@@ -8,7 +8,7 @@ use hp_domain::command::profiles::{GroupList, ProfileList, StageList, TagList, T
 use hp_domain::command::sessions::SessionList;
 use hp_domain::error::CommandError;
 use hp_domain::profile::{Group, ProfileCard, Stage};
-use hp_domain::session::{NetworkState, Session, SessionState};
+use hp_domain::session::{Hold, NetworkState, Session, SessionState};
 use hp_domain::{GroupId, ProfileId, StageId};
 
 use crate::ui::core_link::{CoreLink, Turns};
@@ -25,6 +25,8 @@ pub struct Lists {
     /// Profiles that are not simply closed.
     pub sessions: Arc<HashMap<ProfileId, SessionState>>,
     pub networks: Arc<HashMap<ProfileId, NetworkState>>,
+    /// Who works with the pages of the profiles agents can reach.
+    pub holds: Arc<HashMap<ProfileId, Hold>>,
 }
 
 impl Lists {
@@ -222,11 +224,37 @@ impl ProfilesStore {
         cx.notify();
     }
 
+    /// An agent at work, and a profile handed over to the person, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_agents(&mut self, cx: &mut Context<Self>) {
+        let mut cards: Vec<&ProfileCard> = self.lists.profiles.iter().collect();
+        cards.sort_by_key(|card| (!card.pinned, card.name.to_string()));
+        let holds = [
+            Hold::Agent {
+                name: "Claude Code".to_owned(),
+            },
+            Hold::Person {
+                reason: Some("Пройдите, пожалуйста, капчу".to_owned()),
+            },
+            Hold::Person { reason: None },
+        ];
+        let ids: Vec<ProfileId> = cards.iter().map(|card| card.id).take(holds.len()).collect();
+        let running = |id: &ProfileId| (*id, SessionState::Running { since: 0 });
+        self.lists.sessions = Arc::new(ids.iter().map(running).collect());
+        self.lists.holds = Arc::new(ids.into_iter().zip(holds).collect());
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     /// Reads only what the profiles are doing: that changes much more often than the rest.
     pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
         let answer = self.core.call(SessionList {});
         cx.spawn(async move |this, cx| {
-            let (sessions, networks) = match answer.await {
+            let Doing {
+                sessions,
+                networks,
+                holds,
+            } = match answer.await {
                 Ok(sessions) => by_profile(sessions),
                 Err(error) => {
                     tracing::error!(%error, "cannot read which profiles are open");
@@ -238,6 +266,7 @@ impl ProfilesStore {
                 let asked = this.newly_asked(&sessions);
                 this.lists.sessions = sessions;
                 this.lists.networks = networks;
+                this.lists.holds = holds;
                 if !asked.is_empty() {
                     cx.emit(Asked(asked));
                 }
@@ -276,17 +305,29 @@ impl ProfilesStore {
 
 type ByProfile<T> = Arc<HashMap<ProfileId, T>>;
 
-fn by_profile(sessions: Vec<Session>) -> (ByProfile<SessionState>, ByProfile<NetworkState>) {
-    let networks = sessions.iter().filter_map(|session| {
-        let is_open = matches!(session.state, SessionState::Running { .. });
-        let network = session.network.clone().filter(|_| is_open)?;
-        Some((session.profile_id, network))
-    });
-    let networks = Arc::new(networks.collect());
-    let states = sessions
-        .into_iter()
-        .map(|session| (session.profile_id, session.state));
-    (Arc::new(states.collect()), networks)
+/// What profiles that are not simply closed are doing.
+struct Doing {
+    sessions: ByProfile<SessionState>,
+    networks: ByProfile<NetworkState>,
+    holds: ByProfile<Hold>,
+}
+
+fn by_profile(all: Vec<Session>) -> Doing {
+    let (mut sessions, mut networks) = (HashMap::new(), HashMap::new());
+    let mut holds = HashMap::new();
+    for session in all {
+        let id = session.profile_id;
+        if matches!(session.state, SessionState::Running { .. }) {
+            networks.extend(session.network.map(|network| (id, network)));
+            holds.extend(session.hold.map(|hold| (id, hold)));
+        }
+        sessions.insert(id, session.state);
+    }
+    Doing {
+        sessions: Arc::new(sessions),
+        networks: Arc::new(networks),
+        holds: Arc::new(holds),
+    }
 }
 
 async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
@@ -302,7 +343,11 @@ async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
     let stages = core.call(StageList {});
     let tags = core.call(TagList {});
     let sessions = core.call(SessionList {});
-    let (sessions, networks) = by_profile(sessions.await?);
+    let Doing {
+        sessions,
+        networks,
+        holds,
+    } = by_profile(sessions.await?);
     Ok(Lists {
         profiles: Arc::new(profiles.await?.items),
         bin: Arc::new(bin.await?.items),
@@ -311,6 +356,7 @@ async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
         tags: tags.await?,
         sessions,
         networks,
+        holds,
     })
 }
 

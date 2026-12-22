@@ -12,6 +12,9 @@ use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
 pub struct Banner {
     id: SharedString,
     text: SharedString,
+    /// Something is wrong, unlike a question.
+    warns: bool,
+    icon: Icon,
     actions: Vec<AnyElement>,
 }
 
@@ -20,8 +23,17 @@ impl Banner {
         Self {
             id: id.into(),
             text: text.into(),
+            warns: true,
+            icon: Icon::Alert,
             actions: Vec::new(),
         }
+    }
+
+    /// Nothing is wrong: somebody waits for an answer.
+    #[must_use]
+    pub fn calm(mut self, icon: Icon) -> Self {
+        (self.warns, self.icon) = (false, icon);
+        self
     }
 }
 
@@ -43,8 +55,9 @@ impl RenderOnce for Banner {
             .min_h(metrics::SECTION_BAR)
             .border_b_1()
             .border_color(t.line.cell)
-            .bg(t.signal.bg)
+            .bg(if self.warns { t.signal.bg } else { t.bg.cell })
             .text_color(t.text.primary)
+            .children((!self.warns).then(|| div().flex_none().w(px(6.)).bg(t.accent.fill)))
             .child(
                 div()
                     .flex()
@@ -55,7 +68,7 @@ impl RenderOnce for Banner {
                     .px(metrics::CELL)
                     .py(px(12.))
                     .text_role(TextRole::Body)
-                    .child(PixelIcon::new(Icon::Alert, metrics::ICON))
+                    .child(PixelIcon::new(self.icon, metrics::ICON))
                     .child(div().flex_1().min_w_0().child(self.text)),
             )
             .children(self.actions)

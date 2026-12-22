@@ -59,7 +59,15 @@ pub enum Scene {
     ExtensionGive,
     Engines,
     EnginesAtWork,
-    Empty,
+    AgentsEmpty,
+    Agents,
+    AgentAdd,
+    AgentDetails,
+    AgentConnect,
+    AgentAsks,
+    AgentAsksMore,
+    AgentsJournal,
+    ProfilesHeld,
     Settings(Part),
     Palette,
     Shortcuts,
@@ -110,7 +118,15 @@ impl Scene {
             Self::ExtensionGive,
             Self::Engines,
             Self::EnginesAtWork,
-            Self::Empty,
+            Self::AgentsEmpty,
+            Self::Agents,
+            Self::AgentAdd,
+            Self::AgentDetails,
+            Self::AgentConnect,
+            Self::AgentAsks,
+            Self::AgentAsksMore,
+            Self::AgentsJournal,
+            Self::ProfilesHeld,
             Self::Palette,
             Self::Shortcuts,
             Self::CloseQuestion,
@@ -150,8 +166,12 @@ pub fn show(scene: Scene, cx: &mut App) {
             show_part(part, cx);
             Section::Settings
         }
-        // The sections that are still to come are empty.
-        Scene::Empty => Section::Agents,
+        Scene::AgentsEmpty
+        | Scene::Agents
+        | Scene::AgentAdd
+        | Scene::AgentDetails
+        | Scene::AgentConnect
+        | Scene::AgentsJournal => Section::Agents,
         Scene::Engines | Scene::EnginesAtWork => Section::Engines,
         Scene::Extensions
         | Scene::ExtensionDetails
@@ -199,6 +219,11 @@ pub fn show(scene: Scene, cx: &mut App) {
     });
     let extensions = Ui::global(cx).extensions.clone();
     extensions.update(cx, super::extensions::ExtensionsStore::pretend);
+    if !matches!(scene, Scene::AgentsEmpty) {
+        let has_question = matches!(scene, Scene::AgentAsks | Scene::AgentAsksMore);
+        let agents = Ui::global(cx).agents.clone();
+        agents.update(cx, |agents, cx| agents.pretend(has_question, cx));
+    }
     // The page takes in what has been pretended first.
     cx.defer(move |cx| {
         window::with_window(cx, |window, cx| act(scene, window, cx));
@@ -214,7 +239,9 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         | Scene::Servers
         | Scene::Engines
         | Scene::Extensions
-        | Scene::Empty
+        | Scene::AgentsEmpty
+        | Scene::Agents
+        | Scene::AgentAsks
         | Scene::Settings(_)
         | Scene::Problems => {}
         Scene::ProxyChain | Scene::TorDetails | Scene::ExtensionDetails => {
@@ -226,6 +253,20 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             on_proxies(window, cx, |screen, window, cx| {
                 screen.pretend_paste(pasted, window, cx);
             });
+        }
+        Scene::AgentAdd | Scene::AgentConnect | Scene::AgentsJournal => {
+            agents(scene, window, cx);
+        }
+        Scene::AgentAsksMore => {
+            let asks = &Ui::global(cx).agents.read(cx).list().asks;
+            if let Some(ask) = asks.first().cloned() {
+                super::agents::asks::show(ask, window, cx);
+            }
+        }
+        Scene::ProfilesHeld => {
+            let profiles = Ui::global(cx).profiles.clone();
+            profiles.update(cx, super::profiles::ProfilesStore::pretend_agents);
+            press(&["home", "enter"], window, cx);
         }
         Scene::ExtensionWaits => press(&["home", "down", "enter"], window, cx),
         Scene::ExtensionAdd => on_extensions(window, cx, ExtensionsScreen::show_add),
@@ -241,7 +282,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
                 super::extensions::give(super::extensions::Gift::Extension(id), window, cx);
             }
         }
-        Scene::ServerDetails => press(&["home", "enter"], window, cx),
+        Scene::ServerDetails | Scene::AgentDetails => press(&["home", "enter"], window, cx),
         Scene::Subscriptions => {
             on_proxies(window, cx, |screen, _, cx| screen.show_subscriptions(cx));
         }
@@ -339,6 +380,21 @@ fn on_extensions(
     }
 }
 
+fn agents(scene: Scene, window: &mut Window, cx: &mut App) {
+    if matches!(scene, Scene::AgentConnect) {
+        super::agents::pretend_new_key(window, cx);
+        return;
+    }
+    let shell = Root::read(window, cx).view().clone().downcast::<Shell>();
+    if let Ok(shell) = shell {
+        let screen = shell.read(cx).agents().clone();
+        screen.update(cx, |screen, cx| match scene {
+            Scene::AgentAdd => screen.show_add(cx),
+            _ => screen.pretend_journal(cx),
+        });
+    }
+}
+
 fn passwords(scene: Scene, window: &mut Window, cx: &mut App) {
     use super::profiles::password::{Work, run};
     let lists = Ui::global(cx).profiles.read(cx).lists();
@@ -392,6 +448,8 @@ pub fn clear(cx: &mut App) {
     proxies.update(cx, super::proxies::ProxiesStore::refresh);
     let extensions = Ui::global(cx).extensions.clone();
     extensions.update(cx, super::extensions::ExtensionsStore::refresh);
+    let agents = Ui::global(cx).agents.clone();
+    agents.update(cx, super::agents::AgentsStore::refresh);
     set_notes(StartupNotes::default(), cx);
     set_fingerprint_open(false, cx);
     set_dense(false, cx);

@@ -15,7 +15,7 @@ use hp_domain::route::{DatagramCheck, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
-use hp_engines::{Launch, Network, PackagesError};
+use hp_engines::{Hands, Launch, Network, PackagesError};
 use hp_extensions::{Installed, foreign_with_proxy, install};
 use hp_platform::process::SpawnSpec;
 use hp_store::StoreError;
@@ -307,13 +307,13 @@ impl Parts {
     }
 
     /// Writes what the browser reads and tells how to start it, and how long its window may
-    /// take. `is_driven`: with nothing of the profile but its fingerprint and its way.
+    /// take. [`Hands::Ours`]: with nothing of the profile but its fingerprint and its way.
     pub(super) async fn prepare(
         &self,
         ready: Ready,
         folder: PathBuf,
         entrance: &Entrance,
-        is_driven: bool,
+        hands: Hands,
     ) -> Result<(SpawnSpec, Duration), LaunchProblem> {
         let id = ready.card.id;
         let place = ready.surroundings.place.as_ref();
@@ -338,11 +338,15 @@ impl Parts {
                 executable: &ready.program.executable,
                 folder: &folder,
                 identity: &ready.identity,
-                options: if is_driven { &nothing } else { &card.launch },
+                options: if hands == Hands::Ours {
+                    &nothing
+                } else {
+                    &card.launch
+                },
                 network: &network,
                 monitor: ready.monitor,
                 label: card.name.as_str(),
-                is_driven,
+                hands,
                 extensions: &extensions,
             };
             let mut spec = launch.prepare()?;

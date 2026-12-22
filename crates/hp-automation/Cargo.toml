@@ -10,10 +10,16 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
+hp-domain = { workspace = true }
 hp-platform = { workspace = true }
+image = { workspace = true }
+rand_chacha = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-util = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]

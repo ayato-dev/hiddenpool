@@ -6,7 +6,7 @@ use hp_domain::ProfileId;
 use hp_domain::command::seals::ProfileLock;
 use hp_domain::command::sessions::ProfileStop;
 use hp_domain::geo::GeoBaseState;
-use hp_domain::session::{LaunchProblem, NetworkState, SealProblem, SessionState};
+use hp_domain::session::{Hold, LaunchProblem, NetworkState, SealProblem, SessionState};
 use hp_ui::Icon;
 
 use super::{entries, gate, password, send};
@@ -133,6 +133,15 @@ pub fn waits_for(state: Option<&SessionState>, cx: &App) -> Option<SharedString>
             Some(i18n::text_with("profiles.done_share", "share", &share, cx))
         }
         _ => None,
+    }
+}
+
+/// Who works with an open profile, when that is not simply the person.
+pub fn held_by(hold: Option<&Hold>, cx: &App) -> Option<SharedString> {
+    match hold? {
+        Hold::Nobody => None,
+        Hold::Agent { name } => Some(i18n::text_with("agents.at_work", "name", name, cx)),
+        Hold::Person { .. } => Some(i18n::text("agents.with_you", cx)),
     }
 }
 

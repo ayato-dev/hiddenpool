@@ -1,5 +1,6 @@
 //! Commands of extensions (05 §13).
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::profiles::ProfilesOutput;
@@ -21,10 +22,11 @@ macro_rules! request {
     };
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Lists the extensions of the library, the sets they are in and which profiles have them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionList {}
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionListOutput {
     pub extensions: Vec<ExtensionCard>,
     pub sets: Vec<ExtensionSet>,
@@ -36,7 +38,7 @@ request!(ExtensionList, "extension_list", READ, ExtensionListOutput);
 
 /// Puts an extension into the library, or a newer version in the place of the one that is
 /// there. No profile gets it by that.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionAdd {
     /// The address of its page in a store, its identifier, or a file or a folder.
     pub source: String,
@@ -44,8 +46,9 @@ pub struct ExtensionAdd {
 
 request!(ExtensionAdd, "extension_add", WRITE.slow(), ExtensionCard);
 
-/// The profiles lose them at their next start, together with their data.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Removes extensions from the library. Profiles lose them at their next start, together with their
+/// data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionDelete {
     pub extension_ids: Vec<ExtensionId>,
 }
@@ -53,11 +56,11 @@ pub struct ExtensionDelete {
 request!(ExtensionDelete, "extension_delete", WRITE, Ack);
 
 /// Looks for newer versions in the stores and puts them into the library.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionCheckUpdates {}
 
 /// What has come of it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionUpdates {
     pub updated: usize,
     /// Extensions whose newer version wants more than the person has agreed to.
@@ -71,8 +74,8 @@ request!(
     ExtensionUpdates
 );
 
-/// The person agrees with what the waiting version wants.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Agrees with the new rights a newer version of an extension wants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionAcceptUpdate {
     pub extension_id: ExtensionId,
 }
@@ -84,7 +87,8 @@ request!(
     ExtensionCard
 );
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Adds a named set of extensions that can be given to profiles together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionSetCreate {
     pub name: GroupName,
     #[serde(default)]
@@ -98,8 +102,8 @@ request!(
     ExtensionSet
 );
 
-/// A missing field stays as it is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Changes a set of extensions; a missing field stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionSetUpdate {
     pub set_id: ExtensionSetId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,8 +119,8 @@ request!(
     ExtensionSet
 );
 
-/// The extensions stay in the library.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Removes a set. Its extensions stay in the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionSetDelete {
     pub set_id: ExtensionSetId,
 }
@@ -125,7 +129,7 @@ request!(ExtensionSetDelete, "extension_set_delete", WRITE, Ack);
 
 /// Gives sets and extensions to profiles, or takes them away. What is not named stays. An open
 /// profile gets them at its next start.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ProfileExtensions {
     pub profile_ids: Vec<ProfileId>,

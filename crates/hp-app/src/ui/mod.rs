@@ -2,6 +2,7 @@
 //! core and sends it commands; it never touches files or the database itself.
 
 mod actions;
+mod agents;
 mod appearance;
 mod choose;
 mod close_question;
@@ -42,9 +43,11 @@ use gpui_kit::{App, AppContext as _, Entity, Global, QuitMode};
 use hp_core::{AppEnv, ShutdownSignal};
 use hp_domain::command::CommandBus;
 use hp_domain::command::settings::GeneralSettingsView;
+use hp_platform::paths::AppMode;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
+use crate::ui::agents::AgentsStore;
 use crate::ui::core_link::CoreLink;
 use crate::ui::engines::EnginesStore;
 use crate::ui::extensions::ExtensionsStore;
@@ -99,6 +102,7 @@ struct Ui {
     engines: Entity<EnginesStore>,
     proxies: Entity<ProxiesStore>,
     extensions: Entity<ExtensionsStore>,
+    agents: Entity<AgentsStore>,
     /// A search another page wants the page of the profiles to do.
     wanted_profiles: Entity<Option<String>>,
     /// The section on screen. It outlives the window, which is closed while the program works
@@ -148,12 +152,17 @@ type Failure = Rc<Cell<Option<UiError>>>;
 fn launch(start: Start, failure: Failure, cx: &mut App) {
     // The program outlives its window: it goes on next to the clock.
     cx.set_quit_mode(QuitMode::Explicit);
+    // Windows writes the name down for notifications, and a portable program leaves no traces.
+    if !start.headless && start.env.roots.mode != AppMode::Portable {
+        cx.set_app_identity("HiddenPool", "HiddenPool");
+    }
     let core = CoreLink::new(start.runtime, start.core, start.shutdown);
     let settings = cx.new(|_| SettingsStore::new(core.clone(), start.settings));
     let profiles = cx.new(|cx| ProfilesStore::new(core.clone(), cx));
     let engines = cx.new(|cx| EnginesStore::new(core.clone(), cx));
     let proxies = cx.new(|cx| ProxiesStore::new(core.clone(), cx));
     let extensions = cx.new(|cx| ExtensionsStore::new(core.clone(), cx));
+    let agents = cx.new(|cx| AgentsStore::new(core.clone(), cx));
     let ui = Ui {
         core,
         settings,
@@ -161,6 +170,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         engines,
         proxies,
         extensions,
+        agents,
         wanted_profiles: cx.new(|_| None),
         section: cx.new(|_| Section::Profiles),
         settings_part: cx.new(|_| Part::Look),
@@ -177,6 +187,8 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     show_on_activation(start.activations, cx);
     if !start.headless {
         tray::init(cx);
+        // A press on "an agent asks" brings the window with its question.
+        cx.on_system_notification_response(|_, cx| window::show(cx));
     }
     if !start.background {
         window::open_first(failure, cx);

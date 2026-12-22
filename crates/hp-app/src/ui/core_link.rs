@@ -15,6 +15,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
 
+use super::agents::AgentsStore;
 use super::engines::EnginesStore;
 use super::extensions::ExtensionsStore;
 use super::profiles::ProfilesStore;
@@ -179,6 +180,7 @@ struct News {
     sessions_changed: bool,
     routes_changed: bool,
     extensions_changed: bool,
+    agents_changed: bool,
     /// Text keys of errors to tell about.
     errors: Vec<String>,
 }
@@ -192,6 +194,7 @@ impl News {
             CoreEvent::SessionsChanged => self.sessions_changed = true,
             CoreEvent::RoutesChanged => self.routes_changed = true,
             CoreEvent::ExtensionsChanged => self.extensions_changed = true,
+            CoreEvent::AgentsChanged => self.agents_changed = true,
             CoreEvent::Notification {
                 level: Level::Error,
                 message,
@@ -209,6 +212,7 @@ impl News {
         self.sessions_changed = true;
         self.routes_changed = true;
         self.extensions_changed = true;
+        self.agents_changed = true;
     }
 }
 
@@ -273,6 +277,10 @@ fn tell(news: News, cx: &mut App) {
     if news.extensions_changed {
         let extensions = Ui::global(cx).extensions.clone();
         extensions.update(cx, ExtensionsStore::refresh);
+    }
+    if news.agents_changed {
+        let agents = Ui::global(cx).agents.clone();
+        agents.update(cx, AgentsStore::refresh);
     }
     for key in news.errors {
         let text = i18n::text(&key, cx);

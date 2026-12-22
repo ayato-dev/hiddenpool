@@ -4,6 +4,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Stands for every name in a browser that must not look names up by itself and has no way to
@@ -22,7 +23,9 @@ pub struct NotAHost;
 ///
 /// Text is read by the rules browsers use, so `2130706433`, `0x7f.1` and `127.1` are the
 /// address they really lead to, not a name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(try_from = "String", into = "String")]
 pub enum Host {
     Ip(IpAddr),

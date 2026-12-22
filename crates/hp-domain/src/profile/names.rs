@@ -1,5 +1,6 @@
 use std::fmt;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::text::{TextProblem, checked_name, text_key};
@@ -7,7 +8,7 @@ use crate::text::{TextProblem, checked_name, text_key};
 macro_rules! names {
     ($($(#[$meta:meta])* $name:ident, up to $max:literal $(, without $forbidden:literal)?;)+) => {$(
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
         #[serde(into = "String", try_from = "String")]
         pub struct $name(String);
 
@@ -62,12 +63,14 @@ names! {
     StageName, up to 40;
     /// Unique among the proxies without regard to case.
     RouteName, up to 100;
+    /// Unique among the agents without regard to case.
+    AgentName, up to 64;
     /// A comma separates tags where they are typed, so a tag cannot hold one.
     Tag, up to 32, without ',';
 }
 
 /// Free text about a profile; may be empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(into = "String", try_from = "String")]
 pub struct Note(String);
 

@@ -1,0 +1,113 @@
+//! What agents do, in words for people.
+
+use gpui_kit::{App, SharedString};
+use hp_domain::ProfileId;
+use hp_domain::agent::{AgentLevel, Ask, Consent, JournalEntry};
+use hp_domain::error::ErrorCode;
+
+use crate::ui::{Ui, i18n};
+
+/// What a command does: "Open a page".
+pub fn does(command: &str, cx: &App) -> SharedString {
+    i18n::text(&format!("agents.does.{command}"), cx)
+}
+
+pub fn level(level: AgentLevel, cx: &App) -> SharedString {
+    i18n::text(&format!("agents.level.{}", level.as_str()), cx)
+}
+
+/// "Shop 1, Shop 2 and 3 more".
+pub fn profiles(ids: &[ProfileId], cx: &App) -> Option<SharedString> {
+    const SHOWN: usize = 3;
+    let lists = Ui::global(cx).profiles.read(cx).lists();
+    let name = |id: &ProfileId| {
+        let outside = lists.profile(*id);
+        let card = outside.or_else(|| lists.bin.iter().find(|card| card.id == *id));
+        card.map(|card| card.name.to_string())
+    };
+    let names: Vec<String> = ids.iter().take(SHOWN).filter_map(name).collect();
+    if names.is_empty() {
+        return (!ids.is_empty()).then(|| i18n::text_counted("agents.profiles", ids.len(), cx));
+    }
+    let shown = names.join(", ");
+    let more = ids.len().saturating_sub(SHOWN);
+    if more == 0 {
+        return Some(shown.into());
+    }
+    let more = i18n::number(more, cx);
+    let values = [("names", &*shown), ("more", &*more)];
+    Some(i18n::locale(cx).fill("agents.and_more", &values).into())
+}
+
+pub fn asks_title(ask: &Ask, cx: &App) -> SharedString {
+    i18n::text_with("agents.asks", "name", ask.agent.as_str(), cx)
+}
+
+/// "Move profiles to the bin".
+pub fn wants(ask: &Ask, cx: &App) -> SharedString {
+    match ask.command.as_str() {
+        // It is asked about only when there is no proxy.
+        "profile_launch" => does("profile_launch_direct", cx),
+        "profile_update" => does("profile_update_direct", cx),
+        command => does(command, cx),
+    }
+}
+
+/// And with what: "Move profiles to the bin: Shop 1".
+pub fn asks_about(ask: &Ask, cx: &App) -> SharedString {
+    let does = wants(ask, cx);
+    let about = [
+        profiles(&ask.profile_ids, cx),
+        ask.site.clone().map(Into::into),
+    ];
+    let about: Vec<SharedString> = about.into_iter().flatten().collect();
+    if about.is_empty() {
+        return does;
+    }
+    format!("{does}: {}", about.join(", ")).into()
+}
+
+/// Why a call has come to nothing.
+pub fn failure(entry: &JournalEntry, cx: &App) -> Option<SharedString> {
+    let error = entry.error?;
+    Some(match (entry.consent, error) {
+        (Some(Consent::Refused), _) => i18n::text("agents.outcome.refused", cx),
+        (Some(Consent::Unanswered), _) => i18n::text("agents.outcome.unanswered", cx),
+        (_, ErrorCode::NotAllowed) => i18n::text("agents.outcome.not_allowed", cx),
+        (_, ErrorCode::Cancelled) => i18n::text("agents.outcome.cancelled", cx),
+        (_, error) => i18n::text(&format!("errors.{}", error.as_str()), cx),
+    })
+}
+
+/// How it has gone well.
+pub fn success(entry: &JournalEntry, cx: &App) -> SharedString {
+    let key = match entry.consent {
+        Some(Consent::Given) => "agents.outcome.given",
+        Some(Consent::Remembered) => "agents.outcome.remembered",
+        _ => "agents.outcome.done",
+    };
+    i18n::text(key, cx)
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use hp_domain::command::CommandName;
+
+    use super::*;
+
+    /// A text that is not there would show its key.
+    #[gpui_kit::test]
+    fn whatever_an_agent_does_has_words(cx: &mut gpui_kit::TestAppContext) {
+        let mut page = crate::ui::testing::Page::new(cx);
+        page.window.update(|_, cx| {
+            let names = CommandName::ALL.iter().filter(|name| name.need().is_some());
+            for name in names
+                .map(|name| name.as_str())
+                .chain(["profile_launch_direct", "profile_update_direct"])
+            {
+                let words = does(name, cx);
+                assert!(!words.contains("agents.does"), "{words}");
+            }
+        });
+    }
+}

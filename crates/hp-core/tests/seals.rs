@@ -332,7 +332,7 @@ async fn a_damaged_archive_opens_nothing_and_is_not_overwritten() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_program_does_not_end_before_the_data_are_sealed() {
     let shop = Shop::sealed().await;
-    let keep = json!({ "app": { "keep_browsers_on_exit": true } });
+    let keep = json!({ "file": { "app": { "keep_browsers_on_exit": true } } });
     ask(&shop.core, "settings_general_set", keep).await;
     shop.open().await;
     shop.keep("Cookies", b"new cookies");

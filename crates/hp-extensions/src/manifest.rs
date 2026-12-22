@@ -159,14 +159,8 @@ impl<'a> Manifest<'a> {
         for pointer in ["/background/service_worker", "/background/page"] {
             named.extend(json.pointer(pointer));
         }
-        for list in ["/background/scripts"] {
-            named.extend(
-                json.pointer(list)
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten(),
-            );
-        }
+        let scripts = json.pointer("/background/scripts");
+        named.extend(scripts.and_then(Value::as_array).into_iter().flatten());
         let scripts = json.pointer("/content_scripts").and_then(Value::as_array);
         for script in scripts.into_iter().flatten() {
             for kind in ["js", "css"] {

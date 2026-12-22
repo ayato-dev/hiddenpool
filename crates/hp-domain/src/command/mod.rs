@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod engines;
+pub mod extensions;
 pub mod fingerprints;
 pub mod profiles;
 pub mod registry;

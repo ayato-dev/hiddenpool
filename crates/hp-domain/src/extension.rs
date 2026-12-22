@@ -206,10 +206,13 @@ pub struct ExtensionSet {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Chosen {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<ExtensionSetId>,
     /// Besides the sets.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<ExtensionId>,
     /// In spite of the sets.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<ExtensionId>,
 }
 

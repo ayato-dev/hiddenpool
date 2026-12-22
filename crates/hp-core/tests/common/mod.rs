@@ -19,6 +19,7 @@ use hp_domain::id::RequestId;
 use hp_domain::identity::{Computer, Monitor, Os, OsFamily};
 use hp_domain::settings::{FileSettings, Settings};
 use hp_domain::{Clock as _, RouteId, SystemClock};
+use hp_extensions::store::Stores;
 use hp_fingerprint::sample::{Entry, bases};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::test_support::MemoryKeychain;
@@ -90,45 +91,44 @@ pub async fn core_in(dir: TempDir, hooks: TestHooks) -> TestCore {
 }
 
 pub async fn core_with(dir: TempDir, env: AppEnv, hooks: TestHooks) -> TestCore {
-    let index = EngineIndex::sample().unwrap();
     put_base(dir.path(), &[HOME]);
-    let core = start(dir, env, hooks, NOBODY, index, computer, || None).await;
+    let around = Around {
+        hooks,
+        ..Around::default()
+    };
+    let core = start(dir, env, around).await;
     core.computer_is_at(HOME.ip).await;
     core
 }
 
 /// A core on a computer whose Windows has a proxy.
 pub async fn core_with_system_proxy(read: fn() -> Option<String>) -> TestCore {
-    let dir = tempfile::tempdir().unwrap();
-    let env = portable_env(dir.path());
-    let index = EngineIndex::sample().unwrap();
-    start(
-        dir,
-        env,
-        TestHooks::default(),
-        NOBODY,
-        index,
-        computer,
-        read,
-    )
-    .await
+    let around = Around {
+        system_proxy: read,
+        ..Around::default()
+    };
+    start_anew(around).await
 }
 
 /// A core that gets the base of addresses from `source`.
 pub async fn core_with_places(source: &str) -> TestCore {
-    let dir = tempfile::tempdir().unwrap();
-    let env = portable_env(dir.path());
-    let index = EngineIndex::sample().unwrap();
-    start(
-        dir,
-        env,
-        TestHooks::default(),
-        source,
-        index,
-        computer,
-        || None,
-    )
-    .await
+    let around = Around {
+        places: source.to_owned(),
+        ..Around::default()
+    };
+    start_anew(around).await
+}
+
+/// A core that gets extensions from there.
+pub async fn core_with_stores(stores: Stores) -> TestCore {
+    let around = Around {
+        stores,
+        ..Around::default()
+    };
+    let core = start_anew(around).await;
+    put_base(core.dir.path(), &[HOME]);
+    core.computer_is_at(HOME.ip).await;
+    core
 }
 
 /// A core with the browsers installed in the folder `components`.
@@ -140,21 +140,48 @@ pub async fn core_with_real_browsers(components: &Path) -> TestCore {
     if let Some(exe) = std::env::var_os("HIDDENPOOL_EXE") {
         env.exe = exe.into();
     }
-    let index = EngineIndex::embedded().unwrap();
-    // A real browser sees the real monitor.
-    let real = hp_platform::os::computer;
-    start(dir, env, TestHooks::default(), NOBODY, index, real, || None).await
+    let around = Around {
+        index: EngineIndex::embedded().unwrap(),
+        // A real browser sees the real monitor.
+        computer: hp_platform::os::computer,
+        ..Around::default()
+    };
+    start(dir, env, around).await
 }
 
-async fn start(
-    dir: TempDir,
-    env: AppEnv,
+/// Everything around a core that a test may want to be different.
+struct Around {
     hooks: TestHooks,
-    places: &str,
+    places: String,
+    stores: Stores,
     index: EngineIndex,
     computer: fn() -> Computer,
     system_proxy: fn() -> Option<String>,
-) -> TestCore {
+}
+
+impl Default for Around {
+    fn default() -> Self {
+        Self {
+            hooks: TestHooks::default(),
+            places: NOBODY.to_owned(),
+            stores: Stores {
+                chrome: NOBODY.to_owned(),
+                mozilla: NOBODY.to_owned(),
+            },
+            index: EngineIndex::sample().unwrap(),
+            computer,
+            system_proxy: || None,
+        }
+    }
+}
+
+async fn start_anew(around: Around) -> TestCore {
+    let dir = tempfile::tempdir().unwrap();
+    let env = portable_env(dir.path());
+    start(dir, env, around).await
+}
+
+async fn start(dir: TempDir, env: AppEnv, around: Around) -> TestCore {
     let clock = Arc::new(SystemClock);
     let store = Store::open(dir.path(), clock.clone()).await.unwrap();
     let settings = SettingsService::new(
@@ -168,14 +195,15 @@ async fn start(
         clock,
         settings,
         env,
-        index,
-        computer,
+        around.index,
+        around.computer,
         Arc::new(MemoryKeychain::default()),
     )
-    .with_geo_source(places)
+    .with_geo_source(&around.places)
+    .with_stores(around.stores)
     .alone()
-    .with_system_proxy(system_proxy)
-    .with_hooks(hooks);
+    .with_system_proxy(around.system_proxy)
+    .with_hooks(around.hooks);
     let core = Core::start(deps).unwrap();
     TestCore { core, dir, store }
 }

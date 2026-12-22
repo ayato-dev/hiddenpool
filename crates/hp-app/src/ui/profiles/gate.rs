@@ -52,6 +52,7 @@ fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bo
         profile_ids,
         on_geo_mismatch,
         on_computer_change,
+        remove_foreign: false,
         allow_direct,
     };
     send(request, cx, |_, _, _| {});

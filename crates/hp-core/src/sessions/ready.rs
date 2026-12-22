@@ -7,6 +7,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hp_domain::extension::Family;
 use hp_domain::identity::{Identity, Monitor, ReplaceReason, ScreenSize};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
 use hp_domain::route::{DatagramCheck, Place, Way};
@@ -14,6 +15,7 @@ use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_engines::{Launch, Network, PackagesError};
+use hp_extensions::{Installed, foreign_with_proxy, install};
 use hp_platform::process::SpawnSpec;
 use uuid::Uuid;
 
@@ -30,6 +32,7 @@ pub struct Ready {
     pub card: ProfileCard,
     pub identity: Identity,
     program: Program,
+    extensions: Vec<Installed>,
     pub surroundings: Surroundings,
     monitor: Option<ScreenSize>,
 }
@@ -74,6 +77,7 @@ impl Parts {
         let card = self.store.profiles().get(id).await.map_err(internal(id))?;
         self.may_open(&card, wishes).await?;
         let program = self.program(&card, wishes).await?;
+        let extensions = self.extensions(&card, &program, wishes).await?;
         let (identity, monitor) = self.fit_to_computer(&card, wishes).await?;
         let way = self.store.routes().get(card.route_id).await;
         let onion = matches!(way.map_err(internal(id))?.way, Way::Tor(_));
@@ -83,6 +87,7 @@ impl Parts {
             card,
             identity,
             program,
+            extensions,
             surroundings: Surroundings::default(),
             monitor,
         };
@@ -125,6 +130,40 @@ impl Parts {
             })
         });
         found.await.map_err(internal(card.id))?
+    }
+
+    /// The extensions of the profile. A check goes without them: they open pages of their own.
+    async fn extensions(
+        &self,
+        card: &ProfileCard,
+        program: &Program,
+        wishes: &Wishes,
+    ) -> Result<Vec<Installed>, LaunchProblem> {
+        if wishes.is_check {
+            return Ok(Vec::new());
+        }
+        let ours = self.extensions.of_profile(card, &program.browser_version);
+        let ours = ours.await.map_err(internal(card.id))?;
+        let (folder, remove) = (self.folders.path(card.id), wishes.remove_foreign);
+        let family = Family::of(&card.engine);
+        let looked = tokio::task::spawn_blocking(move || {
+            let foreign = foreign_with_proxy(&folder, family, &ours);
+            if foreign.is_empty() {
+                return Ok(ours);
+            }
+            if !remove {
+                let names = foreign.into_iter().map(|foreign| foreign.name).collect();
+                return Err(LaunchProblem::ForeignExtensions { names });
+            }
+            for foreign in foreign {
+                if let Err(error) = foreign.remove() {
+                    tracing::error!(%error, "an extension stays in a browser");
+                    return Err(LaunchProblem::Disk);
+                }
+            }
+            Ok(ours)
+        });
+        looked.await.map_err(internal(card.id))?
     }
 
     /// The fingerprint within what this computer has, and the real monitor.
@@ -274,6 +313,8 @@ impl Parts {
             if card.kind == ProfileKind::Disposable && folder.exists() {
                 std::fs::remove_dir_all(&folder)?;
             }
+            let family = Family::of(&card.engine);
+            let extensions = install(&folder, family, &ready.extensions)?;
             let nothing = LaunchOptions::default();
             let launch = Launch {
                 executable: &ready.program.executable,
@@ -284,6 +325,7 @@ impl Parts {
                 monitor: ready.monitor,
                 label: card.name.as_str(),
                 is_driven,
+                extensions: &extensions,
             };
             Ok::<_, std::io::Error>((launch.prepare()?, launch.patience()))
         });

@@ -19,17 +19,14 @@ use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::confirm::{self, Question};
-use super::core_link::CoreLink;
-use super::{Ui, i18n, window};
+use super::core_link::{self, CoreLink, Turns};
+use super::{Ui, i18n};
 
 /// The versions as the core has them. Lives as long as the program.
 pub struct EnginesStore {
     core: CoreLink,
     versions: Vec<EngineVersion>,
-    /// A read is on its way.
-    busy: bool,
-    /// Something changed after the read on its way had begun.
-    again: bool,
+    turns: Turns,
 }
 
 /// Work with a version came to a good end; the key of what to say.
@@ -45,31 +42,27 @@ impl EnginesStore {
         let mut store = Self {
             core,
             versions: Vec::new(),
-            busy: false,
-            again: false,
+            turns: Turns::default(),
         };
         store.refresh(cx);
         store
     }
 
-    /// Reads everything again; calls during a read become one more read after it.
+    /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
-            self.again = true;
+        if !self.turns.begin() {
             return;
         }
-        self.busy = true;
         let answer = self.core.call(EngineList {});
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
                 match answer {
                     Ok(versions) => this.take(versions, cx),
                     Err(error) => tracing::error!(%error, "cannot read the browsers"),
                 }
-                if std::mem::take(&mut this.again) {
+                if this.turns.end() {
                     this.refresh(cx);
                 }
             });
@@ -139,18 +132,9 @@ fn name(version: &EngineVersion) -> SharedString {
     format!("{} {major}", version.name).into()
 }
 
-/// Sends a request. The page follows by itself; only a refusal has to be told.
+/// Sends a request; the page follows by itself.
 fn send<R: Request + Into<Command>>(request: R, cx: &mut App) {
-    let answer = Ui::global(cx).core.call(request);
-    cx.spawn(async move |cx| {
-        if let Err(error) = answer.await {
-            cx.update(|cx| {
-                let text = window::explain(&error, cx);
-                window::tell_error(&text, cx);
-            });
-        }
-    })
-    .detach();
+    core_link::send(request, cx, |_, _, _| {});
 }
 
 pub struct EnginesScreen {

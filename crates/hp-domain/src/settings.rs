@@ -199,6 +199,7 @@ pub struct UiSettings {
     /// Where the window was last on each monitor, the most recent first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<WindowPlacement>,
+    pub profiles: ProfileListSettings,
 }
 
 impl Default for UiSettings {
@@ -208,8 +209,33 @@ impl Default for UiSettings {
             theme: Theme::System,
             sounds: true,
             windows: Vec::new(),
+            profiles: ProfileListSettings::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListOrder {
+    #[default]
+    Name,
+    /// The latest first.
+    Launched,
+    /// The latest first.
+    Created,
+    /// As the stages stand in their list.
+    Stage,
+}
+
+/// How the list of profiles is shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileListSettings {
+    /// One line for each profile, with columns.
+    pub dense: bool,
+    pub order: ListOrder,
+    /// The texts of searches worth keeping.
+    pub saved_searches: Vec<String>,
 }
 
 /// Where the main window was on one monitor, in logical pixels.
@@ -366,7 +392,10 @@ fn fix_enum<T>(root: &mut Value, section: &str, key: &str, fixes: &mut Vec<Corre
 where
     T: Default + Serialize + serde::de::DeserializeOwned,
 {
-    let Some(table) = root.get_mut(section).and_then(Value::as_object_mut) else {
+    let table = section
+        .split('.')
+        .try_fold(root, |table, name| table.get_mut(name));
+    let Some(table) = table.and_then(Value::as_object_mut) else {
         return;
     };
     let Some(current) = table.get(key) else {
@@ -427,6 +456,7 @@ impl FileSettings {
         let mut fixes = Vec::new();
         fix_enum::<Language>(&mut root, "ui", "language", &mut fixes);
         fix_enum::<Theme>(&mut root, "ui", "theme", &mut fixes);
+        fix_enum::<ListOrder>(&mut root, "ui.profiles", "order", &mut fixes);
         fix_enum::<LogLevel>(&mut root, "log", "level", &mut fixes);
         fix_windows(&mut root, &mut fixes);
         let settings: Self =

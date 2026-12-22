@@ -47,6 +47,8 @@ pub struct ListRow {
     detail: SharedString,
     /// The second line tells about something that is wrong.
     troubled: bool,
+    /// One line instead of two.
+    dense: bool,
     picture: AnyElement,
     state: RowState,
     cells: Vec<AnyElement>,
@@ -71,6 +73,7 @@ impl ListRow {
             marks: Vec::new(),
             detail: SharedString::default(),
             troubled: false,
+            dense: false,
             picture: picture.into_any_element(),
             state,
             cells: Vec::new(),
@@ -94,6 +97,13 @@ impl ListRow {
             self.detail = trouble;
             self.troubled = true;
         }
+        self
+    }
+
+    /// One line: of the detail only trouble is shown, after the name.
+    #[must_use]
+    pub fn dense(mut self, dense: bool) -> Self {
+        self.dense = dense;
         self
     }
 
@@ -136,7 +146,11 @@ impl ListRow {
             .flex()
             .flex_none()
             .h_full()
-            .w(px(76.))
+            .w(if self.dense {
+                metrics::ROW_HEAD_DENSE
+            } else {
+                px(76.)
+            })
             .items_center()
             .justify_center()
             .on_click(move |event, window, cx| {
@@ -210,6 +224,21 @@ impl RenderOnce for ListRow {
             .end
             .take()
             .map(|end| Self::tail(end, &end_id, over, window, cx));
+        let color = if self.troubled {
+            t.signal.fg
+        } else {
+            t.text.tertiary
+        };
+        let detail = div()
+            .truncate()
+            .text_role(TextRole::Small)
+            .text_color(color)
+            .child(self.detail);
+        let (beside_name, below_name) = match (self.dense, self.troubled) {
+            (true, true) => (Some(detail.flex_1()), None),
+            (true, false) => (None, None),
+            (false, _) => (None, Some(detail.mt(px(2.)))),
+        };
         let on_click = self.on_click;
         let row = div()
             .id(id)
@@ -219,7 +248,11 @@ impl RenderOnce for ListRow {
             .relative()
             .flex()
             .w_full()
-            .h(metrics::ROW)
+            .h(if self.dense {
+                metrics::ROW_DENSE
+            } else {
+                metrics::ROW
+            })
             .items_center()
             .border_b_1()
             .border_color(t.line.cell)
@@ -240,20 +273,10 @@ impl RenderOnce for ListRow {
                             .text_role(TextRole::Name)
                             .text_color(t.text.primary)
                             .child(div().truncate().child(self.name))
-                            .children(self.marks),
+                            .children(self.marks)
+                            .children(beside_name),
                     )
-                    .child(
-                        div()
-                            .mt(px(2.))
-                            .truncate()
-                            .text_role(TextRole::Small)
-                            .text_color(if self.troubled {
-                                t.signal.fg
-                            } else {
-                                t.text.tertiary
-                            })
-                            .child(self.detail),
-                    ),
+                    .children(below_name),
             )
             .children(self.cells)
             .children(tail)

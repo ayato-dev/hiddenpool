@@ -301,6 +301,8 @@ async fn a_disposable_profile_begins_from_nothing_each_time() {
         let seed = args.lines().find(|arg| arg.starts_with("--fingerprint="));
         seeds.push(seed.unwrap().to_owned());
         until(&core, &card, |state| state.is_none()).await;
+        // "Erase" means now, not at the next start.
+        assert!(!data(&core, &card).exists());
     }
     assert_ne!(seeds[0], seeds[1]);
 }
@@ -311,8 +313,22 @@ async fn quitting_closes_the_browsers() {
     let card = one(&core, "Shop").await;
     launch(&core, &card).await;
     until(&core, &card, runs).await;
+    // One that ends badly on its own must not hold the program.
+    let crashes = one(&core, "Crashes").await;
+    launch(&core, &crashes).await;
+    let failed = |state: Option<&SessionState>| matches!(state, Some(SessionState::Failed(_)));
+    until(&core, &crashes, failed).await;
+    let late = one(&core, "Crashes").await;
+    launch(&core, &late).await;
+    until(&core, &late, runs).await;
+    let started = std::time::Instant::now();
     ask(&core, "app_quit", json!({})).await.unwrap();
-    assert_eq!(sessions(&core).await, []);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let open = sessions(&core).await;
+    assert!(
+        open.iter().all(|session| !session.state.is_active()),
+        "{open:?}"
+    );
     let lock = std::fs::OpenOptions::new()
         .write(true)
         .open(data(&core, &card).join("lockfile"));

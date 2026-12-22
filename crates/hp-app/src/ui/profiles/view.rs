@@ -1,0 +1,286 @@
+//! How the list is shown: its order, the dense rows with their columns, the filters and the
+//! saved searches (07 §3.3, §3.4, §3.6). All of it is behind one button.
+
+use std::rc::Rc;
+
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+};
+use hp_domain::profile::{EngineId, ProfileCard, Tag};
+use hp_domain::query::edit::{filter, has_filter, toggle_filter};
+use hp_domain::settings::{ListOrder, ProfileListSettings};
+use hp_ui::components::menu::{Entries, MenuCell, MenuEntry};
+use hp_ui::components::swatch;
+use hp_ui::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+
+use super::screen::ProfilesScreen;
+use super::store::Lists;
+use super::{browser, engine_name, entries, label_color};
+use crate::ui::settings_store::SettingsStore;
+use crate::ui::{Ui, format, i18n};
+
+const ORDERS: [(ListOrder, &str); 4] = [
+    (ListOrder::Name, "view.by_name"),
+    (ListOrder::Launched, "view.by_launched"),
+    (ListOrder::Created, "view.by_created"),
+    (ListOrder::Stage, "view.by_stage"),
+];
+
+pub fn settings(cx: &App) -> &ProfileListSettings {
+    &SettingsStore::read(cx).ui.profiles
+}
+
+fn change(cx: &mut App, change: impl FnOnce(&mut ProfileListSettings)) {
+    let mut settings = settings(cx).clone();
+    change(&mut settings);
+    let store = Ui::global(cx).settings.clone();
+    store.update(cx, |store, cx| store.set_profile_list(&settings, cx));
+}
+
+/// The button in the bar of the page.
+pub fn button(screen: &Entity<ProfilesScreen>, query: SharedString, cx: &App) -> impl IntoElement {
+    let name = i18n::text("view.title", cx);
+    MenuCell::icon("list-view", name, Icon::Funnel, menu(screen, query))
+        .size(metrics::SECTION_BAR, metrics::PAGE_BAR - px(1.))
+}
+
+fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
+    let screen = screen.clone();
+    Rc::new(move |cx| {
+        let text = |key: &str| i18n::text(key, cx);
+        // One filter: puts itself into the search or takes itself out.
+        let entry = |label: SharedString, filter: String| {
+            let (screen, query) = (screen.clone(), query.clone());
+            let chosen = has_filter(&query, &filter);
+            MenuEntry::item(label, move |window, cx| {
+                let query = toggle_filter(&query, &filter);
+                screen.update(cx, |screen, cx| screen.search_for(&query, window, cx));
+            })
+            .chosen(chosen)
+        };
+        let lists = entries::lists(cx);
+        let stages: Vec<MenuEntry> = lists
+            .stages
+            .iter()
+            .map(|stage| {
+                let name = stage.name.to_string();
+                entry(name.clone().into(), filter("stage", &name))
+                    .color(label_color(stage.color, cx))
+            })
+            .collect();
+        let tags: Vec<MenuEntry> = lists
+            .tags
+            .iter()
+            .map(|used| {
+                let tag = used.tag.to_string();
+                entry(tag.clone().into(), filter("tag", &tag))
+            })
+            .collect();
+        let browsers: Vec<MenuEntry> = [EngineId::ALIASMODE, EngineId::CAMOUCAT]
+            .iter()
+            .map(|engine| entry(engine_name(engine), filter("engine", engine.as_str())))
+            .collect();
+        let ready = |entries: Vec<MenuEntry>| -> Entries { Rc::new(move |_| entries.clone()) };
+        let settings = settings(cx);
+        let (order, dense) = (settings.order, settings.dense);
+        let orders = ORDERS.map(|(kind, key)| {
+            MenuEntry::item(text(key), move |_, cx| change(cx, |list| list.order = kind))
+                .chosen(kind == order)
+        });
+        let mut all = vec![
+            MenuEntry::menu(text("view.order"), ready(orders.to_vec())),
+            MenuEntry::item(text("view.dense"), move |_, cx| {
+                change(cx, |list| list.dense = !dense);
+            })
+            .chosen(dense),
+            MenuEntry::separator(),
+            entry(text("view.open"), filter("state", "running")),
+            entry(text("view.failed"), filter("state", "error")),
+            entry(text("view.pinned"), filter("pinned", "yes")),
+            MenuEntry::menu(text("profiles.stage"), ready(stages)),
+        ];
+        if !tags.is_empty() {
+            all.push(MenuEntry::menu(text("profiles.tags"), ready(tags)));
+        }
+        all.push(MenuEntry::menu(text("profiles.browser"), ready(browsers)));
+        all.push(MenuEntry::separator());
+        all.extend(saved(&screen, &query, settings, cx));
+        all
+    })
+}
+
+/// The saved searches, and saving or forgetting the present one.
+fn saved(
+    screen: &Entity<ProfilesScreen>,
+    query: &SharedString,
+    settings: &ProfileListSettings,
+    cx: &App,
+) -> Vec<MenuEntry> {
+    let present = query.trim().to_owned();
+    let mut entries: Vec<MenuEntry> = settings
+        .saved_searches
+        .iter()
+        .map(|search| {
+            let (screen, search) = (screen.clone(), search.clone());
+            let chosen = search == present;
+            MenuEntry::item(search.clone(), move |window, cx| {
+                screen.update(cx, |screen, cx| screen.search_for(&search, window, cx));
+            })
+            .chosen(chosen)
+        })
+        .collect();
+    let is_saved = settings.saved_searches.contains(&present);
+    let key = if is_saved { "view.forget" } else { "view.save" };
+    let enabled = !present.is_empty();
+    entries.push(
+        MenuEntry::item(i18n::text(key, cx), move |_, cx| {
+            change(cx, |list| {
+                if is_saved {
+                    list.saved_searches.retain(|search| *search != present);
+                } else {
+                    list.saved_searches.push(present.clone());
+                }
+            });
+        })
+        .enabled(enabled),
+    );
+    entries
+}
+
+/// What a dense row tells besides the name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Browser,
+    Group,
+    Stage,
+    Tags,
+    Launched,
+}
+
+impl Column {
+    /// Those that fit beside a name one can still read, in the order they stand in.
+    pub fn fitting(room: Pixels) -> impl Iterator<Item = Self> {
+        [
+            (Self::Browser, px(900.)),
+            (Self::Group, px(760.)),
+            (Self::Stage, px(0.)),
+            (Self::Tags, px(1180.)),
+            (Self::Launched, px(1040.)),
+        ]
+        .into_iter()
+        .filter(move |(_, needs)| room >= *needs)
+        .map(|(column, _)| column)
+    }
+
+    fn width(self) -> Pixels {
+        match self {
+            Self::Browser | Self::Stage | Self::Launched => px(140.),
+            Self::Group => px(150.),
+            Self::Tags => px(170.),
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Browser => "profiles.browser",
+            Self::Group => "profiles.group",
+            Self::Stage => "profiles.stage",
+            Self::Tags => "profiles.tags",
+            Self::Launched => "view.launched",
+        }
+    }
+
+    fn order(self) -> Option<ListOrder> {
+        match self {
+            Self::Stage => Some(ListOrder::Stage),
+            Self::Launched => Some(ListOrder::Launched),
+            Self::Browser | Self::Group | Self::Tags => None,
+        }
+    }
+
+    pub fn cell(self, card: &ProfileCard, lists: &Lists, cx: &App) -> AnyElement {
+        let label = |name: String, color| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(swatch(label_color(color, cx)))
+                .child(div().truncate().child(name))
+                .into_any_element()
+        };
+        let text = |text: SharedString| div().truncate().child(text).into_any_element();
+        let content = match self {
+            Self::Browser => Some(text(browser(card))),
+            Self::Group => {
+                let group = card.group_id.and_then(|id| lists.group(id));
+                group.map(|group| label(group.name.to_string(), group.color))
+            }
+            Self::Stage => {
+                let stage = card.stage_id.and_then(|id| lists.stage(id));
+                stage.map(|stage| label(stage.name.to_string(), stage.color))
+            }
+            Self::Tags => {
+                let tags: Vec<&str> = card.tags.iter().map(Tag::as_str).collect();
+                Some(text(tags.join(", ").into()))
+            }
+            Self::Launched => card.last_launch_at.map(|at| text(format::moment(at, cx))),
+        };
+        div()
+            .flex_none()
+            .w(self.width())
+            .pr(px(16.))
+            .text_role(TextRole::Body)
+            .text_color(tokens(cx).text.secondary)
+            .children(content)
+            .into_any_element()
+    }
+}
+
+/// The names of the columns. Pressing one puts the list into its order.
+pub fn header(room: Pixels, cx: &App) -> impl IntoElement + use<> {
+    let t = tokens(cx);
+    let order = settings(cx).order;
+    let title = |key: &'static str, sorts: Option<ListOrder>| {
+        let current = sorts == Some(order);
+        div()
+            .id(key)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_color(if current {
+                t.text.primary
+            } else {
+                t.text.tertiary
+            })
+            .child(i18n::text(key, cx))
+            .children(current.then(|| PixelIcon::new(Icon::Down, metrics::ICON_SMALL)))
+            .when_some(sorts, |this, sorts| {
+                this.hover(|this| this.text_color(t.text.primary))
+                    .on_click(move |_, _, cx| change(cx, |list| list.order = sorts))
+            })
+    };
+    div()
+        .flex()
+        .flex_none()
+        .h(metrics::ROW_HEADER)
+        .items_center()
+        .border_b_1()
+        .border_color(t.line.cell)
+        .text_role(TextRole::Small)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pl(metrics::ROW_HEAD_DENSE)
+                .child(title("profiles.name", Some(ListOrder::Name))),
+        )
+        .children(Column::fitting(room).map(|column| {
+            div()
+                .flex_none()
+                .w(column.width())
+                .child(title(column.title(), column.order()))
+        }))
+        .child(div().flex_none().w(metrics::ROW_ACTION))
+}

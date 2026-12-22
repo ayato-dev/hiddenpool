@@ -150,6 +150,21 @@ form:
   too_long_few: "Не длиннее %{count}\u00a0знаков."
   too_long_many: "Не длиннее %{count}\u00a0знаков."
 
+view:
+  title: "Порядок и фильтры"
+  order: "Порядок"
+  by_name: "По имени"
+  by_launched: "Недавно открытые"
+  by_created: "Новые сверху"
+  by_stage: "По этапам"
+  dense: "Плотные строки"
+  open: "Открытые"
+  failed: "Не открылись"
+  pinned: "Закреплённые"
+  launched: "Открывали"
+  save: "Сохранить поиск"
+  forget: "Забыть этот поиск"
+
 engines:
   none: "Скачайте браузер, и профили можно будет открывать"
   based_on: "На основе %{browser}"

@@ -6,6 +6,7 @@ mod record;
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -163,20 +164,18 @@ impl SessionsService {
             return;
         }
         let ids: Vec<ProfileId> = self.entries().keys().copied().collect();
-        self.stop(&ids, false);
-        let closed = async {
-            while !self.entries().is_empty() {
-                tokio::time::sleep(LOOK_EVERY).await;
+        for force in [false, true] {
+            self.stop(&ids, force);
+            let closed = tokio::time::timeout(CLOSES_IN, self.all_closed()).await;
+            if closed.is_ok() {
+                return;
             }
-        };
-        if tokio::time::timeout(CLOSES_IN, closed).await.is_err() {
-            self.stop(&ids, true);
-            let _ = tokio::time::timeout(CLOSES_IN, async {
-                while !self.entries().is_empty() {
-                    tokio::time::sleep(LOOK_EVERY).await;
-                }
-            })
-            .await;
+        }
+    }
+
+    async fn all_closed(&self) {
+        while self.entries().values().any(|entry| entry.state.is_active()) {
+            tokio::time::sleep(LOOK_EVERY).await;
         }
     }
 
@@ -356,6 +355,10 @@ impl SessionsService {
     }
 
     async fn finish(&self, id: ProfileId, ended: Result<(), LaunchProblem>) {
+        // Somebody else works with the data: they are not ours to erase now.
+        if ended != Err(LaunchProblem::InUse) {
+            self.erase_disposable(id).await;
+        }
         let was_open = {
             let mut entries = self.entries();
             let was_open = entries.get(&id).is_some_and(|entry| entry.record.is_some());
@@ -377,6 +380,24 @@ impl SessionsService {
         self.tell();
         if was_open {
             self.note(id, false).await;
+        }
+    }
+
+    /// A disposable profile leaves nothing behind.
+    async fn erase_disposable(&self, id: ProfileId) {
+        let parts = &self.inner.parts;
+        let card = parts.store.profiles().get(id).await;
+        if !card.is_ok_and(|card| card.kind == ProfileKind::Disposable) {
+            return;
+        }
+        let folder = parts.folders.path(id);
+        let erased = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&folder) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        });
+        // The next start erases once more before it begins.
+        if let Ok(Err(e)) = erased.await {
+            tracing::warn!(profile = %id, error = %e, "the data of a profile are not erased yet");
         }
     }
 

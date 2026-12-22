@@ -5,6 +5,7 @@ use std::sync::Arc;
 use hp_domain::profile::{ProfileCard, RunState};
 use hp_domain::query::{Now, ProfileQuery, Subject};
 use hp_domain::session::SessionState;
+use hp_domain::settings::ListOrder;
 use hp_domain::text::natural_key;
 use hp_domain::{Clock as _, GroupId, ProfileId, SystemClock};
 
@@ -39,7 +40,7 @@ pub struct Rows {
 
 impl Rows {
     /// Compares and searches thousands of names: call it away from the window.
-    pub fn choose(lists: &Lists, tab: Tab, query: &ProfileQuery) -> Self {
+    pub fn choose(lists: &Lists, tab: Tab, query: &ProfileQuery, by: ListOrder) -> Self {
         let cards = Arc::clone(match tab {
             Tab::Bin => &lists.bin,
             _ => &lists.profiles,
@@ -67,9 +68,25 @@ impl Rows {
         let mut order: Vec<usize> = (0..cards.len()).filter(|&ix| wanted(&cards[ix])).collect();
         order.sort_by_cached_key(|&ix| {
             let card = &cards[ix];
+            let place = |stage| {
+                lists
+                    .stages
+                    .iter()
+                    .position(|other| Some(other.id) == stage)
+            };
             // The bin shows what was thrown away last first; elsewhere the pinned come first.
             let thrown_away = card.deleted_at.map(std::cmp::Reverse);
-            (thrown_away, !card.pinned, natural_key(card.name.as_str()))
+            let chosen = match by {
+                ListOrder::Name => 0,
+                // What has never been opened comes last.
+                ListOrder::Launched => -card.last_launch_at.unwrap_or_default(),
+                ListOrder::Created => -card.created_at,
+                ListOrder::Stage => place(card.stage_id)
+                    .and_then(|place| i64::try_from(place).ok())
+                    .unwrap_or(i64::MAX),
+            };
+            let name = natural_key(card.name.as_str());
+            (thrown_away, !card.pinned, chosen, name)
         });
         Self { cards, order }
     }

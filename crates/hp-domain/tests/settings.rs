@@ -1,5 +1,5 @@
 use hp_domain::settings::{
-    DirectPolicy, FileSettings, MAX_WINDOW_PLACEMENTS, MIN_WINDOW_SIZE, Settings, Theme,
+    DirectPolicy, FileSettings, ListOrder, MAX_WINDOW_PLACEMENTS, MIN_WINDOW_SIZE, Settings, Theme,
 };
 use serde_json::json;
 
@@ -142,4 +142,19 @@ fn damaged_window_places_never_cost_the_file() {
 
     let (settings, fixes) = FileSettings::from_value(json!({ "ui": { "windows": 7 } })).unwrap();
     assert!(settings.ui.windows.is_empty() && fixes.len() == 1);
+}
+
+#[test]
+fn an_unknown_order_of_the_list_costs_only_itself() {
+    let file = json!({ "ui": { "profiles": {
+        "order": "colour", "dense": true, "saved_searches": ["tag:ads"],
+    } } });
+    let (settings, fixes) = FileSettings::from_value(file).unwrap();
+    let list = settings.ui.profiles;
+    assert_eq!(list.order, ListOrder::Name);
+    assert!(list.dense);
+    assert_eq!(list.saved_searches, ["tag:ads"]);
+    assert_eq!(fixes.len(), 1);
+    assert_eq!(fixes[0].key, "ui.profiles.order");
+    assert_eq!(fixes[0].value, "name");
 }

@@ -311,7 +311,7 @@ mod tests {
         let [one, two, three] = [(); 3].map(|()| ExtensionId::new());
         let set = ExtensionSet {
             id: ExtensionSetId::new(),
-            name: "Wallets".parse().unwrap(),
+            name: GroupName::new("Wallets").unwrap(),
             extensions: vec![one, two],
         };
         let sets = [set];

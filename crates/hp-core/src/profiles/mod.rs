@@ -100,13 +100,23 @@ impl ProfilesService {
             let routes = names(self.store.routes().list().await?, |route| {
                 (route.id, route.name.to_string())
             });
+            let sets = self.store.extensions().sets().await?;
+            let extensions = names(self.store.extensions().list().await?, |known| {
+                (known.card.id, known.card.description.name.first)
+            });
             let unix_ms = self.clock.now_ms();
             let now = Now {
                 unix_ms,
                 utc_offset_ms: hp_platform::os::utc_offset_ms(unix_ms),
             };
             items.retain(|card| {
+                let of_card = card.extensions.all(&sets);
+                let of_card: Vec<&str> = of_card
+                    .iter()
+                    .filter_map(|id| Some(extensions.get(id)?.as_str()))
+                    .collect();
                 let subject = Subject {
+                    extensions: &of_card,
                     card,
                     group: card.group_id.and_then(|id| Some(groups.get(&id)?.as_str())),
                     stage: card.stage_id.and_then(|id| Some(stages.get(&id)?.as_str())),

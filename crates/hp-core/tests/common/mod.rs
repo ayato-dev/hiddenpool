@@ -68,6 +68,8 @@ pub async fn core_with(dir: TempDir, env: AppEnv, hooks: TestHooks) -> TestCore 
         computer,
         Arc::new(MemoryKeychain::default()),
     )
+    // Nobody answers there: a test never goes to the internet.
+    .with_geo_source("http://127.0.0.1:1")
     .with_hooks(hooks);
     let core = Core::start(deps).unwrap();
     TestCore { core, dir, store }

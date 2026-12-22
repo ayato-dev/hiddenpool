@@ -1,8 +1,12 @@
 //! A small world on this computer: sites, proxies of every kind and a dialer that writes down
 //! every use of it. The proxies here are written apart from the code they test.
 
-#![allow(dead_code, reason = "every test file uses its own part")]
-#![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    missing_debug_implementations,
+    reason = "a broken helper must fail its test"
+)]
 
 use std::collections::HashMap;
 use std::io;
@@ -10,10 +14,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 
+use crate::check::{Page, Probes};
+use crate::{Dialer, Entrance, Limits, Route, Target};
 use futures::future::BoxFuture;
 use hp_domain::Secret;
 use hp_domain::route::{Cipher, Hop, Protocol, Proxy};
-use hp_net::{Dialer, Entrance, Limits, Route};
 use shadowsocks::config::{ServerConfig, ServerType};
 use shadowsocks::context::Context;
 use shadowsocks::crypto::CipherKind;
@@ -55,10 +60,80 @@ impl Outside {
         std::mem::take(&mut self.asked.lock().unwrap())
     }
 
+    /// A page that always answers `answer`, headers and all.
+    pub async fn says(&self, name: &str, answer: &'static str) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        self.names(name, listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    let _ = stream.read(&mut request).await;
+                    let _ = stream.write_all(answer.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+    }
+
+    /// A STUN server that tells everybody the same address.
+    pub async fn stun(&self, name: &str, ip: Ipv4Addr) {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        self.names(name, socket.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut packet = [0; 64];
+            while let Ok((20, from)) = socket.recv_from(&mut packet).await {
+                let mut answer = vec![1, 1, 0, 12];
+                answer.extend(&packet[4..20]);
+                // A plain address, as old servers send it.
+                answer.extend([0, 1, 0, 8, 0, 1, 0, 80]);
+                answer.extend(ip.octets());
+                socket.send_to(&answer, from).await.unwrap();
+            }
+        });
+    }
+
+    /// The services of a check, by the names this world gives them.
+    pub fn probes() -> Probes {
+        let target = |name: &str| Target {
+            host: name.parse().unwrap(),
+            port: 80,
+        };
+        let page = |name: &str| Page {
+            secure: false,
+            target: target(name),
+            path: "/".to_owned(),
+        };
+        Probes {
+            v4: ["a.test", "b.test", "c.test"].map(page).into(),
+            v4_spare: page("spare.test"),
+            v6: vec![page("six.test")],
+            ping: page("ping.test"),
+            stun: vec![target("silent.test"), target("stun.test")],
+        }
+    }
+
+    /// Everybody who leaves this world is seen under `ip`.
+    pub async fn exits_at(&self, ip: Ipv4Addr) {
+        let answer = page_with(&ip.to_string());
+        for name in ["a.test", "b.test", "c.test"] {
+            self.says(name, answer).await;
+        }
+        self.says("ping.test", "HTTP/1.1 204 No Content\r\n\r\n")
+            .await;
+        self.stun("stun.test", ip).await;
+    }
+
     pub fn find(&self, name: &str) -> Option<SocketAddr> {
         self.asked.lock().unwrap().push(name.into());
         self.names.lock().unwrap().get(name).copied()
     }
+}
+
+/// The whole answer of a page with this text and a line break.
+pub fn page_with(text: &str) -> &'static str {
+    let length = text.len() + 1;
+    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{text}\n").leak()
 }
 
 /// A site for connections and datagrams on one port: it answers with what it hears.

@@ -97,6 +97,9 @@ pub struct RouteCard {
     pub updated_at: i64,
     /// How many profiles outside the bin go this way.
     pub profiles: u32,
+    /// `None` after a change: the old result is about another proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<CheckReport>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

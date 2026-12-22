@@ -8,13 +8,18 @@ use hp_domain::command::routes::{
     ImportedLine, LineResult, Link, MAX_LINES, Reading, RouteCreate, RouteDelete, RouteImport,
     RouteImportOutput, RouteLink, RouteListOutput, RouteUpdate,
 };
+use hp_domain::event::CoreEvent;
+use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{
     Hop, Line, ListedProxy, PasswordState, Protocol, RouteCard, Way, link, parse_list,
 };
 use hp_domain::session::LaunchProblem;
 use hp_domain::text::text_key;
+use hp_ipc::worker::FoundKind;
 use hp_store::{NewRoute, RouteEdit, Store, StoreError, Vault, VaultKey};
+
+use tokio::sync::broadcast;
 
 use crate::error::CoreError;
 
@@ -23,11 +28,16 @@ use crate::error::CoreError;
 pub(crate) struct RoutesService {
     store: Store,
     vault: Vault,
+    events: broadcast::Sender<CoreEvent>,
 }
 
 impl RoutesService {
-    pub fn new(store: Store, vault: Vault) -> Self {
-        Self { store, vault }
+    pub fn new(store: Store, vault: Vault, events: broadcast::Sender<CoreEvent>) -> Self {
+        Self {
+            store,
+            vault,
+            events,
+        }
     }
 
     /// The key to the passwords, when there is something to do for it.
@@ -39,10 +49,17 @@ impl RoutesService {
         })
     }
 
-    pub async fn list(&self) -> Result<RouteListOutput, CoreError> {
+    /// `checking`: the routes a check is at work on.
+    pub async fn list(
+        &self,
+        checking: Vec<RouteId>,
+        places: GeoBaseState,
+    ) -> Result<RouteListOutput, CoreError> {
         Ok(RouteListOutput {
             items: self.store.routes().list().await?,
             passwords_readable: self.vault.is_readable().await?,
+            checking,
+            places,
         })
     }
 
@@ -217,6 +234,30 @@ impl RoutesService {
                 _ => LaunchProblem::Internal,
             }
         })
+    }
+
+    /// Writes down what the proxies of a route without a kind turned out to be.
+    pub async fn note_kinds(&self, id: RouteId, found: Vec<FoundKind>) {
+        if found.is_empty() {
+            return;
+        }
+        let rows = self.store.routes();
+        let noted = async {
+            let hops = match rows.get(id).await?.way {
+                Way::Chain { hops } => hops,
+                _ => vec![id],
+            };
+            for FoundKind { hop, kind } in found {
+                if let Some(id) = hops.get(hop) {
+                    rows.note_kind(*id, kind).await?;
+                }
+            }
+            Ok::<_, StoreError>(())
+        };
+        if let Err(error) = noted.await {
+            tracing::warn!(%error, route = %id, "the kind of a proxy is not written down");
+        }
+        let _ = self.events.send(CoreEvent::RoutesChanged);
     }
 
     /// This route and the chains it is a part of.

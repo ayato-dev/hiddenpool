@@ -11,7 +11,7 @@ use hp_domain::command::profiles::{
     Changed, DataSize, MAX_CREATED, ProfileClone, ProfileCreate, ProfileList, ProfileListOutput,
     ProfileUpdate, ProfilesOutput, Purged,
 };
-use hp_domain::identity::{Computer, Identity, IdentitySeed};
+use hp_domain::identity::{Computer, Geo, Identity, IdentitySeed};
 use hp_domain::profile::{
     EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup,
 };
@@ -176,6 +176,12 @@ impl ProfilesService {
     }
 
     /// What draws identities on this computer, each from its own seed.
+    /// The language and the time zone of this computer.
+    pub async fn here(&self) -> Result<Option<(String, String)>, CoreError> {
+        let computer = tokio::task::spawn_blocking(self.computer).await?;
+        Ok(computer.language.zip(computer.time_zone))
+    }
+
     async fn generator(&self) -> Result<impl Fn(&EngineId) -> Identity + Send + use<>, CoreError> {
         let computer = tokio::task::spawn_blocking(self.computer).await?;
         let now = self.clock.now_ms();
@@ -194,7 +200,18 @@ impl ProfilesService {
         let mut identities = Vec::with_capacity(ids.len());
         for id in ids {
             let engine = self.store.profiles().get(id).await?.engine;
-            identities.push((id, generate(&engine)));
+            let (old, _) = self.store.identities().get(id).await?;
+            let mut new = generate(&engine);
+            // Another computer in the same place.
+            if let Some(geo) = old.geo
+                && let Some(main) = geo.languages.first()
+            {
+                new.geo = Some(Geo {
+                    languages: hp_fingerprint::languages(main, &new.seed),
+                    ..geo
+                });
+            }
+            identities.push((id, new));
         }
         let count = self.store.identities().regenerate(identities).await?;
         Ok(Changed { count })

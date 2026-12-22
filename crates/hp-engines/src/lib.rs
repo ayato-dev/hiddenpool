@@ -6,7 +6,7 @@ mod index;
 mod launch;
 mod packages;
 
-pub use geo_files::{GeoFiles, GeoPaths};
+pub use geo_files::{GEO_SOURCE, GeoFiles, GeoPaths};
 pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile};
 pub use launch::{Launch, Network, refusal};
 pub use packages::{Packages, PackagesError};

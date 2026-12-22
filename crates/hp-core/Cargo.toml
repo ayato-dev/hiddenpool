@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # test doubles and hooks (slow handlers, test-only entry points)
-test-support = ["dep:hp-net", "hp-engines/test-support", "hp-fingerprint/test-support", "hp-store/test-support", "hp-platform/test-support"]
+test-support = ["dep:hp-net", "hp-net?/test-support", "hp-engines/test-support", "hp-fingerprint/test-support", "hp-store/test-support", "hp-platform/test-support"]
 
 [dependencies]
 bytes = { workspace = true }
@@ -34,6 +34,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+hp-net = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 tracing-subscriber = { workspace = true }
@@ -68,4 +69,8 @@ required-features = ["test-support"]
 
 [[test]]
 name = "routes"
+required-features = ["test-support"]
+
+[[test]]
+name = "gate"
 required-features = ["test-support"]

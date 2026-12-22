@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flate2::read::GzDecoder;
@@ -15,7 +16,8 @@ use tokio_util::sync::CancellationToken;
 use crate::packages::Failure;
 use crate::packages::download::{client, download};
 
-const SOURCE: &str = "https://download.db-ip.com/free";
+/// Where the base comes from.
+pub const GEO_SOURCE: &str = "https://download.db-ip.com/free";
 const KINDS: [&str; 2] = ["dbip-city-lite", "dbip-asn-lite"];
 /// No base of this kind comes near: whatever is longer is not one.
 const LARGEST: u64 = 1024 * 1024 * 1024;
@@ -54,15 +56,7 @@ impl std::fmt::Debug for GeoFiles {
 
 impl GeoFiles {
     /// `changed` is called whenever [`Self::state`] is another one.
-    pub fn new(
-        folder: PathBuf,
-        downloads: PathBuf,
-        changed: impl Fn() + Send + Sync + 'static,
-    ) -> reqwest::Result<Self> {
-        Self::from_source(SOURCE, folder, downloads, changed)
-    }
-
-    /// Another place to download from, for tests.
+    /// `source` is [`GEO_SOURCE`] outside the tests.
     pub fn from_source(
         source: &str,
         folder: PathBuf,
@@ -166,10 +160,10 @@ impl GeoFiles {
         let mut before = 0;
         for (kind, size, url) in &files {
             let part = inner.downloads.join(format!("{kind}-{month}.mmdb.gz.part"));
-            let told = std::cell::Cell::new(0);
+            let told = AtomicU64::new(0);
             let on_progress = |done: u64| {
-                if done == *size || done >= told.get() + STEP {
-                    told.set(done);
+                if done == *size || done >= told.load(Ordering::Relaxed) + STEP {
+                    told.store(done, Ordering::Relaxed);
                     let done = before + done;
                     self.set(GeoBaseState::Downloading { done, total });
                 }

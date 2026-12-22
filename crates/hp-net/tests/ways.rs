@@ -1,7 +1,5 @@
 //! Connections through every kind of proxy, and what a browser gets when one of them fails.
 
-mod world;
-
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -10,7 +8,7 @@ use hp_net::Route;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use world::{
+use hp_net::world::{
     KEY, Kind, Outside, PUBLIC, SITE, Spy, browse, echo, entrance, hop, named_hop, proxy, talk,
     through,
 };

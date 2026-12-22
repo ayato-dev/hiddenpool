@@ -9,6 +9,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# sites and proxies of every kind on this computer, for the tests of this and other crates
+test-support = ["dep:rcgen"]
+
 [dependencies]
 base64 = { workspace = true }
 futures = { workspace = true }
@@ -16,6 +20,7 @@ hp-domain = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
+rcgen = { workspace = true, optional = true }
 hp-ipc = { workspace = true }
 hp-platform = { workspace = true }
 serde_json = { workspace = true }
@@ -30,5 +35,20 @@ uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
-rcgen = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[[test]]
+name = "ways"
+required-features = ["test-support"]
+
+[[test]]
+name = "entrance"
+required-features = ["test-support"]
+
+[[test]]
+name = "check"
+required-features = ["test-support"]
+
+[[test]]
+name = "worker"
+required-features = ["test-support"]

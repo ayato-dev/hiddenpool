@@ -1,4 +1,4 @@
-//! A writer of tiny bases in the format of MaxMind DB, for tests.
+//! A writer of tiny bases in the format of `MaxMind` DB, for tests.
 
 use std::net::Ipv4Addr;
 
@@ -117,7 +117,7 @@ fn control(kind: u8, length: usize) -> Vec<u8> {
     if length < 29 {
         vec![kind << 5 | length]
     } else {
-        vec![kind << 5 | 29, length - 29]
+        vec![kind << 5 | 0x1d, length - 29]
     }
 }
 

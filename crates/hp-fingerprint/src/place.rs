@@ -119,7 +119,7 @@ pub fn question(geo: Option<&Geo>, place: &Place) -> Option<GeoQuestion> {
         .is_none_or(|own| !is_spoken(own, &place.country))
         .then(|| difference(own_language, &language));
     (time_zone.is_some() || language.is_some()).then(|| GeoQuestion {
-        place: place.clone(),
+        place: Some(place.clone()),
         time_zone,
         language,
     })

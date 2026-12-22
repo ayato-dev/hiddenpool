@@ -10,6 +10,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::error::StoreError;
 use crate::open::{database_path, open_database};
 use crate::read_pool::ReadPool;
+use crate::repo::agents::AgentsRepo;
 use crate::repo::extensions::ExtensionsRepo;
 use crate::repo::identities::IdentitiesRepo;
 use crate::repo::labels::{GroupsRepo, StagesRepo};
@@ -122,6 +123,11 @@ impl Store {
     /// The keys of the profiles whose password has been given.
     pub(crate) fn keys(&self) -> &Keyring {
         &self.inner.keys
+    }
+
+    #[must_use]
+    pub fn agents(&self) -> AgentsRepo {
+        AgentsRepo::new(self.clone())
     }
 
     #[must_use]

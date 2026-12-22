@@ -131,6 +131,7 @@ impl Details {
             PasswordState::Lost => "proxies.password_lost",
             PasswordState::None => "proxies.password_none",
         };
+        let has_bridges = card.password == PasswordState::Set;
         let (name, kept) = (card.name.to_string(), i18n::text(kept, cx));
         for (input, text) in [
             (&self.name, name),
@@ -143,8 +144,9 @@ impl Details {
                 }
             });
         }
+        let bridges = has_bridges.then(|| i18n::text("proxies.tor.kept", cx));
         self.bridges.update(cx, |input, cx| {
-            input.set_placeholder(kept.clone(), window, cx);
+            input.set_placeholder(bridges.unwrap_or_default(), window, cx);
         });
         self.password
             .update(cx, |input, cx| input.set_placeholder(kept, window, cx));
@@ -634,23 +636,28 @@ impl Render for Details {
         let trouble = trouble.and_then(|last| words::trouble(last, &card.way, cx));
         let program = self.store.read(cx).missing_program(&card);
         let program = program.and_then(|program| words::program(program, cx));
-        let trouble = program.map_or(trouble, |(text, _)| Some(text));
+        let (coming, trouble) = match program {
+            Some((text, false)) => (Some(text), None),
+            Some((text, true)) => (None, Some(text)),
+            None => (None, trouble),
+        };
         let gone = card.is_gone.then(|| i18n::text("proxies.subs.is_gone", cx));
         let from = card.subscription.and_then(|id| {
             let mut all = self.store.read(cx).subscriptions().iter();
             let name = all.find(|known| known.id == id)?.name.to_string();
             Some(told("proxies.subs.one", name, cx))
         });
-        let note = |text: SharedString| {
+        let note_in = |text: SharedString, color| {
             div()
                 .px(metrics::CELL)
                 .py(px(12.))
                 .border_b_1()
                 .border_color(t.line.cell)
                 .text_role(TextRole::Body)
-                .text_color(t.signal.fg)
+                .text_color(color)
                 .child(text)
         };
+        let note = |text| note_in(text, t.signal.fg);
         let rows = match &card.way {
             Way::Proxy(proxy) => self.proxy_rows(proxy, cx),
             Way::Chain { hops } => Self::chain_rows(hops, cx),
@@ -682,6 +689,7 @@ impl Render for Details {
                     .min_h_0()
                     .overflow_y_scroll()
                     .child(self.head(&card, cx))
+                    .children(coming.map(|text| note_in(text, t.text.secondary)))
                     .children(trouble.map(note))
                     .children(gone.map(note))
                     .children(self.problem_of(Field::Name).map(note))

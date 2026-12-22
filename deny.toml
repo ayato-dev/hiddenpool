@@ -4,7 +4,13 @@ targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-unknown-lin
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []   # every exception: id, reason, review date in a comment
+# Every exception: id, reason, review date.
+ignore = [
+  # curve25519-dalek 4.1.3 under boringtun: wrong results of the AVX-512 code. A stable compiler,
+  # the one pinned here, leaves that code out, and x25519, the only thing WireGuard takes from the
+  # crate, never uses it. Look again on 2027-03-01: boringtun may be on version 5.
+  "RUSTSEC-2026-0620",
+]
 
 [licenses]
 version = 2

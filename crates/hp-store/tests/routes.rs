@@ -328,12 +328,8 @@ async fn a_change_keeps_what_is_not_named() {
     };
     let card = routes.update(id, edit, None).await.unwrap();
     assert_eq!(card.password, PasswordState::None);
-    assert!(
-        routes.hops(id, None).await.unwrap()[0]
-            .password
-            .expose()
-            .is_empty()
-    );
+    let hops = routes.hops(id, None).await.unwrap();
+    assert_eq!(hops[0].password.expose(), "");
     let refused = routes
         .update(RouteId::DIRECT, RouteEdit::default(), None)
         .await;

@@ -19,6 +19,7 @@ use hp_ipc::RpcClient;
 use hp_ipc::control::{AppActivate, Hello};
 use hp_platform::PlatformError;
 use hp_platform::instance::InstanceLock;
+use hp_platform::keychain::SystemKeychain;
 use hp_platform::paths::{DataRoots, startup_checks};
 use hp_platform::pipe::PipeClient;
 use hp_store::Store;
@@ -218,6 +219,7 @@ pub(crate) async fn start_core(
         env,
         EngineIndex::embedded().context("the list of browsers is damaged")?,
         hp_platform::os::computer,
+        Arc::new(SystemKeychain),
     ))
     .context("cannot start the core")?;
     tracing::info!(step = "core", "core started");

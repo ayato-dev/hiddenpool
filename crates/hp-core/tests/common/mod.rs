@@ -18,6 +18,7 @@ use hp_domain::id::RequestId;
 use hp_domain::identity::{Computer, Monitor, Os, OsFamily};
 use hp_domain::settings::{FileSettings, Settings};
 use hp_platform::paths::{AppMode, DataRoots};
+use hp_platform::test_support::MemoryKeychain;
 use hp_store::Store;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -58,8 +59,16 @@ pub async fn core_with(dir: TempDir, env: AppEnv, hooks: TestHooks) -> TestCore 
         Settings::default(),
     );
     let index = EngineIndex::sample().unwrap();
-    let deps =
-        CoreDeps::new(store.clone(), clock, settings, env, index, computer).with_hooks(hooks);
+    let deps = CoreDeps::new(
+        store.clone(),
+        clock,
+        settings,
+        env,
+        index,
+        computer,
+        Arc::new(MemoryKeychain::default()),
+    )
+    .with_hooks(hooks);
     let core = Core::start(deps).unwrap();
     TestCore { core, dir, store }
 }

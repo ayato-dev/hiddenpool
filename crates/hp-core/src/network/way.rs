@@ -51,6 +51,8 @@ pub(super) enum Ask {
     Close {
         listener_id: Uuid,
     },
+    /// The route is not what the process was started with.
+    Renew,
     WindUp {
         done: oneshot::Sender<()>,
     },
@@ -74,6 +76,8 @@ pub(super) struct Way {
     entrances: HashMap<Uuid, Lease>,
     falls: VecDeque<Instant>,
     missed: u32,
+    /// The process works with a route that has been changed since.
+    is_old: bool,
     next_beat: Instant,
     idle_since: Instant,
 }
@@ -99,6 +103,7 @@ impl Way {
             entrances: HashMap::new(),
             falls: VecDeque::new(),
             missed: 0,
+            is_old: false,
             next_beat: Instant::now() + BEAT,
             idle_since: Instant::now(),
         };
@@ -172,6 +177,11 @@ impl Way {
                     let _ = link.close(listener_id).await;
                 }
                 self.idle_since = Instant::now();
+                self.renew().await;
+            }
+            Ask::Renew => {
+                self.is_old = self.link.is_some();
+                self.renew().await;
             }
             Ask::WindUp { .. } => {}
         }
@@ -193,7 +203,7 @@ impl Way {
                 link = Link::find(&known).await;
             }
             if link.is_none() {
-                let hops = self.shared.hops(self.route_id).await?;
+                let hops = self.shared.routes.hops(self.route_id).await?;
                 let started = Link::start(&self.shared.home, self.route_id, hops).await;
                 let (new, told, record) = started.map_err(|error| {
                     tracing::error!(%error, route = %self.route_id, "no network process");
@@ -208,6 +218,7 @@ impl Way {
                 link = Some((new, told));
             }
             self.link = link;
+            self.is_old = false;
             self.missed = 0;
             self.next_beat = Instant::now() + BEAT;
         }
@@ -310,6 +321,13 @@ impl Way {
             tracing::error!(route = %self.route_id, "a network process hangs");
             // Its end is the next event.
             let _ = link.process.terminate();
+        }
+    }
+
+    /// Lets an old process go as soon as no browser is left on it. The next one gets a new.
+    async fn renew(&mut self) {
+        if self.is_old && self.entrances.is_empty() {
+            self.let_go().await;
         }
     }
 

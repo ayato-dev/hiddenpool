@@ -64,6 +64,8 @@ pub enum CoreEvent {
     ProfilesChanged {
         revision: u64,
     },
+    /// Proxies are not what they were.
+    RoutesChanged,
     /// A version of a browser is in another state, or its download went on.
     EnginesChanged,
     /// A profile is opening, has opened or closed.

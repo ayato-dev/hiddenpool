@@ -27,7 +27,8 @@ use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
 use hp_engines::{EngineIndex, Packages};
-use hp_store::StoreError;
+use hp_platform::keychain::Keychain;
+use hp_store::{StoreError, Vault};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
@@ -40,6 +41,7 @@ use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
 use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
+use crate::routes::RoutesService;
 use crate::run_state::StateFile;
 use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
@@ -96,6 +98,7 @@ pub struct CoreDeps {
     pub env: AppEnv,
     pub index: EngineIndex,
     pub computer: ReadComputer,
+    pub keychain: Arc<dyn Keychain>,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -115,6 +118,7 @@ impl CoreDeps {
         env: AppEnv,
         index: EngineIndex,
         computer: ReadComputer,
+        keychain: Arc<dyn Keychain>,
     ) -> Self {
         Self {
             store,
@@ -123,6 +127,7 @@ impl CoreDeps {
             env,
             index,
             computer,
+            keychain,
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
@@ -177,6 +182,7 @@ struct Inner {
     engines: EnginesService,
     sessions: SessionsService,
     network: NetworkService,
+    routes: RoutesService,
     env: Arc<AppEnv>,
     registry: OperationRegistry,
     shutdown: ShutdownSignal,
@@ -333,7 +339,17 @@ impl Core {
         let leftovers = packages.clone();
         tokio::task::spawn_blocking(move || leftovers.tidy());
         let state = Arc::new(StateFile::open(&deps.env.roots.data));
-        let network = NetworkService::new(&deps.env, Arc::clone(&state), events.clone())?;
+        let sid = hp_platform::instance::current_user_sid()?;
+        let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
+        let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
+        let routes = RoutesService::new(deps.store.clone(), vault);
+        let network = NetworkService::new(
+            &deps.env,
+            instance,
+            routes.clone(),
+            Arc::clone(&state),
+            events.clone(),
+        );
         let parts = Parts {
             store: deps.store.clone(),
             clock: deps.clock,
@@ -352,6 +368,7 @@ impl Core {
                 engines: EnginesService::new(deps.store.clone(), packages),
                 sessions,
                 network,
+                routes,
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -465,6 +482,7 @@ impl Core {
         let profiles = &self.inner.profiles;
         let engines = &self.inner.engines;
         let sessions = &self.inner.sessions;
+        let routes = &self.inner.routes;
         let closed = |ids: &[_]| {
             let closed = sessions.make_sure_closed(ids);
             closed.map_err(|e| command_error(&e))
@@ -565,6 +583,48 @@ impl Core {
                 closed(&[request.profile_id])?;
                 self.change(profiles.restore_fingerprint(request)).await
             }
+            Command::RouteList(_) => answer(routes.list()).await,
+            Command::RouteGet(request) => answer(store.routes().get(request.route_id)).await,
+            Command::RouteLink(request) => answer(routes.link(request)).await,
+            Command::RouteCreate(request) => self.change_routes(routes.create(request)).await,
+            Command::RouteImport(request) => self.change_routes(routes.import(request)).await,
+            Command::RouteUpdate(request) => {
+                let id = request.route_id;
+                let updated = async {
+                    let card = routes.update(request).await?;
+                    for route in routes.affected(id).await? {
+                        self.inner.network.renew(route);
+                    }
+                    Ok::<_, CoreError>(card)
+                };
+                self.change_routes(updated).await
+            }
+            Command::RouteDelete(request) => {
+                let deleted = self.change_routes(counted(routes.delete(request))).await?;
+                // Their profiles may go another way now.
+                self.publish_profiles();
+                Ok(deleted)
+            }
+            Command::RouteDistribute(request) => {
+                let before = async {
+                    if request.route_ids.is_empty() {
+                        return Err(CoreError::Invalid {
+                            field: "route_ids",
+                            reason: "empty",
+                        });
+                    }
+                    let rows = store.profiles();
+                    let given = rows.assign_routes(request.profile_ids, request.route_ids);
+                    Ok(ProfilesOutput {
+                        profiles: given.await?,
+                    })
+                };
+                self.change(before).await
+            }
+            Command::VaultReset(_) => {
+                let reset = async { routes.forget_passwords().await.map(|()| Ack {}) };
+                self.change_routes(reset).await
+            }
             Command::EngineList(_) => answer(engines.list()).await,
             Command::EngineInstall(EngineInstall { engine, version }) => {
                 let begun = engines.packages.install(&engine, &version);
@@ -629,9 +689,26 @@ impl Core {
         E: HasErrorCode + Display,
     {
         let reply = answer(work).await?;
+        self.publish_profiles();
+        Ok(reply)
+    }
+
+    fn publish_profiles(&self) {
         self.publish(CoreEvent::ProfilesChanged {
             revision: self.inner.profiles.bump(),
         });
+    }
+
+    async fn change_routes<T, E>(
+        &self,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<Reply, CommandError>
+    where
+        T: Serialize,
+        E: HasErrorCode + Display,
+    {
+        let reply = answer(work).await?;
+        self.publish(CoreEvent::RoutesChanged);
         Ok(reply)
     }
 

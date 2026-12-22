@@ -23,6 +23,13 @@ pub struct Args {
 pub enum Command {
     /// Send one command to the running application.
     Cli(CliArgs),
+    /// Becomes the network of one route. The program starts it itself.
+    #[command(hide = true)]
+    NetWorker {
+        /// Only for the list of processes.
+        #[arg(long)]
+        route: String,
+    },
     /// Panics on purpose to check the crash report.
     #[cfg(debug_assertions)]
     #[command(hide = true)]

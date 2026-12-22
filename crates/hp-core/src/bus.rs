@@ -26,21 +26,28 @@ use hp_domain::command::{
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
-use hp_engines::{EngineIndex, Packages};
-use hp_store::StoreError;
+use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages};
+use hp_platform::keychain::Keychain;
+use hp_store::{StoreError, Vault};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use crate::app_env::AppEnv;
+use crate::checks::ChecksService;
 use crate::engines::EnginesService;
 use crate::error::{CoreError, command_error};
+use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
+use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
+use crate::routes::RoutesService;
+use crate::run_state::StateFile;
 use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
+use crate::way_out::ProgramWay;
 
 const EVENT_CAPACITY: usize = 4096;
 const CACHE_TTL: Duration = Duration::from_secs(600);
@@ -94,6 +101,8 @@ pub struct CoreDeps {
     pub env: AppEnv,
     pub index: EngineIndex,
     pub computer: ReadComputer,
+    pub keychain: Arc<dyn Keychain>,
+    geo_source: String,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -113,6 +122,7 @@ impl CoreDeps {
         env: AppEnv,
         index: EngineIndex,
         computer: ReadComputer,
+        keychain: Arc<dyn Keychain>,
     ) -> Self {
         Self {
             store,
@@ -121,9 +131,19 @@ impl CoreDeps {
             env,
             index,
             computer,
+            keychain,
+            geo_source: GEO_SOURCE.to_owned(),
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
+    }
+
+    /// Another place to get the base of addresses from.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_geo_source(mut self, url: &str) -> Self {
+        url.clone_into(&mut self.geo_source);
+        self
     }
 
     #[cfg(feature = "test-support")]
@@ -174,6 +194,11 @@ struct Inner {
     profiles: ProfilesService,
     engines: EnginesService,
     sessions: SessionsService,
+    network: NetworkService,
+    checks: ChecksService,
+    places: Places,
+    routes: RoutesService,
+    way_out: ProgramWay,
     env: Arc<AppEnv>,
     registry: OperationRegistry,
     shutdown: ShutdownSignal,
@@ -316,34 +341,74 @@ impl Core {
             deps.index.clone(),
             deps.computer,
         );
+        let state = Arc::new(StateFile::open(&deps.env.roots.data));
+        let sid = hp_platform::instance::current_user_sid()?;
+        let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
+        let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
+        let routes = RoutesService::new(deps.store.clone(), vault, events.clone());
+        let network = NetworkService::new(
+            &deps.env,
+            instance,
+            routes.clone(),
+            Arc::clone(&state),
+            events.clone(),
+        );
+        let way_out = ProgramWay::new(deps.settings.clone(), network.clone());
         let news = events.clone();
         let packages = Packages::new(
             deps.index,
             deps.env.roots.components.join("engines"),
             deps.env.roots.data.join("downloads"),
+            Arc::new(way_out.clone()),
             move || {
                 // No subscriber is not an error: events are for whoever listens.
                 let _ = news.send(CoreEvent::EnginesChanged);
             },
-        )
-        .map_err(|e| CoreError::Downloads(e.to_string()))?;
+        );
         let leftovers = packages.clone();
         tokio::task::spawn_blocking(move || leftovers.tidy());
+        let news = events.clone();
+        let files = GeoFiles::from_source(
+            &deps.geo_source,
+            deps.env.roots.data.join("geo"),
+            deps.env.roots.data.join("downloads"),
+            Arc::new(way_out.clone()),
+            move || {
+                let _ = news.send(CoreEvent::RoutesChanged);
+            },
+        );
+        let places = Places::new(files, Arc::clone(&deps.clock));
+        let checks = ChecksService::new(
+            deps.store.clone(),
+            network.clone(),
+            places.clone(),
+            Arc::clone(&deps.clock),
+            events.clone(),
+        );
         let parts = Parts {
+            checks: checks.clone(),
+            places: places.clone(),
             store: deps.store.clone(),
             clock: deps.clock,
             settings: deps.settings.clone(),
             profiles: profiles.clone(),
             folders,
             packages: packages.clone(),
+            network: network.clone(),
+            state,
             events: events.clone(),
         };
-        let sessions = SessionsService::new(parts, &deps.env.roots.data);
+        let sessions = SessionsService::new(parts);
         sessions.find_again();
         let core = Self {
             inner: Arc::new(Inner {
                 engines: EnginesService::new(deps.store.clone(), packages),
                 sessions,
+                network,
+                checks,
+                places,
+                routes,
+                way_out,
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -457,6 +522,7 @@ impl Core {
         let profiles = &self.inner.profiles;
         let engines = &self.inner.engines;
         let sessions = &self.inner.sessions;
+        let routes = &self.inner.routes;
         let closed = |ids: &[_]| {
             let closed = sessions.make_sure_closed(ids);
             closed.map_err(|e| command_error(&e))
@@ -505,7 +571,7 @@ impl Core {
             }
             Command::SessionList(_) => done(&sessions.list()),
             Command::ProfileLaunch(request) => {
-                let launched = sessions.launch(request.profile_ids);
+                let launched = sessions.launch(request);
                 answer(async { launched.await.map(|()| Ack {}) }).await
             }
             Command::ProfileStop(request) => {
@@ -556,6 +622,62 @@ impl Core {
             Command::FingerprintRestore(request) => {
                 closed(&[request.profile_id])?;
                 self.change(profiles.restore_fingerprint(request)).await
+            }
+            Command::RouteList(_) => {
+                let (checks, places) = (&self.inner.checks, &self.inner.places);
+                answer(routes.list(checks.running(), places.state())).await
+            }
+            Command::RouteCheck(request) => {
+                self.inner.checks.begin(request.route_ids);
+                done(&Ack {})
+            }
+            Command::RouteGet(request) => answer(store.routes().get(request.route_id)).await,
+            Command::RouteLink(request) => answer(routes.link(request)).await,
+            Command::RouteCreate(request) => self.change_routes(routes.create(request)).await,
+            Command::RouteImport(request) => self.change_routes(routes.import(request)).await,
+            Command::RouteUpdate(request) => {
+                let id = request.route_id;
+                let updated = async {
+                    let card = routes.update(request).await?;
+                    for route in routes.affected(id).await? {
+                        self.inner.network.renew(route);
+                    }
+                    Ok::<_, CoreError>(card)
+                };
+                self.change_routes(updated).await
+            }
+            Command::RouteDelete(request) => {
+                let deleted = async {
+                    let used = self.inner.settings.view().await.db.network_app_route;
+                    if used.is_some_and(|used| request.route_ids.contains(&used)) {
+                        return Err(CoreError::ProgramGoesThrough);
+                    }
+                    routes.delete(request).await
+                };
+                let deleted = self.change_routes(counted(deleted)).await?;
+                // Their profiles may go another way now.
+                self.publish_profiles();
+                Ok(deleted)
+            }
+            Command::RouteDistribute(request) => {
+                let before = async {
+                    if request.route_ids.is_empty() {
+                        return Err(CoreError::Invalid {
+                            field: "route_ids",
+                            reason: "empty",
+                        });
+                    }
+                    let rows = store.profiles();
+                    let given = rows.assign_routes(request.profile_ids, request.route_ids);
+                    Ok(ProfilesOutput {
+                        profiles: given.await?,
+                    })
+                };
+                self.change(before).await
+            }
+            Command::VaultReset(_) => {
+                let reset = async { routes.forget_passwords().await.map(|()| Ack {}) };
+                self.change_routes(reset).await
             }
             Command::EngineList(_) => answer(engines.list()).await,
             Command::EngineInstall(EngineInstall { engine, version }) => {
@@ -621,9 +743,26 @@ impl Core {
         E: HasErrorCode + Display,
     {
         let reply = answer(work).await?;
+        self.publish_profiles();
+        Ok(reply)
+    }
+
+    fn publish_profiles(&self) {
         self.publish(CoreEvent::ProfilesChanged {
             revision: self.inner.profiles.bump(),
         });
+    }
+
+    async fn change_routes<T, E>(
+        &self,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<Reply, CommandError>
+    where
+        T: Serialize,
+        E: HasErrorCode + Display,
+    {
+        let reply = answer(work).await?;
+        self.publish(CoreEvent::RoutesChanged);
         Ok(reply)
     }
 
@@ -673,6 +812,7 @@ impl Core {
         };
         self.inner.registry.progress(report(0.0)).await;
         self.inner.sessions.wind_up().await;
+        self.inner.network.wind_up().await;
         let outcome = match self.inner.store.clone().close().await {
             Ok(()) => OperationOutcome::Succeeded(json!({})),
             Err(e) => OperationOutcome::Failed(command_error(&CoreError::from(e))),
@@ -700,9 +840,12 @@ impl Core {
     }
 
     async fn settings_set(&self, request: SettingsGeneralSet) -> Result<Reply, CommandError> {
-        let before = self.inner.settings.view().await.revision;
+        let before = self.inner.settings.view().await;
         match self.inner.settings.set(request).await {
             Ok(view) => {
+                if view.db.network_app_route != before.db.network_app_route {
+                    self.inner.way_out.leave();
+                }
                 self.publish(CoreEvent::SettingsChanged {
                     revision: view.revision,
                 });
@@ -712,7 +855,7 @@ impl Core {
                 // One half may have been saved before the other failed: subscribers still
                 // have to learn about the change that happened.
                 let after = self.inner.settings.view().await.revision;
-                if after != before {
+                if after != before.revision {
                     self.publish(CoreEvent::SettingsChanged { revision: after });
                 }
                 Err(command_error(&e))

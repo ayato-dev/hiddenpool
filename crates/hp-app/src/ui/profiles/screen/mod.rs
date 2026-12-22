@@ -14,15 +14,16 @@ use gpui_kit::{
     IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, ScrollStrategy,
     SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px,
 };
-use hp_domain::ProfileId;
 use hp_domain::command::profiles::{
     ProfileBulkUpdate, ProfileClone, ProfileDataSize, ProfilePurge, ProfileRestore, ProfileRevert,
     ProfileTrash, Purged, TrashEmpty,
 };
+use hp_domain::command::routes::RouteDistribute;
 use hp_domain::profile::{EngineId, ProfileCard, ProfileName};
 use hp_domain::query::{ProfileQuery, QueryError};
 use hp_domain::session::SessionState;
 use hp_domain::settings::ListOrder;
+use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::Callback;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{metrics, tokens};
@@ -31,12 +32,13 @@ use super::create::{Create, Created};
 use super::details::Details;
 use super::opening::{self, Press};
 use super::rows::{Rows, Tab};
-use super::selection::{Selection, Step};
-use super::store::{Changed, Lists, ProfilesStore};
+use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::view;
-use super::{entries, fingerprint, send};
+use super::{entries, fingerprint, gate, send};
 use crate::ui::actions::{NewProfile, PROFILES, UndoChange};
 use crate::ui::confirm::{self, Question};
+use crate::ui::proxies::pick;
+use crate::ui::selection::{Selection, Step};
 use crate::ui::{Ui, i18n, window};
 
 /// The search waits this long for the next letter.
@@ -55,6 +57,7 @@ pub enum Work {
     Pin(bool),
     CopyId,
     NewFingerprint,
+    GiveProxy,
     Trash,
     Restore,
     Purge,
@@ -85,7 +88,7 @@ pub struct ProfilesScreen {
     rows: Rows,
     order: ListOrder,
     choosing_rows: Task<()>,
-    selection: Selection,
+    selection: Selection<ProfileId>,
     list: FocusHandle,
     scroll: UniformListScrollHandle,
     /// A new profile to bring into sight as soon as its row is there.
@@ -101,11 +104,24 @@ impl ProfilesScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).profiles.clone();
         let settings = Ui::global(cx).settings.clone();
+        let wanted = Ui::global(cx).wanted_profiles.clone();
+        let proxies = Ui::global(cx).proxies.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("profiles.search", cx)));
         let create = cx.new(|cx| Create::new(window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| this.choose_rows(cx)),
+            cx.subscribe_in(&store, window, |_, _, asked: &Asked, window, cx| {
+                gate::ask_about_place(asked.0.clone(), window, cx);
+            }),
+            cx.observe_in(&wanted, window, |this, wanted, window, cx| {
+                if let Some(query) = wanted.update(cx, |wanted, _| wanted.take()) {
+                    this.open_tab(Tab::All, cx);
+                    this.search_for(&query, window, cx);
+                }
+            }),
+            // The flags of the rows are those of their proxies.
+            cx.observe(&proxies, |this, _, cx| this.choose_rows(cx)),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.typing = cx.spawn(async move |this, cx| {
@@ -194,9 +210,11 @@ impl ProfilesScreen {
             self.tab = Tab::All;
         }
         let (tab, query) = (self.tab, self.query.clone());
+        let names = Ui::global(cx).proxies.read(cx).names();
         self.order = view::settings(cx).order;
         let order = self.order;
-        let rows = cx.background_spawn(async move { Rows::choose(&lists, tab, &query, order) });
+        let rows =
+            cx.background_spawn(async move { Rows::choose(&lists, &names, tab, &query, order) });
         self.choosing_rows = cx.spawn(async move |this, cx| {
             let rows = rows.await;
             let _ = this.update(cx, |this, cx| {
@@ -376,6 +394,7 @@ impl ProfilesScreen {
                 toast::show(ToastKind::Info, text, None, window, cx);
             }
             Work::NewFingerprint => fingerprint::renew(ids, window, cx),
+            Work::GiveProxy => self.give_proxy(ids, window, cx),
             Work::Trash => self.trash(ids, window, cx),
             Work::Restore => {
                 self.selection.clear();
@@ -383,6 +402,35 @@ impl ProfilesScreen {
             }
             Work::Purge => ask_to_purge(ids, window, cx),
         }
+    }
+
+    /// The same proxy for all, or one of the pasted for each, with a way back.
+    #[allow(clippy::unused_self, reason = "the way back is kept by this page")]
+    fn give_proxy(&mut self, ids: Vec<ProfileId>, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let lists = self.lists(cx);
+        let current = match ids[..] {
+            [id] => lists.profile(id).map(|card| card.route_id),
+            _ => None,
+        };
+        let give = move |route_ids: Vec<RouteId>, _: &mut Window, cx: &mut App| {
+            let request = RouteDistribute {
+                profile_ids: ids.clone(),
+                route_ids,
+            };
+            let (this, count) = (this.clone(), ids.len());
+            send(request, cx, move |before, window, cx| {
+                let _ = this.update(cx, |this, _| {
+                    this.undo = Some(Undo::Revert(before.profiles));
+                });
+                if count > 1 {
+                    let text = i18n::text_counted("profiles.changed", count, cx);
+                    let undo = Some(undo_button(this, cx));
+                    toast::show(ToastKind::Info, text, undo, window, cx);
+                }
+            });
+        };
+        pick::open(current, give, window, cx);
     }
 
     fn copy(&mut self, id: ProfileId, engine: EngineId, cx: &mut Context<Self>) {

@@ -4,17 +4,17 @@ mod create;
 mod details;
 mod entries;
 mod fingerprint;
+pub mod gate;
 mod labels;
-mod opening;
+pub mod opening;
 mod rows;
 mod screen;
-mod selection;
 mod store;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
 mod view;
 
-use gpui_kit::{App, Hsla, SharedString, Window};
+use gpui_kit::{App, Hsla, SharedString};
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard};
 use hp_domain::text::TextProblem;
 use hp_ui::theme::Labels;
@@ -23,19 +23,22 @@ use hp_ui::tokens;
 use super::core_link::send;
 use super::i18n;
 
+pub use details::chosen;
 pub use screen::ProfilesScreen;
 #[cfg(feature = "test-support")]
 pub use screen::ask_to_purge;
+#[cfg(all(test, feature = "test-support"))]
+pub use store::Lists;
 pub use store::ProfilesStore;
 
 #[cfg(feature = "test-support")]
-pub fn edit_groups(window: &mut Window, cx: &mut App) {
+pub fn edit_groups(window: &mut gpui_kit::Window, cx: &mut App) {
     labels::open(labels::List::Groups, window, cx);
 }
 
 /// Why a text cannot be saved, for the line under its field. `empty` is the key of what to say
 /// about an empty one.
-fn explain_text(problem: TextProblem, empty: &str, cx: &App) -> SharedString {
+pub fn explain_text(problem: TextProblem, empty: &str, cx: &App) -> SharedString {
     match problem {
         TextProblem::Empty => i18n::text(empty, cx),
         TextProblem::TooLong(max) => i18n::text_counted("form.too_long", max, cx),

@@ -10,6 +10,8 @@ use crate::profile::EngineId;
 pub enum InstallProblem {
     /// The server cannot be reached or stopped answering. What has arrived is kept.
     Network,
+    /// The program goes online through a proxy, and nothing comes through it.
+    Proxy,
     /// The server no longer has the file.
     Refused,
     /// What arrived is not the file the list of versions means. It has been deleted.

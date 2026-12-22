@@ -1,5 +1,6 @@
 //! Which profiles the list shows and in what order.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use hp_domain::profile::{ProfileCard, RunState};
@@ -7,7 +8,7 @@ use hp_domain::query::{Now, ProfileQuery, Subject};
 use hp_domain::session::SessionState;
 use hp_domain::settings::ListOrder;
 use hp_domain::text::natural_key;
-use hp_domain::{Clock as _, GroupId, ProfileId, SystemClock};
+use hp_domain::{Clock as _, GroupId, ProfileId, RouteId, SystemClock};
 
 use super::store::Lists;
 
@@ -40,7 +41,13 @@ pub struct Rows {
 
 impl Rows {
     /// Compares and searches thousands of names: call it away from the window.
-    pub fn choose(lists: &Lists, tab: Tab, query: &ProfileQuery, by: ListOrder) -> Self {
+    pub fn choose(
+        lists: &Lists,
+        proxies: &HashMap<RouteId, String>,
+        tab: Tab,
+        query: &ProfileQuery,
+        by: ListOrder,
+    ) -> Self {
         let cards = Arc::clone(match tab {
             Tab::Bin => &lists.bin,
             _ => &lists.profiles,
@@ -59,6 +66,7 @@ impl Rows {
                 stage: card
                     .stage_id
                     .and_then(|id| Some(lists.stage(id)?.name.as_str())),
+                route: proxies.get(&card.route_id).map(String::as_str),
                 state: lists
                     .session(card.id)
                     .map_or(RunState::Stopped, SessionState::run_state),

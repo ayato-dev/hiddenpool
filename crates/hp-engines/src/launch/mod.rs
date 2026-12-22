@@ -5,12 +5,26 @@ mod aliasmode;
 mod camoucat;
 mod files;
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::identity::{Identity, Machine};
 use hp_domain::profile::{LaunchOptions, Startup};
 use hp_platform::process::SpawnSpec;
+
+/// The way out of a browser: a port of this computer and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Network {
+    /// Speaks `SOCKS5` on `127.0.0.1`.
+    pub port: u16,
+    /// Whether datagrams come back through it.
+    pub datagrams: bool,
+    /// The address sites see, when it is known.
+    pub exit: Option<IpAddr>,
+    /// Ports of this computer that pages must not notice.
+    pub closed_ports: Vec<u16>,
+}
 
 /// What a browser is started with.
 #[derive(Debug, Clone, Copy)]
@@ -20,6 +34,7 @@ pub struct Launch<'a> {
     pub folder: &'a Path,
     pub identity: &'a Identity,
     pub options: &'a LaunchOptions,
+    pub network: &'a Network,
     /// The name of the profile.
     pub label: &'a str,
 }
@@ -122,8 +137,16 @@ mod tests {
         }
     }
 
+    pub static NETWORK: Network = Network {
+        port: 40_123,
+        datagrams: true,
+        exit: None,
+        closed_ports: Vec::new(),
+    };
+
     pub fn launch<'a>(identity: &'a Identity, options: &'a LaunchOptions) -> Launch<'a> {
         Launch {
+            network: &NETWORK,
             executable: Path::new(r"C:\e\browser.exe"),
             folder: Path::new(r"C:\p"),
             identity,

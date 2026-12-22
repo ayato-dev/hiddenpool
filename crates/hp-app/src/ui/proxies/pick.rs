@@ -1,0 +1,240 @@
+//! Chooses a proxy for profiles (07 §3.16): from the saved ones, or a new one pasted into the
+//! same field.
+
+use std::rc::Rc;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    Window, div, px,
+};
+use hp_domain::RouteId;
+use hp_domain::command::routes::{LineResult, RouteCheck, RouteImport};
+use hp_domain::route::{Line, Password, Protocol, parse_list};
+use hp_ui::components::dialog;
+use hp_ui::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+
+use super::screen::picture;
+use super::words;
+use crate::ui::core_link::send;
+use crate::ui::{Ui, i18n};
+
+/// Gets the chosen routes: one, or as many as were pasted.
+pub type OnPick = Rc<dyn Fn(Vec<RouteId>, &mut Window, &mut App)>;
+
+/// `current` is marked. The direct way is always offered first.
+pub fn open(
+    current: Option<RouteId>,
+    on_pick: impl Fn(Vec<RouteId>, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
+    let on_pick: OnPick = Rc::new(on_pick);
+    let state = cx.new(|cx| CommandState::new(window, cx));
+    let query = state.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let text = state.read(cx).query(cx);
+        let pasted = pasted(&text);
+        let nothing = i18n::text("proxies.pick.nothing", cx);
+        let (confirmed, on_pick) = (pasted.clone(), Rc::clone(&on_pick));
+        let mut command = Command::new(&state)
+            .bordered(false)
+            .placeholder(i18n::text("proxies.pick.placeholder", cx))
+            .aria_label(i18n::text("proxies.pick.name", cx))
+            .max_h(px(480.))
+            .empty(move |_, _, _| nothing.clone())
+            .on_confirm(move |chosen, window, cx| {
+                window.close_dialog(cx);
+                let has_new = confirmed.is_some();
+                if let (0, Some(pasted)) = (chosen.section, &confirmed) {
+                    add(pasted.list.clone(), Rc::clone(&on_pick), cx);
+                } else if chosen.section == usize::from(has_new) {
+                    let id = if chosen.row == 0 {
+                        Some(RouteId::DIRECT)
+                    } else {
+                        let cards = Ui::global(cx).proxies.read(cx).cards();
+                        cards.get(chosen.row - 1).map(|card| card.id)
+                    };
+                    if let Some(id) = id {
+                        on_pick(vec![id], window, cx);
+                    }
+                }
+            });
+        if let Some(pasted) = &pasted {
+            let label = pasted.label(cx);
+            let shown = label.clone();
+            let item = CommandItem::new()
+                .keywords([text.to_string()])
+                .label(label)
+                .child(move |_, _| {
+                    row(
+                        PixelIcon::new(Icon::Plus, metrics::ICON_SMALL),
+                        shown.clone(),
+                        None,
+                    )
+                });
+            command = command.group(CommandGroup::new().items([item]));
+        }
+        dialog::framed(dialog, metrics::PALETTE, cx)
+            .child(command.group(CommandGroup::new().items(saved(current, cx))))
+    });
+    // Only now: the dialog gives the focus back to what had it when the dialog opened.
+    query.update(cx, |query, cx| query.focus(window, cx));
+}
+
+/// "Without a proxy" and every saved one, in the order of the page.
+fn saved(current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
+    let none = i18n::text("proxies.none", cx);
+    let shown = none.clone();
+    let is_current = current == Some(RouteId::DIRECT);
+    let direct = CommandItem::new().label(none).child(move |_, _| {
+        let mark = is_current.then(|| PixelIcon::new(Icon::Check, metrics::ICON_SMALL));
+        row(
+            PixelIcon::new(Icon::Door, metrics::ICON),
+            shown.clone(),
+            mark.map(IntoElement::into_any_element),
+        )
+    });
+    let cards = Ui::global(cx).proxies.read(cx).cards().iter();
+    let proxies = cards.map(|card| {
+        let name = SharedString::from(card.name.to_string());
+        let is_current = current == Some(card.id);
+        let (card, shown) = (card.clone(), name.clone());
+        CommandItem::new()
+            .keywords([words::searched(&card, cx)])
+            .label(name)
+            .child(move |_, cx| {
+                let trouble = card.last_check.as_ref().is_some_and(|last| !last.works());
+                let note = if is_current {
+                    PixelIcon::new(Icon::Check, metrics::ICON_SMALL).into_any_element()
+                } else if trouble {
+                    div()
+                        .text_color(tokens(cx).signal.fg)
+                        .child(PixelIcon::new(Icon::Alert, metrics::ICON_SMALL))
+                        .into_any_element()
+                } else {
+                    let kind = words::kind(&card, cx);
+                    div()
+                        .text_role(TextRole::Caption)
+                        .child(kind)
+                        .into_any_element()
+                };
+                row(
+                    picture(&card, metrics::FLAG_SMALL, cx),
+                    shown.clone(),
+                    Some(note),
+                )
+            })
+    });
+    std::iter::once(direct).chain(proxies).collect()
+}
+
+fn row(head: impl IntoElement, name: SharedString, note: Option<AnyElement>) -> impl IntoElement {
+    div()
+        .flex()
+        .w_full()
+        .h(px(38.))
+        .items_center()
+        .gap(px(12.))
+        .px(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .w(px(28.))
+                .justify_center()
+                .child(head),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_role(TextRole::Body)
+                .child(name),
+        )
+        .children(note)
+}
+
+/// Proxies found in the text of the search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pasted {
+    /// One a line.
+    list: String,
+    count: usize,
+    first: String,
+}
+
+impl Pasted {
+    fn label(&self, cx: &App) -> SharedString {
+        if self.count == 1 {
+            i18n::text_with("proxies.pick.add", "address", &self.first, cx)
+        } else {
+            i18n::text_counted("proxies.pick.add_many", self.count, cx)
+        }
+    }
+}
+
+/// The field turns the ends of pasted lines into spaces, and no proxy has a space inside.
+fn pasted(text: &str) -> Option<Pasted> {
+    let list = text.split_whitespace().collect::<Vec<_>>().join("\n");
+    let mut addresses = parse_list(&list, &Protocol::Unknown).filter_map(|(_, line)| match line {
+        Line::Proxy(listed) => Some(listed.proxy.address()),
+        Line::Unclear { address_first, .. } => Some(address_first.proxy.address()),
+        Line::Bad(_) => None,
+    });
+    let first = addresses.next()?;
+    let count = 1 + addresses.count();
+    Some(Pasted { list, count, first })
+}
+
+/// Saves the pasted proxies and gives them out in the order of the lines. Those that were
+/// saved before are taken as they are.
+fn add(list: String, on_pick: OnPick, cx: &mut App) {
+    let request = RouteImport {
+        text: Password::new(list),
+        protocol: None,
+        name_prefix: None,
+        unclear: Some(hp_domain::command::routes::Reading::AddressFirst),
+        dry_run: false,
+    };
+    send(request, cx, move |done, window, cx| {
+        let mut new = Vec::new();
+        let mut all = Vec::new();
+        for line in done.lines {
+            match line.result {
+                LineResult::New {
+                    route_id: Some(id), ..
+                } => {
+                    new.push(id);
+                    all.push(id);
+                }
+                LineResult::Known { route_id, .. } => all.push(route_id),
+                _ => {}
+            }
+        }
+        send(RouteCheck { route_ids: new }, cx, |_, _, _| {});
+        if !all.is_empty() {
+            on_pick(all, window, cx);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxies_are_found_in_a_pasted_text() {
+        assert_eq!(pasted("Берлин"), None);
+        assert_eq!(pasted("de 2"), None);
+        let one = pasted(" socks5://a:b@1.1.1.1:1080 ").unwrap();
+        assert_eq!((one.count, one.first.as_str()), (1, "1.1.1.1:1080"));
+        let many = pasted("1.1.1.1:80:a:b rubbish 2.2.2.2:80:a:b 3.3.3.3:90").unwrap();
+        assert_eq!((many.count, many.list.lines().count()), (3, 4));
+    }
+}

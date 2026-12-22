@@ -44,6 +44,12 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
             json!(BLOCK),
         ),
     ];
+    let handling = if launch.network.datagrams {
+        "default_public_interface_only"
+    } else {
+        "disable_non_proxied_udp"
+    };
+    values.push(("webrtc.ip_handling_policy", json!(handling)));
     if let Some(geo) = &launch.identity.geo {
         values.push(("intl.accept_languages", json!(geo.languages.join(","))));
     }
@@ -75,6 +81,28 @@ fn arguments(launch: &Launch<'_>) -> Vec<OsString> {
         add(format!("--fingerprint-locale={}", geo.languages.join(",")));
         add(format!("--fingerprint-timezone={}", geo.time_zone));
     }
+    let network = launch.network;
+    // One proxy and no way around it: `<-loopback>` takes back even the exception for this
+    // computer.
+    add(format!(
+        "--proxy-server=socks5://127.0.0.1:{}",
+        network.port
+    ));
+    add("--proxy-bypass-list=<-loopback>".to_owned());
+    if let Some(exit) = network.exit {
+        add(format!("--fingerprint-webrtc-ip={exit}"));
+    }
+    if !network.datagrams {
+        add("--fingerprint-webrtc-udp=block".to_owned());
+        add("--disable-quic".to_owned());
+    }
+    if !network.closed_ports.is_empty() {
+        let ports: Vec<_> = network.closed_ports.iter().map(u16::to_string).collect();
+        add(format!(
+            "--aliasmode-closed-loopback-ports={}",
+            ports.join(",")
+        ));
+    }
     add(format!("--aliasmode-window-label={}", label(launch.label)));
     if let Some(window) = launch.options.window {
         add(format!("--window-size={},{}", window.width, window.height));
@@ -100,6 +128,7 @@ fn label(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launch::Network;
     use crate::launch::tests::{identity, launch};
     use hp_domain::identity::Machine;
     use hp_domain::profile::{LaunchOptions, StartPage, WindowSize};
@@ -127,9 +156,41 @@ mod tests {
                 "--fingerprint-screen-height=1080",
                 "--fingerprint-locale=de-DE,de",
                 "--fingerprint-timezone=Europe/Berlin",
+                "--proxy-server=socks5://127.0.0.1:40123",
+                "--proxy-bypass-list=<-loopback>",
                 "--aliasmode-window-label=Shop 1 \u{2014} ",
             ]
         );
+    }
+
+    #[test]
+    fn a_way_without_datagrams_closes_the_doors_for_them() {
+        let (identity, options) = (identity(Machine::AliasMode), LaunchOptions::default());
+        let network = Network {
+            port: 5,
+            datagrams: false,
+            exit: Some([198, 51, 100, 20].into()),
+            closed_ports: vec![5, 6],
+        };
+        let launch = Launch {
+            network: &network,
+            ..launch(&identity, &options)
+        };
+        let args = arguments(&launch);
+        for wanted in [
+            "--proxy-server=socks5://127.0.0.1:5",
+            "--fingerprint-webrtc-ip=198.51.100.20",
+            "--fingerprint-webrtc-udp=block",
+            "--disable-quic",
+            "--aliasmode-closed-loopback-ports=5,6",
+        ] {
+            assert!(args.iter().any(|arg| arg == wanted), "no {wanted}");
+        }
+        let policy = (
+            "webrtc.ip_handling_policy",
+            json!("disable_non_proxied_udp"),
+        );
+        assert!(preferences(&launch).contains(&policy));
     }
 
     #[test]

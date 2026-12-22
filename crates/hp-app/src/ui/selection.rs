@@ -2,15 +2,15 @@
 //! a change of the list does not choose others.
 
 use std::collections::HashSet;
+use std::hash::Hash;
 
-use hp_domain::ProfileId;
-
-#[derive(Debug, Default)]
-pub struct Selection {
-    chosen: HashSet<ProfileId>,
-    cursor: Option<ProfileId>,
+/// `I` is the id of a row.
+#[derive(Debug)]
+pub struct Selection<I> {
+    chosen: HashSet<I>,
+    cursor: Option<I>,
     /// Where a range starts.
-    anchor: Option<ProfileId>,
+    anchor: Option<I>,
 }
 
 /// Where a key takes the cursor.
@@ -22,8 +22,18 @@ pub enum Step {
     Last,
 }
 
-impl Selection {
-    pub fn contains(&self, id: ProfileId) -> bool {
+impl<I> Default for Selection<I> {
+    fn default() -> Self {
+        Self {
+            chosen: HashSet::new(),
+            cursor: None,
+            anchor: None,
+        }
+    }
+}
+
+impl<I: Copy + Eq + Hash> Selection<I> {
+    pub fn contains(&self, id: I) -> bool {
         self.chosen.contains(&id)
     }
 
@@ -31,13 +41,13 @@ impl Selection {
         self.chosen.is_empty()
     }
 
-    pub fn cursor(&self) -> Option<ProfileId> {
+    pub fn cursor(&self) -> Option<I> {
         self.cursor
     }
 
     /// What a command is about: the chosen rows or, without any, the one under the cursor. In
     /// the order of the list.
-    pub fn targets(&self, rows: &[ProfileId]) -> Vec<ProfileId> {
+    pub fn targets(&self, rows: &[I]) -> Vec<I> {
         if self.chosen.is_empty() {
             return self.cursor.into_iter().collect();
         }
@@ -47,12 +57,12 @@ impl Selection {
             .collect()
     }
 
-    pub fn put_cursor(&mut self, id: ProfileId) {
+    pub fn put_cursor(&mut self, id: I) {
         self.cursor = Some(id);
         self.anchor = Some(id);
     }
 
-    pub fn toggle(&mut self, id: ProfileId) {
+    pub fn toggle(&mut self, id: I) {
         if !self.chosen.remove(&id) {
             self.chosen.insert(id);
         }
@@ -60,7 +70,7 @@ impl Selection {
     }
 
     /// Chooses everything from the anchor to `id`.
-    pub fn extend_to(&mut self, id: ProfileId, rows: &[ProfileId]) {
+    pub fn extend_to(&mut self, id: I, rows: &[I]) {
         let place = |id| rows.iter().position(|&other| other == id);
         let start = self.anchor.and_then(place);
         if let (Some(from), Some(to)) = (start, place(id)) {
@@ -74,7 +84,7 @@ impl Selection {
     }
 
     /// Answers with the place of the cursor after the step.
-    pub fn step(&mut self, step: Step, extend: bool, rows: &[ProfileId]) -> Option<usize> {
+    pub fn step(&mut self, step: Step, extend: bool, rows: &[I]) -> Option<usize> {
         let last = rows.len().checked_sub(1)?;
         let from = self
             .cursor
@@ -98,7 +108,7 @@ impl Selection {
         Some(to)
     }
 
-    pub fn choose_all(&mut self, rows: &[ProfileId]) {
+    pub fn choose_all(&mut self, rows: &[I]) {
         self.chosen = rows.iter().copied().collect();
     }
 
@@ -108,8 +118,8 @@ impl Selection {
 
     /// Lets go of the rows that are no longer shown: a command never touches what the person
     /// does not see.
-    pub fn keep_only(&mut self, rows: &[ProfileId]) {
-        let shown: HashSet<ProfileId> = rows.iter().copied().collect();
+    pub fn keep_only(&mut self, rows: &[I]) {
+        let shown: HashSet<I> = rows.iter().copied().collect();
         self.chosen.retain(|id| shown.contains(id));
         self.cursor = self.cursor.filter(|id| shown.contains(id));
         self.anchor = self.anchor.filter(|id| shown.contains(id));
@@ -118,6 +128,8 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    use hp_domain::ProfileId;
+
     use super::*;
 
     fn rows(count: usize) -> Vec<ProfileId> {

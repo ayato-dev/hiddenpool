@@ -1,9 +1,12 @@
 //! Open profiles: from the press of the button to the end of the browser (01 §5).
 
+use std::net::IpAddr;
+
 use serde::{Deserialize, Serialize};
 
 use crate::id::ProfileId;
 use crate::profile::RunState;
+use crate::route::{HopProblem, NetProblem, Place};
 
 /// Why a profile did not open, or what ended it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,10 +26,82 @@ pub enum LaunchProblem {
     NoWindow,
     /// The files of the profile cannot be written.
     Disk,
+    /// The network process does not start.
+    NoNetwork,
+    /// The password of the proxy is gone or cannot be read.
+    PasswordLost,
+    /// The proxy does not let through, so sites cannot be reached.
+    Proxy {
+        /// The place of the proxy in its chain, from zero.
+        hop: usize,
+        reason: NetProblem,
+    },
+    /// The way works, but the services that tell its address do not answer.
+    ExitUnknown,
+    /// The proxy changes its address between places with different time zones.
+    ExitChanging,
+    /// The base that tells the country of an address is not here yet.
+    NoGeoBase,
+    /// The base does not know the address.
+    PlaceUnknown { ip: IpAddr },
+    /// Without a proxy sites see the address of this computer, and the person has not said yes.
+    DirectAsks,
+    /// The settings do not let profiles go online without a proxy.
+    DirectForbidden,
+    /// The fingerprint tells of another place than the address does. The person decides.
+    Geo(Box<GeoQuestion>),
+    /// Another program has taken the port of the profile while its network was down.
+    PortTaken,
+    /// The network process fell over again and again.
+    NetworkLost,
     /// The browser ended by itself, and not as it should.
     Crashed { code: u32 },
     /// Something nobody has foreseen; the log knows more.
     Internal,
+}
+
+impl From<HopProblem> for LaunchProblem {
+    fn from(HopProblem { hop, problem }: HopProblem) -> Self {
+        Self::Proxy {
+            hop,
+            reason: problem,
+        }
+    }
+}
+
+/// What to do when the fingerprint tells of another place than the address.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnMismatch {
+    /// Do not open and tell what differs. A new profile is fitted without a question.
+    #[default]
+    #[serde(rename = "fail")]
+    Ask,
+    /// Change the languages and the time zone of the fingerprint, then open.
+    #[serde(rename = "align")]
+    Fit,
+    /// Open, and do not ask about this place again.
+    AsIs,
+}
+
+/// Where the exit is and what in the fingerprint tells otherwise.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoQuestion {
+    /// `None`: without a proxy, sites see where this computer is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<Difference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<Difference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    /// `None`: the fingerprint does not tell yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<String>,
+    pub wanted: String,
 }
 
 /// A profile that is not in the list of sessions is closed, and nothing is wrong with it.
@@ -65,9 +140,25 @@ impl SessionState {
     }
 }
 
+/// How the network of an open profile is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct NetworkState {
+    /// Bytes from the browser to sites since the profile was opened.
+    pub up: u64,
+    pub down: u64,
+    /// What is wrong with a proxy now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<HopProblem>,
+    /// The network process has fallen over and is being started again.
+    #[serde(default)]
+    pub is_down: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub profile_id: ProfileId,
     #[serde(flatten)]
     pub state: SessionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkState>,
 }

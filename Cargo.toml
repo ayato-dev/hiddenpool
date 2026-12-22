@@ -1,9 +1,11 @@
 [workspace]
 resolver = "3"
 members = [
+  "crates/hp-crypto",
   "crates/hp-domain",
   "crates/hp-engines",
   "crates/hp-fingerprint",
+  "crates/hp-net",
   "crates/hp-platform",
   "crates/hp-ipc",
   "crates/hp-store",
@@ -21,30 +23,44 @@ repository = "https://github.com/OWNER/hiddenpool"
 
 [workspace.dependencies]
 # our crates
+hp-crypto = { path = "crates/hp-crypto" }
 hp-domain = { path = "crates/hp-domain" }
 hp-engines = { path = "crates/hp-engines" }
 hp-fingerprint = { path = "crates/hp-fingerprint" }
 hp-platform = { path = "crates/hp-platform" }
 hp-ipc = { path = "crates/hp-ipc" }
+hp-net = { path = "crates/hp-net" }
 hp-store = { path = "crates/hp-store" }
 hp-core = { path = "crates/hp-core" }
 hp-ui = { path = "crates/hp-ui" }
 
 # external
 anyhow = "1"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+base64 = "0.23.1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 directories = "6.0.0"
 embed-resource = "3.0.12"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 futures = "0.3"
+http-body-util = "0.1.5"
+hyper = { version = "1.13", features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+icu_locale = "2.4.0"
 icu_normalizer = "2.4.0"
 # The official gpui 0.3 through gpui-kit; no release of the kit pins it yet, so a fixed
 # commit of its main branch (01 §2.4).
 gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "eb183b773db46013535c014f7204b028b5730694" }
 image = { version = "0.25.10", default-features = false, features = ["ico", "png"] }
+maxminddb = "0.34.0"
+memmap2 = "0.9.12"
+percent-encoding = "2.3.2"
 # Pinned: a seed must mean the same identity after an update.
 rand_chacha = "=0.9.0"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "system-proxy"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "socks", "system-proxy"] }
+rustls-platform-verifier = "0.7.1"
 rusqlite = { version = "=0.42.0", features = ["bundled"] }
 rusqlite_migration = "=2.8.0"
 rust-i18n = "4.2.4"
@@ -52,10 +68,13 @@ rust-i18n-support = { version = "4.2.4", features = ["codegen"] }   # reads the 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.3"
+shadowsocks = { version = "1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
+socket2 = "0.6.7"
 strsim = "0.11.1"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = "0.7"
 toml = "1"
 tracing = "0.1"
@@ -63,6 +82,7 @@ tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tray-icon = { version = "=0.28.0", default-features = false }
 url = "2.5.9"
+tzf-rs = { version = "2.3.1", default-features = false, features = ["bundled"] }
 uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
 windows = "0.101.0"
 zeroize = "1"

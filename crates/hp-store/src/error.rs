@@ -1,9 +1,12 @@
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
+use hp_crypto::CryptoError;
 use hp_domain::profile::{MAX_STAGES, MAX_TAGS};
+use hp_domain::route::LONGEST_CHAIN;
 use hp_domain::settings::SettingsError;
-use hp_domain::{ErrorCode, GroupId, HasErrorCode, ProfileId, StageId};
+use hp_domain::{ErrorCode, GroupId, HasErrorCode, ProfileId, RouteId, StageId};
+use hp_platform::PlatformError;
 use rusqlite::ErrorCode as SqliteCode;
 
 #[derive(Debug, thiserror::Error)]
@@ -63,6 +66,23 @@ pub enum StoreError {
     KindIsFinal,
     #[error("this fingerprint is not in the history any more")]
     HistoryGone,
+    #[error("route {0} does not exist")]
+    RouteNotFound(RouteId),
+    #[error("{profiles} profiles and {chains} chains use this route")]
+    RouteInUse { profiles: u32, chains: u32 },
+    #[error("the direct way cannot be changed")]
+    RouteIsBuiltIn,
+    #[error("a chain is two to {LONGEST_CHAIN} different proxies")]
+    BadChain,
+    #[error("the password of route {0} is lost")]
+    PasswordLost(RouteId),
+    /// Another computer, a new Windows, or somebody has removed the key.
+    #[error("the key to the secrets is missing")]
+    VaultKeyMissing,
+    #[error("the keychain of the system does not answer: {0}")]
+    Keychain(#[from] PlatformError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
 }
 
 impl StoreError {
@@ -100,11 +120,18 @@ impl HasErrorCode for StoreError {
             | Self::TooManyStages
             | Self::TooManyTags
             | Self::KindIsFinal
+            | Self::RouteIsBuiltIn
+            | Self::BadChain
             | Self::HistoryGone => ErrorCode::ValidationError,
             Self::ProfileNotFound(_) => ErrorCode::ProfileNotFound,
             Self::ProfileInTrash(_) => ErrorCode::ProfileInTrash,
             Self::GroupNotFound(_) => ErrorCode::GroupNotFound,
             Self::StageNotFound(_) => ErrorCode::StageNotFound,
+            Self::RouteNotFound(_) => ErrorCode::RouteNotFound,
+            Self::RouteInUse { .. } => ErrorCode::RouteInUse,
+            Self::PasswordLost(_) | Self::VaultKeyMissing | Self::Keychain(_) | Self::Crypto(_) => {
+                ErrorCode::VaultLocked
+            }
             _ => ErrorCode::StorageError,
         }
     }
@@ -116,6 +143,7 @@ impl HasErrorCode for StoreError {
             Self::TooManyTags => Some("too_many_tags"),
             Self::KindIsFinal => Some("kind_is_final"),
             Self::HistoryGone => Some("history_gone"),
+            Self::BadChain => Some("bad_chain"),
             _ => None,
         }
     }

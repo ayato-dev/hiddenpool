@@ -124,6 +124,8 @@ pub enum ReplaceReason {
     Regenerate,
     /// An older identity came back in its place.
     Restore,
+    /// The languages and the time zone follow the place of the proxy.
+    Fit,
 }
 
 /// A replaced identity the profile can go back to.

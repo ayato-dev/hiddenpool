@@ -1,0 +1,244 @@
+//! The page with the proxies on a platform without a screen, with a real core behind it.
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+use gpui_kit::{App, TestAppContext, Window};
+use hp_domain::command::profiles::ProfileUpdate;
+use hp_domain::command::routes::RouteImport;
+use hp_domain::profile::ProfileCard;
+use hp_domain::route::RouteCard;
+use hp_domain::session::{LaunchProblem, SessionState};
+use hp_domain::settings::DirectPolicy;
+use serde_json::json;
+
+use super::pick;
+use super::screen::Work;
+use crate::ui::Ui;
+use crate::ui::profiles::{gate, opening};
+use crate::ui::section::Section;
+use crate::ui::testing::Page;
+
+impl Page {
+    fn on_proxies(cx: &mut TestAppContext) -> Self {
+        let mut page = Self::new(cx);
+        page.go_to(Section::Routes);
+        page
+    }
+
+    fn proxies(&mut self) -> Vec<RouteCard> {
+        self.window
+            .update(|_, cx| Ui::global(cx).proxies.read(cx).cards().to_vec())
+    }
+
+    fn proxy_names(&mut self) -> Vec<String> {
+        let shell = self.shell();
+        self.window.update(|_, cx| {
+            let screen = shell.read(cx).proxies().clone();
+            screen.read(cx).shown(cx)
+        })
+    }
+
+    fn import(&mut self, text: &str) {
+        let request: RouteImport = serde_json::from_value(json!({ "text": text })).unwrap();
+        self.ask(request);
+    }
+
+    fn paste(&mut self, text: &str) {
+        let shell = self.shell();
+        self.window.update(|window, cx| {
+            let screen = shell.read(cx).proxies().clone();
+            screen.update(cx, |screen, cx| screen.pretend_paste(text, window, cx));
+        });
+        self.settle();
+    }
+
+    fn work(&mut self, work: Work, names: &[&str]) {
+        let cards = self.proxies();
+        let ids = names
+            .iter()
+            .map(|name| cards.iter().find(|card| card.name.as_str() == *name));
+        let ids = ids.map(|card| card.unwrap().id).collect();
+        let shell = self.shell();
+        self.window.update(|window, cx| {
+            let screen = shell.read(cx).proxies().clone();
+            screen.update(cx, |screen, cx| screen.run(work, ids, window, cx));
+        });
+        self.settle();
+    }
+
+    fn profile(&mut self, name: &str) -> ProfileCard {
+        let lists = self.lists();
+        let mut cards = lists.profiles.iter();
+        cards
+            .find(|card| card.name.as_str() == name)
+            .unwrap()
+            .clone()
+    }
+
+    fn in_window(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        self.window.update(act);
+        self.settle();
+    }
+}
+
+const THREE: &str = "socks5://198.51.100.1:1080#Paris\nhttp://198.51.100.2:80#Oslo\n\
+                     socks5://198.51.100.3:1080#Rome";
+
+#[gpui_kit::test]
+fn a_pasted_list_becomes_proxies(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.paste("socks5://198.51.100.1:1080#Paris\nrubbish\nhttp://198.51.100.2:80#Oslo\n");
+    assert_eq!(page.proxies().len(), 0, "nothing is saved before the press");
+    page.click("add-pasted");
+    assert_eq!(page.proxy_names(), ["Oslo", "Paris"]);
+}
+
+#[gpui_kit::test]
+fn every_word_of_the_search_narrows_the_list(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import(THREE);
+    assert_eq!(page.proxy_names(), ["Oslo", "Paris", "Rome"]);
+    page.press("ctrl-f");
+    page.write("socks5 198.51.100");
+    assert_eq!(page.proxy_names(), ["Paris", "Rome"]);
+    page.write(" rom");
+    assert_eq!(page.proxy_names(), ["Rome"]);
+}
+
+#[gpui_kit::test]
+fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    // The first field of the panel is the name.
+    page.press("tab");
+    page.press("ctrl-a");
+    page.write("Lyon");
+    page.press("enter");
+    assert_eq!(page.proxy_names(), ["Lyon"]);
+    page.press("tab");
+    page.press("ctrl-a");
+    page.write("198.51.100.9:99999");
+    page.press("enter");
+    let address = |page: &mut Page| match &page.proxies()[0].way {
+        hp_domain::route::Way::Proxy(proxy) => proxy.address(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(
+        address(&mut page),
+        "198.51.100.1:1080",
+        "a port has five digits at most"
+    );
+    page.press("ctrl-a");
+    page.write("198.51.100.9:1090");
+    page.press("enter");
+    assert_eq!(address(&mut page), "198.51.100.9:1090");
+}
+
+#[gpui_kit::test]
+fn a_chain_is_made_of_the_chosen_and_its_parts_cannot_be_deleted(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import(THREE);
+    page.work(Work::MakeChain, &["Rome", "Oslo"]);
+    assert_eq!(page.proxy_names(), ["Oslo", "Paris", "Rome", "Цепочка"]);
+    page.work(Work::Delete, &["Rome"]);
+    page.click("confirm-yes");
+    assert_eq!(page.proxies().len(), 4);
+    page.work(Work::Delete, &["Цепочка", "Rome"]);
+    page.click("confirm-yes");
+    assert_eq!(page.proxy_names(), ["Oslo", "Paris"]);
+}
+
+#[gpui_kit::test]
+fn the_profiles_of_a_proxy_are_shown_on_their_page(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import(THREE);
+    page.create("Shop", 3);
+    let (shop, rome) = (page.profile("Shop 2").id, page.proxies()[2].id);
+    page.in_window(move |window, cx| gate::give(vec![shop])(vec![rome], window, cx));
+    page.work(Work::ShowProfiles, &["Rome"]);
+    assert_eq!(page.shown(), ["Shop 2"]);
+    // A deleted proxy leaves its profiles without one.
+    page.work(Work::Delete, &["Rome"]);
+    page.click("confirm-yes");
+    assert_eq!(page.profile("Shop 2").route_id, hp_domain::RouteId::DIRECT);
+}
+
+#[gpui_kit::test]
+fn proxies_pasted_into_the_choice_are_given_out_one_by_one(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 3);
+    let lists = page.lists();
+    let mut ids: Vec<_> = lists
+        .profiles
+        .iter()
+        .map(|card| (card.name.to_string(), card.id))
+        .collect();
+    ids.sort();
+    let ids: Vec<_> = ids.into_iter().map(|(_, id)| id).collect();
+    page.in_window(move |window, cx| pick::open(None, gate::give(ids), window, cx));
+    page.write("socks5://198.51.100.1:1080 socks5://198.51.100.2:1080");
+    page.press("enter");
+    assert!(!page.has_dialog());
+    assert_eq!(page.proxies().len(), 2);
+    let route = |page: &mut Page, name: &str| page.profile(name).route_id;
+    let first = route(&mut page, "Shop 1");
+    assert_ne!(first, route(&mut page, "Shop 2"));
+    assert_eq!(first, route(&mut page, "Shop 3"), "the third starts over");
+    assert_ne!(first, hp_domain::RouteId::DIRECT);
+}
+
+#[gpui_kit::test]
+fn a_profile_without_a_proxy_asks_before_it_opens(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let id = page.profile("Shop").id;
+    let state = |page: &mut Page| page.lists().session(id).cloned();
+    let open = |page: &mut Page| {
+        page.in_window(move |_, cx| opening::press(opening::Press::Open, vec![id], cx));
+    };
+    open(&mut page);
+    assert!(page.has_dialog());
+    assert_eq!(state(&mut page), None, "nothing starts before the answer");
+    page.click("gate-never-again");
+    page.click("gate-direct");
+    // There is no browser in this test, and that is as far as it gets.
+    let missing = Some(SessionState::Failed(LaunchProblem::NotInstalled));
+    assert_eq!(state(&mut page), missing);
+    assert!(page.profile("Shop").skip_direct_prompt);
+    open(&mut page);
+    assert!(!page.has_dialog(), "it was asked not to ask");
+
+    let patch = json!({ "profile_id": id, "patch": { "skip_direct_prompt": false } });
+    page.ask(serde_json::from_value::<ProfileUpdate>(patch).unwrap());
+    page.in_window(|_, cx| {
+        let settings = Ui::global(cx).settings.clone();
+        settings.update(cx, |settings, cx| {
+            settings.set_direct_policy(DirectPolicy::Deny, cx);
+        });
+    });
+    open(&mut page);
+    let refused = Some(SessionState::Failed(LaunchProblem::DirectForbidden));
+    assert_eq!(state(&mut page), refused);
+}
+
+#[gpui_kit::test]
+fn a_proxy_the_program_downloads_through_stays(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://198.51.100.1:1080#Paris");
+    let paris = page.proxies()[0].id;
+    let choose = |page: &mut Page, route| {
+        page.in_window(move |_, cx| {
+            let settings = Ui::global(cx).settings.clone();
+            settings.update(cx, |settings, cx| settings.set_download_route(route, cx));
+        });
+    };
+    choose(&mut page, Some(paris));
+    page.work(Work::Delete, &["Paris"]);
+    page.click("confirm-yes");
+    assert_eq!(page.proxy_names(), ["Paris"]);
+    choose(&mut page, None);
+    page.work(Work::Delete, &["Paris"]);
+    page.click("confirm-yes");
+    assert_eq!(page.proxies().len(), 0);
+}

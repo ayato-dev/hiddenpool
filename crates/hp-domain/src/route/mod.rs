@@ -1,0 +1,181 @@
+//! Ways to the network a person has saved. The interface calls all of them proxies.
+
+mod check;
+mod list;
+mod proxy;
+
+use std::fmt;
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::id::RouteId;
+use crate::profile::RouteName;
+use crate::secret::Secret;
+use crate::text::text_key;
+
+pub use check::{CheckReport, DatagramCheck, Exit, Place};
+pub use list::{Line, LineProblem, ListedProxy, link, parse_line, parse_list};
+pub use proxy::{
+    Cipher, Hop, HopProblem, LONGEST_CHAIN, NetProblem, Protocol, Proxy, ProxyProblem,
+};
+
+/// A password on its way to the vault. Written out it is only a mark that there is one.
+#[derive(Clone, Default)]
+pub struct Password(Option<Arc<Secret<String>>>);
+
+impl Password {
+    /// An empty text is no password.
+    #[must_use]
+    pub fn new(text: String) -> Self {
+        Self((!text.is_empty()).then(|| Arc::new(Secret::new(text))))
+    }
+
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        self.0.as_ref().map_or("", |secret| secret.expose())
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+/// How a hidden password looks where one has to be shown.
+pub const HIDDEN: &str = "<set>";
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.is_empty() { "none" } else { HIDDEN })
+    }
+}
+
+impl PartialEq for Password {
+    fn eq(&self, other: &Self) -> bool {
+        self.expose() == other.expose()
+    }
+}
+
+impl Eq for Password {}
+
+impl Serialize for Password {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(if self.is_empty() { "" } else { HIDDEN })
+    }
+}
+
+impl<'de> Deserialize<'de> for Password {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::new)
+    }
+}
+
+/// What a route consists of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Way {
+    /// Straight to the site: the real address of this computer.
+    Direct,
+    Proxy(Proxy),
+    /// Proxies one after another, each saved on its own.
+    Chain {
+        hops: Vec<RouteId>,
+    },
+}
+
+/// A saved route without its secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteCard {
+    pub id: RouteId,
+    pub name: RouteName,
+    #[serde(flatten)]
+    pub way: Way,
+    #[serde(default)]
+    pub password: PasswordState,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// How many profiles outside the bin go this way.
+    pub profiles: u32,
+    /// `None` after a change: the old result is about another proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<CheckReport>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasswordState {
+    #[default]
+    None,
+    Set,
+    /// There was one, but the key to it is gone.
+    Lost,
+}
+
+impl RouteCard {
+    /// The direct way is always there and cannot be changed.
+    #[must_use]
+    pub fn is_built_in(&self) -> bool {
+        self.id == RouteId::DIRECT
+    }
+}
+
+/// `base`, then `base 2`, `base 3` and so on: the first one whose
+/// [`text_key`] is not taken.
+#[must_use]
+pub fn free_name(base: &RouteName, is_taken: impl Fn(&str) -> bool) -> RouteName {
+    if !is_taken(&base.key()) {
+        return base.clone();
+    }
+    let numbered = (2_usize..).find_map(|number| {
+        let number = number.to_string();
+        let room = RouteName::MAX_CHARS - number.len() - 1;
+        let start: String = base.as_str().chars().take(room).collect();
+        let name = format!("{} {number}", start.trim_end());
+        (!is_taken(&text_key(&name))).then_some(name)
+    });
+    // There are more numbers than names.
+    numbered
+        .and_then(|name| RouteName::new(&name).ok())
+        .unwrap_or_else(|| base.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_password_never_shows_itself() {
+        let password: Password = serde_json::from_str("\"s3cret\"").unwrap();
+        assert_eq!(password.expose(), "s3cret");
+        assert_eq!(format!("{password:?}"), HIDDEN);
+        assert_eq!(serde_json::to_string(&password).unwrap(), "\"<set>\"");
+        assert!(Password::new(String::new()).is_empty());
+        assert_eq!(serde_json::to_string(&Password::default()).unwrap(), "\"\"");
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number() {
+        let name = |text: &str| RouteName::new(text).unwrap();
+        let long = "a".repeat(100);
+        let taken = |key: &str| ["de", "de 2", &long].contains(&key);
+        assert_eq!(free_name(&name("NL"), taken), name("NL"));
+        assert_eq!(free_name(&name("DE"), taken), name("DE 3"));
+        assert_eq!(
+            free_name(&name(&"A".repeat(100)), taken),
+            name(&format!("{} 2", "A".repeat(98)))
+        );
+    }
+
+    #[test]
+    fn a_card_is_flat_json() {
+        let json = serde_json::json!({
+            "id": "00000000-0000-0000-0000-000000000001", "name": "DE", "kind": "proxy",
+            "protocol": "socks5", "host": "1.1.1.1", "port": 1080, "login": "a",
+            "password": "set", "created_at": 1, "updated_at": 2, "profiles": 3
+        });
+        let card: RouteCard = serde_json::from_value(json.clone()).unwrap();
+        assert!(matches!(&card.way, Way::Proxy(proxy) if proxy.address() == "1.1.1.1:1080"));
+        assert_eq!(serde_json::to_value(&card).unwrap(), json);
+    }
+}

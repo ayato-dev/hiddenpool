@@ -3,7 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{CommandMeta, Request};
-use crate::id::{GroupId, ProfileId, StageId};
+use crate::id::{GroupId, ProfileId, RouteId, StageId};
 use crate::profile::{
     EngineId, Group, GroupName, LabelColor, LaunchMode, LaunchOptions, Note, ProfileCard,
     ProfileKind, ProfileName, Stage, StageName, Tag,
@@ -101,6 +101,10 @@ pub struct ProfileCreate {
     pub launch_mode: LaunchMode,
     #[serde(default)]
     pub launch: LaunchOptions,
+    /// One for each profile in turn, from the beginning again when there are fewer. Without
+    /// any the profiles go straight to sites.
+    #[serde(default)]
+    pub route_ids: Vec<RouteId>,
 }
 
 fn one() -> u32 {
@@ -141,6 +145,8 @@ pub struct ProfilePatch {
     pub launch: Option<LaunchOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_direct_prompt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route_id: Option<RouteId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +181,7 @@ request!(
     ProfilesOutput
 );
 
-/// Puts the group, the stage, the pin and the tags of these profiles back.
+/// Puts the group, the stage, the pin, the tags and the proxy of these profiles back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileRevert {
     pub profiles: Vec<ProfileCard>,

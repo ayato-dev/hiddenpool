@@ -1,0 +1,211 @@
+//! The whole interface on a platform without a screen, with a real core behind it.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::component::{Root, WindowExt as _};
+use gpui_kit::{
+    Entity, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, Window,
+};
+use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
+use hp_domain::SystemClock;
+use hp_domain::command::profiles::ProfileCreate;
+use hp_domain::command::{Command, Request};
+use hp_domain::profile::ProfileCard;
+use hp_domain::settings::{FileSettings, Language, Settings, Theme};
+use hp_platform::paths::{AppMode, DataRoots};
+use hp_platform::test_support::MemoryKeychain;
+use hp_store::Store;
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc;
+
+use super::profiles::{Lists, ProfilesScreen};
+use super::section::Section;
+use super::shell::Shell;
+use super::{Start, StartupNotes, Ui, launch};
+
+/// A started program with the page of the profiles in front.
+pub struct Page {
+    /// Runs only inside [`Self::settle`], so nothing happens behind the back of a test.
+    runtime: Runtime,
+    pub window: VisualTestContext,
+    _data: TempDir,
+}
+
+impl Page {
+    pub fn new(cx: &mut TestAppContext) -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let mut file = FileSettings::default();
+        file.ui.language = Language::Ru;
+        file.ui.theme = Theme::Light;
+        let env = AppEnv {
+            exe: data.path().join("hiddenpool.exe"),
+            roots: DataRoots::from(data.path().to_path_buf(), AppMode::Portable, &file),
+            version: "1.2.3",
+            commit: "",
+            built_at: None,
+        };
+        let start = runtime.block_on(async {
+            let clock = Arc::new(SystemClock);
+            let store = Store::open(data.path(), clock.clone()).await.unwrap();
+            let path = data.path().join("settings.toml");
+            let settings = SettingsService::new(store.settings(), path, file, Settings::default());
+            let view = settings.view().await;
+            let engines = EngineIndex::sample().unwrap();
+            let computer = hp_platform::os::computer;
+            let deps = CoreDeps::new(
+                store,
+                clock,
+                settings,
+                env.clone(),
+                engines,
+                computer,
+                Arc::new(MemoryKeychain::default()),
+            );
+            // Nobody answers there: a test never goes to the internet.
+            let core = Core::start(deps.with_geo_source("http://127.0.0.1:1")).unwrap();
+            Start {
+                runtime: tokio::runtime::Handle::current(),
+                shutdown: core.shutdown_signal().clone(),
+                core: Arc::new(core),
+                activations: mpsc::unbounded_channel().1,
+                settings: view,
+                env,
+                notes: StartupNotes::default(),
+                background: false,
+                headless: true,
+            }
+        });
+        cx.update(|cx| launch(start, std::rc::Rc::default(), cx));
+        cx.run_until_parked();
+        let window = VisualTestContext::from_window(cx.windows()[0], cx);
+        let mut page = Self {
+            runtime,
+            window,
+            _data: data,
+        };
+        page.settle();
+        page
+    }
+
+    /// Lets the core, the disk and the interface answer each other. Real time passes for the
+    /// first two and pretended time for the last.
+    pub fn settle(&mut self) {
+        // The core collects its events for 80 ms before it tells them.
+        for _ in 0..24 {
+            self.runtime
+                .block_on(async { tokio::time::sleep(Duration::from_millis(15)).await });
+            self.window
+                .executor()
+                .advance_clock(Duration::from_millis(50));
+            self.window.run_until_parked();
+        }
+    }
+
+    /// Sends the key the way Windows does. The helper of GPUI would also type the character of
+    /// `Enter` and `Tab` into the field, which Windows never does.
+    pub fn key(&mut self, key: &'static str) {
+        self.window.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+    }
+
+    pub fn press(&mut self, key: &'static str) {
+        self.key(key);
+        self.settle();
+    }
+
+    pub fn write(&mut self, text: &str) {
+        self.window.simulate_input(text);
+        self.settle();
+    }
+
+    pub fn ask<R: Request + Into<Command>>(&mut self, request: R) -> R::Output {
+        let answer = self
+            .window
+            .update(|_, cx| Ui::global(cx).core.call(request));
+        let output = self.runtime.block_on(answer).unwrap();
+        self.settle();
+        output
+    }
+
+    pub fn create(&mut self, name: &str, count: u32) -> Vec<ProfileCard> {
+        let request = json!({ "name": name, "count": count, "engine": "aliasmode" });
+        let request: ProfileCreate = serde_json::from_value(request).unwrap();
+        self.ask(request).profiles
+    }
+
+    pub fn lists(&mut self) -> Lists {
+        self.window
+            .update(|_, cx| Ui::global(cx).profiles.read(cx).lists().clone())
+    }
+
+    pub fn names(&mut self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .lists()
+            .profiles
+            .iter()
+            .map(|card| card.name.to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    pub fn shell(&mut self) -> Entity<Shell> {
+        self.window.update(|window, cx| {
+            let shell = Root::read(window, cx).view().clone();
+            shell.downcast::<Shell>().unwrap()
+        })
+    }
+
+    pub fn screen(&mut self) -> Entity<ProfilesScreen> {
+        let shell = self.shell();
+        self.window
+            .update(|_, cx| shell.read(cx).profiles().clone())
+    }
+
+    pub fn go_to(&mut self, section: Section) {
+        self.window.update(|_, cx| {
+            Ui::global(cx).section.clone().update(cx, |open, cx| {
+                *open = section;
+                cx.notify();
+            });
+        });
+        self.settle();
+    }
+
+    /// Presses the button with this id as the mouse does.
+    pub fn click(&mut self, button: &'static str) {
+        // What was moving when it was last drawn has come to its place by now.
+        self.window.update(|window, _| window.refresh());
+        self.window.run_until_parked();
+        let bounds = self.window.debug_bounds(button);
+        let bounds = bounds.unwrap_or_else(|| panic!("there is no {button} on the screen"));
+        self.window
+            .simulate_click(bounds.center(), Modifiers::default());
+        self.settle();
+    }
+
+    /// The names on screen, in the order of the list.
+    pub fn shown(&mut self) -> Vec<String> {
+        let screen = self.screen();
+        self.window.update(|_, cx| screen.read(cx).shown())
+    }
+
+    pub fn has_dialog(&mut self) -> bool {
+        self.window.update(Window::has_active_dialog)
+    }
+}

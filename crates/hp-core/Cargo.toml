@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # test doubles and hooks (slow handlers, test-only entry points)
-test-support = ["hp-engines/test-support", "hp-store/test-support", "hp-platform/test-support"]
+test-support = ["dep:hp-net", "hp-net?/test-support", "hp-engines/test-support", "hp-fingerprint/test-support", "hp-store/test-support", "hp-platform/test-support"]
 
 [dependencies]
 bytes = { workspace = true }
@@ -20,6 +20,8 @@ hp-domain = { workspace = true }
 hp-engines = { workspace = true }
 hp-fingerprint = { workspace = true }
 hp-ipc = { workspace = true }
+# only for the made-up browser, which is a network process as well
+hp-net = { workspace = true, optional = true }
 hp-platform = { workspace = true }
 hp-store = { workspace = true }
 serde = { workspace = true }
@@ -29,8 +31,11 @@ tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true, features = ["codec", "rt"] }
 toml = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
+flate2 = { workspace = true }
+hp-net = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 tracing-subscriber = { workspace = true }
@@ -61,4 +66,20 @@ required-features = ["test-support"]
 
 [[test]]
 name = "control"
+required-features = ["test-support"]
+
+[[test]]
+name = "routes"
+required-features = ["test-support"]
+
+[[test]]
+name = "gate"
+required-features = ["test-support"]
+
+[[test]]
+name = "way_out"
+required-features = ["test-support"]
+
+[[test]]
+name = "real_browsers"
 required-features = ["test-support"]

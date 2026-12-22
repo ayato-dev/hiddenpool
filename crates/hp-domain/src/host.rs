@@ -1,0 +1,136 @@
+//! A host as a proxy, a browser or a person names it: an address or a DNS name.
+
+use std::fmt;
+use std::net::IpAddr;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+const LONGEST_NAME: usize = 253;
+const LONGEST_LABEL: usize = 63;
+
+/// The text is neither an address nor a DNS name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not a host name or an address")]
+pub struct NotAHost;
+
+/// An address, or a DNS name in lower-case ASCII without the closing dot.
+///
+/// Text is read by the rules browsers use, so `2130706433`, `0x7f.1` and `127.1` are the
+/// address they really lead to, not a name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Host {
+    Ip(IpAddr),
+    Name(String),
+}
+
+impl FromStr for Host {
+    type Err = NotAHost;
+
+    fn from_str(text: &str) -> Result<Self, NotAHost> {
+        if let Ok(address) = text.parse() {
+            return Ok(Self::Ip(address));
+        }
+        let text = text.strip_suffix('.').unwrap_or(text);
+        match url::Host::parse(text).map_err(|_| NotAHost)? {
+            url::Host::Ipv4(address) => Ok(Self::Ip(address.into())),
+            url::Host::Ipv6(address) => Ok(Self::Ip(address.into())),
+            url::Host::Domain(name) => {
+                let labels_fit = name
+                    .split('.')
+                    .all(|label| (1..=LONGEST_LABEL).contains(&label.len()));
+                (name.len() <= LONGEST_NAME && labels_fit)
+                    .then_some(Self::Name(name))
+                    .ok_or(NotAHost)
+            }
+        }
+    }
+}
+
+/// An IPv6 address is written without brackets.
+impl fmt::Display for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ip(address) => address.fmt(f),
+            Self::Name(name) => f.write_str(name),
+        }
+    }
+}
+
+impl TryFrom<String> for Host {
+    type Error = NotAHost;
+
+    fn try_from(text: String) -> Result<Self, NotAHost> {
+        text.parse()
+    }
+}
+
+impl From<Host> for String {
+    fn from(host: Host) -> Self {
+        host.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(text: &str) -> Host {
+        text.parse()
+            .unwrap_or_else(|_| Host::Name(format!("refused: {text}")))
+    }
+
+    #[test]
+    fn every_way_to_write_loopback_is_the_address() {
+        for text in [
+            "127.0.0.1",
+            "127.1",
+            "2130706433",
+            "0x7f.1",
+            "0x7f000001",
+            "127.0.0.1.",
+            "%31%32%37.0.0.1",
+        ] {
+            assert_eq!(host(text), Host::Ip([127, 0, 0, 1].into()), "{text}");
+        }
+        for text in ["::1", "[::1]"] {
+            assert_eq!(host(text), Host::Ip("::1".parse().unwrap()), "{text}");
+        }
+    }
+
+    #[test]
+    fn names_are_lower_case_ascii_without_the_closing_dot() {
+        assert_eq!(
+            host("Proxy.Example.COM."),
+            Host::Name("proxy.example.com".into())
+        );
+        assert_eq!(
+            host("прокси.рф"),
+            Host::Name("xn--h1adldfi.xn--p1ai".into())
+        );
+        assert_eq!(
+            host("_sip.example.com"),
+            Host::Name("_sip.example.com".into())
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_a_host_is_refused() {
+        let long = format!("{}.com", "a".repeat(64));
+        let longest = ["a".repeat(63).as_str(); 4].join(".");
+        for text in [
+            "",
+            ".",
+            "a..b",
+            "a b",
+            "a:1",
+            "user@host",
+            "host/path",
+            &long,
+            &longest,
+        ] {
+            assert_eq!(text.parse::<Host>(), Err(NotAHost), "{text}");
+        }
+    }
+}

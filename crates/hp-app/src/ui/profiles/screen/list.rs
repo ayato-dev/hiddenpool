@@ -5,6 +5,7 @@ use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, px, uniform_list,
 };
+use hp_domain::RouteId;
 use hp_domain::profile::ProfileCard;
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
@@ -24,7 +25,7 @@ use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::store::{ProfilesStore, Reading};
 use crate::ui::profiles::view::{self, Column};
 use crate::ui::profiles::{browser, entries};
-use crate::ui::{i18n, window};
+use crate::ui::{i18n, proxies, window};
 
 /// The list and what stands in its place.
 impl ProfilesScreen {
@@ -138,6 +139,10 @@ impl ProfilesScreen {
             awake,
         );
         let button = opening::button(session);
+        // A flag in the list means a proxy.
+        let proxy_flag = Some(card.route_id).filter(|route| *route != RouteId::DIRECT);
+        let proxy_flag = proxy_flag.and_then(|route| proxies::flag(route, cx));
+        let detail = opening::waits_for(session, cx).unwrap_or_else(|| browser(card));
         let (on_click, on_check) = (this.clone(), this.clone());
         let row = ListRow::new(
             id_text,
@@ -150,8 +155,9 @@ impl ProfilesScreen {
             move |event, _, cx| on_check.update(cx, |this, cx| this.check(id, event, cx)),
         )
         .dense(dense)
-        .detail(browser(card))
-        .trouble(opening::trouble(session, cx))
+        .detail(detail)
+        .trouble(opening::trouble(session, lists.network(card.id), cx))
+        .when_some(proxy_flag, ListRow::mark)
         .when(card.pinned, |row| {
             row.mark(
                 div()
@@ -330,6 +336,12 @@ impl ProfilesScreen {
                             },
                             if all_open { Icon::Stop } else { Icon::Play },
                             Work::Press(if all_open { Press::Close } else { Press::Open }),
+                        ))
+                        .child(work(
+                            "chosen-proxy",
+                            "proxies.one",
+                            Icon::Globe,
+                            Work::GiveProxy,
                         ))
                         .child(
                             div()

@@ -4,6 +4,7 @@
 
 mod beast;
 pub mod components;
+mod flags;
 mod fonts;
 mod icons;
 pub mod metrics;
@@ -12,6 +13,7 @@ mod text;
 pub mod theme;
 
 pub use beast::{Beast, BeastPicture};
+pub use flags::Flag;
 pub use icons::{Icon, PixelIcon};
 pub use text::{TextRole, TextStyled};
 pub use theme::{ThemeMode, Tokens, tokens};

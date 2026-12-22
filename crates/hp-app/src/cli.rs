@@ -140,7 +140,7 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
     let client = RpcClient::new(pipe);
     client
         .call(
-            hp_ipc::control::HELLO,
+            hp_ipc::server::HELLO,
             to_json(&Hello::current(env!("CARGO_PKG_VERSION"))),
             CALL_TIMEOUT,
         )

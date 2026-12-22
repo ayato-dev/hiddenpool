@@ -13,6 +13,7 @@ use crate::read_pool::ReadPool;
 use crate::repo::identities::IdentitiesRepo;
 use crate::repo::labels::{GroupsRepo, StagesRepo};
 use crate::repo::profiles::ProfilesRepo;
+use crate::repo::routes::RoutesRepo;
 use crate::repo::settings::SettingsRepo;
 use crate::writer::{Change, Msg, WriterStats, erase, run_writer};
 
@@ -106,6 +107,11 @@ impl Store {
     #[must_use]
     pub fn profiles(&self) -> ProfilesRepo {
         ProfilesRepo::new(self.clone())
+    }
+
+    #[must_use]
+    pub fn routes(&self) -> RoutesRepo {
+        RoutesRepo::new(self.clone())
     }
 
     #[must_use]

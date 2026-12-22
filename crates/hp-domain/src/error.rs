@@ -29,6 +29,11 @@ pub enum ErrorCode {
     EngineNotInstalled,
     /// A version of a browser that profiles or a running program need.
     EngineInUse,
+    RouteNotFound,
+    /// Profiles or chains go through it.
+    RouteInUse,
+    /// The passwords of proxies cannot be read or written.
+    VaultLocked,
     Internal,
 }
 
@@ -53,6 +58,9 @@ impl ErrorCode {
             Self::ProfileRunning => "PROFILE_RUNNING",
             Self::EngineNotInstalled => "ENGINE_NOT_INSTALLED",
             Self::EngineInUse => "ENGINE_IN_USE",
+            Self::RouteNotFound => "ROUTE_NOT_FOUND",
+            Self::RouteInUse => "ROUTE_IN_USE",
+            Self::VaultLocked => "VAULT_LOCKED",
             Self::Internal => "INTERNAL",
         }
     }

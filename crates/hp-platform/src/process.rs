@@ -1,0 +1,125 @@
+//! Programs HiddenPool starts: they get only what they are given, and they can be asked to
+//! close, watched and ended with everything they have started (01 §3.2, §3.3).
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use tokio::net::windows::named_pipe::NamedPipeServer;
+
+use crate::PlatformError;
+use crate::pipe::PipeServer;
+use crate::sys::windows::process as sys;
+
+pub use sys::{Job, Process, has_window};
+
+/// Names a process for good: an id alone is given to another process later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub pid: u32,
+    /// Steps of 100 ns since 1601.
+    pub created: u64,
+    pub program: PathBuf,
+}
+
+impl Identity {
+    /// The process, if it still runs.
+    #[must_use]
+    pub fn find(&self) -> Option<Process> {
+        Process::open(self.pid).filter(|process| process.identity() == self)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SpawnSpec {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    /// The whole environment; nothing of ours is added.
+    pub env: Vec<(OsString, OsString)>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SpawnError {
+    #[error("the program is not there")]
+    NotFound,
+    /// Smart App Control, a policy or an antivirus.
+    #[error("Windows does not let the program start")]
+    Blocked,
+    #[error(transparent)]
+    Other(#[from] PlatformError),
+}
+
+/// A program that has been started, with everything it has started itself.
+#[derive(Debug)]
+pub struct Child {
+    pub process: Process,
+    pub job: Job,
+    /// What the program prints, both of its outputs together.
+    pub output: NamedPipeServer,
+}
+
+/// `outlives_us`: the program goes on when this one ends or crashes. Needs a tokio runtime.
+pub async fn spawn(spec: SpawnSpec, outlives_us: bool) -> Result<Child, SpawnError> {
+    let name = format!(
+        r"\\.\pipe\hiddenpool-output-{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    let mut server = PipeServer::bind(&name)?;
+    let job = Job::new(!outlives_us)?;
+    let starting = tokio::task::spawn_blocking(move || {
+        let started = sys::spawn(&spec, &job, &name);
+        started.map(|process| (process, job))
+    });
+    let (process, job) = starting.await.map_err(|e| PlatformError::Os {
+        call: "spawn",
+        message: e.to_string(),
+    })??;
+    // The child has opened its end already, so this does not wait.
+    let output = server.accept().await?;
+    Ok(Child {
+        process,
+        job,
+        output,
+    })
+}
+
+/// The process and everything it has started, for one that was found again after a crash of
+/// HiddenPool and has no job any more.
+#[must_use]
+pub fn tree(root: &Identity) -> Vec<Process> {
+    let Some(root) = root.find() else {
+        return Vec::new();
+    };
+    let parents = sys::parents();
+    let mut seen = HashSet::from([root.identity().pid]);
+    let mut tree = vec![root];
+    let mut next = 0;
+    while let Some(parent) = tree.get(next).map(|process| process.identity().clone()) {
+        next += 1;
+        for (pid, parent_pid) in &parents {
+            if *parent_pid != parent.pid || !seen.insert(*pid) {
+                continue;
+            }
+            // A child is younger than its parent; an older one belonged to a process that had
+            // the same id before.
+            tree.extend(
+                Process::open(*pid).filter(|child| child.identity().created >= parent.created),
+            );
+        }
+    }
+    tree
+}
+
+/// Asks the windows of these processes to close.
+pub fn close_windows(pids: &[u32]) {
+    sys::close_windows(pids);
+}
+
+/// The environment of this process without the variables `unwanted` tells about.
+#[must_use]
+pub fn environment_without(unwanted: impl Fn(&str) -> bool) -> Vec<(OsString, OsString)> {
+    std::env::vars_os()
+        .filter(|(name, _)| !unwanted(&name.to_string_lossy().to_uppercase()))
+        .collect()
+}

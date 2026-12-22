@@ -10,7 +10,9 @@ use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::error::CommandError;
 use hp_domain::profile::{MAX_TAGS, Note, ProfileCard, ProfileName, Tag};
+use hp_domain::session::SessionState;
 use hp_domain::text::TextProblem;
+use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::{FormRow, TextArea, TextField, Value};
 use hp_ui::components::menu::MenuCell;
 use hp_ui::components::swatch;
@@ -18,6 +20,7 @@ use hp_ui::{Beast, BeastPicture, TextRole, TextStyled as _, metrics, tokens};
 
 use super::entries::is;
 use super::fingerprint::Fingerprint;
+use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
 use super::{browser, entries, explain_text, label_color};
 use crate::ui::{Ui, format, i18n, window};
@@ -233,6 +236,30 @@ impl Details {
         );
     }
 
+    /// The one big thing to do with a profile.
+    fn press_bar(&self, session: Option<&SessionState>, cx: &App) -> impl IntoElement {
+        let id = self.id;
+        let button = opening::button(session);
+        let look = match button.press {
+            Press::Open | Press::GetBrowser => ActionLook::Main,
+            Press::Close | Press::End => ActionLook::Quiet,
+        };
+        div()
+            .flex_none()
+            .h(metrics::PAGE_BAR)
+            .border_t_1()
+            .border_color(tokens(cx).line.cell)
+            .child(
+                Action::new(
+                    "profile-press",
+                    i18n::text(button.label, cx),
+                    look,
+                    move |_, cx| opening::press(button.press, vec![id], cx),
+                )
+                .icon(button.icon),
+            )
+    }
+
     fn problem_of(&self, field: Field) -> Option<SharedString> {
         self.problem
             .as_ref()
@@ -242,6 +269,8 @@ impl Details {
 
     fn head(&self, card: &ProfileCard, cx: &App) -> impl IntoElement {
         let t = tokens(cx);
+        let session = self.store.read(cx).lists().session(self.id);
+        let awake = matches!(session, Some(SessionState::Running { .. }));
         let last_launch = match card.last_launch_at {
             Some(at) => format::moment(at, cx),
             None => i18n::text("profiles.never_launched", cx),
@@ -258,7 +287,7 @@ impl Details {
             .child(BeastPicture::new(
                 Beast::from_id(&self.id.to_string()),
                 metrics::BEAST_LARGE,
-                false,
+                awake,
             ))
             .child(
                 div()
@@ -369,13 +398,26 @@ impl Render for Details {
         let Some(card) = self.card(cx).cloned() else {
             return div().into_any_element();
         };
-        div()
+        let session = self.store.read(cx).lists().session(self.id).cloned();
+        let trouble = opening::trouble(session.as_ref(), cx);
+        let fields = div()
             .id("profile-details")
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .child(self.head(&card, cx))
+            .children(trouble.map(|trouble| {
+                div()
+                    .px(metrics::CELL)
+                    .py(px(12.))
+                    .border_b_1()
+                    .border_color(tokens(cx).line.cell)
+                    .text_role(TextRole::Body)
+                    .text_color(tokens(cx).signal.fg)
+                    .child(trouble)
+            }))
             .children(self.problem_of(Field::Name).map(|problem| {
                 div()
                     .px(metrics::CELL)
@@ -406,7 +448,13 @@ impl Render for Details {
                     .stacked()
                     .problem(self.problem_of(Field::Note))
                     .child(TextArea::new(&self.note, i18n::text("profiles.note", cx))),
-            )
+            );
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(fields)
+            .child(self.press_bar(session.as_ref(), cx))
             .into_any_element()
     }
 }

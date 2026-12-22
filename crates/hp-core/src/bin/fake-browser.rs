@@ -1,0 +1,57 @@
+//! A browser for the tests of sessions. It reads the arguments of `AliasMode` and behaves as
+//! the name of its profile says.
+#![allow(clippy::print_stderr, clippy::exit, reason = "a program for tests")]
+
+use std::fs::OpenOptions;
+use std::os::windows::fs::OpenOptionsExt as _;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use hp_platform::test_support::show_until_closed;
+
+/// Nothing of a failed test stays on the computer longer than this.
+const LIFE: Duration = Duration::from_secs(60);
+const MOMENT: Duration = Duration::from_millis(600);
+
+fn exit_after(pause: Duration, code: u32) {
+    std::thread::spawn(move || {
+        std::thread::sleep(pause);
+        std::process::exit(code.cast_signed());
+    });
+}
+
+fn main() {
+    exit_after(LIFE, 9);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let value = |name: &str| args.iter().find_map(|arg| arg.strip_prefix(name));
+    let data = PathBuf::from(value("--user-data-dir=").unwrap_or_default());
+    let label = value("--aliasmode-window-label=").unwrap_or_default();
+    let _ = std::fs::write(data.join("args.txt"), args.join("\n"));
+    // As Chromium does: nobody else opens it while the browser runs.
+    let _lock = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(data.join("lockfile"));
+    let is = |name: &str| label.starts_with(name);
+    if is("Refuses") {
+        eprintln!("[1:2:ERROR] apostate: the seed is not to my taste");
+        std::process::exit(1);
+    }
+    if is("Vanishes") {
+        return;
+    }
+    if is("Slow") {
+        std::thread::sleep(MOMENT * 3);
+    }
+    if is("Crashes") {
+        exit_after(MOMENT, 0xC000_0005);
+    }
+    if is("Leaves") {
+        exit_after(MOMENT, 0);
+    }
+    if show_until_closed(is("Stubborn")).is_err() {
+        std::process::exit(2);
+    }
+}

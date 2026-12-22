@@ -9,6 +9,8 @@ mod error;
 mod operations;
 mod profiles;
 mod request_cache;
+#[cfg(windows)]
+mod sessions;
 pub mod settings;
 
 pub use app_env::{AppEnv, crash_reports};

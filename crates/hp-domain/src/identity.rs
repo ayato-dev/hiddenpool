@@ -96,7 +96,7 @@ pub struct Geo {
 pub enum Machine {
     Camoucat {
         cores: u16,
-        /// The only font families pages can find. Empty: all that are installed.
+        /// The only font families pages can find. Empty for a system whose fonts are not known.
         fonts: Vec<String>,
     },
     /// The engine derives its machine from the seed by itself.

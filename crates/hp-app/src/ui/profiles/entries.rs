@@ -9,6 +9,7 @@ use hp_domain::{GroupId, ProfileId, StageId};
 use hp_ui::components::menu::{Entries, MenuEntry};
 
 use super::labels::{self, List};
+use super::opening::{self, Press};
 use super::screen::{ProfilesScreen, Work};
 use super::{engine_name, label_color};
 use crate::ui::actions;
@@ -195,6 +196,8 @@ pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries
         let all_pinned = cards.iter().all(|card| card.pinned);
         let mut entries = Vec::new();
         if let [card] = cards[..] {
+            let button = opening::button(lists(cx).session(card.id));
+            entries.push(work(button.label, Work::Press(button.press)));
             entries.push(work("profiles.open", Work::Open));
             entries.push(work("profiles.rename", Work::Rename));
             entries.push(work("profiles.copy", Work::Copy(card.engine.clone())));
@@ -210,6 +213,10 @@ pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries
                     screen.run(Work::Copy(other.clone()), ids.clone(), window, cx);
                 });
             }));
+            entries.push(MenuEntry::separator());
+        } else {
+            entries.push(work("profiles.launch", Work::Press(Press::Open)));
+            entries.push(work("profiles.close", Work::Press(Press::Close)));
             entries.push(MenuEntry::separator());
         }
         entries.extend([

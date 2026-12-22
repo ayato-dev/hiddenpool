@@ -80,7 +80,12 @@ impl ProfilesService {
         self.revision.load(Ordering::Acquire)
     }
 
-    pub async fn list(&self, request: ProfileList) -> Result<ProfileListOutput, CoreError> {
+    /// `states`: what the profiles that are not simply closed are doing.
+    pub async fn list(
+        &self,
+        request: ProfileList,
+        states: &HashMap<ProfileId, RunState>,
+    ) -> Result<ProfileListOutput, CoreError> {
         let query = ProfileQuery::parse(&request.query.unwrap_or_default())?;
         // Read first: a change in between makes the list newer than its number, never older.
         let revision = self.revision();
@@ -102,7 +107,7 @@ impl ProfilesService {
                     card,
                     group: card.group_id.and_then(|id| Some(groups.get(&id)?.as_str())),
                     stage: card.stage_id.and_then(|id| Some(stages.get(&id)?.as_str())),
-                    state: RunState::Stopped,
+                    state: states.get(&card.id).copied().unwrap_or_default(),
                 };
                 query.matches(&subject, now)
             });

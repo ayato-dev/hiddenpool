@@ -125,10 +125,9 @@ fn what_the_computer_does_not_tell_stays_with_the_browser() {
     let identity = generate(&EngineId::CAMOUCAT, &silent, seed(1), 0);
     assert_eq!(identity.screen, None);
     assert_eq!(identity.geo, None);
-    assert!(matches!(
-        identity.machine,
-        Machine::Camoucat { fonts, .. } if fonts.is_empty()
-    ));
+    // Without a list Camoucat would show fonts of other systems.
+    let has_all = |fonts: &[String]| fonts.len() > 90 && fonts.contains(&"Segoe UI Light".into());
+    assert!(matches!(identity.machine, Machine::Camoucat { fonts, .. } if has_all(&fonts)));
 }
 
 #[test]

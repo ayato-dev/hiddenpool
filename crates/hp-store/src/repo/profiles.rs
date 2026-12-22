@@ -453,6 +453,23 @@ impl ProfilesRepo {
             .await
     }
 
+    /// Writes down that the profile was opened, or closed, just now.
+    pub async fn note_session(&self, id: ProfileId, opened: bool) -> Result<(), StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write(move |conn| {
+                let column = if opened {
+                    "last_launch_at"
+                } else {
+                    "last_stop_at"
+                };
+                conn.prepare_cached(&format!("UPDATE profile SET {column} = ?2 WHERE id = ?1"))?
+                    .execute((id.to_string(), now))?;
+                Ok(((), changed([id])))
+            })
+            .await
+    }
+
     pub async fn trash(&self, ids: Vec<ProfileId>) -> Result<usize, StoreError> {
         let now = self.store.now_ms();
         self.set_deleted_at(ids, Some(now)).await

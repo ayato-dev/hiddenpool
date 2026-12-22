@@ -83,7 +83,7 @@ pub fn launch(program: &Path, arguments: &[OsString]) -> Result<(), PlatformErro
 
 /// One argument as programs read it back from a command line: backslashes count only in front
 /// of a quote.
-fn quoted(argument: &OsStr) -> String {
+pub(super) fn quoted(argument: &OsStr) -> String {
     let argument = argument.to_string_lossy();
     if !argument.is_empty() && !argument.contains([' ', '\t', '"']) {
         return argument.into_owned();

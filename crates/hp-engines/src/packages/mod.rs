@@ -110,6 +110,8 @@ pub enum PackagesError {
     NotInstalled { engine: EngineId, version: String },
     #[error("{engine} {version} is busy")]
     Busy { engine: EngineId, version: String },
+    #[error("the program of {engine} {version} is not what was installed")]
+    Damaged { engine: EngineId, version: String },
     #[error("the files of {engine} {version} are in use")]
     InUse { engine: EngineId, version: String },
 }
@@ -245,12 +247,62 @@ impl Packages {
         self.jobs().get(key).map(|job| job.state)
     }
 
-    /// The program of an installed version.
-    #[must_use]
-    pub fn executable(&self, engine: &EngineId, version: &str) -> Option<PathBuf> {
-        let folder = self.folder(&(engine.clone(), version.to_owned()));
-        let receipt = Receipt::read(&folder)?;
-        Some(folder.join(receipt.executable))
+    /// The program of an installed version, if it is the one that was installed. Reads the
+    /// disk; asked before every start.
+    pub fn trusted_executable(
+        &self,
+        engine: &EngineId,
+        version: &str,
+    ) -> Result<PathBuf, PackagesError> {
+        let key = (engine.clone(), version.to_owned());
+        let folder = self.folder(&key);
+        let receipt = Receipt::read(&folder).ok_or_else(|| not_installed(&key))?;
+        let program = folder.join(&receipt.executable);
+        let hash = unpack::hash_of(&program, &CancellationToken::new());
+        let expected = receipt
+            .files
+            .iter()
+            .find(|file| file.path == receipt.executable);
+        match (hash, expected) {
+            (Ok(hash), Some(expected)) if hash == expected.sha256 => Ok(program),
+            _ => Err(PackagesError::Damaged {
+                engine: key.0,
+                version: key.1,
+            }),
+        }
+    }
+
+    /// Puts a made-up version in place: a copy of `program` with a receipt.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_installed(
+        engines: &Path,
+        engine: &EngineId,
+        version: &str,
+        program: &Path,
+    ) -> std::io::Result<()> {
+        let folder = engines.join(engine.as_str()).join(version);
+        std::fs::create_dir_all(&folder)?;
+        std::fs::copy(program, folder.join("browser.exe"))?;
+        let failed = |e: Failure| std::io::Error::other(e.to_string());
+        let hash = unpack::hash_of(program, &CancellationToken::new()).map_err(failed)?;
+        let text = |text: &str| text.to_owned();
+        Receipt {
+            engine: engine.clone(),
+            name: text(engine.as_str()),
+            based_on: text("Chromium"),
+            version: text(version),
+            browser_version: text(version),
+            license: text("MIT"),
+            source_url: text("https://example.invalid"),
+            executable: text("browser.exe"),
+            files: vec![receipt::InstalledFile {
+                path: text("browser.exe"),
+                size: std::fs::metadata(program)?.len(),
+                sha256: hash,
+            }],
+        }
+        .write(&folder)
+        .map_err(failed)
     }
 
     /// Begins or goes on. Answers at once; asking for what is already going on is no error.

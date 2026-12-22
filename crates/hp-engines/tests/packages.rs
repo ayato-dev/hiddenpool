@@ -241,11 +241,15 @@ async fn open(content: Vec<u8>, moods: Vec<Mood>) -> (Shop, Server) {
 async fn a_version_is_downloaded_installed_and_removed() {
     let (shop, _server) = open(good_archive(), vec![]).await;
     assert_eq!(shop.version().state, EngineState::Available);
-    assert_eq!(shop.packages.executable(&ENGINE, VERSION), None);
+    let missing = shop.packages.trusted_executable(&ENGINE, VERSION);
+    assert!(
+        matches!(missing, Err(PackagesError::NotInstalled { .. })),
+        "{missing:?}"
+    );
 
     assert_eq!(shop.install().await, EngineState::Installed);
-    let program = shop.packages.executable(&ENGINE, VERSION).unwrap();
-    assert_eq!(std::fs::read(program).unwrap(), noise(200_000));
+    let program = shop.packages.trusted_executable(&ENGINE, VERSION).unwrap();
+    assert_eq!(std::fs::read(&program).unwrap(), noise(200_000));
     assert_eq!(
         std::fs::read(shop.folder().join("app/data/a b.txt")).unwrap(),
         b"hello"
@@ -413,6 +417,15 @@ async fn changed_files_are_noticed_and_can_be_installed_again() {
     shop.packages.check(&ENGINE, VERSION).unwrap();
     let state = shop.until(|state| !state.is_busy()).await;
     assert_eq!(state, EngineState::Installed);
+
+    let program = shop.folder().join("app/browser.exe");
+    std::fs::write(&program, b"another").unwrap();
+    let changed = shop.packages.trusted_executable(&ENGINE, VERSION);
+    assert!(
+        matches!(changed, Err(PackagesError::Damaged { .. })),
+        "{changed:?}"
+    );
+    std::fs::write(&program, noise(200_000)).unwrap();
 
     let damaged = shop.folder().join("app/data/a b.txt");
     std::fs::write(&damaged, b"HELLO").unwrap();

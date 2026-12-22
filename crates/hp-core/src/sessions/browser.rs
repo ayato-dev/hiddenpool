@@ -1,0 +1,132 @@
+//! A running browser: the processes it consists of and what it prints.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use hp_engines::refusal;
+use hp_platform::PlatformError;
+use hp_platform::process::{self, Child, Identity, Job, Process};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::net::windows::named_pipe::NamedPipeServer;
+use tokio::sync::oneshot;
+
+/// How often something without a signal is looked at.
+pub const LOOK_EVERY: Duration = Duration::from_millis(250);
+/// The helpers of a browser end a little later than the browser.
+const HELPERS_LEAVE_IN: Duration = Duration::from_secs(10);
+/// The last lines before a refusal, for the log.
+const TAIL: usize = 20;
+/// A page may print a line of any length.
+const LINE: u64 = 4096;
+
+pub struct Browser {
+    main: Process,
+    /// `None` for one that was found again after a crash of HiddenPool.
+    job: Option<Job>,
+}
+
+impl Browser {
+    /// The browser and the first reason to refuse it prints.
+    pub fn started(child: Child) -> (Self, oneshot::Receiver<String>) {
+        let (tell, told) = oneshot::channel();
+        tokio::spawn(listen(child.output, tell));
+        let browser = Self {
+            main: child.process,
+            job: Some(child.job),
+        };
+        (browser, told)
+    }
+
+    pub fn found(main: Process) -> Self {
+        Self { main, job: None }
+    }
+
+    pub fn identity(&self) -> &Identity {
+        self.main.identity()
+    }
+
+    fn processes(&self) -> Vec<u32> {
+        match &self.job {
+            Some(job) => job.processes(),
+            None => process::tree(self.identity())
+                .iter()
+                .map(|process| process.identity().pid)
+                .collect(),
+        }
+    }
+
+    pub fn has_window(&self) -> bool {
+        process::has_window(&self.processes())
+    }
+
+    pub fn ask_to_close(&self) {
+        process::close_windows(&self.processes());
+    }
+
+    /// Waits for the main process.
+    pub async fn exited(&self) -> Result<u32, PlatformError> {
+        self.main.exited().await
+    }
+
+    pub fn end(&self) {
+        let ended = if let Some(job) = &self.job {
+            job.terminate()
+        } else {
+            let mut tree = process::tree(self.identity());
+            // Children first: a parent would start them again.
+            tree.reverse();
+            tree.iter().try_for_each(Process::terminate)
+        };
+        if let Err(e) = ended {
+            tracing::warn!(error = %e, "cannot end a browser");
+        }
+    }
+
+    /// Call after the main process has ended: nobody may write to the profile afterwards.
+    pub async fn everybody_left(&self) {
+        let Some(job) = &self.job else {
+            return;
+        };
+        let empty = async {
+            while !job.processes().is_empty() {
+                tokio::time::sleep(LOOK_EVERY).await;
+            }
+        };
+        if tokio::time::timeout(HELPERS_LEAVE_IN, empty).await.is_err() {
+            self.end();
+        }
+    }
+}
+
+/// Reads what the browser prints to its end, so that it never waits for a reader.
+async fn listen(output: NamedPipeServer, tell: oneshot::Sender<String>) {
+    let mut output = BufReader::new(output);
+    let mut tell = Some(tell);
+    let mut tail = VecDeque::new();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        // On Windows a pipe whose writers are gone ends with an error.
+        match (&mut output).take(LINE).read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if tell.is_none() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&line);
+        if let Some(reason) = refusal(&text) {
+            for line in &tail {
+                tracing::info!(line, "a browser before it refused");
+            }
+            if let Some(tell) = tell.take() {
+                let _ = tell.send(reason.to_owned());
+            }
+            continue;
+        }
+        if tail.len() == TAIL {
+            tail.pop_front();
+        }
+        tail.push_back(text.trim_end().to_owned());
+    }
+}

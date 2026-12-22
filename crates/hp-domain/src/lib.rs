@@ -11,6 +11,7 @@ pub mod identity;
 pub mod profile;
 pub mod query;
 pub mod secret;
+pub mod session;
 pub mod settings;
 pub mod text;
 

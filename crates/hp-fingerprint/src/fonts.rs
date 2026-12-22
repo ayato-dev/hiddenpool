@@ -5,11 +5,22 @@ use std::collections::BTreeSet;
 
 use hp_domain::identity::{Os, OsFamily};
 
-/// Families that come with Windows 10 and 11.
-const WINDOWS: [&str; 82] = [
+/// What comes with Windows 10 and 11. Names longer than 31 letters are cut, as in the fonts.
+const WINDOWS: [&str; 103] = [
     "Arial",
     "Arial Black",
     "Bahnschrift",
+    "Bahnschrift Condensed",
+    "Bahnschrift Light",
+    "Bahnschrift Light Condensed",
+    "Bahnschrift Light SemiCondensed",
+    "Bahnschrift SemiBold",
+    "Bahnschrift SemiBold Condensed",
+    "Bahnschrift SemiBold SemiConden",
+    "Bahnschrift SemiCondensed",
+    "Bahnschrift SemiLight",
+    "Bahnschrift SemiLight Condensed",
+    "Bahnschrift SemiLight SemiConde",
     "Calibri",
     "Calibri Light",
     "Cambria",
@@ -62,6 +73,7 @@ const WINDOWS: [&str; 82] = [
     "Myanmar Text",
     "NSimSun",
     "Nirmala UI",
+    "Nirmala UI Semilight",
     "PMingLiU-ExtB",
     "Palatino Linotype",
     "Segoe MDL2 Assets",
@@ -77,7 +89,12 @@ const WINDOWS: [&str; 82] = [
     "Segoe UI Symbol",
     "SimSun",
     "SimSun-ExtB",
-    "Sitka",
+    "Sitka Banner",
+    "Sitka Display",
+    "Sitka Heading",
+    "Sitka Small",
+    "Sitka Subheading",
+    "Sitka Text",
     "Sylfaen",
     "Symbol",
     "Tahoma",
@@ -87,25 +104,56 @@ const WINDOWS: [&str; 82] = [
     "Webdings",
     "Wingdings",
     "Yu Gothic",
+    "Yu Gothic Light",
+    "Yu Gothic Medium",
     "Yu Gothic UI",
+    "Yu Gothic UI Light",
     "Yu Gothic UI Semibold",
+    "Yu Gothic UI Semilight",
 ];
 
-/// Families that came with Windows 11: on Windows 10 they give a lie away.
-const WINDOWS_11: [&str; 9] = [
+/// What came with Windows 11: on Windows 10 it gives a lie away.
+const WINDOWS_11: [&str; 34] = [
     "Cascadia Code",
+    "Cascadia Code ExtraLight",
+    "Cascadia Code Light",
+    "Cascadia Code SemiBold",
+    "Cascadia Code SemiLight",
     "Cascadia Mono",
+    "Cascadia Mono ExtraLight",
+    "Cascadia Mono Light",
+    "Cascadia Mono SemiBold",
+    "Cascadia Mono SemiLight",
+    "MingLiU_MSCS-ExtB",
+    "Nirmala Text",
+    "Nirmala Text Semilight",
     "Sans Serif Collection",
     "Segoe Fluent Icons",
-    "Segoe UI Variable",
     "Segoe UI Variable Display",
+    "Segoe UI Variable Display Light",
+    "Segoe UI Variable Display Semib",
+    "Segoe UI Variable Display Semil",
     "Segoe UI Variable Small",
+    "Segoe UI Variable Small Light",
+    "Segoe UI Variable Small Semibol",
+    "Segoe UI Variable Small Semilig",
     "Segoe UI Variable Text",
+    "Segoe UI Variable Text Light",
+    "Segoe UI Variable Text Semibold",
+    "Segoe UI Variable Text Semiligh",
     "SimSun-ExtG",
+    "Sitka Banner Semibold",
+    "Sitka Display Semibold",
+    "Sitka Heading Semibold",
+    "Sitka Small Semibold",
+    "Sitka Subheading Semibold",
+    "Sitka Text Semibold",
 ];
 
-/// The fonts of the system that are really `installed`, in the order of the alphabet. Empty
-/// when the installed ones or the system are not known.
+/// The fonts of the system that are really `installed`, in the order of the alphabet. When the
+/// installed ones are not known, all that should be there: a list has to be given to Camoucat,
+/// or it shows the fonts of other systems it carries with it. Empty for a system without a
+/// list here.
 #[must_use]
 pub fn stock_fonts(os: &Os, installed: &BTreeSet<String>) -> Vec<String> {
     if os.family != OsFamily::Windows {
@@ -113,9 +161,9 @@ pub fn stock_fonts(os: &Os, installed: &BTreeSet<String>) -> Vec<String> {
     }
     let newer: &[&str] = if os.version == "11" { &WINDOWS_11 } else { &[] };
     let stock: BTreeSet<&str> = WINDOWS.iter().chain(newer).copied().collect();
-    installed
-        .iter()
-        .filter(|font| stock.contains(font.as_str()))
-        .cloned()
+    stock
+        .into_iter()
+        .filter(|font| installed.is_empty() || installed.contains(*font))
+        .map(String::from)
         .collect()
 }

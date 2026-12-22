@@ -11,6 +11,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+pub use crate::sys::windows::fake_window::show_until_closed;
+
 const POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone)]

@@ -19,6 +19,7 @@ pub enum Scene {
     ProfilesChosen,
     ProfileDetails,
     Fingerprint,
+    ProfilesOpen,
     ProfileCreate,
     Groups,
     PurgeQuestion,
@@ -40,6 +41,7 @@ impl Scene {
             Self::ProfilesChosen,
             Self::ProfileDetails,
             Self::Fingerprint,
+            Self::ProfilesOpen,
             Self::ProfileCreate,
             Self::Groups,
             Self::PurgeQuestion,
@@ -114,6 +116,11 @@ pub fn show(scene: Scene, cx: &mut App) {
             set_fingerprint_open(true, cx);
             press(&["home", "down", "enter"], window, cx);
         }
+        Scene::ProfilesOpen => {
+            let profiles = Ui::global(cx).profiles.clone();
+            profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
+            press(&["home", "down", "enter"], window, cx);
+        }
         Scene::ProfileCreate => press(&["ctrl-n"], window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
         Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
@@ -140,6 +147,8 @@ fn press(keys: &[&'static str], window: &mut Window, cx: &mut App) {
 pub fn clear(cx: &mut App) {
     let engines = Ui::global(cx).engines.clone();
     engines.update(cx, super::engines::EnginesStore::refresh);
+    let profiles = Ui::global(cx).profiles.clone();
+    profiles.update(cx, super::profiles::ProfilesStore::refresh_sessions);
     set_notes(StartupNotes::default(), cx);
     set_fingerprint_open(false, cx);
     window::with_window(cx, |window, cx| {

@@ -39,6 +39,7 @@ use crate::error::{CoreError, command_error};
 use crate::operations::{OperationRegistry, WaitError};
 use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
+use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
 
 const EVENT_CAPACITY: usize = 4096;
@@ -172,6 +173,7 @@ struct Inner {
     settings: SettingsService,
     profiles: ProfilesService,
     engines: EnginesService,
+    sessions: SessionsService,
     env: Arc<AppEnv>,
     registry: OperationRegistry,
     shutdown: ShutdownSignal,
@@ -306,10 +308,11 @@ impl Core {
         tokio::runtime::Handle::try_current().map_err(|_| CoreError::NoRuntime)?;
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let registry = OperationRegistry::spawn(events.clone(), Arc::clone(&deps.clock))?;
+        let folders = ProfileFolders::new(deps.env.roots.profiles.clone());
         let profiles = ProfilesService::new(
             deps.store.clone(),
-            deps.clock,
-            ProfileFolders::new(deps.env.roots.profiles.clone()),
+            Arc::clone(&deps.clock),
+            folders.clone(),
             deps.index.clone(),
             deps.computer,
         );
@@ -326,9 +329,21 @@ impl Core {
         .map_err(|e| CoreError::Downloads(e.to_string()))?;
         let leftovers = packages.clone();
         tokio::task::spawn_blocking(move || leftovers.tidy());
+        let parts = Parts {
+            store: deps.store.clone(),
+            clock: deps.clock,
+            settings: deps.settings.clone(),
+            profiles: profiles.clone(),
+            folders,
+            packages: packages.clone(),
+            events: events.clone(),
+        };
+        let sessions = SessionsService::new(parts, &deps.env.roots.data);
+        sessions.find_again();
         let core = Self {
             inner: Arc::new(Inner {
                 engines: EnginesService::new(deps.store.clone(), packages),
+                sessions,
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -441,6 +456,11 @@ impl Core {
         let store = &self.inner.store;
         let profiles = &self.inner.profiles;
         let engines = &self.inner.engines;
+        let sessions = &self.inner.sessions;
+        let closed = |ids: &[_]| {
+            let closed = sessions.make_sure_closed(ids);
+            closed.map_err(|e| command_error(&e))
+        };
         match command {
             Command::SystemStatus(_) => self.system_status().await,
             Command::SystemSnapshot(_) => self.system_snapshot().await,
@@ -478,7 +498,20 @@ impl Core {
                 done(&view.map_err(|e| command_error(&CoreError::from(e)))?)
             }
             Command::AppQuit(_) => self.app_quit(caller).await,
-            Command::ProfileList(request) => answer(profiles.list(request)).await,
+            Command::ProfileList(request) => {
+                let states = sessions.list().into_iter();
+                let states = states.map(|session| (session.profile_id, session.state.run_state()));
+                answer(profiles.list(request, &states.collect())).await
+            }
+            Command::SessionList(_) => done(&sessions.list()),
+            Command::ProfileLaunch(request) => {
+                let launched = sessions.launch(request.profile_ids);
+                answer(async { launched.await.map(|()| Ack {}) }).await
+            }
+            Command::ProfileStop(request) => {
+                sessions.stop(&request.profile_ids, request.force);
+                done(&Ack {})
+            }
             Command::ProfileGet(request) => answer(store.profiles().get(request.profile_id)).await,
             Command::ProfileDataSize(request) => {
                 answer(profiles.data_size(request.profile_ids)).await
@@ -504,6 +537,7 @@ impl Core {
             }
             Command::ProfileClone(request) => self.change(profiles.duplicate(request)).await,
             Command::ProfileTrash(request) => {
+                closed(&request.profile_ids)?;
                 self.change(profiles.trash(request.profile_ids)).await
             }
             Command::ProfileRestore(request) => {
@@ -516,9 +550,11 @@ impl Core {
                 answer(profiles.fingerprint(request.profile_id)).await
             }
             Command::FingerprintRegenerate(request) => {
+                closed(&request.profile_ids)?;
                 self.change(profiles.regenerate(request.profile_ids)).await
             }
             Command::FingerprintRestore(request) => {
+                closed(&[request.profile_id])?;
                 self.change(profiles.restore_fingerprint(request)).await
             }
             Command::EngineList(_) => answer(engines.list()).await,
@@ -636,6 +672,7 @@ impl Core {
             detail: ProgressDetail::None,
         };
         self.inner.registry.progress(report(0.0)).await;
+        self.inner.sessions.wind_up().await;
         let outcome = match self.inner.store.clone().close().await {
             Ok(()) => OperationOutcome::Succeeded(json!({})),
             Err(e) => OperationOutcome::Failed(command_error(&CoreError::from(e))),

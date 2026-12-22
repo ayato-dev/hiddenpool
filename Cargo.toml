@@ -6,6 +6,7 @@ members = [
   "crates/hp-crypto",
   "crates/hp-domain",
   "crates/hp-engines",
+  "crates/hp-extensions",
   "crates/hp-fingerprint",
   "crates/hp-net",
   "crates/hp-platform",
@@ -28,6 +29,7 @@ repository = "https://github.com/OWNER/hiddenpool"
 hp-crypto = { path = "crates/hp-crypto" }
 hp-domain = { path = "crates/hp-domain" }
 hp-engines = { path = "crates/hp-engines" }
+hp-extensions = { path = "crates/hp-extensions" }
 hp-fingerprint = { path = "crates/hp-fingerprint" }
 hp-platform = { path = "crates/hp-platform" }
 hp-ipc = { path = "crates/hp-ipc" }

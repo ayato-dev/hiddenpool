@@ -24,6 +24,7 @@ use hp_platform::process::Process;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 const BERLIN: Entry = Entry {
     ip: Ipv4Addr::new(198, 51, 100, 1),
@@ -34,23 +35,32 @@ const BERLIN: Entry = Entry {
 };
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Tells what a site can see, shows that it is alive, and knocks on this computer.
+/// Tells what a site can see, shows that it is alive, and knocks on this computer. Begins to
+/// call somebody when the server says so.
 const PAGE: &str = r"<!doctype html><title>HiddenPool</title><script>
 const tell = what => fetch('/tell?' + encodeURIComponent(JSON.stringify(what))).catch(() => {});
 tell({ language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-setInterval(() => fetch('/alive', { cache: 'no-store' }).catch(() => {}), 200);
 for (const host of ['127.0.0.1', 'localhost', '[::1]', '2130706433'])
   fetch('http://' + host + ':PORT/', { mode: 'no-cors' }).catch(() => {});
-const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.test:80' }] });
-peer.createDataChannel('x');
-peer.onicecandidate = event => event.candidate && tell({ candidate: event.candidate.candidate });
-peer.createOffer().then(offer => peer.setLocalDescription(offer));
+let peer;
+const call = () => {
+  peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.test:80' }] });
+  peer.createDataChannel('x');
+  peer.onicecandidate = event => tell({ candidate: event.candidate?.candidate ?? 'no more' });
+  peer.createOffer().then(offer => peer.setLocalDescription(offer));
+};
+setInterval(async () => {
+  const answer = await fetch('/alive', { cache: 'no-store' }).then(it => it.text(), () => '');
+  if (answer === 'call' && !peer) call();
+}, 200);
 </script>";
 
 /// A server of this computer that remembers what it was asked for.
 struct Server {
     address: SocketAddr,
     asked: Arc<Mutex<Vec<String>>>,
+    /// The answer to a page that shows it is alive.
+    word: watch::Sender<&'static str>,
 }
 
 async fn server(page: String) -> Server {
@@ -58,25 +68,36 @@ async fn server(page: String) -> Server {
     let address = listener.local_addr().unwrap();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&asked);
+    let word = watch::Sender::new("");
+    let said = word.subscribe();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
-            let (page, log) = (page.clone(), Arc::clone(&log));
+            let (page, log, said) = (page.clone(), Arc::clone(&log), said.clone());
             tokio::spawn(async move {
                 let mut request = vec![0; 8192];
                 let length = stream.read(&mut request).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
                 let path = request.split(' ').nth(1).unwrap_or("?").to_owned();
+                let answer = if path == "/alive" {
+                    (*said.borrow()).to_owned()
+                } else {
+                    page
+                };
                 log.lock().unwrap().push(path);
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    page.len()
+                    answer.len()
                 );
-                let _ = stream.write_all((head + &page).as_bytes()).await;
+                let _ = stream.write_all((head + &answer).as_bytes()).await;
                 let _ = stream.shutdown().await;
             });
         }
     });
-    Server { address, asked }
+    Server {
+        address,
+        asked,
+        word,
+    }
 }
 
 impl Server {
@@ -157,7 +178,12 @@ async fn goes_only_through_its_proxy(engine: &str) {
     while site.count("/alive") == 0 {
         let state = state(&core).await;
         assert!(!matches!(state, Some(SessionState::Failed(_))), "{state:?}");
-        assert!(since.elapsed() < PATIENCE, "no page: {state:?}");
+        assert!(
+            since.elapsed() < PATIENCE,
+            "no page: {state:?}, asked for {:?}, the site heard {:?}",
+            outside.asked(),
+            site.asked.lock()
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     eprintln!("{engine}: the page is there after {:?}", since.elapsed());
@@ -171,6 +197,13 @@ async fn goes_only_through_its_proxy(engine: &str) {
     site.until_alive(10).await;
     assert_ne!(worker(&core).identity().pid, before);
 
+    // Not before the crash: a call that loses its network process makes AliasMode 159 spin for
+    // ever. It goes nowhere then, so nothing leaks, but the profile has to be opened again.
+    site.word.send_replace("call");
+    let since = Instant::now();
+    while !site.told().contains("no more") && since.elapsed() < PATIENCE {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let told = site.told();
     eprintln!("{engine}: {told}");
     eprintln!("{engine}: names asked for: {:?}", outside.asked());
@@ -178,6 +211,7 @@ async fn goes_only_through_its_proxy(engine: &str) {
         told.contains("Europe/Berlin") && told.contains("de-DE"),
         "{told}"
     );
+    assert!(told.contains("candidate"), "{told}");
     // The address this computer has in its own network; nothing is sent to find it.
     let own = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
     own.connect("198.51.100.1:9").unwrap();

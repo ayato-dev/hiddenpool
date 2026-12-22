@@ -45,7 +45,9 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
         args.extend(["-width".into(), window.width.to_string().into()]);
         args.extend(["-height".into(), window.height.to_string().into()]);
     }
-    args.extend(launch.pages().map(OsString::from));
+    // A page without a flag of its own is lost: the browser skips whatever follows a flag it
+    // does not know, and `-wait-for-browser` is only for its first process.
+    args.extend(launch.pages().flat_map(|page| ["-url".into(), page.into()]));
     Ok(SpawnSpec {
         program: launch.executable.to_path_buf(),
         args,
@@ -313,7 +315,11 @@ mod tests {
         }
         assert!(user.contains("профиль 1\\\\downloads\");\n"), "{user}");
         assert!(folder.join("downloads").is_dir());
-        assert_eq!(spec.args.last().unwrap(), "https://a.example/");
+        // Without its flag the browser would not open the page.
+        assert!(
+            spec.args
+                .ends_with(&["-url".into(), "https://a.example/".into()])
+        );
         let config = spec.env.iter().find(|(name, _)| name == "CAMOU_CONFIG_1");
         assert!(config.is_some());
         assert!(!spec.env.iter().any(|(name, _)| name == "HTTP_PROXY"));

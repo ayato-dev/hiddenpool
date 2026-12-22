@@ -47,6 +47,7 @@ tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true }
+url = { workspace = true }
 
 # The window exists on Windows only until stage 2.
 [target.'cfg(windows)'.dependencies]

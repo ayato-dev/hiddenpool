@@ -1,6 +1,6 @@
 //! A browser for the tests of sessions. It reads the arguments of `AliasMode` and behaves as
 //! the name of its profile says. With `net-worker` it is a network process, as the program
-//! itself is.
+//! itself is, with `run` it is Xray, and with `--defaults-torrc` Tor.
 #![allow(clippy::print_stderr, clippy::exit, reason = "a program for tests")]
 
 use std::fs::OpenOptions;
@@ -36,10 +36,17 @@ fn net_worker() {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("net-worker") {
+    let role = std::env::args().nth(1);
+    if role.as_deref() == Some("net-worker") {
         return net_worker();
     }
     exit_after(LIFE, 9);
+    if role.as_deref() == Some("run") {
+        return hp_net::world::pretend_xray();
+    }
+    if role.as_deref() == Some("--defaults-torrc") {
+        return hp_net::world::pretend_tor();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().find_map(|arg| arg.strip_prefix(name));
     let data = PathBuf::from(value("--user-data-dir=").unwrap_or_default());

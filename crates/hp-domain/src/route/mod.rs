@@ -1,21 +1,28 @@
 //! Ways to the network a person has saved. The interface calls all of them proxies.
 
 mod check;
+mod conf;
+mod config;
 mod list;
 mod proxy;
+pub mod tor;
+pub mod tunnel;
+pub mod xray;
 
 use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::id::RouteId;
-use crate::profile::RouteName;
+use crate::id::{RouteId, SubscriptionId};
+use crate::profile::{EngineId, RouteName};
 use crate::secret::Secret;
 use crate::text::text_key;
 
 pub use check::{CheckReport, DatagramCheck, Exit, Place};
-pub use list::{Line, LineProblem, ListedProxy, link, parse_line, parse_list};
+pub use conf::{Conf, ConfProblem, is_conf, parse_conf};
+pub use config::parse_config;
+pub use list::{Line, LineProblem, Listed, ListedProxy, link, parse_line, parse_list};
 pub use proxy::{
     Cipher, Hop, HopProblem, LONGEST_CHAIN, NetProblem, Protocol, Proxy, ProxyProblem,
 };
@@ -82,6 +89,55 @@ pub enum Way {
     Chain {
         hops: Vec<RouteId>,
     },
+    /// A VPN. Its keys are kept where the passwords are.
+    Tunnel(tunnel::Tunnel),
+    /// A server that is reached with Xray.
+    Xray(Box<xray::Server>),
+    Tor(tor::Tor),
+}
+
+impl Way {
+    /// The program of somebody else that has to be here to go this way.
+    #[must_use]
+    pub fn program(&self) -> Option<EngineId> {
+        match self {
+            Self::Xray(_) => Some(EngineId::XRAY),
+            Self::Tor(_) => Some(EngineId::TOR),
+            Self::Direct | Self::Proxy(_) | Self::Chain { .. } | Self::Tunnel(_) => None,
+        }
+    }
+}
+
+/// A way together with its secrets: what the network process needs to go it.
+#[derive(Debug)]
+pub enum FullWay {
+    /// One after another. Without any it is the straight way.
+    Proxies(Vec<Hop>),
+    Tunnel(Box<tunnel::Tunnel>, tunnel::TunnelKeys),
+    Xray(Box<xray::Server>, xray::ServerKeys),
+    /// With the bridges of the person, one a line.
+    Tor(tor::Tor, Password),
+}
+
+impl FullWay {
+    /// See [`Way::program`].
+    #[must_use]
+    pub fn program(&self) -> Option<EngineId> {
+        match self {
+            Self::Xray(..) => Some(EngineId::XRAY),
+            Self::Tor(..) => Some(EngineId::TOR),
+            Self::Proxies(_) | Self::Tunnel(..) => None,
+        }
+    }
+
+    /// Nothing for the other kinds.
+    #[must_use]
+    pub fn proxies(&self) -> &[Hop] {
+        match self {
+            Self::Proxies(hops) => hops,
+            Self::Tunnel(..) | Self::Xray(..) | Self::Tor(..) => &[],
+        }
+    }
 }
 
 /// A saved route without its secrets.
@@ -95,6 +151,12 @@ pub struct RouteCard {
     pub password: PasswordState,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The subscription it came with. It is changed there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<SubscriptionId>,
+    /// The subscription does not name it any more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_gone: bool,
     /// How many profiles outside the bin go this way.
     pub profiles: u32,
     /// `None` after a change: the old result is about another proxy.

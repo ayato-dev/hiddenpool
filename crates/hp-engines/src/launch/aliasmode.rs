@@ -171,6 +171,7 @@ mod tests {
             datagrams: false,
             exit: Some([198, 51, 100, 20].into()),
             closed_ports: vec![5, 6],
+            onion: false,
         };
         let launch = Launch {
             network: &network,

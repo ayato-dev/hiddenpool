@@ -106,7 +106,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 26] = [
+    let prefs: [(&str, Value); 27] = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -120,6 +120,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("network.proxy.allow_bypass", json!(false)),
         ("network.trr.mode", json!(5)),
         ("network.dns.disablePrefetch", json!(true)),
+        ("network.dns.blockDotOnion", json!(!network.onion)),
         // This browser cannot send HTTP/3 through a proxy.
         ("network.http.http3.enable", json!(false)),
         (

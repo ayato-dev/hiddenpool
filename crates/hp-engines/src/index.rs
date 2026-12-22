@@ -8,6 +8,8 @@ use serde::Deserialize;
 
 const SCHEMA: u32 = 1;
 const EMBEDDED: &str = include_str!("../../../index/engine-index.json");
+/// The programs of others that ways need, in the same form. What only a browser has is empty.
+pub const TOOLS: &str = include_str!("../../../index/tools-index.json");
 /// The key of the files for this computer.
 const PLATFORM: &str = "windows-x64";
 

@@ -103,19 +103,28 @@ pub async fn reach(
     allowed: fn(IpAddr) -> bool,
 ) -> Result<TcpStream, Miss> {
     let found = addresses(dialer, &target.host, allowed).await?;
+    let connect = |ip| dialer.connect((ip, target.port).into());
+    race(found, connect).await.map_err(Miss::from)
+}
+
+/// Tries the addresses one after another, each with a head start before the next one.
+pub async fn race<S, F>(found: Vec<IpAddr>, connect: impl Fn(IpAddr) -> F) -> io::Result<S>
+where
+    F: Future<Output = io::Result<S>>,
+{
     let mut rest = taking_turns(found).into_iter();
     let mut waiting = FuturesUnordered::new();
-    let mut miss = Miss::Silent;
+    let mut failure = io::Error::from(io::ErrorKind::TimedOut);
     loop {
         match rest.next() {
-            Some(address) => waiting.push(dialer.connect((address, target.port).into())),
-            None if waiting.is_empty() => return Err(miss),
+            Some(address) => waiting.push(connect(address)),
+            None if waiting.is_empty() => return Err(failure),
             None => {}
         }
         tokio::select! {
             Some(done) = waiting.next() => match done {
                 Ok(stream) => return Ok(stream),
-                Err(error) => miss = error.into(),
+                Err(error) => failure = error,
             },
             () = tokio::time::sleep(HEAD_START), if rest.len() > 0 => {}
         }

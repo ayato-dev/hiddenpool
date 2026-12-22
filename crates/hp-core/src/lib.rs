@@ -20,6 +20,8 @@ mod run_state;
 #[cfg(windows)]
 mod sessions;
 pub mod settings;
+mod subscriptions;
+mod tools;
 mod way_out;
 
 pub use app_env::{AppEnv, crash_reports};

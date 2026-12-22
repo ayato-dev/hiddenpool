@@ -9,20 +9,27 @@ mod way;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use hp_domain::RouteId;
 use hp_domain::event::CoreEvent;
-use hp_domain::route::CheckReport;
+use hp_domain::profile::EngineId;
+use hp_domain::route::{CheckReport, Proxy};
 use hp_domain::session::{LaunchProblem, NetworkState};
-use hp_ipc::worker::{CheckDepth, Holder};
+use hp_ipc::worker::{Holder, RouteCheck};
 use hp_platform::process::Identity;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::time::timeout;
+use uuid::Uuid;
 
 use crate::app_env::AppEnv;
 use crate::routes::RoutesService;
 use crate::run_state::{EntranceRecord, StateFile};
+use crate::tools::ToolsService;
 use way::{Ask, Way};
+
+const WINDS_UP_IN: Duration = Duration::from_secs(3);
 
 /// Where network processes come from and where they write.
 #[derive(Debug)]
@@ -32,6 +39,8 @@ struct Home {
     /// Keeps the channels of two copies of HiddenPool apart.
     instance: String,
     logs: PathBuf,
+    /// What Tor knows of its network, a folder for each route.
+    tor: PathBuf,
 }
 
 #[derive(Debug)]
@@ -41,6 +50,9 @@ struct Shared {
     state: Arc<StateFile>,
     events: broadcast::Sender<CoreEvent>,
     ways: Mutex<HashMap<RouteId, mpsc::UnboundedSender<Ask>>>,
+    /// The programs of others that some ways need. They come through the network themselves,
+    /// so they are told about a moment later.
+    tools: OnceLock<ToolsService>,
     /// Ports that lead to a route, whether somebody listens there now or not.
     ports: Mutex<HashSet<u16>>,
 }
@@ -79,6 +91,7 @@ impl NetworkService {
             program: env.exe.clone(),
             instance,
             logs: env.roots.logs(),
+            tor: env.roots.data.join("tor"),
         };
         let shared = Shared {
             home,
@@ -86,6 +99,7 @@ impl NetworkService {
             state,
             events,
             ways: Mutex::new(HashMap::new()),
+            tools: OnceLock::new(),
             ports: Mutex::new(HashSet::new()),
         };
         Self {
@@ -93,14 +107,43 @@ impl NetworkService {
         }
     }
 
+    /// To be called once, before the first way that needs a program.
+    pub fn use_tools(&self, tools: ToolsService) {
+        let _ = self.shared.tools.set(tools);
+    }
+
+    /// See [`RoutesService::system_proxy`].
+    pub fn system_proxy(&self) -> Option<Proxy> {
+        self.shared.routes.system_proxy()
+    }
+
+    /// Deletes what Tor remembers for routes that are not there any more. Works with the disk.
+    pub fn tidy(&self, routes: &HashSet<RouteId>) {
+        let folders = std::fs::read_dir(&self.shared.home.tor);
+        for folder in folders.into_iter().flatten().filter_map(Result::ok) {
+            let route = folder.file_name().to_string_lossy().parse::<RouteId>();
+            if route.is_ok_and(|route| !routes.contains(&route))
+                && let Err(error) = std::fs::remove_dir_all(folder.path())
+            {
+                tracing::warn!(%error, "cannot delete a folder of Tor");
+            }
+        }
+    }
+
     /// A port that leads to the route.
     pub async fn open(
         &self,
         route_id: RouteId,
+        listener_id: Uuid,
         datagrams: bool,
     ) -> Result<Entrance, LaunchProblem> {
         let (reply, answer) = oneshot::channel();
-        self.ask(route_id, Ask::Open { datagrams, reply });
+        let open = Ask::Open {
+            listener_id,
+            datagrams,
+            reply,
+        };
+        self.ask(route_id, open);
         // The way is gone only when the program ends.
         answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
     }
@@ -109,18 +152,10 @@ impl NetworkService {
     pub async fn check(
         &self,
         route_id: RouteId,
-        depth: CheckDepth,
-        now_ms: i64,
+        wanted: RouteCheck,
     ) -> Result<CheckReport, LaunchProblem> {
         let (reply, answer) = oneshot::channel();
-        self.ask(
-            route_id,
-            Ask::Check {
-                depth,
-                now_ms,
-                reply,
-            },
-        );
+        self.ask(route_id, Ask::Check { wanted, reply });
         answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
     }
 
@@ -157,7 +192,8 @@ impl NetworkService {
         for (_, way) in ways {
             let (done, ended) = oneshot::channel();
             if way.send(Ask::WindUp { done }).is_ok() {
-                let _ = ended.await;
+                // One that is still looking for its server ends by itself a little later.
+                let _ = timeout(WINDS_UP_IN, ended).await;
             }
         }
     }
@@ -179,6 +215,15 @@ impl NetworkService {
 }
 
 impl Shared {
+    /// The program at its place, for a way that needs one.
+    async fn program(&self, program: Option<EngineId>) -> Result<Option<PathBuf>, LaunchProblem> {
+        match (program, self.tools.get()) {
+            (None, _) => Ok(None),
+            (Some(program), Some(tools)) => tools.path(program).await.map(Some),
+            (Some(_), None) => Err(LaunchProblem::Internal),
+        }
+    }
+
     fn tell(&self) {
         let _ = self.events.send(CoreEvent::SessionsChanged);
     }

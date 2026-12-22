@@ -26,7 +26,7 @@ use hp_domain::command::{
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
-use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages};
+use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages, TOOLS};
 use hp_platform::keychain::Keychain;
 use hp_store::{StoreError, Vault};
 use serde::Serialize;
@@ -47,6 +47,8 @@ use crate::routes::RoutesService;
 use crate::run_state::StateFile;
 use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
+use crate::subscriptions::SubscriptionsService;
+use crate::tools::ToolsService;
 use crate::way_out::ProgramWay;
 
 const EVENT_CAPACITY: usize = 4096;
@@ -103,6 +105,9 @@ pub struct CoreDeps {
     pub computer: ReadComputer,
     pub keychain: Arc<dyn Keychain>,
     geo_source: String,
+    /// The list of the programs that ways need.
+    tools: String,
+    system_proxy: fn() -> Option<String>,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -133,6 +138,8 @@ impl CoreDeps {
             computer,
             keychain,
             geo_source: GEO_SOURCE.to_owned(),
+            tools: TOOLS.to_owned(),
+            system_proxy: hp_platform::os::system_proxy,
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
@@ -143,6 +150,23 @@ impl CoreDeps {
     #[must_use]
     pub fn with_geo_source(mut self, url: &str) -> Self {
         url.clone_into(&mut self.geo_source);
+        self
+    }
+
+    /// The programs that ways need are looked for where nobody answers, and Windows has no
+    /// proxy: a test never goes to the internet.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn alone(mut self) -> Self {
+        self.tools = self.tools.replace("https://", "http://127.0.0.1:1/");
+        self.system_proxy = || None;
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_system_proxy(mut self, read: fn() -> Option<String>) -> Self {
+        self.system_proxy = read;
         self
     }
 
@@ -189,6 +213,8 @@ pub async fn quit(bus: &dyn CommandBus, shutdown: &ShutdownSignal, caller: Calle
 }
 
 struct Inner {
+    tools: ToolsService,
+    subscriptions: SubscriptionsService,
     store: hp_store::Store,
     settings: SettingsService,
     profiles: ProfilesService,
@@ -345,7 +371,12 @@ impl Core {
         let sid = hp_platform::instance::current_user_sid()?;
         let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
         let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
-        let routes = RoutesService::new(deps.store.clone(), vault, events.clone());
+        let routes = RoutesService::new(
+            deps.store.clone(),
+            vault.clone(),
+            events.clone(),
+            deps.system_proxy,
+        );
         let network = NetworkService::new(
             &deps.env,
             instance,
@@ -365,8 +396,21 @@ impl Core {
                 let _ = news.send(CoreEvent::EnginesChanged);
             },
         );
-        let leftovers = packages.clone();
-        tokio::task::spawn_blocking(move || leftovers.tidy());
+        let news = events.clone();
+        let tools = Packages::new(
+            EngineIndex::parse(&deps.tools)?,
+            deps.env.roots.components.join("tools"),
+            deps.env.roots.data.join("downloads"),
+            Arc::new(way_out.clone()),
+            move || {
+                let _ = news.send(CoreEvent::RoutesChanged);
+            },
+        );
+        for leftovers in [packages.clone(), tools.clone()] {
+            tokio::task::spawn_blocking(move || leftovers.tidy());
+        }
+        let tools = ToolsService::new(tools);
+        network.use_tools(tools.clone());
         let news = events.clone();
         let files = GeoFiles::from_source(
             &deps.geo_source,
@@ -377,11 +421,20 @@ impl Core {
                 let _ = news.send(CoreEvent::RoutesChanged);
             },
         );
+        let subscriptions = SubscriptionsService::new(
+            deps.store.clone(),
+            vault,
+            Arc::new(way_out.clone()),
+            Arc::clone(&deps.clock),
+            events.clone(),
+        );
+        subscriptions.keep_fresh();
         let places = Places::new(files, Arc::clone(&deps.clock));
         let checks = ChecksService::new(
             deps.store.clone(),
             network.clone(),
             places.clone(),
+            tools.clone(),
             Arc::clone(&deps.clock),
             events.clone(),
         );
@@ -409,6 +462,8 @@ impl Core {
                 places,
                 routes,
                 way_out,
+                tools,
+                subscriptions,
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -426,6 +481,9 @@ impl Core {
             }),
         };
         tokio::spawn(keep_trash_tidy(Arc::downgrade(&core.inner)));
+        // What was on its way when the program ended the last time.
+        core.bring_programs();
+        core.tidy_ways();
         Ok(core)
     }
 
@@ -523,6 +581,7 @@ impl Core {
         let engines = &self.inner.engines;
         let sessions = &self.inner.sessions;
         let routes = &self.inner.routes;
+        let subscriptions = &self.inner.subscriptions;
         let closed = |ids: &[_]| {
             let closed = sessions.make_sure_closed(ids);
             closed.map_err(|e| command_error(&e))
@@ -625,7 +684,8 @@ impl Core {
             }
             Command::RouteList(_) => {
                 let (checks, places) = (&self.inner.checks, &self.inner.places);
-                answer(routes.list(checks.running(), places.state())).await
+                let programs = self.inner.tools.list().await;
+                answer(routes.list(checks.running(), places.state(), programs)).await
             }
             Command::RouteCheck(request) => {
                 self.inner.checks.begin(request.route_ids);
@@ -633,8 +693,16 @@ impl Core {
             }
             Command::RouteGet(request) => answer(store.routes().get(request.route_id)).await,
             Command::RouteLink(request) => answer(routes.link(request)).await,
-            Command::RouteCreate(request) => self.change_routes(routes.create(request)).await,
-            Command::RouteImport(request) => self.change_routes(routes.import(request)).await,
+            Command::RouteCreate(request) => {
+                let created = self.change_routes(routes.create(request)).await;
+                self.bring_programs();
+                created
+            }
+            Command::RouteImport(request) => {
+                let imported = self.change_routes(routes.import(request)).await;
+                self.bring_programs();
+                imported
+            }
             Command::RouteUpdate(request) => {
                 let id = request.route_id;
                 let updated = async {
@@ -674,6 +742,21 @@ impl Core {
                     })
                 };
                 self.change(before).await
+            }
+            Command::SubscriptionList(_) => answer(subscriptions.list()).await,
+            Command::SubscriptionAdd(request) => {
+                let added = self.change_routes(subscriptions.add(request)).await;
+                self.bring_programs();
+                added
+            }
+            Command::SubscriptionRefresh(request) => {
+                subscriptions.refresh(request.subscription_ids);
+                done(&Ack {})
+            }
+            Command::SubscriptionDelete(request) => {
+                let deleted = subscriptions.delete(request.subscription_id);
+                let deleted = async { deleted.await.map(|()| Ack {}) };
+                self.change_routes(deleted).await
             }
             Command::VaultReset(_) => {
                 let reset = async { routes.forget_passwords().await.map(|()| Ack {}) };
@@ -750,6 +833,30 @@ impl Core {
     fn publish_profiles(&self) {
         self.publish(CoreEvent::ProfilesChanged {
             revision: self.inner.profiles.bump(),
+        });
+    }
+
+    fn tidy_ways(&self) {
+        let (store, network) = (self.inner.store.clone(), self.inner.network.clone());
+        tokio::spawn(async move {
+            if let Ok(cards) = store.routes().list().await {
+                let routes = cards.iter().map(|card| card.id).collect();
+                let tidied = tokio::task::spawn_blocking(move || network.tidy(&routes)).await;
+                if let Err(error) = tidied {
+                    tracing::warn!(%error, "the folders of Tor are not tidied");
+                }
+            }
+        });
+    }
+
+    /// Brings what the saved ways need, in the background.
+    fn bring_programs(&self) {
+        let (store, tools) = (self.inner.store.clone(), self.inner.tools.clone());
+        tokio::spawn(async move {
+            match store.routes().list().await {
+                Ok(cards) => tools.bring_for(&cards).await,
+                Err(error) => tracing::warn!(%error, "nobody knows what the ways need"),
+            }
         });
     }
 

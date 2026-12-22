@@ -5,9 +5,11 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use hp_domain::profile::RouteName;
+use hp_domain::route::tunnel::TunnelKeys;
+use hp_domain::route::xray::ServerKeys;
 use hp_domain::route::{
-    CheckReport, Hop, LONGEST_CHAIN, Password, PasswordState, Protocol, Proxy, RouteCard, Way,
-    free_name,
+    CheckReport, FullWay, Hop, LONGEST_CHAIN, Listed, Password, PasswordState, Protocol, RouteCard,
+    Way, free_name,
 };
 use hp_domain::{RouteId, Secret};
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -27,7 +29,7 @@ const SELECT: &str = "SELECT id, name, kind, params, has_password, created_at, u
      (SELECT json_group_array(hop_id) FROM (SELECT hop_id FROM route_hop \
       WHERE chain_id = route.id ORDER BY position)), \
      (SELECT report FROM route_check WHERE route_id = route.id \
-      ORDER BY checked_at DESC, id DESC LIMIT 1) \
+      ORDER BY checked_at DESC, id DESC LIMIT 1), subscription_id, is_gone \
      FROM route";
 
 fn to_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
@@ -46,6 +48,9 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
         "chain" => Way::Chain {
             hops: serde_json::from_str(&row.get::<_, String>(9)?)?,
         },
+        "tunnel" => Way::Tunnel(serde_json::from_str(&params)?),
+        "xray" => Way::Xray(serde_json::from_str(&params)?),
+        "tor" => Way::Tor(serde_json::from_str(&params)?),
         other => return Err(bad_row(format!("unknown kind {other}"))),
     };
     let password = match (row.get(4)?, row.get(8)?) {
@@ -65,10 +70,16 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
             .get::<_, Option<String>>(10)?
             .map(|report| serde_json::from_str(&report))
             .transpose()?,
+        subscription: row
+            .get::<_, Option<String>>(11)?
+            .map(|id| id.parse())
+            .transpose()
+            .map_err(bad_row)?,
+        is_gone: row.get(12)?,
     })
 }
 
-fn changed(routes: impl IntoIterator<Item = RouteId>) -> Vec<Change> {
+pub(super) fn changed(routes: impl IntoIterator<Item = RouteId>) -> Vec<Change> {
     vec![Change {
         table: TABLE,
         ids: routes.into_iter().map(|id| id.to_string()).collect(),
@@ -91,12 +102,25 @@ fn password_of(id: &str) -> Place<'_> {
 
 /// The same for the same server with the same login and password, whatever the protocol: a
 /// list without protocols must find what a check has already told apart.
-fn mark(proxy: &Proxy, password: &str, key: Option<&VaultKey>) -> Option<String> {
-    let kind = match &proxy.protocol {
-        Protocol::Shadowsocks { cipher } => cipher.name(),
-        _ => "proxy",
+fn mark(way: &Way, password: &str, key: Option<&VaultKey>) -> Option<String> {
+    let known = match way {
+        Way::Proxy(proxy) => {
+            let kind = match &proxy.protocol {
+                Protocol::Shadowsocks { cipher } => cipher.name(),
+                _ => "proxy",
+            };
+            format!("{kind} {} {}", proxy.address(), proxy.login)
+        }
+        Way::Tunnel(tunnel) => {
+            let servers = tunnel.peers.iter();
+            let servers =
+                servers.map(|peer| format!("{} {}:{}", peer.public_key, peer.host, peer.port));
+            format!("tunnel {}", servers.collect::<Vec<_>>().join(" "))
+        }
+        // Behind one address there may be several servers, told apart by any of the settings.
+        Way::Xray(server) => format!("xray {}", serde_json::to_string(server).ok()?),
+        Way::Direct | Way::Chain { .. } | Way::Tor(_) => return None,
     };
-    let known = format!("{kind} {} {}", proxy.address(), proxy.login);
     if password.is_empty() {
         return Some(known);
     }
@@ -145,6 +169,9 @@ fn write_row(conn: &Connection, row: &NewRow<'_>, now: i64) -> Result<(), StoreE
         Way::Direct => return Err(StoreError::RouteIsBuiltIn),
         Way::Proxy(proxy) => ("proxy", serde_json::to_string(proxy)?),
         Way::Chain { .. } => ("chain", "{}".to_owned()),
+        Way::Tunnel(tunnel) => ("tunnel", serde_json::to_string(tunnel)?),
+        Way::Xray(server) => ("xray", serde_json::to_string(server)?),
+        Way::Tor(tor) => ("tor", serde_json::to_string(tor)?),
     };
     let id = row.id.to_string();
     conn.prepare_cached(
@@ -227,43 +254,12 @@ impl RoutesRepo {
         let now = self.store.now_ms();
         self.store
             .write_bulk(move |conn| {
-                let mut taken = names(conn)?;
-                let mut added = Vec::new();
-                for route in routes {
-                    let id = RouteId::new();
-                    let (name, is_typed) = match route.name {
-                        Some(name) => (name, exact),
-                        None => (own_name(&route.way)?, false),
-                    };
-                    let name = if is_typed {
-                        check_name(conn, id, &name)?;
-                        name
-                    } else {
-                        free_name(&name, |key| taken.contains(key))
-                    };
-                    taken.insert(name.key());
-                    check_way(conn, id, &route.way)?;
-                    let mark = match &route.way {
-                        Way::Proxy(proxy) => mark(proxy, route.password.expose(), key.as_deref()),
-                        _ => None,
-                    };
-                    let row = NewRow {
-                        id,
-                        name: &name,
-                        way: &route.way,
-                        has_password: !route.password.is_empty(),
-                        mark,
-                    };
-                    write_row(conn, &row, now)?;
-                    if !route.password.is_empty() {
-                        let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
-                        let id = id.to_string();
-                        key.put(conn, password_of(&id), route.password.expose(), now)?;
-                    }
-                    added.push(get(conn, id)?);
-                }
-                let changes = changed(added.iter().map(|card| card.id));
-                Ok((added, changes))
+                let ids = insert(conn, routes, key.as_deref(), exact, now)?;
+                let added: Vec<_> = ids
+                    .iter()
+                    .map(|id| get(conn, *id))
+                    .collect::<Result<_, _>>()?;
+                Ok((added, changed(ids)))
             })
             .await
     }
@@ -299,16 +295,14 @@ impl RoutesRepo {
                     }
                     None => before.password != PasswordState::None,
                 };
-                let mark = match &way {
-                    Way::Proxy(proxy) if has_password => {
-                        let kept = match key.as_deref() {
-                            Some(key) => key.take(conn, password_of(&text))?,
-                            None => None,
-                        };
-                        kept.and_then(|kept| mark(proxy, kept.expose(), key.as_deref()))
-                    }
-                    Way::Proxy(proxy) => mark(proxy, "", None),
-                    _ => None,
+                let mark = if has_password {
+                    let kept = match key.as_deref() {
+                        Some(key) => key.take(conn, password_of(&text))?,
+                        None => None,
+                    };
+                    kept.and_then(|kept| mark(&way, kept.expose(), key.as_deref()))
+                } else {
+                    mark(&way, "", None)
                 };
                 let row = NewRow {
                     id,
@@ -320,6 +314,11 @@ impl RoutesRepo {
                 write_row(conn, &row, now)?;
                 if edit.password.is_some() || is_another {
                     forget_checks(conn, id)?;
+                    // What a person has changed is not for the subscription to change back.
+                    conn.execute(
+                        "UPDATE route SET subscription_id = NULL, is_gone = 0 WHERE id = ?1",
+                        [&text],
+                    )?;
                 }
                 Ok((get(conn, id)?, changed([id])))
             })
@@ -405,53 +404,69 @@ impl RoutesRepo {
                 }
                 // Chains first: they hold on to their proxies.
                 let mut removed = 0;
-                for kind in ["chain", "proxy"] {
-                    let sql = format!("DELETE FROM route WHERE id IN {in_list} AND kind = ?2");
-                    removed += conn.execute(&sql, (&list, kind))?;
+                for which in ["kind = 'chain'", "kind <> 'direct'"] {
+                    let sql = format!("DELETE FROM route WHERE id IN {in_list} AND {which}");
+                    removed += conn.execute(&sql, [&list])?;
                 }
                 Ok((removed, changed(ids)))
             })
             .await
     }
 
-    /// The proxies of a route with their passwords, in their order. Empty for the direct way.
-    pub async fn hops(
+    /// A route with its secrets.
+    pub async fn full_way(
         &self,
         id: RouteId,
         key: Option<Arc<VaultKey>>,
-    ) -> Result<Vec<Hop>, StoreError> {
+    ) -> Result<FullWay, StoreError> {
         self.store
             .read(move |conn| {
-                let ids = match get(conn, id)?.way {
+                let password = |card: &RouteCard| match card.password {
+                    PasswordState::None => Ok(Secret::new(String::new())),
+                    PasswordState::Lost => Err(StoreError::PasswordLost(card.id)),
+                    PasswordState::Set => {
+                        let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
+                        let kept = key.take(conn, password_of(&card.id.to_string()))?;
+                        kept.ok_or(StoreError::PasswordLost(card.id))
+                    }
+                };
+                let card = get(conn, id)?;
+                let ids = match card.way {
                     Way::Direct => Vec::new(),
                     Way::Proxy(_) => vec![id],
                     Way::Chain { hops } => hops,
+                    Way::Tunnel(ref tunnel) => {
+                        let keys = TunnelKeys::read(password(&card)?.expose(), tunnel.peers.len());
+                        let keys = keys.map_err(|_| StoreError::PasswordLost(id))?;
+                        return Ok(FullWay::Tunnel(Box::new(tunnel.clone()), keys));
+                    }
+                    Way::Xray(ref server) => {
+                        let keys = ServerKeys::read(password(&card)?.expose());
+                        return Ok(FullWay::Xray(server.clone(), keys));
+                    }
+                    Way::Tor(ref tor) => {
+                        let bridges = Password::new(password(&card)?.expose().clone());
+                        return Ok(FullWay::Tor(tor.clone(), bridges));
+                    }
                 };
                 let hop = |id: &RouteId| {
                     let card = get(conn, *id)?;
+                    let password = password(&card)?;
                     let Way::Proxy(proxy) = card.way else {
                         return Err(StoreError::BadChain);
                     };
-                    let password = match card.password {
-                        PasswordState::None => Secret::new(String::new()),
-                        PasswordState::Lost => return Err(StoreError::PasswordLost(*id)),
-                        PasswordState::Set => {
-                            let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
-                            let kept = key.take(conn, password_of(&id.to_string()))?;
-                            kept.ok_or(StoreError::PasswordLost(*id))?
-                        }
-                    };
                     Ok(Hop { proxy, password })
                 };
-                ids.iter().map(hop).collect()
+                let hops = ids.iter().map(hop).collect::<Result<_, StoreError>>()?;
+                Ok(FullWay::Proxies(hops))
             })
             .await
     }
 
-    /// Which of these proxies are saved already, by their place in the list.
+    /// Which of these are saved already, by their place in the list.
     pub async fn known(
         &self,
-        proxies: Vec<(Proxy, Password)>,
+        ways: Vec<(Way, Password)>,
         key: Option<Arc<VaultKey>>,
     ) -> Result<HashMap<usize, RouteId>, StoreError> {
         self.store
@@ -459,8 +474,8 @@ impl RoutesRepo {
                 let sql = "SELECT id FROM route WHERE mark = ?1 LIMIT 1";
                 let mut statement = conn.prepare_cached(sql)?;
                 let mut known = HashMap::new();
-                for (index, (proxy, password)) in proxies.iter().enumerate() {
-                    let Some(mark) = mark(proxy, password.expose(), key.as_deref()) else {
+                for (index, (way, password)) in ways.iter().enumerate() {
+                    let Some(mark) = mark(way, password.expose(), key.as_deref()) else {
                         continue;
                     };
                     let id = statement.query_row([mark], |row| row.get::<_, String>(0));
@@ -472,6 +487,127 @@ impl RoutesRepo {
             })
             .await
     }
+}
+
+/// See [`RoutesRepo::add`].
+pub(super) fn insert(
+    conn: &Connection,
+    routes: Vec<NewRoute>,
+    key: Option<&VaultKey>,
+    exact: bool,
+    now: i64,
+) -> Result<Vec<RouteId>, StoreError> {
+    let mut taken = names(conn)?;
+    let mut added = Vec::new();
+    for route in routes {
+        let id = RouteId::new();
+        let (name, is_typed) = match route.name {
+            Some(name) => (name, exact),
+            None => (own_name(&route.way)?, false),
+        };
+        let name = if is_typed {
+            check_name(conn, id, &name)?;
+            name
+        } else {
+            free_name(&name, |key| taken.contains(key))
+        };
+        taken.insert(name.key());
+        check_way(conn, id, &route.way)?;
+        let row = NewRow {
+            id,
+            name: &name,
+            way: &route.way,
+            has_password: !route.password.is_empty(),
+            mark: mark(&route.way, route.password.expose(), key),
+        };
+        write_row(conn, &row, now)?;
+        if !route.password.is_empty() {
+            let key = key.ok_or(StoreError::VaultKeyMissing)?;
+            key.put(
+                conn,
+                password_of(&id.to_string()),
+                route.password.expose(),
+                now,
+            )?;
+        }
+        added.push(id);
+    }
+    Ok(added)
+}
+
+/// A route of a subscription, as far as it is needed to find it in the next answer.
+pub(super) struct Kept {
+    pub id: RouteId,
+    pub name: RouteName,
+    pub server: String,
+}
+
+/// Which server a way leads to, whatever its settings are. Never written down: it has the
+/// secret in it.
+pub(super) fn server_of(way: &Way, password: &str) -> String {
+    let server = match way {
+        Way::Proxy(proxy) => format!("{} {}", proxy.address(), proxy.login),
+        Way::Xray(server) => {
+            let speech = std::mem::discriminant(&server.speech);
+            format!("{speech:?} {}", server.address())
+        }
+        Way::Tunnel(tunnel) => {
+            let peers = tunnel.peers.iter().map(|peer| peer.public_key.to_string());
+            peers.collect::<Vec<_>>().join(" ")
+        }
+        Way::Direct | Way::Chain { .. } | Way::Tor(_) => String::new(),
+    };
+    format!("{server}\n{password}")
+}
+
+pub(super) fn of_subscription(
+    conn: &Connection,
+    id: &str,
+    key: &VaultKey,
+) -> Result<Vec<Kept>, StoreError> {
+    let mut statement = conn.prepare_cached(&format!("{SELECT} WHERE subscription_id = ?1"))?;
+    let cards = statement.query_and_then([id], card)?;
+    let cards = cards.collect::<Result<Vec<_>, _>>()?;
+    let kept = cards.into_iter().map(|card| {
+        // A lost password makes it another server, and the new one comes with its own.
+        let password = key.take(conn, password_of(&card.id.to_string())).ok();
+        let password = password
+            .flatten()
+            .map_or_default(|kept| kept.expose().clone());
+        Kept {
+            id: card.id,
+            server: server_of(&card.way, &password),
+            name: card.name,
+        }
+    });
+    Ok(kept.collect())
+}
+
+/// The same server with the settings it has now. It keeps the name the person knows.
+pub(super) fn replace(
+    conn: &Connection,
+    id: RouteId,
+    new: &Listed,
+    key: &VaultKey,
+    now: i64,
+) -> Result<(), StoreError> {
+    let before = get(conn, id)?;
+    if before.is_gone {
+        conn.prepare_cached("UPDATE route SET is_gone = 0 WHERE id = ?1")?
+            .execute([id.to_string()])?;
+    }
+    if before.way == new.way {
+        return Ok(());
+    }
+    let row = NewRow {
+        id,
+        name: &before.name,
+        way: &new.way,
+        has_password: !new.password.is_empty(),
+        mark: mark(&new.way, new.password.expose(), Some(key)),
+    };
+    write_row(conn, &row, now)?;
+    forget_checks(conn, id)
 }
 
 /// The checks of a route, and of the chains it is a part of, tell nothing any more.
@@ -494,11 +630,18 @@ fn names(conn: &Connection) -> Result<HashSet<String>, StoreError> {
     Ok(names.collect::<Result<_, _>>()?)
 }
 
-/// `host:port`; a chain has to be named by the person.
+/// The address; a chain has to be named by the person.
 fn own_name(way: &Way) -> Result<RouteName, StoreError> {
-    let Way::Proxy(proxy) = way else {
-        return Err(StoreError::BadChain);
+    let address = match way {
+        Way::Proxy(proxy) => proxy.address(),
+        Way::Tunnel(tunnel) => {
+            let first = tunnel.peers.first();
+            first.map_or_default(|peer| peer.host.to_string())
+        }
+        Way::Xray(server) => server.address(),
+        Way::Tor(_) => "Tor".to_owned(),
+        Way::Direct | Way::Chain { .. } => return Err(StoreError::BadChain),
     };
-    let short: String = proxy.address().chars().take(RouteName::MAX_CHARS).collect();
+    let short: String = address.chars().take(RouteName::MAX_CHARS).collect();
     RouteName::new(&short).map_err(bad_row)
 }

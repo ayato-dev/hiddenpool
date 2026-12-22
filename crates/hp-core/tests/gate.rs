@@ -9,17 +9,18 @@ mod common;
 
 use std::net::Ipv4Addr;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
-use common::{TestCore, put_base, test_core, ui_env};
+use common::{TestCore, core_with_system_proxy, put_base, test_core, ui_env};
 use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
 use hp_domain::route::NetProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
-use hp_engines::Packages;
+use hp_engines::{EngineIndex, Packages, TOOLS};
 use hp_fingerprint::sample::Entry;
-use hp_net::world::{Kind, Outside, page_with, proxy};
+use hp_net::world::{Kind, Outside, page_with, proxy, vpn};
 use serde_json::{Value, json};
 
 const CHICAGO: Entry = Entry {
@@ -58,7 +59,10 @@ struct Shop {
 
 /// A profile that goes online through a proxy of an unknown kind in the world `outside`.
 async fn shop() -> Shop {
-    let core = test_core().await;
+    shop_in(test_core().await).await
+}
+
+async fn shop_in(core: TestCore) -> Shop {
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
     let engines = core.dir.path().join("engines");
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
@@ -86,7 +90,10 @@ impl Shop {
         for _ in 0..1500 {
             let sessions = ask(&self.core, "session_list", json!({})).await;
             let sessions: Vec<Session> = serde_json::from_value(sessions).unwrap();
-            match sessions.first().map(|session| session.state.clone()) {
+            let own = sessions
+                .iter()
+                .find(|session| json!(session.profile_id) == self.profile);
+            match own.map(|session| session.state.clone()) {
                 Some(SessionState::Queued | SessionState::Starting) | None => {}
                 Some(state) => return state,
             }
@@ -373,4 +380,225 @@ async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
         "{args}"
     );
     assert!(!args.contains("--fingerprint-webrtc-ip"), "{args}");
+}
+
+/// Puts the stand-in for a program where the real one would be.
+fn put_program(shop: &Shop, program: &EngineId) {
+    let index = EngineIndex::parse(TOOLS).unwrap();
+    let version = &index.recommended(program).unwrap().version;
+    let tools = shop.core.dir.path().join("tools");
+    let stand_in = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+    Packages::pretend_installed(&tools, program, version, stand_in).unwrap();
+}
+
+/// Each profile in Tor comes out elsewhere, and its fingerprint is of that very place.
+#[tokio::test(flavor = "multi_thread")]
+async fn profiles_in_tor_have_places_of_their_own() {
+    const PRINT: &str = "2B280B23E1107BB62ABFC40DDCC8824814F80A72";
+    let mut shop = shop().await;
+    put_program(&shop, &EngineId::TOR);
+    let mut bridges = String::new();
+    for entry in [CHICAGO, TOKYO] {
+        let exit = Outside::default();
+        exit.exits_at(entry.ip).await;
+        let exit = proxy(&exit, Kind::Socks5, "", "").await;
+        bridges += &[&exit.to_string(), " ", PRINT, "\n"].concat();
+    }
+    let tor = json!({ "kind": "tor", "bridges": "own" });
+    let refused = shop.core.dispatch(ui_env("route_create", tor)).await;
+    assert!(
+        format!("{refused:?}").contains("tor_no_bridges"),
+        "{refused:?}"
+    );
+    let tor = json!({ "kind": "tor", "bridges": "own", "password": bridges });
+    let tor = ask(&shop.core, "route_create", tor).await;
+    assert_eq!(
+        (&tor["name"], &tor["password"]),
+        (&json!("Tor"), &json!("set"))
+    );
+
+    let second = json!({ "name": "Second", "engine": "aliasmode", "route_ids": [tor["id"]] });
+    let second = ask(&shop.core, "profile_create", second).await["profiles"][0]["id"].take();
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": tor["id"] } });
+    ask(&shop.core, "profile_update", patch).await;
+    let zone = |shop: &Shop| {
+        let args = shop.args().unwrap();
+        let zone = args
+            .lines()
+            .find_map(|arg| arg.strip_prefix("--fingerprint-timezone="));
+        zone.unwrap().to_owned()
+    };
+    shop.runs("fail").await;
+    assert_eq!(zone(&shop), "America/Chicago");
+    let first = std::mem::replace(&mut shop.profile, second);
+    shop.runs("fail").await;
+    assert_eq!(zone(&shop), "Asia/Tokyo");
+
+    // The next time it is somebody else, and nobody asks whether that is fine.
+    for profile in [shop.profile.clone(), first] {
+        let stop = json!({ "profile_ids": [profile], "force": true });
+        ask(&shop.core, "profile_stop", stop).await;
+    }
+    shop.close().await;
+    shop.runs("fail").await;
+    shop.close().await;
+}
+
+/// Nobody gives the program that speaks to the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_its_program_a_vpn_does_not_open_a_profile() {
+    let shop = shop().await;
+    let key = json!({ "text": "trojan://a@127.0.0.1:9" });
+    let route = ask(&shop.core, "route_import", key).await["lines"][0]["route_id"].take();
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": route } });
+    ask(&shop.core, "profile_update", patch).await;
+    let problem = shop.fails("fail").await;
+    assert!(
+        matches!(problem, LaunchProblem::NoProgram { .. }),
+        "{problem:?}"
+    );
+    let programs = ask(&shop.core, "route_list", json!({})).await["programs"].take();
+    assert_eq!(programs[0]["engine"], "xray");
+    assert_ne!(programs[0]["state"], "installed");
+    assert_eq!(shop.args(), None, "the browser was started");
+}
+
+/// A key of a VPN that is spoken to by Xray.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_goes_through_a_server_of_xray() {
+    const ID: &str = "0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f";
+    let shop = shop().await;
+    let abroad = Outside::default();
+    abroad.exits_at(TOKYO.ip).await;
+    let server = proxy(&abroad, Kind::Socks5, "", "").await;
+    let link = format!("vless://{ID}@{server}?security=tls&sni=www.example.com#Tokyo");
+    put_program(&shop, &EngineId::XRAY);
+    let key = json!({ "text": link });
+    let added = ask(&shop.core, "route_import", key.clone()).await["lines"][0].take();
+    assert_eq!(
+        (&added["result"], &added["kind"]),
+        (&json!("new"), &json!("xray"))
+    );
+    assert_eq!(
+        (&added["protocol"], &added["name"]),
+        (&json!("vless"), &json!("Tokyo"))
+    );
+    assert!(!added.to_string().contains(ID), "the key is shown");
+    let route = &added["route_id"];
+    let again = ask(&shop.core, "route_import", key).await["lines"][0].take();
+    assert_eq!(again["result"], "known");
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": route } });
+    ask(&shop.core, "profile_update", patch).await;
+
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    for wanted in [
+        "--fingerprint-timezone=Asia/Tokyo",
+        "--fingerprint-webrtc-ip=198.51.100.2",
+    ] {
+        assert!(
+            args.lines().any(|arg| arg == wanted),
+            "no {wanted} in {args}"
+        );
+    }
+    // Neither the port of the profile nor that of Xray can be noticed by a page.
+    let closed = args
+        .lines()
+        .find_map(|arg| arg.strip_prefix("--aliasmode-closed-loopback-ports="));
+    assert_eq!(closed.unwrap().split(',').count(), 2, "{args}");
+    shop.close().await;
+
+    let whole = json!({ "route_id": route, "with_password": true });
+    let link = ask(&shop.core, "route_link", whole).await["link"].take();
+    assert!(
+        link.as_str()
+            .unwrap()
+            .starts_with(&format!("vless://{ID}@{server}?")),
+        "{link}"
+    );
+    let renamed = json!({ "route_id": route, "name": "Japan" });
+    assert_eq!(
+        ask(&shop.core, "route_update", renamed).await["name"],
+        "Japan"
+    );
+    let gone = json!({ "route_ids": [route], "reassign_to": shop.route });
+    assert_eq!(ask(&shop.core, "route_delete", gone).await["count"], 1);
+}
+
+/// The file of a VPN as a provider gives it, and a profile that goes online with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_goes_through_the_vpn_of_a_file() {
+    let shop = shop().await;
+    let abroad = Outside::default();
+    abroad.exits_at(TOKYO.ip).await;
+    let vpn = vpn(&abroad, None).await;
+    let file = json!({ "text": vpn.conf(), "name_prefix": "wg-tokyo" });
+    let added = ask(&shop.core, "route_import", file.clone()).await["lines"][0].take();
+    assert_eq!(
+        (&added["result"], &added["kind"]),
+        (&json!("new"), &json!("tunnel"))
+    );
+    let route = &added["route_id"];
+    let card = ask(&shop.core, "route_get", json!({ "route_id": route })).await;
+    assert_eq!(
+        (&card["name"], &card["password"]),
+        (&json!("wg-tokyo"), &json!("set"))
+    );
+    let text = card.to_string();
+    let private = vpn
+        .conf()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .replace("PrivateKey = ", "");
+    assert!(!text.contains(&private), "a key is shown");
+    let again = ask(&shop.core, "route_import", file).await["lines"][0].take();
+    assert_eq!(again["result"], "known");
+
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": route } });
+    ask(&shop.core, "profile_update", patch).await;
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    for wanted in [
+        "--fingerprint-timezone=Asia/Tokyo",
+        "--fingerprint-webrtc-ip=198.51.100.2",
+    ] {
+        assert!(
+            args.lines().any(|arg| arg == wanted),
+            "no {wanted} in {args}"
+        );
+    }
+    shop.close().await;
+
+    let wrong = json!({ "text": vpn.conf().replace("Endpoint", "Ende") });
+    let refused = ask(&shop.core, "route_import", wrong).await["lines"][0].take();
+    assert_eq!(
+        (&refused["result"], &refused["key"]),
+        (&json!("bad_file"), &json!("Endpoint"))
+    );
+}
+
+/// Some VPN programs only set the proxy of Windows. A profile without a proxy of its own goes
+/// where every other browser goes, and takes the place it comes out at.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_proxy_a_profile_follows_the_proxy_of_windows() {
+    static WINDOWS: Mutex<Option<String>> = Mutex::new(None);
+    let shop = shop_in(core_with_system_proxy(|| WINDOWS.lock().unwrap().clone()).await).await;
+    let direct = json!({ "profile_id": shop.profile, "patch": { "route_id": RouteId::DIRECT,
+        "skip_direct_prompt": true } });
+    ask(&shop.core, "profile_update", direct).await;
+    for (entry, zone) in [(CHICAGO, "America/Chicago"), (TOKYO, "Asia/Tokyo")] {
+        let abroad = Outside::default();
+        abroad.exits_at(entry.ip).await;
+        let clash = proxy(&abroad, Kind::Http, "", "").await;
+        *WINDOWS.lock().unwrap() = Some(clash.to_string());
+        shop.runs("align").await;
+        let args = shop.args().unwrap();
+        let wanted = format!("--fingerprint-timezone={zone}");
+        assert!(
+            args.lines().any(|arg| arg == wanted),
+            "no {wanted} in {args}"
+        );
+        shop.close().await;
+    }
 }

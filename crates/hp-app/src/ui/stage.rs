@@ -4,10 +4,11 @@
 use std::path::Path;
 
 use gpui_kit::component::{Root, WindowExt as _};
-use gpui_kit::{App, Keystroke, Task, Window, px, size};
+use gpui_kit::{App, Context, Keystroke, Task, Window, px, size};
 use hp_domain::ProfileId;
 use hp_domain::settings::{Language, Theme};
 
+use super::proxies::ProxiesScreen;
 use super::section::Section;
 use super::settings_screen::{Part, show_part};
 use super::shell::Shell;
@@ -30,6 +31,11 @@ pub enum Scene {
     ProxyChain,
     ProxyAdd,
     ProxyPick,
+    Servers,
+    ServerDetails,
+    TorDetails,
+    Subscriptions,
+    SubscriptionAdd,
     DirectQuestion,
     PlaceQuestion,
     PurgeQuestion,
@@ -61,6 +67,11 @@ impl Scene {
             Self::ProxyChain,
             Self::ProxyAdd,
             Self::ProxyPick,
+            Self::Servers,
+            Self::ServerDetails,
+            Self::TorDetails,
+            Self::Subscriptions,
+            Self::SubscriptionAdd,
             Self::DirectQuestion,
             Self::PlaceQuestion,
             Self::PurgeQuestion,
@@ -113,7 +124,12 @@ pub fn show(scene: Scene, cx: &mut App) {
         | Scene::ProxiesChosen
         | Scene::ProxyDetails
         | Scene::ProxyChain
-        | Scene::ProxyAdd => Section::Routes,
+        | Scene::ProxyAdd
+        | Scene::Servers
+        | Scene::ServerDetails
+        | Scene::TorDetails
+        | Scene::Subscriptions
+        | Scene::SubscriptionAdd => Section::Routes,
         _ => Section::Profiles,
     };
     Ui::global(cx).section.clone().update(cx, |open, cx| {
@@ -132,25 +148,48 @@ pub fn show(scene: Scene, cx: &mut App) {
         window::tell_error(&i18n::text("notice.crashed", cx), cx);
     }
     let proxies = Ui::global(cx).proxies.clone();
-    proxies.update(cx, super::proxies::ProxiesStore::pretend);
-    window::with_window(cx, |window, cx| match scene {
+    let has_servers = matches!(
+        scene,
+        Scene::Servers | Scene::ServerDetails | Scene::TorDetails | Scene::Subscriptions
+    );
+    proxies.update(cx, |proxies, cx| {
+        proxies.pretend(cx);
+        if has_servers {
+            proxies.pretend_servers(cx);
+        }
+    });
+    // The page takes in what has been pretended first.
+    cx.defer(move |cx| {
+        window::with_window(cx, |window, cx| act(scene, window, cx));
+    });
+}
+
+/// What a person would do to get there.
+fn act(scene: Scene, window: &mut Window, cx: &mut App) {
+    match scene {
         Scene::EnginesAtWork => super::engines::pretend(cx),
         Scene::Profiles
         | Scene::Proxies
+        | Scene::Servers
         | Scene::Engines
         | Scene::Empty
         | Scene::Settings(_)
         | Scene::Problems => {}
-        Scene::ProxyChain => press(&["end", "enter"], window, cx),
+        Scene::ProxyChain | Scene::TorDetails => press(&["end", "enter"], window, cx),
         Scene::ProxyAdd => {
             let pasted = "198.51.100.40:1080:alice:s3cret\n203.0.113.9:80:192.0.2.7:90\n\
                 socks5://alice:s3cret@198.51.100.41:1080\nне прокси\n198.51.100.42:99999\n";
-            let shell = Root::read(window, cx).view().clone().downcast::<Shell>();
-            if let Ok(shell) = shell {
-                let screen = shell.read(cx).proxies().clone();
-                screen.update(cx, |screen, cx| screen.pretend_paste(pasted, window, cx));
-            }
+            on_proxies(window, cx, |screen, window, cx| {
+                screen.pretend_paste(pasted, window, cx);
+            });
         }
+        Scene::ServerDetails => press(&["home", "enter"], window, cx),
+        Scene::Subscriptions => {
+            on_proxies(window, cx, |screen, _, cx| screen.show_subscriptions(cx));
+        }
+        Scene::SubscriptionAdd => on_proxies(window, cx, |screen, window, cx| {
+            screen.pretend_paste("https://sub.example.net/s/4f1c", window, cx);
+        }),
         Scene::ProxyPick => super::proxies::pick::open(None, |_, _, _| {}, window, cx),
         Scene::DirectQuestion | Scene::PlaceQuestion => {
             let profiles = Ui::global(cx).profiles.clone();
@@ -187,7 +226,19 @@ pub fn show(scene: Scene, cx: &mut App) {
         Scene::Palette => palette::show(window, cx),
         Scene::Shortcuts => shortcuts::show(window, cx),
         Scene::CloseQuestion => close_question::ask(window, cx),
-    });
+    }
+}
+
+fn on_proxies(
+    window: &mut Window,
+    cx: &mut App,
+    act: impl FnOnce(&mut ProxiesScreen, &mut Window, &mut Context<ProxiesScreen>),
+) {
+    let shell = Root::read(window, cx).view().clone().downcast::<Shell>();
+    if let Ok(shell) = shell {
+        let screen = shell.read(cx).proxies().clone();
+        screen.update(cx, |screen, cx| act(screen, window, cx));
+    }
 }
 
 /// Draws a frame. Nobody asks a hidden window for one, and animations start with the first.

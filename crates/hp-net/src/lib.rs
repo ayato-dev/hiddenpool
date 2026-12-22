@@ -9,9 +9,11 @@ pub mod check;
 mod dial;
 mod entrance;
 mod policy;
+mod program;
 mod route;
 mod target;
 mod tls;
+mod tunnel;
 pub mod worker;
 #[cfg(feature = "test-support")]
 pub mod world;

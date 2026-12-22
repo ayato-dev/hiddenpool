@@ -5,10 +5,12 @@ mod geo_files;
 mod index;
 mod launch;
 mod packages;
+mod page;
 mod way_out;
 
 pub use geo_files::{GEO_SOURCE, GeoFiles, GeoPaths};
-pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile};
+pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile, TOOLS};
 pub use launch::{Launch, Network, refusal};
 pub use packages::{Packages, PackagesError};
+pub use page::Page;
 pub use way_out::{Line, NoLine, Opening, WayOut};

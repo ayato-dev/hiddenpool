@@ -5,7 +5,7 @@ use hp_crypto::CryptoError;
 use hp_domain::profile::{MAX_STAGES, MAX_TAGS};
 use hp_domain::route::LONGEST_CHAIN;
 use hp_domain::settings::SettingsError;
-use hp_domain::{ErrorCode, GroupId, HasErrorCode, ProfileId, RouteId, StageId};
+use hp_domain::{ErrorCode, GroupId, HasErrorCode, ProfileId, RouteId, StageId, SubscriptionId};
 use hp_platform::PlatformError;
 use rusqlite::ErrorCode as SqliteCode;
 
@@ -68,6 +68,8 @@ pub enum StoreError {
     HistoryGone,
     #[error("route {0} does not exist")]
     RouteNotFound(RouteId),
+    #[error("there is no subscription {0}")]
+    SubscriptionNotFound(SubscriptionId),
     #[error("{profiles} profiles and {chains} chains use this route")]
     RouteInUse { profiles: u32, chains: u32 },
     #[error("the direct way cannot be changed")]
@@ -127,7 +129,7 @@ impl HasErrorCode for StoreError {
             Self::ProfileInTrash(_) => ErrorCode::ProfileInTrash,
             Self::GroupNotFound(_) => ErrorCode::GroupNotFound,
             Self::StageNotFound(_) => ErrorCode::StageNotFound,
-            Self::RouteNotFound(_) => ErrorCode::RouteNotFound,
+            Self::RouteNotFound(_) | Self::SubscriptionNotFound(_) => ErrorCode::RouteNotFound,
             Self::RouteInUse { .. } => ErrorCode::RouteInUse,
             Self::PasswordLost(_) | Self::VaultKeyMissing | Self::Keychain(_) | Self::Crypto(_) => {
                 ErrorCode::VaultLocked

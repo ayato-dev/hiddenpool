@@ -1,0 +1,69 @@
+//! One page read whole: what a subscription answers (03 §9.7).
+
+use std::time::Duration;
+
+use hp_domain::subscription::FetchProblem;
+use tokio::time::timeout;
+
+use crate::way_out::{NoLine, WayOut};
+
+const ANSWERS_IN: Duration = Duration::from_secs(30);
+/// Tens of thousands of servers take less.
+const LARGEST: usize = 10 << 20;
+
+/// What a server has answered.
+#[derive(Debug, Clone)]
+pub struct Page {
+    pub body: String,
+    headers: reqwest::header::HeaderMap,
+}
+
+impl Page {
+    /// Reads `url` along the way the program goes now. The address is a secret and is in no
+    /// log.
+    pub async fn read(way_out: &dyn WayOut, url: &str) -> Result<Self, FetchProblem> {
+        let line = way_out.open().await.map_err(|NoLine(cause)| {
+            tracing::warn!(cause, "no way to a subscription");
+            FetchProblem::Proxy
+        })?;
+        let broken = |error: reqwest::Error| {
+            tracing::warn!(error = %error.without_url(), "a subscription is not read");
+            if line.is_proxied {
+                FetchProblem::Proxy
+            } else {
+                FetchProblem::Network
+            }
+        };
+        let read = async {
+            let agent = concat!("HiddenPool/", env!("CARGO_PKG_VERSION"));
+            let request = line.client.get(url).header("User-Agent", agent);
+            let mut answer = request.send().await.map_err(broken)?;
+            let status = answer.status();
+            if !status.is_success() {
+                let status = status.as_u16();
+                return Err(FetchProblem::Refused { status });
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = answer.chunk().await.map_err(broken)? {
+                if body.len() + chunk.len() > LARGEST {
+                    return Err(FetchProblem::TooLarge);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(Self {
+                body: String::from_utf8_lossy(&body).into_owned(),
+                headers: std::mem::take(answer.headers_mut()),
+            })
+        };
+        timeout(ANSWERS_IN, read)
+            .await
+            .unwrap_or(Err(FetchProblem::Network))
+    }
+
+    /// A header of the answer; some providers write theirs in plain UTF-8.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<String> {
+        let value = self.headers.get(name)?;
+        Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
+    }
+}

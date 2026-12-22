@@ -153,7 +153,9 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
     CheckReport {
         checked_at: now_ms,
         // A site that does not answer is no news about a way that works.
-        problem: trouble.filter(|_| matches!(exit, Exit::Unknown { .. })),
+        problem: trouble
+            .filter(|_| matches!(exit, Exit::Unknown { .. }))
+            .map(|trouble| route.told(trouble)),
         exit,
         ipv6,
         latency_ms,
@@ -229,6 +231,10 @@ impl Asker<'_> {
     }
 
     async fn ipv6(&self, pages: &[Page]) -> Option<Ipv6Addr> {
+        // Tor would look for another way out, and stay on it.
+        if self.route.is_tor() {
+            return None;
+        }
         // A silent IPv6 is no trouble: most proxies have none.
         let quiet = Mutex::new(None);
         let asker = Asker {

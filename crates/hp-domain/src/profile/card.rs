@@ -22,6 +22,9 @@ pub struct EngineIdError;
 impl EngineId {
     pub const ALIASMODE: Self = Self(Cow::Borrowed("aliasmode"));
     pub const CAMOUCAT: Self = Self(Cow::Borrowed("camoucat"));
+    /// Not a browser, but it comes and is kept in the same way.
+    pub const XRAY: Self = Self(Cow::Borrowed("xray"));
+    pub const TOR: Self = Self(Cow::Borrowed("tor"));
 
     #[must_use]
     pub fn as_str(&self) -> &str {

@@ -1264,10 +1264,10 @@ impl Core {
                 if view.db.network_app_route != before.db.network_app_route {
                     self.inner.way_out.leave();
                 }
-                self.inner.agents.follow(&view.db).await;
                 self.publish(CoreEvent::SettingsChanged {
                     revision: view.revision,
                 });
+                self.inner.agents.follow(&view.db).await;
                 done(&view)
             }
             Err(e) => {

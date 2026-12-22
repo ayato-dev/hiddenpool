@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{TestCore, core_with_real_browsers, put_base, ui_env};
-use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
+use hp_domain::error::ErrorCode;
+use hp_domain::id::RequestId;
 use hp_domain::session::{Session, SessionState};
 use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, proxy, vpn};
@@ -290,6 +292,117 @@ async fn goes_only_its_way(engine: &str, through: Through) {
         assert!(since.elapsed() < PATIENCE, "it does not close");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// The page of a site an agent has to do something on.
+const FORM: &str = r#"<!doctype html><title>Shop</title><label>Name <input></label>
+<button onclick="fetch('/tell?' + encodeURIComponent(document.querySelector('input').value
+  + ' ' + event.isTrusted + ' ' + navigator.webdriver))">Buy</button>"#;
+
+/// An agent opens a profile, works on a page through its proxy, and the person takes over.
+async fn works_for_an_agent(engine: &str) {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let site = server(FORM.to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("site.test", site.address);
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let agent = Caller::Mcp {
+        token_id: "agent".to_owned(),
+        client_name: "Claude".to_owned(),
+    };
+    let call = async |name: &str, params: Value| {
+        let envelope = Envelope {
+            request_id: RequestId::new(),
+            caller: agent.clone(),
+            command: Command::from_json(name, params, &agent).unwrap(),
+            confirmed: true,
+        };
+        match core.dispatch(envelope).await {
+            Ok(Reply::Done(value)) => Ok(value),
+            Ok(other) => panic!("{name}: {other:?}"),
+            Err(error) => Err(error),
+        }
+    };
+    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route] });
+    let made = call("profile_create", profile).await.unwrap();
+    let id = made["profiles"][0]["id"].clone();
+    let since = Instant::now();
+    let launch = json!({ "profile_ids": [id], "wait_s": 60 });
+    let opened = call("profile_launch", launch).await.unwrap();
+    assert_eq!(opened[0]["state"], "running", "{opened}");
+    eprintln!("{engine}: open for the agent after {:?}", since.elapsed());
+    let go = json!({ "profile_id": id, "url": "http://site.test/" });
+    call("page_navigate", go).await.unwrap();
+    let look = json!({ "profile_id": id });
+    let seen = call("page_snapshot", look.clone()).await.unwrap();
+    let elements = seen["elements"].as_str().unwrap().to_owned();
+    let of = |words: &str| {
+        let line = elements.lines().find(|line| line.contains(words)).unwrap();
+        let name = line
+            .split(' ')
+            .find(|word| word.starts_with('e') && word[1..].parse::<u32>().is_ok());
+        name.unwrap().to_owned()
+    };
+    let write = json!({ "profile_id": id, "ref": of("textbox"), "text": "Ada" });
+    call("page_type", write).await.unwrap();
+    call(
+        "page_click",
+        json!({ "profile_id": id, "ref": of("button") }),
+    )
+    .await
+    .unwrap();
+    let since = Instant::now();
+    while !site.told().contains("Ada true false") {
+        assert!(
+            since.elapsed() < PATIENCE,
+            "the site has heard {:?}",
+            site.told()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let picture = call("page_screenshot", look.clone()).await.unwrap();
+    assert!(picture["data"].as_str().unwrap().len() > 1000);
+
+    ask(
+        &core,
+        "profile_take",
+        json!({ "profile_id": id, "is_taken": true }),
+    )
+    .await;
+    let refused = call("page_snapshot", look.clone()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ProfileWithPerson);
+    ask(
+        &core,
+        "profile_take",
+        json!({ "profile_id": id, "is_taken": false }),
+    )
+    .await;
+    call("page_snapshot", look).await.unwrap();
+
+    call("profile_stop", json!({ "profile_ids": [id] }))
+        .await
+        .unwrap();
+    let since = Instant::now();
+    while state(&core).await.is_some() {
+        assert!(since.elapsed() < PATIENCE, "it does not close");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eprintln!("{engine}: closed after {:?}", since.elapsed());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_works_for_an_agent() {
+    works_for_an_agent("aliasmode").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_works_for_an_agent() {
+    works_for_an_agent("camoucat").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

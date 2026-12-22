@@ -27,7 +27,13 @@ fn the_core_takes_the_network_only_for_tests() {
 
 #[test]
 fn external_crates_only_where_allowed() {
-    let metadata = cargo_metadata();
+    let mut metadata = cargo_metadata();
+    // Tests come in as a client of the protocol; the server is only in its own crate.
+    for package in metadata["packages"].as_array_mut().into_iter().flatten() {
+        if let Some(dependencies) = package["dependencies"].as_array_mut() {
+            dependencies.retain(|dep| dep["name"] != "rmcp" || dep["kind"] != "dev");
+        }
+    }
     let violations = check_external(&metadata, &EXTERNAL_RULES);
     assert!(violations.is_empty(), "misplaced crates: {violations:?}");
 }

@@ -414,6 +414,10 @@ const ONLY_LOOK: Words = (
     "NOT_ALLOWED",
     "You may look, but not change anything. The person can change that in HiddenPool.",
 );
+const SHOWN_OUT: Words = (
+    "NOT_ALLOWED",
+    "HiddenPool does not know your key any more. The person can give you a new one.",
+);
 const STOPPED: Words = ("CANCELLED", "HiddenPool is closing.");
 const MOVED: Words = (
     "PAGE_CHANGED",
@@ -476,8 +480,13 @@ impl Host for AgentsService {
         if !key.is_ascii() || !key.starts_with(KEY_PREFIX) {
             return None;
         }
-        match self.inner.store.agents().with_key(mark(key).hash).await {
-            Ok(agent) => agent.map(|agent| Guest(agent.id)),
+        let guest = Guest(mark(key).hash);
+        self.level(guest).await.map(|_| guest)
+    }
+
+    async fn level(&self, guest: Guest) -> Option<AgentLevel> {
+        match self.inner.store.agents().with_key(guest.0).await {
+            Ok(agent) => agent.map(|agent| agent.level),
             Err(error) => {
                 tracing::error!(%error, "nobody can tell whose key it is");
                 None
@@ -485,14 +494,10 @@ impl Host for AgentsService {
         }
     }
 
-    async fn level(&self, guest: Guest) -> Option<AgentLevel> {
-        let agent = self.inner.store.agents().get(guest.0).await;
-        agent.ok().map(|agent| agent.level)
-    }
-
     async fn call(&self, guest: Guest, name: CommandName, params: Value) -> Result<Value, Refusal> {
-        let agent = self.inner.store.agents().get(guest.0).await;
+        let agent = self.inner.store.agents().with_key(guest.0).await;
         let agent = agent.map_err(|error| words::refusal(&command_error(&error)))?;
+        let agent = agent.ok_or_else(|| refused(SHOWN_OUT))?;
         let mut call = Call {
             service: self.clone(),
             agent,

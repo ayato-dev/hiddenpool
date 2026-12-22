@@ -67,8 +67,9 @@ impl Command {
     pub fn need(&self) -> Option<Need> {
         let needs = self.name().need()?;
         let raised = match self {
-            // Sites will see the address of this computer.
+            // Sites will see the address of this computer, now or whenever it opens.
             Self::ProfileLaunch(request) => request.allow_direct,
+            Self::ProfileUpdate(request) => request.patch.skip_direct_prompt == Some(true),
             _ => false,
         };
         Some(if raised {
@@ -247,6 +248,13 @@ mod tests {
         let launch = |direct: bool| json!({ "profile_ids": [id], "allow_direct": direct });
         assert_eq!(need("profile_launch", launch(false)), Some(Need::Work));
         assert_eq!(need("profile_launch", launch(true)), Some(Need::Consent));
+        let patch = |patch: serde_json::Value| json!({ "profile_id": id, "patch": patch });
+        assert_eq!(
+            need("profile_update", patch(json!({ "name": "A" }))),
+            Some(Need::Work)
+        );
+        let quiet = patch(json!({ "skip_direct_prompt": true }));
+        assert_eq!(need("profile_update", quiet), Some(Need::Consent));
         assert_eq!(need("trash_empty", json!({})), Some(Need::ConsentEachTime));
         assert_eq!(need("profile_list", json!({})), Some(Need::Look));
         let script = json!({ "profile_id": id, "script": "return 1" });

@@ -35,7 +35,7 @@ pub fn profiles(ids: &[ProfileId], cx: &App) -> Option<SharedString> {
         return Some(shown.into());
     }
     let more = i18n::number(more, cx);
-    let values = [("names", &*shown), ("count", &*more)];
+    let values = [("names", &*shown), ("more", &*more)];
     Some(i18n::locale(cx).fill("agents.and_more", &values).into())
 }
 

@@ -10,7 +10,6 @@ mod pipe;
 mod server;
 mod tools;
 
-use hp_domain::AgentId;
 use hp_domain::agent::{AgentLevel, PortProblem};
 use hp_domain::command::CommandName;
 use hp_platform::pipe::PipeServer;
@@ -24,9 +23,16 @@ pub use bridge::{BridgeError, bridge};
 /// Every key begins so: people and programs that look for lost secrets know what it is.
 pub const KEY_PREFIX: &str = "hpmcp_";
 
-/// An agent that has shown its key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Guest(pub AgentId);
+/// An agent that has shown its key: the hash of the key. Every call looks it up again, so a key
+/// that has been taken back opens nothing, even for those who are inside already.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Guest(pub [u8; 32]);
+
+impl std::fmt::Debug for Guest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Guest").finish_non_exhaustive()
+    }
+}
 
 /// Why an agent does not get what it wants, in words for it.
 #[derive(Debug, Clone, PartialEq, Eq)]

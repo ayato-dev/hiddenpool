@@ -30,7 +30,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::check::{Depth, Probes, check};
-use crate::{Counts, Entrance, Limits, Route, System, Unexplored};
+use crate::here::Here;
+use crate::{Counts, Dialer, Entrance, Limits, Route, Straight, System, Unexplored};
 
 /// How often the application learns what has changed.
 const TICK: Duration = Duration::from_secs(1);
@@ -65,11 +66,18 @@ pub fn read_init(input: impl Read) -> io::Result<WorkerInit> {
 
 /// Works until the application says goodbye or nobody needs the route any more.
 pub async fn run(init: WorkerInit) -> WorkerExit {
-    run_with(init, Probes::default(), PATIENCE).await
+    let straight = || Arc::new(Here::now()) as Arc<dyn Dialer>;
+    run_with(init, straight, Probes::default(), PATIENCE).await
 }
 
-/// Like [`run`], with other services to ask in a check and another patience.
-pub async fn run_with(init: WorkerInit, probes: Probes, patience: Duration) -> WorkerExit {
+/// Like [`run`], with another straight way, other services to ask in a check and another
+/// patience.
+pub async fn run_with(
+    init: WorkerInit,
+    straight: Straight,
+    probes: Probes,
+    patience: Duration,
+) -> WorkerExit {
     let mut pipe = match PipeServer::bind(&init.pipe_name) {
         Ok(pipe) => pipe,
         Err(error) => {
@@ -84,6 +92,7 @@ pub async fn run_with(init: WorkerInit, probes: Probes, patience: Duration) -> W
         program: init.program,
         folder: init.folder,
         route: OnceLock::new(),
+        straight,
         probes,
         patience,
         everywhere: Arc::new(Semaphore::new(Limits::CONNECTIONS_EVERYWHERE)),
@@ -122,6 +131,7 @@ struct Worker {
     program: Option<PathBuf>,
     folder: PathBuf,
     route: OnceLock<Arc<Route>>,
+    straight: Straight,
     probes: Probes,
     patience: Duration,
     everywhere: Arc<Semaphore>,
@@ -220,7 +230,7 @@ impl Worker {
         if let Some(waiting) = way.as_ref() {
             let dialer = Arc::new(System);
             let route = match waiting {
-                FullWay::Proxies(hops) if hops.is_empty() => Route::direct(dialer),
+                FullWay::Proxies(hops) if hops.is_empty() => Route::straight(self.straight),
                 FullWay::Proxies(hops) => {
                     let copies = hops.iter().map(copy_of).collect();
                     let explored = Route::explore(copies, dialer).await;

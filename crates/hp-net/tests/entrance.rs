@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::host::NAMELESS;
-use hp_domain::route::Cipher;
+use hp_domain::route::{Cipher, NetProblem};
 use hp_net::{Counts, Entrance, Route};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -255,6 +255,29 @@ async fn a_question_without_a_name_is_answered_by_our_servers() {
         .await;
     assert_eq!(radio.hear().await, None);
     assert_eq!(outside.asked(), Vec::<String>::new());
+}
+
+/// The VPN of the computer has broken off: the next connection would show sites its address.
+#[tokio::test]
+async fn nothing_goes_out_once_the_computer_has_moved() {
+    let spy = Spy::default();
+    spy.names(SITE, &[PUBLIC]);
+    spy.leads(PUBLIC, echo().await);
+    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let radio = Radio::open(&entrance).await.unwrap();
+    talk(&mut browse(&entrance, SITE, 80).await.unwrap(), b"hello").await;
+    assert_eq!(entrance.trouble(), None);
+    spy.seen();
+
+    spy.moves();
+    assert!(browse(&entrance, SITE, 80).await.is_err());
+    assert!(Radio::open(&entrance).await.is_err());
+    // An association from before is no way around.
+    radio.send(SITE, b"where am I").await;
+    assert_eq!(radio.hear().await, None);
+    assert_eq!(spy.seen(), Vec::<String>::new());
+    let trouble = entrance.trouble().unwrap();
+    assert_eq!(trouble.problem, NetProblem::Moved);
 }
 
 /// K7: a way without datagrams says so, and nothing leaves.

@@ -15,10 +15,11 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::check::{Page, Probes};
-use crate::{Dialer, Entrance, Limits, Route, Target};
+use crate::{Dialer, Entrance, Limits, Route, System, Target};
 use futures::future::BoxFuture;
 use hp_domain::Secret;
 use hp_domain::host::Host;
@@ -492,9 +493,15 @@ pub struct Spy {
     /// Where connections to an address of the outside really go.
     leads: Arc<Mutex<HashMap<IpAddr, SocketAddr>>>,
     seen: Arc<Mutex<Vec<String>>>,
+    is_gone: Arc<AtomicBool>,
 }
 
 impl Spy {
+    /// This computer goes online from elsewhere from now on.
+    pub fn moves(&self) {
+        self.is_gone.store(true, Ordering::Relaxed);
+    }
+
     pub fn names(&self, name: &str, addresses: &[IpAddr]) {
         self.names
             .lock()
@@ -539,6 +546,10 @@ impl Dialer for Spy {
     fn datagrams(&self, to: IpAddr) -> BoxFuture<'_, io::Result<UdpSocket>> {
         self.note(format!("datagrams {to}"));
         Box::pin(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
+    }
+
+    fn is_gone(&self) -> bool {
+        self.is_gone.load(Ordering::Relaxed)
     }
 }
 
@@ -645,4 +656,45 @@ pub async fn talk(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), text: &[u8
     let mut heard = vec![0; text.len()];
     stream.read_exact(&mut heard).await.unwrap();
     assert_eq!(heard, text);
+}
+
+/// How often the computer has been carried to another place.
+static JOURNEYS: AtomicUsize = AtomicUsize::new(0);
+
+/// Every straight way that is open now has lost its address.
+pub fn carry_away() {
+    JOURNEYS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The network of this computer until somebody carries it away.
+#[derive(Debug)]
+struct Movable {
+    dialer: System,
+    began_at: usize,
+}
+
+/// A straight way for [`crate::worker::run_with`] that heeds [`carry_away`].
+pub fn movable() -> Arc<dyn Dialer> {
+    Arc::new(Movable {
+        dialer: System,
+        began_at: JOURNEYS.load(Ordering::Relaxed),
+    })
+}
+
+impl Dialer for Movable {
+    fn lookup<'a>(&'a self, name: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
+        self.dialer.lookup(name)
+    }
+
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<TcpStream>> {
+        self.dialer.connect(to)
+    }
+
+    fn datagrams(&self, to: IpAddr) -> BoxFuture<'_, io::Result<UdpSocket>> {
+        self.dialer.datagrams(to)
+    }
+
+    fn is_gone(&self) -> bool {
+        self.began_at != JOURNEYS.load(Ordering::Relaxed)
+    }
 }

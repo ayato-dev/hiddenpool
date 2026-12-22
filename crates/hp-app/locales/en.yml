@@ -571,6 +571,7 @@ proxies:
     program_blocked: "Windows does not let Xray start. Usually it is the antivirus."
     program_failed: "Xray did not start. There may be a mistake in the link."
     tor_silent: "Tor did not connect. If it is closed in your network, choose bridges."
+    moved: "The computer goes online from another address, so sites do not open. Switch the VPN on again or reopen the profile."
     exit_unknown: "Sites do not open through the proxy."
     in_chain: "Link %{number}. %{problem}"
   line:

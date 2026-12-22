@@ -139,6 +139,25 @@ impl ChecksService {
         Ok(report)
     }
 
+    /// Where this computer goes online from, as somebody has seen it not before `since`.
+    pub async fn exit_since(
+        &self,
+        since: i64,
+        listener_id: Uuid,
+    ) -> Result<CheckReport, LaunchProblem> {
+        let turn = self.turn(RouteId::DIRECT);
+        let _turn = turn.lock().await;
+        // All open profiles lose their address together, and one check is enough for them.
+        let way = self.inner.store.routes().get(RouteId::DIRECT).await;
+        let last = way.ok().and_then(|way| way.last_check);
+        if let Some(last) = last.filter(|last| last.checked_at >= since && last.ip().is_some()) {
+            return Ok(last);
+        }
+        let checked = self.check(RouteId::DIRECT, CheckDepth::Launch, listener_id);
+        let checked = timeout(DIRECT_ANSWERS, checked).await;
+        checked.map_err(|_late| LaunchProblem::ExitUnknown)?
+    }
+
     /// Whether Windows sends its programs the same way as the last time somebody asked.
     fn is_same_computer(&self) -> bool {
         let now = self.inner.network.system_proxy();

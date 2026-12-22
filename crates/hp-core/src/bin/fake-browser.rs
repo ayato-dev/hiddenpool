@@ -28,8 +28,19 @@ fn exit_after(pause: Duration, code: u32) {
 fn net_worker() {
     let runtime = tokio::runtime::Runtime::new();
     if let (Ok(runtime), Ok(init)) = (runtime, hp_net::worker::read_init(std::io::stdin())) {
+        // A test carries the computer away with a file.
+        let sign = init.folder.join("moves");
+        std::thread::spawn(move || {
+            loop {
+                if std::fs::remove_file(&sign).is_ok() {
+                    hp_net::world::carry_away();
+                }
+                std::thread::sleep(PATIENCE / 100);
+            }
+        });
         let exit = runtime.block_on(hp_net::worker::run_with(
             init,
+            hp_net::world::movable,
             hp_net::world::Outside::probes(),
             PATIENCE,
         ));

@@ -15,7 +15,7 @@ use std::time::Duration;
 use hp_domain::RouteId;
 use hp_domain::event::CoreEvent;
 use hp_domain::profile::EngineId;
-use hp_domain::route::{CheckReport, Proxy};
+use hp_domain::route::{CheckReport, NetProblem, Proxy};
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{Holder, RouteCheck};
 use hp_platform::process::Identity;
@@ -241,6 +241,25 @@ impl Entrance {
     /// Shows how the entrance is doing to whoever asks.
     pub fn watch(&self) -> Watch {
         Watch(self.state.clone())
+    }
+
+    /// Waits until this computer goes online from elsewhere. Only without a proxy.
+    pub async fn moved(&self) {
+        let has_moved = |door: &Door| {
+            let trouble = door.state.trouble;
+            trouble.is_some_and(|trouble| trouble.problem == NetProblem::Moved)
+        };
+        if self.state.clone().wait_for(has_moved).await.is_err() {
+            // The way is gone, and whoever follows the browser hears of it.
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Lets the pages out again, from where this computer is now.
+    pub fn reopen(&self) {
+        let _ = self.way.send(Ask::Reopen {
+            listener_id: self.record.listener_id,
+        });
     }
 
     /// Waits until the entrance is gone for good. The browser must not go on then: the port

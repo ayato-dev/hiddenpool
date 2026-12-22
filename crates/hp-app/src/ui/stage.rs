@@ -3,13 +3,14 @@
 
 use std::path::Path;
 
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{App, Keystroke, Task, Window, px, size};
 use hp_domain::ProfileId;
 use hp_domain::settings::{Language, Theme};
 
 use super::section::Section;
 use super::settings_screen::{Part, show_part};
+use super::shell::Shell;
 use super::{StartupNotes, Ui, UiError, close_question, i18n, palette, shortcuts, window};
 
 /// Something worth a picture.
@@ -23,6 +24,14 @@ pub enum Scene {
     ProfilesDense,
     ProfileCreate,
     Groups,
+    Proxies,
+    ProxiesChosen,
+    ProxyDetails,
+    ProxyChain,
+    ProxyAdd,
+    ProxyPick,
+    DirectQuestion,
+    PlaceQuestion,
     PurgeQuestion,
     Engines,
     EnginesAtWork,
@@ -46,6 +55,14 @@ impl Scene {
             Self::ProfilesDense,
             Self::ProfileCreate,
             Self::Groups,
+            Self::Proxies,
+            Self::ProxiesChosen,
+            Self::ProxyDetails,
+            Self::ProxyChain,
+            Self::ProxyAdd,
+            Self::ProxyPick,
+            Self::DirectQuestion,
+            Self::PlaceQuestion,
             Self::PurgeQuestion,
             Self::Engines,
             Self::EnginesAtWork,
@@ -92,6 +109,11 @@ pub fn show(scene: Scene, cx: &mut App) {
         // The sections that are still to come are empty.
         Scene::Empty => Section::Agents,
         Scene::Engines | Scene::EnginesAtWork => Section::Engines,
+        Scene::Proxies
+        | Scene::ProxiesChosen
+        | Scene::ProxyDetails
+        | Scene::ProxyChain
+        | Scene::ProxyAdd => Section::Routes,
         _ => Section::Profiles,
     };
     Ui::global(cx).section.clone().update(cx, |open, cx| {
@@ -109,11 +131,42 @@ pub fn show(scene: Scene, cx: &mut App) {
         );
         window::tell_error(&i18n::text("notice.crashed", cx), cx);
     }
+    let proxies = Ui::global(cx).proxies.clone();
+    proxies.update(cx, super::proxies::ProxiesStore::pretend);
     window::with_window(cx, |window, cx| match scene {
         Scene::EnginesAtWork => super::engines::pretend(cx),
-        Scene::Profiles | Scene::Engines | Scene::Empty | Scene::Settings(_) | Scene::Problems => {}
-        Scene::ProfilesChosen => press(&["home", "space", "down", "down", "space"], window, cx),
-        Scene::ProfileDetails => press(&["home", "down", "enter"], window, cx),
+        Scene::Profiles
+        | Scene::Proxies
+        | Scene::Engines
+        | Scene::Empty
+        | Scene::Settings(_)
+        | Scene::Problems => {}
+        Scene::ProxyChain => press(&["end", "enter"], window, cx),
+        Scene::ProxyAdd => {
+            let pasted = "198.51.100.40:1080:alice:s3cret\n203.0.113.9:80:192.0.2.7:90\n\
+                socks5://alice:s3cret@198.51.100.41:1080\nне прокси\n198.51.100.42:99999\n";
+            let shell = Root::read(window, cx).view().clone().downcast::<Shell>();
+            if let Ok(shell) = shell {
+                let screen = shell.read(cx).proxies().clone();
+                screen.update(cx, |screen, cx| screen.pretend_paste(pasted, window, cx));
+            }
+        }
+        Scene::ProxyPick => super::proxies::pick::open(None, |_, _, _| {}, window, cx),
+        Scene::DirectQuestion | Scene::PlaceQuestion => {
+            let profiles = Ui::global(cx).profiles.clone();
+            profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
+            super::profiles::gate::ask_for_pictures(
+                matches!(scene, Scene::PlaceQuestion),
+                window,
+                cx,
+            );
+        }
+        Scene::ProfilesChosen | Scene::ProxiesChosen => {
+            press(&["home", "space", "down", "down", "space"], window, cx);
+        }
+        Scene::ProfileDetails | Scene::ProxyDetails => {
+            press(&["home", "down", "enter"], window, cx);
+        }
         Scene::Fingerprint => {
             set_fingerprint_open(true, cx);
             press(&["home", "down", "enter"], window, cx);
@@ -156,6 +209,8 @@ pub fn clear(cx: &mut App) {
     engines.update(cx, super::engines::EnginesStore::refresh);
     let profiles = Ui::global(cx).profiles.clone();
     profiles.update(cx, super::profiles::ProfilesStore::refresh_sessions);
+    let proxies = Ui::global(cx).proxies.clone();
+    proxies.update(cx, super::proxies::ProxiesStore::refresh);
     set_notes(StartupNotes::default(), cx);
     set_fingerprint_open(false, cx);
     set_dense(false, cx);

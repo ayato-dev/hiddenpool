@@ -1,0 +1,376 @@
+//! Profiles behind proxies: what must be true before their browsers start.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
+
+mod common;
+
+use std::net::Ipv4Addr;
+use std::path::Path;
+use std::time::Duration;
+
+use common::{TestCore, put_base, test_core, ui_env};
+use hp_domain::RouteId;
+use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::profile::EngineId;
+use hp_domain::route::NetProblem;
+use hp_domain::session::{LaunchProblem, Session, SessionState};
+use hp_engines::Packages;
+use hp_fingerprint::sample::Entry;
+use hp_net::world::{Kind, Outside, page_with, proxy};
+use serde_json::{Value, json};
+
+const CHICAGO: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 1),
+    country: "US",
+    city: "Chicago",
+    point: (-87.63, 41.88),
+    network: "Example Net",
+};
+const TOKYO: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 2),
+    country: "JP",
+    city: "Tokyo",
+    point: (139.69, 35.69),
+    network: "Example Net",
+};
+const OSAKA: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 3),
+    city: "Osaka",
+    ..TOKYO
+};
+
+async fn ask(core: &TestCore, name: &str, params: Value) -> Value {
+    match core.dispatch(ui_env(name, params)).await {
+        Ok(Reply::Done(value)) => value,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+struct Shop {
+    core: TestCore,
+    outside: Outside,
+    route: Value,
+    profile: Value,
+}
+
+/// A profile that goes online through a proxy of an unknown kind in the world `outside`.
+async fn shop() -> Shop {
+    let core = test_core().await;
+    let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+    let engines = core.dir.path().join("engines");
+    Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
+    put_base(core.dir.path(), &[CHICAGO, TOKYO, OSAKA]);
+
+    let outside = Outside::default();
+    let server = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
+    let list = json!({ "text": format!("{server}:alice:s3cret") });
+    let route = ask(&core, "route_import", list).await["lines"][0]["route_id"].take();
+    let profile = json!({ "name": "Shop", "engine": "aliasmode", "route_ids": [route] });
+    let profile = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    Shop {
+        core,
+        outside,
+        route,
+        profile,
+    }
+}
+
+impl Shop {
+    /// Opens the profile and waits until it runs or fails.
+    async fn launch(&self, wish: &str) -> SessionState {
+        let params = json!({ "profile_ids": [self.profile], "on_geo_mismatch": wish });
+        ask(&self.core, "profile_launch", params).await;
+        for _ in 0..1500 {
+            let sessions = ask(&self.core, "session_list", json!({})).await;
+            let sessions: Vec<Session> = serde_json::from_value(sessions).unwrap();
+            match sessions.first().map(|session| session.state.clone()) {
+                Some(SessionState::Queued | SessionState::Starting) | None => {}
+                Some(state) => return state,
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("it neither runs nor fails");
+    }
+
+    async fn runs(&self, wish: &str) {
+        let state = self.launch(wish).await;
+        assert!(matches!(state, SessionState::Running { .. }), "{state:?}");
+    }
+
+    async fn fails(&self, wish: &str) -> LaunchProblem {
+        match self.launch(wish).await {
+            SessionState::Failed(problem) => problem,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn close(&self) {
+        let params = json!({ "profile_ids": [self.profile], "force": true });
+        ask(&self.core, "profile_stop", params).await;
+        while !ask(&self.core, "session_list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn args(&self) -> Option<String> {
+        let folder = self
+            .core
+            .dir
+            .path()
+            .join("profiles")
+            .join(self.profile.as_str().unwrap());
+        std::fs::read_to_string(folder.join("browser").join("args.txt")).ok()
+    }
+
+    async fn card(&self) -> Value {
+        ask(&self.core, "route_get", json!({ "route_id": self.route })).await
+    }
+
+    /// Presses "Check" and waits for the result.
+    async fn check(&self) -> Value {
+        ask(
+            &self.core,
+            "route_check",
+            json!({ "route_ids": [self.route] }),
+        )
+        .await;
+        loop {
+            let list = ask(&self.core, "route_list", json!({})).await;
+            if list["checking"].as_array().unwrap().is_empty() {
+                return self.card().await["last_check"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_profile_takes_the_place_of_its_proxy() {
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    for wanted in [
+        "--fingerprint-timezone=America/Chicago",
+        "--fingerprint-locale=en-US,en",
+        "--fingerprint-webrtc-ip=198.51.100.1",
+        "--proxy-bypass-list=<-loopback>",
+    ] {
+        assert!(
+            args.lines().any(|arg| arg == wanted),
+            "no {wanted} in {args}"
+        );
+    }
+    assert!(!args.contains("--disable-quic"), "the datagrams came back");
+
+    let card = shop.card().await;
+    assert_eq!(
+        (&card["protocol"], &card["password"]),
+        (&json!("socks5"), &json!("set"))
+    );
+    let place = json!({ "country": "US", "city": "Chicago", "time_zone": "America/Chicago",
+        "network": "Example Net" });
+    assert_eq!(card["last_check"]["place"], place);
+    let kept = ask(
+        &shop.core,
+        "fingerprint_get",
+        json!({ "profile_id": shop.profile }),
+    )
+    .await;
+    assert_eq!(kept["history"][0]["reason"], "fit");
+    shop.close().await;
+    // Nothing to fit any more.
+    shop.runs("fail").await;
+    let kept = ask(
+        &shop.core,
+        "fingerprint_get",
+        json!({ "profile_id": shop.profile }),
+    )
+    .await;
+    assert_eq!(kept["history"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_that_moved_is_a_question() {
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    shop.runs("fail").await;
+    shop.close().await;
+    shop.outside.exits_at(TOKYO.ip).await;
+    assert_eq!(shop.check().await["ip"], "198.51.100.2");
+
+    let LaunchProblem::Geo(question) = shop.fails("fail").await else {
+        panic!("no question")
+    };
+    assert_eq!(question.place.unwrap().country, "JP");
+    let zone = question.time_zone.unwrap();
+    assert_eq!(
+        (zone.own.as_deref(), zone.wanted.as_str()),
+        (Some("America/Chicago"), "Asia/Tokyo")
+    );
+    assert_eq!(question.language.unwrap().wanted, "ja-JP");
+
+    // "As it is" once is "as it is" for this place, but not for another.
+    shop.runs("as_is").await;
+    assert!(
+        shop.args()
+            .unwrap()
+            .contains("--fingerprint-timezone=America/Chicago")
+    );
+    shop.close().await;
+    shop.runs("fail").await;
+    shop.close().await;
+    shop.runs("align").await;
+    assert!(
+        shop.args()
+            .unwrap()
+            .contains("--fingerprint-timezone=Asia/Tokyo")
+    );
+    shop.close().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    shop.check().await;
+    assert!(matches!(shop.fails("fail").await, LaunchProblem::Geo(_)));
+}
+
+/// K5: whatever is wrong with the way, the browser does not start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_does_not_start_without_a_way_it_knows() {
+    let shop = shop().await;
+    // The kind of the proxy can be told, but nothing behind it answers.
+    assert_eq!(shop.fails("as_is").await, LaunchProblem::ExitUnknown);
+
+    shop.outside.exits_at(Ipv4Addr::new(9, 9, 9, 9)).await;
+    let unknown = LaunchProblem::PlaceUnknown {
+        ip: Ipv4Addr::new(9, 9, 9, 9).into(),
+    };
+    assert_eq!(shop.fails("as_is").await, unknown);
+
+    for (name, ip) in [
+        ("a.test", CHICAGO.ip),
+        ("b.test", TOKYO.ip),
+        ("c.test", OSAKA.ip),
+    ] {
+        shop.outside.says(name, page_with(&ip.to_string())).await;
+    }
+    shop.check().await;
+    assert_eq!(shop.fails("as_is").await, LaunchProblem::ExitChanging);
+
+    let wrong = json!({ "route_id": shop.route, "password": "wrong" });
+    ask(&shop.core, "route_update", wrong).await;
+    let rejected = LaunchProblem::Proxy {
+        hop: 0,
+        reason: NetProblem::Rejected,
+    };
+    assert_eq!(shop.fails("as_is").await, rejected);
+    assert_eq!(
+        shop.card().await["last_check"]["problem"]["problem"],
+        "rejected"
+    );
+    let right = json!({ "route_id": shop.route, "password": "s3cret" });
+    ask(&shop.core, "route_update", right).await;
+    assert_eq!(
+        shop.card().await["last_check"],
+        Value::Null,
+        "an old result about another proxy"
+    );
+
+    std::fs::remove_dir_all(shop.core.dir.path().join("geo")).unwrap();
+    assert_eq!(shop.fails("as_is").await, LaunchProblem::NoGeoBase);
+    assert_eq!(shop.args(), None, "the browser has started");
+}
+
+/// A proxy that changes its address within one time zone is good enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn addresses_of_one_place_are_one_place() {
+    let shop = shop().await;
+    shop.outside.exits_at(TOKYO.ip).await;
+    shop.outside.says("a.test", page_with("rubbish")).await;
+    shop.outside
+        .says("b.test", page_with(&OSAKA.ip.to_string()))
+        .await;
+    shop.runs("fail").await;
+    assert!(
+        shop.args()
+            .unwrap()
+            .contains("--fingerprint-timezone=Asia/Tokyo")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_proxy_the_person_is_asked_first() {
+    let shop = shop().await;
+    let direct = "00000000-0000-0000-0000-000000000001";
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": direct } });
+    ask(&shop.core, "profile_update", patch).await;
+    assert_eq!(shop.fails("fail").await, LaunchProblem::DirectAsks);
+    let allowed = json!({ "profile_id": shop.profile, "patch": { "skip_direct_prompt": true } });
+    ask(&shop.core, "profile_update", allowed).await;
+    shop.runs("fail").await;
+    shop.close().await;
+
+    let deny = json!({ "db": { "launch.direct_policy": "deny" } });
+    ask(&shop.core, "settings_general_set", deny).await;
+    let patch = json!({ "profile_id": shop.profile, "patch": { "skip_direct_prompt": false } });
+    ask(&shop.core, "profile_update", patch).await;
+    assert_eq!(shop.fails("fail").await, LaunchProblem::DirectForbidden);
+}
+
+/// Without a proxy sites see the address of this computer, and a VPN changes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_proxy_the_profile_takes_the_place_of_the_computer() {
+    let shop = shop().await;
+    let patch = json!({ "route_id": RouteId::DIRECT, "skip_direct_prompt": true });
+    let patch = json!({ "profile_id": shop.profile, "patch": patch });
+    ask(&shop.core, "profile_update", patch).await;
+    shop.core.computer_is_at(TOKYO.ip).await;
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    for wanted in [
+        "--fingerprint-timezone=Asia/Tokyo",
+        "--fingerprint-webrtc-ip=198.51.100.2",
+    ] {
+        assert!(
+            args.lines().any(|arg| arg == wanted),
+            "no {wanted} in {args}"
+        );
+    }
+    shop.close().await;
+
+    // The VPN is off, or another one is on.
+    shop.core.computer_is_at(CHICAGO.ip).await;
+    let LaunchProblem::Geo(question) = shop.fails("fail").await else {
+        panic!("no question")
+    };
+    assert_eq!(question.place.unwrap().country, "US");
+    shop.runs("align").await;
+    assert!(
+        shop.args()
+            .unwrap()
+            .contains("--fingerprint-timezone=America/Chicago")
+    );
+}
+
+/// Nobody knows where the address is: the clock of Windows is the next best thing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
+    let shop = shop().await;
+    let patch = json!({ "route_id": RouteId::DIRECT, "skip_direct_prompt": true });
+    let patch = json!({ "profile_id": shop.profile, "patch": patch });
+    ask(&shop.core, "profile_update", patch).await;
+    shop.core.computer_is_at(Ipv4Addr::new(9, 9, 9, 9)).await;
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    assert!(
+        args.contains("--fingerprint-timezone=Europe/Berlin"),
+        "{args}"
+    );
+    assert!(!args.contains("--fingerprint-webrtc-ip"), "{args}");
+}

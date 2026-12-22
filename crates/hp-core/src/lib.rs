@@ -3,15 +3,24 @@
 mod app_env;
 mod bus;
 #[cfg(windows)]
+mod checks;
+#[cfg(windows)]
 pub mod control_server;
 mod engines;
 mod error;
+#[cfg(windows)]
+mod network;
 mod operations;
+mod places;
 mod profiles;
 mod request_cache;
+mod routes;
+#[cfg(windows)]
+mod run_state;
 #[cfg(windows)]
 mod sessions;
 pub mod settings;
+mod way_out;
 
 pub use app_env::{AppEnv, crash_reports};
 #[cfg(feature = "test-support")]

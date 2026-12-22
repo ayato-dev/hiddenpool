@@ -43,6 +43,7 @@ pub(super) const FIELDS: &[Field] = &[
     other("pinned", &["закреплён"], FieldKind::Pinned),
     text("note", &["заметка"], TextField::Note),
     text("id", &[], TextField::Id),
+    text("proxy", &["прокси", "route"], TextField::Route),
     text("engine", &["движок", "браузер"], TextField::Engine),
     other("version", &["версия"], FieldKind::Version),
     other("state", &["состояние"], FieldKind::State),

@@ -1,0 +1,517 @@
+//! One route in use: its process, the entrances of its profiles, and their life after a fall.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use hp_domain::RouteId;
+use hp_domain::route::CheckReport;
+use hp_domain::session::{LaunchProblem, NetworkState};
+use hp_ipc::worker::{
+    CheckDepth, Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, STATS_TICK,
+};
+use hp_ipc::{IpcError, RpcRequest};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{Instant, sleep, sleep_until};
+use uuid::Uuid;
+
+use super::link::{CHECKS_IN, Link, NotBegun, Told};
+use super::{Door, Entrance, Shared, lock};
+use crate::run_state::EntranceRecord;
+
+const BEAT: Duration = Duration::from_secs(5);
+/// A process that has missed this many beats hangs.
+const MISSED_BEATS: u32 = 3;
+/// A profile opened again soon finds the process ready.
+const IDLE: Duration = Duration::from_secs(30);
+/// Pauses before the starts after a fall. When all of them are used within [`FALLS_IN`], there
+/// is no point in going on.
+const PAUSES: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(4),
+];
+const FALLS_IN: Duration = Duration::from_secs(60);
+
+pub(super) type Answer = oneshot::Sender<Result<Entrance, LaunchProblem>>;
+
+#[derive(Debug)]
+pub(super) enum Ask {
+    Open {
+        /// Whether datagrams come back this way.
+        datagrams: bool,
+        reply: Answer,
+    },
+    FindAgain {
+        record: EntranceRecord,
+        holder: Holder,
+        reply: Answer,
+    },
+    Hold {
+        listener_id: Uuid,
+        holder: Holder,
+    },
+    Close {
+        listener_id: Uuid,
+    },
+    Check {
+        depth: CheckDepth,
+        now_ms: i64,
+        reply: oneshot::Sender<Result<CheckReport, LaunchProblem>>,
+    },
+    /// The route is not what the process was started with.
+    Renew,
+    WindUp {
+        done: oneshot::Sender<()>,
+    },
+}
+
+enum Event {
+    Ask(Option<Ask>),
+    /// The process has ended or does not talk to us any more.
+    Fallen,
+    Told(RpcRequest),
+    Beat,
+}
+
+pub(super) struct Way {
+    shared: Arc<Shared>,
+    route_id: RouteId,
+    asks: mpsc::UnboundedReceiver<Ask>,
+    /// For the entrances we give out.
+    own: mpsc::WeakUnboundedSender<Ask>,
+    link: Option<(Link, Told)>,
+    entrances: HashMap<Uuid, Lease>,
+    falls: VecDeque<Instant>,
+    missed: u32,
+    /// The process works with a route that has been changed since.
+    is_old: bool,
+    next_beat: Instant,
+    idle_since: Instant,
+}
+
+/// A port we have promised to a profile.
+struct Lease {
+    record: EntranceRecord,
+    holder: Option<Holder>,
+    door: watch::Sender<Door>,
+    /// Counted by processes that have fallen over since.
+    before: (u64, u64),
+}
+
+impl Way {
+    pub fn start(shared: Arc<Shared>, route_id: RouteId) -> mpsc::UnboundedSender<Ask> {
+        let (sender, asks) = mpsc::unbounded_channel();
+        let way = Self {
+            shared,
+            route_id,
+            asks,
+            own: sender.downgrade(),
+            link: None,
+            entrances: HashMap::new(),
+            falls: VecDeque::new(),
+            missed: 0,
+            is_old: false,
+            next_beat: Instant::now() + BEAT,
+            idle_since: Instant::now(),
+        };
+        tokio::spawn(way.run());
+        sender
+    }
+
+    async fn run(mut self) {
+        loop {
+            match self.next().await {
+                Event::Ask(None) => return,
+                Event::Ask(Some(Ask::WindUp { done })) => {
+                    if self.entrances.is_empty() {
+                        self.let_go().await;
+                    }
+                    let _ = done.send(());
+                }
+                Event::Ask(Some(ask)) => self.answer(ask).await,
+                Event::Told(notice) => self.hear(notice),
+                Event::Fallen => self.get_up().await,
+                Event::Beat => self.beat().await,
+            }
+        }
+    }
+
+    async fn next(&mut self) -> Event {
+        let Some((link, told)) = &mut self.link else {
+            return Event::Ask(self.asks.recv().await);
+        };
+        tokio::select! {
+            ask = self.asks.recv() => Event::Ask(ask),
+            _ = link.process.exited() => Event::Fallen,
+            notice = told.recv() => notice.map_or(Event::Fallen, Event::Told),
+            () = sleep_until(self.next_beat) => Event::Beat,
+        }
+    }
+
+    async fn answer(&mut self, ask: Ask) {
+        match ask {
+            Ask::Open { datagrams, reply } => {
+                let opened = self.open(datagrams).await;
+                let _ = reply.send(opened);
+            }
+            Ask::FindAgain {
+                record,
+                holder,
+                reply,
+            } => {
+                let found = self.find_again(record, holder).await;
+                let _ = reply.send(found);
+            }
+            Ask::Hold {
+                listener_id,
+                holder,
+            } => {
+                if let Some(lease) = self.entrances.get_mut(&listener_id) {
+                    lease.holder = Some(holder);
+                }
+                if let Some((link, _)) = &self.link
+                    && let Err(error) = link.hold(listener_id, holder).await
+                {
+                    tracing::warn!(%error, "an entrance does not know its browser");
+                }
+            }
+            Ask::Close { listener_id } => {
+                if let Some(lease) = self.entrances.remove(&listener_id) {
+                    self.free(lease.record.port);
+                }
+                if let Some((link, _)) = &self.link {
+                    // Should it fail, the entrance closes after its browser.
+                    let _ = link.close(listener_id).await;
+                }
+                self.idle_since = Instant::now();
+                self.renew().await;
+            }
+            Ask::Check {
+                depth,
+                now_ms,
+                reply,
+            } => match self.linked().await {
+                Ok(link) => {
+                    let check = link.check(depth, now_ms);
+                    // The process has to live as long as the check may take.
+                    self.idle_since = Instant::now() + CHECKS_IN;
+                    tokio::spawn(async move {
+                        let checked = check.await.map_err(|error| {
+                            tracing::error!(%error, "a check came to nothing");
+                            LaunchProblem::NoNetwork
+                        });
+                        let _ = reply.send(checked);
+                    });
+                }
+                Err(problem) => {
+                    let _ = reply.send(Err(problem));
+                }
+            },
+            Ask::Renew => {
+                self.is_old = self.link.is_some();
+                self.renew().await;
+            }
+            Ask::WindUp { .. } => {}
+        }
+    }
+
+    /// The process of this route: the one we have, the one from before a crash, or a new one.
+    async fn linked(&mut self) -> Result<&Link, LaunchProblem> {
+        if self.link.is_none() {
+            let state = &self.shared.state;
+            let known = {
+                let state = state.state();
+                let mut workers = state.workers.iter();
+                workers
+                    .find(|worker| worker.route_id == self.route_id)
+                    .cloned()
+            };
+            let mut link = None;
+            if let Some(known) = known {
+                link = Link::find(&known).await;
+            }
+            if link.is_none() {
+                let hops = self.shared.routes.hops(self.route_id).await?;
+                let started = Link::start(&self.shared.home, self.route_id, hops).await;
+                let (new, told, record) = started.map_err(|error| {
+                    tracing::error!(%error, route = %self.route_id, "no network process");
+                    LaunchProblem::NoNetwork
+                })?;
+                state.change(|state| {
+                    state
+                        .workers
+                        .retain(|worker| worker.route_id != record.route_id);
+                    state.workers.push(record);
+                });
+                let found = match new.begin().await {
+                    Ok(found) => found,
+                    Err(not_begun) => {
+                        new.shut_down().await;
+                        self.forget();
+                        return Err(match not_begun {
+                            NotBegun::Proxy(problem) => problem.into(),
+                            NotBegun::Impossible(reason) => {
+                                tracing::error!(reason, route = %self.route_id, "no route");
+                                LaunchProblem::NoNetwork
+                            }
+                        });
+                    }
+                };
+                self.shared.routes.note_kinds(self.route_id, found).await;
+                link = Some((new, told));
+            }
+            self.link = link;
+            self.is_old = false;
+            self.missed = 0;
+            self.next_beat = Instant::now() + BEAT;
+        }
+        let link = self.link.as_ref().map(|(link, _)| link);
+        link.ok_or(LaunchProblem::NoNetwork)
+    }
+
+    async fn open(&mut self, datagrams: bool) -> Result<Entrance, LaunchProblem> {
+        let wanted = ListenerOpen {
+            listener_id: Uuid::new_v4(),
+            port: 0,
+            avoid_ports: lock(&self.shared.ports).iter().copied().collect(),
+            datagrams,
+        };
+        let port = self.linked().await?.open(&wanted).await.map_err(|error| {
+            tracing::error!(%error, "no entrance");
+            LaunchProblem::NoNetwork
+        })?;
+        let record = EntranceRecord {
+            route_id: self.route_id,
+            listener_id: wanted.listener_id,
+            port,
+            datagrams: wanted.datagrams,
+        };
+        self.promise(record, None)
+    }
+
+    async fn find_again(
+        &mut self,
+        record: EntranceRecord,
+        holder: Holder,
+    ) -> Result<Entrance, LaunchProblem> {
+        let link = self.linked().await?;
+        let listeners = link.listeners().await.unwrap_or_default();
+        let is_open = listeners
+            .iter()
+            .any(|open| open.listener_id == record.listener_id && open.port == record.port);
+        if !is_open {
+            reopen(link, &record, Some(holder)).await.map_err(|error| {
+                tracing::warn!(%error, "the port of a browser is lost");
+                lost_port(&error)
+            })?;
+        }
+        self.promise(record, Some(holder))
+    }
+
+    /// From now on the port belongs to the profile, whatever happens to the process.
+    fn promise(
+        &mut self,
+        record: EntranceRecord,
+        holder: Option<Holder>,
+    ) -> Result<Entrance, LaunchProblem> {
+        let way = self.own.upgrade().ok_or(LaunchProblem::NoNetwork)?;
+        lock(&self.shared.ports).insert(record.port);
+        let (door, state) = watch::channel(Door::default());
+        let lease = Lease {
+            record,
+            holder,
+            door,
+            before: (0, 0),
+        };
+        self.entrances.insert(record.listener_id, lease);
+        Ok(Entrance { record, state, way })
+    }
+
+    fn free(&self, port: u16) {
+        lock(&self.shared.ports).remove(&port);
+    }
+
+    fn hear(&mut self, notice: RpcRequest) {
+        if notice.method != STATS_TICK {
+            return;
+        }
+        let Ok(news) = serde_json::from_value::<Listeners>(notice.params) else {
+            return;
+        };
+        for listener in news.listeners {
+            if let Some(lease) = self.entrances.get(&listener.listener_id) {
+                lease.show(&listener);
+            }
+        }
+        self.shared.tell();
+    }
+
+    async fn beat(&mut self) {
+        self.next_beat = Instant::now() + BEAT;
+        if !self.entrances.is_empty() {
+            self.idle_since = Instant::now();
+        } else if self.idle_since.elapsed() >= IDLE {
+            self.let_go().await;
+            return;
+        }
+        let Some((link, _)) = &self.link else { return };
+        if link.is_healthy().await {
+            self.missed = 0;
+            return;
+        }
+        self.missed += 1;
+        if self.missed >= MISSED_BEATS {
+            tracing::error!(route = %self.route_id, "a network process hangs");
+            // Its end is the next event.
+            let _ = link.process.terminate();
+        }
+    }
+
+    /// Lets an old process go as soon as no browser is left on it. The next one gets a new.
+    async fn renew(&mut self) {
+        if self.is_old && self.entrances.is_empty() {
+            self.let_go().await;
+        }
+    }
+
+    /// Ends the process when nobody needs it.
+    async fn let_go(&mut self) {
+        if let Some((link, _)) = self.link.take() {
+            link.shut_down().await;
+        }
+        self.forget();
+    }
+
+    fn forget(&self) {
+        let route = self.route_id;
+        let state = &self.shared.state;
+        state.change(|state| state.workers.retain(|worker| worker.route_id != route));
+    }
+
+    /// The process is gone. The browsers have no network until another one listens on the same
+    /// ports.
+    async fn get_up(&mut self) {
+        if let Some((link, _)) = self.link.take() {
+            let code = link.process.exit_code();
+            tracing::error!(route = %self.route_id, ?code, "a network process has fallen over");
+            // It may be alive and only not talk to us. Two would fight for the ports.
+            let _ = link.process.terminate();
+        }
+        self.forget();
+        for lease in self.entrances.values_mut() {
+            lease.fall();
+        }
+        self.shared.tell();
+        while !self.entrances.is_empty() {
+            self.falls.retain(|fall| fall.elapsed() < FALLS_IN);
+            let Some(pause) = PAUSES.get(self.falls.len()) else {
+                tracing::error!(route = %self.route_id, "the network does not stay up");
+                let all: Vec<Uuid> = self.entrances.keys().copied().collect();
+                for listener_id in all {
+                    self.lose(listener_id, LaunchProblem::NetworkLost);
+                }
+                break;
+            };
+            sleep(*pause).await;
+            self.falls.push_back(Instant::now());
+            if self.stand_up().await {
+                break;
+            }
+        }
+        self.idle_since = Instant::now();
+        self.shared.tell();
+    }
+
+    /// Starts a process and opens every entrance on its port. `false`: it fell over again.
+    async fn stand_up(&mut self) -> bool {
+        if self.linked().await.is_err() {
+            return false;
+        }
+        let leases: Vec<_> = self
+            .entrances
+            .values()
+            .map(|lease| (lease.record, lease.holder))
+            .collect();
+        for (record, holder) in leases {
+            let Some((link, _)) = &self.link else {
+                return false;
+            };
+            match reopen(link, &record, holder).await {
+                Ok(()) => {
+                    if let Some(lease) = self.entrances.get(&record.listener_id) {
+                        lease.door.send_modify(|door| door.state.is_down = false);
+                    }
+                }
+                Err(error) if lost_port(&error) == LaunchProblem::PortTaken => {
+                    tracing::error!(port = record.port, "somebody has taken the port");
+                    self.lose(record.listener_id, LaunchProblem::PortTaken);
+                }
+                Err(error) => {
+                    tracing::error!(%error, "an entrance does not open again");
+                    if let Some((link, _)) = self.link.take() {
+                        let _ = link.process.terminate();
+                    }
+                    self.forget();
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// The port may be given to somebody else, so the browser must end. It is freed when the
+    /// profile lets its entrance go.
+    fn lose(&mut self, listener_id: Uuid, problem: LaunchProblem) {
+        if let Some(lease) = self.entrances.remove(&listener_id) {
+            lease.door.send_modify(|door| door.lost = Some(problem));
+            self.free(lease.record.port);
+        }
+    }
+}
+
+impl Lease {
+    fn show(&self, news: &ListenerState) {
+        let state = NetworkState {
+            up: self.before.0 + news.up_bytes,
+            down: self.before.1 + news.down_bytes,
+            trouble: news.trouble,
+            is_down: false,
+        };
+        self.door.send_modify(|door| door.state = state);
+    }
+
+    /// The next process counts from zero.
+    fn fall(&mut self) {
+        self.door.send_modify(|door| {
+            door.state.is_down = true;
+            door.state.trouble = None;
+            self.before = (door.state.up, door.state.down);
+        });
+    }
+}
+
+async fn reopen(
+    link: &Link,
+    record: &EntranceRecord,
+    holder: Option<Holder>,
+) -> Result<(), IpcError> {
+    let wanted = ListenerOpen {
+        listener_id: record.listener_id,
+        port: record.port,
+        avoid_ports: Vec::new(),
+        datagrams: record.datagrams,
+    };
+    link.open(&wanted).await?;
+    match holder {
+        Some(holder) => link.hold(record.listener_id, holder).await,
+        None => Ok(()),
+    }
+}
+
+fn lost_port(error: &IpcError) -> LaunchProblem {
+    match error {
+        IpcError::Rpc(error) if error.code == PORT_UNAVAILABLE => LaunchProblem::PortTaken,
+        _ => LaunchProblem::NetworkLost,
+    }
+}

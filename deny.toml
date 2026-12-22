@@ -15,6 +15,11 @@ allow = [
   "CDLA-Permissive-2.0",
 ]
 # GPL-*, LGPL-*, AGPL-* and SSPL are absent from allow, so they are denied.
+exceptions = [
+  # The borders of time zones from OpenStreetMap: data and not code. Its authors are named in
+  # the settings, on the page about the program.
+  { allow = ["ODbL-1.0"], crate = "tzf-dist" },
+]
 
 [bans]
 multiple-versions = "warn"   # deny is unrealistic with the GPUI tree; duplicates are handled at the monthly update

@@ -11,10 +11,12 @@ workspace = true
 
 [features]
 # Store::write_raw_for_test and other hooks for tests of this and other crates
-test-support = []
+test-support = ["hp-platform/test-support"]
 
 [dependencies]
+hp-crypto = { workspace = true }
 hp-domain = { workspace = true }
+hp-platform = { workspace = true }
 rusqlite = { workspace = true }
 rusqlite_migration = { workspace = true }
 serde = { workspace = true }
@@ -30,4 +32,8 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"
 
 [[test]]
 name = "store"
+required-features = ["test-support"]
+
+[[test]]
+name = "routes"
 required-features = ["test-support"]

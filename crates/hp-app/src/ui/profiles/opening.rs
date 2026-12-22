@@ -3,13 +3,15 @@
 
 use gpui_kit::{App, SharedString};
 use hp_domain::ProfileId;
-use hp_domain::command::sessions::{ProfileLaunch, ProfileStop};
-use hp_domain::session::{LaunchProblem, SessionState};
+use hp_domain::command::sessions::ProfileStop;
+use hp_domain::geo::GeoBaseState;
+use hp_domain::session::{LaunchProblem, NetworkState, SessionState};
 use hp_ui::Icon;
 
-use super::send;
+use super::{gate, send};
+use crate::ui::proxies::words;
 use crate::ui::section::Section;
-use crate::ui::{Ui, i18n};
+use crate::ui::{Ui, i18n, window};
 
 /// What a press does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +22,8 @@ pub enum Press {
     End,
     /// There is no browser yet.
     GetBrowser,
+    /// The fingerprint and the proxy tell of different places.
+    Decide,
 }
 
 /// The button of a profile.
@@ -42,7 +46,10 @@ pub fn button(state: Option<&SessionState>) -> Button {
         }
         Some(SessionState::Closing { stuck: true }) => (Press::End, Icon::Close, "profiles.end"),
         Some(SessionState::Failed(LaunchProblem::NotInstalled | LaunchProblem::Damaged)) => {
-            (Press::GetBrowser, Icon::Globe, "profiles.get_browser")
+            (Press::GetBrowser, Icon::Download, "profiles.get_browser")
+        }
+        Some(SessionState::Failed(LaunchProblem::Geo(_))) => {
+            (Press::Decide, Icon::Alert, "profiles.decide")
         }
         None | Some(SessionState::Failed(_)) => (Press::Open, Icon::Play, "profiles.launch"),
     };
@@ -51,7 +58,15 @@ pub fn button(state: Option<&SessionState>) -> Button {
 
 pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
     match press {
-        Press::Open => send(ProfileLaunch { profile_ids }, cx, |_, _, _| {}),
+        Press::Open => gate::launch(profile_ids, cx),
+        Press::Decide => {
+            // Whoever has pressed something holds the window until the press is over.
+            cx.defer(|cx| {
+                window::with_window(cx, |window, cx| {
+                    gate::ask_about_place(profile_ids, window, cx);
+                });
+            });
+        }
         Press::Close | Press::End => {
             let force = press == Press::End;
             send(ProfileStop { profile_ids, force }, cx, |_, _, _| {});
@@ -65,9 +80,36 @@ pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
     }
 }
 
-/// Why the profile is not open, or what it waits for.
-pub fn trouble(state: Option<&SessionState>, cx: &App) -> Option<SharedString> {
+/// What keeps a profile that is being opened: the first one needs the map of addresses.
+pub fn waits_for(state: Option<&SessionState>, cx: &App) -> Option<SharedString> {
+    let places = Ui::global(cx).proxies.read(cx).places();
+    match (state, places) {
+        (Some(SessionState::Starting), GeoBaseState::Downloading { done, total }) if *total > 0 => {
+            let (done, total) = (i18n::file_size(*done, cx), i18n::file_size(*total, cx));
+            let values = [("done", &*done), ("total", &*total)];
+            let text = i18n::locale(cx).fill("profiles.waits_for_places", &values);
+            Some(text.into())
+        }
+        _ => None,
+    }
+}
+
+/// Why the profile is not open, what it waits for, or what is wrong with its network.
+pub fn trouble(
+    state: Option<&SessionState>,
+    network: Option<&NetworkState>,
+    cx: &App,
+) -> Option<SharedString> {
     let problem = match state? {
+        SessionState::Running { .. } => {
+            let network = network?;
+            if network.is_down {
+                return Some(i18n::text("profiles.problem.network_down", cx));
+            }
+            return network
+                .trouble
+                .map(|trouble| words::net_problem(trouble.problem, cx));
+        }
         SessionState::Failed(problem) => problem,
         SessionState::Closing { stuck: true } => {
             return Some(i18n::text("profiles.problem.stuck", cx));
@@ -89,6 +131,38 @@ pub fn trouble(state: Option<&SessionState>, cx: &App) -> Option<SharedString> {
         }
         LaunchProblem::NoWindow => "no_window",
         LaunchProblem::Disk => "disk",
+        LaunchProblem::NoNetwork => "no_network",
+        LaunchProblem::PasswordLost => "password_lost",
+        LaunchProblem::Proxy { reason, .. } => return Some(words::net_problem(*reason, cx)),
+        LaunchProblem::ExitUnknown => "exit_unknown",
+        LaunchProblem::ExitChanging => "exit_changing",
+        LaunchProblem::NoGeoBase => "no_geo_base",
+        LaunchProblem::PlaceUnknown { ip } => {
+            let ip = ip.to_string();
+            return Some(i18n::text_with(
+                "profiles.problem.place_unknown",
+                "ip",
+                &ip,
+                cx,
+            ));
+        }
+        LaunchProblem::DirectAsks => "direct_asks",
+        LaunchProblem::DirectForbidden => "direct_forbidden",
+        LaunchProblem::Geo(question) => {
+            let place = question.place.as_ref();
+            let Some(place) = place else {
+                return Some(i18n::text("profiles.problem.geo_direct", cx));
+            };
+            let country = words::country(&place.country, cx);
+            return Some(i18n::text_with(
+                "profiles.problem.geo",
+                "country",
+                &country,
+                cx,
+            ));
+        }
+        LaunchProblem::PortTaken => "port_taken",
+        LaunchProblem::NetworkLost => "network_lost",
         LaunchProblem::Crashed { code } => {
             let code = format!("{code:#x}");
             return Some(i18n::text_with(
@@ -106,6 +180,82 @@ pub fn trouble(state: Option<&SessionState>, cx: &App) -> Option<SharedString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text that is not there would show its key.
+    #[cfg(feature = "test-support")]
+    #[gpui_kit::test]
+    fn every_problem_is_told_in_words(cx: &mut gpui_kit::TestAppContext) {
+        use hp_domain::engine::InstallProblem;
+        use hp_domain::route::{HopProblem, NetProblem};
+        use hp_domain::session::GeoQuestion;
+
+        let mut page = crate::ui::testing::Page::new(cx);
+        let nowhere = GeoQuestion {
+            place: None,
+            time_zone: None,
+            language: None,
+        };
+        let proxy = |reason| LaunchProblem::Proxy { hop: 0, reason };
+        let mut problems = vec![
+            LaunchProblem::NotInstalled,
+            LaunchProblem::Damaged,
+            LaunchProblem::Blocked,
+            LaunchProblem::InUse,
+            LaunchProblem::NoWindow,
+            LaunchProblem::Disk,
+            LaunchProblem::NoNetwork,
+            LaunchProblem::PasswordLost,
+            LaunchProblem::ExitUnknown,
+            LaunchProblem::ExitChanging,
+            LaunchProblem::NoGeoBase,
+            LaunchProblem::PlaceUnknown {
+                ip: [198, 51, 100, 1].into(),
+            },
+            LaunchProblem::DirectAsks,
+            LaunchProblem::DirectForbidden,
+            LaunchProblem::Geo(Box::new(nowhere)),
+            LaunchProblem::PortTaken,
+            LaunchProblem::NetworkLost,
+            LaunchProblem::Crashed { code: 1 },
+            LaunchProblem::Internal,
+        ];
+        let on_the_way = [
+            NetProblem::ServerNotFound,
+            NetProblem::ServerRefused,
+            NetProblem::ServerSilent,
+            NetProblem::Rejected,
+            NetProblem::Certificate,
+            NetProblem::Tls,
+            NetProblem::SpeaksHttp,
+            NetProblem::SpeaksSocks5,
+            NetProblem::Nonsense,
+            NetProblem::UnknownKind,
+            NetProblem::HungUp,
+            NetProblem::Unreachable,
+        ];
+        problems.extend(on_the_way.map(proxy));
+        page.window.update(|_, cx| {
+            let is_words = |text: &str| assert!(text.contains(' '), "{text}");
+            for problem in problems {
+                is_words(&trouble(Some(&SessionState::Failed(problem)), None, cx).unwrap());
+            }
+            for problem in on_the_way {
+                let problem = HopProblem { hop: 1, problem };
+                is_words(&words::problem_of(problem, true, cx));
+            }
+            for problem in [
+                InstallProblem::Network,
+                InstallProblem::Proxy,
+                InstallProblem::Refused,
+                InstallProblem::WrongFile,
+                InstallProblem::NoSpace { needed: 1 },
+                InstallProblem::Disk,
+                InstallProblem::Damaged,
+            ] {
+                is_words(&crate::ui::engines::explain(problem, cx));
+            }
+        });
+    }
 
     #[test]
     fn there_is_one_thing_to_press_in_every_state() {

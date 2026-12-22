@@ -6,7 +6,10 @@ use gpui_kit::{
     AnyElement, App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
     div, px,
 };
-use hp_domain::settings::{Language, Theme};
+use hp_domain::RouteId;
+use hp_domain::command::routes::RouteCheck;
+use hp_domain::geo::GeoBaseState;
+use hp_domain::settings::{DirectPolicy, Language, Theme};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::setting_row::{Note, SettingRow};
@@ -14,8 +17,10 @@ use hp_ui::components::switch::Switch;
 use hp_ui::components::theme_picture::ThemePicture;
 use hp_ui::{Icon, TextRole, TextStyled as _, ThemeMode, metrics, tokens};
 
+use super::core_link::send;
+use super::proxies::{self, pick};
 use super::settings_store::SettingsStore;
-use super::{Ui, i18n};
+use super::{Ui, engines, format, i18n};
 
 /// Changes a setting through the store.
 pub fn change(cx: &mut App, act: impl FnOnce(&mut SettingsStore, &mut Context<SettingsStore>)) {
@@ -77,6 +82,88 @@ pub fn closings(title: SharedString, cx: &App) -> Choices {
         choice(Some(false), "settings.closing.quit"),
     ];
     Choices::new("closing", title, choices)
+}
+
+pub fn direct_policies(title: SharedString, cx: &App) -> Choices {
+    let chosen = SettingsStore::db(cx).launch_direct_policy;
+    let choice = |policy: DirectPolicy, key: &str| {
+        Choice::new(i18n::text(key, cx), policy == chosen, move |_, cx| {
+            change(cx, |settings, cx| settings.set_direct_policy(policy, cx));
+        })
+    };
+    let choices = [
+        choice(DirectPolicy::Ask, "settings.direct.ask"),
+        choice(DirectPolicy::Allow, "settings.direct.allow"),
+        choice(DirectPolicy::Deny, "settings.direct.deny"),
+    ];
+    Choices::new("direct-policy", title, choices)
+}
+
+/// The proxy the program itself downloads through.
+pub fn download_route(cx: &App) -> impl IntoElement {
+    let chosen = SettingsStore::db(cx).network_app_route;
+    let current = chosen.unwrap_or(RouteId::DIRECT);
+    let cell = proxies::cell("download-route", current, cx, move |window, cx| {
+        let take = |routes: Vec<RouteId>, _: &mut Window, cx: &mut App| {
+            let route = routes.first().copied().filter(|id| *id != RouteId::DIRECT);
+            change(cx, |settings, cx| settings.set_download_route(route, cx));
+        };
+        pick::open(Some(current), take, window, cx);
+    });
+    div()
+        .flex()
+        .flex_none()
+        .w(px(280.))
+        .border_l_1()
+        .border_color(tokens(cx).line.cell)
+        .child(cell)
+}
+
+/// The base that tells where addresses are, and what has become of it.
+pub fn places_row(title: SharedString, cx: &App) -> AnyElement {
+    let plain = |key: &str| Note::Plain(i18n::text(key, cx));
+    let row = SettingRow::new(Icon::Globe, title);
+    match Ui::global(cx).proxies.read(cx).places() {
+        GeoBaseState::Missing => row.note(Some(plain("settings.places.none"))),
+        GeoBaseState::Downloading { total: 0, .. } => {
+            row.note(Some(plain("proxies.places.begins")))
+        }
+        GeoBaseState::Downloading { done, total } => {
+            let size = |bytes| i18n::file_size(bytes, cx);
+            let (done_text, total_text) = (size(*done), size(*total));
+            let values = [("done", &*done_text), ("total", &*total_text)];
+            let text = i18n::locale(cx).fill("engines.downloading", &values);
+            row.note(Some(Note::Plain(text.into())))
+                .progress(Some(format::share(*done, *total)))
+        }
+        GeoBaseState::Ready { month } => {
+            let text = i18n::text_with(
+                "settings.places.ready",
+                "month",
+                &format::month(month, cx),
+                cx,
+            );
+            row.note(Some(Note::Plain(text)))
+        }
+        GeoBaseState::Failed { problem } => row
+            .note(Some(Note::Problem(engines::explain(*problem, cx))))
+            .child(button(
+                "places-again",
+                "proxies.places.again",
+                cx,
+                |_, cx| {
+                    // Asking to check nothing asks for the base again.
+                    send(
+                        RouteCheck {
+                            route_ids: Vec::new(),
+                        },
+                        cx,
+                        |_, _, _| {},
+                    );
+                },
+            )),
+    }
+    .into_any_element()
 }
 
 pub fn switch(

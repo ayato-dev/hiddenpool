@@ -77,7 +77,7 @@ fn golden_examples() -> Vec<(&'static str, Value)> {
         (
             "hello",
             pair(
-                &RpcRequest::call(1, control::HELLO, to_value(&Hello::current("0.1.0"))),
+                &RpcRequest::call(1, hp_ipc::server::HELLO, to_value(&Hello::current("0.1.0"))),
                 &RpcResponse::ok(1, to_value(&Hello::current("0.1.0"))),
             ),
         ),

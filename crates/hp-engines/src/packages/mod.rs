@@ -3,7 +3,7 @@
 //! What is installed is told by the receipts on the disk and what is half downloaded by the
 //! files of the downloads, so nothing has to be remembered between two runs of the program.
 
-mod download;
+pub(crate) mod download;
 mod receipt;
 mod unpack;
 
@@ -15,11 +15,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::EngineId;
-use reqwest::Client;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::index::{EngineIndex, IndexEntry, IndexFile};
+use crate::way_out::{Line, NoLine, WayOut};
 use receipt::Receipt;
 use unpack::Contents;
 
@@ -37,11 +37,13 @@ const RENAME_PAUSE: Duration = Duration::from_secs(1);
 
 /// Why an installation ended before its end.
 #[derive(Debug, thiserror::Error)]
-enum Failure {
+pub(crate) enum Failure {
     #[error("stopped")]
     Stopped,
     #[error("no connection: {0}")]
     Network(String),
+    #[error("no connection through the proxy: {0}")]
+    Proxy(String),
     #[error("the server refused with {0}")]
     Refused(u16),
     #[error("this is not the file of the list")]
@@ -76,12 +78,27 @@ impl From<reqwest::Error> for Failure {
     }
 }
 
+impl From<NoLine> for Failure {
+    fn from(NoLine(cause): NoLine) -> Self {
+        Self::Proxy(cause)
+    }
+}
+
 impl Failure {
+    /// The same failure, knowing which way the attempt went.
+    pub(crate) fn along(self, line: &Line) -> Self {
+        match self {
+            Self::Network(cause) if line.is_proxied => Self::Proxy(cause),
+            other => other,
+        }
+    }
+
     /// `None` when somebody wanted it to stop.
-    fn problem(&self) -> Option<InstallProblem> {
+    pub(crate) fn problem(&self) -> Option<InstallProblem> {
         Some(match self {
             Self::Stopped => return None,
             Self::Network(_) => InstallProblem::Network,
+            Self::Proxy(_) => InstallProblem::Proxy,
             Self::Refused(_) => InstallProblem::Refused,
             Self::WrongFile | Self::UnsafeArchive(_) | Self::Archive(_) => {
                 InstallProblem::WrongFile
@@ -130,7 +147,7 @@ struct Inner {
     index: EngineIndex,
     engines: PathBuf,
     downloads: PathBuf,
-    client: Client,
+    way_out: Arc<dyn WayOut>,
     slots: Semaphore,
     jobs: Mutex<HashMap<Key, Job>>,
     told: Mutex<Instant>,
@@ -156,20 +173,21 @@ impl Packages {
         index: EngineIndex,
         engines: PathBuf,
         downloads: PathBuf,
+        way_out: Arc<dyn WayOut>,
         on_change: impl Fn() + Send + Sync + 'static,
-    ) -> Result<Self, reqwest::Error> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             inner: Arc::new(Inner {
                 index,
                 engines,
                 downloads,
-                client: download::client()?,
+                way_out,
                 slots: Semaphore::new(DOWNLOADS),
                 jobs: Mutex::new(HashMap::new()),
                 told: Mutex::new(Instant::now()),
                 on_change: Box::new(on_change),
             }),
-        })
+        }
     }
 
     #[must_use]
@@ -434,7 +452,7 @@ impl Packages {
         let this = self.clone();
         let about = key.clone();
         download::download(
-            &self.inner.client,
+            &*self.inner.way_out,
             &file.url,
             file.size,
             &part,

@@ -5,182 +5,17 @@
     reason = "test helpers outside #[test] functions"
 )]
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use gpui_kit::component::{Root, WindowExt as _};
-use gpui_kit::{Entity, KeyDownEvent, Keystroke, TestAppContext, VisualTestContext, Window};
-use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
-use hp_domain::SystemClock;
+use gpui_kit::TestAppContext;
 use hp_domain::command::fingerprints::{FingerprintGet, FingerprintRestore};
-use hp_domain::command::profiles::{GroupCreate, ProfileCreate, ProfileTrash, StageCreate};
-use hp_domain::command::{Command, Request};
-use hp_domain::profile::{GroupName, LabelColor, ProfileCard, StageName};
+use hp_domain::command::profiles::{GroupCreate, ProfileTrash, StageCreate};
+use hp_domain::profile::{GroupName, LabelColor, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
-use hp_domain::settings::{
-    FileSettings, Language, ListOrder, ProfileListSettings, Settings, Theme,
-};
-use hp_platform::paths::{AppMode, DataRoots};
-use hp_store::Store;
-use serde_json::json;
-use tempfile::TempDir;
-use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use hp_domain::settings::{ListOrder, ProfileListSettings};
 
-use super::store::Lists;
-use super::{ProfilesScreen, labels, opening};
+use super::{labels, opening};
+use crate::ui::Ui;
 use crate::ui::section::Section;
-use crate::ui::shell::Shell;
-use crate::ui::{Start, StartupNotes, Ui, launch};
-
-struct Page {
-    /// Runs only inside [`Self::settle`], so nothing happens behind the back of a test.
-    runtime: Runtime,
-    window: VisualTestContext,
-    _data: TempDir,
-}
-
-impl Page {
-    fn new(cx: &mut TestAppContext) -> Self {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let mut file = FileSettings::default();
-        file.ui.language = Language::Ru;
-        file.ui.theme = Theme::Light;
-        let env = AppEnv {
-            exe: data.path().join("hiddenpool.exe"),
-            roots: DataRoots::from(data.path().to_path_buf(), AppMode::Portable, &file),
-            version: "1.2.3",
-            commit: "",
-            built_at: None,
-        };
-        let start = runtime.block_on(async {
-            let clock = Arc::new(SystemClock);
-            let store = Store::open(data.path(), clock.clone()).await.unwrap();
-            let path = data.path().join("settings.toml");
-            let settings = SettingsService::new(store.settings(), path, file, Settings::default());
-            let view = settings.view().await;
-            let engines = EngineIndex::sample().unwrap();
-            let computer = hp_platform::os::computer;
-            let core = Core::start(CoreDeps::new(
-                store,
-                clock,
-                settings,
-                env.clone(),
-                engines,
-                computer,
-            ))
-            .unwrap();
-            Start {
-                runtime: tokio::runtime::Handle::current(),
-                shutdown: core.shutdown_signal().clone(),
-                core: Arc::new(core),
-                activations: mpsc::unbounded_channel().1,
-                settings: view,
-                env,
-                notes: StartupNotes::default(),
-                background: false,
-                headless: true,
-            }
-        });
-        cx.update(|cx| launch(start, std::rc::Rc::default(), cx));
-        cx.run_until_parked();
-        let window = VisualTestContext::from_window(cx.windows()[0], cx);
-        let mut page = Self {
-            runtime,
-            window,
-            _data: data,
-        };
-        page.settle();
-        page
-    }
-
-    /// Lets the core, the disk and the interface answer each other. Real time passes for the
-    /// first two and pretended time for the last.
-    fn settle(&mut self) {
-        // The core collects its events for 80 ms before it tells them.
-        for _ in 0..24 {
-            self.runtime
-                .block_on(async { tokio::time::sleep(Duration::from_millis(15)).await });
-            self.window
-                .executor()
-                .advance_clock(Duration::from_millis(50));
-            self.window.run_until_parked();
-        }
-    }
-
-    /// Sends the key the way Windows does. The helper of GPUI would also type the character of
-    /// `Enter` and `Tab` into the field, which Windows never does.
-    fn key(&mut self, key: &'static str) {
-        self.window.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-    }
-
-    fn press(&mut self, key: &'static str) {
-        self.key(key);
-        self.settle();
-    }
-
-    fn write(&mut self, text: &str) {
-        self.window.simulate_input(text);
-        self.settle();
-    }
-
-    fn ask<R: Request + Into<Command>>(&mut self, request: R) -> R::Output {
-        let answer = self
-            .window
-            .update(|_, cx| Ui::global(cx).core.call(request));
-        let output = self.runtime.block_on(answer).unwrap();
-        self.settle();
-        output
-    }
-
-    fn create(&mut self, name: &str, count: u32) -> Vec<ProfileCard> {
-        let request = json!({ "name": name, "count": count, "engine": "aliasmode" });
-        let request: ProfileCreate = serde_json::from_value(request).unwrap();
-        self.ask(request).profiles
-    }
-
-    fn lists(&mut self) -> Lists {
-        self.window
-            .update(|_, cx| Ui::global(cx).profiles.read(cx).lists().clone())
-    }
-
-    fn names(&mut self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .lists()
-            .profiles
-            .iter()
-            .map(|card| card.name.to_string())
-            .collect();
-        names.sort();
-        names
-    }
-
-    fn screen(&mut self) -> Entity<ProfilesScreen> {
-        self.window.update(|window, cx| {
-            let shell = Root::read(window, cx).view().clone();
-            let shell = shell.downcast::<Shell>().unwrap();
-            shell.read(cx).profiles().clone()
-        })
-    }
-
-    /// The names on screen, in the order of the list.
-    fn shown(&mut self) -> Vec<String> {
-        let screen = self.screen();
-        self.window.update(|_, cx| screen.read(cx).shown())
-    }
-
-    fn has_dialog(&mut self) -> bool {
-        self.window.update(Window::has_active_dialog)
-    }
-}
+use crate::ui::testing::Page;
 
 #[gpui_kit::test]
 fn a_profile_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
@@ -400,7 +235,8 @@ fn a_profile_without_a_browser_says_so_and_leads_to_the_browsers(cx: &mut TestAp
     let id = page.lists().profiles[0].id;
     page.press("home");
     page.press("ctrl-enter");
-    page.settle();
+    // It has no proxy either, and that is the first question.
+    page.click("gate-direct");
     let missing = SessionState::Failed(LaunchProblem::NotInstalled);
     assert_eq!(page.lists().session(id), Some(&missing));
     page.window.update(|_, cx| {
@@ -411,7 +247,7 @@ fn a_profile_without_a_browser_says_so_and_leads_to_the_browsers(cx: &mut TestAp
             .session(id)
             .cloned();
         let button = opening::button(session.as_ref());
-        assert!(opening::trouble(session.as_ref(), cx).is_some());
+        assert!(opening::trouble(session.as_ref(), None, cx).is_some());
         opening::press(button.press, vec![id], cx);
         assert_eq!(*Ui::global(cx).section.read(cx), Section::Engines);
     });

@@ -3,18 +3,16 @@
 use std::path::Path;
 use std::time::Duration;
 
+use reqwest::StatusCode;
 use reqwest::header::{CONTENT_RANGE, RANGE};
-use reqwest::{Client, StatusCode};
 use tokio::fs::{File, OpenOptions};
 use tokio::io::{AsyncSeekExt as _, AsyncWriteExt as _, BufWriter};
 use tokio_util::sync::CancellationToken;
 
 use super::Failure;
+use crate::way_out::{Line, WayOut};
 
 const BUFFER: usize = 1024 * 1024;
-/// A server that says nothing for this long is asked again.
-const SILENCE: Duration = Duration::from_secs(60);
-const CONNECT: Duration = Duration::from_secs(20);
 /// Between attempts that brought nothing. One that brought something starts them over.
 const PAUSES: [Duration; 6] = [
     Duration::from_secs(1),
@@ -25,17 +23,10 @@ const PAUSES: [Duration; 6] = [
     Duration::from_secs(32),
 ];
 
-pub fn client() -> reqwest::Result<Client> {
-    Client::builder()
-        .connect_timeout(CONNECT)
-        .read_timeout(SILENCE)
-        .build()
-}
-
 /// Brings the file at `url` into `part`, going on from what is there. The content is not
 /// looked at: whoever calls compares the hash.
 pub async fn download(
-    client: &Client,
+    way_out: &dyn WayOut,
     url: &str,
     size: u64,
     part: &Path,
@@ -45,13 +36,18 @@ pub async fn download(
     let mut pauses = PAUSES.iter();
     loop {
         let before = length(part).await;
-        let Err(failure) = go_on(client, url, size, part, stop, &on_progress).await else {
+        let attempt = async {
+            let line = way_out.open().await?;
+            let gone_on = go_on(&line, url, size, part, stop, &on_progress).await;
+            gone_on.map_err(|failure| failure.along(&line))
+        };
+        let Err(failure) = attempt.await else {
             return Ok(());
         };
-        let Failure::Network(cause) = &failure else {
+        if !matches!(failure, Failure::Network(_) | Failure::Proxy(_)) {
             return Err(failure);
-        };
-        tracing::info!(%cause, "a download broke off");
+        }
+        tracing::info!(%failure, "a download broke off");
         if length(part).await > before {
             pauses = PAUSES.iter();
         }
@@ -70,7 +66,7 @@ async fn length(path: &Path) -> u64 {
 }
 
 async fn go_on(
-    client: &Client,
+    line: &Line,
     url: &str,
     size: u64,
     part: &Path,
@@ -91,13 +87,14 @@ async fn go_on(
     if done == size {
         return Ok(());
     }
-    let mut request = client.get(url);
+    let mut request = line.client.get(url);
     if done > 0 {
         request = request.header(RANGE, format!("bytes={done}-"));
     }
     let mut response = tokio::select! {
         response = request.send() => response?,
         () = stop.cancelled() => return Err(Failure::Stopped),
+        () = line.left.cancelled() => return Err(left()),
     };
     match response.status() {
         StatusCode::PARTIAL_CONTENT => {
@@ -119,11 +116,17 @@ async fn go_on(
     let copied = tokio::select! {
         copied = copy(&mut response, &mut writer, done, size, on_progress) => copied,
         () = stop.cancelled() => Err(Failure::Stopped),
+        () = line.left.cancelled() => Err(left()),
     };
     // What has arrived is kept whatever ended the attempt.
     writer.flush().await?;
     writer.into_inner().sync_all().await?;
     copied
+}
+
+/// The next attempt goes the new way.
+fn left() -> Failure {
+    Failure::Network("another way out has been chosen".to_owned())
 }
 
 async fn copy(

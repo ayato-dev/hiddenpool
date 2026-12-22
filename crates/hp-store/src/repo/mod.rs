@@ -3,6 +3,7 @@
 pub mod identities;
 pub mod labels;
 pub mod profiles;
+pub mod routes;
 pub mod settings;
 
 use hp_domain::ProfileId;

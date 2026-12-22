@@ -7,6 +7,7 @@ mod cli;
 mod crash;
 mod locale;
 mod logging;
+mod net_worker;
 mod output;
 mod paths;
 #[cfg(feature = "test-support")]
@@ -27,6 +28,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 pub fn run() -> ExitCode {
     with_args(|args| match &args.command {
         Some(Command::Cli(cli_args)) => run_cli(args, cli_args),
+        Some(Command::NetWorker { .. }) => Ok(net_worker::run()),
         _ => Ok(app::run(args)),
     })
 }

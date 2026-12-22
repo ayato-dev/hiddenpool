@@ -39,6 +39,11 @@ pub const PROGRESS: Pixels = px(4.);
 pub const ICON_SMALL: Pixels = px(12.);
 pub const ICON: Pixels = px(24.);
 
+/// Flags keep their pixels square at multiples of eight.
+pub const FLAG_SMALL: Pixels = px(16.);
+pub const FLAG_ROW: Pixels = px(32.);
+pub const FLAG_LARGE: Pixels = px(48.);
+
 /// Beasts keep their pixels square at multiples of ten.
 pub const BEAST_SMALL: Pixels = px(30.);
 pub const BEAST: Pixels = px(50.);

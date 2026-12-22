@@ -1,10 +1,14 @@
 //! The browsers HiddenPool drives: which versions there are, and how they get on this computer
 //! (02 §5).
 
+mod geo_files;
 mod index;
 mod launch;
 mod packages;
+mod way_out;
 
+pub use geo_files::{GEO_SOURCE, GeoFiles, GeoPaths};
 pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile};
-pub use launch::{Launch, refusal};
+pub use launch::{Launch, Network, refusal};
 pub use packages::{Packages, PackagesError};
+pub use way_out::{Line, NoLine, Opening, WayOut};

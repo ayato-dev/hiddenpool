@@ -19,6 +19,7 @@ use hp_ipc::RpcClient;
 use hp_ipc::control::{AppActivate, Hello};
 use hp_platform::PlatformError;
 use hp_platform::instance::InstanceLock;
+use hp_platform::keychain::SystemKeychain;
 use hp_platform::paths::{DataRoots, startup_checks};
 use hp_platform::pipe::PipeClient;
 use hp_store::Store;
@@ -37,7 +38,7 @@ use crate::ui::{self, Start, StartupNotes};
 use crate::{crash, logging};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const LOG_ENV: &str = "HIDDENPOOL_LOG";
+pub const LOG_ENV: &str = "HIDDENPOOL_LOG";
 /// Tests and scripts set this to keep the screen free: no message boxes, no window on it, no
 /// icon next to the clock and no sounds.
 const HEADLESS_ENV: &str = "HIDDENPOOL_HEADLESS";
@@ -218,6 +219,7 @@ pub(crate) async fn start_core(
         env,
         EngineIndex::embedded().context("the list of browsers is damaged")?,
         hp_platform::os::computer,
+        Arc::new(SystemKeychain),
     ))
     .context("cannot start the core")?;
     tracing::info!(step = "core", "core started");
@@ -351,7 +353,7 @@ async fn activate_first(data: &Path, argv: Vec<String>) -> anyhow::Result<()> {
     let client = RpcClient::new(pipe);
     let hello = json!(Hello::current(VERSION));
     client
-        .call(hp_ipc::control::HELLO, hello, SECOND_LAUNCH_TIMEOUT)
+        .call(hp_ipc::server::HELLO, hello, SECOND_LAUNCH_TIMEOUT)
         .await?;
     let activate = json!(AppActivate { argv });
     client

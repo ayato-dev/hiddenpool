@@ -17,6 +17,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use super::engines::EnginesStore;
 use super::profiles::ProfilesStore;
+use super::proxies::ProxiesStore;
 use super::settings_store::SettingsStore;
 use super::{Ui, i18n, window};
 
@@ -171,6 +172,7 @@ struct News {
     profiles_changed: bool,
     engines_changed: bool,
     sessions_changed: bool,
+    routes_changed: bool,
     /// Text keys of errors to tell about.
     errors: Vec<String>,
 }
@@ -182,6 +184,7 @@ impl News {
             CoreEvent::ProfilesChanged { .. } => self.profiles_changed = true,
             CoreEvent::EnginesChanged => self.engines_changed = true,
             CoreEvent::SessionsChanged => self.sessions_changed = true,
+            CoreEvent::RoutesChanged => self.routes_changed = true,
             CoreEvent::Notification {
                 level: Level::Error,
                 message,
@@ -197,6 +200,7 @@ impl News {
         self.profiles_changed = true;
         self.engines_changed = true;
         self.sessions_changed = true;
+        self.routes_changed = true;
     }
 }
 
@@ -252,6 +256,11 @@ fn tell(news: News, cx: &mut App) {
     if news.engines_changed || news.profiles_changed {
         let engines = Ui::global(cx).engines.clone();
         engines.update(cx, EnginesStore::refresh);
+    }
+    // A proxy tells how many profiles go through it.
+    if news.routes_changed || news.profiles_changed {
+        let proxies = Ui::global(cx).proxies.clone();
+        proxies.update(cx, ProxiesStore::refresh);
     }
     for key in news.errors {
         let text = i18n::text(&key, cx);

@@ -22,7 +22,8 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::section::Section;
 use super::settings_controls::{
-    button, change, closings, folder_row, languages, switch, theme_row,
+    button, change, closings, direct_policies, download_route, folder_row, languages, places_row,
+    switch, theme_row,
 };
 use super::settings_store::{Setting, SettingsStore};
 use super::sounds::{self, Sound};
@@ -32,15 +33,17 @@ use super::{Ui, i18n, shell, shortcuts, tray, window};
 pub enum Part {
     Look,
     Work,
+    Network,
     Storage,
     Diagnostics,
     About,
 }
 
 impl Part {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Look,
         Self::Work,
+        Self::Network,
         Self::Storage,
         Self::Diagnostics,
         Self::About,
@@ -50,6 +53,7 @@ impl Part {
         match self {
             Self::Look => "settings.look",
             Self::Work => "settings.work",
+            Self::Network => "settings.network",
             Self::Storage => "settings.storage",
             Self::Diagnostics => "settings.diagnostics",
             Self::About => "settings.about",
@@ -60,9 +64,10 @@ impl Part {
         match self {
             Self::Look => &[Row::Theme, Row::Language, Row::Sounds],
             Self::Work => &[Row::Autostart, Row::Closing, Row::Shortcuts],
+            Self::Network => &[Row::Direct, Row::Downloads, Row::Places],
             Self::Storage => &[Row::Folders],
             Self::Diagnostics => &[Row::VerboseLog, Row::Logs, Row::Report],
-            Self::About => &[Row::Version, Row::License],
+            Self::About => &[Row::Version, Row::License, Row::Data],
         }
     }
 }
@@ -75,12 +80,17 @@ enum Row {
     Autostart,
     Closing,
     Shortcuts,
+    Direct,
+    Downloads,
+    Places,
     Folders,
     VerboseLog,
     Logs,
     Report,
     Version,
     License,
+    /// Whom the licenses of the data want to be named.
+    Data,
 }
 
 impl Row {
@@ -92,12 +102,16 @@ impl Row {
             Self::Autostart => "settings.autostart.title",
             Self::Closing => "settings.closing.title",
             Self::Shortcuts => "settings.shortcuts.title",
+            Self::Direct => "settings.direct.title",
+            Self::Downloads => "settings.downloads.title",
+            Self::Places => "settings.places.title",
             Self::Folders => "settings.folder.data",
             Self::VerboseLog => "settings.verbose_log.title",
             Self::Logs => "settings.logs.title",
             Self::Report => "settings.report.title",
             Self::Version => "settings.version.title",
             Self::License => "settings.license.title",
+            Self::Data => "settings.data.title",
         }
     }
 }
@@ -119,7 +133,10 @@ impl SettingsScreen {
         let settings = Ui::global(cx).settings.clone();
         let part = Ui::global(cx).settings_part.clone();
         let section = Ui::global(cx).section.clone();
+        let proxies = Ui::global(cx).proxies.clone();
         let subscriptions = vec![
+            // The proxy for downloads and the map of addresses are shown here too.
+            cx.observe(&proxies, |_, _, cx| cx.notify()),
             cx.observe(&part, |_, _, cx| {
                 Self::refresh(cx);
                 cx.notify();
@@ -164,7 +181,7 @@ impl SettingsScreen {
         match *ui.settings_part.read(cx) {
             Part::Work => Self::request_autostart(AppAutostartGet {}, cx),
             Part::Storage => Self::measure_folders(cx),
-            Part::Look | Part::Diagnostics | Part::About => {}
+            Part::Look | Part::Network | Part::Diagnostics | Part::About => {}
         }
     }
 
@@ -278,6 +295,20 @@ impl SettingsScreen {
                     shortcuts::show,
                 ))
                 .into_any_element(),
+            Row::Direct => SettingRow::new(Icon::Door, title.clone())
+                .note(problem(Setting::Direct, cx))
+                .child(direct_policies(title, cx))
+                .into_any_element(),
+            Row::Downloads => {
+                let is_proxied = SettingsStore::db(cx).network_app_route.is_some();
+                let hint =
+                    is_proxied.then(|| Note::Plain(i18n::text("settings.downloads.hint", cx)));
+                SettingRow::new(Icon::Download, title)
+                    .note(problem(Setting::Downloads, cx).or(hint))
+                    .child(download_route(cx))
+                    .into_any_element()
+            }
+            Row::Places => places_row(title, cx),
             Row::Folders => self.folder_rows(cx),
             Row::VerboseLog => {
                 let hint = Note::Plain(i18n::text("settings.verbose_log.hint", cx));
@@ -306,6 +337,12 @@ impl SettingsScreen {
                 .into_any_element(),
             Row::License => SettingRow::new(Icon::License, title)
                 .note(Some(Note::Data("MIT OR Apache-2.0".into())))
+                .into_any_element(),
+            Row::Data => SettingRow::new(Icon::Globe, title)
+                .note(Some(Note::Data(
+                    "IP Geolocation by DB-IP (CC BY 4.0), © OpenStreetMap contributors (ODbL)"
+                        .into(),
+                )))
                 .into_any_element(),
         })
     }

@@ -135,7 +135,7 @@ fn write_card(conn: &Connection, card: &ProfileCard, now: i64) -> Result<(), Sto
     conn.prepare_cached(
         "UPDATE profile SET name = ?2, name_key = ?3, group_id = ?4, stage_id = ?5, \
          pinned = ?6, note = ?7, kind = ?8, launch_mode = ?9, launch = ?10, launch_schema = ?11, \
-         skip_direct_prompt = ?12, updated_at = ?13 WHERE id = ?1",
+         skip_direct_prompt = ?12, updated_at = ?13, route_id = ?14 WHERE id = ?1",
     )?
     .execute((
         card.id.to_string(),
@@ -151,6 +151,7 @@ fn write_card(conn: &Connection, card: &ProfileCard, now: i64) -> Result<(), Sto
         LAUNCH_SCHEMA,
         card.skip_direct_prompt,
         now,
+        card.route_id.to_string(),
     ))?;
     Ok(())
 }
@@ -191,6 +192,7 @@ fn apply(card: &mut ProfileCard, patch: ProfilePatch) -> Result<(), StoreError> 
         launch_mode,
         launch,
         skip_direct_prompt,
+        route_id,
     } = patch;
     replace(&mut card.name, name);
     replace(&mut card.group_id, group_id);
@@ -202,7 +204,18 @@ fn apply(card: &mut ProfileCard, patch: ProfilePatch) -> Result<(), StoreError> 
     replace(&mut card.launch_mode, launch_mode);
     replace(&mut card.launch, launch);
     replace(&mut card.skip_direct_prompt, skip_direct_prompt);
+    replace(&mut card.route_id, route_id);
     Ok(())
+}
+
+/// The routes one after another, again and again; without any the direct way.
+fn in_turn(routes: &[RouteId]) -> impl Iterator<Item = RouteId> {
+    let routes = if routes.is_empty() {
+        &[RouteId::DIRECT]
+    } else {
+        routes
+    };
+    routes.iter().copied().cycle()
 }
 
 fn replace<T>(slot: &mut T, new: Option<T>) {
@@ -229,6 +242,9 @@ fn check_links(conn: &Connection, card: &ProfileCard) -> Result<(), StoreError> 
         && !exists("profile_stage", id.to_string())?
     {
         return Err(StoreError::StageNotFound(id));
+    }
+    if !exists("route", card.route_id.to_string())? {
+        return Err(StoreError::RouteNotFound(card.route_id));
     }
     Ok(())
 }
@@ -303,9 +319,11 @@ impl ProfilesRepo {
                         .collect()
                 };
                 let tags = distinct(request.tags);
+                let routes = in_turn(&request.route_ids);
                 let cards: Vec<ProfileCard> = names
                     .into_iter()
-                    .map(|name| ProfileCard {
+                    .zip(routes)
+                    .map(|(name, route_id)| ProfileCard {
                         id: ProfileId::new(),
                         name,
                         group_id: request.group_id,
@@ -315,7 +333,7 @@ impl ProfilesRepo {
                         note: request.note.clone(),
                         engine: request.engine.clone(),
                         engine_version: engine_version.clone(),
-                        route_id: RouteId::DIRECT,
+                        route_id,
                         kind: request.kind,
                         launch_mode: request.launch_mode,
                         skip_direct_prompt: false,
@@ -327,10 +345,8 @@ impl ProfilesRepo {
                         deleted_at: None,
                     })
                     .collect();
-                if let Some(card) = cards.first() {
-                    check_links(conn, card)?;
-                }
                 for card in &cards {
+                    check_links(conn, card)?;
                     insert_card(conn, card)?;
                     identities::write(conn, card.id, &identity(), now)?;
                 }
@@ -398,6 +414,28 @@ impl ProfilesRepo {
 
     /// Gives the profiles the group, the stage, the pin and the tags of `before` back. What has
     /// been deleted since is left out.
+    /// Gives the routes to the profiles in turn. Answers with the profiles as they were.
+    pub async fn assign_routes(
+        &self,
+        profiles: Vec<ProfileId>,
+        routes: Vec<RouteId>,
+    ) -> Result<Vec<ProfileCard>, StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write_bulk(move |conn| {
+                let before = existing(conn, &profiles)?;
+                let chosen: HashMap<_, _> = profiles.iter().zip(in_turn(&routes)).collect();
+                for card in &before {
+                    let mut card = card.clone();
+                    replace(&mut card.route_id, chosen.get(&card.id).copied());
+                    check_links(conn, &card)?;
+                    write_card(conn, &card, now)?;
+                }
+                Ok((before, changed(profiles)))
+            })
+            .await
+    }
+
     pub async fn revert(&self, before: Vec<ProfileCard>) -> Result<(), StoreError> {
         let now = self.store.now_ms();
         self.store
@@ -413,6 +451,7 @@ impl ProfilesRepo {
                     card.group_id = old.group_id;
                     card.stage_id = old.stage_id;
                     card.pinned = old.pinned;
+                    card.route_id = old.route_id;
                     if check_links(conn, &card).is_ok() {
                         write_card(conn, &card, now)?;
                     }
@@ -465,6 +504,28 @@ impl ProfilesRepo {
                 };
                 conn.prepare_cached(&format!("UPDATE profile SET {column} = ?2 WHERE id = ?1"))?
                     .execute((id.to_string(), now))?;
+                Ok(((), changed([id])))
+            })
+            .await
+    }
+
+    /// The place the person lets this profile go online from as it is, as JSON.
+    pub async fn accepted_place(&self, id: ProfileId) -> Result<Option<String>, StoreError> {
+        self.store
+            .read(move |conn| {
+                let sql = "SELECT accepted_place FROM profile WHERE id = ?1";
+                let mut statement = conn.prepare_cached(sql)?;
+                let place = statement.query_row([id.to_string()], |row| row.get(0));
+                place.optional()?.ok_or(StoreError::ProfileNotFound(id))
+            })
+            .await
+    }
+
+    pub async fn accept_place(&self, id: ProfileId, place: String) -> Result<(), StoreError> {
+        self.store
+            .write(move |conn| {
+                conn.prepare_cached("UPDATE profile SET accepted_place = ?2 WHERE id = ?1")?
+                    .execute((id.to_string(), place))?;
                 Ok(((), changed([id])))
             })
             .await

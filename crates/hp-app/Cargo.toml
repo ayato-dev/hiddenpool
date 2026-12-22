@@ -36,6 +36,7 @@ directories = { workspace = true }
 hp-core = { workspace = true }
 hp-domain = { workspace = true }
 hp-ipc = { workspace = true }
+hp-net = { workspace = true }
 hp-platform = { workspace = true }
 hp-store = { workspace = true }
 rust-i18n = { workspace = true }

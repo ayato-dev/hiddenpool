@@ -191,17 +191,16 @@ impl Drop for Attributes {
     }
 }
 
-/// Starts the program inside `job`. Both of its outputs go to the pipe with the name `output`,
-/// whose reading end is ours.
-pub fn spawn(spec: &SpawnSpec, job: &Job, output: &str) -> Result<Process, SpawnError> {
-    let open = |path: &str, write: bool| {
-        OpenOptions::new()
-            .read(!write)
-            .write(write)
-            .open(path)
-            .map_err(PlatformError::from)
-    };
-    let (input, output) = (open("NUL", false)?, open(output, true)?);
+/// Starts the program inside `job`. It reads `input`; both of its outputs go to the pipe with
+/// the name `output`, whose reading end is ours.
+pub fn spawn(
+    spec: &SpawnSpec,
+    job: &Job,
+    input: &OwnedHandle,
+    output: &str,
+) -> Result<Process, SpawnError> {
+    let output = OpenOptions::new().write(true).open(output);
+    let output = output.map_err(PlatformError::from)?;
     let handles = [
         HANDLE(input.as_raw_handle()),
         HANDLE(output.as_raw_handle()),

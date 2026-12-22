@@ -10,14 +10,17 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{TestCore, core_in, test_core, ui_env};
+use common::{TestCore, core_in, core_with, portable_env, test_core, ui_env};
 use hp_core::TestHooks;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::session::{LaunchProblem, Session, SessionState};
 use hp_engines::Packages;
+use hp_platform::process::Process;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
 
 async fn ask(core: &TestCore, name: &str, params: Value) -> Result<Value, CommandError> {
     match core.dispatch(ui_env(name, params)).await? {
@@ -31,7 +34,18 @@ async fn ask(core: &TestCore, name: &str, params: Value) -> Result<Value, Comman
 
 /// `AliasMode` is the made-up browser; Camoucat is not there.
 async fn core_with_browser() -> TestCore {
-    let core = test_core().await;
+    with_browser(test_core().await)
+}
+
+/// The program that should become the network is not there.
+async fn core_without_network() -> TestCore {
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = portable_env(dir.path());
+    env.exe = dir.path().join("nothing.exe");
+    with_browser(core_with(dir, env, TestHooks::default()).await)
+}
+
+fn with_browser(core: TestCore) -> TestCore {
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
     let engines = core.dir.path().join("engines");
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
@@ -50,7 +64,7 @@ async fn one(core: &TestCore, name: &str) -> ProfileCard {
 }
 
 async fn launch(core: &TestCore, card: &ProfileCard) {
-    let params = json!({ "profile_ids": [card.id] });
+    let params = json!({ "profile_ids": [card.id], "allow_direct": true });
     ask(core, "profile_launch", params).await.unwrap();
 }
 
@@ -120,6 +134,7 @@ async fn a_profile_opens_and_closes() {
         args.contains("--fingerprint-timezone=Europe/Berlin"),
         "{args}"
     );
+    assert!(answers(port(&core, &card)).await);
     // Asking for an open one again changes nothing.
     launch(&core, &card).await;
     assert_eq!(sessions(&core).await.len(), 1);
@@ -137,6 +152,8 @@ async fn a_profile_opens_and_closes() {
 
     stop(&core, &card, false).await;
     until(&core, &card, |state| state.is_none()).await;
+    let port = port(&core, &card);
+    assert!(!answers(port).await, "the entrance is still open");
     let card = read(&core, &card).await;
     assert!(card.last_launch_at.unwrap() <= card.last_stop_at.unwrap());
     ask(&core, "profile_trash", json!({ "profile_ids": [card.id] }))
@@ -217,9 +234,13 @@ async fn only_a_few_browsers_start_at_once_and_waiting_can_be_given_up() {
     )
     .await;
     let ids: Vec<_> = cards.iter().map(|card| card.id).collect();
-    ask(&core, "profile_launch", json!({ "profile_ids": ids }))
-        .await
-        .unwrap();
+    ask(
+        &core,
+        "profile_launch",
+        json!({ "profile_ids": ids, "allow_direct": true }),
+    )
+    .await
+    .unwrap();
     let count = |all: &[Session], wanted: &SessionState| {
         all.iter()
             .filter(|session| session.state == *wanted)
@@ -254,6 +275,7 @@ async fn a_browser_outlives_a_crash_and_is_found_again() {
     let TestCore { dir, core: old, .. } = core;
     let core = core_in(dir, TestHooks::default()).await;
     assert!(runs(state(&core, &card).await.as_ref()));
+    assert!(answers(port(&core, &card)).await);
     // Its data are taken, whoever asks.
     stop(&core, &card, false).await;
     until(&core, &card, |state| state.is_none()).await;
@@ -261,6 +283,140 @@ async fn a_browser_outlives_a_crash_and_is_found_again() {
     // Nothing is left to be found.
     let core = core_in(core.dir, TestHooks::default()).await;
     assert_eq!(sessions(&core).await, []);
+}
+
+/// The only port the browser was told about.
+fn port(core: &TestCore, card: &ProfileCard) -> u16 {
+    let args = std::fs::read_to_string(data(core, card).join("args.txt")).unwrap();
+    let proxies: Vec<&str> = args
+        .lines()
+        .filter_map(|arg| arg.strip_prefix("--proxy-server=socks5://127.0.0.1:"))
+        .collect();
+    assert_eq!(proxies.len(), 1, "{args}");
+    proxies[0].parse().unwrap()
+}
+
+/// Whether somebody speaks `SOCKS5` there.
+async fn answers(port: u16) -> bool {
+    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)).await else {
+        return false;
+    };
+    let mut hello = [0; 2];
+    stream.write_all(&[5, 1, 0]).await.is_ok()
+        && stream.read_exact(&mut hello).await.is_ok()
+        && hello == [5, 0]
+}
+
+/// The network processes the core knows about.
+fn workers(core: &TestCore) -> Vec<Process> {
+    let state = std::fs::read(core.dir.path().join("run/state.json")).unwrap();
+    let state: Value = serde_json::from_slice(&state).unwrap();
+    let workers = state["workers"].as_array().unwrap().iter();
+    workers
+        .filter_map(|worker| Process::open(worker["process"]["pid"].as_u64()?.try_into().ok()?))
+        .collect()
+}
+
+/// Ends the network process as a crash would and waits until it is gone.
+async fn crash_the_network(core: &TestCore) {
+    let worker = workers(core).remove(0);
+    worker.terminate().unwrap();
+    worker.exited().await.unwrap();
+}
+
+/// K4: the browser goes on, and its port leads to the same place again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_network_gets_up_on_the_same_ports() {
+    let core = core_with_browser().await;
+    let cards = [one(&core, "Shop").await, one(&core, "Bank").await];
+    for card in &cards {
+        launch(&core, card).await;
+        until(&core, card, runs).await;
+    }
+    let ports = cards.each_ref().map(|card| port(&core, card));
+    assert_ne!(ports[0], ports[1]);
+    assert_eq!(workers(&core).len(), 1, "one way needs one process");
+
+    crash_the_network(&core).await;
+    for port in ports {
+        let again = async {
+            while !answers(port).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(15), again)
+            .await
+            .unwrap();
+    }
+    for card in &cards {
+        assert!(runs(state(&core, card).await.as_ref()));
+        stop(&core, card, true).await;
+        until(&core, card, |state| state.is_none()).await;
+    }
+    ask(&core, "app_quit", json!({})).await.unwrap();
+    assert_eq!(workers(&core).len(), 0, "a process nobody needs");
+}
+
+/// K4: somebody else is at the port now, so the browser must not go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_does_not_talk_to_whoever_took_its_port() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Shop").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let port = port(&core, &card);
+    let worker = workers(&core).remove(0);
+    worker.terminate().unwrap();
+    let thief = loop {
+        if let Ok(thief) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            break thief;
+        }
+    };
+    let failed = |state: Option<&SessionState>| matches!(state, Some(SessionState::Failed(_)));
+    let ended = until(&core, &card, failed).await;
+    assert_eq!(ended, Some(SessionState::Failed(LaunchProblem::PortTaken)));
+    drop(thief);
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    stop(&core, &card, true).await;
+    until(&core, &card, |state| state.is_none()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_network_that_does_not_stay_up_ends_the_browser() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Shop").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let falls = async {
+        loop {
+            if let Some(worker) = workers(&core).pop() {
+                let _ = worker.terminate();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let failed = |state: Option<&SessionState>| matches!(state, Some(SessionState::Failed(_)));
+    let ended = tokio::select! {
+        ended = until(&core, &card, failed) => ended,
+        () = falls => None,
+    };
+    assert_eq!(
+        ended,
+        Some(SessionState::Failed(LaunchProblem::NetworkLost))
+    );
+}
+
+/// K5: no network, no browser.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_does_not_start_before_its_network() {
+    let core = core_without_network().await;
+    let card = one(&core, "Shop").await;
+    assert_eq!(failure(&core, &card).await, LaunchProblem::NoNetwork);
+    assert!(
+        !data(&core, &card).join("args.txt").exists(),
+        "it did start"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

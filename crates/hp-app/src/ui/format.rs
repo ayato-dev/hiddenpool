@@ -64,6 +64,26 @@ pub fn moment(unix_ms: i64, cx: &App) -> SharedString {
     locale.fill(key, &values).into()
 }
 
+/// `дек 2026` for `2026-12`.
+pub fn month(year_and_month: &str, cx: &App) -> SharedString {
+    let Some((year, month)) = year_and_month.split_once('-') else {
+        return year_and_month.to_owned().into();
+    };
+    let month = month.trim_start_matches('0');
+    let month = i18n::text(&format!("time.month.m{month}"), cx);
+    format!("{month}\u{a0}{year}").into()
+}
+
+/// How far something is, from 0 to 1.
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "a bar on the screen has a few hundred pixels"
+)]
+pub fn share(done: u64, total: u64) -> f32 {
+    (done as f64 / total.max(1) as f64).min(1.) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -11,7 +11,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, WriteHalf};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::codec::{FramedRead, FramedWrite};
 
@@ -223,18 +223,27 @@ pub struct RpcClient<T: AsyncRead + AsyncWrite + Send + 'static> {
 impl<T: AsyncRead + AsyncWrite + Send + 'static> RpcClient<T> {
     /// Starts the reader task; must run inside a tokio runtime.
     pub fn new(io: T) -> Self {
+        Self::with_notices(io).0
+    }
+
+    /// Also hands over what the server tells without being asked. The channel ends together
+    /// with the connection.
+    pub fn with_notices(io: T) -> (Self, mpsc::UnboundedReceiver<RpcRequest>) {
+        let (tell, told) = mpsc::unbounded_channel();
         let (read, write) = tokio::io::split(io);
         let pending: Arc<Pending> = Arc::new(Mutex::new(HashMap::new()));
         let reader = tokio::spawn(read_responses(
             FramedRead::new(read, FrameCodec::new()),
             Arc::clone(&pending),
+            tell,
         ));
-        Self {
+        let client = Self {
             sink: tokio::sync::Mutex::new(FramedWrite::new(write, FrameCodec::new())),
             pending,
             next_id: AtomicU64::new(1),
             reader,
-        }
+        };
+        (client, told)
     }
 
     pub async fn call(
@@ -291,10 +300,11 @@ impl<T: AsyncRead + AsyncWrite + Send + 'static> Drop for RpcClient<T> {
 async fn read_responses<R: AsyncRead + Unpin>(
     mut frames: FramedRead<R, FrameCodec>,
     pending: Arc<Pending>,
+    tell: mpsc::UnboundedSender<RpcRequest>,
 ) {
     while let Some(frame) = frames.next().await {
         let Ok(frame) = frame else {
-            tracing::warn!("closing control connection after a framing error");
+            tracing::warn!("closing a connection after a framing error");
             break;
         };
         match serde_json::from_slice::<RpcResponse>(&frame) {
@@ -305,8 +315,14 @@ async fn read_responses<R: AsyncRead + Unpin>(
                     let _ = sender.send(response.result);
                 }
             }
-            // Notifications and unmatched messages carry nothing a caller waits for.
-            Err(error) => tracing::debug!(%error, "ignoring a non-response message"),
+            Err(error) => {
+                if let Ok(notice) = serde_json::from_slice(&frame) {
+                    // Nobody may be interested in notices.
+                    let _ = tell.send(notice);
+                } else {
+                    tracing::debug!(%error, "ignoring an unreadable message");
+                }
+            }
         }
     }
     // Dropping the senders wakes every waiting caller with `Closed`.

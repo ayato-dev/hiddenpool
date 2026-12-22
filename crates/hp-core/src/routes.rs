@@ -1,0 +1,362 @@
+//! Saved proxies: what their commands do (03 §9, 07 §4).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use hp_domain::RouteId;
+use hp_domain::command::routes::{
+    ImportedLine, LineResult, Link, MAX_LINES, Reading, RouteCreate, RouteDelete, RouteImport,
+    RouteImportOutput, RouteLink, RouteListOutput, RouteUpdate,
+};
+use hp_domain::event::CoreEvent;
+use hp_domain::geo::GeoBaseState;
+use hp_domain::profile::RouteName;
+use hp_domain::route::{
+    Hop, Line, ListedProxy, PasswordState, Protocol, RouteCard, Way, link, parse_list,
+};
+use hp_domain::session::LaunchProblem;
+use hp_domain::text::text_key;
+use hp_ipc::worker::FoundKind;
+use hp_store::{NewRoute, RouteEdit, Store, StoreError, Vault, VaultKey};
+
+use tokio::sync::broadcast;
+
+use crate::error::CoreError;
+
+/// A cheap handle; clones share one state.
+#[derive(Debug, Clone)]
+pub(crate) struct RoutesService {
+    store: Store,
+    vault: Vault,
+    events: broadcast::Sender<CoreEvent>,
+}
+
+impl RoutesService {
+    pub fn new(store: Store, vault: Vault, events: broadcast::Sender<CoreEvent>) -> Self {
+        Self {
+            store,
+            vault,
+            events,
+        }
+    }
+
+    /// The key to the passwords, when there is something to do for it.
+    async fn key(&self, is_needed: bool) -> Result<Option<Arc<VaultKey>>, StoreError> {
+        Ok(if is_needed {
+            Some(self.vault.key().await?)
+        } else {
+            None
+        })
+    }
+
+    /// `checking`: the routes a check is at work on.
+    pub async fn list(
+        &self,
+        checking: Vec<RouteId>,
+        places: GeoBaseState,
+    ) -> Result<RouteListOutput, CoreError> {
+        Ok(RouteListOutput {
+            items: self.store.routes().list().await?,
+            passwords_readable: self.vault.is_readable().await?,
+            checking,
+            places,
+        })
+    }
+
+    pub async fn create(&self, request: RouteCreate) -> Result<RouteCard, CoreError> {
+        check(&request.way, request.password.expose())?;
+        let key = self.key(!request.password.is_empty()).await?;
+        let route = NewRoute {
+            name: request.name,
+            way: request.way,
+            password: request.password,
+        };
+        let mut added = self.store.routes().add(vec![route], key, true).await?;
+        added.pop().ok_or(CoreError::Invalid {
+            field: "way",
+            reason: "nothing_added",
+        })
+    }
+
+    pub async fn update(&self, request: RouteUpdate) -> Result<RouteCard, CoreError> {
+        let before = self.store.routes().get(request.route_id).await?;
+        let way = request.way.as_ref().unwrap_or(&before.way);
+        let new_password = request.password.as_ref();
+        let keeps = new_password.is_none() && before.password == PasswordState::Set;
+        let key = self
+            .key(keeps || new_password.is_some_and(|password| !password.is_empty()))
+            .await?;
+        if keeps && request.way.is_some() {
+            // The kept password has to fit the new protocol as well.
+            let hops = self.store.routes().hops(before.id, key.clone()).await?;
+            let kept = hops.first().map_or("", |hop| hop.password.expose());
+            check(way, kept)?;
+        } else {
+            check(way, new_password.map_or("", |password| password.expose()))?;
+        }
+        let edit = RouteEdit {
+            name: request.name,
+            way: request.way,
+            password: request.password,
+        };
+        Ok(self.store.routes().update(before.id, edit, key).await?)
+    }
+
+    pub async fn delete(&self, request: RouteDelete) -> Result<usize, CoreError> {
+        let RouteDelete {
+            route_ids,
+            reassign_to,
+        } = request;
+        Ok(self.store.routes().delete(route_ids, reassign_to).await?)
+    }
+
+    pub async fn import(&self, request: RouteImport) -> Result<RouteImportOutput, CoreError> {
+        let protocol = request.protocol.unwrap_or(Protocol::Unknown);
+        let lines: Vec<(usize, Line)> = parse_list(request.text.expose(), &protocol)
+            .take(MAX_LINES + 1)
+            .collect();
+        if lines.len() > MAX_LINES {
+            return Err(CoreError::Invalid {
+                field: "text",
+                reason: "too_many_lines",
+            });
+        }
+        let mut found = Found::default();
+        for (number, line) in lines {
+            found.take(number, line, request.unclear);
+        }
+        let has_passwords = found
+            .new
+            .iter()
+            .any(|(_, listed)| !listed.password.is_empty());
+        let key = self.key(has_passwords).await?;
+        let asked = found
+            .new
+            .iter()
+            .map(|(_, l)| (l.proxy.clone(), l.password.clone()));
+        let known = self
+            .store
+            .routes()
+            .known(asked.collect(), key.clone())
+            .await?;
+        let cards = self.store.routes().list().await?;
+        let names: HashMap<RouteId, &RouteName> =
+            cards.iter().map(|card| (card.id, &card.name)).collect();
+
+        let mut to_add = Vec::new();
+        for (index, (line, listed)) in found.new.into_iter().enumerate() {
+            if let Some((id, name)) = known.get(&index).and_then(|id| Some((id, names.get(id)?))) {
+                found.lines[line].result = LineResult::Known {
+                    route_id: *id,
+                    name: (*name).clone(),
+                };
+            } else {
+                to_add.push((line, listed));
+            }
+        }
+        if !request.dry_run && !to_add.is_empty() {
+            let taken = cards.iter().map(|card| card.name.key()).collect();
+            let mut names = Names::new(request.name_prefix, taken);
+            let routes = to_add.iter().map(|(_, listed)| NewRoute {
+                name: listed
+                    .name
+                    .as_deref()
+                    .and_then(short_name)
+                    .or_else(|| names.next()),
+                way: Way::Proxy(listed.proxy.clone()),
+                password: listed.password.clone(),
+            });
+            let added = self
+                .store
+                .routes()
+                .add(routes.collect(), key, false)
+                .await?;
+            for ((line, _), card) in to_add.iter().zip(added) {
+                if let LineResult::New { route_id, .. } = &mut found.lines[*line].result {
+                    *route_id = Some(card.id);
+                }
+            }
+        }
+        Ok(RouteImportOutput { lines: found.lines })
+    }
+
+    pub async fn link(&self, request: RouteLink) -> Result<Link, CoreError> {
+        let card = self.store.routes().get(request.route_id).await?;
+        let Way::Proxy(proxy) = &card.way else {
+            return Err(CoreError::Invalid {
+                field: "route_id",
+                reason: "no_link",
+            });
+        };
+        let password = if request.with_password {
+            let key = self.key(card.password == PasswordState::Set).await?;
+            self.store.routes().hops(card.id, key).await?.pop()
+        } else {
+            None
+        };
+        let password = password.as_ref().map(|hop| hop.password.expose().as_str());
+        Ok(Link {
+            link: link(card.name.as_str(), proxy, password),
+        })
+    }
+
+    pub async fn forget_passwords(&self) -> Result<(), CoreError> {
+        Ok(self.vault.reset().await?)
+    }
+
+    /// The proxies of a route with their passwords.
+    pub async fn hops(&self, id: RouteId) -> Result<Vec<Hop>, LaunchProblem> {
+        let read = async {
+            let cards = self.store.routes().list().await?;
+            let has_password = |id: &RouteId| {
+                cards
+                    .iter()
+                    .any(|c| c.id == *id && c.password == PasswordState::Set)
+            };
+            let is_needed = match cards
+                .iter()
+                .find(|card| card.id == id)
+                .map(|card| &card.way)
+            {
+                Some(Way::Chain { hops }) => hops.iter().any(has_password),
+                _ => has_password(&id),
+            };
+            let key = self.key(is_needed).await?;
+            self.store.routes().hops(id, key).await
+        };
+        read.await.map_err(|error: StoreError| {
+            tracing::error!(%error, route = %id, "a route cannot be read");
+            match error {
+                StoreError::PasswordLost(_)
+                | StoreError::VaultKeyMissing
+                | StoreError::Keychain(_)
+                | StoreError::Crypto(_) => LaunchProblem::PasswordLost,
+                _ => LaunchProblem::Internal,
+            }
+        })
+    }
+
+    /// Writes down what the proxies of a route without a kind turned out to be.
+    pub async fn note_kinds(&self, id: RouteId, found: Vec<FoundKind>) {
+        if found.is_empty() {
+            return;
+        }
+        let rows = self.store.routes();
+        let noted = async {
+            let hops = match rows.get(id).await?.way {
+                Way::Chain { hops } => hops,
+                _ => vec![id],
+            };
+            for FoundKind { hop, kind } in found {
+                if let Some(id) = hops.get(hop) {
+                    rows.note_kind(*id, kind).await?;
+                }
+            }
+            Ok::<_, StoreError>(())
+        };
+        if let Err(error) = noted.await {
+            tracing::warn!(%error, route = %id, "the kind of a proxy is not written down");
+        }
+        let _ = self.events.send(CoreEvent::RoutesChanged);
+    }
+
+    /// This route and the chains it is a part of.
+    pub async fn affected(&self, id: RouteId) -> Result<Vec<RouteId>, CoreError> {
+        let cards = self.store.routes().list().await?;
+        let goes_through = |way: &Way| matches!(way, Way::Chain { hops } if hops.contains(&id));
+        let chains = cards.iter().filter(|card| goes_through(&card.way));
+        Ok(chains.map(|card| card.id).chain([id]).collect())
+    }
+}
+
+fn check(way: &Way, password: &str) -> Result<(), CoreError> {
+    match way {
+        Way::Proxy(proxy) => Ok(proxy.check(password)?),
+        // Whether the proxies of a chain exist is a question to the database.
+        Way::Chain { .. } => Ok(()),
+        Way::Direct => Err(StoreError::RouteIsBuiltIn.into()),
+    }
+}
+
+/// A list sorted into what is new in it and what is not.
+#[derive(Default)]
+struct Found {
+    lines: Vec<ImportedLine>,
+    /// The place in `lines` and the proxy.
+    new: Vec<(usize, ListedProxy)>,
+    seen: HashMap<String, usize>,
+}
+
+impl Found {
+    fn take(&mut self, number: usize, line: Line, unclear: Option<Reading>) {
+        let listed = match (line, unclear) {
+            (Line::Proxy(listed), _) => Ok(listed),
+            (Line::Unclear { address_first, .. }, Some(Reading::AddressFirst)) => Ok(address_first),
+            (Line::Unclear { login_first, .. }, Some(Reading::LoginFirst)) => Ok(login_first),
+            (Line::Unclear { .. }, None) => Err(LineResult::Unclear),
+            (Line::Bad(problem), _) => Err(LineResult::Bad(problem)),
+        };
+        let result = listed.map_or_else(
+            |other| other,
+            |listed| {
+                // Without the name and the protocol: it is the same server all the same.
+                let (address, login) = (listed.proxy.address(), &listed.proxy.login);
+                let same = format!(
+                    "{address} {login}
+{}",
+                    listed.password.expose()
+                );
+                if let Some(first) = self.seen.get(&same) {
+                    return LineResult::Repeated { of_line: *first };
+                }
+                self.seen.insert(same, number);
+                let result = LineResult::New {
+                    proxy: listed.proxy.clone(),
+                    name: listed.name.clone(),
+                    has_password: !listed.password.is_empty(),
+                    route_id: None,
+                };
+                self.new.push((self.lines.len(), listed));
+                result
+            },
+        );
+        self.lines.push(ImportedLine {
+            line: number,
+            result,
+        });
+    }
+}
+
+/// `prefix 1`, `prefix 2` and so on, past the names that are there.
+struct Names {
+    prefix: Option<RouteName>,
+    taken: HashSet<String>,
+    number: usize,
+}
+
+impl Names {
+    fn new(prefix: Option<RouteName>, taken: HashSet<String>) -> Self {
+        Self {
+            prefix,
+            taken,
+            number: 0,
+        }
+    }
+
+    fn next(&mut self) -> Option<RouteName> {
+        let prefix = self.prefix.as_ref()?;
+        loop {
+            self.number += 1;
+            let name = format!("{prefix} {}", self.number);
+            if !self.taken.contains(&text_key(&name)) {
+                return short_name(&name);
+            }
+        }
+    }
+}
+
+/// A link may carry any text as a name.
+fn short_name(text: &str) -> Option<RouteName> {
+    let text = text.chars().filter(|c| !c.is_control());
+    RouteName::new(&text.take(RouteName::MAX_CHARS).collect::<String>()).ok()
+}

@@ -1,7 +1,7 @@
 //! Fingerprints of profiles and those they had before.
 
 use hp_domain::identity::{
-    IDENTITY_SCHEMA, Identity, MAX_HISTORY, ReplaceReason, ReplacedIdentity,
+    Geo, IDENTITY_SCHEMA, Identity, MAX_HISTORY, ReplaceReason, ReplacedIdentity,
 };
 use hp_domain::{HistoryId, ProfileId};
 use rusqlite::{Connection, OptionalExtension as _};
@@ -132,6 +132,19 @@ impl IdentitiesRepo {
                 }
                 let changes = changed(identities.iter().map(|(profile, _)| *profile));
                 Ok((identities.len(), changes))
+            })
+            .await
+    }
+
+    /// Changes the place a profile tells of.
+    pub async fn fit(&self, profile: ProfileId, geo: Geo) -> Result<Identity, StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write(move |conn| {
+                let mut identity = read(conn, profile)?;
+                identity.geo = Some(geo);
+                replace(conn, profile, &identity, ReplaceReason::Fit, now)?;
+                Ok((identity, changed([profile])))
             })
             .await
     }

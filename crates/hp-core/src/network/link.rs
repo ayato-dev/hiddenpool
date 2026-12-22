@@ -1,0 +1,248 @@
+//! A network process and our connection to it.
+
+use std::ffi::OsString;
+use std::sync::Arc;
+use std::time::Duration;
+
+use hp_domain::RouteId;
+use hp_domain::route::{CheckReport, Hop, HopProblem};
+use hp_ipc::server::{HELLO, parse_params, to_value};
+use hp_ipc::worker::{
+    AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER,
+    LISTENER_CLOSE, LISTENER_OPEN, ListenerClose, ListenerOpen, ListenerOpened, ListenerState,
+    Listeners, MAJOR, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted, SHUTDOWN,
+    STATE_DUMP, WorkerInit,
+};
+use hp_ipc::{IpcError, RpcClient, RpcRequest};
+use hp_platform::PlatformError;
+use hp_platform::pipe::{PipeClient, pipe_name};
+use hp_platform::process::{Process, SpawnError, SpawnSpec, environment_without, spawn_with_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::time::{Instant, sleep};
+use uuid::Uuid;
+
+use super::Home;
+use crate::run_state::WorkerRecord;
+
+const STARTS_IN: Duration = Duration::from_secs(10);
+const LOOK_EVERY: Duration = Duration::from_millis(20);
+const ANSWERS_IN: Duration = Duration::from_secs(2);
+/// Opening an exact port may take a while: its last owner has just ended.
+const OPENS_IN: Duration = Duration::from_secs(10);
+/// Two talks with every proxy of a chain that nobody knows yet.
+const BEGINS_IN: Duration = Duration::from_secs(100);
+pub const CHECKS_IN: Duration = Duration::from_secs(32);
+const LINE: u64 = 4096;
+
+/// Why there is no connection to a network process.
+#[derive(Debug, thiserror::Error)]
+pub enum NoLink {
+    #[error(transparent)]
+    Start(#[from] SpawnError),
+    #[error("the network process ended with code {0}")]
+    Ended(u32),
+    #[error("the network process does not answer")]
+    Silent,
+    #[error(transparent)]
+    Platform(#[from] PlatformError),
+    #[error(transparent)]
+    Ipc(#[from] IpcError),
+    #[error("cannot write the start of a network process: {0}")]
+    Init(#[from] serde_json::Error),
+}
+
+/// Why a route did not start.
+#[derive(Debug)]
+pub enum NotBegun {
+    Proxy(HopProblem),
+    Impossible(String),
+}
+
+#[derive(Debug)]
+pub struct Link {
+    pub process: Process,
+    client: Arc<RpcClient<NamedPipeClient>>,
+}
+
+pub type Told = UnboundedReceiver<RpcRequest>;
+
+impl Link {
+    /// Starts a new process. It goes on without us.
+    pub async fn start(
+        home: &Home,
+        route_id: RouteId,
+        hops: Vec<Hop>,
+    ) -> Result<(Self, Told, WorkerRecord), NoLink> {
+        let worker_id = Uuid::new_v4();
+        let init = WorkerInit {
+            major: MAJOR,
+            worker_id,
+            route_id,
+            pipe_name: pipe_name(&home.instance, &format!("w-{}", worker_id.simple())),
+            session_key: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+            logs: home.logs.clone(),
+            hops,
+        };
+        let spec = SpawnSpec {
+            program: home.program.clone(),
+            // For whoever looks at the list of processes; the process itself reads its input.
+            args: ["net-worker", "--route", &route_id.to_string()]
+                .map(OsString::from)
+                .into(),
+            env: environment_without(|_| false),
+        };
+        let child = spawn_with_input(spec, true, init.expose_for_bootstrap()?).await?;
+        tokio::spawn(note_last_words(child.output));
+        let record = WorkerRecord {
+            route_id,
+            process: child.process.identity().clone(),
+            pipe_name: init.pipe_name,
+            session_key: init.session_key,
+        };
+        let (link, told) = Self::connect(child.process, &record).await?;
+        Ok((link, told, record))
+    }
+
+    /// The process an earlier start of the program has left, if it still works.
+    pub async fn find(record: &WorkerRecord) -> Option<(Self, Told)> {
+        let process = record.process.find()?;
+        match Self::connect(process, record).await {
+            Ok(found) => Some(found),
+            Err(error) => {
+                tracing::warn!(%error, route = %record.route_id, "an old network process is lost");
+                if let Some(process) = record.process.find() {
+                    let _ = process.terminate();
+                }
+                None
+            }
+        }
+    }
+
+    async fn connect(process: Process, record: &WorkerRecord) -> Result<(Self, Told), NoLink> {
+        let deadline = Instant::now() + STARTS_IN;
+        let pipe = loop {
+            match PipeClient::connect(&record.pipe_name, ANSWERS_IN).await {
+                Ok(pipe) => break pipe,
+                Err(PlatformError::PipeNotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+            if let Some(code) = process.exit_code() {
+                return Err(NoLink::Ended(code));
+            }
+            if Instant::now() >= deadline {
+                let _ = process.terminate();
+                return Err(NoLink::Silent);
+            }
+            sleep(LOOK_EVERY).await;
+        };
+        let (client, told) = RpcClient::with_notices(pipe);
+        let link = Self {
+            process,
+            client: Arc::new(client),
+        };
+        let hello = Hello::current(&record.session_key);
+        link.ask::<Value>(HELLO, &hello, ANSWERS_IN).await?;
+        Ok((link, told))
+    }
+
+    async fn ask<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &impl Serialize,
+        patience: Duration,
+    ) -> Result<T, IpcError> {
+        let params = to_value(params).map_err(IpcError::Rpc)?;
+        let answer = self.client.call(method, params, patience).await?;
+        parse_params(answer).map_err(IpcError::Rpc)
+    }
+
+    /// Asks the proxies of an unknown kind what they are. Tells which one is to blame when the
+    /// route cannot start.
+    pub async fn begin(&self) -> Result<Vec<FoundKind>, NotBegun> {
+        match self
+            .ask::<RouteStarted>(ROUTE_START, &Value::Null, BEGINS_IN)
+            .await
+        {
+            Ok(started) => Ok(started.found),
+            Err(IpcError::Rpc(error)) if error.code == ROUTE_FAILED => {
+                let problem = error
+                    .data
+                    .and_then(|data| serde_json::from_value(data).ok());
+                Err(problem.map_or(NotBegun::Impossible(error.message), NotBegun::Proxy))
+            }
+            Err(error) => Err(NotBegun::Impossible(error.to_string())),
+        }
+    }
+
+    /// A check goes on while the link does other things.
+    pub fn check(
+        &self,
+        depth: CheckDepth,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<CheckReport, IpcError>> + Send + 'static {
+        let client = Arc::clone(&self.client);
+        async move {
+            let params = to_value(&RouteCheck { depth, now_ms }).map_err(IpcError::Rpc)?;
+            let answer = client.call(ROUTE_CHECK, params, CHECKS_IN).await?;
+            parse_params(answer).map_err(IpcError::Rpc)
+        }
+    }
+
+    pub async fn open(&self, wanted: &ListenerOpen) -> Result<u16, IpcError> {
+        let opened: ListenerOpened = self.ask(LISTENER_OPEN, wanted, OPENS_IN).await?;
+        Ok(opened.port)
+    }
+
+    /// The entrance closes together with `holder` from now on.
+    pub async fn hold(&self, listener_id: Uuid, holder: Holder) -> Result<(), IpcError> {
+        let params = AttachHolder {
+            listener_id,
+            holder,
+        };
+        self.ask::<Value>(LISTENER_ATTACH_HOLDER, &params, ANSWERS_IN)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn close(&self, listener_id: Uuid) -> Result<(), IpcError> {
+        let params = ListenerClose { listener_id };
+        self.ask::<Value>(LISTENER_CLOSE, &params, ANSWERS_IN)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn listeners(&self) -> Result<Vec<ListenerState>, IpcError> {
+        let answer: Listeners = self.ask(STATE_DUMP, &Value::Null, ANSWERS_IN).await?;
+        Ok(answer.listeners)
+    }
+
+    pub async fn is_healthy(&self) -> bool {
+        self.ask::<Value>(HEALTH, &Value::Null, ANSWERS_IN)
+            .await
+            .is_ok()
+    }
+
+    pub async fn shut_down(self) {
+        let asked = self.ask::<Value>(SHUTDOWN, &Value::Null, ANSWERS_IN).await;
+        if asked.is_err() {
+            let _ = self.process.terminate();
+        }
+    }
+}
+
+/// A worker prints only when it falls over.
+async fn note_last_words(output: NamedPipeServer) {
+    let mut output = BufReader::new(output);
+    let mut line = Vec::new();
+    // On Windows a pipe whose writers are gone ends with an error.
+    while let Ok(1..) = (&mut output).take(LINE).read_until(b'\n', &mut line).await {
+        let text = String::from_utf8_lossy(&line);
+        tracing::error!(line = text.trim_end(), "a network process says");
+        line.clear();
+    }
+}

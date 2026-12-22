@@ -89,10 +89,17 @@ fn names_are_unique_and_match_the_request_constants() {
     let params = json!({
         "op_id": id, "profile_id": id, "group_id": id, "stage_id": id, "profile_ids": [id],
         "enabled": true, "version": "1", "name": "A", "engine": "aliasmode", "patch": {}, "profiles": [],
-        "tag": "a", "from": "a", "to": "b", "history_id": id,
+        "tag": "a", "from": "a", "to": "b", "history_id": id, "route_id": id, "route_ids": [id],
+        "text": "198.51.100.1:80", "with_password": false,
     });
     for n in CommandName::ALL {
-        let cmd = Command::from_json(n.as_str(), params.clone(), &Caller::System).unwrap();
+        let mut params = params.clone();
+        if *n == CommandName::RouteCreate {
+            // A profile has a kind too, and another one.
+            params["kind"] = json!("chain");
+            params["hops"] = json!([id, id]);
+        }
+        let cmd = Command::from_json(n.as_str(), params, &Caller::System).unwrap();
         assert_eq!(cmd.name(), *n);
     }
 }

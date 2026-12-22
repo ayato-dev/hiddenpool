@@ -1,0 +1,117 @@
+//! The entries of the menus of proxies.
+
+use std::rc::Rc;
+
+use gpui_kit::{App, Entity, Window};
+use hp_domain::RouteId;
+use hp_domain::route::{Cipher, PasswordState, Protocol, Way};
+use hp_ui::components::menu::{Entries, MenuEntry};
+
+use super::screen::{ProxiesScreen, Work};
+use super::words;
+use crate::ui::{Ui, actions, i18n};
+
+/// The kinds a person can choose from.
+pub const PROTOCOLS: [Protocol; 5] = [
+    Protocol::Socks5,
+    Protocol::Http,
+    Protocol::Https {
+        server_name: None,
+        insecure: false,
+    },
+    Protocol::Socks4,
+    Protocol::Shadowsocks {
+        cipher: Cipher::Aes256Gcm,
+    },
+];
+
+/// Two protocols are the same kind whatever their details are.
+pub fn same_kind(one: &Protocol, other: &Protocol) -> bool {
+    std::mem::discriminant(one) == std::mem::discriminant(other)
+}
+
+pub fn protocols(
+    current: Protocol,
+    offered: Vec<Protocol>,
+    choose: impl Fn(Protocol, &mut Window, &mut App) + 'static,
+) -> Entries {
+    let choose = Rc::new(choose);
+    Rc::new(move |cx| {
+        let entry = |protocol: &Protocol| {
+            let (choose, protocol) = (Rc::clone(&choose), protocol.clone());
+            let chosen = same_kind(&protocol, &current);
+            let label = if protocol == Protocol::Unknown {
+                i18n::text("proxies.find_out", cx)
+            } else {
+                words::protocol(&protocol, cx)
+            };
+            MenuEntry::item(label, move |window, cx| {
+                choose(protocol.clone(), window, cx);
+            })
+            .chosen(chosen)
+        };
+        offered.iter().map(entry).collect()
+    })
+}
+
+pub fn ciphers(
+    current: Cipher,
+    choose: impl Fn(Cipher, &mut Window, &mut App) + 'static,
+) -> Entries {
+    let choose = Rc::new(choose);
+    Rc::new(move |_| {
+        let entry = |cipher: Cipher| {
+            let choose = Rc::clone(&choose);
+            MenuEntry::item(cipher.name(), move |window, cx| choose(cipher, window, cx))
+                .chosen(cipher == current)
+        };
+        Cipher::ALL.into_iter().map(entry).collect()
+    })
+}
+
+/// What can be done with these proxies. One proxy gets a few entries more.
+pub fn proxies(screen: &Entity<ProxiesScreen>, ids: Vec<RouteId>) -> Entries {
+    let screen = screen.clone();
+    Rc::new(move |cx| {
+        let store = Ui::global(cx).proxies.read(cx);
+        let work = |label: &str, work: Work| {
+            let (screen, ids) = (screen.clone(), ids.clone());
+            MenuEntry::item(i18n::text(label, cx), move |window, cx| {
+                screen.update(cx, |screen, cx| {
+                    screen.run(work, ids.clone(), window, cx);
+                });
+            })
+            .keys(actions::keys_for(label))
+        };
+        let mut entries = vec![work("proxies.check", Work::Check)];
+        let card = match ids[..] {
+            [id] => store.card(id),
+            _ => None,
+        };
+        if let Some(card) = card {
+            entries.push(work("proxies.open", Work::Open));
+            if card.profiles > 0 {
+                entries.push(work("proxies.show_profiles", Work::ShowProfiles));
+            }
+            if matches!(card.way, Way::Proxy(_)) {
+                entries.push(MenuEntry::separator());
+                entries.push(work("proxies.copy_link", Work::CopyLink { whole: false }));
+                if card.password == PasswordState::Set {
+                    entries.push(work("proxies.copy_whole", Work::CopyLink { whole: true }));
+                    entries.push(work("proxies.drop_password", Work::DropPassword));
+                }
+            }
+        } else {
+            let is_proxy =
+                |id: &RouteId| matches!(store.card(*id).map(|card| &card.way), Some(Way::Proxy(_)));
+            let fits = (2..=hp_domain::route::LONGEST_CHAIN).contains(&ids.len());
+            entries.push(
+                work("proxies.make_chain", Work::MakeChain)
+                    .enabled(fits && ids.iter().all(is_proxy)),
+            );
+        }
+        entries.push(MenuEntry::separator());
+        entries.push(work("proxies.delete", Work::Delete).danger());
+        entries
+    })
+}

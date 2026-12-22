@@ -9,7 +9,15 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# tiny bases of addresses for the tests of this and other crates
+test-support = []
+
 [dependencies]
 hp-domain = { workspace = true }
+icu_locale = { workspace = true }
+maxminddb = { workspace = true }
+thiserror = { workspace = true }
+tzf-rs = { workspace = true }
 rand_chacha = { workspace = true }
 sha2 = { workspace = true }

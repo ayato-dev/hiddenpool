@@ -16,6 +16,8 @@ const BINDING_ANSWER: [u8; 2] = [1, 1];
 const MAPPED: u16 = 0x0001;
 const XOR_MAPPED: u16 = 0x0020;
 
+pub(crate) type Transaction = [u8; 12];
+
 /// Nobody has answered.
 #[derive(Debug)]
 pub struct NoAnswer;
@@ -41,22 +43,39 @@ pub async fn ask(route: &Route, server: &Target) -> Result<IpAddr, NoAnswer> {
     Err(NoAnswer)
 }
 
-fn transaction() -> [u8; 12] {
+/// The number of a bare question about an address: nothing in it is meant for one server only.
+pub(crate) fn question(packet: &[u8]) -> Option<Transaction> {
+    let head: &[u8; 20] = packet.try_into().ok()?;
+    (head[..4] == [0, 1, 0, 0]).then(|| number(head))?
+}
+
+/// The number of the question this is an answer to.
+pub(crate) fn answer(packet: &[u8]) -> Option<Transaction> {
+    let head = packet.first_chunk::<20>()?;
+    (head[..2] == BINDING_ANSWER).then(|| number(head))?
+}
+
+fn number(head: &[u8; 20]) -> Option<Transaction> {
+    let id = head[4..].strip_prefix(&COOKIE)?;
+    id.try_into().ok()
+}
+
+fn transaction() -> Transaction {
     let mut id = [0; 12];
     id.copy_from_slice(&Uuid::new_v4().as_bytes()[..12]);
     id
 }
 
-fn request(id: [u8; 12]) -> Vec<u8> {
+fn request(id: Transaction) -> Vec<u8> {
     [&BINDING_REQUEST[..], &[0, 0], &COOKIE, &id].concat()
 }
 
 /// The address in an answer to the request `id`.
-fn address(packet: &[u8], id: [u8; 12]) -> Option<IpAddr> {
-    let (head, mut rest) = packet.split_first_chunk::<20>()?;
-    if head[..2] != BINDING_ANSWER || head[4..8] != COOKIE || head[8..] != id {
+fn address(packet: &[u8], id: Transaction) -> Option<IpAddr> {
+    if answer(packet) != Some(id) {
         return None;
     }
+    let mut rest = packet.get(20..)?;
     let mut plain = None;
     while let Some((start, after)) = rest.split_first_chunk::<4>() {
         let kind = u16::from_be_bytes([start[0], start[1]]);

@@ -134,6 +134,26 @@ impl ProfilesStore {
 }
 
 impl ProfilesStore {
+    /// The computer has become smaller than the first profile promises, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_another_computer(&mut self, cx: &mut Context<Self>) {
+        use hp_domain::identity::{ComputerChange, ScreenSize};
+        use hp_domain::session::LaunchProblem;
+        let screen = |width, height| ScreenSize { width, height };
+        let changes = vec![
+            ComputerChange::Cores { own: 24, real: 8 },
+            ComputerChange::Screen {
+                own: screen(2560, 1440),
+                real: screen(1920, 1080),
+            },
+        ];
+        let first = self.lists.profiles.iter().map(|card| card.id).take(1);
+        let failed = SessionState::Failed(LaunchProblem::Computer { changes });
+        self.lists.sessions = Arc::new(first.zip([failed]).collect());
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     /// Shows every state of a profile there is, for pictures.
     #[cfg(feature = "test-support")]
     pub fn pretend_sessions(&mut self, cx: &mut Context<Self>) {
@@ -196,7 +216,7 @@ impl ProfilesStore {
     }
 
     fn newly_asked(&self, new: &HashMap<ProfileId, SessionState>) -> Vec<ProfileId> {
-        let is_asked = |state| super::gate::question_of(state).is_some();
+        let is_asked = |state| super::gate::is_asked(state);
         let asked = new
             .iter()
             .filter(|(id, state)| is_asked(Some(*state)) && !is_asked(self.lists.sessions.get(id)));
@@ -275,6 +295,7 @@ fn sample_question() -> hp_domain::session::GeoQuestion {
             country: "DE".to_owned(),
             city: Some("Berlin".to_owned()),
             time_zone: Some("Europe/Berlin".to_owned()),
+            point: None,
             network: None,
         }),
         time_zone: Some(difference("America/New_York", "Europe/Berlin")),

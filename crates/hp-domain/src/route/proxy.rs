@@ -248,6 +248,9 @@ pub enum NetProblem {
     ProgramFailed,
     #[error("Tor does not get into its network")]
     TorSilent,
+    /// Only without a proxy. A VPN of the computer has broken off, or another one has begun.
+    #[error("this computer goes online from another address")]
+    Moved,
 }
 
 impl NetProblem {

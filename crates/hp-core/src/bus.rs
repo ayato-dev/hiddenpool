@@ -10,6 +10,7 @@ use hp_domain::command::app::{AppAutostartSet, AppQuit};
 use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EnginePause, EngineRemove,
 };
+use hp_domain::command::fingerprints::FingerprintOutput;
 use hp_domain::command::profiles::{
     Changed, GroupCreate, ProfilesOutput, StageCreate, StageDelete, TagRename,
 };
@@ -504,6 +505,20 @@ impl Core {
     }
 
     /// How many times the handler of `name` ran (a cached repeat does not run it).
+    /// Does the `work` in a browser with the fingerprint and the way of the profile.
+    #[cfg(feature = "test-support")]
+    pub async fn in_a_strange_browser<W, T>(
+        &self,
+        id: hp_domain::ProfileId,
+        work: impl FnOnce(hp_automation::Driver) -> W + Send,
+    ) -> Result<T, hp_domain::session::LaunchProblem>
+    where
+        W: Future<Output = Result<T, hp_automation::DriveError>> + Send,
+    {
+        let done = self.inner.sessions.in_a_strange_browser(id, work).await;
+        done.map(|(_, answer)| answer)
+    }
+
     #[cfg(feature = "test-support")]
     #[must_use]
     pub fn handler_calls(&self, name: &str) -> u64 {
@@ -672,7 +687,18 @@ impl Core {
                 self.change(profiles.purge(request.profile_ids)).await
             }
             Command::FingerprintGet(request) => {
-                answer(profiles.fingerprint(request.profile_id)).await
+                let id = request.profile_id;
+                let shown = async {
+                    // Before the result: a check that ends in between must not look lost.
+                    let checking = self.inner.sessions.checking(id);
+                    let output = profiles.fingerprint(id).await?;
+                    Ok::<_, CoreError>(FingerprintOutput { checking, ..output })
+                };
+                answer(shown).await
+            }
+            Command::FingerprintCheck(request) => {
+                let begun = self.inner.sessions.check_fingerprint(request.profile_id);
+                answer(begun).await
             }
             Command::FingerprintRegenerate(request) => {
                 closed(&request.profile_ids)?;
@@ -681,6 +707,10 @@ impl Core {
             Command::FingerprintRestore(request) => {
                 closed(&[request.profile_id])?;
                 self.change(profiles.restore_fingerprint(request)).await
+            }
+            Command::FingerprintUpdate(request) => {
+                closed(&[request.profile_id])?;
+                self.change(profiles.edit_fingerprint(request)).await
             }
             Command::RouteList(_) => {
                 let (checks, places) = (&self.inner.checks, &self.inner.places);

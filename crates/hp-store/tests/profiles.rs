@@ -7,7 +7,7 @@ use hp_domain::command::profiles::{
     GroupUpdate, ProfileBulkUpdate, ProfileCreate, ProfilePatch, ProfileUpdate, StageUpdate,
 };
 use hp_domain::identity::{
-    Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason,
+    Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, WebRtc,
 };
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, Note, ProfileCard, ProfileKind, ProfileName, StageName, Tag,
@@ -66,6 +66,8 @@ fn identity(time_zone: &str) -> Identity {
             time_zone: time_zone.to_owned(),
             geolocation: Geolocation::Blocked,
         }),
+        has_own_place: false,
+        webrtc: WebRtc::default(),
         machine: Machine::Camoucat {
             cores: 8,
             fonts: vec!["Arial".to_owned()],

@@ -62,6 +62,32 @@ pub struct Child {
     pub output: NamedPipeServer,
 }
 
+/// What a browser is spoken to with: it reads commands from its file 3 and writes answers to
+/// its file 4, as the libraries of C count them.
+#[derive(Debug)]
+pub struct Channel {
+    pub to: NamedPipeServer,
+    pub from: NamedPipeServer,
+}
+
+/// Starts a program that is spoken to through a [`Channel`]. It ends together with this one.
+pub async fn spawn_with_channel(spec: SpawnSpec) -> Result<(Child, Channel), SpawnError> {
+    let name = |end: &str| {
+        let id = uuid::Uuid::new_v4().simple();
+        format!(r"\\.\pipe\hiddenpool-{end}-{id}")
+    };
+    let names = [name("to"), name("from")];
+    let mut to = PipeServer::bind(&names[0])?;
+    let mut from = PipeServer::bind(&names[1])?;
+    let child = start(spec, false, Secret::new(Vec::new()), Some(names)).await?;
+    // The child has opened its ends already, so this does not wait.
+    let channel = Channel {
+        to: to.accept().await?,
+        from: from.accept().await?,
+    };
+    Ok((child, channel))
+}
+
 /// `outlives_us`: the program goes on when this one ends or crashes. Needs a tokio runtime.
 pub async fn spawn(spec: SpawnSpec, outlives_us: bool) -> Result<Child, SpawnError> {
     spawn_with_input(spec, outlives_us, Secret::new(Vec::new())).await
@@ -74,6 +100,15 @@ pub async fn spawn_with_input(
     outlives_us: bool,
     input: Secret<Vec<u8>>,
 ) -> Result<Child, SpawnError> {
+    start(spec, outlives_us, input, None).await
+}
+
+async fn start(
+    spec: SpawnSpec,
+    outlives_us: bool,
+    input: Secret<Vec<u8>>,
+    channel: Option<[String; 2]>,
+) -> Result<Child, SpawnError> {
     let name = format!(
         r"\\.\pipe\hiddenpool-output-{}",
         uuid::Uuid::new_v4().simple()
@@ -83,7 +118,7 @@ pub async fn spawn_with_input(
     let starting = tokio::task::spawn_blocking(move || {
         let (reader, mut writer) = std::io::pipe().map_err(PlatformError::from)?;
         let reader = OwnedHandle::from(reader);
-        let process = sys::spawn(&spec, &job, &reader, &name)?;
+        let process = sys::spawn(&spec, &job, &reader, &name, channel.as_ref())?;
         // From now on a write ends when the program does.
         drop(reader);
         // A program that does not want its input is not a failure.
@@ -135,6 +170,11 @@ pub fn tree(root: &Identity) -> Vec<Process> {
 /// Asks the windows of these processes to close.
 pub fn close_windows(pids: &[u32]) {
     sys::close_windows(pids);
+}
+
+/// Moves the windows of these processes beside every screen: nobody works in them.
+pub fn put_windows_aside(pids: &[u32]) {
+    sys::put_windows_aside(pids);
 }
 
 /// The environment of this process without the variables `unwanted` tells about.

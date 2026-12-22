@@ -3,7 +3,7 @@
 
 use std::net::IpAddr;
 
-use hp_domain::identity::{Geo, Geolocation, Identity};
+use hp_domain::identity::{Geo, Identity};
 use hp_domain::profile::{ProfileCard, ProfileKind};
 use hp_domain::route::{CheckReport, Exit, Place};
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch};
@@ -31,7 +31,10 @@ pub struct Accepted {
 /// The place all addresses of the exit are in.
 pub async fn place_of(report: &CheckReport, places: &Places) -> Result<Place, LaunchProblem> {
     let ips = match &report.exit {
-        Exit::Known { ip } => vec![*ip],
+        Exit::Known { ip } => match &report.place {
+            Some(place) if place.time_zone.is_some() => return Ok(place.clone()),
+            _ => vec![*ip],
+        },
         Exit::Changing { ips } => ips.clone(),
         Exit::Unknown { .. } => {
             let proxy = report.problem.filter(|p| p.problem.is_about_the_proxy());
@@ -76,7 +79,14 @@ pub fn judge(
     let Some(asked) = question(identity.geo.as_ref(), place) else {
         return Ok(Verdict::Agrees);
     };
-    decide(card, asked, fitted(identity, place), accepted, wish)
+    decide(
+        card,
+        identity,
+        asked,
+        fitted(identity, place),
+        accepted,
+        wish,
+    )
 }
 
 /// The same for a profile without a proxy when the place is not known: Windows tells the time
@@ -106,13 +116,14 @@ pub fn judge_by_clock(
     let fitted = Geo {
         languages: languages(&language, &identity.seed),
         time_zone,
-        geolocation: Geolocation::Blocked,
+        geolocation: identity.geo.as_ref().map_or_default(|geo| geo.geolocation),
     };
-    decide(card, asked, Some(fitted), accepted, wish)
+    decide(card, identity, asked, Some(fitted), accepted, wish)
 }
 
 fn decide(
     card: &ProfileCard,
+    identity: &Identity,
     asked: GeoQuestion,
     fitted: Option<Geo>,
     accepted: Option<&Accepted>,
@@ -133,7 +144,7 @@ fn decide(
         (OnMismatch::AsIs, _) => Ok(Verdict::Accept(Box::new(here))),
         (OnMismatch::Fit, Some(geo)) => Ok(Verdict::Fit(geo)),
         (OnMismatch::Ask, _) if accepted == Some(&here) => Ok(Verdict::Agrees),
-        (OnMismatch::Ask, Some(geo)) if is_new => Ok(Verdict::Fit(geo)),
+        (OnMismatch::Ask, Some(geo)) if is_new && !identity.has_own_place => Ok(Verdict::Fit(geo)),
         _ => Err(LaunchProblem::Geo(Box::new(asked))),
     }
 }

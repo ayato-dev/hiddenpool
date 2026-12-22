@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
-use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Proxy, Way};
+use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, Way};
 use hp_domain::session::LaunchProblem;
 use hp_domain::{Clock, RouteId};
+use hp_fingerprint::agreed;
 use hp_ipc::worker::{CheckDepth, RouteCheck};
 use hp_store::Store;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
@@ -139,6 +140,25 @@ impl ChecksService {
         Ok(report)
     }
 
+    /// Where this computer goes online from, as somebody has seen it not before `since`.
+    pub async fn exit_since(
+        &self,
+        since: i64,
+        listener_id: Uuid,
+    ) -> Result<CheckReport, LaunchProblem> {
+        let turn = self.turn(RouteId::DIRECT);
+        let _turn = turn.lock().await;
+        // All open profiles lose their address together, and one check is enough for them.
+        let way = self.inner.store.routes().get(RouteId::DIRECT).await;
+        let last = way.ok().and_then(|way| way.last_check);
+        if let Some(last) = last.filter(|last| last.checked_at >= since && last.ip().is_some()) {
+            return Ok(last);
+        }
+        let checked = self.check(RouteId::DIRECT, CheckDepth::Launch, listener_id);
+        let checked = timeout(DIRECT_ANSWERS, checked).await;
+        checked.map_err(|_late| LaunchProblem::ExitUnknown)?
+    }
+
     /// Whether Windows sends its programs the same way as the last time somebody asked.
     fn is_same_computer(&self) -> bool {
         let now = self.inner.network.system_proxy();
@@ -196,8 +216,9 @@ impl ChecksService {
         listener_id: Uuid,
     ) -> Result<CheckReport, LaunchProblem> {
         let inner = &self.inner;
-        let card = inner.store.routes().get(id).await;
-        let program = card.ok().and_then(|card| card.way.program());
+        let card = inner.store.routes().get(id).await.ok();
+        let program = card.as_ref().and_then(|card| card.way.program());
+        let last = card.and_then(|card| card.last_check);
         inner.tools.ready(program).await?;
         let now = inner.clock.now_ms();
         let wanted = RouteCheck {
@@ -218,12 +239,21 @@ impl ChecksService {
                     hop,
                     problem: reason,
                 }),
+                told: Vec::new(),
                 place: None,
             },
             Err(problem) => return Err(problem),
         };
+        let told = std::mem::take(&mut report.told);
         if let Some(ip) = report.ip() {
-            report.place = inner.places.find(ip).await.ok().flatten();
+            let ours = inner.places.find(ip).await.ok().flatten();
+            // A proxy that changes its address may have shown them another one.
+            let told = told.into_iter().filter(|told| told.ip == ip);
+            let told: Vec<Place> = told.map(|told| told.place).collect();
+            // Nobody has answered this time. An address does not move for that.
+            let before = last.filter(|last| told.is_empty() && last.ip() == Some(ip));
+            let before = before.and_then(|last| last.place);
+            report.place = before.or_else(|| agreed(told, ours));
         }
         // A route removed meanwhile is no reason to fail.
         if let Err(error) = inner.store.routes().note_check(id, report.clone()).await {

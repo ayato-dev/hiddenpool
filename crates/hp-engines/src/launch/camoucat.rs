@@ -5,21 +5,25 @@ use std::fmt::Write as _;
 use std::io;
 use std::net::IpAddr;
 
-use hp_domain::identity::Geo;
+use hp_domain::identity::{Geo, WebRtc};
 use hp_domain::profile::Startup;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Map, Value, json};
 
-use super::{Launch, files, is_unwanted};
+use super::{Launch, TASK_BAR, files, is_unwanted};
 
 /// The longest piece the browser reads, in units of UTF-16.
 const PIECE: usize = 2047;
 /// The browser refuses a site without asking.
 const BLOCK: u8 = 2;
+/// The browser asks the person.
+const ASK: u8 = 0;
+/// How exact a laptop without satellites is, in metres.
+const ABOUT: f64 = 1200.;
 
 pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<SpawnSpec> {
     let data = launch.data();
-    let prefs = prefs(launch.identity.geo.as_ref());
+    let prefs = prefs(launch.identity.geo.as_ref(), launch.point().is_some());
     // What the browser has saved would win over what it is given.
     let names: Vec<&str> = prefs.keys().map(String::as_str).collect();
     files::drop_prefs(&data.join("prefs.js"), &names)?;
@@ -41,9 +45,12 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
         // Otherwise the process we start only starts another one and ends.
         "-wait-for-browser".into(),
     ];
-    if let Some(window) = launch.options.window {
+    if let Some(window) = launch.window() {
         args.extend(["-width".into(), window.width.to_string().into()]);
         args.extend(["-height".into(), window.height.to_string().into()]);
+    }
+    if launch.is_driven {
+        args.push("-juggler-pipe".into());
     }
     // A page without a flag of its own is lost: the browser skips whatever follows a flag it
     // does not know, and `-wait-for-browser` is only for its first process.
@@ -55,8 +62,8 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
     })
 }
 
-/// What pages are told. The screen, the graphics card and the voices are those of the
-/// computer, so they are not named.
+/// What pages are told. The graphics card and the voices are those of the computer, so they
+/// are not named, and neither is the screen as long as it is the monitor.
 fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Value> {
     let mut config = Map::new();
     let mut set = |key: &str, value: Value| {
@@ -70,6 +77,19 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
         Some(IpAddr::V4(exit)) => set("webrtc:ipv4", json!(exit)),
         Some(IpAddr::V6(exit)) => set("webrtc:ipv6", json!(exit)),
         None => {}
+    }
+    if let Some(screen) = launch.other_screen() {
+        let free = screen.height.saturating_sub(TASK_BAR);
+        set("screen.width", json!(screen.width));
+        set("screen.height", json!(screen.height));
+        set("screen.availWidth", json!(screen.width));
+        set("screen.availHeight", json!(free));
+    }
+    if let Some(point) = launch.point() {
+        let (latitude, longitude) = point.degrees();
+        set("geolocation:latitude", json!(latitude));
+        set("geolocation:longitude", json!(longitude));
+        set("geolocation:accuracy", json!(ABOUT));
     }
     if let Some(geo) = &launch.identity.geo {
         let main = geo.languages.first().map_or("", String::as_str);
@@ -85,9 +105,10 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
 }
 
 /// Preferences that belong to the fingerprint. They are not saved in the profile.
-fn prefs(geo: Option<&Geo>) -> Map<String, Value> {
+fn prefs(geo: Option<&Geo>, may_ask: bool) -> Map<String, Value> {
     let mut prefs = Map::new();
-    prefs.insert("permissions.default.geo".to_owned(), json!(BLOCK));
+    let answer = if may_ask { ASK } else { BLOCK };
+    prefs.insert("permissions.default.geo".to_owned(), json!(answer));
     if let Some(main) = geo.and_then(|geo| geo.languages.first()) {
         prefs.insert("intl.locale.requested".to_owned(), json!(main));
         if let Some((_, region)) = main.split_once('-') {
@@ -106,7 +127,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 27] = [
+    let prefs: [(&str, Value); 29] = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -125,7 +146,16 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("network.http.http3.enable", json!(false)),
         (
             "media.peerconnection.ice.proxy_only",
-            json!(!network.datagrams),
+            json!(!launch.has_datagrams()),
+        ),
+        (
+            "media.peerconnection.enabled",
+            json!(launch.identity.webrtc != WebRtc::Off),
+        ),
+        // A page in a window nobody sees would fall asleep.
+        (
+            "widget.windows.window_occlusion_tracking.enabled",
+            json!(!launch.is_driven),
         ),
         // No question may stand in the way of closing or starting.
         ("browser.tabs.warnOnClose", json!(false)),
@@ -191,8 +221,9 @@ fn ascii(json: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Identity, Machine};
+    use hp_domain::identity::{Geolocation, Identity, Machine};
     use hp_domain::profile::{LaunchOptions, StartPage};
+    use hp_domain::route::Point;
 
     use super::*;
     use crate::launch::Network;
@@ -231,7 +262,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Value::Object(prefs(identity.geo.as_ref())),
+            Value::Object(prefs(identity.geo.as_ref(), false)),
             json!({
                 "permissions.default.geo": 2,
                 "intl.locale.requested": "de-DE",
@@ -246,6 +277,38 @@ mod tests {
         };
         let launch = tests::launch(&nobody, &options);
         assert_eq!(Value::Object(super::config(&launch, 4, &[])), silent);
+    }
+
+    #[test]
+    fn pages_are_told_what_a_person_has_chosen() {
+        let mut identity = identity(machine());
+        identity.webrtc = WebRtc::Off;
+        identity.geo.as_mut().unwrap().geolocation = Geolocation::Exit;
+        let network = Network {
+            point: Some(Point::from_degrees(52.52, 13.4)),
+            ..NETWORK.clone()
+        };
+        let options = LaunchOptions::default();
+        let launch = Launch {
+            network: &network,
+            monitor: None,
+            ..launch(&identity, &options)
+        };
+        let config = Value::Object(config(&launch, 8, &[]));
+        assert_eq!(config["screen.width"], 1920);
+        assert_eq!(config["screen.availHeight"], 1032);
+        assert_eq!(config["geolocation:latitude"], 52.52);
+        assert_eq!(
+            prefs(None, launch.point().is_some())["permissions.default.geo"],
+            ASK
+        );
+        let user = user_js(&launch);
+        for line in [
+            "user_pref(\"media.peerconnection.enabled\", false);\n",
+            "user_pref(\"media.peerconnection.ice.proxy_only\", true);\n",
+        ] {
+            assert!(user.contains(line), "no {line}");
+        }
     }
 
     #[test]

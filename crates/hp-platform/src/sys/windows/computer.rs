@@ -11,6 +11,7 @@ use ::windows::Win32::Graphics::DirectWrite::{
 use ::windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
 };
+use ::windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use ::windows::core::{Result, w};
 use hp_domain::identity::Monitor;
@@ -21,6 +22,18 @@ const BASE_DPI: u32 = 96;
 /// An IANA name such as `Europe/Berlin`.
 pub fn time_zone() -> Result<String> {
     Ok(Calendar::new()?.GetTimeZone()?.to_string_lossy())
+}
+
+/// The memory of the computer, to the nearest gigabyte: the graphics card keeps a part of it.
+pub fn memory_gb() -> Result<u16> {
+    let mut status = MEMORYSTATUSEX {
+        dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).unwrap_or(0),
+        ..MEMORYSTATUSEX::default()
+    };
+    // SAFETY: `status` is writable and holds its own size.
+    unsafe { GlobalMemoryStatusEx(&raw mut status) }?;
+    let gigabytes = (status.ullTotalPhys + (1 << 29)) >> 30;
+    Ok(u16::try_from(gigabytes).unwrap_or(u16::MAX))
 }
 
 /// The monitor with the task bar.

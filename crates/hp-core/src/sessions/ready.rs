@@ -1,0 +1,308 @@
+//! Everything between the wish to open a profile and the start of its browser: whether it may
+//! open at all, what sites will see, and the files the browser reads.
+
+use std::fmt::Display;
+use std::fs::OpenOptions;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use hp_domain::identity::{Identity, Monitor, ReplaceReason, ScreenSize};
+use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
+use hp_domain::route::{DatagramCheck, Place, Way};
+use hp_domain::session::{LaunchProblem, OnMismatch};
+use hp_domain::settings::DirectPolicy;
+use hp_domain::{ProfileId, RouteId};
+use hp_engines::{Launch, Network, PackagesError};
+use hp_platform::process::SpawnSpec;
+use uuid::Uuid;
+
+use super::gate::{self, Accepted, Verdict};
+use super::{Parts, Wishes};
+use crate::network::Entrance;
+
+/// A profile nothing stands in the way of.
+pub struct Ready {
+    /// The entrance it is going to have.
+    pub listener_id: Uuid,
+    /// Whether it goes through Tor, where other sites are.
+    onion: bool,
+    pub card: ProfileCard,
+    pub identity: Identity,
+    program: Program,
+    pub surroundings: Surroundings,
+    monitor: Option<ScreenSize>,
+}
+
+impl Ready {
+    /// Of Chromium or Firefox inside.
+    pub fn browser_version(&self) -> &str {
+        &self.program.browser_version
+    }
+}
+
+struct Program {
+    executable: PathBuf,
+    browser_version: String,
+}
+
+/// What sites will see of the way.
+#[derive(Default)]
+pub struct Surroundings {
+    /// The address, when somebody has asked.
+    pub exit: Option<IpAddr>,
+    /// Where that address is.
+    pub place: Option<Place>,
+    pub datagrams: bool,
+}
+
+/// For what nobody has foreseen: the log knows more.
+fn internal<E: Display>(id: ProfileId) -> impl FnOnce(E) -> LaunchProblem {
+    move |error| {
+        tracing::error!(profile = %id, %error, "cannot get a profile ready");
+        LaunchProblem::Internal
+    }
+}
+
+impl Parts {
+    /// Everything that may stand in the way of a start, the quickest first.
+    pub(super) async fn make_ready(
+        &self,
+        id: ProfileId,
+        wishes: &Wishes,
+    ) -> Result<Ready, LaunchProblem> {
+        let card = self.store.profiles().get(id).await.map_err(internal(id))?;
+        self.may_open(&card, wishes).await?;
+        let program = self.program(&card, wishes).await?;
+        let (identity, monitor) = self.fit_to_computer(&card, wishes).await?;
+        let way = self.store.routes().get(card.route_id).await;
+        let onion = matches!(way.map_err(internal(id))?.way, Way::Tor(_));
+        let mut ready = Ready {
+            listener_id: Uuid::new_v4(),
+            onion,
+            card,
+            identity,
+            program,
+            surroundings: Surroundings::default(),
+            monitor,
+        };
+        let (surroundings, verdict) = self.look_around(&ready, wishes).await?;
+        ready.surroundings = surroundings;
+        self.settle(&mut ready, verdict, wishes).await?;
+        Ok(ready)
+    }
+
+    /// Without a proxy sites see the address of this computer.
+    async fn may_open(&self, card: &ProfileCard, wishes: &Wishes) -> Result<(), LaunchProblem> {
+        if card.route_id != RouteId::DIRECT || wishes.allow_direct || card.skip_direct_prompt {
+            return Ok(());
+        }
+        match self.settings.view().await.db.launch_direct_policy {
+            DirectPolicy::Deny => Err(LaunchProblem::DirectForbidden),
+            // A check visits no site.
+            DirectPolicy::Ask if !wishes.is_check => Err(LaunchProblem::DirectAsks),
+            DirectPolicy::Ask | DirectPolicy::Allow => Ok(()),
+        }
+    }
+
+    async fn program(&self, card: &ProfileCard, wishes: &Wishes) -> Result<Program, LaunchProblem> {
+        let (packages, folder) = (self.packages.clone(), self.folders.path(card.id));
+        let (engine, version) = (card.engine.clone(), card.engine_version.clone());
+        let is_check = wishes.is_check;
+        let found = tokio::task::spawn_blocking(move || {
+            let executable = packages.trusted_executable(&engine, &version);
+            let executable = executable.map_err(|e| match e {
+                PackagesError::NotInstalled { .. } => LaunchProblem::NotInstalled,
+                _ => LaunchProblem::Damaged,
+            })?;
+            if !is_check && is_taken(&folder) {
+                return Err(LaunchProblem::InUse);
+            }
+            let inside = packages.browser_version(&engine, &version);
+            Ok(Program {
+                executable,
+                browser_version: inside.unwrap_or(version),
+            })
+        });
+        found.await.map_err(internal(card.id))?
+    }
+
+    /// The fingerprint within what this computer has, and the real monitor.
+    async fn fit_to_computer(
+        &self,
+        card: &ProfileCard,
+        wishes: &Wishes,
+    ) -> Result<(Identity, Option<ScreenSize>), LaunchProblem> {
+        let id = card.id;
+        if card.kind == ProfileKind::Disposable && !wishes.is_check {
+            // Each start begins from nothing, as another computer.
+            let renewed = self.profiles.regenerate(vec![id]).await;
+            renewed.map_err(internal(id))?;
+        }
+        let identities = self.store.identities();
+        let (identity, _) = identities.get(id).await.map_err(internal(id))?;
+        let computer = self.profiles.read_computer().await.map_err(internal(id))?;
+        let monitor = computer.monitor.map(Monitor::css_size);
+        let changes = hp_fingerprint::outgrown(&identity, &computer);
+        if changes.is_empty() {
+            return Ok((identity, monitor));
+        }
+        // Sites have not seen a new profile yet, so it has nothing to lose.
+        let is_new = card.last_launch_at.is_none();
+        if !is_new && wishes.on_computer_change != OnMismatch::Fit {
+            if wishes.is_check {
+                return Ok((identity, monitor));
+            }
+            return Err(LaunchProblem::Computer { changes });
+        }
+        let fitted = hp_fingerprint::grown_into(&identity, &computer);
+        if !wishes.is_check {
+            let replaced = identities.replace(id, fitted.clone(), ReplaceReason::Computer);
+            replaced.await.map_err(internal(id))?;
+        }
+        Ok((fitted, monitor))
+    }
+
+    /// Where the profile goes online from, and whether its fingerprint agrees with it.
+    async fn look_around(
+        &self,
+        ready: &Ready,
+        wishes: &Wishes,
+    ) -> Result<(Surroundings, Verdict), LaunchProblem> {
+        let Ready { card, identity, .. } = ready;
+        let accepted = self.store.profiles().accepted_place(card.id).await;
+        let accepted: Option<Accepted> = accepted
+            .map_err(internal(card.id))?
+            .and_then(|accepted| serde_json::from_str(&accepted).ok());
+        let accepted = accepted.as_ref();
+        let wish = match wishes.on_mismatch {
+            // The address is another one at every start. Whoever chose Tor knows it.
+            OnMismatch::Ask if ready.onion => OnMismatch::Fit,
+            wish => wish,
+        };
+        let is_direct = card.route_id == RouteId::DIRECT;
+        let seen = async {
+            let report = self.checks.for_launch(card.route_id, ready.listener_id);
+            let report = report.await?;
+            let place = gate::place_of(&report, &self.places).await?;
+            Ok::<_, LaunchProblem>((report, place))
+        };
+        let (surroundings, verdict) = match seen.await {
+            Ok((report, place)) => {
+                let verdict = gate::judge(card, identity, &place, accepted, wish);
+                let surroundings = Surroundings {
+                    exit: report.ip(),
+                    place: Some(place),
+                    // Datagrams that leave this computer past its VPN would show its real
+                    // address.
+                    datagrams: if is_direct {
+                        report.datagrams == DatagramCheck::Yes
+                    } else {
+                        report.datagrams.come_back()
+                    },
+                };
+                (surroundings, verdict)
+            }
+            // Nobody tells where this computer goes online from. Its own clock knows it well
+            // enough, unless there is a VPN.
+            Err(problem) if is_direct => {
+                tracing::warn!(?problem, "the place of this computer is taken from Windows");
+                let here = self.profiles.here().await.map_err(internal(card.id))?;
+                let verdict = gate::judge_by_clock(card, identity, here, accepted, wish);
+                let surroundings = Surroundings {
+                    datagrams: true,
+                    ..Surroundings::default()
+                };
+                (surroundings, verdict)
+            }
+            Err(problem) => return Err(problem),
+        };
+        match verdict {
+            // A check tells what sites see, whatever they make of it.
+            Err(LaunchProblem::Geo(_)) if wishes.is_check => Ok((surroundings, Verdict::Agrees)),
+            verdict => Ok((surroundings, verdict?)),
+        }
+    }
+
+    /// Does what the gate has decided. A check only pretends to.
+    async fn settle(
+        &self,
+        ready: &mut Ready,
+        verdict: Verdict,
+        wishes: &Wishes,
+    ) -> Result<(), LaunchProblem> {
+        let id = ready.card.id;
+        match verdict {
+            Verdict::Agrees => {}
+            Verdict::Fit(geo) if wishes.is_check => ready.identity.geo = Some(geo),
+            Verdict::Accept(_) if wishes.is_check => {}
+            Verdict::Fit(geo) => {
+                let fitted = self.store.identities().fit(id, geo).await;
+                ready.identity = fitted.map_err(internal(id))?;
+            }
+            Verdict::Accept(place) => {
+                let place = serde_json::to_string(&place).map_err(internal(id))?;
+                let noted = self.store.profiles().accept_place(id, place).await;
+                noted.map_err(internal(id))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes what the browser reads and tells how to start it, and how long its window may
+    /// take. `is_driven`: with nothing of the profile but its fingerprint and its way.
+    pub(super) async fn prepare(
+        &self,
+        ready: Ready,
+        folder: PathBuf,
+        entrance: &Entrance,
+        is_driven: bool,
+    ) -> Result<(SpawnSpec, Duration), LaunchProblem> {
+        let id = ready.card.id;
+        let place = ready.surroundings.place.as_ref();
+        let point = place.and_then(|place| place.point);
+        let network = Network {
+            port: entrance.record.port,
+            datagrams: entrance.record.datagrams,
+            exit: ready.surroundings.exit,
+            closed_ports: self.network.ports(),
+            onion: ready.onion,
+            point: point.map(|point| hp_fingerprint::around(point, &ready.identity.seed)),
+        };
+        let prepared = tokio::task::spawn_blocking(move || {
+            let card = &ready.card;
+            if card.kind == ProfileKind::Disposable && folder.exists() {
+                std::fs::remove_dir_all(&folder)?;
+            }
+            let nothing = LaunchOptions::default();
+            let launch = Launch {
+                executable: &ready.program.executable,
+                folder: &folder,
+                identity: &ready.identity,
+                options: if is_driven { &nothing } else { &card.launch },
+                network: &network,
+                monitor: ready.monitor,
+                label: card.name.as_str(),
+                is_driven,
+            };
+            Ok::<_, std::io::Error>((launch.prepare()?, launch.patience()))
+        });
+        prepared.await.map_err(internal(id))?.map_err(|error| {
+            tracing::error!(profile = %id, %error, "cannot write the files of a profile");
+            LaunchProblem::Disk
+        })
+    }
+}
+
+/// Whether a browser we do not follow works with the data of the profile. It would take our
+/// command line for its own or ask the person a question.
+fn is_taken(folder: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    /// `ERROR_SHARING_VIOLATION`.
+    const SHARING: i32 = 32;
+    ["lockfile", "parent.lock"].iter().any(|name| {
+        let lock = folder.join("browser").join(name);
+        let opened = OpenOptions::new().read(true).share_mode(0).open(lock);
+        opened.is_err_and(|e| e.raw_os_error() == Some(SHARING))
+    })
+}

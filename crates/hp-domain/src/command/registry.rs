@@ -7,7 +7,9 @@ use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
 use super::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
 };
-use super::fingerprints::{FingerprintGet, FingerprintRegenerate, FingerprintRestore};
+use super::fingerprints::{
+    FingerprintCheck, FingerprintGet, FingerprintRegenerate, FingerprintRestore, FingerprintUpdate,
+};
 use super::profiles::{
     GroupCreate, GroupDelete, GroupList, GroupUpdate, ProfileBulkUpdate, ProfileClone,
     ProfileCreate, ProfileDataSize, ProfileGet, ProfileList, ProfilePurge, ProfileRestore,
@@ -123,9 +125,11 @@ commands! {
     ProfileRestore(ProfileRestore),
     ProfileDataSize(ProfileDataSize),
     ProfilePurge(ProfilePurge),
+    FingerprintCheck(FingerprintCheck),
     FingerprintGet(FingerprintGet),
     FingerprintRegenerate(FingerprintRegenerate),
     FingerprintRestore(FingerprintRestore),
+    FingerprintUpdate(FingerprintUpdate),
     TrashEmpty(TrashEmpty),
     SessionList(SessionList),
     ProfileLaunch(ProfileLaunch),

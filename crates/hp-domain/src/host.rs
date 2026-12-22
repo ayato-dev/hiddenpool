@@ -1,10 +1,14 @@
 //! A host as a proxy, a browser or a person names it: an address or a DNS name.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+
+/// Stands for every name in a browser that must not look names up by itself and has no way to
+/// hand them over. It belongs to nobody: RFC 5737 keeps it for examples.
+pub const NAMELESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
 const LONGEST_NAME: usize = 253;
 const LONGEST_LABEL: usize = 63;

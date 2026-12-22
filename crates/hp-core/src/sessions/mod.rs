@@ -2,32 +2,29 @@
 //! end and finding them again after a crash of HiddenPool.
 
 mod browser;
+mod check;
 mod gate;
+mod ready;
 
 use std::collections::HashMap;
-use std::fs::OpenOptions;
 use std::io::ErrorKind;
-use std::net::IpAddr;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::FusedFuture as _;
+use hp_domain::command::fingerprints::Checking;
 use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::event::CoreEvent;
-use hp_domain::identity::Identity;
-use hp_domain::profile::{ProfileCard, ProfileKind};
-use hp_domain::route::{DatagramCheck, Way};
+use hp_domain::profile::ProfileKind;
+use hp_domain::route::Place;
 use hp_domain::session::{LaunchProblem, OnMismatch, Session, SessionState};
-use hp_domain::settings::DirectPolicy;
 use hp_domain::{Clock, ProfileId, RouteId};
-use hp_engines::{Launch, Network, Packages, PackagesError};
-use hp_platform::process::{SpawnError, SpawnSpec, spawn};
+use hp_engines::Packages;
+use hp_platform::process::{SpawnError, spawn};
 use hp_store::Store;
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 
 use crate::checks::ChecksService;
 use crate::error::CoreError;
@@ -37,10 +34,11 @@ use crate::profiles::{ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
 use crate::settings::SettingsService;
 use browser::{Browser, LOOK_EVERY};
-use gate::{Accepted, Verdict};
 
 /// A browser that has not closed after this long is probably asking the person something.
 const CLOSES_IN: Duration = Duration::from_secs(10);
+/// How often a profile that has lost its address looks whether it is back.
+const LOOKS_AGAIN_IN: Duration = Duration::from_secs(10);
 /// The last words of a browser may come after its end.
 const LAST_WORDS_IN: Duration = Duration::from_secs(1);
 /// `STATUS_INVALID_IMAGE_HASH`: Windows does not trust a file of the browser.
@@ -53,7 +51,10 @@ struct Wishes {
     /// Without waiting for the browser.
     force: CancellationToken,
     on_mismatch: OnMismatch,
+    on_computer_change: OnMismatch,
     allow_direct: bool,
+    /// Only the fingerprint is looked at: nothing of the profile changes, and it may be open.
+    is_check: bool,
 }
 
 struct Entry {
@@ -61,20 +62,6 @@ struct Entry {
     wishes: Wishes,
     record: Option<SessionRecord>,
     network: Option<Watch>,
-}
-
-/// A profile nothing stands in the way of.
-struct Ready {
-    /// The entrance it is going to have.
-    listener_id: Uuid,
-    /// Whether it goes through Tor, where other sites are.
-    onion: bool,
-    card: ProfileCard,
-    identity: Identity,
-    executable: PathBuf,
-    /// The address sites will see, when somebody has asked.
-    exit: Option<IpAddr>,
-    datagrams: bool,
 }
 
 /// What the service works with.
@@ -96,6 +83,9 @@ struct Inner {
     parts: Parts,
     slots: OnceCell<Semaphore>,
     entries: Mutex<HashMap<ProfileId, Entry>>,
+    checking: Mutex<HashMap<ProfileId, Checking>>,
+    /// Checks of fingerprints go one after another.
+    turn: tokio::sync::Mutex<()>,
 }
 
 /// A cheap handle; clones share one state.
@@ -111,6 +101,8 @@ impl SessionsService {
                 parts,
                 slots: OnceCell::new(),
                 entries: Mutex::new(HashMap::new()),
+                checking: Mutex::default(),
+                turn: tokio::sync::Mutex::default(),
             }),
         }
     }
@@ -131,6 +123,7 @@ impl SessionsService {
         let ProfileLaunch {
             profile_ids: ids,
             on_geo_mismatch,
+            on_computer_change,
             allow_direct,
         } = request;
         for id in &ids {
@@ -143,6 +136,7 @@ impl SessionsService {
         for id in ids {
             let wishes = Wishes {
                 on_mismatch: on_geo_mismatch,
+                on_computer_change,
                 allow_direct,
                 ..Wishes::default()
             };
@@ -244,7 +238,12 @@ impl SessionsService {
                 match network.find_again(entrance, browser.identity()).await {
                     Ok(entrance) => {
                         this.connect(id, &entrance);
-                        this.follow(id, &browser, &entrance, &wishes).await
+                        // The last check has been the one before its start.
+                        let way = this.inner.parts.store.routes().get(RouteId::DIRECT).await;
+                        let last = way.ok().and_then(|way| way.last_check);
+                        let place = last.and_then(|last| last.place);
+                        this.follow(id, &browser, &entrance, place.as_ref(), &wishes)
+                            .await
                     }
                     Err(problem) => {
                         // Its port may lead somebody else to somewhere else from now on.
@@ -279,35 +278,35 @@ impl SessionsService {
         let limits = self.inner.parts.settings.view().await.file.limits;
         let slots = || async { Semaphore::new(limits.parallel_launches as usize) };
         let slots = self.inner.slots.get_or_init(slots).await;
-        let (browser, entrance) = {
+        let (browser, entrance, place) = {
             let _slot = tokio::select! {
                 slot = slots.acquire() => slot,
                 () = wishes.close.cancelled() => return Ok(()),
             };
             self.set(id, SessionState::Starting);
             let start = tokio::select! {
-                start = self.make_ready(id, wishes) => start?,
+                start = self.inner.parts.make_ready(id, wishes) => start?,
                 () = wishes.close.cancelled() => return Ok(()),
             };
             // The network comes first: a browser must not run a moment without it.
             let network = &self.inner.parts.network;
             let entrance = network
-                .open(start.card.route_id, start.listener_id, start.datagrams)
+                .open(
+                    start.card.route_id,
+                    start.listener_id,
+                    start.surroundings.datagrams,
+                )
                 .await?;
             self.connect(id, &entrance);
-            let (spec, patience) = self.prepare(start, &entrance).await?;
-            let child = spawn(spec, true).await.map_err(|e| {
-                tracing::warn!(profile = %id, error = %e, "a browser does not start");
-                match e {
-                    SpawnError::NotFound => LaunchProblem::Damaged,
-                    SpawnError::Blocked => LaunchProblem::Blocked,
-                    SpawnError::Other(_) => LaunchProblem::Internal,
-                }
-            })?;
+            let place = start.surroundings.place.clone();
+            let parts = &self.inner.parts;
+            let prepared = parts.prepare(start, parts.folders.path(id), &entrance, false);
+            let (spec, patience) = prepared.await?;
+            let child = spawn(spec, true).await.map_err(|e| start_problem(id, &e))?;
             let (browser, refused) = Browser::started(child);
             entrance.hold(browser.identity());
             match until_open(&browser, refused, patience, wishes).await {
-                Ok(true) => (browser, entrance),
+                Ok(true) => (browser, entrance, place),
                 // Without a window there is nothing a person could lose.
                 other => {
                     browser.end();
@@ -329,7 +328,8 @@ impl SessionsService {
         self.remember();
         self.tell();
         self.note(id, true).await;
-        self.follow(id, &browser, &entrance, wishes).await
+        self.follow(id, &browser, &entrance, place.as_ref(), wishes)
+            .await
     }
 
     fn connect(&self, id: ProfileId, entrance: &Entrance) {
@@ -338,156 +338,13 @@ impl SessionsService {
         }
     }
 
-    /// Everything that may stand in the way of a start, the quickest first.
-    async fn make_ready(&self, id: ProfileId, wishes: &Wishes) -> Result<Ready, LaunchProblem> {
-        let internal = |e: &dyn std::fmt::Display| {
-            tracing::error!(profile = %id, error = %e, "cannot get a profile ready");
-            LaunchProblem::Internal
-        };
-        let parts = &self.inner.parts;
-        let card = parts.store.profiles().get(id).await;
-        let card = card.map_err(|e| internal(&e))?;
-        let is_direct = card.route_id == RouteId::DIRECT;
-        if is_direct && !wishes.allow_direct && !card.skip_direct_prompt {
-            match parts.settings.view().await.db.launch_direct_policy {
-                DirectPolicy::Allow => {}
-                DirectPolicy::Ask => return Err(LaunchProblem::DirectAsks),
-                DirectPolicy::Deny => return Err(LaunchProblem::DirectForbidden),
-            }
-        }
-        let (packages, folder) = (parts.packages.clone(), parts.folders.path(id));
-        let (engine, version) = (card.engine.clone(), card.engine_version.clone());
-        let executable = tokio::task::spawn_blocking(move || {
-            let executable = packages.trusted_executable(&engine, &version);
-            let executable = executable.map_err(|e| match e {
-                PackagesError::NotInstalled { .. } => LaunchProblem::NotInstalled,
-                _ => LaunchProblem::Damaged,
-            })?;
-            if is_taken(&folder) {
-                return Err(LaunchProblem::InUse);
-            }
-            Ok(executable)
-        });
-        let executable = executable.await.map_err(|e| internal(&e))??;
-        if card.kind == ProfileKind::Disposable {
-            // Each start begins from nothing, as another computer.
-            let renewed = parts.profiles.regenerate(vec![id]).await;
-            renewed.map_err(|e| internal(&e))?;
-        }
-        let identity = parts.store.identities().get(id).await;
-        let (identity, _) = identity.map_err(|e| internal(&e))?;
-        let accepted = parts.store.profiles().accepted_place(id).await;
-        let accepted = accepted.map_err(|e| internal(&e))?;
-        let accepted: Option<Accepted> =
-            accepted.and_then(|accepted| serde_json::from_str(&accepted).ok());
-        let accepted = accepted.as_ref();
-        let way = parts.store.routes().get(card.route_id).await;
-        let onion = matches!(way.map_err(|e| internal(&e))?.way, Way::Tor(_));
-        let wish = match wishes.on_mismatch {
-            // The address is another one at every start. Whoever chose Tor knows it.
-            OnMismatch::Ask if onion => OnMismatch::Fit,
-            wish => wish,
-        };
-
-        let listener_id = Uuid::new_v4();
-        let mut ready = Ready {
-            executable,
-            exit: None,
-            datagrams: true,
-            listener_id,
-            onion,
-            card,
-            identity,
-        };
-        let Ready { card, identity, .. } = &ready;
-        let seen = async {
-            let report = parts.checks.for_launch(card.route_id, listener_id).await?;
-            let place = gate::place_of(&report, &parts.places).await?;
-            Ok::<_, LaunchProblem>((report, place))
-        };
-        let verdict = match seen.await {
-            Ok((report, place)) => {
-                let verdict = gate::judge(card, identity, &place, accepted, wish)?;
-                ready.exit = report.ip();
-                // Datagrams that leave this computer past its VPN would show its real address.
-                ready.datagrams = if is_direct {
-                    report.datagrams == DatagramCheck::Yes
-                } else {
-                    report.datagrams.come_back()
-                };
-                verdict
-            }
-            // Nobody tells where this computer goes online from. Its own clock knows it well
-            // enough, unless there is a VPN.
-            Err(problem) if is_direct => {
-                tracing::warn!(?problem, "the place of this computer is taken from Windows");
-                let here = parts.profiles.here().await.map_err(|e| internal(&e))?;
-                gate::judge_by_clock(card, identity, here, accepted, wish)?
-            }
-            Err(problem) => return Err(problem),
-        };
-        match verdict {
-            Verdict::Agrees => {}
-            Verdict::Fit(geo) => {
-                let fitted = parts.store.identities().fit(id, geo).await;
-                ready.identity = fitted.map_err(|e| internal(&e))?;
-            }
-            Verdict::Accept(place) => {
-                let place = serde_json::to_string(&place).map_err(|e| internal(&e))?;
-                let noted = parts.store.profiles().accept_place(id, place).await;
-                noted.map_err(|e| internal(&e))?;
-            }
-        }
-        Ok(ready)
-    }
-
-    /// Writes what the browser reads and tells how to start it.
-    async fn prepare(
-        &self,
-        ready: Ready,
-        entrance: &Entrance,
-    ) -> Result<(SpawnSpec, Duration), LaunchProblem> {
-        let parts = &self.inner.parts;
-        let id = ready.card.id;
-        let folder = parts.folders.path(id);
-        let network = Network {
-            port: entrance.record.port,
-            datagrams: entrance.record.datagrams,
-            exit: ready.exit,
-            closed_ports: parts.network.ports(),
-            onion: ready.onion,
-        };
-        let prepared = tokio::task::spawn_blocking(move || {
-            let card = &ready.card;
-            if card.kind == ProfileKind::Disposable && folder.exists() {
-                std::fs::remove_dir_all(&folder)?;
-            }
-            let launch = Launch {
-                executable: &ready.executable,
-                folder: &folder,
-                identity: &ready.identity,
-                options: &card.launch,
-                network: &network,
-                label: card.name.as_str(),
-            };
-            Ok::<_, std::io::Error>((launch.prepare()?, launch.patience()))
-        });
-        let prepared = prepared.await.map_err(|e| {
-            tracing::error!(profile = %id, error = %e, "cannot prepare a profile");
-            LaunchProblem::Internal
-        })?;
-        prepared.map_err(|e| {
-            tracing::error!(profile = %id, error = %e, "cannot write the files of a profile");
-            LaunchProblem::Disk
-        })
-    }
-
     /// Until the browser has ended, by itself or because somebody wanted it to.
     async fn follow(
         &self,
         id: ProfileId,
         browser: &Browser,
         entrance: &Entrance,
+        place: Option<&Place>,
         wishes: &Wishes,
     ) -> Result<(), LaunchProblem> {
         let internal = |e| {
@@ -501,6 +358,7 @@ impl SessionsService {
                 self.end(browser).await;
                 return Err(problem);
             }
+            () = self.stay_at(place, entrance) => None,
         };
         if by_itself.is_none() {
             self.set(id, SessionState::Closing { stuck: false });
@@ -521,6 +379,35 @@ impl SessionsService {
         match by_itself {
             None | Some(0) => Ok(()),
             Some(code) => Err(LaunchProblem::Crashed { code }),
+        }
+    }
+
+    /// Without a proxy sites see where this computer is. When its VPN breaks off, the pages wait
+    /// until it goes online from the same place again. Does not end.
+    async fn stay_at(&self, place: Option<&Place>, entrance: &Entrance) {
+        let parts = &self.inner.parts;
+        let seen_as = |place: &Place| {
+            let Place {
+                country,
+                time_zone,
+                network,
+                ..
+            } = place;
+            (country.clone(), time_zone.clone(), network.clone())
+        };
+        loop {
+            entrance.moved().await;
+            let (since, listener_id) = (parts.clock.now_ms(), entrance.record.listener_id);
+            let now = match parts.checks.exit_since(since, listener_id).await {
+                Ok(report) => gate::place_of(&report, &parts.places).await,
+                Err(problem) => Err(problem),
+            };
+            if let (Some(place), Ok(now)) = (place, now)
+                && seen_as(place) == seen_as(&now)
+            {
+                entrance.reopen();
+            }
+            tokio::time::sleep(LOOKS_AGAIN_IN).await;
         }
     }
 
@@ -619,11 +506,25 @@ impl SessionsService {
         let _ = self.inner.parts.events.send(CoreEvent::SessionsChanged);
     }
 
+    fn checks(&self) -> MutexGuard<'_, HashMap<ProfileId, Checking>> {
+        let checking = self.inner.checking.lock();
+        checking.unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn entries(&self) -> MutexGuard<'_, HashMap<ProfileId, Entry>> {
         self.inner
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn start_problem(id: ProfileId, error: &SpawnError) -> LaunchProblem {
+    tracing::warn!(profile = %id, %error, "a browser does not start");
+    match error {
+        SpawnError::NotFound => LaunchProblem::Damaged,
+        SpawnError::Blocked => LaunchProblem::Blocked,
+        SpawnError::Other(_) => LaunchProblem::Internal,
     }
 }
 
@@ -659,18 +560,5 @@ async fn until_open(
         Ok(UNTRUSTED) => LaunchProblem::Blocked,
         Ok(code) => LaunchProblem::Crashed { code },
         Err(_) => LaunchProblem::Internal,
-    })
-}
-
-/// Whether a browser we do not follow works with the data of the profile. It would take our
-/// command line for its own or ask the person a question.
-fn is_taken(folder: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    /// `ERROR_SHARING_VIOLATION`.
-    const SHARING: i32 = 32;
-    ["lockfile", "parent.lock"].iter().any(|name| {
-        let lock = folder.join("browser").join(name);
-        let opened = OpenOptions::new().read(true).share_mode(0).open(lock);
-        opened.is_err_and(|e| e.raw_os_error() == Some(SHARING))
     })
 }

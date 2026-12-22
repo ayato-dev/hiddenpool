@@ -35,7 +35,8 @@ use ::windows::Win32::System::Threading::{
     TerminateProcess, UnregisterWaitEx, UpdateProcThreadAttribute, WT_EXECUTEONLYONCE,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CLOSE,
 };
 use ::windows::core::{BOOL, PCWSTR, PWSTR};
 use tokio::sync::oneshot;
@@ -192,20 +193,34 @@ impl Drop for Attributes {
 }
 
 /// Starts the program inside `job`. It reads `input`; both of its outputs go to the pipe with
-/// the name `output`, whose reading end is ours.
+/// the name `output`, whose reading end is ours. `channel`: the names of the pipes that become
+/// its files 3, to read, and 4, to write.
 pub fn spawn(
     spec: &SpawnSpec,
     job: &Job,
     input: &OwnedHandle,
     output: &str,
+    channel: Option<&[String; 2]>,
 ) -> Result<Process, SpawnError> {
     let output = OpenOptions::new().write(true).open(output);
     let output = output.map_err(PlatformError::from)?;
-    let handles = [
+    let channel = match channel {
+        Some([to, from]) => {
+            let to = OpenOptions::new().read(true).open(to);
+            let from = OpenOptions::new().write(true).open(from);
+            let to = to.map_err(PlatformError::from)?;
+            Some((to, from.map_err(PlatformError::from)?))
+        }
+        None => None,
+    };
+    let mut handles = vec![
         HANDLE(input.as_raw_handle()),
         HANDLE(output.as_raw_handle()),
     ];
-    for handle in handles {
+    if let Some((to, from)) = &channel {
+        handles.extend([HANDLE(to.as_raw_handle()), HANDLE(from.as_raw_handle())]);
+    }
+    for handle in handles.iter().copied() {
         // SAFETY: the handle belongs to a file that is open until the end of this function.
         // Another child started meanwhile does not inherit it: it gets a list of its own.
         unsafe { set_inheritable(handle) }?;
@@ -224,6 +239,14 @@ pub fn spawn(
     startup.StartupInfo.hStdInput = handles[0];
     startup.StartupInfo.hStdOutput = handles[1];
     startup.StartupInfo.hStdError = handles[1];
+    let mut files = match handles[..] {
+        [input, output, to, from] => files_of_c(&[input, output, output, to, from]),
+        _ => Vec::new(),
+    };
+    if !files.is_empty() {
+        startup.StartupInfo.cbReserved2 = u16::try_from(files.len()).unwrap_or(0);
+        startup.StartupInfo.lpReserved2 = files.as_mut_ptr();
+    }
 
     let program = wide_os(spec.program.as_os_str());
     let folder = spec.program.parent().unwrap_or(Path::new("."));
@@ -257,6 +280,35 @@ pub fn spawn(
         )
     };
     Ok(Process::own(process, started.dwProcessId)?)
+}
+
+/// The open files of a program as the libraries of C hand them to a child: how many there are,
+/// a byte about each, and the handles.
+fn files_of_c(handles: &[HANDLE; 5]) -> Vec<u8> {
+    const OPEN_PIPE: u8 = 0x01 | 0x08;
+    let mut block = 5_u32.to_le_bytes().to_vec();
+    block.extend([OPEN_PIPE; 5]);
+    for handle in handles {
+        block.extend((handle.0 as usize).to_le_bytes());
+    }
+    block
+}
+
+/// The files 3 and 4 of this process, for a made-up browser. Call once.
+#[cfg(feature = "test-support")]
+pub fn own_channel() -> Option<(std::fs::File, std::fs::File)> {
+    use std::os::windows::io::FromRawHandle as _;
+    unsafe extern "C" {
+        fn _get_osfhandle(file: i32) -> isize;
+    }
+    let open = |file| {
+        // SAFETY: a number that is no file gives -1 or -2; an open one belongs to nobody else.
+        unsafe {
+            let handle = _get_osfhandle(file);
+            (handle > 0).then(|| std::fs::File::from_raw_handle(handle as *mut _))
+        }
+    };
+    Some((open(3)?, open(4)?))
 }
 
 /// # Safety
@@ -517,6 +569,16 @@ pub fn close_windows(pids: &[u32]) {
     for window in windows_of(&pids.iter().copied().collect()) {
         // SAFETY: a window that has gone meanwhile only makes the call fail.
         let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Moves the windows of these processes beside every screen.
+pub fn put_windows_aside(pids: &[u32]) {
+    const ASIDE: i32 = -32_000;
+    let how = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    for window in windows_of(&pids.iter().copied().collect()) {
+        // SAFETY: a window that has gone meanwhile only makes the call fail.
+        let _ = unsafe { SetWindowPos(window, None, ASIDE, ASIDE, 0, 0, how) };
     }
 }
 

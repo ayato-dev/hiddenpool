@@ -21,6 +21,7 @@ pub enum Scene {
     ProfilesChosen,
     ProfileDetails,
     Fingerprint,
+    FingerprintChecked,
     ProfilesOpen,
     ProfilesDense,
     ProfileCreate,
@@ -38,6 +39,7 @@ pub enum Scene {
     SubscriptionAdd,
     DirectQuestion,
     PlaceQuestion,
+    ComputerQuestion,
     PurgeQuestion,
     Engines,
     EnginesAtWork,
@@ -57,6 +59,7 @@ impl Scene {
             Self::ProfilesChosen,
             Self::ProfileDetails,
             Self::Fingerprint,
+            Self::FingerprintChecked,
             Self::ProfilesOpen,
             Self::ProfilesDense,
             Self::ProfileCreate,
@@ -74,6 +77,7 @@ impl Scene {
             Self::SubscriptionAdd,
             Self::DirectQuestion,
             Self::PlaceQuestion,
+            Self::ComputerQuestion,
             Self::PurgeQuestion,
             Self::Engines,
             Self::EnginesAtWork,
@@ -209,6 +213,15 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::Fingerprint => {
             set_fingerprint_open(true, cx);
             press(&["home", "down", "enter"], window, cx);
+        }
+        Scene::FingerprintChecked => {
+            set_fingerprint_open(true, cx);
+            press(&["home", "down", "down", "enter"], window, cx);
+        }
+        Scene::ComputerQuestion => {
+            let profiles = Ui::global(cx).profiles.clone();
+            profiles.update(cx, super::profiles::ProfilesStore::pretend_another_computer);
+            super::profiles::gate::ask_for_pictures(true, window, cx);
         }
         Scene::ProfilesOpen => {
             let profiles = Ui::global(cx).profiles.clone();

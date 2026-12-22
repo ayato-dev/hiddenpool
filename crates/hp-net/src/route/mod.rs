@@ -37,6 +37,9 @@ use crate::{Target, policy};
 /// How long the first proxy has to answer a connection.
 const SERVER_ANSWERS: Duration = Duration::from_secs(10);
 
+/// Gives the straight way of one entrance. It may keep to what this computer is at that moment.
+pub type Straight = fn() -> Arc<dyn Dialer>;
+
 /// A connection, whatever is under it.
 pub type Stream = Box<dyn Duplex>;
 
@@ -68,6 +71,8 @@ pub struct Route {
     /// Only in Tor: whether somebody has been through already. Connections that begin together
     /// get circuits, and so addresses, of their own; those that come later follow the first.
     trodden: Option<Mutex<bool>>,
+    /// For the straight way: begins it anew for every entrance.
+    straight: Option<Straight>,
 }
 
 impl fmt::Debug for Route {
@@ -103,7 +108,21 @@ impl Route {
             tunnel: None,
             program: None,
             trodden: None,
+            straight: None,
         }
+    }
+
+    /// Straight to the site, for every entrance from where this computer is when it opens.
+    pub fn straight(begin: Straight) -> Self {
+        Self {
+            straight: Some(begin),
+            ..Self::direct(begin())
+        }
+    }
+
+    /// This computer goes online from elsewhere now, and nothing goes this way any more.
+    pub fn has_moved(&self) -> bool {
+        self.hops.is_empty() && self.tunnel.is_none() && self.dialer.is_gone()
     }
 
     /// Through a VPN. Waits until its server has answered.
@@ -119,6 +138,7 @@ impl Route {
             tunnel: Some(Arc::new(tunnel)),
             program: None,
             trodden: None,
+            straight: None,
         })
     }
 
@@ -165,8 +185,12 @@ impl Route {
     }
 
     /// The same way for the profile behind one entrance. Tor gives each of them an address of
-    /// its own, so that sites do not see that they belong together.
+    /// its own, so that sites do not see that they belong together. The straight way begins
+    /// where this computer is now.
     pub fn apart(self: Arc<Self>, listener_id: Uuid) -> Arc<Self> {
+        if let Some(begin) = self.straight {
+            return Arc::new(Self::straight(begin));
+        }
         let hop = self.hops.first().map(|ready| &ready.hop);
         let (true, Some(program), Some(hop)) = (self.is_tor(), &self.program, hop) else {
             return self;
@@ -204,6 +228,7 @@ impl Route {
             tunnel: None,
             program: None,
             trodden: None,
+            straight: None,
         })
     }
 
@@ -240,6 +265,9 @@ impl Route {
         let at = |hop| move |problem| HopProblem { hop, problem };
         if !self.allows(&target.host) {
             return Err(at(0)(NetProblem::Forbidden));
+        }
+        if self.has_moved() {
+            return Err(at(0)(NetProblem::Moved));
         }
         // Before anything else: with a tunnel there is no straight way.
         if let Some(tunnel) = &self.tunnel {
@@ -296,6 +324,10 @@ impl Route {
 
     /// Opens a place to send datagrams from, one for every association.
     pub(crate) async fn datagrams(&self) -> Result<Datagrams, HopProblem> {
+        if self.has_moved() {
+            let problem = NetProblem::Moved;
+            return Err(HopProblem { hop: 0, problem });
+        }
         if let Some(tunnel) = &self.tunnel {
             let opened = tunnel.datagrams().map(Datagrams::Tunnel);
             return opened.map_err(|problem| HopProblem { hop: 0, problem });

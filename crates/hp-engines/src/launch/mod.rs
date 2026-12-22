@@ -9,8 +9,9 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hp_domain::identity::{Identity, Machine};
-use hp_domain::profile::{LaunchOptions, Startup};
+use hp_domain::identity::{Geolocation, Identity, Machine, ScreenSize, WebRtc};
+use hp_domain::profile::{LaunchOptions, Startup, WindowSize};
+use hp_domain::route::Point;
 use hp_platform::process::SpawnSpec;
 
 /// The way out of a browser: a port of this computer and nothing else.
@@ -26,7 +27,12 @@ pub struct Network {
     pub closed_ports: Vec<u16>,
     /// Whether sites inside Tor can be opened.
     pub onion: bool,
+    /// Where the exit is, for a site that may ask about it.
+    pub point: Option<Point>,
 }
+
+/// The task bar of Windows, in CSS pixels.
+const TASK_BAR: u32 = 48;
 
 /// What a browser is started with.
 #[derive(Debug, Clone, Copy)]
@@ -37,8 +43,13 @@ pub struct Launch<'a> {
     pub identity: &'a Identity,
     pub options: &'a LaunchOptions,
     pub network: &'a Network,
+    /// The real one, in CSS pixels.
+    pub monitor: Option<ScreenSize>,
     /// The name of the profile.
     pub label: &'a str,
+    /// The browser listens to a channel (`hp_platform::process::Channel`) and nobody works in
+    /// its window.
+    pub is_driven: bool,
 }
 
 impl Launch<'_> {
@@ -59,13 +70,49 @@ impl Launch<'_> {
         pages.iter().map(hp_domain::profile::StartPage::as_str)
     }
 
+    /// The screen, when it is not simply the monitor.
+    fn other_screen(&self) -> Option<ScreenSize> {
+        let wanted = self.identity.screen?;
+        (Some(wanted) != self.monitor).then_some(wanted)
+    }
+
+    /// A window that would not fit the screen of the fingerprint would give it away.
+    fn window(&self) -> Option<WindowSize> {
+        let screen = self.other_screen();
+        let whole = screen.map(|screen| WindowSize {
+            width: screen.width,
+            height: screen.height.saturating_sub(TASK_BAR),
+            x: 0,
+            y: 0,
+        });
+        match (self.options.window, whole) {
+            (Some(own), Some(whole)) if own.width > whole.width || own.height > whole.height => {
+                Some(whole)
+            }
+            (own, whole) => own.or(whole),
+        }
+    }
+
+    /// Whether datagrams may be used: the proxy carries them, and the person has nothing
+    /// against it.
+    fn has_datagrams(&self) -> bool {
+        self.network.datagrams && self.identity.webrtc == WebRtc::Auto
+    }
+
+    /// What a site hears when it asks where the person is. `None`: it is refused.
+    fn point(&self) -> Option<Point> {
+        let geo = self.identity.geo.as_ref()?;
+        let may_ask = geo.geolocation == Geolocation::Exit;
+        self.network.point.filter(|_| may_ask)
+    }
+
     /// Writes the files of the browser and tells how to start it. The browser must not run.
     /// Works with the disk.
     pub fn prepare(&self) -> std::io::Result<SpawnSpec> {
         std::fs::create_dir_all(self.data())?;
         std::fs::create_dir_all(self.downloads())?;
         match &self.identity.machine {
-            Machine::AliasMode => aliasmode::prepare(self),
+            Machine::AliasMode { cores, memory } => aliasmode::prepare(self, *cores, *memory),
             Machine::Camoucat { cores, fonts } => camoucat::prepare(self, *cores, fonts),
         }
     }
@@ -74,7 +121,7 @@ impl Launch<'_> {
     #[must_use]
     pub fn patience(&self) -> Duration {
         match self.identity.machine {
-            Machine::AliasMode => Duration::from_secs(45),
+            Machine::AliasMode { .. } => Duration::from_secs(45),
             // Reads fonts and builds its caches at the first start.
             Machine::Camoucat { .. } => Duration::from_secs(90),
         }
@@ -113,7 +160,7 @@ fn is_unwanted(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Geo, Geolocation, IdentitySeed, Os, OsFamily, ScreenSize};
+    use hp_domain::identity::{Geo, IdentitySeed, Os, OsFamily};
 
     use super::*;
 
@@ -135,6 +182,8 @@ mod tests {
                 time_zone: "Europe/Berlin".to_owned(),
                 geolocation: Geolocation::Blocked,
             }),
+            has_own_place: false,
+            webrtc: WebRtc::Auto,
             machine,
         }
     }
@@ -145,16 +194,19 @@ mod tests {
         exit: None,
         closed_ports: Vec::new(),
         onion: false,
+        point: None,
     };
 
     pub fn launch<'a>(identity: &'a Identity, options: &'a LaunchOptions) -> Launch<'a> {
         Launch {
             network: &NETWORK,
+            monitor: identity.screen,
             executable: Path::new(r"C:\e\browser.exe"),
             folder: Path::new(r"C:\p"),
             identity,
             options,
             label: "Shop 1",
+            is_driven: false,
         }
     }
 

@@ -55,6 +55,10 @@ pub(super) enum Ask {
     Close {
         listener_id: Uuid,
     },
+    /// The entrance begins anew where this computer is now.
+    Reopen {
+        listener_id: Uuid,
+    },
     Check {
         wanted: RouteCheck,
         reply: oneshot::Sender<Result<CheckReport, LaunchProblem>>,
@@ -197,6 +201,7 @@ impl Way {
                 self.idle_since = Instant::now();
                 self.renew().await;
             }
+            Ask::Reopen { listener_id } => self.reopen(listener_id).await,
             Ask::Check { wanted, reply } => match self.linked().await {
                 Ok(link) => {
                     let check = link.check(wanted);
@@ -448,6 +453,25 @@ impl Way {
             }
         }
         self.idle_since = Instant::now();
+        self.shared.tell();
+    }
+
+    async fn reopen(&mut self, listener_id: Uuid) {
+        let (Some((link, _)), Some(lease)) = (&self.link, self.entrances.get_mut(&listener_id))
+        else {
+            return;
+        };
+        // Should it fail, the next one does not open either.
+        let _ = link.close(listener_id).await;
+        lease.fall();
+        let opened = reopen(link, &lease.record, lease.holder).await;
+        match opened {
+            Ok(()) => lease.door.send_modify(|door| door.state.is_down = false),
+            Err(error) => {
+                tracing::error!(%error, "an entrance does not open again");
+                self.lose(listener_id, lost_port(&error));
+            }
+        }
         self.shared.tell();
     }
 

@@ -9,6 +9,7 @@ use std::net::Ipv4Addr;
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, TestHooks};
@@ -91,7 +92,7 @@ pub async fn core_in(dir: TempDir, hooks: TestHooks) -> TestCore {
 pub async fn core_with(dir: TempDir, env: AppEnv, hooks: TestHooks) -> TestCore {
     let index = EngineIndex::sample().unwrap();
     put_base(dir.path(), &[HOME]);
-    let core = start(dir, env, hooks, NOBODY, index, || None).await;
+    let core = start(dir, env, hooks, NOBODY, index, computer, || None).await;
     core.computer_is_at(HOME.ip).await;
     core
 }
@@ -101,7 +102,16 @@ pub async fn core_with_system_proxy(read: fn() -> Option<String>) -> TestCore {
     let dir = tempfile::tempdir().unwrap();
     let env = portable_env(dir.path());
     let index = EngineIndex::sample().unwrap();
-    start(dir, env, TestHooks::default(), NOBODY, index, read).await
+    start(
+        dir,
+        env,
+        TestHooks::default(),
+        NOBODY,
+        index,
+        computer,
+        read,
+    )
+    .await
 }
 
 /// A core that gets the base of addresses from `source`.
@@ -109,7 +119,16 @@ pub async fn core_with_places(source: &str) -> TestCore {
     let dir = tempfile::tempdir().unwrap();
     let env = portable_env(dir.path());
     let index = EngineIndex::sample().unwrap();
-    start(dir, env, TestHooks::default(), source, index, || None).await
+    start(
+        dir,
+        env,
+        TestHooks::default(),
+        source,
+        index,
+        computer,
+        || None,
+    )
+    .await
 }
 
 /// A core with the browsers installed in the folder `components`.
@@ -117,8 +136,14 @@ pub async fn core_with_real_browsers(components: &Path) -> TestCore {
     let dir = tempfile::tempdir().unwrap();
     let mut env = portable_env(dir.path());
     env.roots.components = components.to_path_buf();
+    // The program itself, for those who ask the real internet.
+    if let Some(exe) = std::env::var_os("HIDDENPOOL_EXE") {
+        env.exe = exe.into();
+    }
     let index = EngineIndex::embedded().unwrap();
-    start(dir, env, TestHooks::default(), NOBODY, index, || None).await
+    // A real browser sees the real monitor.
+    let real = hp_platform::os::computer;
+    start(dir, env, TestHooks::default(), NOBODY, index, real, || None).await
 }
 
 async fn start(
@@ -127,6 +152,7 @@ async fn start(
     hooks: TestHooks,
     places: &str,
     index: EngineIndex,
+    computer: fn() -> Computer,
     system_proxy: fn() -> Option<String>,
 ) -> TestCore {
     let clock = Arc::new(SystemClock);
@@ -155,13 +181,17 @@ async fn start(
 }
 
 /// The same computer in every test.
+/// Cores of the computer of the tests; whoever changes them has a test file of its own.
+pub static CORES: AtomicU16 = AtomicU16::new(16);
+
 pub fn computer() -> Computer {
     Computer {
         os: Os {
             family: OsFamily::Windows,
             version: "11".to_owned(),
         },
-        cores: 16,
+        cores: CORES.load(Ordering::Relaxed),
+        memory_gb: Some(32),
         monitor: Some(Monitor {
             width: 2560,
             height: 1440,

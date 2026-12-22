@@ -5,15 +5,16 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, px,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::fingerprints::{
-    FingerprintGet, FingerprintOutput, FingerprintRegenerate, FingerprintRestore,
+    FingerprintGet, FingerprintOutput, FingerprintRegenerate, FingerprintRestore, FingerprintUpdate,
 };
-use hp_domain::identity::{Identity, Machine, Os, OsFamily};
+use hp_domain::identity::{Geolocation, IdentityEdit, Machine, Os, OsFamily, ScreenSize, WebRtc};
 use hp_domain::profile::EngineId;
+use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::fold::Fold;
 use hp_ui::components::form::{FormRow, Value};
@@ -21,9 +22,12 @@ use hp_ui::components::menu::{Entries, MenuCell, MenuEntry};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
+use super::checkup::checkup;
 use super::store::Changed;
 use super::{engine_name, entries, send};
+use crate::ui::choose::{self, Offer};
 use crate::ui::confirm::{self, Question};
+use crate::ui::proxies::{cell_with, words};
 use crate::ui::{Ui, format, i18n};
 
 pub struct Fingerprint {
@@ -165,43 +169,331 @@ fn system(os: &Os) -> SharedString {
         .into()
 }
 
-/// The names of the values and the values.
-fn values(identity: &Identity, cx: &App) -> Vec<(SharedString, SharedString)> {
-    let name = |key: &str| i18n::text(&format!("profiles.fingerprint.{key}"), cx);
-    let as_computer = name("as_computer");
-    let screen = match identity.screen {
-        Some(screen) => format!("{} × {}", screen.width, screen.height).into(),
-        None => as_computer.clone(),
-    };
-    let mut values = vec![(name("screen"), screen), (name("gpu"), as_computer.clone())];
-    match &identity.machine {
-        Machine::Camoucat { cores, fonts } => {
-            let cores = i18n::text_counted("profiles.fingerprint.cores", usize::from(*cores), cx);
-            values.push((name("cpu"), cores));
-            let fonts = if fonts.is_empty() {
-                as_computer.clone()
-            } else {
-                fonts.len().to_string().into()
+fn text(key: &str, cx: &App) -> SharedString {
+    i18n::text(&format!("profiles.fingerprint.{key}"), cx)
+}
+
+fn size(screen: ScreenSize) -> String {
+    format!("{} × {}", screen.width, screen.height)
+}
+
+fn cores(count: u16, cx: &App) -> SharedString {
+    i18n::text_counted("profiles.fingerprint.cores", usize::from(count), cx)
+}
+
+fn gigabytes(count: u16, cx: &App) -> SharedString {
+    i18n::text_with("unit.gigabytes", "count", &count.to_string(), cx)
+}
+
+/// `German (Germany)` for `de-DE`; the tag itself when nobody has a word for it.
+fn language(tag: &str, cx: &App) -> SharedString {
+    let (language, region) = tag.split_once('-').unwrap_or((tag, ""));
+    let key = format!("language.{language}");
+    let name = i18n::text(&key, cx);
+    if *name == *key {
+        return tag.to_owned().into();
+    }
+    if region.is_empty() {
+        return name;
+    }
+    format!("{name} ({})", words::country(region, cx)).into()
+}
+
+fn geolocation(answer: Geolocation, cx: &App) -> SharedString {
+    text(
+        match answer {
+            Geolocation::Blocked => "geolocation_blocked",
+            Geolocation::Exit => "geolocation_exit",
+        },
+        cx,
+    )
+}
+
+fn webrtc(mode: WebRtc, cx: &App) -> SharedString {
+    text(
+        match mode {
+            WebRtc::Auto => "webrtc_auto",
+            WebRtc::Connections => "webrtc_connections",
+            WebRtc::Off => "webrtc_off",
+        },
+        cx,
+    )
+}
+
+fn row(name: SharedString, value: impl IntoElement) -> AnyElement {
+    FormRow::new(name).child(value).into_any_element()
+}
+
+/// Saves a change made by hand.
+type Save = Rc<dyn Fn(IdentityEdit, &mut Window, &mut App)>;
+
+impl Fingerprint {
+    fn save(&self, cx: &mut Context<Self>) -> Save {
+        let (profile_id, this) = (self.id, cx.weak_entity());
+        Rc::new(move |edit, _, cx| {
+            let this = this.clone();
+            send(
+                FingerprintUpdate { profile_id, edit },
+                cx,
+                move |shown, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.shown = Some(shown);
+                        cx.notify();
+                    });
+                },
+            );
+        })
+    }
+
+    /// What sites see, each thing in a row of its own. While the profile is open it can only
+    /// be looked at.
+    fn rows(&self, output: &FingerprintOutput, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let is_open = entries::lists(cx)
+            .session(self.id)
+            .is_some_and(SessionState::is_active);
+        let save = self.save(cx);
+        let cx: &App = cx;
+        let identity = &output.identity;
+        let menu = |id: &'static str,
+                    name: &str,
+                    value: SharedString,
+                    offers: Vec<(SharedString, bool, IdentityEdit)>| {
+            let name = text(name, cx);
+            if is_open || offers.len() < 2 {
+                return row(name, Value::new(value));
+            }
+            let save = Rc::clone(&save);
+            let entries: Entries = Rc::new(move |_| {
+                let entry = |(label, chosen, edit): &(SharedString, bool, IdentityEdit)| {
+                    let (save, edit) = (Rc::clone(&save), edit.clone());
+                    MenuEntry::item(label.clone(), move |window, cx| {
+                        save(edit.clone(), window, cx);
+                    })
+                    .chosen(*chosen)
+                };
+                offers.iter().map(entry).collect()
+            });
+            row(
+                name.clone(),
+                MenuCell::new(id, name, super::chosen(value, None), entries),
+            )
+        };
+        let as_computer = text("as_computer", cx);
+        let shown = identity
+            .screen
+            .map_or(as_computer.clone(), |screen| size(screen).into());
+        let screens = output.choices.screens.iter().rev().map(|screen| {
+            let edit = IdentityEdit {
+                screen: Some(*screen),
+                ..IdentityEdit::default()
             };
-            values.push((name("fonts"), fonts));
+            (size(*screen).into(), identity.screen == Some(*screen), edit)
+        });
+        let mut rows = vec![
+            menu("fingerprint-screen", "screen", shown, screens.collect()),
+            row(text("gpu", cx), Value::new(as_computer.clone())),
+        ];
+        rows.extend(Self::machine_rows(output, &menu, cx));
+        rows.extend(place_rows(output, is_open, &save, cx));
+        let own = identity.geo.as_ref().map_or_default(|geo| geo.geolocation);
+        let geolocations = [Geolocation::Blocked, Geolocation::Exit].map(|answer| {
+            let edit = IdentityEdit {
+                geolocation: Some(answer),
+                ..IdentityEdit::default()
+            };
+            (geolocation(answer, cx), own == answer, edit)
+        });
+        rows.push(menu(
+            "fingerprint-geolocation",
+            "geolocation",
+            geolocation(own, cx),
+            geolocations.into(),
+        ));
+        let mut modes = vec![WebRtc::Auto, WebRtc::Connections];
+        if matches!(identity.machine, Machine::Camoucat { .. }) {
+            modes.push(WebRtc::Off);
         }
-        Machine::AliasMode => {
-            let browser = engine_name(&EngineId::ALIASMODE);
-            let drawn = i18n::text_with("profiles.fingerprint.drawn", "browser", &browser, cx);
-            values.push((name("cpu"), drawn.clone()));
-            values.push((name("fonts"), drawn));
+        let modes = modes.into_iter().map(|mode| {
+            let edit = IdentityEdit {
+                webrtc: Some(mode),
+                ..IdentityEdit::default()
+            };
+            (webrtc(mode, cx), identity.webrtc == mode, edit)
+        });
+        let shown = webrtc(identity.webrtc, cx);
+        rows.push(menu("fingerprint-webrtc", "webrtc", shown, modes.collect()));
+        rows
+    }
+
+    fn machine_rows(
+        output: &FingerprintOutput,
+        menu: &impl Fn(
+            &'static str,
+            &str,
+            SharedString,
+            Vec<(SharedString, bool, IdentityEdit)>,
+        ) -> AnyElement,
+        cx: &App,
+    ) -> Vec<AnyElement> {
+        let choices = &output.choices;
+        let with_cores = |count: u16| IdentityEdit {
+            cores: Some(count),
+            ..IdentityEdit::default()
+        };
+        let offered = |own: Option<u16>| {
+            let offer =
+                move |count: &u16| (cores(*count, cx), own == Some(*count), with_cores(*count));
+            choices.cores.iter().map(offer).collect::<Vec<_>>()
+        };
+        match &output.identity.machine {
+            Machine::Camoucat { cores: own, fonts } => {
+                let shown = if fonts.is_empty() {
+                    text("as_computer", cx)
+                } else {
+                    fonts.len().to_string().into()
+                };
+                vec![
+                    menu(
+                        "fingerprint-cores",
+                        "cpu",
+                        cores(*own, cx),
+                        offered(Some(*own)),
+                    ),
+                    row(text("fonts", cx), Value::new(shown)),
+                ]
+            }
+            Machine::AliasMode { cores: own, memory } => {
+                let browser = engine_name(&EngineId::ALIASMODE);
+                let drawn = i18n::text_with("profiles.fingerprint.drawn", "browser", &browser, cx);
+                let mut counts = vec![(drawn.clone(), own.is_none(), with_cores(0))];
+                counts.extend(offered(*own));
+                let with_memory = |count: u16| IdentityEdit {
+                    memory: Some(count),
+                    ..IdentityEdit::default()
+                };
+                let mut sizes = vec![(drawn.clone(), memory.is_none(), with_memory(0))];
+                sizes.extend(choices.memory.iter().map(|count| {
+                    (
+                        gigabytes(*count, cx),
+                        *memory == Some(*count),
+                        with_memory(*count),
+                    )
+                }));
+                let shown = |own: Option<u16>, words: fn(u16, &App) -> SharedString| {
+                    own.map_or(drawn.clone(), |count| words(count, cx))
+                };
+                vec![
+                    menu("fingerprint-cores", "cpu", shown(*own, cores), counts),
+                    menu(
+                        "fingerprint-memory",
+                        "memory",
+                        shown(*memory, gigabytes),
+                        sizes,
+                    ),
+                    row(text("fonts", cx), Value::new(drawn.clone())),
+                ]
+            }
         }
     }
-    let (languages, time_zone) = match &identity.geo {
-        Some(geo) => (
-            geo.languages.join(", ").into(),
-            geo.time_zone.clone().into(),
-        ),
-        None => (as_computer.clone(), as_computer),
+}
+
+/// The language, the time zone and what follows them.
+fn place_rows(output: &FingerprintOutput, is_open: bool, save: &Save, cx: &App) -> Vec<AnyElement> {
+    let identity = &output.identity;
+    let geo = identity.geo.as_ref();
+    let as_computer = text("as_computer", cx);
+    let tag = geo.and_then(|geo| geo.languages.first()).cloned();
+    let zone = geo.map(|geo| geo.time_zone.clone());
+    let languages = output.choices.languages.iter().map(|tag| Offer {
+        value: tag.clone(),
+        label: language(tag, cx),
+    });
+    let mut languages: Vec<Offer> = languages.collect();
+    languages.sort_by(|one, other| one.label.cmp(&other.label));
+    let zones = output.choices.time_zones.iter().map(|zone| Offer {
+        value: zone.clone(),
+        label: zone.replace('_', " ").into(),
+    });
+    let shown = tag
+        .as_deref()
+        .map_or(as_computer.clone(), |tag| language(tag, cx));
+    let by_language: fn(String) -> IdentityEdit = |language| IdentityEdit {
+        language: Some(language),
+        ..IdentityEdit::default()
     };
-    values.push((name("languages"), languages));
-    values.push((name("time_zone"), time_zone));
-    values
+    let by_zone: fn(String) -> IdentityEdit = |time_zone| IdentityEdit {
+        time_zone: Some(time_zone),
+        ..IdentityEdit::default()
+    };
+    let zone_shown = zone
+        .clone()
+        .map_or(as_computer, |zone| zone.replace('_', " ").into());
+    let mut rows = Vec::new();
+    for (id, name, shown, offers, current, edit) in [
+        (
+            "fingerprint-language",
+            "languages",
+            shown,
+            languages,
+            tag,
+            by_language,
+        ),
+        (
+            "fingerprint-zone",
+            "time_zone",
+            zone_shown,
+            zones.collect(),
+            zone,
+            by_zone,
+        ),
+    ] {
+        let name = text(name, cx);
+        if is_open {
+            rows.push(row(name, Value::new(shown)));
+            continue;
+        }
+        let (save, title) = (Rc::clone(save), name.clone());
+        let press = move |window: &mut Window, cx: &mut App| {
+            let save = Rc::clone(&save);
+            let choose = move |value, window: &mut Window, cx: &mut App| {
+                save(edit(value), window, cx);
+            };
+            choose::open(
+                title.clone(),
+                offers.clone(),
+                current.clone(),
+                choose,
+                window,
+                cx,
+            );
+        };
+        rows.push(row(name, cell_with(id, shown, None, cx, press)));
+    }
+    if identity.has_own_place && !is_open {
+        let save = Rc::clone(save);
+        let back = Action::new(
+            "fingerprint-follow",
+            text("follow", cx),
+            ActionLook::Quiet,
+            move |window, cx| {
+                let edit = IdentityEdit {
+                    has_own_place: Some(false),
+                    ..IdentityEdit::default()
+                };
+                save(edit, window, cx);
+            },
+        );
+        let t = tokens(cx);
+        rows.push(
+            div()
+                .h(metrics::FORM_ROW)
+                .border_b_1()
+                .border_color(t.line.cell)
+                .child(back)
+                .into_any_element(),
+        );
+    }
+    rows
 }
 
 impl Render for Fingerprint {
@@ -214,11 +506,9 @@ impl Render for Fingerprint {
         };
         let details = self.shown.clone().filter(|_| is_open).map(|output| {
             div()
-                .children(
-                    values(&output.identity, cx)
-                        .into_iter()
-                        .map(|(name, value)| FormRow::new(name).child(Value::new(value))),
-                )
+                // First: a result below the edge of the window would go unnoticed.
+                .children(checkup(self.id, &output, cx))
+                .children(self.rows(&output, cx))
                 .child(self.buttons(&output, cx))
         });
         div()

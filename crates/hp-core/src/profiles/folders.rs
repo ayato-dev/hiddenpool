@@ -29,6 +29,12 @@ impl ProfileFolders {
         self.root.join(PURGE).join(id.to_string())
     }
 
+    /// A folder for a browser nobody keeps. What a crash leaves of it goes at the next start.
+    pub fn temporary(&self) -> PathBuf {
+        let name = format!("check-{}", uuid::Uuid::new_v4().simple());
+        self.root.join(PURGE).join(name)
+    }
+
     pub fn size(&self, ids: &[ProfileId]) -> u64 {
         ids.iter().map(|id| folder_size(&self.path(*id), &[])).sum()
     }

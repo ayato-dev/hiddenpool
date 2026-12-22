@@ -59,6 +59,15 @@ impl Browser {
         process::has_window(&self.processes())
     }
 
+    /// Keeps every window it opens out of sight. Does not end.
+    pub async fn stay_aside(&self) {
+        const GLIMPSE: Duration = Duration::from_millis(30);
+        loop {
+            process::put_windows_aside(&self.processes());
+            tokio::time::sleep(GLIMPSE).await;
+        }
+    }
+
     pub fn ask_to_close(&self) {
         process::close_windows(&self.processes());
     }

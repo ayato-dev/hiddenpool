@@ -197,6 +197,7 @@ pub fn net_problem(problem: NetProblem, cx: &App) -> SharedString {
         NetProblem::ProgramBlocked => "program_blocked",
         NetProblem::ProgramFailed => "program_failed",
         NetProblem::TorSilent => "tor_silent",
+        NetProblem::Moved => "moved",
         NetProblem::Unreachable
         | NetProblem::SiteRefused
         | NetProblem::SiteSilent

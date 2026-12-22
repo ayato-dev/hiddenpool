@@ -23,6 +23,10 @@ pub trait Dialer: fmt::Debug + Send + Sync {
     fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<TcpStream>>;
     /// A datagram socket that can send to addresses like `to`.
     fn datagrams(&self, to: IpAddr) -> BoxFuture<'_, io::Result<UdpSocket>>;
+    /// Whether everything from now on would leave from another address than before.
+    fn is_gone(&self) -> bool {
+        false
+    }
 }
 
 /// The network of this computer.

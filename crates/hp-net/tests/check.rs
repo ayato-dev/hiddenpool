@@ -1,5 +1,9 @@
 //! What a check finds out, with services of our own instead of those on the internet.
-#![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a broken helper must fail its test"
+)]
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -35,6 +39,8 @@ async fn world() -> Outside {
         .says("ping.test", "HTTP/1.1 204 No Content\r\n\r\n")
         .await;
     outside.stun("stun.test", EXIT.parse().unwrap()).await;
+    let place = r#"{ "ip": "198.51.100.20", "country_code": "DE", "timezone": "Europe/Berlin" }"#;
+    outside.says("atlas.test", page_with(place)).await;
     outside
 }
 
@@ -57,6 +63,12 @@ async fn a_good_proxy_is_told_whole() {
     assert_eq!(report.ipv6, Some("2606:4700::1111".parse().unwrap()));
     assert_eq!(report.datagrams, DatagramCheck::Yes);
     assert_eq!((report.problem, report.checked_at), (None, 7));
+    // One of two services has answered.
+    let [told] = &report.told[..] else {
+        panic!("{:?}", report.told);
+    };
+    assert_eq!(told.ip.to_string(), EXIT);
+    assert_eq!(told.place.time_zone.as_deref(), Some("Europe/Berlin"));
     assert!(report.latency_ms.unwrap() < 2000);
     assert!(!spy.seen().iter().any(|seen| seen.starts_with("lookup")));
 

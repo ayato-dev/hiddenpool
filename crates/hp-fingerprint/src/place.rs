@@ -1,12 +1,12 @@
 //! Whether a fingerprint agrees with the place it goes online from, and how to make it agree
 //! (04 §8). Only the languages and the time zone follow the place; the machine stays.
 
-use hp_domain::identity::{Geo, Geolocation, Identity};
-use hp_domain::route::Place;
+use hp_domain::identity::{Geo, Identity, IdentitySeed};
+use hp_domain::route::{Place, Point};
 use hp_domain::session::{Difference, GeoQuestion};
 use icu_locale::{LanguageIdentifier, LocaleExpander};
 
-use crate::languages;
+use crate::{Draw, languages};
 
 /// Languages besides the main one that are at home in a country: official ones, and those a
 /// large part of the people speaks at home.
@@ -79,7 +79,7 @@ const RENAMED: [(&str, &str); 14] = [
     ("Pacific/Truk", "Pacific/Chuuk"),
 ];
 
-fn current_name(time_zone: &str) -> &str {
+pub fn current_name(time_zone: &str) -> &str {
     let renamed = RENAMED.iter().find(|(old, _)| *old == time_zone);
     renamed.map_or(time_zone, |(_, new)| new)
 }
@@ -101,6 +101,20 @@ fn is_spoken(language: &str, country: &str) -> bool {
     let also = ALSO_SPOKEN.iter().find(|(code, _)| *code == country);
     main.split('-').next() == Some(language)
         || also.is_some_and(|(_, list)| list.split(' ').any(|spoken| spoken == language))
+}
+
+/// A place in the same city: people do not all live in the middle of it. The same profile is
+/// always at the same one.
+#[must_use]
+pub fn around(point: Point, seed: &IdentitySeed) -> Point {
+    /// About three kilometres to each side.
+    const REACH: usize = 27_000;
+    let mut draw = Draw::new(seed, "geolocation");
+    let mut shift = || i32::try_from(draw.below(2 * REACH)).unwrap_or(0) - 27_000;
+    Point {
+        latitude: (point.latitude + shift()).clamp(-90_000_000, 90_000_000),
+        longitude: (point.longitude + shift()).clamp(-180_000_000, 180_000_000),
+    }
 }
 
 /// What a site would find odd. `None`: everything agrees, or the place is not known well
@@ -125,6 +139,36 @@ pub fn question(geo: Option<&Geo>, place: &Place) -> Option<GeoQuestion> {
     })
 }
 
+/// The place most of those who know the address believe in: services of the internet, the most
+/// trusted one first, and our own base. When nobody agrees, the first one is right: sites ask
+/// such services too.
+#[must_use]
+pub fn agreed(told: Vec<Place>, ours: Option<Place>) -> Option<Place> {
+    let network = ours.as_ref().and_then(|ours| ours.network.clone());
+    let is_known = |place: &Place| {
+        let zone = place.time_zone.as_deref();
+        zone.is_some_and(crate::edit::is_time_zone)
+    };
+    let told = told.into_iter().filter(is_known);
+    let mut all: Vec<Place> = told.chain(ours).collect();
+    let same = |one: &Place, other: &Place| {
+        let zone = |place: &Place| {
+            place
+                .time_zone
+                .as_deref()
+                .map(current_name)
+                .map(str::to_owned)
+        };
+        one.country == other.country && zone(one) == zone(other)
+    };
+    let votes = |place: &Place| all.iter().filter(|other| same(place, other)).count();
+    // The first of the best ones: `max_by_key` would give the last.
+    let best = (0..all.len()).rev().max_by_key(|ix| votes(&all[*ix]))?;
+    let mut place = all.swap_remove(best);
+    place.network = network.or(place.network);
+    Some(place)
+}
+
 fn difference(own: Option<&str>, wanted: &str) -> Difference {
     Difference {
         own: own.map(str::to_owned),
@@ -139,12 +183,14 @@ pub fn fitted(identity: &Identity, place: &Place) -> Option<Geo> {
     Some(Geo {
         languages: languages(&main_language(&place.country), &identity.seed),
         time_zone: place.time_zone.clone()?,
-        geolocation: Geolocation::Blocked,
+        geolocation: identity.geo.as_ref().map_or_default(|geo| geo.geolocation),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use hp_domain::identity::Geolocation;
+
     use super::*;
 
     fn geo(language: &str, time_zone: &str) -> Geo {
@@ -161,6 +207,7 @@ mod tests {
             city: None,
             time_zone: Some(time_zone.to_owned()),
             network: None,
+            point: None,
         }
     }
 
@@ -221,6 +268,39 @@ mod tests {
             ..place("DE", "")
         };
         assert_eq!(question(None, &nowhere), None);
+    }
+
+    #[test]
+    fn most_of_those_who_know_the_address_are_right() {
+        let san_jose = || place("US", "America/Los_Angeles");
+        let chicago = || Place {
+            network: Some("Example Net".to_owned()),
+            ..place("US", "America/Chicago")
+        };
+        let zone = |told: Vec<Place>, ours| agreed(told, ours).and_then(|place| place.time_zone);
+        let (west, middle) = (
+            Some("America/Los_Angeles".to_owned()),
+            Some("America/Chicago".to_owned()),
+        );
+        assert_eq!(zone(vec![san_jose(), san_jose()], Some(chicago())), west);
+        assert_eq!(zone(vec![san_jose(), chicago()], Some(chicago())), middle);
+        assert_eq!(zone(vec![san_jose()], Some(chicago())), west);
+        assert_eq!(
+            zone(vec![place("US", "Mars/Olympus")], Some(chicago())),
+            middle
+        );
+        assert_eq!(zone(Vec::new(), Some(chicago())), middle);
+        assert_eq!(agreed(Vec::new(), None), None);
+        // Whom the address belongs to is told by our base.
+        let place = agreed(vec![san_jose()], Some(chicago())).unwrap();
+        assert_eq!(place.network.as_deref(), Some("Example Net"));
+        let ukraine = vec![place_of("Europe/Kiev"), san_jose()];
+        let ours = Some(place_of("Europe/Kyiv"));
+        assert_eq!(zone(ukraine, ours), Some("Europe/Kiev".to_owned()));
+    }
+
+    fn place_of(time_zone: &str) -> Place {
+        place("UA", time_zone)
     }
 
     #[test]

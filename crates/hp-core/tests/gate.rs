@@ -184,7 +184,7 @@ async fn a_new_profile_takes_the_place_of_its_proxy() {
         (&json!("socks5"), &json!("set"))
     );
     let place = json!({ "country": "US", "city": "Chicago", "time_zone": "America/Chicago",
-        "network": "Example Net" });
+        "point": { "latitude": 41_880_000, "longitude": -87_630_000 }, "network": "Example Net" });
     assert_eq!(card["last_check"]["place"], place);
     let kept = ask(
         &shop.core,
@@ -292,6 +292,33 @@ async fn a_browser_does_not_start_without_a_way_it_knows() {
     std::fs::remove_dir_all(shop.core.dir.path().join("geo")).unwrap();
     assert_eq!(shop.fails("as_is").await, LaunchProblem::NoGeoBase);
     assert_eq!(shop.args(), None, "the browser has started");
+}
+
+/// Sites ask other bases than ours. An address does not move when nobody answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_place_is_where_most_services_believe_it() {
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    let west = r#"{ "ip": "198.51.100.1", "country_code": "US", "city": "San Jose",
+        "timezone": "America/Los_Angeles" }"#;
+    for service in ["map.test", "atlas.test"] {
+        shop.outside.says(service, page_with(west)).await;
+    }
+    let first = shop.check().await["place"].take();
+    assert_eq!(
+        (&first["city"], &first["time_zone"], &first["network"]),
+        (
+            &json!("San Jose"),
+            &json!("America/Los_Angeles"),
+            &json!("Example Net")
+        )
+    );
+    for service in ["map.test", "atlas.test"] {
+        shop.outside
+            .says(service, page_with("too many questions"))
+            .await;
+    }
+    assert_eq!(shop.check().await["place"], first);
 }
 
 /// A proxy that changes its address within one time zone is good enough.

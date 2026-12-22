@@ -35,6 +35,10 @@ const BERLIN: Entry = Entry {
 };
 const PATIENCE: Duration = Duration::from_secs(60);
 
+/// A name that everybody knows: a browser that looks it up past its way finds it. Here it is
+/// another server.
+const CALLS: &str = "stun.l.google.com";
+
 /// Tells what a site can see, shows that it is alive, and knocks on this computer. Begins to
 /// call somebody when the server says so.
 const PAGE: &str = r"<!doctype html><title>HiddenPool</title><script>
@@ -44,7 +48,7 @@ for (const host of ['127.0.0.1', 'localhost', '[::1]', '2130706433'])
   fetch('http://' + host + ':PORT/', { mode: 'no-cors' }).catch(() => {});
 let peer;
 const call = () => {
-  peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.test:80' }] });
+  peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
   peer.createDataChannel('x');
   peer.onicecandidate = event => tell({ candidate: event.candidate?.candidate ?? 'no more' });
   peer.createOffer().then(offer => peer.setLocalDescription(offer));
@@ -159,6 +163,56 @@ enum Through {
     Vpn,
 }
 
+async fn way(core: &TestCore, outside: &Outside, through: Through) -> (Value, impl Sized) {
+    let server = vpn(outside, None).await;
+    let text = match through {
+        Through::Proxy => {
+            let address = proxy(outside, Kind::Socks5, "alice", "s3cret").await;
+            format!("{address}:alice:s3cret")
+        }
+        Through::Vpn => server.conf(),
+    };
+    let list = json!({ "text": text });
+    let route = ask(core, "route_import", list).await["lines"][0]["route_id"].take();
+    (route, server)
+}
+
+/// A page sees what the fingerprint says, drawn by chance and chosen by a person.
+async fn shows_its_fingerprint(engine: &str, by_hand: Value) {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route] });
+    let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let id = json!({ "profile_id": id });
+    let mut edits = by_hand;
+    edits["profile_id"] = id["profile_id"].clone();
+    for edit in [None, Some(edits)] {
+        if let Some(edit) = edit {
+            ask(&core, "fingerprint_update", edit).await;
+        }
+        let since = Instant::now();
+        ask(&core, "fingerprint_check", id.clone()).await;
+        let shown = loop {
+            let shown = ask(&core, "fingerprint_get", id.clone()).await;
+            if shown["checking"]["state"] != "running" {
+                break shown;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        eprintln!("{engine}: checked in {:?}", since.elapsed());
+        assert!(shown["checking"].is_null(), "{}", shown["checking"]);
+        let findings = shown["checked"]["findings"].as_array().unwrap();
+        for finding in findings {
+            eprintln!("{engine}: {finding}");
+        }
+        assert!(findings.iter().all(|finding| finding["outcome"] == "fine"));
+    }
+}
+
 /// K1: whatever happens, a real browser goes its way or nowhere.
 async fn goes_only_its_way(engine: &str, through: Through) {
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
@@ -170,16 +224,8 @@ async fn goes_only_its_way(engine: &str, through: Through) {
     let outside = Outside::default();
     outside.exits_at(BERLIN.ip).await;
     outside.names("site.test", site.address);
-    let server = vpn(&outside, None).await;
-    let text = match through {
-        Through::Proxy => {
-            let address = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
-            format!("{address}:alice:s3cret")
-        }
-        Through::Vpn => server.conf(),
-    };
-    let list = json!({ "text": text });
-    let route = ask(&core, "route_import", list).await["lines"][0]["route_id"].take();
+    outside.stun(CALLS, BERLIN.ip).await;
+    let (route, _server) = way(&core, &outside, through).await;
     let pages = json!({ "pages": ["http://site.test/"] });
     let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route],
         "launch": { "startup": pages } });
@@ -224,7 +270,11 @@ async fn goes_only_its_way(engine: &str, through: Through) {
         told.contains("Europe/Berlin") && told.contains("de-DE"),
         "{told}"
     );
-    assert!(told.contains("candidate"), "{told}");
+    let shows_the_exit = format!("{} ", BERLIN.ip);
+    assert!(
+        told.contains(&shows_the_exit) && told.contains("srflx"),
+        "{told}"
+    );
     // The address this computer has in its own network; nothing is sent to find it.
     let own = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
     own.connect("198.51.100.1:9").unwrap();
@@ -263,4 +313,21 @@ async fn camoucat_goes_only_through_its_proxy() {
 #[ignore = "opens a real browser"]
 async fn camoucat_goes_only_through_its_vpn() {
     goes_only_its_way("camoucat", Through::Vpn).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_shows_its_fingerprint() {
+    let by_hand = json!({ "cores": 4, "memory": 8, "language": "fr-FR",
+        "time_zone": "Europe/Paris", "geolocation": "exit", "webrtc": "connections",
+        "screen": { "width": 1920, "height": 1080 } });
+    shows_its_fingerprint("aliasmode", by_hand).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_shows_its_fingerprint() {
+    let by_hand = json!({ "cores": 4, "language": "fr-FR", "time_zone": "Europe/Paris",
+        "geolocation": "exit", "webrtc": "off", "screen": { "width": 1920, "height": 1080 } });
+    shows_its_fingerprint("camoucat", by_hand).await;
 }

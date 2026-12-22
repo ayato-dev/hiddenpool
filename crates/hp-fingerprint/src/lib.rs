@@ -5,21 +5,25 @@
 //! would give the person away, such as rare fonts, is left out.
 
 mod draw;
+mod edit;
 mod fonts;
 mod geo;
 mod languages;
 mod place;
 #[cfg(feature = "test-support")]
 pub mod sample;
+mod selfcheck;
 
-use hp_domain::identity::{Computer, Geo, Geolocation, Identity, IdentitySeed, Machine};
+use hp_domain::identity::{Computer, Geo, Geolocation, Identity, IdentitySeed, Machine, WebRtc};
 use hp_domain::profile::EngineId;
 
 pub use draw::Draw;
+pub use edit::{choices, edited, grown_into, outgrown};
 pub use fonts::stock_fonts;
 pub use geo::{GeoBase, GeoError};
 pub use languages::languages;
-pub use place::{fitted, main_language, question};
+pub use place::{agreed, around, fitted, main_language, question};
+pub use selfcheck::{compare, probe};
 
 /// Changes when the same seed begins to give another identity.
 pub const DATA_VERSION: &str = "base-1";
@@ -36,7 +40,7 @@ pub fn generate(
     now_ms: i64,
 ) -> Identity {
     let machine = if *engine == EngineId::ALIASMODE {
-        Machine::AliasMode
+        Machine::ALIASMODE
     } else {
         Machine::Camoucat {
             cores: cores(&seed, computer.cores),
@@ -50,7 +54,7 @@ pub fn generate(
         .map(|(language, time_zone)| Geo {
             languages: languages(language, &seed),
             time_zone,
-            geolocation: Geolocation::Blocked,
+            geolocation: Geolocation::default(),
         });
     Identity {
         seed,
@@ -59,6 +63,8 @@ pub fn generate(
         os: computer.os.clone(),
         screen: computer.monitor.map(hp_domain::identity::Monitor::css_size),
         geo,
+        has_own_place: false,
+        webrtc: WebRtc::default(),
         machine,
     }
 }

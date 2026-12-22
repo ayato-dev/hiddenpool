@@ -6,12 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hp_domain::command::fingerprints::{FingerprintOutput, FingerprintRestore};
+use hp_domain::command::fingerprints::{FingerprintOutput, FingerprintRestore, FingerprintUpdate};
 use hp_domain::command::profiles::{
     Changed, DataSize, MAX_CREATED, ProfileClone, ProfileCreate, ProfileList, ProfileListOutput,
     ProfileUpdate, ProfilesOutput, Purged,
 };
-use hp_domain::identity::{Computer, Geo, Identity, IdentitySeed};
+use hp_domain::identity::{Computer, Geo, Identity, IdentitySeed, ReplaceReason};
 use hp_domain::profile::{
     EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup,
 };
@@ -198,7 +198,34 @@ impl ProfilesService {
 
     pub async fn fingerprint(&self, id: ProfileId) -> Result<FingerprintOutput, CoreError> {
         let (identity, history) = self.store.identities().get(id).await?;
-        Ok(FingerprintOutput { identity, history })
+        let computer = self.read_computer().await?;
+        Ok(FingerprintOutput {
+            checked: self.store.identities().last_check(id).await?,
+            checking: None,
+            choices: hp_fingerprint::choices(&identity, &computer),
+            identity,
+            history,
+        })
+    }
+
+    pub async fn read_computer(&self) -> Result<Computer, CoreError> {
+        Ok(tokio::task::spawn_blocking(self.computer).await?)
+    }
+
+    pub async fn edit_fingerprint(
+        &self,
+        request: FingerprintUpdate,
+    ) -> Result<FingerprintOutput, CoreError> {
+        let FingerprintUpdate { profile_id, edit } = request;
+        let (identity, _) = self.store.identities().get(profile_id).await?;
+        let new = hp_fingerprint::edited(&identity, &edit, &self.read_computer().await?)?;
+        if new != identity {
+            let identities = self.store.identities();
+            identities
+                .replace(profile_id, new, ReplaceReason::Edit)
+                .await?;
+        }
+        self.fingerprint(profile_id).await
     }
 
     pub async fn regenerate(&self, ids: Vec<ProfileId>) -> Result<Changed, CoreError> {
@@ -208,7 +235,9 @@ impl ProfilesService {
             let engine = self.store.profiles().get(id).await?.engine;
             let (old, _) = self.store.identities().get(id).await?;
             let mut new = generate(&engine);
-            // Another computer in the same place.
+            // Another computer in the same place, and what the person has said stays.
+            new.webrtc = old.webrtc;
+            new.has_own_place = old.has_own_place;
             if let Some(geo) = old.geo
                 && let Some(main) = geo.languages.first()
             {

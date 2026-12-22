@@ -112,7 +112,7 @@ impl ProfilesScreen {
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| this.choose_rows(cx)),
             cx.subscribe_in(&store, window, |_, _, asked: &Asked, window, cx| {
-                gate::ask_about_place(asked.0.clone(), window, cx);
+                gate::ask(asked.0.clone(), window, cx);
             }),
             cx.observe_in(&wanted, window, |this, wanted, window, cx| {
                 if let Some(query) = wanted.update(cx, |wanted, _| wanted.take()) {

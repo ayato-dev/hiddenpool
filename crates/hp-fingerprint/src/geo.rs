@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use hp_domain::route::Place;
+use hp_domain::route::{Place, Point};
 use maxminddb::{MaxMindDbError, Reader, path};
 use tzf_rs::DefaultFinder;
 
@@ -63,6 +63,7 @@ impl<S: AsRef<[u8]>> GeoBase<S> {
             country,
             city: city.ok().flatten().map(|city| without_quarter(&city)),
             time_zone: point.and_then(|(longitude, latitude)| time_zone(longitude, latitude)),
+            point: point.map(|(longitude, latitude)| Point::from_degrees(latitude, longitude)),
             network,
         })
     }
@@ -107,6 +108,7 @@ mod tests {
             country: "DE".to_owned(),
             city: Some("Berlin".to_owned()),
             time_zone: Some("Europe/Berlin".to_owned()),
+            point: Some(Point::from_degrees(52.52, 13.4)),
             network: Some("Deutsche Telekom AG".to_owned()),
         };
         assert_eq!(base.find(berlin.ip.into()), Some(place));

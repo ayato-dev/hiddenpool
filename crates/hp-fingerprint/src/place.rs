@@ -1,12 +1,12 @@
 //! Whether a fingerprint agrees with the place it goes online from, and how to make it agree
 //! (04 §8). Only the languages and the time zone follow the place; the machine stays.
 
-use hp_domain::identity::{Geo, Geolocation, Identity};
-use hp_domain::route::Place;
+use hp_domain::identity::{Geo, Identity, IdentitySeed};
+use hp_domain::route::{Place, Point};
 use hp_domain::session::{Difference, GeoQuestion};
 use icu_locale::{LanguageIdentifier, LocaleExpander};
 
-use crate::languages;
+use crate::{Draw, languages};
 
 /// Languages besides the main one that are at home in a country: official ones, and those a
 /// large part of the people speaks at home.
@@ -103,6 +103,20 @@ fn is_spoken(language: &str, country: &str) -> bool {
         || also.is_some_and(|(_, list)| list.split(' ').any(|spoken| spoken == language))
 }
 
+/// A place in the same city: people do not all live in the middle of it. The same profile is
+/// always at the same one.
+#[must_use]
+pub fn around(point: Point, seed: &IdentitySeed) -> Point {
+    /// About three kilometres to each side.
+    const REACH: usize = 27_000;
+    let mut draw = Draw::new(seed, "geolocation");
+    let mut shift = || i32::try_from(draw.below(2 * REACH)).unwrap_or(0) - 27_000;
+    Point {
+        latitude: (point.latitude + shift()).clamp(-90_000_000, 90_000_000),
+        longitude: (point.longitude + shift()).clamp(-180_000_000, 180_000_000),
+    }
+}
+
 /// What a site would find odd. `None`: everything agrees, or the place is not known well
 /// enough to tell.
 #[must_use]
@@ -139,12 +153,14 @@ pub fn fitted(identity: &Identity, place: &Place) -> Option<Geo> {
     Some(Geo {
         languages: languages(&main_language(&place.country), &identity.seed),
         time_zone: place.time_zone.clone()?,
-        geolocation: Geolocation::Blocked,
+        geolocation: identity.geo.as_ref().map_or_default(|geo| geo.geolocation),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use hp_domain::identity::Geolocation;
+
     use super::*;
 
     fn geo(language: &str, time_zone: &str) -> Geo {
@@ -161,6 +177,7 @@ mod tests {
             city: None,
             time_zone: Some(time_zone.to_owned()),
             network: None,
+            point: None,
         }
     }
 

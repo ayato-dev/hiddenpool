@@ -12,9 +12,17 @@ use super::{Launch, files, is_unwanted};
 
 /// The browser refuses a site without asking.
 const BLOCK: u8 = 2;
+/// The browser asks the person.
+const ASK: u8 = 3;
+/// How exact a phone or a laptop without satellites is, in metres.
+const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
 
-pub fn prepare(launch: &Launch<'_>) -> io::Result<SpawnSpec> {
+pub fn prepare(
+    launch: &Launch<'_>,
+    cores: Option<u16>,
+    memory: Option<u16>,
+) -> io::Result<SpawnSpec> {
     let data = launch.data();
     std::fs::create_dir_all(data.join("Default"))?;
     files::patch_json(
@@ -26,7 +34,7 @@ pub fn prepare(launch: &Launch<'_>) -> io::Result<SpawnSpec> {
     files::patch_json(&data.join("Local State"), &state)?;
     Ok(SpawnSpec {
         program: launch.executable.to_path_buf(),
-        args: arguments(launch),
+        args: arguments(launch, cores, memory),
         env: environment_without(is_unwanted),
     })
 }
@@ -41,10 +49,10 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
         ("savefile.default_directory", downloads),
         (
             "profile.default_content_setting_values.geolocation",
-            json!(BLOCK),
+            json!(if launch.point().is_some() { ASK } else { BLOCK }),
         ),
     ];
-    let handling = if launch.network.datagrams {
+    let handling = if launch.has_datagrams() {
         "default_public_interface_only"
     } else {
         "disable_non_proxied_udp"
@@ -56,7 +64,7 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
     values
 }
 
-fn arguments(launch: &Launch<'_>) -> Vec<OsString> {
+fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Vec<OsString> {
     let identity = launch.identity;
     let platform = match identity.os.family {
         OsFamily::Windows => "windows",
@@ -77,9 +85,21 @@ fn arguments(launch: &Launch<'_>) -> Vec<OsString> {
         add(format!("--fingerprint-screen-width={}", screen.width));
         add(format!("--fingerprint-screen-height={}", screen.height));
     }
+    if let Some(cores) = cores {
+        add(format!("--fingerprint-hardware-concurrency={cores}"));
+    }
+    if let Some(memory) = memory {
+        add(format!("--fingerprint-device-memory={memory}"));
+    }
     if let Some(geo) = &identity.geo {
         add(format!("--fingerprint-locale={}", geo.languages.join(",")));
         add(format!("--fingerprint-timezone={}", geo.time_zone));
+    }
+    if let Some(point) = launch.point() {
+        let (latitude, longitude) = point.degrees();
+        add(format!(
+            "--fingerprint-geolocation={latitude:.6},{longitude:.6},{ABOUT}"
+        ));
     }
     let network = launch.network;
     // One proxy and no way around it: `<-loopback>` takes back even the exception for this
@@ -92,7 +112,7 @@ fn arguments(launch: &Launch<'_>) -> Vec<OsString> {
     if let Some(exit) = network.exit {
         add(format!("--fingerprint-webrtc-ip={exit}"));
     }
-    if !network.datagrams {
+    if !launch.has_datagrams() {
         add("--fingerprint-webrtc-udp=block".to_owned());
         add("--disable-quic".to_owned());
     }
@@ -104,7 +124,7 @@ fn arguments(launch: &Launch<'_>) -> Vec<OsString> {
         ));
     }
     add(format!("--aliasmode-window-label={}", label(launch.label)));
-    if let Some(window) = launch.options.window {
+    if let Some(window) = launch.window() {
         add(format!("--window-size={},{}", window.width, window.height));
         add(format!("--window-position={},{}", window.x, window.y));
     }
@@ -130,15 +150,60 @@ mod tests {
     use super::*;
     use crate::launch::Network;
     use crate::launch::tests::{identity, launch};
-    use hp_domain::identity::Machine;
+    use hp_domain::identity::{Geolocation, Machine, ScreenSize, WebRtc};
     use hp_domain::profile::{LaunchOptions, StartPage, WindowSize};
+    use hp_domain::route::Point;
 
     fn args(options: &LaunchOptions) -> Vec<String> {
-        let identity = identity(Machine::AliasMode);
-        arguments(&launch(&identity, options))
+        let identity = identity(Machine::ALIASMODE);
+        arguments(&launch(&identity, options), None, None)
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn what_a_person_has_chosen_goes_into_the_arguments() {
+        let mut identity = identity(Machine::ALIASMODE);
+        identity.webrtc = WebRtc::Connections;
+        identity.geo.as_mut().unwrap().geolocation = Geolocation::Exit;
+        let network = Network {
+            point: Some(Point::from_degrees(52.52, -13.4)),
+            ..crate::launch::tests::NETWORK.clone()
+        };
+        let options = LaunchOptions::default();
+        let launch = Launch {
+            network: &network,
+            monitor: Some(ScreenSize {
+                width: 2560,
+                height: 1440,
+            }),
+            ..launch(&identity, &options)
+        };
+        let args = arguments(&launch, Some(8), Some(4));
+        for wanted in [
+            "--fingerprint-hardware-concurrency=8",
+            "--fingerprint-device-memory=4",
+            "--fingerprint-geolocation=52.520000,-13.400000,1200",
+            // The proxy carries datagrams, but the person does not want them.
+            "--fingerprint-webrtc-udp=block",
+            // The screen is not the monitor: the window has to fit it.
+            "--window-size=1920,1032",
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == wanted),
+                "no {wanted} in {args:?}"
+            );
+        }
+        let asks = |launch: &Launch<'_>| preferences(launch)[4].1.clone();
+        assert_eq!(asks(&launch), json!(ASK));
+        // Nobody knows where the exit is, so there is nothing to tell.
+        let network = crate::launch::tests::NETWORK.clone();
+        let launch = Launch {
+            network: &network,
+            ..launch
+        };
+        assert_eq!(asks(&launch), json!(BLOCK));
     }
 
     #[test]
@@ -165,19 +230,20 @@ mod tests {
 
     #[test]
     fn a_way_without_datagrams_closes_the_doors_for_them() {
-        let (identity, options) = (identity(Machine::AliasMode), LaunchOptions::default());
+        let (identity, options) = (identity(Machine::ALIASMODE), LaunchOptions::default());
         let network = Network {
             port: 5,
             datagrams: false,
             exit: Some([198, 51, 100, 20].into()),
             closed_ports: vec![5, 6],
             onion: false,
+            point: None,
         };
         let launch = Launch {
             network: &network,
             ..launch(&identity, &options)
         };
-        let args = arguments(&launch);
+        let args = arguments(&launch, None, None);
         for wanted in [
             "--proxy-server=socks5://127.0.0.1:5",
             "--fingerprint-webrtc-ip=198.51.100.20",

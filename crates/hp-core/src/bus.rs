@@ -682,6 +682,10 @@ impl Core {
                 closed(&[request.profile_id])?;
                 self.change(profiles.restore_fingerprint(request)).await
             }
+            Command::FingerprintUpdate(request) => {
+                closed(&[request.profile_id])?;
+                self.change(profiles.edit_fingerprint(request)).await
+            }
             Command::RouteList(_) => {
                 let (checks, places) = (&self.inner.checks, &self.inner.places);
                 let programs = self.inner.tools.list().await;

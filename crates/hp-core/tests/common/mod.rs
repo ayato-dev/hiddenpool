@@ -9,6 +9,7 @@ use std::net::Ipv4Addr;
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, TestHooks};
@@ -155,13 +156,17 @@ async fn start(
 }
 
 /// The same computer in every test.
+/// Cores of the computer of the tests; whoever changes them has a test file of its own.
+pub static CORES: AtomicU16 = AtomicU16::new(16);
+
 pub fn computer() -> Computer {
     Computer {
         os: Os {
             family: OsFamily::Windows,
             version: "11".to_owned(),
         },
-        cores: 16,
+        cores: CORES.load(Ordering::Relaxed),
+        memory_gb: Some(32),
         monitor: Some(Monitor {
             width: 2560,
             height: 1440,

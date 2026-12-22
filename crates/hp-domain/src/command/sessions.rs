@@ -23,6 +23,10 @@ pub struct ProfileLaunch {
     pub profile_ids: Vec<ProfileId>,
     #[serde(default)]
     pub on_geo_mismatch: OnMismatch,
+    /// What to do when the computer has less than the fingerprint promises. `as_is` is the
+    /// same as to ask.
+    #[serde(default)]
+    pub on_computer_change: OnMismatch,
     /// The person knows that sites will see the address of this computer.
     #[serde(default)]
     pub allow_direct: bool,

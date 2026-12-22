@@ -136,6 +136,22 @@ impl IdentitiesRepo {
             .await
     }
 
+    /// Puts another identity in the place of the present one, which goes to the history.
+    pub async fn replace(
+        &self,
+        profile: ProfileId,
+        identity: Identity,
+        reason: ReplaceReason,
+    ) -> Result<(), StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write(move |conn| {
+                replace(conn, profile, &identity, reason, now)?;
+                Ok(((), changed([profile])))
+            })
+            .await
+    }
+
     /// Changes the place a profile tells of.
     pub async fn fit(&self, profile: ProfileId, geo: Geo) -> Result<Identity, StoreError> {
         let now = self.store.now_ms();

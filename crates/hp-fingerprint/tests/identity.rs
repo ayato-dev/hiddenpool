@@ -23,6 +23,7 @@ fn computer() -> Computer {
     Computer {
         os: windows("11"),
         cores: 16,
+        memory_gb: Some(32),
         monitor: Some(Monitor {
             width: 2560,
             height: 1440,
@@ -43,7 +44,7 @@ fn seed(number: u8) -> IdentitySeed {
 fn cores_of(identity: &Identity) -> Option<u16> {
     match identity.machine {
         Machine::Camoucat { cores, .. } => Some(cores),
-        Machine::AliasMode => None,
+        Machine::AliasMode { cores, .. } => cores,
     }
 }
 
@@ -107,7 +108,7 @@ fn an_identity_tells_the_truth_about_the_system_and_the_screen() {
             height: 1152
         })
     );
-    assert_eq!(identity.machine, Machine::AliasMode);
+    assert_eq!(identity.machine, Machine::ALIASMODE);
     let geo = identity.geo.unwrap();
     assert_eq!(geo.time_zone, "Europe/Berlin");
     assert_eq!(geo.languages[0], "de-DE");

@@ -16,9 +16,9 @@ use futures::FutureExt as _;
 use futures::future::FusedFuture as _;
 use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::event::CoreEvent;
-use hp_domain::identity::Identity;
+use hp_domain::identity::{Identity, Monitor, ReplaceReason, ScreenSize};
 use hp_domain::profile::{ProfileCard, ProfileKind};
-use hp_domain::route::{DatagramCheck, Way};
+use hp_domain::route::{DatagramCheck, Point, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch, Session, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{Clock, ProfileId, RouteId};
@@ -53,6 +53,7 @@ struct Wishes {
     /// Without waiting for the browser.
     force: CancellationToken,
     on_mismatch: OnMismatch,
+    on_computer_change: OnMismatch,
     allow_direct: bool,
 }
 
@@ -74,6 +75,9 @@ struct Ready {
     executable: PathBuf,
     /// The address sites will see, when somebody has asked.
     exit: Option<IpAddr>,
+    /// About where it is.
+    point: Option<Point>,
+    monitor: Option<ScreenSize>,
     datagrams: bool,
 }
 
@@ -131,6 +135,7 @@ impl SessionsService {
         let ProfileLaunch {
             profile_ids: ids,
             on_geo_mismatch,
+            on_computer_change,
             allow_direct,
         } = request;
         for id in &ids {
@@ -143,6 +148,7 @@ impl SessionsService {
         for id in ids {
             let wishes = Wishes {
                 on_mismatch: on_geo_mismatch,
+                on_computer_change,
                 allow_direct,
                 ..Wishes::default()
             };
@@ -375,7 +381,21 @@ impl SessionsService {
             renewed.map_err(|e| internal(&e))?;
         }
         let identity = parts.store.identities().get(id).await;
-        let (identity, _) = identity.map_err(|e| internal(&e))?;
+        let (mut identity, _) = identity.map_err(|e| internal(&e))?;
+        let computer = parts.profiles.read_computer().await;
+        let computer = computer.map_err(|e| internal(&e))?;
+        let changes = hp_fingerprint::outgrown(&identity, &computer);
+        if !changes.is_empty() {
+            // Sites have not seen a new profile yet, so it has nothing to lose.
+            let is_new = card.last_launch_at.is_none();
+            if wishes.on_computer_change != OnMismatch::Fit && !is_new {
+                return Err(LaunchProblem::Computer { changes });
+            }
+            identity = hp_fingerprint::grown_into(&identity, &computer);
+            let identities = parts.store.identities();
+            let grown = identities.replace(id, identity.clone(), ReplaceReason::Computer);
+            grown.await.map_err(|e| internal(&e))?;
+        }
         let accepted = parts.store.profiles().accepted_place(id).await;
         let accepted = accepted.map_err(|e| internal(&e))?;
         let accepted: Option<Accepted> =
@@ -393,6 +413,8 @@ impl SessionsService {
         let mut ready = Ready {
             executable,
             exit: None,
+            point: None,
+            monitor: computer.monitor.map(Monitor::css_size),
             datagrams: true,
             listener_id,
             onion,
@@ -409,6 +431,7 @@ impl SessionsService {
             Ok((report, place)) => {
                 let verdict = gate::judge(card, identity, &place, accepted, wish)?;
                 ready.exit = report.ip();
+                ready.point = place.point;
                 // Datagrams that leave this computer past its VPN would show its real address.
                 ready.datagrams = if is_direct {
                     report.datagrams == DatagramCheck::Yes
@@ -456,6 +479,9 @@ impl SessionsService {
             exit: ready.exit,
             closed_ports: parts.network.ports(),
             onion: ready.onion,
+            point: ready
+                .point
+                .map(|point| hp_fingerprint::around(point, &ready.identity.seed)),
         };
         let prepared = tokio::task::spawn_blocking(move || {
             let card = &ready.card;
@@ -468,6 +494,7 @@ impl SessionsService {
                 identity: &ready.identity,
                 options: &card.launch,
                 network: &network,
+                monitor: ready.monitor,
                 label: card.name.as_str(),
             };
             Ok::<_, std::io::Error>((launch.prepare()?, launch.patience()))

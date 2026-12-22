@@ -166,6 +166,7 @@ pub fn trouble(
                 cx,
             ));
         }
+        LaunchProblem::Computer { .. } => "computer",
         LaunchProblem::PortTaken => "port_taken",
         LaunchProblem::NetworkLost => "network_lost",
         LaunchProblem::Crashed { code } => {
@@ -208,6 +209,9 @@ mod tests {
             LaunchProblem::InUse,
             LaunchProblem::NoProgram {
                 reason: InstallProblem::Network,
+            },
+            LaunchProblem::Computer {
+                changes: Vec::new(),
             },
             LaunchProblem::NoWindow,
             LaunchProblem::Disk,

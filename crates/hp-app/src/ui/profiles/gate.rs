@@ -46,9 +46,11 @@ pub fn launch(profile_ids: Vec<ProfileId>, cx: &mut App) {
 }
 
 fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bool, cx: &mut App) {
+    let on_computer_change = OnMismatch::Ask;
     let request = ProfileLaunch {
         profile_ids,
         on_geo_mismatch,
+        on_computer_change,
         allow_direct,
     };
     send(request, cx, |_, _, _| {});

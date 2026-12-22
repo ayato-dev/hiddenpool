@@ -4259,11 +4259,17 @@ dependencies = [
 name = "hp-automation"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "hp-domain",
  "hp-platform",
+ "image",
+ "rand_chacha 0.9.0",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -4323,6 +4329,7 @@ dependencies = [
  "flate2",
  "icu_normalizer",
  "percent-encoding",
+ "schemars",
  "serde",
  "serde_json",
  "serde_yaml_ng",

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<title>A shop</title>
+<style>
+  body { font: 16px sans-serif; margin: 20px; }
+  .far { margin-top: 2600px; }
+  #cover { position: absolute; background: #ccc; }
+  .styled input { position: absolute; opacity: 0; }
+  .styled span { display: inline-block; width: 120px; height: 24px; background: #eee; }
+  [hidden] { display: none; }
+</style>
+<nav><a href="/second">Second page</a> <a href="/second" target="_blank">In a new tab</a></nav>
+<main>
+  <h1>Log in</h1>
+  <p>Some words to <b>read</b>.</p>
+  <form id="form">
+    <label>Email <input id="email" type="email" required></label>
+    <label>Password <input id="password" type="password"></label>
+    <input id="search" type="search" placeholder="Find something" value="old words">
+    <label class="styled"><input id="remember" type="checkbox"><span>Remember me</span></label>
+    <select id="country" aria-label="Country">
+      <option value="de">Germany</option>
+      <option value="fr" disabled>France</option>
+      <option value="it">Italy</option>
+      <option value="jp">Japan</option>
+    </select>
+    <select id="colors" multiple aria-label="Colors" size="4">
+      <option>Red</option><option>Green</option><option>Blue</option><option>White</option>
+    </select>
+    <button id="submit" disabled>Log in</button>
+  </form>
+  <textarea id="notes" aria-label="Notes"></textarea>
+  <div id="rich" contenteditable role="textbox" aria-label="Rich"
+    style="height: 24px; overflow: auto"></div>
+  <input id="slider" type="range" min="0" max="100" value="0" aria-label="Volume" style="width: 300px">
+  <button id="alert">Alert</button>
+  <button id="confirm">Confirm</button>
+  <button id="under">Under a cover</button>
+  <div id="host"></div>
+  <div id="card" style="cursor: pointer; width: 100px"><b>A card</b></div>
+  <button hidden>Nobody sees me</button>
+  <script>document.write(`<iframe title="A frame" src="/frame" width="300" height="90"></iframe>
+    <iframe title="A stranger" src="//${location.hostname === 'localhost' ? '127.0.0.1' : 'localhost'}:${location.port}/frame" width="300" height="90"></iframe>`)</script>
+  <button id="far" class="far">Far away</button>
+</main>
+<pre id="log"></pre>
+<script>
+  const log = (...words) => { document.querySelector('#log').textContent += words.join(' ') + '\n'; };
+  const at = (id) => document.querySelector('#' + id);
+  at('host').attachShadow({ mode: 'open' }).innerHTML = '<button>In the shadow</button>';
+  at('host').shadowRoot.querySelector('button').onclick = (e) => log('shadow', e.isTrusted);
+  for (const id of ['far', 'card', 'under']) at(id).onclick = (e) => log(id, e.isTrusted, e.detail);
+  at('remember').onchange = (e) => log('remember', e.target.checked, e.isTrusted);
+  at('country').onchange = (e) => log('country', e.target.value, e.isTrusted);
+  at('colors').onchange = (e) => log('colors', [...e.target.selectedOptions].map((o) => o.text));
+  at('alert').onclick = () => { alert('Careful'); log('alerted'); };
+  at('confirm').onclick = () => log('confirmed', confirm('Really?'));
+  at('email').oninput = (e) => { at('submit').disabled = !e.target.value.includes('@'); };
+  at('form').onsubmit = (e) => { e.preventDefault(); log('submit', at('email').value, at('password').value); };
+  at('search').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); log('search', e.target.value); } };
+  const keys = [];
+  at('notes').onkeydown = (e) => keys.push(`${e.key}/${e.code}/${e.keyCode}/${e.shiftKey ? 'S' : ''}${e.isTrusted ? '' : '!'}`);
+  at('notes').onblur = () => log('keys', keys.join(' '));
+  let moves = 0;
+  onmousemove = (e) => { moves += 1; if (!e.isTrusted) log('false move'); };
+  at('card').onmouseenter = () => log('moves', moves > 5);
+  const under = at('under').getBoundingClientRect();
+  const cover = Object.assign(document.createElement('div'), { id: 'cover', role: 'dialog' });
+  cover.setAttribute('aria-label', 'Cookies');
+  cover.innerHTML = '<button>Close</button>';
+  Object.assign(cover.style, { left: `${under.x + scrollX}px`, top: `${under.y + scrollY}px`,
+    width: `${under.width}px`, height: `${under.height}px` });
+  cover.querySelector('button').style.cssText = 'width: 100%; height: 100%';
+  cover.querySelector('button').onclick = () => cover.remove();
+  document.body.append(cover);
+</script>
+</html>

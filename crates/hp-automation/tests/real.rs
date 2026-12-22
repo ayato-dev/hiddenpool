@@ -2,18 +2,33 @@
 //! `engines`. Without a network; the windows stay beside the screen.
 #![cfg(windows)]
 #![allow(
-    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
     clippy::print_stdout,
+    clippy::too_many_lines,
+    clippy::unwrap_used,
     reason = "a broken helper must fail its test"
 )]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hp_automation::{Driver, Language};
-use hp_platform::process::{SpawnSpec, environment_without, spawn_with_channel};
+use hp_automation::{Click, DriveError, Driver, Language, Tab};
+use hp_domain::page::{Condition, DialogKind, MouseButton, Outcome, Scroll, Stage, Target, Travel};
+use hp_platform::process::{Child, SpawnSpec, environment_without, spawn_with_channel};
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 
 const PATIENCE: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy)]
+enum Engine {
+    AliasMode,
+    Camoucat,
+}
+
 /// What a window, a frame inside it and a worker say, and what a promise gives.
 const SCRIPT: &str = r"(async () => {
   const frame = document.createElement('iframe');
@@ -47,72 +62,398 @@ fn program(engine: &str, name: &str) -> PathBuf {
     find(&browsers.join("engines").join(engine), name).unwrap()
 }
 
-async fn answers(program: PathBuf, args: Vec<String>, language: Language) {
+/// Two pages and what is in their frames, for whoever asks.
+async fn site() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = vec![0; 8192];
+                let length = stream.read(&mut request).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let (status, page) = match request.split(' ').nth(1).unwrap_or("?") {
+                    "/" => ("200 OK", include_str!("site/index.html")),
+                    "/frame" => ("200 OK", include_str!("site/frame.html")),
+                    "/second" => ("200 OK", "<!doctype html><title>Second</title><h1>Two</h1>"),
+                    _ => ("404 Not Found", ""),
+                };
+                let length = page.len();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+                     Content-Length: {length}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all((head + page).as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// The element of a snapshot whose line contains `words`.
+async fn element(tab: &Tab, words: &str) -> Target {
+    let snapshot = tab.snapshot(false, 400).await.unwrap();
+    let line = snapshot.elements.lines().find(|line| line.contains(words));
+    let line = line.unwrap_or_else(|| panic!("no {words:?} in\n{}", snapshot.elements));
+    let number = line.split(' ').find_map(|word| word.parse().ok());
+    Target::Element(number.unwrap_or_else(|| panic!("no number in {line:?}")))
+}
+
+async fn click(tab: &Tab, words: &str) -> Outcome {
+    let target = element(tab, words).await;
+    let clicked = tab.click(&target, &Click::default()).await;
+    clicked.unwrap_or_else(|error| panic!("{words}: {error}"))
+}
+
+async fn log(tab: &Tab) -> String {
+    let log = "document.querySelector('#log').textContent";
+    let log = tab.evaluate(log, PATIENCE).await.unwrap();
+    log.as_str().unwrap().to_owned()
+}
+
+async fn logged(tab: &Tab, words: &str) {
+    for _ in 0..20 {
+        if log(tab).await.contains(words) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("no {words:?} in\n{}", log(tab).await);
+}
+
+fn css(selector: &str) -> Target {
+    Target::Selector(selector.to_owned())
+}
+
+/// Everything a person does on a page, with the mouse and the keys.
+async fn works_like_a_person(driver: &Driver) {
+    let site = site().await;
+    let tab: Arc<Tab> = driver.open().await.unwrap();
+    tab.go(&site, Stage::Loaded, PATIENCE).await.unwrap();
     let since = Instant::now();
+    let full = tab.snapshot(true, 400).await.unwrap();
+    println!("{}\nafter {:?}", full.elements, since.elapsed());
+    assert_eq!((full.title.as_str(), full.is_cut), ("A shop", false));
+    assert!(!full.elements.contains("Nobody sees me"));
+    assert!(tab.snapshot(false, 3).await.unwrap().is_cut);
+    let text = tab.text().await.unwrap();
+    println!("{text}");
+    assert!(text.contains("# Log in") && text.contains("Some words to read."));
+
+    // A field, `Shift`, a password that nobody reads back and a button that wakes up.
+    let submit = element(&tab, "button \"Log in\"").await;
+    let refused = tab.click(&submit, &Click::default()).await;
+    assert!(
+        matches!(refused, Err(DriveError::Disabled(_))),
+        "{refused:?}"
+    );
+    let email = element(&tab, "\"Email\"").await;
+    let written = tab.write(Some(&email), "Me+1@example.com", false, false);
+    println!("{:?}", written.await.unwrap());
+    let password = element(&tab, "\"Password\"").await;
+    tab.write(Some(&password), "Se:cr_et", false, false)
+        .await
+        .unwrap();
+    let snapshot = tab.snapshot(false, 400).await.unwrap().elements;
+    assert!(
+        snapshot.contains("value=<hidden>") && !snapshot.contains("Se:cr"),
+        "{snapshot}"
+    );
+    tab.click(&submit, &Click::default()).await.unwrap();
+    logged(&tab, "submit Me+1@example.com Se:cr_et").await;
+
+    tab.write(Some(&css("#search")), "new words", true, true)
+        .await
+        .unwrap();
+    logged(&tab, "search new words\n").await;
+    let russian = "Щука, ёж\nend";
+    tab.write(Some(&css("#notes")), russian, false, false)
+        .await
+        .unwrap();
+    let long = "A long text that is pasted. ".repeat(20);
+    tab.write(Some(&css("#rich")), &long, false, false)
+        .await
+        .unwrap();
+    let rich = tab.evaluate(
+        "document.querySelector('#rich').textContent.length",
+        PATIENCE,
+    );
+    assert!(rich.await.unwrap().as_u64().unwrap() >= 550);
+    let notes = tab.evaluate("document.querySelector('#notes').value", PATIENCE);
+    assert_eq!(notes.await.unwrap(), russian);
+    logged(&tab, "Щ/KeyO/79/S у/KeyE/69/ к/KeyR/82/").await;
+    let refused = tab.write(Some(&submit), "x", false, false).await;
+    assert!(
+        matches!(refused, Err(DriveError::NotEditable(_))),
+        "{refused:?}"
+    );
+
+    // Lists, a hidden checkbox under its label, a card that only looks like a button.
+    let country = css("#country");
+    let (_, chosen) = tab.choose(&country, &["Japan".to_owned()]).await.unwrap();
+    assert_eq!(chosen, ["Japan"]);
+    logged(&tab, "country jp true").await;
+    let refused = tab.choose(&country, &["France".to_owned()]).await;
+    assert!(
+        matches!(refused, Err(DriveError::NoOption(_))),
+        "{refused:?}"
+    );
+    let wanted = ["Green".to_owned(), "White".to_owned()];
+    let (_, chosen) = tab.choose(&css("#colors"), &wanted).await.unwrap();
+    assert_eq!(chosen, wanted);
+    click(&tab, "\"Remember me\"").await;
+    logged(&tab, "remember true true").await;
+    click(&tab, "\"A card\"").await;
+    logged(&tab, "card true 1").await;
+    logged(&tab, "moves true").await;
+    click(&tab, "\"In the shadow\"").await;
+    logged(&tab, "shadow true").await;
+    let double = Click {
+        count: 2,
+        ..Click::default()
+    };
+
+    // Something lies over a button until it is closed.
+    let under = element(&tab, "\"Under a cover\"").await;
+    match tab.click(&under, &Click::default()).await {
+        Err(DriveError::Covered(cover)) => assert_eq!(cover.name, "Close"),
+        other => panic!("{other:?}"),
+    }
+    click(&tab, "\"Close\"").await;
+    tab.click(&under, &double).await.unwrap();
+    logged(&tab, "under true 2").await;
+
+    // Questions of the page.
+    let asked = click(&tab, "\"Alert\"").await.dialog.unwrap();
+    assert_eq!(
+        (asked.kind, asked.message.as_str()),
+        (DialogKind::Alert, "Careful")
+    );
+    let refused = tab.snapshot(false, 10).await;
+    assert!(matches!(refused, Err(DriveError::Asks(_))), "{refused:?}");
+    assert!(tab.about().await.dialog.is_some());
+    tab.answer(true, None).await.unwrap();
+    logged(&tab, "alerted").await;
+    assert!(click(&tab, "\"Confirm\"").await.dialog.is_some());
+    tab.answer(false, None).await.unwrap();
+    logged(&tab, "confirmed false").await;
+    assert_eq!(tab.answer(true, None).await, Err(DriveError::NoQuestion));
+
+    // A slider, a frame of the same site and one of another.
+    let slider = tab.evaluate(
+        "(() => { const r = document.querySelector('#slider').getBoundingClientRect();
+           return [r.x + 8, r.x + r.width - 8, r.y + r.height / 2]; })()",
+        PATIENCE,
+    );
+    let slider = slider.await.unwrap();
+    let place = |x: usize| {
+        let read = |index: usize| slider[index].as_f64().unwrap();
+        Target::Point(hp_domain::page::Point {
+            x: read(x),
+            y: read(2),
+        })
+    };
+    tab.drag(&place(0), &place(1)).await.unwrap();
+    let volume = tab.evaluate("+document.querySelector('#slider').value", PATIENCE);
+    assert!(volume.await.unwrap().as_f64().unwrap() > 90.);
+    for frame in ["A frame", "A stranger"] {
+        let snapshot = tab.snapshot(false, 400).await.unwrap().elements;
+        let inside = snapshot.split(&format!("frame {frame:?}")).nth(1);
+        let inside = inside.unwrap_or_else(|| panic!("no {frame:?} in\n{snapshot}"));
+        let number = |words: &str| {
+            let line = inside.lines().find(|line| line.contains(words)).unwrap();
+            Target::Element(line.split(' ').find_map(|word| word.parse().ok()).unwrap())
+        };
+        let (card, pay) = (number("Card number"), number("\"Pay\""));
+        tab.write(Some(&card), "42", false, false).await.unwrap();
+        tab.click(&pay, &Click::default()).await.unwrap();
+        let snapshot = tab.snapshot(true, 400).await.unwrap().elements;
+        let inside = snapshot.split(&format!("frame {frame:?}")).nth(1).unwrap();
+        assert!(inside.contains("paid 42 true"), "{snapshot}");
+    }
+
+    // Far down, by itself and by hand.
+    click(&tab, "\"Far away\"").await;
+    logged(&tab, "far true 1").await;
+    let view = tab.scroll(&Scroll::Top).await.unwrap();
+    assert!(view.top < 1., "{view:?}");
+    let view = tab
+        .scroll(&Scroll::By {
+            down: 300.,
+            right: 0.,
+        })
+        .await
+        .unwrap();
+    assert!((150. ..600.).contains(&view.top), "{view:?}");
+    let view = tab.scroll(&Scroll::Bottom).await.unwrap();
+    assert!(view.top + view.height > view.whole - 5., "{view:?}");
+    let picture = tab.picture(640).await.unwrap();
+    assert_eq!(&picture[..3], [0xff, 0xd8, 0xff]);
+    println!("a picture of {} bytes", picture.len());
+    assert!(!log(&tab).await.contains("false move"));
+
+    // Another page, back and forward, and a tab the page has opened.
+    let old = element(&tab, "\"Second page\"").await;
+    let went = click(&tab, "\"Second page\"").await;
+    assert!(
+        went.has_navigated && went.url.ends_with("/second"),
+        "{went:?}"
+    );
+    let refused = tab.click(&old, &Click::default()).await;
+    assert!(matches!(refused, Err(DriveError::Stale(_))), "{refused:?}");
+    let patience = Duration::from_secs(20);
+    assert!(
+        tab.travel(Travel::Back, Stage::Loaded, patience)
+            .await
+            .unwrap()
+    );
+    assert_eq!(tab.about().await.title, "A shop");
+    assert!(
+        tab.travel(Travel::Forward, Stage::Loaded, patience)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !tab.travel(Travel::Forward, Stage::Loaded, patience)
+            .await
+            .unwrap()
+    );
+    assert!(
+        tab.travel(Travel::Reload, Stage::Loaded, patience)
+            .await
+            .unwrap()
+    );
+    tab.go(&site, Stage::Ready, PATIENCE).await.unwrap();
+    let went = click(&tab, "\"In a new tab\"").await;
+    let opened = driver.tab(went.opened_tab.expect("a new tab")).unwrap();
+    let second = Condition::Text("Two".to_owned());
+    opened.wait(&second, patience).await.unwrap();
+    assert!(opened.about().await.is_active);
+    let count = driver.tabs().len();
+    opened.close().await.unwrap();
+    assert_eq!(driver.tabs().len(), count - 1);
+    assert_eq!(opened.text().await, Err(DriveError::Closed));
+
+    // What does not work says why.
+    let soon = Duration::from_millis(600);
+    let never = Condition::Seen("#never".to_owned());
+    assert!(matches!(
+        tab.wait(&never, soon).await,
+        Err(DriveError::Silent(_))
+    ));
+    let nothing = tab.click(&css("#never"), &Click::default()).await;
+    assert_eq!(nothing, Err(DriveError::NoMatch("#never".to_owned())));
+    // Nobody listens there any more.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = format!("http://{}/", listener.local_addr().unwrap());
+    drop(listener);
+    let nowhere = tab.go(&closed, Stage::Loaded, patience).await;
+    assert!(
+        matches!(nowhere, Err(DriveError::NotThere(_))),
+        "{nowhere:?}"
+    );
+    let right = Click {
+        button: MouseButton::Right,
+        ..Click::default()
+    };
+    let at = Target::Point(hp_domain::page::Point { x: 100., y: 100. });
+    tab.click(&at, &right).await.unwrap();
+}
+
+/// A started browser and whoever drives it.
+async fn started(engine: Engine) -> (Child, Driver, TempDir) {
+    let since = Instant::now();
+    let data = tempfile::tempdir().unwrap();
+    let folder = data.path().display().to_string();
+    let (program, args, language) = match engine {
+        Engine::AliasMode => {
+            let args = vec![
+                format!("--user-data-dir={folder}"),
+                "--no-first-run".into(),
+                "--no-default-browser-check".into(),
+                "--fingerprint=07070707070707070707070707070707".into(),
+                "--fingerprint-platform=windows".into(),
+                "--proxy-server=socks5://127.0.0.1:9".into(),
+                "--window-position=-32000,-32000".into(),
+                "--remote-debugging-pipe".into(),
+            ];
+            (program("aliasmode", "chrome.exe"), args, Language::Cdp)
+        }
+        Engine::Camoucat => {
+            let settings = "user_pref(\"network.proxy.type\", 1);\n\
+                user_pref(\"network.proxy.socks\", \"127.0.0.1\");\n\
+                user_pref(\"network.proxy.socks_port\", 9);\n";
+            std::fs::write(data.path().join("user.js"), settings).unwrap();
+            let args = [
+                "-no-remote",
+                "-profile",
+                &folder,
+                "-wait-for-browser",
+                "-juggler-pipe",
+            ];
+            let args = args.into_iter().chain(["about:blank"]).map(str::to_owned);
+            (
+                program("camoucat", "camoufox.exe"),
+                args.collect(),
+                Language::Juggler,
+            )
+        }
+    };
     let spec = SpawnSpec {
         program,
         args: args.into_iter().map(Into::into).collect(),
         env: environment_without(|name| name.starts_with("MOZ_") || name.starts_with("PW_")),
     };
     let (child, channel) = spawn_with_channel(spec).await.unwrap();
-    let driver = Driver::connect(channel, language, PATIENCE).await.unwrap();
-    println!("{language:?} speaks after {:?}", since.elapsed());
-    let page = driver.page().await.unwrap();
+    let driver = Driver::connect(channel, language, [7; 32], PATIENCE);
+    let driver = driver.await.unwrap();
+    println!("{engine:?} speaks after {:?}", since.elapsed());
+    (child, driver, data)
+}
+
+async fn answers(engine: Engine) {
+    let (child, driver, _data) = started(engine).await;
+    let page = driver.open().await.unwrap();
     page.go_nowhere().await.unwrap();
     let answer = page.evaluate(SCRIPT, PATIENCE).await.unwrap();
-    let picture = page.picture().await.unwrap();
-    assert!(picture.starts_with("iVBORw0KGgo"), "not a PNG");
-    println!("{answer} after {:?}", since.elapsed());
-    assert!(
-        answer["window"]
-            .as_str()
-            .unwrap()
-            .starts_with("Mozilla/5.0")
-    );
+    println!("{answer}");
+    let window = answer["window"].as_str().unwrap();
+    assert!(window.starts_with("Mozilla/5.0"));
     assert_eq!(
-        (&answer["window"], &answer["window"]),
-        (&answer["frame"], &answer["worker"])
+        (&answer["frame"], &answer["worker"]),
+        (&answer["window"], &answer["window"])
     );
     assert_eq!(answer["secure"], true);
     let _ = driver.close().await;
-    let ended = tokio::time::timeout(Duration::from_secs(20), child.process.exited()).await;
-    println!("closed: {ended:?} after {:?}", since.elapsed());
+    let ended = tokio::time::timeout(Duration::from_secs(20), child.process.exited());
+    assert!(ended.await.is_ok(), "it does not close");
+    let gone = tokio::time::timeout(Duration::from_secs(5), driver.gone());
+    assert!(gone.await.is_ok(), "its channel is still there");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn aliasmode_answers() {
-    let data = tempfile::tempdir().unwrap();
-    let args = vec![
-        format!("--user-data-dir={}", data.path().display()),
-        "--no-first-run".into(),
-        "--no-default-browser-check".into(),
-        "--fingerprint=07070707070707070707070707070707".into(),
-        "--fingerprint-platform=windows".into(),
-        "--proxy-server=socks5://127.0.0.1:9".into(),
-        "--window-position=-32000,-32000".into(),
-        "--remote-debugging-pipe".into(),
-    ];
-    answers(program("aliasmode", "chrome.exe"), args, Language::Cdp).await;
+    answers(Engine::AliasMode).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn camoucat_answers() {
-    let data = tempfile::tempdir().unwrap();
-    std::fs::write(
-        data.path().join("user.js"),
-        "user_pref(\"network.proxy.type\", 1);\nuser_pref(\"network.proxy.socks\", \"127.0.0.1\");\n\
-         user_pref(\"network.proxy.socks_port\", 9);\n",
-    )
-    .unwrap();
-    let args = vec![
-        "-no-remote".into(),
-        "-profile".into(),
-        data.path().display().to_string(),
-        "-wait-for-browser".into(),
-        "-juggler-pipe".into(),
-        "about:blank".into(),
-    ];
-    answers(program("camoucat", "camoufox.exe"), args, Language::Juggler).await;
+    answers(Engine::Camoucat).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_works_like_a_person() {
+    let (_child, driver, _data) = started(Engine::AliasMode).await;
+    works_like_a_person(&driver).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_works_like_a_person() {
+    let (_child, driver, _data) = started(Engine::Camoucat).await;
+    works_like_a_person(&driver).await;
 }

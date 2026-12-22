@@ -1,0 +1,8 @@
+<!doctype html>
+<title>A frame</title>
+<input aria-label="Card number"> <button>Pay</button> <output></output>
+<script>
+  document.querySelector('button').onclick = (e) => {
+    document.querySelector('output').textContent = `paid ${document.querySelector('input').value} ${e.isTrusted}`;
+  };
+</script>

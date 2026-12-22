@@ -8,10 +8,12 @@ mod socks4;
 mod socks5;
 
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::route::tunnel::{self, TunnelKeys};
+use hp_domain::route::xray::{Server, ServerKeys};
 use hp_domain::route::{Hop, HopProblem, NetProblem, Protocol, ProxyProblem};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
@@ -20,7 +22,9 @@ use tokio_rustls::TlsConnector;
 pub(crate) use self::datagrams::{Datagrams, unpack};
 pub use self::explore::{Explored, Unexplored};
 use self::shadowsocks::Cryptor;
+pub(crate) use self::socks5::greet;
 use crate::dial::{self, Dialer, Miss};
+use crate::program::{Program, xray};
 use crate::tls::{self, NoTls, Trust};
 use crate::tunnel::Tunnel;
 use crate::{Target, policy};
@@ -54,6 +58,8 @@ pub struct Route {
     /// Empty for the straight way and for a tunnel.
     hops: Vec<Ready>,
     tunnel: Option<Arc<Tunnel>>,
+    /// The program that is the only hop.
+    program: Option<Program>,
 }
 
 impl fmt::Debug for Route {
@@ -87,6 +93,7 @@ impl Route {
             dialer,
             hops: Vec::new(),
             tunnel: None,
+            program: None,
         }
     }
 
@@ -101,6 +108,23 @@ impl Route {
             dialer,
             hops: Vec::new(),
             tunnel: Some(Arc::new(tunnel)),
+            program: None,
+        })
+    }
+
+    /// Through a server that is spoken to by Xray, the program at `path`.
+    pub async fn xray(
+        path: &Path,
+        server: &Server,
+        keys: &ServerKeys,
+        dialer: Arc<dyn Dialer>,
+    ) -> Result<Self, NetProblem> {
+        let started = Program::start(path, |door| xray::start(server, keys, door));
+        let (program, hop) = started.await?;
+        let route = Self::through(vec![hop], dialer);
+        Ok(Self {
+            program: Some(program),
+            ..route.map_err(|_| NetProblem::ProgramFailed)?
         })
     }
 
@@ -114,14 +138,27 @@ impl Route {
             dialer,
             hops,
             tunnel: None,
+            program: None,
         })
     }
 
     /// Nothing goes through any more, and nothing will.
     pub fn has_fallen(&self) -> bool {
-        self.tunnel
-            .as_ref()
-            .is_some_and(|tunnel| tunnel.has_fallen())
+        let tunnel = self.tunnel.as_ref();
+        tunnel.is_some_and(|tunnel| tunnel.has_fallen())
+            || self.program.as_ref().is_some_and(Program::has_ended)
+    }
+
+    /// What it means when nothing at all comes through. Xray does not say that its server is
+    /// silent: every site seems to be.
+    pub(crate) fn told(&self, trouble: HopProblem) -> HopProblem {
+        match &self.program {
+            Some(program) if !program.has_ended() => HopProblem {
+                hop: 0,
+                problem: NetProblem::ServerSilent,
+            },
+            _ => trouble,
+        }
     }
 
     /// Opens a connection to `target`.

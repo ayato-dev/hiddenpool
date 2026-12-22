@@ -15,6 +15,7 @@ use tokio::time::timeout;
 
 use crate::network::NetworkService;
 use crate::places::Places;
+use crate::tools::ToolsService;
 
 /// Profiles opened one after another go by one check.
 const FRESH_MS: i64 = 10 * 60 * 1000;
@@ -28,6 +29,7 @@ struct Inner {
     store: Store,
     network: NetworkService,
     places: Places,
+    tools: ToolsService,
     clock: Arc<dyn Clock>,
     events: broadcast::Sender<CoreEvent>,
     slots: Semaphore,
@@ -47,6 +49,7 @@ impl ChecksService {
         store: Store,
         network: NetworkService,
         places: Places,
+        tools: ToolsService,
         clock: Arc<dyn Clock>,
         events: broadcast::Sender<CoreEvent>,
     ) -> Self {
@@ -55,6 +58,7 @@ impl ChecksService {
                 store,
                 network,
                 places,
+                tools,
                 clock,
                 events,
                 slots: Semaphore::new(AT_ONCE),
@@ -107,6 +111,7 @@ impl ChecksService {
         } else {
             FRESH_MS
         };
+        self.inner.tools.ready(last.way.program()).await?;
         if let Some(report) = last.last_check
             && matches!(report.exit, Exit::Known { .. })
             && self.inner.clock.now_ms() - report.checked_at < fresh
@@ -169,6 +174,9 @@ impl ChecksService {
 
     async fn check(&self, id: RouteId, depth: CheckDepth) -> Result<CheckReport, LaunchProblem> {
         let inner = &self.inner;
+        let card = inner.store.routes().get(id).await;
+        let program = card.ok().and_then(|card| card.way.program());
+        inner.tools.ready(program).await?;
         let now = inner.clock.now_ms();
         let mut report = match inner.network.check(id, depth, now).await {
             Ok(report) => report,

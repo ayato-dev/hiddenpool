@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::profiles::{Changed, ProfilesOutput};
 use super::{Ack, CommandMeta, Request};
+use crate::engine::EngineVersion;
 use crate::geo::GeoBaseState;
 use crate::id::{ProfileId, RouteId};
 use crate::profile::RouteName;
@@ -42,6 +43,9 @@ pub struct RouteListOutput {
     pub checking: Vec<RouteId>,
     /// The base that tells the countries.
     pub places: GeoBaseState,
+    /// The programs some of the routes need.
+    #[serde(default)]
+    pub programs: Vec<EngineVersion>,
 }
 
 request!(RouteList, "route_list", READ, RouteListOutput);
@@ -93,7 +97,7 @@ pub struct RouteDelete {
 
 request!(RouteDelete, "route_delete", DANGER, Changed);
 
-/// Adds the proxies of a list, one a line, or the VPN of a `.conf` file. With `dry_run` only
+/// Adds the proxies and the servers of a list, one a line, or the VPN of a `.conf` file. With `dry_run` only
 /// tells what is in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteImport {

@@ -94,6 +94,7 @@ fn the_password_goes_only_into_the_start() {
             proxy,
             password: Secret::new("s3cret".to_owned()),
         }]),
+        program: None,
     };
     assert!(!format!("{init:?}").contains("s3cret"));
     let bytes = init.expose_for_bootstrap().unwrap();

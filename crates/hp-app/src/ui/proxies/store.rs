@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::{Context, EventEmitter};
 use hp_domain::RouteId;
 use hp_domain::command::routes::{RouteList, RouteListOutput};
+use hp_domain::engine::{EngineState, EngineVersion};
 use hp_domain::error::CommandError;
 use hp_domain::geo::GeoBaseState;
 #[cfg(feature = "test-support")]
@@ -30,6 +31,7 @@ pub struct ProxiesStore {
     direct: Option<RouteCard>,
     checking: HashSet<RouteId>,
     places: GeoBaseState,
+    programs: Vec<EngineVersion>,
     passwords_readable: bool,
     reading: Reading,
     turns: Turns,
@@ -48,6 +50,7 @@ impl ProxiesStore {
             direct: None,
             checking: HashSet::new(),
             places: GeoBaseState::Missing,
+            programs: Vec::new(),
             passwords_readable: true,
             reading: Reading::First,
             turns: Turns::default(),
@@ -83,6 +86,17 @@ impl ProxiesStore {
 
     pub fn places(&self) -> &GeoBaseState {
         &self.places
+    }
+
+    /// The program this way needs and does not have yet.
+    pub fn missing_program(&self, card: &RouteCard) -> Option<&EngineVersion> {
+        let needed = card.way.program()?;
+        let mut programs = self.programs.iter();
+        programs.find(|program| {
+            program.engine == needed
+                && program.recommended
+                && program.state != EngineState::Installed
+        })
     }
 
     pub fn passwords_readable(&self) -> bool {
@@ -131,6 +145,7 @@ impl ProxiesStore {
         self.cards = cards;
         self.checking = answer.checking.into_iter().collect();
         self.places = answer.places;
+        self.programs = answer.programs;
         self.passwords_readable = answer.passwords_readable;
         self.reading = Reading::Done;
     }

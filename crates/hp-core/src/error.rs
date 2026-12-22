@@ -22,6 +22,8 @@ pub enum CoreError {
     Platform(#[from] PlatformError),
     #[error(transparent)]
     Settings(#[from] SettingsError),
+    #[error(transparent)]
+    Tools(#[from] hp_engines::IndexError),
     #[error("settings file {}: {source}", path.display())]
     SettingsFile {
         path: std::path::PathBuf,

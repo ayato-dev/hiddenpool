@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use hp_domain::profile::RouteName;
 use hp_domain::route::tunnel::TunnelKeys;
+use hp_domain::route::xray::ServerKeys;
 use hp_domain::route::{
     CheckReport, FullWay, Hop, LONGEST_CHAIN, Password, PasswordState, Protocol, RouteCard, Way,
     free_name,
@@ -48,6 +49,7 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
             hops: serde_json::from_str(&row.get::<_, String>(9)?)?,
         },
         "tunnel" => Way::Tunnel(serde_json::from_str(&params)?),
+        "xray" => Way::Xray(serde_json::from_str(&params)?),
         other => return Err(bad_row(format!("unknown kind {other}"))),
     };
     let password = match (row.get(4)?, row.get(8)?) {
@@ -108,6 +110,8 @@ fn mark(way: &Way, password: &str, key: Option<&VaultKey>) -> Option<String> {
                 servers.map(|peer| format!("{} {}:{}", peer.public_key, peer.host, peer.port));
             format!("tunnel {}", servers.collect::<Vec<_>>().join(" "))
         }
+        // Behind one address there may be several servers, told apart by any of the settings.
+        Way::Xray(server) => format!("xray {}", serde_json::to_string(server).ok()?),
         Way::Direct | Way::Chain { .. } => return None,
     };
     if password.is_empty() {
@@ -159,6 +163,7 @@ fn write_row(conn: &Connection, row: &NewRow<'_>, now: i64) -> Result<(), StoreE
         Way::Proxy(proxy) => ("proxy", serde_json::to_string(proxy)?),
         Way::Chain { .. } => ("chain", "{}".to_owned()),
         Way::Tunnel(tunnel) => ("tunnel", serde_json::to_string(tunnel)?),
+        Way::Xray(server) => ("xray", serde_json::to_string(server)?),
     };
     let id = row.id.to_string();
     conn.prepare_cached(
@@ -414,9 +419,9 @@ impl RoutesRepo {
                 }
                 // Chains first: they hold on to their proxies.
                 let mut removed = 0;
-                for kind in ["chain", "proxy"] {
-                    let sql = format!("DELETE FROM route WHERE id IN {in_list} AND kind = ?2");
-                    removed += conn.execute(&sql, (&list, kind))?;
+                for which in ["kind = 'chain'", "kind <> 'direct'"] {
+                    let sql = format!("DELETE FROM route WHERE id IN {in_list} AND {which}");
+                    removed += conn.execute(&sql, [&list])?;
                 }
                 Ok((removed, changed(ids)))
             })
@@ -449,6 +454,10 @@ impl RoutesRepo {
                         let keys = TunnelKeys::read(password(&card)?.expose(), tunnel.peers.len());
                         let keys = keys.map_err(|_| StoreError::PasswordLost(id))?;
                         return Ok(FullWay::Tunnel(Box::new(tunnel.clone()), keys));
+                    }
+                    Way::Xray(ref server) => {
+                        let keys = ServerKeys::read(password(&card)?.expose());
+                        return Ok(FullWay::Xray(server.clone(), keys));
                     }
                 };
                 let hop = |id: &RouteId| {
@@ -519,6 +528,7 @@ fn own_name(way: &Way) -> Result<RouteName, StoreError> {
             let first = tunnel.peers.first();
             first.map_or_default(|peer| peer.host.to_string())
         }
+        Way::Xray(server) => server.address(),
         Way::Direct | Way::Chain { .. } => return Err(StoreError::BadChain),
     };
     let short: String = address.chars().take(RouteName::MAX_CHARS).collect();

@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use hp_domain::Secret;
-use hp_domain::route::{FullWay, Hop, HopProblem};
+use hp_domain::route::{FullWay, Hop, HopProblem, NetProblem};
 use hp_ipc::server::{Notices, Service, parse_params, serve, to_value};
 use hp_ipc::worker::{
     AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LARGEST_INIT,
@@ -80,6 +81,7 @@ pub async fn run_with(init: WorkerInit, probes: Probes, patience: Duration) -> W
         id: init.worker_id,
         key: init.session_key,
         way: tokio::sync::Mutex::new(Some(init.way)),
+        program: init.program,
         route: OnceLock::new(),
         probes,
         patience,
@@ -116,6 +118,7 @@ struct Worker {
     key: String,
     /// Until the route is started with it.
     way: tokio::sync::Mutex<Option<FullWay>>,
+    program: Option<PathBuf>,
     route: OnceLock<Arc<Route>>,
     probes: Probes,
     patience: Duration,
@@ -226,8 +229,13 @@ impl Worker {
                 }
                 FullWay::Tunnel(tunnel, keys) => {
                     let tunnel = Route::tunnel((**tunnel).clone(), keys, dialer).await;
-                    let problem = |problem| Unexplored::Problem(HopProblem { hop: 0, problem });
-                    tunnel.map_err(|error| failed(&problem(error)))?
+                    tunnel.map_err(no_server)?
+                }
+                FullWay::Xray(server, keys) => {
+                    let xray = self.program.as_deref();
+                    let xray = xray.ok_or_else(|| no_server(NetProblem::ProgramMissing))?;
+                    let route = Route::xray(xray, server, keys, dialer).await;
+                    route.map_err(no_server)?
                 }
             };
             let _ = self.route.set(Arc::new(route));
@@ -314,7 +322,7 @@ impl Worker {
                 .filter(|client| !client.is_gone());
             if self.route.get().is_some_and(|route| route.has_fallen()) {
                 // The next process begins anew on the same ports.
-                tracing::error!("the tunnel has fallen over");
+                tracing::error!("the way has fallen over");
                 self.done.cancel();
             }
             let mut doors = lock(&self.doors);
@@ -344,6 +352,10 @@ impl Worker {
             }
         }
     }
+}
+
+fn no_server(problem: NetProblem) -> RpcError {
+    failed(&Unexplored::Problem(HopProblem { hop: 0, problem }))
 }
 
 fn failed(error: &Unexplored) -> RpcError {

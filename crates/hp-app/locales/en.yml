@@ -12,7 +12,7 @@ section:
 empty:
   profiles: "Your profiles will live here"
   routes: "Your proxies will live here"
-  routes_hint: "Paste a list or the file of a VPN, the way the provider gave it."
+  routes_hint: "Paste a list of proxies, VPN keys or a file, the way the provider gave them."
   extensions: "Extensions will live here"
   agents: "AI agents will live here"
   hint: "This section is still being built."
@@ -314,6 +314,7 @@ profiles:
     in_use: "Another program has this profile open."
     refused: "The browser did not accept the fingerprint: %{reason}"
     no_window: "The browser did not show a window. Try again."
+    no_program: "Xray was not downloaded, and this VPN does not work without it. %{problem}"
     disk: "The files of the profile could not be written. Check the free space."
     crashed: "The browser closed unexpectedly (%{code})."
     internal: "Something went wrong. The log knows more."
@@ -429,7 +430,7 @@ proxies:
   added_few: "Added %{count}\u00a0proxies."
   added_many: "Added %{count}\u00a0proxies."
   new: "New proxies and VPN"
-  paste: "Paste proxies, one per line, or the file of a VPN"
+  paste: "Paste proxies or VPN keys, one per line, or the file of a VPN"
   already_here_one: "%{count}\u00a0proxy is already here."
   already_here_few: "%{count}\u00a0proxies are already here."
   already_here_many: "%{count}\u00a0proxies are already here."
@@ -513,11 +514,14 @@ proxies:
     downloading: "Downloading the map of addresses, %{done} of %{total}. It tells the countries of proxies."
     failed: "The map of addresses did not download, so the countries of proxies are not known."
     again: "Try again"
+  program:
+    comes: "Downloading %{name}, %{value}%"
+    failed: "%{name} was not downloaded. %{value}"
   problem:
     server_not_found: "There is no such server. Check the address for a typo."
     server_refused: "The server does not let in: the port is closed."
     server_silent: "The server does not answer."
-    vpn_silent: "The VPN server is silent. Usually the file is old, the key is another one or the port is closed."
+    vpn_silent: "The VPN server is silent. Usually the key is old or the port is closed."
     rejected: "The proxy did not accept the login or the password."
     certificate: "The certificate of the proxy cannot be trusted."
     tls: "The connection to the proxy could not be encrypted. Perhaps it is not HTTPS."
@@ -526,6 +530,9 @@ proxies:
     nonsense: "The proxy answers something strange. Check the type."
     unknown_kind: "This is neither SOCKS5 nor HTTP. Choose the type yourself."
     hung_up: "The proxy breaks the connection."
+    program_missing: "Xray is not here. Press Check and it will be downloaded."
+    program_blocked: "Windows does not let Xray start. Usually it is the antivirus."
+    program_failed: "Xray did not start. There may be a mistake in the link."
     exit_unknown: "Sites do not open through the proxy."
     in_chain: "Link %{number}. %{problem}"
   line:
@@ -539,10 +546,16 @@ proxies:
     scheme: "Links of the kind %{scheme} are not supported yet."
     cipher: "The cipher %{name} is unsafe or unknown."
     plugin: "Plugins of Shadowsocks are not supported."
+    carrier: "The transport %{name} is not supported."
+    server_key: "The link has no key, or it is damaged."
+    server_settings: "The settings in the link do not fit together."
+    server_old: "This is the old VMess with alterId, it does not work any more."
+    server_insecure: "The server asks not to check its certificate, which is not safe. Ask for a link with the fingerprint of the certificate."
   vpn:
     server: "Server"
     own: "Address"
     dns: "DNS"
+    looks_like: "Looks like"
   file:
     choose: "Choose a file"
     at: "%{name}. %{problem}"
@@ -863,7 +876,7 @@ refusals:
   proxy_password_missing: "Enter the password."
   proxy_key: "This cipher needs a key of another length."
   bad_chain: "A chain is two to five different proxies."
-  tunnel_from_file: "A VPN is taken from its file as a whole. Add a new file."
+  way_as_a_whole: "Such a VPN is changed only as a whole. Add a new file or link."
   too_many_lines: "No more than 10,000 lines can be pasted at once."
 
 start:

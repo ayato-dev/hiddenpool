@@ -2,14 +2,15 @@
 
 use gpui_kit::{App, SharedString};
 use hp_domain::RouteId;
-use hp_domain::host::Host;
+use hp_domain::engine::{EngineState, EngineVersion};
 use hp_domain::route::tunnel::{Tunnel, TunnelProblem};
+use hp_domain::route::xray::{ServerProblem, Speech};
 use hp_domain::route::{
     CheckReport, ConfProblem, DatagramCheck, Exit, HopProblem, LineProblem, NetProblem, Place,
     Protocol, ProxyProblem, RouteCard, Way,
 };
 
-use crate::ui::{Ui, i18n};
+use crate::ui::{Ui, engines, i18n};
 
 /// The name of a proxy; the direct way has words of its own.
 pub fn name(id: RouteId, cx: &App) -> SharedString {
@@ -40,6 +41,12 @@ pub fn kind(card: &RouteCard, cx: &App) -> SharedString {
         Way::Chain { .. } => i18n::text("proxies.chain", cx),
         Way::Tunnel(tunnel) if tunnel.mask.is_some() => "AmneziaWG".into(),
         Way::Tunnel(_) => "WireGuard".into(),
+        Way::Xray(server) => match server.speech {
+            Speech::Vless { .. } => "VLESS".into(),
+            Speech::Vmess { .. } => "VMess".into(),
+            Speech::Trojan => "Trojan".into(),
+            Speech::Hysteria2 { .. } => "Hysteria2".into(),
+        },
         Way::Direct => i18n::text("proxies.none", cx),
     }
 }
@@ -50,6 +57,7 @@ pub fn address(card: &RouteCard, cx: &App) -> SharedString {
         Way::Proxy(proxy) => proxy.address().into(),
         Way::Chain { hops } => i18n::text_counted("proxies.hops", hops.len(), cx),
         Way::Tunnel(tunnel) => servers(tunnel).into(),
+        Way::Xray(server) => server.address().into(),
         Way::Direct => SharedString::default(),
     }
 }
@@ -98,6 +106,28 @@ pub fn result(report: &CheckReport, cx: &App) -> SharedString {
     }
 }
 
+/// What is happening to a program that has not come yet, and whether it is bad news.
+pub fn program(program: &EngineVersion, cx: &App) -> Option<(SharedString, bool)> {
+    let name = &program.name;
+    let with = |key: &str, value: &str| {
+        let values = [("name", &**name), ("value", value)];
+        SharedString::from(i18n::locale(cx).fill(key, &values))
+    };
+    Some(match program.state {
+        EngineState::Installed | EngineState::Available | EngineState::Paused { .. } => {
+            return None;
+        }
+        EngineState::Failed(problem) => {
+            let problem = engines::explain(problem, cx);
+            (with("proxies.program.failed", &problem), true)
+        }
+        _ => {
+            let share = engines::progress(program).unwrap_or(0.) * 100.;
+            (with("proxies.program.comes", &format!("{share:.0}")), false)
+        }
+    })
+}
+
 /// Why profiles cannot go this way.
 pub fn trouble(report: &CheckReport, way: &Way, cx: &App) -> Option<SharedString> {
     if report.works() {
@@ -106,7 +136,8 @@ pub fn trouble(report: &CheckReport, way: &Way, cx: &App) -> Option<SharedString
     Some(match report.problem {
         // A VPN server never says what it does not like.
         Some(problem)
-            if matches!(way, Way::Tunnel(_)) && problem.problem == NetProblem::ServerSilent =>
+            if matches!(way, Way::Tunnel(_) | Way::Xray(_))
+                && problem.problem == NetProblem::ServerSilent =>
         {
             i18n::text("proxies.problem.vpn_silent", cx)
         }
@@ -142,6 +173,9 @@ pub fn net_problem(problem: NetProblem, cx: &App) -> SharedString {
         NetProblem::Nonsense => "nonsense",
         NetProblem::UnknownKind => "unknown_kind",
         NetProblem::HungUp => "hung_up",
+        NetProblem::ProgramMissing => "program_missing",
+        NetProblem::ProgramBlocked => "program_blocked",
+        NetProblem::ProgramFailed => "program_failed",
         NetProblem::Unreachable
         | NetProblem::SiteRefused
         | NetProblem::SiteSilent
@@ -184,6 +218,16 @@ pub fn line_problem(problem: &LineProblem, cx: &App) -> SharedString {
         LineProblem::Cipher { name } => with("cipher", "name", name),
         LineProblem::Plugin => i18n::text("proxies.line.plugin", cx),
         LineProblem::Proxy { reason } => proxy_problem(*reason, cx),
+        LineProblem::Carrier { name } => with("carrier", "name", name),
+        LineProblem::Server { reason } => {
+            let key = match reason {
+                ServerProblem::Key => "proxies.line.server_key",
+                ServerProblem::Settings => "proxies.line.server_settings",
+                ServerProblem::Old => "proxies.line.server_old",
+                ServerProblem::Insecure => "proxies.line.server_insecure",
+            };
+            i18n::text(key, cx)
+        }
     }
 }
 
@@ -241,13 +285,6 @@ pub fn searched(card: &RouteCard, cx: &App) -> String {
         Way::Proxy(proxy) => proxy.login.as_str(),
         _ => "",
     };
-    let host = match &card.way {
-        Way::Proxy(hp_domain::route::Proxy {
-            host: Host::Name(name),
-            ..
-        }) => name.as_str(),
-        _ => "",
-    };
     [
         card.name.as_str(),
         &address(card, cx),
@@ -255,7 +292,6 @@ pub fn searched(card: &RouteCard, cx: &App) -> String {
         code,
         &place,
         login,
-        host,
     ]
     .join("\n")
 }

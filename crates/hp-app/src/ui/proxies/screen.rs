@@ -589,9 +589,13 @@ impl ProxiesScreen {
     ) -> AnyElement {
         let id = card.id;
         let this = cx.entity();
-        let checking = self.store.read(cx).is_checking(id);
+        let store = self.store.read(cx);
+        let checking = store.is_checking(id);
+        let program = store.missing_program(card);
+        let program = program.and_then(|program| words::program(program, cx));
         let last = card.last_check.as_ref();
         let detail = match last {
+            _ if let Some((text, false)) = &program => text.clone(),
             _ if checking => i18n::text("proxies.checking", cx),
             Some(report) => words::result(report, cx),
             // A proxy without a name of its own is called by its address.
@@ -603,6 +607,10 @@ impl ProxiesScreen {
         let trouble = last
             .filter(|_| !checking)
             .and_then(|report| words::trouble(report, &card.way, cx));
+        let trouble = match program {
+            Some((text, is_bad)) => is_bad.then_some(text),
+            None => trouble,
+        };
         let (on_click, on_check) = (this.clone(), this.clone());
         let row = ListRow::new(
             id.to_string(),

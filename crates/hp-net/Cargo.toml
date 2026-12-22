@@ -42,7 +42,21 @@ uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+rcgen = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[[bin]]
+name = "fake-xray"
+required-features = ["test-support"]
+
+[[test]]
+name = "program"
+required-features = ["test-support"]
+
+[[test]]
+name = "real_xray"
+required-features = ["test-support"]
 
 [[test]]
 name = "ways"

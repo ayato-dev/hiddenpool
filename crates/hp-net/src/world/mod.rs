@@ -8,6 +8,8 @@
     reason = "a broken helper must fail its test"
 )]
 
+mod vpn;
+
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -18,6 +20,7 @@ use crate::check::{Page, Probes};
 use crate::{Dialer, Entrance, Limits, Route, Target};
 use futures::future::BoxFuture;
 use hp_domain::Secret;
+use hp_domain::host::Host;
 use hp_domain::route::{Cipher, Hop, Protocol, Proxy};
 use shadowsocks::config::{ServerConfig, ServerType};
 use shadowsocks::context::Context;
@@ -32,6 +35,8 @@ use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig as TlsConfig;
 use tokio_rustls::rustls::pki_types::PrivateKeyDer;
+
+pub use vpn::{Vpn, vpn};
 
 pub const SITE: &str = "site.test";
 /// A public address that the dialer of a test leads to the site.

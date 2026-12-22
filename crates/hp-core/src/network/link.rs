@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::RouteId;
-use hp_domain::route::{CheckReport, Hop, HopProblem};
+use hp_domain::route::{CheckReport, FullWay, HopProblem};
 use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
     AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER,
@@ -76,7 +76,7 @@ impl Link {
     pub async fn start(
         home: &Home,
         route_id: RouteId,
-        hops: Vec<Hop>,
+        way: FullWay,
     ) -> Result<(Self, Told, WorkerRecord), NoLink> {
         let worker_id = Uuid::new_v4();
         let init = WorkerInit {
@@ -86,7 +86,7 @@ impl Link {
             pipe_name: pipe_name(&home.instance, &format!("w-{}", worker_id.simple())),
             session_key: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
             logs: home.logs.clone(),
-            hops,
+            way,
         };
         let spec = SpawnSpec {
             program: home.program.clone(),

@@ -2,7 +2,7 @@
 //! the application that finds it, so none of this may change by accident.
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
-use hp_domain::route::{Hop, HopProblem, NetProblem, Protocol, Proxy};
+use hp_domain::route::{FullWay, Hop, HopProblem, NetProblem, Protocol, Proxy};
 use hp_domain::{RouteId, Secret};
 use hp_ipc::worker::{
     AttachHolder, Hello, Holder, ListenerClose, ListenerOpen, ListenerOpened, ListenerState,
@@ -25,7 +25,7 @@ fn messages_keep_their_form() {
     let id = "00000000-0000-0000-0000-000000000007";
     same(
         &Hello::current("k"),
-        &json!({ "proto": "hp.worker", "major": 1, "minor": 0, "session_key": "k" }),
+        &json!({ "proto": "hp.worker", "major": 2, "minor": 0, "session_key": "k" }),
     );
     same(
         &ListenerOpen {
@@ -90,24 +90,23 @@ fn the_password_goes_only_into_the_start() {
         pipe_name: "p".to_owned(),
         session_key: "k".to_owned(),
         logs: "l".into(),
-        hops: vec![Hop {
+        way: FullWay::Proxies(vec![Hop {
             proxy,
             password: Secret::new("s3cret".to_owned()),
-        }],
+        }]),
     };
     assert!(!format!("{init:?}").contains("s3cret"));
     let bytes = init.expose_for_bootstrap().unwrap();
     let json: Value = serde_json::from_slice(bytes.expose()).unwrap();
     assert_eq!(
-        json["hops"],
-        json!([{
-            "proxy": {
-                "protocol": "socks5", "host": "proxy.example.com", "port": 1080, "login": "alice"
-            },
-            "password": "s3cret"
-        }])
+        json["way"]["proxies"],
+        json!([[
+            { "protocol": "socks5", "host": "proxy.example.com", "port": 1080, "login": "alice" },
+            "s3cret"
+        ]])
     );
     let read: WorkerInit = serde_json::from_value(json).unwrap();
-    assert_eq!(read.hops[0].proxy, init.hops[0].proxy);
-    assert_eq!(read.hops[0].password.expose(), "s3cret");
+    let (read, sent) = (&read.way.proxies()[0], &init.way.proxies()[0]);
+    assert_eq!(read.proxy, sent.proxy);
+    assert_eq!(read.password.expose(), "s3cret");
 }

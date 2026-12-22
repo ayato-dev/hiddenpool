@@ -1,12 +1,14 @@
 //! The page with the proxies: the search, the list, the bar of the chosen ones and the panel
 //! on the right.
 
+use std::path::PathBuf;
+
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, ExternalPaths,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
 use hp_domain::RouteId;
@@ -196,6 +198,12 @@ impl ProxiesScreen {
         self.show_add(window, cx);
         self.add
             .update(cx, |add, cx| add.pretend_paste(text, window, cx));
+    }
+
+    pub fn take_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_add(window, cx);
+        self.add
+            .update(cx, |add, cx| add.take_files(files, window, cx));
     }
 
     fn show_details(&mut self, id: RouteId, window: &mut Window, cx: &mut Context<Self>) {
@@ -582,7 +590,6 @@ impl ProxiesScreen {
         let id = card.id;
         let this = cx.entity();
         let checking = self.store.read(cx).is_checking(id);
-        let chain = matches!(card.way, Way::Chain { .. });
         let last = card.last_check.as_ref();
         let detail = match last {
             _ if checking => i18n::text("proxies.checking", cx),
@@ -595,7 +602,7 @@ impl ProxiesScreen {
         };
         let trouble = last
             .filter(|_| !checking)
-            .and_then(|report| words::trouble(report, chain, cx));
+            .and_then(|report| words::trouble(report, &card.way, cx));
         let (on_click, on_check) = (this.clone(), this.clone());
         let row = ListRow::new(
             id.to_string(),
@@ -908,6 +915,10 @@ impl Render for ProxiesScreen {
         div()
             .key_context(PROXIES)
             .on_action(cx.listener(|this, _: &NewProxy, window, cx| this.show_add(window, cx)))
+            // Files of a VPN and lists may be thrown anywhere on the page.
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.take_files(files.paths().to_vec(), window, cx);
+            }))
             .relative()
             .flex()
             .flex_1()

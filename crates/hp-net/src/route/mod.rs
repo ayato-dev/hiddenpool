@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hp_domain::route::tunnel::{self, TunnelKeys};
 use hp_domain::route::{Hop, HopProblem, NetProblem, Protocol, ProxyProblem};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
@@ -21,6 +22,7 @@ pub use self::explore::{Explored, Unexplored};
 use self::shadowsocks::Cryptor;
 use crate::dial::{self, Dialer, Miss};
 use crate::tls::{self, NoTls, Trust};
+use crate::tunnel::Tunnel;
 use crate::{Target, policy};
 
 /// How long the first proxy has to answer a connection.
@@ -49,14 +51,16 @@ pub enum BadHop {
 /// The way of a profile to the network.
 pub struct Route {
     dialer: Arc<dyn Dialer>,
-    /// Empty for the straight way.
+    /// Empty for the straight way and for a tunnel.
     hops: Vec<Ready>,
+    tunnel: Option<Arc<Tunnel>>,
 }
 
 impl fmt::Debug for Route {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Route")
             .field("hops", &self.hops.len())
+            .field("tunnel", &self.tunnel.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -82,7 +86,22 @@ impl Route {
         Self {
             dialer,
             hops: Vec::new(),
+            tunnel: None,
         }
+    }
+
+    /// Through a VPN. Waits until its server has answered.
+    pub async fn tunnel(
+        written: tunnel::Tunnel,
+        keys: &TunnelKeys,
+        dialer: Arc<dyn Dialer>,
+    ) -> Result<Self, NetProblem> {
+        let tunnel = Tunnel::start(written, keys, Arc::clone(&dialer)).await?;
+        Ok(Self {
+            dialer,
+            hops: Vec::new(),
+            tunnel: Some(Arc::new(tunnel)),
+        })
     }
 
     /// Through the proxies, the first one first.
@@ -91,7 +110,18 @@ impl Route {
             return Err(BadHop::None);
         }
         let hops = hops.into_iter().map(Ready::new).collect::<Result<_, _>>()?;
-        Ok(Self { dialer, hops })
+        Ok(Self {
+            dialer,
+            hops,
+            tunnel: None,
+        })
+    }
+
+    /// Nothing goes through any more, and nothing will.
+    pub fn has_fallen(&self) -> bool {
+        self.tunnel
+            .as_ref()
+            .is_some_and(|tunnel| tunnel.has_fallen())
     }
 
     /// Opens a connection to `target`.
@@ -99,6 +129,10 @@ impl Route {
         let at = |hop| move |problem| HopProblem { hop, problem };
         if !policy::allows(&target.host) {
             return Err(at(0)(NetProblem::Forbidden));
+        }
+        // Before anything else: with a tunnel there is no straight way.
+        if let Some(tunnel) = &self.tunnel {
+            return tunnel.connect(target).await.map_err(at(0));
         }
         if self.hops.is_empty() {
             return match dial::reach(&*self.dialer, target, policy::allows_address).await {
@@ -137,6 +171,10 @@ impl Route {
 
     /// Opens a place to send datagrams from, one for every association.
     pub(crate) async fn datagrams(&self) -> Result<Datagrams, HopProblem> {
+        if let Some(tunnel) = &self.tunnel {
+            let opened = tunnel.datagrams().map(Datagrams::Tunnel);
+            return opened.map_err(|problem| HopProblem { hop: 0, problem });
+        }
         let opened = match self.hops.as_slice() {
             [] => Datagrams::direct(Arc::clone(&self.dialer)).await,
             [hop] => match &hop.kit {

@@ -12,7 +12,8 @@ use hp_domain::event::CoreEvent;
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{
-    Hop, Line, ListedProxy, PasswordState, Protocol, RouteCard, Way, link, parse_list,
+    Conf, FullWay, Line, Password, PasswordState, Protocol, RouteCard, Way, is_conf, link,
+    parse_conf, parse_list,
 };
 use hp_domain::session::LaunchProblem;
 use hp_domain::text::text_key;
@@ -88,8 +89,11 @@ impl RoutesService {
             .await?;
         if keeps && request.way.is_some() {
             // The kept password has to fit the new protocol as well.
-            let hops = self.store.routes().hops(before.id, key.clone()).await?;
-            let kept = hops.first().map_or("", |hop| hop.password.expose());
+            let kept = self.store.routes().full_way(before.id, key.clone()).await?;
+            let kept = kept
+                .proxies()
+                .first()
+                .map_or("", |hop| hop.password.expose());
             check(way, kept)?;
         } else {
             check(way, new_password.map_or("", |password| password.expose()))?;
@@ -111,19 +115,23 @@ impl RoutesService {
     }
 
     pub async fn import(&self, request: RouteImport) -> Result<RouteImportOutput, CoreError> {
-        let protocol = request.protocol.unwrap_or(Protocol::Unknown);
-        let lines: Vec<(usize, Line)> = parse_list(request.text.expose(), &protocol)
-            .take(MAX_LINES + 1)
-            .collect();
-        if lines.len() > MAX_LINES {
-            return Err(CoreError::Invalid {
-                field: "text",
-                reason: "too_many_lines",
-            });
-        }
         let mut found = Found::default();
-        for (number, line) in lines {
-            found.take(number, line, request.unclear);
+        let text = request.text.expose();
+        if is_conf(text) {
+            found.take_file(text, request.name_prefix.as_ref());
+        } else {
+            let protocol = request.protocol.unwrap_or(Protocol::Unknown);
+            let lines: Vec<(usize, Line)> =
+                parse_list(text, &protocol).take(MAX_LINES + 1).collect();
+            if lines.len() > MAX_LINES {
+                return Err(CoreError::Invalid {
+                    field: "text",
+                    reason: "too_many_lines",
+                });
+            }
+            for (number, line) in lines {
+                found.take(number, line, request.unclear);
+            }
         }
         let has_passwords = found
             .new
@@ -133,7 +141,7 @@ impl RoutesService {
         let asked = found
             .new
             .iter()
-            .map(|(_, l)| (l.proxy.clone(), l.password.clone()));
+            .map(|(_, l)| (l.way.clone(), l.password.clone()));
         let known = self
             .store
             .routes()
@@ -163,7 +171,7 @@ impl RoutesService {
                     .as_deref()
                     .and_then(short_name)
                     .or_else(|| names.next()),
-                way: Way::Proxy(listed.proxy.clone()),
+                way: listed.way.clone(),
                 password: listed.password.clone(),
             });
             let added = self
@@ -190,11 +198,12 @@ impl RoutesService {
         };
         let password = if request.with_password {
             let key = self.key(card.password == PasswordState::Set).await?;
-            self.store.routes().hops(card.id, key).await?.pop()
+            Some(self.store.routes().full_way(card.id, key).await?)
         } else {
             None
         };
-        let password = password.as_ref().map(|hop| hop.password.expose().as_str());
+        let hop = password.as_ref().and_then(|way| way.proxies().first());
+        let password = hop.map(|hop| hop.password.expose().as_str());
         Ok(Link {
             link: link(card.name.as_str(), proxy, password),
         })
@@ -204,8 +213,8 @@ impl RoutesService {
         Ok(self.vault.reset().await?)
     }
 
-    /// The proxies of a route with their passwords.
-    pub async fn hops(&self, id: RouteId) -> Result<Vec<Hop>, LaunchProblem> {
+    /// A route with its secrets.
+    pub async fn full_way(&self, id: RouteId) -> Result<FullWay, LaunchProblem> {
         let read = async {
             let cards = self.store.routes().list().await?;
             let has_password = |id: &RouteId| {
@@ -222,7 +231,7 @@ impl RoutesService {
                 _ => has_password(&id),
             };
             let key = self.key(is_needed).await?;
-            self.store.routes().hops(id, key).await
+            self.store.routes().full_way(id, key).await
         };
         read.await.map_err(|error: StoreError| {
             tracing::error!(%error, route = %id, "a route cannot be read");
@@ -274,20 +283,55 @@ fn check(way: &Way, password: &str) -> Result<(), CoreError> {
         Way::Proxy(proxy) => Ok(proxy.check(password)?),
         // Whether the proxies of a chain exist is a question to the database.
         Way::Chain { .. } => Ok(()),
+        // It is taken from a file as a whole.
+        Way::Tunnel(_) => Err(CoreError::Invalid {
+            field: "way",
+            reason: "tunnel_from_file",
+        }),
         Way::Direct => Err(StoreError::RouteIsBuiltIn.into()),
     }
+}
+
+/// Something to save.
+struct Listed {
+    way: Way,
+    name: Option<String>,
+    password: Password,
 }
 
 /// A list sorted into what is new in it and what is not.
 #[derive(Default)]
 struct Found {
     lines: Vec<ImportedLine>,
-    /// The place in `lines` and the proxy.
-    new: Vec<(usize, ListedProxy)>,
+    /// The place in `lines` and what is there.
+    new: Vec<(usize, Listed)>,
     seen: HashMap<String, usize>,
 }
 
 impl Found {
+    fn take_file(&mut self, text: &str, name: Option<&RouteName>) {
+        let result = match parse_conf(text) {
+            Err(problem) => LineResult::BadFile(problem),
+            Ok(Conf { tunnel, keys }) => self.add(Listed {
+                way: Way::Tunnel(tunnel),
+                name: name.map(ToString::to_string),
+                password: keys,
+            }),
+        };
+        self.lines.push(ImportedLine { line: 1, result });
+    }
+
+    fn add(&mut self, listed: Listed) -> LineResult {
+        let result = LineResult::New {
+            way: listed.way.clone(),
+            name: listed.name.clone(),
+            has_password: !listed.password.is_empty(),
+            route_id: None,
+        };
+        self.new.push((self.lines.len(), listed));
+        result
+    }
+
     fn take(&mut self, number: usize, line: Line, unclear: Option<Reading>) {
         let listed = match (line, unclear) {
             (Line::Proxy(listed), _) => Ok(listed),
@@ -310,14 +354,11 @@ impl Found {
                     return LineResult::Repeated { of_line: *first };
                 }
                 self.seen.insert(same, number);
-                let result = LineResult::New {
-                    proxy: listed.proxy.clone(),
-                    name: listed.name.clone(),
-                    has_password: !listed.password.is_empty(),
-                    route_id: None,
-                };
-                self.new.push((self.lines.len(), listed));
-                result
+                self.add(Listed {
+                    way: Way::Proxy(listed.proxy),
+                    name: listed.name,
+                    password: listed.password,
+                })
             },
         );
         self.lines.push(ImportedLine {

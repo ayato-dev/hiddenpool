@@ -119,6 +119,7 @@ impl Server {
                 .replace("%20", " ")
                 .replace("%3A", ":")
                 .replace("%2F", "/")
+                .replace("%40", "@")
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -330,4 +331,104 @@ async fn camoucat_shows_its_fingerprint() {
     let by_hand = json!({ "cores": 4, "language": "fr-FR", "time_zone": "Europe/Paris",
         "geolocation": "exit", "webrtc": "off", "screen": { "width": 1920, "height": 1080 } });
     shows_its_fingerprint("camoucat", by_hand).await;
+}
+
+/// An extension that counts in its own storage how often it has met the page.
+fn counter(folder: &Path, engine: &str, version: &str) {
+    let mut manifest = json!({ "name": "Counter", "version": version, "permissions": ["storage"],
+        "content_scripts": [{ "matches": ["http://site.test/*"], "js": ["count.js"] }] });
+    if engine == "camoucat" {
+        manifest["manifest_version"] = json!(2);
+        manifest["browser_specific_settings"] = json!({ "gecko": { "id": "counter@test" } });
+    } else {
+        manifest["manifest_version"] = json!(3);
+    }
+    let script = "(async () => { const { storage, runtime } = globalThis.browser ?? chrome;
+        const { met = 0 } = await storage.local.get('met');
+        await storage.local.set({ met: met + 1 });
+        const told = { met: met + 1, version: runtime.getManifest().version, id: runtime.id };
+        fetch(location.origin + '/tell?' + encodeURIComponent(JSON.stringify(told))); })()";
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    std::fs::write(folder.join("count.js"), script).unwrap();
+}
+
+/// The data of an extension outlive the browser and a new version.
+async fn keeps_an_extension(engine: &str) {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let site = server("<!doctype html><title>Site</title>".to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("site.test", site.address);
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let work = core.dir.path().join("work");
+    counter(&work, engine, "1.0");
+    let added = ask(&core, "extension_add", json!({ "source": work })).await;
+    let pages = json!({ "pages": ["http://site.test/"] });
+    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route],
+        "extensions": { "added": [added["id"]] }, "launch": { "startup": pages } });
+    let profile = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let ids = json!({ "profile_ids": [profile] });
+    for (met, version) in [(1, "1.0"), (2, "1.0"), (3, "2.0")] {
+        if version == "2.0" {
+            counter(&work, engine, version);
+            // The key of the library makes it the same extension.
+            let folder = core.dir.path().join("again");
+            let _ = std::fs::remove_dir_all(&folder);
+            newer(&core, &work, &folder, engine).await;
+        }
+        ask(&core, "profile_launch", ids.clone()).await;
+        let since = Instant::now();
+        let wanted = format!("\"met\":{met}");
+        while !site.told().contains(&wanted) {
+            let state = state(&core).await;
+            assert!(!matches!(state, Some(SessionState::Failed(_))), "{state:?}");
+            assert!(since.elapsed() < PATIENCE, "{state:?} {}", site.told());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let told = site.told();
+        let told = told.lines().last().unwrap();
+        eprintln!("{engine}: {told} after {:?}", since.elapsed());
+        assert!(told.contains(version), "{told}");
+        assert!(
+            told.contains(added["browser_id"].as_str().unwrap()),
+            "{told}"
+        );
+        ask(&core, "profile_stop", ids.clone()).await;
+        while state(&core).await.is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// Puts the new files into the library as the next version of the extension that is there.
+async fn newer(core: &TestCore, work: &Path, folder: &Path, engine: &str) {
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::copy(work.join("count.js"), folder.join("count.js")).unwrap();
+    let manifest = std::fs::read(work.join("manifest.json")).unwrap();
+    let mut manifest: Value = serde_json::from_slice(&manifest).unwrap();
+    if engine == "aliasmode" {
+        let library = std::fs::read_dir(core.dir.path().join("extensions")).unwrap();
+        let known = library.flatten().next().unwrap().path();
+        let known = std::fs::read(known.join("files").join("manifest.json")).unwrap();
+        let known: Value = serde_json::from_slice(&known).unwrap();
+        manifest["key"] = known["key"].clone();
+    }
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    let added = ask(core, "extension_add", json!({ "source": folder })).await;
+    assert_eq!(added["version"], "2.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_keeps_an_extension() {
+    keeps_an_extension("aliasmode").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_keeps_an_extension() {
+    keeps_an_extension("camoucat").await;
 }

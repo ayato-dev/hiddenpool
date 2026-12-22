@@ -5,7 +5,7 @@ use gpui_kit::{App, TestAppContext, Window};
 use hp_domain::command::profiles::ProfileUpdate;
 use hp_domain::command::routes::RouteImport;
 use hp_domain::profile::ProfileCard;
-use hp_domain::route::RouteCard;
+use hp_domain::route::{RouteCard, Way};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::DirectPolicy;
 use serde_json::json;
@@ -131,6 +131,44 @@ fn the_file_of_a_vpn_is_taken_in_the_same_place(cx: &mut TestAppContext) {
         page.proxy_names(),
         ["Oslo", "Paris", "Rome", "vpn.example.com", "wg-oslo"]
     );
+}
+
+#[gpui_kit::test]
+fn tor_is_added_with_one_press_and_set_up_beside(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.click("add-proxies");
+    page.click("add-tor");
+    assert_eq!(page.proxy_names(), ["Tor"]);
+    // Its panel is open.
+    page.click("check-proxy");
+    let card = &page.proxies()[0];
+    assert!(matches!(&card.way, Way::Tor(tor) if tor.country.is_none()));
+}
+
+#[gpui_kit::test]
+fn the_address_of_a_subscription_is_known_from_a_proxy(cx: &mut TestAppContext) {
+    use std::io::{Read as _, Write as _};
+
+    let provider = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = provider.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let list = "trojan://a@h.example:443#A\ntrojan://b@h.example:443#B";
+        for stream in provider.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let length = list.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{list}"
+            );
+        }
+    });
+    let mut page = Page::on_proxies(cx);
+    page.paste(&format!("http://{address}/sub?token=a"));
+    page.click("add-pasted");
+    assert_eq!(page.proxy_names(), ["A", "B"]);
+    // The panel with the subscriptions shows the new one, and there is a way to it.
+    page.click("subscriptions");
 }
 
 #[gpui_kit::test]

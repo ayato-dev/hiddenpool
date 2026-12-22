@@ -231,6 +231,10 @@ impl Asker<'_> {
     }
 
     async fn ipv6(&self, pages: &[Page]) -> Option<Ipv6Addr> {
+        // Tor would look for another way out, and stay on it.
+        if self.route.is_tor() {
+            return None;
+        }
         // A silent IPv6 is no trouble: most proxies have none.
         let quiet = Mutex::new(None);
         let asker = Asker {

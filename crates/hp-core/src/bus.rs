@@ -107,6 +107,7 @@ pub struct CoreDeps {
     geo_source: String,
     /// The list of the programs that ways need.
     tools: String,
+    system_proxy: fn() -> Option<String>,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -138,6 +139,7 @@ impl CoreDeps {
             keychain,
             geo_source: GEO_SOURCE.to_owned(),
             tools: TOOLS.to_owned(),
+            system_proxy: hp_platform::os::system_proxy,
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
@@ -151,11 +153,20 @@ impl CoreDeps {
         self
     }
 
-    /// Other programs for the ways that need one.
+    /// The programs that ways need are looked for where nobody answers, and Windows has no
+    /// proxy: a test never goes to the internet.
     #[cfg(feature = "test-support")]
     #[must_use]
-    pub fn with_tools(mut self, index: String) -> Self {
-        self.tools = index;
+    pub fn alone(mut self) -> Self {
+        self.tools = self.tools.replace("https://", "http://127.0.0.1:1/");
+        self.system_proxy = || None;
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_system_proxy(mut self, read: fn() -> Option<String>) -> Self {
+        self.system_proxy = read;
         self
     }
 
@@ -360,7 +371,12 @@ impl Core {
         let sid = hp_platform::instance::current_user_sid()?;
         let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
         let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
-        let routes = RoutesService::new(deps.store.clone(), vault.clone(), events.clone());
+        let routes = RoutesService::new(
+            deps.store.clone(),
+            vault.clone(),
+            events.clone(),
+            deps.system_proxy,
+        );
         let network = NetworkService::new(
             &deps.env,
             instance,
@@ -467,6 +483,7 @@ impl Core {
         tokio::spawn(keep_trash_tidy(Arc::downgrade(&core.inner)));
         // What was on its way when the program ended the last time.
         core.bring_programs();
+        core.tidy_ways();
         Ok(core)
     }
 
@@ -816,6 +833,19 @@ impl Core {
     fn publish_profiles(&self) {
         self.publish(CoreEvent::ProfilesChanged {
             revision: self.inner.profiles.bump(),
+        });
+    }
+
+    fn tidy_ways(&self) {
+        let (store, network) = (self.inner.store.clone(), self.inner.network.clone());
+        tokio::spawn(async move {
+            if let Ok(cards) = store.routes().list().await {
+                let routes = cards.iter().map(|card| card.id).collect();
+                let tidied = tokio::task::spawn_blocking(move || network.tidy(&routes)).await;
+                if let Err(error) = tidied {
+                    tracing::warn!(%error, "the folders of Tor are not tidied");
+                }
+            }
         });
     }
 

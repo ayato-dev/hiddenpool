@@ -1,9 +1,10 @@
 //! Unpacking an archive nobody has to trust (02 §5.8). Blocking work.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Seek as _, Write};
 use std::path::{Path, PathBuf};
 
+use flate2::read::GzDecoder;
 use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 use zip::ZipArchive;
@@ -12,6 +13,8 @@ use super::Failure;
 use super::receipt::InstalledFile;
 
 const BUFFER: usize = 256 * 1024;
+/// The first bytes of `.tar.gz`. Everything else is a zip.
+const GZIP: [u8; 2] = [0x1f, 0x8b];
 
 /// What the list of versions says is inside.
 #[derive(Debug, Clone, Copy)]
@@ -28,28 +31,75 @@ pub fn unpack(
     stop: &CancellationToken,
     on_progress: impl Fn(u64),
 ) -> Result<Vec<InstalledFile>, Failure> {
-    // The long form of the path: without it Windows stops at 260 characters.
-    let into = fs::canonicalize(into)?;
-    let mut archive = ZipArchive::new(BufReader::new(File::open(archive)?))?;
-    if archive.len() != expected.entries {
-        return Err(Failure::UnsafeArchive("the number of entries"));
+    let mut unpacked = Unpacked {
+        // The long form of the path: without it Windows stops at 260 characters.
+        into: fs::canonicalize(into)?,
+        most: expected.bytes,
+        done: 0,
+        files: Vec::new(),
+        buffer: vec![0; BUFFER],
+    };
+    let mut start = [0; 2];
+    let mut file = File::open(archive)?;
+    file.read_exact(&mut start)?;
+    file.rewind()?;
+    let file = BufReader::new(file);
+    if start == GZIP {
+        let mut archive = tar::Archive::new(GzDecoder::new(file));
+        let mut count = 0;
+        for entry in archive.entries()? {
+            if stop.is_cancelled() {
+                return Err(Failure::Stopped);
+            }
+            let mut entry = entry?;
+            let kind = entry.header().entry_type();
+            if !kind.is_file() && !kind.is_dir() {
+                return Err(Failure::UnsafeArchive("a link"));
+            }
+            count += 1;
+            let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+            unpacked.put(&name, kind.is_dir(), &mut entry)?;
+            on_progress(unpacked.done);
+        }
+        if count != expected.entries {
+            return Err(Failure::UnsafeArchive("the number of entries"));
+        }
+    } else {
+        let mut archive = ZipArchive::new(file)?;
+        if archive.len() != expected.entries {
+            return Err(Failure::UnsafeArchive("the number of entries"));
+        }
+        for ix in 0..archive.len() {
+            if stop.is_cancelled() {
+                return Err(Failure::Stopped);
+            }
+            let mut entry = archive.by_index(ix)?;
+            if entry.is_symlink() {
+                return Err(Failure::UnsafeArchive("a link"));
+            }
+            let name = entry.name()?.into_owned();
+            unpacked.put(&name, entry.is_dir(), &mut entry)?;
+            on_progress(unpacked.done);
+        }
     }
-    let mut files = Vec::with_capacity(archive.len());
-    let mut done = 0;
-    let mut buffer = vec![0; BUFFER];
-    for ix in 0..archive.len() {
-        if stop.is_cancelled() {
-            return Err(Failure::Stopped);
-        }
-        let mut entry = archive.by_index(ix)?;
-        if entry.is_symlink() {
-            return Err(Failure::UnsafeArchive("a link"));
-        }
-        let name = safe_name(&entry.name()?).ok_or(Failure::UnsafeArchive("a name"))?;
-        let path = into.join(&name);
-        if entry.is_dir() {
-            fs::create_dir_all(&path)?;
-            continue;
+    Ok(unpacked.files)
+}
+
+struct Unpacked {
+    into: PathBuf,
+    /// Bytes there may be.
+    most: u64,
+    done: u64,
+    files: Vec<InstalledFile>,
+    buffer: Vec<u8>,
+}
+
+impl Unpacked {
+    fn put(&mut self, name: &str, is_dir: bool, entry: &mut impl Read) -> Result<(), Failure> {
+        let name = safe_name(name).ok_or(Failure::UnsafeArchive("a name"))?;
+        let path = self.into.join(&name);
+        if is_dir {
+            return Ok(fs::create_dir_all(&path)?);
         }
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
@@ -62,26 +112,25 @@ pub fn unpack(
         let mut hash = Sha256::new();
         let mut size = 0;
         loop {
-            let read = entry.read(&mut buffer)?;
+            let read = entry.read(&mut self.buffer)?;
             if read == 0 {
                 break;
             }
             size += read as u64;
-            done += read as u64;
-            if done > expected.bytes {
+            self.done += read as u64;
+            if self.done > self.most {
                 return Err(Failure::UnsafeArchive("the size"));
             }
-            hash.update(&buffer[..read]);
-            file.write_all(&buffer[..read])?;
+            hash.update(&self.buffer[..read]);
+            file.write_all(&self.buffer[..read])?;
         }
-        on_progress(done);
-        files.push(InstalledFile {
+        self.files.push(InstalledFile {
             path: name.to_string_lossy().replace('\\', "/"),
             size,
             sha256: hex(&hash.finalize()),
         });
+        Ok(())
     }
-    Ok(files)
 }
 
 /// The path of an entry, if it stays inside the folder on every kind of Windows.

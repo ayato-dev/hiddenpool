@@ -5,6 +5,7 @@ mod conf;
 mod config;
 mod list;
 mod proxy;
+pub mod tor;
 pub mod tunnel;
 pub mod xray;
 
@@ -92,13 +93,18 @@ pub enum Way {
     Tunnel(tunnel::Tunnel),
     /// A server that is reached with Xray.
     Xray(Box<xray::Server>),
+    Tor(tor::Tor),
 }
 
 impl Way {
     /// The program of somebody else that has to be here to go this way.
     #[must_use]
     pub fn program(&self) -> Option<EngineId> {
-        matches!(self, Self::Xray(_)).then_some(EngineId::XRAY)
+        match self {
+            Self::Xray(_) => Some(EngineId::XRAY),
+            Self::Tor(_) => Some(EngineId::TOR),
+            Self::Direct | Self::Proxy(_) | Self::Chain { .. } | Self::Tunnel(_) => None,
+        }
     }
 }
 
@@ -109,13 +115,19 @@ pub enum FullWay {
     Proxies(Vec<Hop>),
     Tunnel(Box<tunnel::Tunnel>, tunnel::TunnelKeys),
     Xray(Box<xray::Server>, xray::ServerKeys),
+    /// With the bridges of the person, one a line.
+    Tor(tor::Tor, Password),
 }
 
 impl FullWay {
     /// See [`Way::program`].
     #[must_use]
     pub fn program(&self) -> Option<EngineId> {
-        matches!(self, Self::Xray(..)).then_some(EngineId::XRAY)
+        match self {
+            Self::Xray(..) => Some(EngineId::XRAY),
+            Self::Tor(..) => Some(EngineId::TOR),
+            Self::Proxies(_) | Self::Tunnel(..) => None,
+        }
     }
 
     /// Nothing for the other kinds.
@@ -123,7 +135,7 @@ impl FullWay {
     pub fn proxies(&self) -> &[Hop] {
         match self {
             Self::Proxies(hops) => hops,
-            Self::Tunnel(..) | Self::Xray(..) => &[],
+            Self::Tunnel(..) | Self::Xray(..) | Self::Tor(..) => &[],
         }
     }
 }

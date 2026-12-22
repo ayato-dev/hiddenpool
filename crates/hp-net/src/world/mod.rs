@@ -37,7 +37,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig as TlsConfig;
 use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 
-pub use program::{BRIEF, REFUSED, pretend_xray};
+pub use program::{BRIEF, REFUSED, pretend_tor, pretend_xray};
 pub use vpn::{Vpn, vpn};
 
 pub const SITE: &str = "site.test";

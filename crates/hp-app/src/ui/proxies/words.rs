@@ -3,6 +3,7 @@
 use gpui_kit::{App, SharedString};
 use hp_domain::RouteId;
 use hp_domain::engine::{EngineState, EngineVersion};
+use hp_domain::route::tor::{Bridges, Tor};
 use hp_domain::route::tunnel::{Tunnel, TunnelProblem};
 use hp_domain::route::xray::{ServerProblem, Speech};
 use hp_domain::route::{
@@ -47,6 +48,7 @@ pub fn kind(card: &RouteCard, cx: &App) -> SharedString {
             Speech::Trojan => "Trojan".into(),
             Speech::Hysteria2 { .. } => "Hysteria2".into(),
         },
+        Way::Tor(_) => "Tor".into(),
         Way::Direct => i18n::text("proxies.none", cx),
     }
 }
@@ -58,7 +60,25 @@ pub fn address(card: &RouteCard, cx: &App) -> SharedString {
         Way::Chain { hops } => i18n::text_counted("proxies.hops", hops.len(), cx),
         Way::Tunnel(tunnel) => servers(tunnel).into(),
         Way::Xray(server) => server.address().into(),
+        Way::Tor(tor) => tor_country(tor, cx),
         Way::Direct => SharedString::default(),
+    }
+}
+
+/// Where it comes out of Tor.
+pub fn tor_country(tor: &Tor, cx: &App) -> SharedString {
+    match &tor.country {
+        Some(code) => country(code, cx),
+        None => i18n::text("proxies.tor.any", cx),
+    }
+}
+
+pub fn bridges(bridges: Bridges, cx: &App) -> SharedString {
+    match bridges {
+        Bridges::None => i18n::text("proxies.tor.no_bridges", cx),
+        Bridges::Obfs4 => i18n::text("proxies.tor.obfs4", cx),
+        Bridges::Snowflake => i18n::text("proxies.tor.snowflake", cx),
+        Bridges::Own => i18n::text("proxies.tor.own", cx),
     }
 }
 
@@ -176,6 +196,7 @@ pub fn net_problem(problem: NetProblem, cx: &App) -> SharedString {
         NetProblem::ProgramMissing => "program_missing",
         NetProblem::ProgramBlocked => "program_blocked",
         NetProblem::ProgramFailed => "program_failed",
+        NetProblem::TorSilent => "tor_silent",
         NetProblem::Unreachable
         | NetProblem::SiteRefused
         | NetProblem::SiteSilent

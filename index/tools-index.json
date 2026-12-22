@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "sequence": 1,
+  "sequence": 2,
   "components": [
     {
       "id": "xray",
@@ -21,6 +21,28 @@
           "executable_sha256": "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185",
           "unpacked_size": 46038876,
           "entries": 10
+        }
+      }
+    },
+    {
+      "id": "tor",
+      "name": "Tor",
+      "based_on": "",
+      "version": "16.0.4",
+      "browser_version": "",
+      "recommended": true,
+      "license": "BSD-3-Clause",
+      "source_url": "https://gitlab.torproject.org/tpo/core/tor",
+      "platforms": {
+        "windows-x64": {
+          "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-windows-x86_64-16.0.4.tar.gz",
+          "size": 23887396,
+          "sha256": "a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9",
+          "archive_root": "tor",
+          "executable": "tor.exe",
+          "executable_sha256": "67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43",
+          "unpacked_size": 78455157,
+          "entries": 19
         }
       }
     }

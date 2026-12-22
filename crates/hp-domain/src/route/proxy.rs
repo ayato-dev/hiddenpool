@@ -246,6 +246,8 @@ pub enum NetProblem {
     ProgramBlocked,
     #[error("the program that speaks to the server does not work")]
     ProgramFailed,
+    #[error("Tor does not get into its network")]
+    TorSilent,
 }
 
 impl NetProblem {

@@ -276,6 +276,46 @@ pub mod msgbox {
     }
 }
 
+/// See [`crate::os::system_proxy`].
+pub fn system_proxy() -> Result<Option<String>, PlatformError> {
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    let is_on = registry::read_number(registry::Hive::CurrentUser, KEY, "ProxyEnable")?;
+    if is_on.unwrap_or(0) == 0 {
+        return Ok(None);
+    }
+    registry::read_string(registry::Hive::CurrentUser, KEY, "ProxyServer")
+}
+
+/// See [`crate::os::for_old_programs`].
+pub fn for_old_programs(text: &str) -> Option<Vec<u8>> {
+    use ::windows::Win32::Globalization::{
+        CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
+    };
+    use ::windows::core::BOOL;
+
+    // SAFETY: takes nothing and only answers.
+    if text.is_ascii() || unsafe { GetACP() } == CP_UTF8 {
+        return Some(text.as_bytes().to_vec());
+    }
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    // Two bytes a letter are the most these alphabets take.
+    let mut narrow = vec![0; wide.len() * 2];
+    let mut has_strangers = BOOL(0);
+    // SAFETY: both buffers live until the call returns and their lengths come with them.
+    let length = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            &wide,
+            Some(&mut narrow),
+            ::windows::core::PCSTR::null(),
+            Some(&raw mut has_strangers),
+        )
+    };
+    narrow.truncate(usize::try_from(length).ok()?);
+    (length > 0 && !has_strangers.as_bool()).then_some(narrow)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

@@ -73,6 +73,7 @@ sha2 = "0.11.3"
 shadowsocks = { version = "1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
 socket2 = "0.6.7"
 strsim = "0.11.1"
+tar = { version = "0.4.47", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }

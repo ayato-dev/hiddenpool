@@ -1,0 +1,19 @@
+//! The way of a profile to the network: a `SOCKS5` entrance on this computer, the rules about
+//! destinations, and the proxies behind it.
+//!
+//! There is no second way out. A failure is told to the browser, never worked around: the only
+//! code that opens connections is behind [`Dialer`], and only [`Route`] holds one (03 §7).
+
+mod address;
+mod dial;
+mod entrance;
+mod policy;
+mod route;
+mod target;
+mod tls;
+
+pub use dial::{Dialer, System};
+pub use entrance::{Counts, Entrance, Limits};
+pub use policy::allows;
+pub use route::{BadHop, Route, Stream};
+pub use target::Target;

@@ -1,0 +1,243 @@
+//! A way out: straight, or through one proxy after another.
+
+mod datagrams;
+mod http;
+mod shadowsocks;
+mod socks4;
+mod socks5;
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+use hp_domain::proxy::{Hop, HopProblem, NetProblem, Protocol, ProxyProblem};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+
+pub(crate) use self::datagrams::{Datagrams, unpack};
+use self::shadowsocks::Cryptor;
+use crate::dial::{self, Dialer, Miss};
+use crate::tls::{self, NoTls, Trust};
+use crate::{Target, policy};
+
+/// How long the first proxy has to answer a connection.
+const SERVER_ANSWERS: Duration = Duration::from_secs(10);
+
+/// A connection, whatever is under it.
+pub type Stream = Box<dyn Duplex>;
+
+pub trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<S: AsyncRead + AsyncWrite + Send + Unpin> Duplex for S {}
+
+/// A proxy that can never work as it was written down.
+#[derive(Debug, thiserror::Error)]
+pub enum BadHop {
+    #[error("a way through proxies has at least one")]
+    None,
+    #[error(transparent)]
+    Written(#[from] ProxyProblem),
+    #[error("TLS cannot be used here: {0}")]
+    Tls(#[from] tokio_rustls::rustls::Error),
+}
+
+/// The way of a profile to the network.
+pub struct Route {
+    dialer: Arc<dyn Dialer>,
+    /// Empty for the straight way.
+    hops: Vec<Ready>,
+}
+
+impl fmt::Debug for Route {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Route")
+            .field("hops", &self.hops.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A proxy with everything prepared to speak to it.
+struct Ready {
+    hop: Hop,
+    server: Target,
+    kit: Kit,
+}
+
+enum Kit {
+    Http,
+    Https(TlsConnector),
+    Socks4,
+    Socks5,
+    Shadowsocks(Box<Cryptor>),
+}
+
+impl Route {
+    /// Straight to the site: the real address of this computer.
+    pub fn direct(dialer: Arc<dyn Dialer>) -> Self {
+        Self {
+            dialer,
+            hops: Vec::new(),
+        }
+    }
+
+    /// Through the proxies, the first one first.
+    pub fn through(hops: Vec<Hop>, dialer: Arc<dyn Dialer>) -> Result<Self, BadHop> {
+        if hops.is_empty() {
+            return Err(BadHop::None);
+        }
+        let hops = hops.into_iter().map(Ready::new).collect::<Result<_, _>>()?;
+        Ok(Self { dialer, hops })
+    }
+
+    /// Opens a connection to `target`.
+    pub async fn connect(&self, target: &Target) -> Result<Stream, HopProblem> {
+        let at = |hop| move |problem| HopProblem { hop, problem };
+        if !policy::allows(&target.host) {
+            return Err(at(0)(NetProblem::Forbidden));
+        }
+        let Some(first) = self.hops.first() else {
+            return match dial::reach(&*self.dialer, target, policy::allows_address).await {
+                Ok(stream) => Ok(Box::new(stream)),
+                Err(miss) => Err(at(0)(site_problem(miss))),
+            };
+        };
+        let mut stream = self.reach(first).await.map_err(at(0))?;
+        for (number, hop) in self.hops.iter().enumerate() {
+            let next = self
+                .hops
+                .get(number + 1)
+                .map_or(target, |next| &next.server);
+            stream = hop.pass(stream, next).await.map_err(at(number))?;
+        }
+        Ok(stream)
+    }
+
+    /// Whether datagrams may go this way at all. Whether the proxy lets them through shows
+    /// only a check.
+    pub fn carries_datagrams(&self) -> bool {
+        match self.hops.as_slice() {
+            [] => true,
+            [hop] => matches!(hop.kit, Kit::Socks5 | Kit::Shadowsocks(_)),
+            _ => false,
+        }
+    }
+
+    /// Opens a place to send datagrams from, one for every association.
+    pub(crate) async fn datagrams(&self) -> Result<Datagrams, HopProblem> {
+        let opened = match self.hops.as_slice() {
+            [] => Datagrams::direct(Arc::clone(&self.dialer)).await,
+            [hop] => match &hop.kit {
+                Kit::Socks5 => {
+                    let stream = self.reach(hop).await;
+                    match stream {
+                        Ok(stream) => Datagrams::socks5(&*self.dialer, hop, stream).await,
+                        Err(problem) => Err(problem),
+                    }
+                }
+                Kit::Shadowsocks(cryptor) => {
+                    Datagrams::shadowsocks(&*self.dialer, cryptor, &hop.server).await
+                }
+                _ => Err(NetProblem::NoNetwork),
+            },
+            _ => Err(NetProblem::NoNetwork),
+        };
+        opened.map_err(|problem| HopProblem { hop: 0, problem })
+    }
+
+    /// Connects to a proxy itself. Its address is the person's own, so any will do.
+    async fn reach(&self, hop: &Ready) -> Result<Stream, NetProblem> {
+        match timeout(
+            SERVER_ANSWERS,
+            dial::reach(&*self.dialer, &hop.server, |_| true),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => Ok(Box::new(stream)),
+            Ok(Err(miss)) => Err(server_problem(miss)),
+            Err(_) => Err(NetProblem::ServerSilent),
+        }
+    }
+}
+
+impl Ready {
+    fn new(hop: Hop) -> Result<Self, BadHop> {
+        let password = hop.password.expose();
+        hop.proxy.check(password)?;
+        let kit = match &hop.proxy.protocol {
+            Protocol::Http => Kit::Http,
+            Protocol::Https { insecure, .. } => {
+                let trust = if *insecure {
+                    Trust::Anything
+                } else {
+                    Trust::System
+                };
+                Kit::Https(tls::connector(trust)?)
+            }
+            Protocol::Socks4 => Kit::Socks4,
+            Protocol::Socks5 => Kit::Socks5,
+            Protocol::Shadowsocks { cipher } => {
+                Kit::Shadowsocks(Box::new(Cryptor::new(*cipher, password)?))
+            }
+        };
+        let server = Target {
+            host: hop.proxy.host.clone(),
+            port: hop.proxy.port.get(),
+        };
+        Ok(Self { hop, server, kit })
+    }
+
+    fn login(&self) -> (&str, &str) {
+        (&self.hop.proxy.login, self.hop.password.expose())
+    }
+
+    /// Asks the proxy at the other end of `stream` for a connection to `next`.
+    async fn pass(&self, mut stream: Stream, next: &Target) -> Result<Stream, NetProblem> {
+        match &self.kit {
+            Kit::Http => http::connect(stream, self.login(), next).await,
+            Kit::Https(connector) => {
+                let name = match &self.hop.proxy.protocol {
+                    Protocol::Https {
+                        server_name: Some(name),
+                        ..
+                    } => name,
+                    _ => &self.server.host,
+                };
+                let stream = tls::wrap(connector, name, stream)
+                    .await
+                    .map_err(|no| match no {
+                        NoTls::Certificate => NetProblem::Certificate,
+                        NoTls::Other => NetProblem::Tls,
+                    })?;
+                http::connect(Box::new(stream), self.login(), next).await
+            }
+            Kit::Socks4 => {
+                socks4::connect(&mut stream, &self.hop.proxy.login, next).await?;
+                Ok(stream)
+            }
+            Kit::Socks5 => {
+                socks5::connect(&mut stream, self.login(), next).await?;
+                Ok(stream)
+            }
+            Kit::Shadowsocks(cryptor) => Ok(cryptor.wrap(stream, next)),
+        }
+    }
+}
+
+fn site_problem(miss: Miss) -> NetProblem {
+    match miss {
+        Miss::NotFound => NetProblem::SiteNotFound,
+        Miss::Forbidden => NetProblem::Forbidden,
+        Miss::Refused => NetProblem::SiteRefused,
+        Miss::Silent => NetProblem::SiteSilent,
+        Miss::NoNetwork => NetProblem::NoNetwork,
+    }
+}
+
+fn server_problem(miss: Miss) -> NetProblem {
+    match miss {
+        Miss::NotFound | Miss::Forbidden => NetProblem::ServerNotFound,
+        Miss::Refused => NetProblem::ServerRefused,
+        Miss::Silent => NetProblem::ServerSilent,
+        Miss::NoNetwork => NetProblem::NoNetwork,
+    }
+}

@@ -1,0 +1,547 @@
+//! A small world on this computer: sites, proxies of every kind and a dialer that writes down
+//! every use of it. The proxies here are written apart from the code they test.
+
+#![allow(dead_code, reason = "every test file uses its own part")]
+#![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use hp_domain::Secret;
+use hp_domain::proxy::{Cipher, Hop, Protocol, Proxy};
+use hp_net::{Dialer, Entrance, Limits, Route};
+use shadowsocks::config::{ServerConfig, ServerType};
+use shadowsocks::context::Context;
+use shadowsocks::crypto::CipherKind;
+use shadowsocks::relay::socks5::Address;
+use shadowsocks::relay::tcprelay::ProxyServerStream;
+use shadowsocks::relay::udprelay::ProxySocket;
+use shadowsocks::relay::udprelay::proxy_socket::UdpSocketType;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Semaphore;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::ServerConfig as TlsConfig;
+use tokio_rustls::rustls::pki_types::PrivateKeyDer;
+
+pub const SITE: &str = "site.test";
+/// A public address that the dialer of a test leads to the site.
+pub const PUBLIC: IpAddr = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
+
+/// What names mean outside this computer, and what the proxies were asked for.
+#[derive(Debug, Clone, Default)]
+pub struct Outside {
+    names: Arc<Mutex<HashMap<String, SocketAddr>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Outside {
+    /// A world with one site that sends back whatever it gets.
+    pub async fn with_a_site() -> Self {
+        let outside = Self::default();
+        outside.names(SITE, echo().await);
+        outside
+    }
+
+    pub fn names(&self, name: &str, address: SocketAddr) {
+        self.names.lock().unwrap().insert(name.into(), address);
+    }
+
+    pub fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    pub fn find(&self, name: &str) -> Option<SocketAddr> {
+        self.asked.lock().unwrap().push(name.into());
+        self.names.lock().unwrap().get(name).copied()
+    }
+}
+
+/// A site for connections and datagrams on one port: it answers with what it hears.
+pub async fn echo() -> SocketAddr {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let datagrams = UdpSocket::bind(address).await.unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut from, mut to) = stream.split();
+                let _ = tokio::io::copy(&mut from, &mut to).await;
+                let _ = to.shutdown().await;
+            });
+        }
+    });
+    tokio::spawn(async move {
+        let mut buffer = vec![0; 65_536];
+        loop {
+            if let Ok((length, from)) = datagrams.recv_from(&mut buffer).await {
+                let _ = datagrams.send_to(&buffer[..length], from).await;
+            }
+        }
+    });
+    address
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Kind {
+    Http,
+    Https,
+    Socks4,
+    Socks5,
+    Shadowsocks(Cipher),
+}
+
+pub const KEY: &str = "AAECAwQFBgcICQoLDA0ODw==";
+
+/// A proxy on this computer. It lets in only with `login` and `password`, if there are any.
+pub async fn proxy(
+    outside: &Outside,
+    kind: Kind,
+    login: &'static str,
+    password: &'static str,
+) -> SocketAddr {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let outside = outside.clone();
+    if let Kind::Shadowsocks(cipher) = kind {
+        shadowsocks_server(listener, address, cipher, password, outside).await;
+        return address;
+    }
+    let acceptor = matches!(kind, Kind::Https).then(own_certificate);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (outside, acceptor) = (outside.clone(), acceptor.clone());
+            tokio::spawn(async move {
+                match (kind, acceptor) {
+                    (_, Some(acceptor)) => {
+                        if let Ok(stream) = acceptor.accept(stream).await {
+                            http(stream, login, password, &outside).await;
+                        }
+                    }
+                    (Kind::Socks4, _) => socks4(stream, login, &outside).await,
+                    (Kind::Socks5, _) => socks5(stream, login, password, &outside).await,
+                    _ => http(stream, login, password, &outside).await,
+                }
+            });
+        }
+    });
+    address
+}
+
+fn own_certificate() -> TlsAcceptor {
+    let made = rcgen::generate_simple_self_signed(["proxy.test".to_owned()]).unwrap();
+    let key = PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+    let config = TlsConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .unwrap();
+    TlsAcceptor::from(Arc::new(config))
+}
+
+async fn http(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    login: &str,
+    password: &str,
+    outside: &Outside,
+) {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let Ok(byte) = stream.read_u8().await else {
+            return;
+        };
+        head.push(byte);
+    }
+    let head = String::from_utf8(head).unwrap();
+    let pair = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Proxy-Authorization: Basic "));
+    let sent = pair.map(|pair| {
+        use base64::Engine as _;
+        let pair = base64::engine::general_purpose::STANDARD
+            .decode(pair)
+            .unwrap();
+        String::from_utf8(pair).unwrap()
+    });
+    if !login.is_empty() && sent != Some(format!("{login}:{password}")) {
+        let _ = stream
+            .write_all(b"HTTP/1.1 407 Who are you\r\nContent-Length: 0\r\n\r\n")
+            .await;
+        return;
+    }
+    let target = head
+        .strip_prefix("CONNECT ")
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    let (name, _) = target.rsplit_once(':').unwrap();
+    match outside.find(name) {
+        Some(address) => {
+            let mut site = TcpStream::connect(address).await.unwrap();
+            let answer = b"HTTP/1.1 200 Connection established\r\nX-Proxy: test\r\n\r\n";
+            stream.write_all(answer).await.unwrap();
+            let _ = copy_bidirectional(&mut stream, &mut site).await;
+        }
+        None => {
+            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+        }
+    }
+}
+
+async fn socks4(mut stream: TcpStream, login: &str, outside: &Outside) {
+    let mut head = [0; 8];
+    if stream.read_exact(&mut head).await.is_err() || head[..2] != [4, 1] {
+        return;
+    }
+    let mut text = async || {
+        let mut text = Vec::new();
+        while let Ok(byte @ 1..) = stream.read_u8().await {
+            text.push(byte);
+        }
+        String::from_utf8(text).unwrap()
+    };
+    let sent = text().await;
+    let name = if head[4..7] == [0, 0, 0] {
+        text().await
+    } else {
+        Ipv4Addr::new(head[4], head[5], head[6], head[7]).to_string()
+    };
+    if sent != login {
+        let _ = stream.write_all(&[0, 93, 0, 0, 0, 0, 0, 0]).await;
+        return;
+    }
+    match outside.find(&name) {
+        Some(address) => {
+            let mut site = TcpStream::connect(address).await.unwrap();
+            stream.write_all(&[0, 90, 0, 0, 0, 0, 0, 0]).await.unwrap();
+            let _ = copy_bidirectional(&mut stream, &mut site).await;
+        }
+        None => {
+            let _ = stream.write_all(&[0, 91, 0, 0, 0, 0, 0, 0]).await;
+        }
+    }
+}
+
+async fn socks5(mut stream: TcpStream, login: &str, password: &str, outside: &Outside) {
+    if stream.read_u8().await.ok() != Some(5) {
+        let _ = stream.write_all(&[5, 0xff]).await;
+        // A connection closed with something unread in it loses the answer as well.
+        let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+        return;
+    }
+    let mut methods = vec![0; stream.read_u8().await.unwrap().into()];
+    stream.read_exact(&mut methods).await.unwrap();
+    if login.is_empty() {
+        stream.write_all(&[5, 0]).await.unwrap();
+    } else if methods.contains(&2) {
+        stream.write_all(&[5, 2]).await.unwrap();
+        assert_eq!(stream.read_u8().await.unwrap(), 1);
+        let mut field = async || {
+            let mut field = vec![0; stream.read_u8().await.unwrap().into()];
+            stream.read_exact(&mut field).await.unwrap();
+            String::from_utf8(field).unwrap()
+        };
+        let sent = (field().await, field().await);
+        let good = sent == (login.into(), password.into());
+        stream.write_all(&[1, u8::from(!good)]).await.unwrap();
+        if !good {
+            return;
+        }
+    } else {
+        let _ = stream.write_all(&[5, 0xff]).await;
+        return;
+    }
+    let mut head = [0; 3];
+    stream.read_exact(&mut head).await.unwrap();
+    let Address::DomainNameAddress(name, _) = read_address(&mut stream).await else {
+        assert_eq!(head[1], 3, "only names are asked for");
+        return relay(stream, outside).await;
+    };
+    match outside.find(&name) {
+        Some(address) => {
+            let mut site = TcpStream::connect(address).await.unwrap();
+            stream
+                .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
+            let _ = copy_bidirectional(&mut stream, &mut site).await;
+        }
+        None => {
+            let _ = stream.write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+        }
+    }
+}
+
+async fn read_address(stream: &mut TcpStream) -> Address {
+    Address::read_from(stream).await.unwrap()
+}
+
+/// Datagrams of `SOCKS5`. The address in the answer is zeros, as many servers do.
+async fn relay(mut stream: TcpStream, outside: &Outside) {
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let way_out = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let [high, low] = socket.local_addr().unwrap().port().to_be_bytes();
+    stream
+        .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, high, low])
+        .await
+        .unwrap();
+    let mut client = None;
+    let (mut out, mut back) = (vec![0; 65_536], vec![0; 65_536]);
+    loop {
+        tokio::select! {
+            _ = stream.read_u8() => return,
+            Ok((length, from)) = socket.recv_from(&mut out) => {
+                client = Some(from);
+                assert_eq!(out[..4], [0, 0, 0, 3], "only names are sent");
+                let name_end = 5 + usize::from(out[4]);
+                let name = String::from_utf8(out[5..name_end].to_vec()).unwrap();
+                if let Some(address) = outside.find(&name) {
+                    way_out.send_to(&out[name_end + 2..length], address).await.unwrap();
+                }
+            }
+            Ok((length, _)) = way_out.recv_from(&mut back) => {
+                let mut packet = vec![0, 0, 0, 1, 93, 184, 216, 34, 0, 80];
+                packet.extend(&back[..length]);
+                socket.send_to(&packet, client.unwrap()).await.unwrap();
+            }
+        }
+    }
+}
+
+async fn shadowsocks_server(
+    listener: TcpListener,
+    address: SocketAddr,
+    cipher: Cipher,
+    password: &str,
+    outside: Outside,
+) {
+    let kind: CipherKind = cipher.name().parse().unwrap();
+    let config = ServerConfig::new(address, password, kind).unwrap();
+    let context = Context::new_shared(ServerType::Server);
+    let socket = UdpSocket::bind(address).await.unwrap();
+    let socket: shadowsocks::net::UdpSocket = socket.into();
+    let socket = ProxySocket::from_socket(UdpSocketType::Server, context.clone(), &config, socket);
+    let world = outside.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let outside = world.clone();
+            let (context, key) = (context.clone(), config.key().to_vec());
+            tokio::spawn(async move {
+                let mut stream = ProxyServerStream::from_stream(context, stream, kind, &key);
+                let Ok(Address::DomainNameAddress(name, _)) = stream.handshake().await else {
+                    return;
+                };
+                let Some(address) = outside.find(&name) else {
+                    return;
+                };
+                let mut site = TcpStream::connect(address).await.unwrap();
+                let _ = copy_bidirectional(&mut stream, &mut site).await;
+            });
+        }
+    });
+    tokio::spawn(async move {
+        let mut buffer = vec![0; 65_536];
+        let (mut answers, mut heard) = (0, std::collections::HashSet::new());
+        loop {
+            let Ok((length, from, to, _, control)) = socket.recv_from_with_ctrl(&mut buffer).await
+            else {
+                continue;
+            };
+            if let Some(control) = &control {
+                let fresh = heard.insert((control.client_session_id, control.packet_id));
+                assert!(
+                    fresh && control.client_session_id != 0,
+                    "a packet looks like a replay"
+                );
+            }
+            let Address::DomainNameAddress(name, _) = to else {
+                continue;
+            };
+            let Some(address) = outside.find(&name) else {
+                continue;
+            };
+            let way_out = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            way_out.send_to(&buffer[..length], address).await.unwrap();
+            let (length, _) = way_out.recv_from(&mut buffer).await.unwrap();
+            let site = Address::SocketAddress((PUBLIC, 80).into());
+            // The library leaves the sessions of 2022 to its user: a server sees the same
+            // number for a whole association and answers with it.
+            let mut answer = control.unwrap_or_default();
+            answers += 1;
+            (answer.server_session_id, answer.packet_id) = (7, answers);
+            socket
+                .send_to_with_ctrl(from, &site, &answer, &buffer[..length])
+                .await
+                .unwrap();
+        }
+    });
+}
+
+/// The network of this computer as a test arranges it. Writes down every lookup and every
+/// connection.
+#[derive(Debug, Clone, Default)]
+pub struct Spy {
+    names: Arc<Mutex<HashMap<String, Vec<IpAddr>>>>,
+    /// Where connections to an address of the outside really go.
+    leads: Arc<Mutex<HashMap<IpAddr, SocketAddr>>>,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Spy {
+    pub fn names(&self, name: &str, addresses: &[IpAddr]) {
+        self.names
+            .lock()
+            .unwrap()
+            .insert(name.into(), addresses.to_vec());
+    }
+
+    pub fn leads(&self, address: IpAddr, to: SocketAddr) {
+        self.leads.lock().unwrap().insert(address, to);
+    }
+
+    /// What happened since the last question.
+    pub fn seen(&self) -> Vec<String> {
+        std::mem::take(&mut self.seen.lock().unwrap())
+    }
+
+    fn note(&self, text: String) {
+        self.seen.lock().unwrap().push(text);
+    }
+}
+
+impl Dialer for Spy {
+    fn lookup<'a>(&'a self, name: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
+        self.note(format!("lookup {name}"));
+        let found = self.names.lock().unwrap().get(name).cloned();
+        Box::pin(async move { found.ok_or_else(|| io::ErrorKind::NotFound.into()) })
+    }
+
+    fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<TcpStream>> {
+        self.note(format!("connect {to}"));
+        let to = self
+            .leads
+            .lock()
+            .unwrap()
+            .get(&to.ip())
+            .copied()
+            .unwrap_or(to);
+        assert!(to.ip().is_loopback(), "a test went to the internet: {to}");
+        Box::pin(TcpStream::connect(to))
+    }
+
+    fn datagrams(&self, to: IpAddr) -> BoxFuture<'_, io::Result<UdpSocket>> {
+        self.note(format!("datagrams {to}"));
+        Box::pin(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
+    }
+}
+
+/// The proxy at `address` as a person would write it down.
+pub fn hop(kind: Kind, address: SocketAddr, login: &str, password: &str) -> Hop {
+    named_hop(
+        kind,
+        &address.ip().to_string(),
+        address.port(),
+        login,
+        password,
+    )
+}
+
+pub fn named_hop(kind: Kind, host: &str, port: u16, login: &str, password: &str) -> Hop {
+    let protocol = match kind {
+        Kind::Http => Protocol::Http,
+        Kind::Https => Protocol::Https {
+            server_name: None,
+            insecure: true,
+        },
+        Kind::Socks4 => Protocol::Socks4,
+        Kind::Socks5 => Protocol::Socks5,
+        Kind::Shadowsocks(cipher) => Protocol::Shadowsocks { cipher },
+    };
+    let proxy = Proxy {
+        protocol,
+        host: host.parse().unwrap(),
+        port: NonZeroU16::new(port).unwrap(),
+        login: login.into(),
+    };
+    Hop {
+        proxy,
+        password: Secret::new(password.into()),
+    }
+}
+
+pub fn through(spy: &Spy, hops: Vec<Hop>) -> Arc<Route> {
+    Arc::new(Route::through(hops, Arc::new(spy.clone())).unwrap())
+}
+
+pub fn entrance(route: &Arc<Route>) -> Entrance {
+    entrance_with(route, limits())
+}
+
+pub fn limits() -> Limits {
+    Limits::new(Arc::new(Semaphore::new(Limits::CONNECTIONS_EVERYWHERE)))
+}
+
+pub fn entrance_with(route: &Arc<Route>, limits: Limits) -> Entrance {
+    let listener = hp_platform::net::listen_on_loopback(0).unwrap();
+    Entrance::open(listener, Arc::clone(route), true, limits).unwrap()
+}
+
+/// A browser at the door: says hello, asks for `name` and gets a connection or the code of
+/// the refusal.
+pub async fn browse(entrance: &Entrance, name: &str, port: u16) -> Result<TcpStream, u8> {
+    let mut request = vec![5, 1, 0];
+    match name.parse::<IpAddr>() {
+        Ok(IpAddr::V4(address)) => {
+            request.push(1);
+            request.extend(address.octets());
+        }
+        Ok(IpAddr::V6(address)) => {
+            request.push(4);
+            request.extend(address.octets());
+        }
+        Err(_) => {
+            request.extend([3, u8::try_from(name.len()).unwrap()]);
+            request.extend(name.as_bytes());
+        }
+    }
+    request.extend(port.to_be_bytes());
+    ask(entrance.port(), &request)
+        .await
+        .map(|(stream, _)| stream)
+}
+
+/// Sends a request after the greeting. Returns the connection and the port in the answer.
+pub async fn ask(port: u16, request: &[u8]) -> Result<(TcpStream, u16), u8> {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    stream.write_all(&[5, 1, 0]).await.unwrap();
+    let mut hello = [0; 2];
+    stream.read_exact(&mut hello).await.unwrap();
+    assert_eq!(hello, [5, 0]);
+    stream.write_all(request).await.unwrap();
+    let mut answer = [0; 10];
+    stream.read_exact(&mut answer).await.unwrap();
+    assert_eq!((answer[0], answer[2], answer[3]), (5, 0, 1));
+    let bound = u16::from_be_bytes([answer[8], answer[9]]);
+    if answer[1] == 0 {
+        Ok((stream, bound))
+    } else {
+        Err(answer[1])
+    }
+}
+
+/// Says `text` and expects to hear it back.
+pub async fn talk(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), text: &[u8]) {
+    stream.write_all(text).await.unwrap();
+    let mut heard = vec![0; text.len()];
+    stream.read_exact(&mut heard).await.unwrap();
+    assert_eq!(heard, text);
+}

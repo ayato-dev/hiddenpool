@@ -4,6 +4,7 @@
 pub mod autostart;
 mod error;
 pub mod instance;
+pub mod net;
 pub mod os;
 pub mod paths;
 #[cfg(windows)]

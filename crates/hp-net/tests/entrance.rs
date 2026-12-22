@@ -1,0 +1,331 @@
+//! The entrance itself: whom it lets in, where it lets go, what it counts.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a broken helper must fail its test"
+)]
+
+mod world;
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use hp_domain::proxy::Cipher;
+use hp_net::{Counts, Entrance, Route};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::time::timeout;
+
+use world::{
+    KEY, Kind, Outside, PUBLIC, SITE, Spy, ask, browse, echo, entrance, entrance_with, hop, limits,
+    proxy, talk, through,
+};
+
+const SHORT: Duration = Duration::from_millis(200);
+
+/// K11: this computer and the home network are closed, whatever the way and the spelling.
+#[tokio::test]
+async fn a_page_cannot_reach_this_computer_or_its_neighbours() {
+    let outside = Outside::with_a_site().await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let spy = Spy::default();
+    let direct = Arc::new(Route::direct(Arc::new(spy.clone())));
+    let proxied = through(&spy, vec![hop(Kind::Socks5, server, "", "")]);
+    for route in [direct, proxied] {
+        let entrance = entrance(&route);
+        for name in [
+            "127.0.0.1",
+            "localhost",
+            "LocalHost.",
+            "a.localhost",
+            "2130706433",
+            "0x7f.1",
+            "192.168.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "::1",
+            "::ffff:127.0.0.1",
+            "router.local",
+            "abcdef.onion",
+        ] {
+            assert_eq!(
+                browse(&entrance, name, server.port()).await.unwrap_err(),
+                2,
+                "{name}"
+            );
+        }
+    }
+    assert_eq!(spy.seen(), Vec::<String>::new());
+    assert_eq!(outside.asked(), Vec::<String>::new());
+}
+
+/// A public name that leads home is as closed as the address itself.
+#[tokio::test]
+async fn a_name_that_leads_home_is_closed_on_the_straight_way() {
+    let home = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
+    let spy = Spy::default();
+    spy.names("rebind.test", &[Ipv4Addr::LOCALHOST.into(), home]);
+    spy.names("mixed.test", &[home, PUBLIC]);
+    spy.leads(PUBLIC, echo().await);
+    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+
+    assert_eq!(browse(&entrance, "rebind.test", 80).await.unwrap_err(), 2);
+    assert_eq!(spy.seen(), ["lookup rebind.test"]);
+    talk(
+        &mut browse(&entrance, "mixed.test", 80).await.unwrap(),
+        b"hello",
+    )
+    .await;
+    assert_eq!(
+        spy.seen(),
+        ["lookup mixed.test", "connect 93.184.216.34:80"]
+    );
+    assert_eq!(browse(&entrance, "nowhere.test", 80).await.unwrap_err(), 4);
+}
+
+#[tokio::test]
+async fn a_slow_address_does_not_keep_the_next_one_waiting() {
+    // Nobody answers at the first address: the system keeps it full.
+    let full = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let slow = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 35));
+    let spy = Spy::default();
+    spy.names("two.test", &[slow, PUBLIC]);
+    let closed = full.local_addr().unwrap();
+    drop(full);
+    spy.leads(slow, closed);
+    spy.leads(PUBLIC, echo().await);
+    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    talk(
+        &mut browse(&entrance, "two.test", 80).await.unwrap(),
+        b"hello",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn whoever_does_not_speak_socks_learns_nothing() {
+    let entrance = entrance(&Arc::new(Route::direct(Arc::new(Spy::default()))));
+    for words in [
+        &b"GET / HTTP/1.1\r\n\r\n"[..],
+        b"CONNECT a:1 HTTP/1.1\r\n\r\n",
+        b"\x04\x01",
+        b"\x16\x03\x01",
+    ] {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, entrance.port()))
+            .await
+            .unwrap();
+        stream.write_all(words).await.unwrap();
+        let mut answer = Vec::new();
+        let _ = timeout(Duration::from_secs(5), stream.read_to_end(&mut answer))
+            .await
+            .unwrap();
+        assert_eq!(answer, b"", "{words:?}");
+    }
+    // Only a password is offered: nobody here takes one.
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, entrance.port()))
+        .await
+        .unwrap();
+    stream.write_all(&[5, 1, 2]).await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    assert_eq!(answer, [5, 0xff]);
+}
+
+#[tokio::test]
+async fn a_strange_request_gets_its_own_code() {
+    let entrance = entrance(&Arc::new(Route::direct(Arc::new(Spy::default()))));
+    for (request, code) in [
+        (&[5, 2, 0, 1, 1, 1, 1, 1, 0, 80][..], 7),
+        (&[5, 1, 0, 9], 8),
+        (&[5, 1, 0, 1, 1, 1, 1, 1, 0, 0], 1),
+        (&[5, 1, 0, 3, 3, b'a', b' ', b'b', 0, 80], 1),
+    ] {
+        assert_eq!(
+            ask(entrance.port(), request).await.unwrap_err(),
+            code,
+            "{request:?}"
+        );
+    }
+}
+
+struct Radio {
+    /// The association lives as long as this connection.
+    control: TcpStream,
+    socket: UdpSocket,
+}
+
+impl Radio {
+    async fn open(entrance: &Entrance) -> Result<Self, u8> {
+        let request = [5, 3, 0, 1, 0, 0, 0, 0, 0, 0];
+        let (control, port) = ask(entrance.port(), &request).await?;
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        socket.connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+        Ok(Self { control, socket })
+    }
+
+    async fn send(&self, name: &str, text: &[u8]) {
+        let mut packet = vec![0, 0, 0, 3, u8::try_from(name.len()).unwrap()];
+        packet.extend(name.as_bytes());
+        packet.extend([0, 80]);
+        packet.extend(text);
+        self.socket.send(&packet).await.unwrap();
+    }
+
+    async fn hear(&self) -> Option<Vec<u8>> {
+        let mut packet = vec![0; 65_536];
+        let length = timeout(SHORT, self.socket.recv(&mut packet))
+            .await
+            .ok()?
+            .ok()?;
+        assert_eq!(packet[..4], [0, 0, 0, 1]);
+        Some(packet[10..length].to_vec())
+    }
+}
+
+#[tokio::test]
+async fn datagrams_go_through_the_proxies_that_carry_them() {
+    let outside = Outside::with_a_site().await;
+    for (kind, login, password) in [
+        (Kind::Socks5, "alice", "secret"),
+        (Kind::Shadowsocks(Cipher::Aes128Gcm), "", "secret"),
+        (Kind::Shadowsocks(Cipher::Blake3Aes128Gcm), "", KEY),
+    ] {
+        let server = proxy(&outside, kind, login, password).await;
+        let spy = Spy::default();
+        let entrance = entrance(&through(&spy, vec![hop(kind, server, login, password)]));
+        let radio = Radio::open(&entrance).await.unwrap();
+        for text in [&b"one"[..], b"two", &[7; 1200]] {
+            radio.send(SITE, text).await;
+            assert_eq!(radio.hear().await.as_deref(), Some(text), "{kind:?}");
+        }
+        assert_eq!(outside.asked(), [SITE; 3], "{kind:?}");
+
+        // Closed places stay closed, and nobody else may use the association.
+        radio.send("localhost", b"no").await;
+        let mut stranger = Radio::open(&entrance).await.unwrap();
+        stranger
+            .socket
+            .connect(radio.socket.peer_addr().unwrap())
+            .await
+            .unwrap();
+        stranger.send(SITE, b"mine").await;
+        assert_eq!(radio.hear().await, None, "{kind:?}");
+        assert_eq!(stranger.hear().await, None, "{kind:?}");
+        assert_eq!(outside.asked(), Vec::<String>::new(), "{kind:?}");
+        assert!(
+            !spy.seen().iter().any(|seen| seen.starts_with("lookup")),
+            "{kind:?}"
+        );
+
+        assert_eq!(entrance.counts().associations, 2, "{kind:?}");
+        assert_eq!(
+            (entrance.counts().up, entrance.counts().down),
+            (1206, 1206),
+            "{kind:?}"
+        );
+        stranger.control.shutdown().await.unwrap();
+        drop(radio);
+        settle(|| entrance.counts().associations == 0).await;
+    }
+}
+
+/// K7: a way without datagrams says so, and nothing leaves.
+#[tokio::test]
+async fn datagrams_are_refused_where_they_cannot_go() {
+    let outside = Outside::with_a_site().await;
+    let socks = proxy(&outside, Kind::Socks5, "", "").await;
+    let http = proxy(&outside, Kind::Http, "", "").await;
+    let spy = Spy::default();
+    for hops in [
+        vec![hop(Kind::Http, http, "", "")],
+        vec![hop(Kind::Socks4, http, "", "")],
+        vec![
+            hop(Kind::Socks5, socks, "", ""),
+            hop(Kind::Socks5, socks, "", ""),
+        ],
+    ] {
+        assert_eq!(
+            Radio::open(&entrance(&through(&spy, hops))).await.err(),
+            Some(7)
+        );
+    }
+    // The proxy could, but the check saw no answer.
+    let route = through(&spy, vec![hop(Kind::Socks5, socks, "", "")]);
+    let listener = hp_platform::net::listen_on_loopback(0).unwrap();
+    let unchecked = Entrance::open(listener, route, false, limits()).unwrap();
+    assert_eq!(Radio::open(&unchecked).await.err(), Some(7));
+    assert_eq!(spy.seen(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn two_profiles_on_one_way_do_not_mix() {
+    let outside = Outside::with_a_site().await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
+    let (first, second) = (entrance(&route), entrance(&route));
+    assert_ne!(first.port(), second.port());
+    let mut one = browse(&first, SITE, 80).await.unwrap();
+    let mut two = browse(&second, SITE, 80).await.unwrap();
+    talk(&mut one, b"hello").await;
+    let counts = Counts {
+        up: 5,
+        down: 5,
+        connections: 1,
+        ..Counts::default()
+    };
+    assert_eq!(first.counts(), counts);
+    assert_eq!(
+        second.counts(),
+        Counts {
+            connections: 1,
+            ..Counts::default()
+        }
+    );
+
+    let port = first.port();
+    drop(first);
+    assert!(matches!(
+        timeout(SHORT, one.read(&mut [0])).await.unwrap(),
+        Ok(0) | Err(_)
+    ));
+    talk(&mut two, b"still here").await;
+    settle(|| hp_platform::net::listen_on_loopback(port).is_ok()).await;
+}
+
+#[tokio::test]
+async fn an_entrance_holds_only_so_much() {
+    let outside = Outside::with_a_site().await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
+    let mut limits = limits();
+    (limits.connections, limits.associations) = (2, 1);
+    let entrance = entrance_with(&route, limits);
+    let held = [
+        browse(&entrance, SITE, 80).await,
+        browse(&entrance, SITE, 80).await,
+    ];
+    assert_eq!(browse(&entrance, SITE, 80).await.unwrap_err(), 1);
+    let radio = Radio::open(&entrance).await.unwrap();
+    assert_eq!(Radio::open(&entrance).await.err(), Some(1));
+    assert_eq!(entrance.counts().turned_away, 2);
+
+    drop((held, radio));
+    settle(|| entrance.counts().connections == 0).await;
+    talk(
+        &mut browse(&entrance, SITE, 80).await.unwrap(),
+        b"room again",
+    )
+    .await;
+}
+
+async fn settle(done: impl Fn() -> bool) {
+    timeout(Duration::from_secs(5), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("it did not settle");
+}

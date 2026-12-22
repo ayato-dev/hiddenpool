@@ -13,16 +13,37 @@ use std::time::Duration;
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::EngineId;
-use hp_engines::{EngineIndex, Packages, PackagesError};
+use hp_engines::{EngineIndex, Line, Opening, Packages, PackagesError, WayOut};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use zip::write::SimpleFileOptions;
 
 const VERSION: &str = "1.0";
 const ENGINE: EngineId = EngineId::CAMOUCAT;
+
+/// No proxy in between.
+#[derive(Default)]
+struct Straight {
+    left: Mutex<CancellationToken>,
+}
+
+impl Straight {
+    /// The person chooses another way.
+    fn leave(&self) {
+        std::mem::take(&mut *self.left.lock().unwrap()).cancel();
+    }
+}
+
+impl WayOut for Straight {
+    fn open(&self) -> Opening<'_> {
+        let left = self.left.lock().unwrap().clone();
+        Box::pin(async { Line::straight(left) })
+    }
+}
 
 fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -134,6 +155,7 @@ struct Shop {
     packages: Packages,
     dir: TempDir,
     told: Arc<AtomicUsize>,
+    way: Arc<Straight>,
 }
 
 /// What the list of versions claims about the archive.
@@ -175,19 +197,21 @@ fn index(url: &str, size: usize, claims: &Claims) -> EngineIndex {
 fn shop_in(dir: TempDir, index: EngineIndex) -> Shop {
     let told = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&told);
+    let way = Arc::new(Straight::default());
     let packages = Packages::new(
         index,
         dir.path().join("engines"),
         dir.path().join("downloads"),
+        way.clone(),
         move || {
             count.fetch_add(1, Ordering::SeqCst);
         },
-    )
-    .unwrap();
+    );
     Shop {
         packages,
         dir,
         told,
+        way,
     }
 }
 
@@ -285,6 +309,19 @@ async fn a_server_that_cannot_continue_sends_everything_again() {
     let moods = vec![Mood::BreaksOffAfter(70_000), Mood::IgnoresRanges];
     let (shop, _server) = open(good_archive(), moods).await;
     assert_eq!(shop.install().await, EngineState::Installed);
+}
+
+#[tokio::test]
+async fn a_new_way_out_takes_over_what_is_being_loaded() {
+    let moods = vec![Mood::FallsSilentAfter(80_000)];
+    let (shop, server) = open(good_archive(), moods).await;
+    shop.packages.install(&ENGINE, VERSION).unwrap();
+    shop.until(|state| matches!(state, EngineState::Downloading { done } if done >= 80_000))
+        .await;
+    shop.way.leave();
+    let done = shop.until(|state| !state.is_busy()).await;
+    assert_eq!(done, EngineState::Installed);
+    assert_eq!(*server.asked_from.lock().unwrap(), [0, 80_000]);
 }
 
 #[tokio::test]

@@ -32,12 +32,19 @@ actions!(
         TrashProfile,
         UndoChange,
         ChooseAll,
+        NewProxy,
+        CheckProxies,
+        RenameProxy,
+        DeleteProxies,
     ]
 );
 
 /// The context of the profiles page and that of the list on it.
 pub const PROFILES: &str = "Profiles";
 pub const PROFILE_LIST: &str = "ProfileList";
+/// The same for the proxies.
+pub const PROXIES: &str = "Proxies";
+pub const PROXY_LIST: &str = "ProxyList";
 
 pub struct Shortcut {
     /// Where the keys work; `None` is anywhere.
@@ -87,12 +94,26 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!("ctrl-shift-c", "profiles.copy_id", CopyProfileId in PROFILE_LIST),
     shortcut!("delete", "profiles.trash", TrashProfile in PROFILE_LIST),
     shortcut!("ctrl-a", "profiles.choose_all", ChooseAll in PROFILE_LIST),
+    shortcut!("ctrl-n", "proxies.add", NewProxy in PROXIES),
+    shortcut!("ctrl-r", "proxies.check", CheckProxies in PROXY_LIST),
+    shortcut!("f2", "proxies.open", RenameProxy in PROXY_LIST),
+    shortcut!("delete", "proxies.delete", DeleteProxies in PROXY_LIST),
+    shortcut!("ctrl-a", "proxies.choose_all", ChooseAll in PROXY_LIST),
 ];
 
 impl Shortcut {
     /// Whether these keys do the same as `action`.
     pub fn runs(&self, action: &dyn Action) -> bool {
         (self.action)().partial_eq(action)
+    }
+
+    /// Whether these keys do anything on the page of `section`.
+    pub fn works_in(&self, section: Section) -> bool {
+        match self.context {
+            None => true,
+            Some(PROFILES | PROFILE_LIST) => section == Section::Profiles,
+            Some(_) => section == Section::Routes,
+        }
     }
 
     /// The keys as people write them: `Ctrl+,`.
@@ -171,8 +192,16 @@ mod tests {
 
     #[test]
     fn no_two_shortcuts_share_keys() {
-        let keys: HashSet<_> = SHORTCUTS.iter().map(|shortcut| shortcut.keys).collect();
-        assert_eq!(keys.len(), SHORTCUTS.len());
+        for section in Section::ALL {
+            let here = SHORTCUTS
+                .iter()
+                .filter(|shortcut| shortcut.works_in(section));
+            let mut seen = HashSet::new();
+            assert!(
+                here.into_iter().all(|shortcut| seen.insert(shortcut.keys)),
+                "{section:?}"
+            );
+        }
     }
 
     #[test]

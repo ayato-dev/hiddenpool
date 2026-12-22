@@ -63,7 +63,8 @@ pub fn show_and(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) + 'static)
     .detach();
 }
 
-/// Runs `act` on the window if it is open.
+/// Runs `act` on the window if it is open. Does nothing while the window itself is busy with
+/// an event: from there, defer the call.
 pub fn with_window<T>(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) -> T) -> Option<T> {
     let Some(&Presence::Open(handle)) = cx.try_global::<Presence>() else {
         return None;

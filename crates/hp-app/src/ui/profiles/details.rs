@@ -22,7 +22,8 @@ use super::entries::is;
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
-use super::{browser, entries, explain_text, label_color};
+use super::{browser, entries, explain_text, gate, label_color};
+use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, format, i18n, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,7 +242,7 @@ impl Details {
         let id = self.id;
         let button = opening::button(session);
         let look = match button.press {
-            Press::Open | Press::GetBrowser => ActionLook::Main,
+            Press::Open | Press::Decide | Press::GetBrowser => ActionLook::Main,
             Press::Close | Press::End => ActionLook::Quiet,
         };
         div()
@@ -331,6 +332,26 @@ impl Details {
         )
     }
 
+    /// The proxy of the profile. A press opens the list of all.
+    fn proxy_cell(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
+        let (id, current) = (card.id, card.route_id);
+        proxies::cell("profile-proxy", current, cx, move |window, cx| {
+            pick::open(Some(current), gate::give(vec![id]), window, cx);
+        })
+    }
+
+    /// What has gone through the proxy since the profile was opened.
+    fn traffic(&self, cx: &App) -> Option<impl IntoElement> {
+        let network = self.store.read(cx).lists().network(self.id)?;
+        let (down, up) = (
+            i18n::file_size(network.down, cx),
+            i18n::file_size(network.up, cx),
+        );
+        let text = i18n::locale(cx).fill("proxies.traffic_of", &[("down", &*down), ("up", &*up)]);
+        let row = FormRow::new(i18n::text("proxies.traffic", cx));
+        Some(row.child(Value::new(SharedString::from(text))))
+    }
+
     fn stage_cell(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let stage = card
@@ -357,7 +378,7 @@ impl Details {
 }
 
 /// The value a [`MenuCell`] shows.
-pub(super) fn chosen(name: SharedString, color: Option<gpui_kit::Hsla>) -> impl IntoElement {
+pub fn chosen(name: SharedString, color: Option<gpui_kit::Hsla>) -> impl IntoElement {
     div()
         .flex()
         .min_w_0()
@@ -399,7 +420,8 @@ impl Render for Details {
             return div().into_any_element();
         };
         let session = self.store.read(cx).lists().session(self.id).cloned();
-        let trouble = opening::trouble(session.as_ref(), cx);
+        let network = self.store.read(cx).lists().network(self.id).cloned();
+        let trouble = opening::trouble(session.as_ref(), network.as_ref(), cx);
         let fields = div()
             .id("profile-details")
             .flex()
@@ -438,6 +460,8 @@ impl Render for Details {
             .child(
                 FormRow::new(i18n::text("profiles.browser", cx)).child(Value::new(browser(&card))),
             )
+            .child(FormRow::new(i18n::text("proxies.one", cx)).child(Self::proxy_cell(&card, cx)))
+            .children(self.traffic(cx))
             .child(self.fingerprint.clone())
             .child(
                 FormRow::new(i18n::text("profiles.created", cx))

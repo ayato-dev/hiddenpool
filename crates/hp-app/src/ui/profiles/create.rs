@@ -11,7 +11,7 @@ use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
 use hp_domain::profile::{
     EngineId, LaunchMode, LaunchOptions, Note, ProfileKind, ProfileName, Tag, numbered_names,
 };
-use hp_domain::{GroupId, ProfileId, StageId};
+use hp_domain::{GroupId, ProfileId, RouteId, StageId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormRow, TextField};
@@ -22,6 +22,7 @@ use super::details::{chosen, parse_tags};
 use super::entries::is;
 use super::store::ProfilesStore;
 use super::{engine_name, entries, explain_text, label_color};
+use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, i18n, window};
 
 const ENGINES: [EngineId; 2] = [EngineId::ALIASMODE, EngineId::CAMOUCAT];
@@ -55,6 +56,8 @@ pub struct Create {
     stage: Wanted,
     engine: EngineId,
     kind: ProfileKind,
+    /// One for each profile in turn; empty is without a proxy.
+    proxies: Vec<RouteId>,
     problem: Option<(Field, SharedString)>,
     /// The core is creating the profiles; a second press must not create more.
     busy: bool,
@@ -93,6 +96,7 @@ impl Create {
             stage: Wanted::First,
             engine: EngineId::ALIASMODE,
             kind: ProfileKind::Persistent,
+            proxies: Vec::new(),
             problem: None,
             busy: false,
             _subscriptions: subscriptions,
@@ -168,6 +172,12 @@ impl Create {
             kind: self.kind,
             launch_mode: LaunchMode::Normal,
             launch: LaunchOptions::default(),
+            route_ids: {
+                // A proxy may have been deleted since it was chosen.
+                let known = Ui::global(cx).proxies.read(cx);
+                let kept = self.proxies.iter().filter(|id| known.card(**id).is_some());
+                kept.copied().collect()
+            },
         })
     }
 
@@ -211,6 +221,7 @@ impl Create {
         self.group = None;
         self.stage = Wanted::First;
         self.kind = ProfileKind::Persistent;
+        self.proxies = Vec::new();
         for (input, text) in [(&self.name, ""), (&self.count, "1"), (&self.tags, "")] {
             input.update(cx, |input, cx| input.set_value(text, window, cx));
         }
@@ -270,6 +281,36 @@ impl Create {
                 });
             }),
         )
+    }
+
+    /// Several pasted proxies are for as many profiles.
+    fn proxy_cell(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let current = self.proxies.first().copied().unwrap_or(RouteId::DIRECT);
+        let press = move |window: &mut Window, cx: &mut gpui_kit::App| {
+            let this = this.clone();
+            let take = move |ids: Vec<RouteId>, window: &mut Window, cx: &mut gpui_kit::App| {
+                this.update(cx, |this, cx| this.take_proxies(ids, window, cx));
+            };
+            pick::open(Some(current), take, window, cx);
+        };
+        if self.proxies.len() > 1 {
+            let name = i18n::text_counted("proxies.each", self.proxies.len(), cx);
+            return proxies::cell_with("new-proxy", name, None, cx, press);
+        }
+        proxies::cell("new-proxy", current, cx, press)
+    }
+
+    fn take_proxies(&mut self, ids: Vec<RouteId>, window: &mut Window, cx: &mut Context<Self>) {
+        self.proxies = ids;
+        self.proxies.retain(|id| *id != RouteId::DIRECT);
+        let count = self.proxies.len();
+        if count > 1 {
+            let count = count.to_string();
+            self.count
+                .update(cx, |input, cx| input.set_value(count, window, cx));
+        }
+        cx.notify();
     }
 
     fn engines(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -355,6 +396,7 @@ impl Render for Create {
                             .problem(self.problem_of(Field::Tags))
                             .child(TextField::new(&self.tags, i18n::text("profiles.tags", cx))),
                     )
+                    .child(FormRow::new(i18n::text("proxies.one", cx)).child(self.proxy_cell(cx)))
                     .child(FormRow::new(i18n::text("profiles.browser", cx)).child(self.engines(cx)))
                     .child(
                         FormRow::new(i18n::text("profiles.kind.title", cx)).child(self.kinds(cx)),

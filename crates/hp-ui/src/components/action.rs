@@ -5,8 +5,8 @@ use std::rc::Rc;
 use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::Callback;
@@ -69,6 +69,7 @@ impl RenderOnce for Action {
         let layer = cover(&self.id, covered, window, cx);
         let frame = focus_frame(&focus, window, cx);
         let on_press = self.on_press;
+        let name = self.id.to_string();
         hover
             .track(Button::new(self.id).track_focus(&focus))
             .accessibility_label(self.label.clone())
@@ -79,6 +80,8 @@ impl RenderOnce for Action {
             .child(layer)
             .child(
                 div()
+                    // How a test finds what to press; nothing outside the tests.
+                    .debug_selector(move || name)
                     .relative()
                     .size_full()
                     .flex()

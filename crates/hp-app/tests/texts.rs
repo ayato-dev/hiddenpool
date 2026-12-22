@@ -54,6 +54,9 @@ fn every_error_of_the_core_has_words() {
         ErrorCode::ProfileInTrash,
         ErrorCode::GroupNotFound,
         ErrorCode::StageNotFound,
+        ErrorCode::RouteNotFound,
+        ErrorCode::RouteInUse,
+        ErrorCode::VaultLocked,
         ErrorCode::Internal,
     ] {
         let key = CommandError::new(code, []).message.key;

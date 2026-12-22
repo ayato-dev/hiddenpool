@@ -1,0 +1,573 @@
+//! The panel about one proxy (07 §4.3, §4.4). Every field is saved when the person leaves it.
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px,
+};
+use hp_domain::RouteId;
+use hp_domain::command::routes::{RouteCheck, RouteUpdate};
+use hp_domain::profile::RouteName;
+use hp_domain::route::{
+    CheckReport, Line, Password, PasswordState, Protocol, Proxy, RouteCard, Way, parse_line,
+};
+use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::choice::{Choice, Choices};
+use hp_ui::components::form::{FormRow, TextField, Value};
+use hp_ui::components::icon_cell::IconCell;
+use hp_ui::components::menu::MenuCell;
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+
+use super::entries::{self, PROTOCOLS, same_kind};
+use super::screen::{picture, places_by};
+use super::store::{Changed, ProxiesStore};
+use super::words;
+use crate::ui::core_link::send;
+use crate::ui::format;
+use crate::ui::profiles::{chosen, explain_text};
+use crate::ui::{Ui, i18n, window};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Name,
+    Address,
+    Login,
+    Password,
+}
+
+pub struct Details {
+    id: RouteId,
+    store: Entity<ProxiesStore>,
+    name: Entity<InputState>,
+    address: Entity<InputState>,
+    login: Entity<InputState>,
+    password: Entity<InputState>,
+    /// Why a field was not saved.
+    problem: Option<(Field, SharedString)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Details {
+    pub fn new(id: RouteId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store = Ui::global(cx).proxies.clone();
+        let plain =
+            |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx));
+        let (name, address, login) = (plain(window, cx), plain(window, cx), plain(window, cx));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let mut subscriptions =
+            vec![
+                cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
+                    this.fill(window, cx);
+                }),
+            ];
+        for (field, input) in [
+            (Field::Name, &name),
+            (Field::Address, &address),
+            (Field::Login, &login),
+            (Field::Password, &password),
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, _, event: &InputEvent, window, cx| {
+                    this.on_input(field, event, window, cx);
+                },
+            ));
+        }
+        subscriptions.push(cx.on_release(Self::save_the_rest));
+        let mut details = Self {
+            id,
+            store,
+            name,
+            address,
+            login,
+            password,
+            problem: None,
+            _subscriptions: subscriptions,
+        };
+        details.fill(window, cx);
+        details
+    }
+
+    pub fn id(&self) -> RouteId {
+        self.id
+    }
+
+    fn card<'a>(&self, cx: &'a App) -> Option<&'a RouteCard> {
+        self.store.read(cx).card(self.id)
+    }
+
+    /// Shows what the core has, except in a field the person is typing in.
+    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.card(cx) else { return };
+        let (address, login) = match &card.way {
+            Way::Proxy(proxy) => (proxy.address(), proxy.login.clone()),
+            _ => Default::default(),
+        };
+        let kept = match card.password {
+            PasswordState::Set => "proxies.password_kept",
+            PasswordState::Lost => "proxies.password_lost",
+            PasswordState::None => "proxies.password_none",
+        };
+        let (name, kept) = (card.name.to_string(), i18n::text(kept, cx));
+        for (input, text) in [
+            (&self.name, name),
+            (&self.address, address),
+            (&self.login, login),
+        ] {
+            input.update(cx, |input, cx| {
+                if !input.focus_handle(cx).is_focused(window) && *input.value() != *text {
+                    input.set_value(text, window, cx);
+                }
+            });
+        }
+        self.password
+            .update(cx, |input, cx| input.set_placeholder(kept, window, cx));
+        cx.notify();
+    }
+
+    fn on_input(
+        &mut self,
+        field: Field,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Blur | InputEvent::PressEnter { .. } => self.save(field, window, cx),
+            InputEvent::Change => {
+                // What is being corrected needs no blame.
+                if self.problem.as_ref().is_some_and(|(at, _)| *at == field) {
+                    self.problem = None;
+                    cx.notify();
+                }
+            }
+            InputEvent::Focus => {}
+        }
+    }
+
+    fn nothing(&self) -> RouteUpdate {
+        RouteUpdate {
+            route_id: self.id,
+            name: None,
+            way: None,
+            password: None,
+        }
+    }
+
+    /// What saving the field would change; `None` when it says what the core has.
+    fn edit(
+        &self,
+        field: Field,
+        card: &RouteCard,
+        cx: &App,
+    ) -> Result<Option<RouteUpdate>, SharedString> {
+        let mut edit = self.nothing();
+        let proxy = match &card.way {
+            Way::Proxy(proxy) => Some(proxy),
+            _ => None,
+        };
+        match (field, proxy) {
+            (Field::Name, _) => {
+                let name = RouteName::new(&self.name.read(cx).value())
+                    .map_err(|problem| explain_text(problem, "profiles.name_empty", cx))?;
+                edit.name = (name != card.name).then_some(name);
+            }
+            (Field::Address, Some(proxy)) => {
+                let text = self.address.read(cx).value();
+                // The reader of lists knows every way to write an address.
+                let new = match parse_line(text.trim(), &Protocol::Unknown) {
+                    Line::Proxy(listed) => listed.proxy,
+                    Line::Unclear { address_first, .. } => address_first.proxy,
+                    Line::Bad(problem) => return Err(words::line_problem(&problem, cx)),
+                };
+                let new = Proxy {
+                    host: new.host,
+                    port: new.port,
+                    ..proxy.clone()
+                };
+                edit.way = (new != *proxy).then_some(Way::Proxy(new));
+            }
+            (Field::Login, Some(proxy)) => {
+                let new = Proxy {
+                    login: self.login.read(cx).value().trim().to_owned(),
+                    ..proxy.clone()
+                };
+                edit.way = (new != *proxy).then_some(Way::Proxy(new));
+            }
+            (Field::Password, Some(_)) => {
+                let password = self.password.read(cx).value();
+                edit.password = (!password.is_empty()).then(|| Password::new(password.to_string()));
+            }
+            (_, None) => {}
+        }
+        let is_change = edit != self.nothing();
+        Ok(is_change.then_some(edit))
+    }
+
+    fn save(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.card(cx) else { return };
+        match self.edit(field, card, cx) {
+            Ok(Some(edit)) => Self::send(field, edit, window, cx),
+            Ok(None) => {}
+            Err(problem) => {
+                self.problem = Some((field, problem));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The panel goes away together with the field the person was typing in, before the field
+    /// learns that it has been left.
+    fn save_the_rest(&mut self, cx: &mut App) {
+        let Some(card) = self.card(cx) else { return };
+        let edits: Vec<RouteUpdate> = [Field::Name, Field::Address, Field::Login, Field::Password]
+            .into_iter()
+            .filter_map(|field| self.edit(field, card, cx).ok().flatten())
+            .collect();
+        for edit in edits {
+            send(edit, cx, |_, _, _| {});
+        }
+    }
+
+    fn send(field: Field, edit: RouteUpdate, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = Ui::global(cx).core.call(edit);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            // The panel may be closed by now; what was refused is then simply not saved.
+            let _ = this.update_in(cx, |this, window, cx| {
+                if answer.is_ok() && field == Field::Password {
+                    // It is kept now, and nobody needs to see how long it is.
+                    this.password
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                this.problem = answer
+                    .err()
+                    .map(|error| (field, window::explain(&error, cx)));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn change_way(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
+        let edit = RouteUpdate {
+            way: Some(way),
+            ..self.nothing()
+        };
+        Self::send(Field::Address, edit, window, cx);
+    }
+
+    fn problem_of(&self, field: Field) -> Option<SharedString> {
+        let problem = self.problem.as_ref().filter(|(at, _)| *at == field);
+        problem.map(|(_, text)| text.clone())
+    }
+
+    fn head(&self, card: &RouteCard, cx: &App) -> impl IntoElement {
+        let t = tokens(cx);
+        let checking = self.store.read(cx).is_checking(self.id);
+        let state = match &card.last_check {
+            _ if checking => i18n::text("proxies.checking", cx),
+            Some(last) => i18n::text_with(
+                "proxies.checked",
+                "at",
+                &format::moment(last.checked_at, cx),
+                cx,
+            ),
+            None => i18n::text("proxies.never_checked", cx),
+        };
+        let name = i18n::text("profiles.name", cx);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(125.))
+            .px(metrics::CELL)
+            .border_b_1()
+            .border_color(t.line.cell)
+            .child(picture(card, metrics::FLAG_LARGE, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .h(px(40.))
+                            .child(TextField::new(&self.name, name).heading()),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.))
+                            .truncate()
+                            .text_role(TextRole::Small)
+                            .text_color(t.text.secondary)
+                            .child(state),
+                    ),
+            )
+    }
+
+    /// The fields of a single proxy.
+    fn proxy_rows(&self, proxy: &Proxy, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let this = cx.entity();
+        let kind = words::protocol(&proxy.protocol, cx);
+        let mut offered = PROTOCOLS.to_vec();
+        // The kind in use keeps its details.
+        if let Some(same) = offered
+            .iter_mut()
+            .find(|other| same_kind(other, &proxy.protocol))
+        {
+            *same = proxy.protocol.clone();
+        }
+        let choose = {
+            let (this, proxy) = (this.clone(), proxy.clone());
+            move |protocol: Protocol, window: &mut Window, cx: &mut App| {
+                let way = Way::Proxy(Proxy {
+                    protocol,
+                    ..proxy.clone()
+                });
+                this.update(cx, |this, cx| this.change_way(way, window, cx));
+            }
+        };
+        let kinds = MenuCell::new(
+            "proxy-kind",
+            i18n::text_with("proxies.kind_is", "name", &kind, cx),
+            chosen(kind, None),
+            entries::protocols(proxy.protocol.clone(), offered, choose),
+        );
+        let field = |key: &str, field: Field, input: &Entity<InputState>, cx: &App| {
+            let name = i18n::text(key, cx);
+            FormRow::new(name.clone())
+                .problem(self.problem_of(field))
+                .child(TextField::new(input, name))
+                .into_any_element()
+        };
+        let mut rows = vec![
+            field("proxies.address", Field::Address, &self.address, cx),
+            FormRow::new(i18n::text("proxies.kind", cx))
+                .child(kinds)
+                .into_any_element(),
+        ];
+        if let Protocol::Shadowsocks { cipher } = proxy.protocol {
+            let (this, proxy) = (this.clone(), proxy.clone());
+            let ciphers = entries::ciphers(cipher, move |cipher, window, cx| {
+                let way = Way::Proxy(Proxy {
+                    protocol: Protocol::Shadowsocks { cipher },
+                    ..proxy.clone()
+                });
+                this.update(cx, |this, cx| this.change_way(way, window, cx));
+            });
+            let name = i18n::text("proxies.cipher", cx);
+            let cell = MenuCell::new(
+                "proxy-cipher",
+                name.clone(),
+                chosen(cipher.name().into(), None),
+                ciphers,
+            );
+            rows.push(FormRow::new(name).child(cell).into_any_element());
+        } else {
+            rows.push(field("proxies.login", Field::Login, &self.login, cx));
+        }
+        if proxy.protocol != Protocol::Socks4 {
+            rows.push(field(
+                "proxies.password",
+                Field::Password,
+                &self.password,
+                cx,
+            ));
+        }
+        if let Protocol::Https {
+            insecure,
+            server_name,
+        } = &proxy.protocol
+        {
+            let answers = [
+                (false, "proxies.certificate.check"),
+                (true, "proxies.certificate.any"),
+            ];
+            let answers = answers.map(|(insecure_wanted, label)| {
+                let this = this.clone();
+                let way = Way::Proxy(Proxy {
+                    protocol: Protocol::Https {
+                        server_name: server_name.clone(),
+                        insecure: insecure_wanted,
+                    },
+                    ..proxy.clone()
+                });
+                let label = i18n::text(label, cx);
+                Choice::new(label, *insecure == insecure_wanted, move |window, cx| {
+                    let way = way.clone();
+                    this.update(cx, |this, cx| this.change_way(way, window, cx));
+                })
+            });
+            let name = i18n::text("proxies.certificate.title", cx);
+            let choices = Choices::new("proxy-certificate", name.clone(), answers).wide();
+            rows.push(FormRow::new(name).child(choices).into_any_element());
+        }
+        rows
+    }
+
+    /// The proxies of a chain in the order the traffic goes.
+    fn chain_rows(hops: &[RouteId], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = tokens(cx);
+        let this = cx.entity();
+        let row = |ix: usize, id: RouteId| {
+            let mut swapped = hops.to_vec();
+            let up = ix > 0;
+            if up {
+                swapped.swap(ix - 1, ix);
+            }
+            let this = this.clone();
+            let number = i18n::text_with("proxies.hop", "number", &(ix + 1).to_string(), cx);
+            let earlier = IconCell::new(
+                SharedString::from(format!("hop-up-{ix}")),
+                Icon::Up,
+                i18n::text("proxies.hop_up", cx),
+                move |window, cx| {
+                    let way = Way::Chain {
+                        hops: swapped.clone(),
+                    };
+                    this.update(cx, |this, cx| this.change_way(way, window, cx));
+                },
+            )
+            .enabled(up);
+            FormRow::new(number)
+                .child(Value::new(words::name(id, cx)))
+                .child(
+                    div()
+                        .flex_none()
+                        .border_l_1()
+                        .border_color(t.line.cell)
+                        .child(earlier),
+                )
+                .into_any_element()
+        };
+        hops.iter()
+            .enumerate()
+            .map(|(ix, id)| row(ix, *id))
+            .collect()
+    }
+
+    /// What the last check has found out.
+    fn exit_rows(report: &CheckReport, cx: &App) -> Vec<AnyElement> {
+        let row = |key: &str, value: Option<SharedString>| {
+            let value = value?;
+            Some(
+                FormRow::new(i18n::text(key, cx))
+                    .child(Value::new(value))
+                    .into_any_element(),
+            )
+        };
+        let place = report.place.as_ref();
+        let latency = report
+            .latency_ms
+            .map(|latency| words::milliseconds(latency, cx));
+        let works = report.works();
+        let rows = [
+            row("proxies.exit", words::exit(report, cx)),
+            row("proxies.place", place.map(|place| words::place(place, cx))),
+            row(
+                "proxies.time_zone",
+                place.and_then(|place| place.time_zone.clone().map(Into::into)),
+            ),
+            row(
+                "proxies.network",
+                place.and_then(|place| place.network.clone().map(Into::into)),
+            ),
+            row("proxies.speed", latency),
+            row(
+                "proxies.udp.title",
+                works.then(|| words::datagrams(report.datagrams, cx)),
+            ),
+        ];
+        let mut rows: Vec<AnyElement> = rows.into_iter().flatten().collect();
+        if place.is_some() {
+            rows.push(places_by(cx).into_any_element());
+        }
+        rows
+    }
+}
+
+impl Render for Details {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The proxy may have been deleted while its panel was open.
+        let Some(card) = self.card(cx).cloned() else {
+            return div().into_any_element();
+        };
+        let t = tokens(cx);
+        let checking = self.store.read(cx).is_checking(self.id);
+        let chain = matches!(card.way, Way::Chain { .. });
+        let trouble = card.last_check.as_ref().filter(|_| !checking);
+        let trouble = trouble.and_then(|last| words::trouble(last, chain, cx));
+        let note = |text: SharedString| {
+            div()
+                .px(metrics::CELL)
+                .py(px(12.))
+                .border_b_1()
+                .border_color(t.line.cell)
+                .text_role(TextRole::Body)
+                .text_color(t.signal.fg)
+                .child(text)
+        };
+        let rows = match &card.way {
+            Way::Proxy(proxy) => self.proxy_rows(proxy, cx),
+            Way::Chain { hops } => Self::chain_rows(hops, cx),
+            Way::Direct => Vec::new(),
+        };
+        let exit = card
+            .last_check
+            .as_ref()
+            .map(|last| Self::exit_rows(last, cx));
+        let id = self.id;
+        let label = if checking {
+            "proxies.checking"
+        } else {
+            "proxies.check"
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .id("proxy-details")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.head(&card, cx))
+                    .children(trouble.map(note))
+                    .children(self.problem_of(Field::Name).map(note))
+                    .children(rows)
+                    .children(exit.into_iter().flatten()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .h(metrics::PAGE_BAR)
+                    .border_t_1()
+                    .border_color(t.line.cell)
+                    .child(Action::new(
+                        "check-proxy",
+                        i18n::text(label, cx),
+                        if checking {
+                            ActionLook::Quiet
+                        } else {
+                            ActionLook::Main
+                        },
+                        move |_, cx| {
+                            send(
+                                RouteCheck {
+                                    route_ids: vec![id],
+                                },
+                                cx,
+                                |_, _, _| {},
+                            );
+                        },
+                    )),
+            )
+            .into_any_element()
+    }
+}

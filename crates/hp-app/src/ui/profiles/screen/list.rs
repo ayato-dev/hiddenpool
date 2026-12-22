@@ -24,7 +24,7 @@ use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::store::{ProfilesStore, Reading};
 use crate::ui::profiles::view::{self, Column};
 use crate::ui::profiles::{browser, entries};
-use crate::ui::{i18n, window};
+use crate::ui::{i18n, proxies, window};
 
 /// The list and what stands in its place.
 impl ProfilesScreen {
@@ -151,7 +151,8 @@ impl ProfilesScreen {
         )
         .dense(dense)
         .detail(browser(card))
-        .trouble(opening::trouble(session, cx))
+        .trouble(opening::trouble(session, lists.network(card.id), cx))
+        .when_some(proxies::flag(card.route_id, cx), ListRow::mark)
         .when(card.pinned, |row| {
             row.mark(
                 div()
@@ -330,6 +331,12 @@ impl ProfilesScreen {
                             },
                             if all_open { Icon::Stop } else { Icon::Play },
                             Work::Press(if all_open { Press::Close } else { Press::Open }),
+                        ))
+                        .child(work(
+                            "chosen-proxy",
+                            "proxies.one",
+                            Icon::Globe,
+                            Work::GiveProxy,
                         ))
                         .child(
                             div()

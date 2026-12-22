@@ -309,7 +309,10 @@ impl Pages {
                 return Ok(Arc::clone(tab));
             }
         }
-        tabs.into_iter().next().ok_or(PagesError::NotYet)
+        match tabs.into_iter().next() {
+            Some(tab) => Ok(tab),
+            None => Ok(self.driver.first_tab().await?),
+        }
     }
 }
 
@@ -352,8 +355,11 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
 
     pub async fn tabs(&self) -> Result<Vec<page::Tab>, PagesError> {
         self.read(async {
+            let driver = &self.pages.driver;
+            // A browser always has one, but it may not be there yet.
+            driver.first_tab().await?;
             let mut told = Vec::new();
-            for tab in self.pages.driver.tabs() {
+            for tab in driver.tabs() {
                 told.push(tab.about().await);
             }
             Ok(told)

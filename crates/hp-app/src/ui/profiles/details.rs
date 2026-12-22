@@ -413,6 +413,7 @@ impl Details {
         Some(
             div()
                 .flex()
+                .flex_none()
                 .h(metrics::FORM_ROW)
                 .border_b_1()
                 .border_color(t.line.cell)

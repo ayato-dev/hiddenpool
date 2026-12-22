@@ -1299,13 +1299,13 @@ agents:
   profiles_few: "%{count}\u00a0profiles"
   profiles_many: "%{count}\u00a0profiles"
   level:
-    look: "Only look"
+    look: "Look"
     work: "Work"
-    all: "No questions"
+    all: "Everything"
   level_about:
     look: "Sees profiles and pages but changes nothing."
     work: "Works by itself. Asks you before anything dangerous: deleting, scripts on pages, new extensions, opening without a proxy."
-    all: "Asks about nothing but what cannot be undone: erasing for good."
+    all: "Does everything without questions. Asks only about what cannot be undone: erasing for good."
   recipe:
     terminal: "Open a terminal and run this command:"
     file: "Paste this into %{file} and restart the program:"
@@ -1348,6 +1348,7 @@ agents:
     session_list: "See what is open"
     profile_launch: "Open profiles"
     profile_launch_direct: "Open profiles without a proxy"
+    profile_update_direct: "Stop asking about opening without a proxy"
     profile_stop: "Close profiles"
     profile_hand_over: "Hand a profile over to you"
     profile_wait_for_person: "Wait for you"

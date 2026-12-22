@@ -147,6 +147,7 @@ impl Details {
             div()
                 .flex()
                 .items_center()
+                .h(px(40.))
                 .pl(px(12.))
                 .child(div().flex_1().min_w_0().truncate().child(text))
                 .child(IconCell::new(

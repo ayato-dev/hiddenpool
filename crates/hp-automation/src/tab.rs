@@ -124,6 +124,14 @@ impl Tabs {
         self.list.borrow().clone()
     }
 
+    /// The first tab, which comes a little later than its window. `None`: there is none.
+    pub async fn first(&self, patience: Duration) -> Option<Arc<Tab>> {
+        let mut list = self.list.subscribe();
+        let there_is = list.wait_for(|list| !list.is_empty());
+        let list = timeout(patience, there_is).await.ok()?.ok()?;
+        list.first().cloned()
+    }
+
     /// Waits until the tab of a target can be worked with.
     pub async fn with_target(&self, target: &str) -> Option<Arc<Tab>> {
         let mut list = self.list.subscribe();

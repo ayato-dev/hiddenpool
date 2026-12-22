@@ -1285,7 +1285,7 @@ cx.spawn(async move |this, cx| {
 
 | Код | Когда | Текст | Подсказка |
 |---|---|---|---|
-| `VALIDATION_ERROR` | проверка параметров | «Неверное значение поля «{field}»: {reason}» | по полю |
+| `VALIDATION_ERROR` | проверка параметров. `reason` — машинное слово (`name_taken`, `too_many_tags`, `engine_unknown`…), по нему интерфейс берёт свой текст `refusals.<reason>` | «Неверное значение поля «{field}»: {reason}» | по полю |
 | `PROFILE_NOT_FOUND` | — | «Профиль не найден» | «Возможно, он удалён. Обновите список» |
 | `PROFILE_NOT_RUNNING` | команда к остановленному профилю | «Профиль «{name}» не запущен» | «Запустите профиль и повторите» |
 | `PROFILE_MODE_MISMATCH` | `profile_launch` с явным `launch_mode` к профилю, который уже работает в другом режиме (§4.5) | «Профиль «{name}» уже запущен в другом режиме ({launch_mode})» | «Режим меняется только перезапуском: «Перезапустить» или `profile_restart`» |
@@ -1364,7 +1364,7 @@ cx.spawn(async move |this, cx| {
 | `COMMA_IN_PATH`, `PREPARE_FAILED`, `PROXY_EXTENSION_IN_PROFILE` | подготовка расширений перед запуском: запятая в пути профиля, ошибка записи staging или XPI, в профиле стоит чужое расширение с правом `proxy` | 05 §11 |
 | `FORBIDDEN_SCOPE`, `TOOLSET_NOT_ENABLED`, `RATE_LIMITED`, `LIMIT_EXCEEDED`, `AUDIT_UNAVAILABLE` | права и лимиты токена MCP; журнал MCP не пишется | 06 §4, §7.11 |
 | `APPROVAL_EXPIRED`, `REQUEST_CANCELLED`, `CONTEXT_CHANGED`, `PROFILE_WITH_HUMAN`, `CONTROLLED_BY_OTHER_CLIENT` | запросы к человеку и то, кто управляет профилем | 06 §5, §8.1 |
-| `GROUP_NOT_FOUND`, `SUBSCRIPTION_NOT_FOUND`, `EXTENSION_NOT_FOUND`, `ENDPOINT_NOT_FOUND`, `REQUEST_NOT_FOUND`, `TAB_NOT_FOUND`, `PATH_NOT_FOUND`, `SECRET_INVALID` | объекта нет или ссылка на него истекла | 05 §13, 06 §7.11 |
+| `GROUP_NOT_FOUND`, `STAGE_NOT_FOUND`, `SUBSCRIPTION_NOT_FOUND`, `EXTENSION_NOT_FOUND`, `ENDPOINT_NOT_FOUND`, `REQUEST_NOT_FOUND`, `TAB_NOT_FOUND`, `PATH_NOT_FOUND`, `SECRET_INVALID` | объекта нет или ссылка на него истекла | 05 §13, 06 §7.11 |
 | `TAB_CLOSED`, `STALE_REF`, `REF_NOT_FOUND`, `SELECTOR_NO_MATCH`, `ELEMENT_NOT_VISIBLE`, `ELEMENT_OBSCURED`, `ELEMENT_DISABLED`, `NOT_EDITABLE`, `DIALOG_BLOCKING`, `NAVIGATION_FAILED`, `URL_SCHEME_FORBIDDEN`, `SCRIPT_ERROR` | автоматизация страницы | 06 §7.11, §8 |
 | `INVALID_TOKEN`, `TOKEN_REVOKED`, `TOKEN_EXPIRED`, `APP_LOCKED`, `SHIM_VERSION_UNSUPPORTED`, `TOO_MANY_CONNECTIONS`, `PIPE_OWNER_MISMATCH`, `APP_START_TIMEOUT` | рукопожатие и автозапуск stdio-моста `hiddenpool mcp` | 06 §3.4 |
 

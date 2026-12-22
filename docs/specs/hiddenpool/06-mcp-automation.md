@@ -679,7 +679,7 @@ Cookies запущенного профиля через канал автома
 | `VALIDATION_ERROR` | Параметр не прошёл проверку; `details.field`, `details.reason` | Исправить параметр |
 | `FORBIDDEN_SCOPE` | Пресет токена не разрешает класс инструмента | Попросить человека сменить права токена |
 | `TOOLSET_NOT_ENABLED` | Набор не разрешён токену или сессии | То же или подключиться с нужными наборами |
-| `PROFILE_NOT_FOUND`, `GROUP_NOT_FOUND`, `ROUTE_NOT_FOUND`, `SUBSCRIPTION_NOT_FOUND`, `EXTENSION_NOT_FOUND`, `ENDPOINT_NOT_FOUND`, `REQUEST_NOT_FOUND`, `TAB_NOT_FOUND` | Объекта нет | Обновить список |
+| `PROFILE_NOT_FOUND`, `GROUP_NOT_FOUND`, `STAGE_NOT_FOUND`, `ROUTE_NOT_FOUND`, `SUBSCRIPTION_NOT_FOUND`, `EXTENSION_NOT_FOUND`, `ENDPOINT_NOT_FOUND`, `REQUEST_NOT_FOUND`, `TAB_NOT_FOUND` | Объекта нет | Обновить список |
 | `RATE_LIMITED` | Лимит раздела 4.4; `details.retry_after_ms` | Подождать |
 | `LIMIT_EXCEEDED` | Слишком большой ввод или ответ | Сузить запрос |
 | `NEEDS_APPROVAL` | Ждёт человека; `details { request_id, kind, expires_at }` | `human_wait`, не повторять вызов |

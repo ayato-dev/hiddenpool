@@ -55,10 +55,12 @@ async fn ask(stream: Stream, page: &Page, limit: usize) -> Option<Answer> {
             body: body.to_bytes().to_vec(),
         })
     };
-    // The connection has to be driven while the answer is on its way.
+    // The connection has to be driven while the answer is on its way. It may end first: what
+    // it has read is still there.
+    let mut talk = std::pin::pin!(talk);
     tokio::select! {
         biased;
-        answer = talk => answer,
-        _ = connection => None,
+        answer = &mut talk => answer,
+        _ = connection => talk.await,
     }
 }

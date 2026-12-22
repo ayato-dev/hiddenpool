@@ -251,7 +251,9 @@ async fn socks5(mut stream: TcpStream, login: &str, password: &str, outside: &Ou
         stream.write_all(&[5, 0]).await.unwrap();
     } else if methods.contains(&2) {
         stream.write_all(&[5, 2]).await.unwrap();
-        assert_eq!(stream.read_u8().await.unwrap(), 1);
+        if stream.read_u8().await.ok() != Some(1) {
+            return;
+        }
         let mut field = async || {
             let mut field = vec![0; stream.read_u8().await.unwrap().into()];
             stream.read_exact(&mut field).await.unwrap();
@@ -268,7 +270,9 @@ async fn socks5(mut stream: TcpStream, login: &str, password: &str, outside: &Ou
         return;
     }
     let mut head = [0; 3];
-    stream.read_exact(&mut head).await.unwrap();
+    if stream.read_exact(&mut head).await.is_err() {
+        return;
+    }
     let Address::DomainNameAddress(name, _) = read_address(&mut stream).await else {
         assert_eq!(head[1], 3, "only names are asked for");
         return relay(stream, outside).await;

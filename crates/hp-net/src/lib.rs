@@ -17,5 +17,5 @@ pub mod worker;
 pub use dial::{Dialer, System};
 pub use entrance::{Counts, Entrance, Limits};
 pub use policy::allows;
-pub use route::{BadHop, Route, Stream};
+pub use route::{BadHop, Explored, Route, Stream, Unexplored};
 pub use target::Target;

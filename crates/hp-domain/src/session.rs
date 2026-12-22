@@ -4,6 +4,7 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::engine::InstallProblem;
 use crate::id::ProfileId;
 use crate::profile::RunState;
 use crate::route::{HopProblem, NetProblem, Place};
@@ -28,6 +29,8 @@ pub enum LaunchProblem {
     Disk,
     /// The network process does not start.
     NoNetwork,
+    /// The program that speaks to the server of the way did not come.
+    NoProgram { reason: InstallProblem },
     /// The password of the proxy is gone or cannot be read.
     PasswordLost,
     /// The proxy does not let through, so sites cannot be reached.

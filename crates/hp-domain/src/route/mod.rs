@@ -5,6 +5,7 @@ mod conf;
 mod list;
 mod proxy;
 pub mod tunnel;
+pub mod xray;
 
 use std::fmt;
 use std::sync::Arc;
@@ -12,13 +13,13 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::id::RouteId;
-use crate::profile::RouteName;
+use crate::profile::{EngineId, RouteName};
 use crate::secret::Secret;
 use crate::text::text_key;
 
 pub use check::{CheckReport, DatagramCheck, Exit, Place};
 pub use conf::{Conf, ConfProblem, is_conf, parse_conf};
-pub use list::{Line, LineProblem, ListedProxy, link, parse_line, parse_list};
+pub use list::{Line, LineProblem, Listed, ListedProxy, link, parse_line, parse_list};
 pub use proxy::{
     Cipher, Hop, HopProblem, LONGEST_CHAIN, NetProblem, Protocol, Proxy, ProxyProblem,
 };
@@ -87,6 +88,16 @@ pub enum Way {
     },
     /// A VPN. Its keys are kept where the passwords are.
     Tunnel(tunnel::Tunnel),
+    /// A server that is reached with Xray.
+    Xray(Box<xray::Server>),
+}
+
+impl Way {
+    /// The program of somebody else that has to be here to go this way.
+    #[must_use]
+    pub fn program(&self) -> Option<EngineId> {
+        matches!(self, Self::Xray(_)).then_some(EngineId::XRAY)
+    }
 }
 
 /// A way together with its secrets: what the network process needs to go it.
@@ -95,15 +106,22 @@ pub enum FullWay {
     /// One after another. Without any it is the straight way.
     Proxies(Vec<Hop>),
     Tunnel(Box<tunnel::Tunnel>, tunnel::TunnelKeys),
+    Xray(Box<xray::Server>, xray::ServerKeys),
 }
 
 impl FullWay {
-    /// Nothing for a tunnel.
+    /// See [`Way::program`].
+    #[must_use]
+    pub fn program(&self) -> Option<EngineId> {
+        matches!(self, Self::Xray(..)).then_some(EngineId::XRAY)
+    }
+
+    /// Nothing for the other kinds.
     #[must_use]
     pub fn proxies(&self) -> &[Hop] {
         match self {
             Self::Proxies(hops) => hops,
-            Self::Tunnel(..) => &[],
+            Self::Tunnel(..) | Self::Xray(..) => &[],
         }
     }
 }

@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use hp_domain::route::tunnel::{Tunnel, TunnelKeys};
+use hp_domain::route::xray::{Server, ServerKeys};
 use hp_domain::route::{FullWay, Hop, HopProblem, Password, Protocol, Proxy};
 use hp_domain::{RouteId, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -51,6 +52,9 @@ pub struct WorkerInit {
     pub logs: PathBuf,
     #[serde(serialize_with = "expose", deserialize_with = "hide")]
     pub way: FullWay,
+    /// The program that speaks to the server of the way, when it needs one.
+    #[serde(default)]
+    pub program: Option<PathBuf>,
 }
 
 impl WorkerInit {
@@ -66,6 +70,7 @@ impl WorkerInit {
 enum Exposed<'a> {
     Proxies(Vec<(&'a Proxy, &'a str)>),
     Tunnel(&'a Tunnel, &'a str),
+    Xray(&'a Server, &'a str),
 }
 
 #[derive(Deserialize)]
@@ -73,6 +78,7 @@ enum Exposed<'a> {
 enum Hidden {
     Proxies(Vec<(Proxy, String)>),
     Tunnel(Box<Tunnel>, Password),
+    Xray(Box<Server>, Password),
 }
 
 fn expose<S: Serializer>(way: &FullWay, serializer: S) -> Result<S::Ok, S::Error> {
@@ -85,6 +91,9 @@ fn expose<S: Serializer>(way: &FullWay, serializer: S) -> Result<S::Ok, S::Error
         }
         FullWay::Tunnel(tunnel, keys) => {
             Exposed::Tunnel(tunnel, keys.write().expose()).serialize(serializer)
+        }
+        FullWay::Xray(server, keys) => {
+            Exposed::Xray(server, keys.write().expose()).serialize(serializer)
         }
     }
 }
@@ -102,6 +111,7 @@ fn hide<'de, D: Deserializer<'de>>(deserializer: D) -> Result<FullWay, D::Error>
             let keys = TunnelKeys::read(keys.expose(), tunnel.peers.len());
             FullWay::Tunnel(tunnel, keys.map_err(serde::de::Error::custom)?)
         }
+        Hidden::Xray(server, keys) => FullWay::Xray(server, ServerKeys::read(keys.expose())),
     })
 }
 

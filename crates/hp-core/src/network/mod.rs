@@ -9,10 +9,11 @@ mod way;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use hp_domain::RouteId;
 use hp_domain::event::CoreEvent;
+use hp_domain::profile::EngineId;
 use hp_domain::route::CheckReport;
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{CheckDepth, Holder};
@@ -22,6 +23,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use crate::app_env::AppEnv;
 use crate::routes::RoutesService;
 use crate::run_state::{EntranceRecord, StateFile};
+use crate::tools::ToolsService;
 use way::{Ask, Way};
 
 /// Where network processes come from and where they write.
@@ -41,6 +43,9 @@ struct Shared {
     state: Arc<StateFile>,
     events: broadcast::Sender<CoreEvent>,
     ways: Mutex<HashMap<RouteId, mpsc::UnboundedSender<Ask>>>,
+    /// The programs of others that some ways need. They come through the network themselves,
+    /// so they are told about a moment later.
+    tools: OnceLock<ToolsService>,
     /// Ports that lead to a route, whether somebody listens there now or not.
     ports: Mutex<HashSet<u16>>,
 }
@@ -86,11 +91,17 @@ impl NetworkService {
             state,
             events,
             ways: Mutex::new(HashMap::new()),
+            tools: OnceLock::new(),
             ports: Mutex::new(HashSet::new()),
         };
         Self {
             shared: Arc::new(shared),
         }
+    }
+
+    /// To be called once, before the first way that needs a program.
+    pub fn use_tools(&self, tools: ToolsService) {
+        let _ = self.shared.tools.set(tools);
     }
 
     /// A port that leads to the route.
@@ -179,6 +190,15 @@ impl NetworkService {
 }
 
 impl Shared {
+    /// The program at its place, for a way that needs one.
+    async fn program(&self, program: Option<EngineId>) -> Result<Option<PathBuf>, LaunchProblem> {
+        match (program, self.tools.get()) {
+            (None, _) => Ok(None),
+            (Some(program), Some(tools)) => tools.path(program).await.map(Some),
+            (Some(_), None) => Err(LaunchProblem::Internal),
+        }
+    }
+
     fn tell(&self) {
         let _ = self.events.send(CoreEvent::SessionsChanged);
     }

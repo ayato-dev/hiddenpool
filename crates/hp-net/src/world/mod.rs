@@ -8,6 +8,7 @@
     reason = "a broken helper must fail its test"
 )]
 
+mod program;
 mod vpn;
 
 use std::collections::HashMap;
@@ -36,6 +37,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig as TlsConfig;
 use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 
+pub use program::{BRIEF, REFUSED, pretend_xray};
 pub use vpn::{Vpn, vpn};
 
 pub const SITE: &str = "site.test";
@@ -59,6 +61,11 @@ impl Outside {
 
     pub fn names(&self, name: &str, address: SocketAddr) {
         self.names.lock().unwrap().insert(name.into(), address);
+    }
+
+    /// Where the name leads.
+    pub fn address_of(&self, name: &str) -> SocketAddr {
+        self.names.lock().unwrap()[name]
     }
 
     pub fn asked(&self) -> Vec<String> {

@@ -11,7 +11,7 @@ use hp_ui::Icon;
 use super::{gate, send};
 use crate::ui::proxies::words;
 use crate::ui::section::Section;
-use crate::ui::{Ui, i18n, window};
+use crate::ui::{Ui, engines, i18n, window};
 
 /// What a press does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +129,11 @@ pub fn trouble(
                 cx,
             ));
         }
+        LaunchProblem::NoProgram { reason } => {
+            let reason = engines::explain(*reason, cx);
+            let key = "profiles.problem.no_program";
+            return Some(i18n::text_with(key, "problem", &reason, cx));
+        }
         LaunchProblem::NoWindow => "no_window",
         LaunchProblem::Disk => "disk",
         LaunchProblem::NoNetwork => "no_network",
@@ -201,6 +206,9 @@ mod tests {
             LaunchProblem::Damaged,
             LaunchProblem::Blocked,
             LaunchProblem::InUse,
+            LaunchProblem::NoProgram {
+                reason: InstallProblem::Network,
+            },
             LaunchProblem::NoWindow,
             LaunchProblem::Disk,
             LaunchProblem::NoNetwork,

@@ -17,7 +17,7 @@ use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
 use hp_domain::route::NetProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
-use hp_engines::Packages;
+use hp_engines::{EngineIndex, Packages, TOOLS};
 use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, page_with, proxy, vpn};
 use serde_json::{Value, json};
@@ -373,6 +373,90 @@ async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
         "{args}"
     );
     assert!(!args.contains("--fingerprint-webrtc-ip"), "{args}");
+}
+
+fn put_xray(shop: &Shop) {
+    let xray = EngineIndex::parse(TOOLS).unwrap();
+    let xray = xray.recommended(&EngineId::XRAY).unwrap();
+    let tools = shop.core.dir.path().join("tools");
+    let program = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+    Packages::pretend_installed(&tools, &EngineId::XRAY, &xray.version, program).unwrap();
+}
+
+/// Nobody gives the program that speaks to the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_its_program_a_vpn_does_not_open_a_profile() {
+    let shop = shop().await;
+    let key = json!({ "text": "trojan://a@127.0.0.1:9" });
+    let route = ask(&shop.core, "route_import", key).await["lines"][0]["route_id"].take();
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": route } });
+    ask(&shop.core, "profile_update", patch).await;
+    let problem = shop.fails("fail").await;
+    assert!(
+        matches!(problem, LaunchProblem::NoProgram { .. }),
+        "{problem:?}"
+    );
+    let programs = ask(&shop.core, "route_list", json!({})).await["programs"].take();
+    assert_eq!(programs[0]["engine"], "xray");
+    assert_ne!(programs[0]["state"], "installed");
+    assert_eq!(shop.args(), None, "the browser was started");
+}
+
+/// A key of a VPN that is spoken to by Xray.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_goes_through_a_server_of_xray() {
+    const ID: &str = "0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f";
+    let shop = shop().await;
+    let abroad = Outside::default();
+    abroad.exits_at(TOKYO.ip).await;
+    let server = proxy(&abroad, Kind::Socks5, "", "").await;
+    let link = format!("vless://{ID}@{server}?security=tls&sni=www.example.com#Tokyo");
+    put_xray(&shop);
+    let key = json!({ "text": link });
+    let added = ask(&shop.core, "route_import", key.clone()).await["lines"][0].take();
+    assert_eq!(
+        (&added["result"], &added["kind"]),
+        (&json!("new"), &json!("xray"))
+    );
+    assert_eq!(
+        (&added["protocol"], &added["name"]),
+        (&json!("vless"), &json!("Tokyo"))
+    );
+    assert!(!added.to_string().contains(ID), "the key is shown");
+    let route = &added["route_id"];
+    let again = ask(&shop.core, "route_import", key).await["lines"][0].take();
+    assert_eq!(again["result"], "known");
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": route } });
+    ask(&shop.core, "profile_update", patch).await;
+
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    for wanted in [
+        "--fingerprint-timezone=Asia/Tokyo",
+        "--fingerprint-webrtc-ip=198.51.100.2",
+    ] {
+        assert!(
+            args.lines().any(|arg| arg == wanted),
+            "no {wanted} in {args}"
+        );
+    }
+    shop.close().await;
+
+    let whole = json!({ "route_id": route, "with_password": true });
+    let link = ask(&shop.core, "route_link", whole).await["link"].take();
+    assert!(
+        link.as_str()
+            .unwrap()
+            .starts_with(&format!("vless://{ID}@{server}?")),
+        "{link}"
+    );
+    let renamed = json!({ "route_id": route, "name": "Japan" });
+    assert_eq!(
+        ask(&shop.core, "route_update", renamed).await["name"],
+        "Japan"
+    );
+    let gone = json!({ "route_ids": [route], "reassign_to": shop.route });
+    assert_eq!(ask(&shop.core, "route_delete", gone).await["count"], 1);
 }
 
 /// The file of a VPN as a provider gives it, and a profile that goes online with it.

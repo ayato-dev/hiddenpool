@@ -101,6 +101,11 @@ pub fn proxies(screen: &Entity<ProxiesScreen>, ids: Vec<RouteId>) -> Entries {
                     entries.push(work("proxies.drop_password", Work::DropPassword));
                 }
             }
+            // Without its key such a link is of no use to anybody.
+            if matches!(card.way, Way::Xray(_)) && card.password == PasswordState::Set {
+                entries.push(MenuEntry::separator());
+                entries.push(work("proxies.copy_whole", Work::CopyLink { whole: true }));
+            }
         } else {
             let is_proxy =
                 |id: &RouteId| matches!(store.card(*id).map(|card| &card.way), Some(Way::Proxy(_)));

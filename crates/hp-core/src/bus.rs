@@ -26,7 +26,7 @@ use hp_domain::command::{
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
-use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages};
+use hp_engines::{EngineIndex, GEO_SOURCE, GeoFiles, Packages, TOOLS};
 use hp_platform::keychain::Keychain;
 use hp_store::{StoreError, Vault};
 use serde::Serialize;
@@ -47,6 +47,7 @@ use crate::routes::RoutesService;
 use crate::run_state::StateFile;
 use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
+use crate::tools::ToolsService;
 use crate::way_out::ProgramWay;
 
 const EVENT_CAPACITY: usize = 4096;
@@ -103,6 +104,8 @@ pub struct CoreDeps {
     pub computer: ReadComputer,
     pub keychain: Arc<dyn Keychain>,
     geo_source: String,
+    /// The list of the programs that ways need.
+    tools: String,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -133,6 +136,7 @@ impl CoreDeps {
             computer,
             keychain,
             geo_source: GEO_SOURCE.to_owned(),
+            tools: TOOLS.to_owned(),
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
@@ -143,6 +147,14 @@ impl CoreDeps {
     #[must_use]
     pub fn with_geo_source(mut self, url: &str) -> Self {
         url.clone_into(&mut self.geo_source);
+        self
+    }
+
+    /// Other programs for the ways that need one.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_tools(mut self, index: String) -> Self {
+        self.tools = index;
         self
     }
 
@@ -189,6 +201,7 @@ pub async fn quit(bus: &dyn CommandBus, shutdown: &ShutdownSignal, caller: Calle
 }
 
 struct Inner {
+    tools: ToolsService,
     store: hp_store::Store,
     settings: SettingsService,
     profiles: ProfilesService,
@@ -365,8 +378,21 @@ impl Core {
                 let _ = news.send(CoreEvent::EnginesChanged);
             },
         );
-        let leftovers = packages.clone();
-        tokio::task::spawn_blocking(move || leftovers.tidy());
+        let news = events.clone();
+        let tools = Packages::new(
+            EngineIndex::parse(&deps.tools)?,
+            deps.env.roots.components.join("tools"),
+            deps.env.roots.data.join("downloads"),
+            Arc::new(way_out.clone()),
+            move || {
+                let _ = news.send(CoreEvent::RoutesChanged);
+            },
+        );
+        for leftovers in [packages.clone(), tools.clone()] {
+            tokio::task::spawn_blocking(move || leftovers.tidy());
+        }
+        let tools = ToolsService::new(tools);
+        network.use_tools(tools.clone());
         let news = events.clone();
         let files = GeoFiles::from_source(
             &deps.geo_source,
@@ -382,6 +408,7 @@ impl Core {
             deps.store.clone(),
             network.clone(),
             places.clone(),
+            tools.clone(),
             Arc::clone(&deps.clock),
             events.clone(),
         );
@@ -409,6 +436,7 @@ impl Core {
                 places,
                 routes,
                 way_out,
+                tools,
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -426,6 +454,8 @@ impl Core {
             }),
         };
         tokio::spawn(keep_trash_tidy(Arc::downgrade(&core.inner)));
+        // What was on its way when the program ended the last time.
+        core.bring_programs();
         Ok(core)
     }
 
@@ -625,7 +655,8 @@ impl Core {
             }
             Command::RouteList(_) => {
                 let (checks, places) = (&self.inner.checks, &self.inner.places);
-                answer(routes.list(checks.running(), places.state())).await
+                let programs = self.inner.tools.list().await;
+                answer(routes.list(checks.running(), places.state(), programs)).await
             }
             Command::RouteCheck(request) => {
                 self.inner.checks.begin(request.route_ids);
@@ -633,8 +664,16 @@ impl Core {
             }
             Command::RouteGet(request) => answer(store.routes().get(request.route_id)).await,
             Command::RouteLink(request) => answer(routes.link(request)).await,
-            Command::RouteCreate(request) => self.change_routes(routes.create(request)).await,
-            Command::RouteImport(request) => self.change_routes(routes.import(request)).await,
+            Command::RouteCreate(request) => {
+                let created = self.change_routes(routes.create(request)).await;
+                self.bring_programs();
+                created
+            }
+            Command::RouteImport(request) => {
+                let imported = self.change_routes(routes.import(request)).await;
+                self.bring_programs();
+                imported
+            }
             Command::RouteUpdate(request) => {
                 let id = request.route_id;
                 let updated = async {
@@ -750,6 +789,17 @@ impl Core {
     fn publish_profiles(&self) {
         self.publish(CoreEvent::ProfilesChanged {
             revision: self.inner.profiles.bump(),
+        });
+    }
+
+    /// Brings what the saved ways need, in the background.
+    fn bring_programs(&self) {
+        let (store, tools) = (self.inner.store.clone(), self.inner.tools.clone());
+        tokio::spawn(async move {
+            match store.routes().list().await {
+                Ok(cards) => tools.bring_for(&cards).await,
+                Err(error) => tracing::warn!(%error, "nobody knows what the ways need"),
+            }
         });
     }
 

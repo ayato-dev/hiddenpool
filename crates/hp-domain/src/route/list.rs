@@ -11,7 +11,8 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{Cipher, Password, Protocol, Proxy, ProxyProblem};
+use super::xray::ServerProblem;
+use super::{Cipher, Password, Protocol, Proxy, ProxyProblem, Way, xray};
 use crate::host::Host;
 
 /// A proxy from a list, not saved yet.
@@ -26,10 +27,29 @@ pub struct ListedProxy {
     pub password: Password,
 }
 
+/// Something else to save: a server of Xray or a VPN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: Option<String>,
+    pub way: Way,
+    pub password: Password,
+}
+
+impl From<ListedProxy> for Listed {
+    fn from(listed: ListedProxy) -> Self {
+        Self {
+            name: listed.name,
+            way: Way::Proxy(listed.proxy),
+            password: listed.password,
+        }
+    }
+}
+
 /// One line of a list as it was understood.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Line {
     Proxy(ListedProxy),
+    Other(Listed),
     /// `1.1.1.1:80:2.2.2.2:90`: either half may be the address. `address_first` is
     /// `host:port:login:password`.
     Unclear {
@@ -64,6 +84,19 @@ pub enum LineProblem {
     Proxy {
         reason: ProxyProblem,
     },
+    /// The talk with a server of Xray goes inside something this program does not know.
+    Carrier {
+        name: String,
+    },
+    Server {
+        reason: ServerProblem,
+    },
+}
+
+impl From<ServerProblem> for LineProblem {
+    fn from(reason: ServerProblem) -> Self {
+        Self::Server { reason }
+    }
 }
 
 impl From<ProxyProblem> for LineProblem {
@@ -90,14 +123,20 @@ pub fn parse_list<'a>(
 pub fn parse_line(line: &str, kind: &Protocol) -> Line {
     let line = line.trim();
     let parsed = match line.split_once("://") {
-        Some((scheme, rest)) => from_link(scheme, rest).map(Line::Proxy),
+        Some((scheme, rest)) => {
+            let scheme = scheme.to_ascii_lowercase();
+            match xray::link::read(&scheme, rest) {
+                Some(server) => server.map(Line::Other),
+                None => from_link(&scheme, rest).map(Line::Proxy),
+            }
+        }
         None => plain(line, kind),
     };
     parsed.unwrap_or_else(Line::Bad)
 }
 
 fn from_link(scheme: &str, rest: &str) -> Result<ListedProxy, LineProblem> {
-    let protocol = match scheme.to_ascii_lowercase().as_str() {
+    let protocol = match scheme {
         "http" => Protocol::Http,
         "https" => Protocol::Https {
             server_name: None,
@@ -204,19 +243,11 @@ fn proxy(
     kind: &Protocol,
 ) -> Result<ListedProxy, LineProblem> {
     let (host, port) = address.rsplit_once(':').ok_or(LineProblem::Form)?;
-    let host = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
-    let short = |text: &str| text.chars().take(60).collect();
+    let (host, port) = address_of(host, port)?;
     let proxy = Proxy {
         protocol: kind.clone(),
-        host: host
-            .parse()
-            .map_err(|_| LineProblem::Host { text: short(host) })?,
-        port: port
-            .parse()
-            .map_err(|_| LineProblem::Port { text: short(port) })?,
+        host,
+        port,
         login: login.to_owned(),
     };
     proxy.check(password)?;
@@ -225,6 +256,21 @@ fn proxy(
         proxy,
         password: Password::new(password.to_owned()),
     })
+}
+
+/// An IPv6 address may stand in brackets.
+pub(super) fn address_of(host: &str, port: &str) -> Result<(Host, NonZeroU16), LineProblem> {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    let short = |text: &str| text.chars().take(60).collect();
+    let bad_host = |_| LineProblem::Host { text: short(host) };
+    let bad_port = |_| LineProblem::Port { text: short(port) };
+    Ok((
+        host.parse().map_err(bad_host)?,
+        port.parse().map_err(bad_port)?,
+    ))
 }
 
 /// `ss://` in its two forms: everything before `#` in base64, or only the method with the
@@ -296,13 +342,13 @@ pub fn link(name: &str, proxy: &Proxy, password: Option<&str>) -> String {
 }
 
 /// Everything but the letters and digits and what never needs it.
-const ESCAPED: &AsciiSet = &NON_ALPHANUMERIC
+pub(super) const ESCAPED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
 
-fn without_name(rest: &str) -> (&str, Option<String>) {
+pub(super) fn without_name(rest: &str) -> (&str, Option<String>) {
     match rest.split_once('#') {
         Some((rest, name)) => {
             let name = decoded(name).trim().to_owned();
@@ -313,7 +359,7 @@ fn without_name(rest: &str) -> (&str, Option<String>) {
 }
 
 /// Both alphabets, with and without `=` at the end.
-fn from_base64(text: &str) -> Option<Zeroizing<String>> {
+pub(super) fn from_base64(text: &str) -> Option<Zeroizing<String>> {
     let config = GeneralPurposeConfig::new()
         .with_decode_padding_mode(DecodePaddingMode::Indifferent)
         .with_decode_allow_trailing_bits(true);
@@ -325,7 +371,7 @@ fn from_base64(text: &str) -> Option<Zeroizing<String>> {
 }
 
 /// `%41` is `A`. What is not a number after `%` stays as it is.
-fn decoded(text: &str) -> String {
+pub(super) fn decoded(text: &str) -> String {
     percent_encoding::percent_decode_str(text)
         .decode_utf8_lossy()
         .into_owned()
@@ -341,6 +387,7 @@ mod tests {
     fn told(line: &str) -> String {
         match parse_line(line, &ANY) {
             Line::Proxy(listed) => about(&listed),
+            Line::Other(other) => format!("{other:?}"),
             Line::Unclear {
                 address_first,
                 login_first,
@@ -447,7 +494,7 @@ mod tests {
             ("1.2.3.4:70000", r#"Port { text: "70000" }"#),
             ("1.2.3.4:0", r#"Port { text: "0" }"#),
             ("not a host:80", r#"Host { text: "not a host" }"#),
-            ("vless://id@h.example:443", r#"Scheme { scheme: "vless" }"#),
+            ("TUIC://id@h.example:443", r#"Scheme { scheme: "tuic" }"#),
             (
                 "ss://cmM0LW1kNTpw@1.2.3.4:80",
                 r#"Cipher { name: "rc4-md5" }"#,

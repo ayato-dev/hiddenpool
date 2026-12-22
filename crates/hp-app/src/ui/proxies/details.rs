@@ -10,8 +10,10 @@ use hp_domain::RouteId;
 use hp_domain::command::routes::{RouteCheck, RouteUpdate};
 use hp_domain::profile::RouteName;
 use hp_domain::route::tunnel::Tunnel;
+use hp_domain::route::xray::{Cover, Server};
 use hp_domain::route::{
-    CheckReport, Line, Password, PasswordState, Protocol, Proxy, RouteCard, Way, parse_line,
+    CheckReport, Line, LineProblem, Password, PasswordState, Protocol, Proxy, RouteCard, Way,
+    parse_line,
 };
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
@@ -182,6 +184,10 @@ impl Details {
                     Line::Proxy(listed) => listed.proxy,
                     Line::Unclear { address_first, .. } => address_first.proxy,
                     Line::Bad(problem) => return Err(words::line_problem(&problem, cx)),
+                    // A proxy does not become a VPN: that is something new to add.
+                    Line::Other(_) => {
+                        return Err(words::line_problem(&LineProblem::Form, cx));
+                    }
                 };
                 let new = Proxy {
                     host: new.host,
@@ -452,11 +458,7 @@ impl Details {
 
     /// A tunnel is what its file says: to change it, take another file.
     fn tunnel_rows(tunnel: &Tunnel, cx: &App) -> Vec<AnyElement> {
-        let row = |key: &str, value: String| {
-            FormRow::new(i18n::text(key, cx))
-                .child(Value::new(SharedString::from(value)))
-                .into_any_element()
-        };
+        let row = |key: &str, value: String| told(key, value, cx);
         let joined = |values: Vec<String>| values.join(", ");
         let own = tunnel.addresses.iter().map(ToString::to_string).collect();
         let mut rows = vec![
@@ -466,6 +468,19 @@ impl Details {
         if !tunnel.dns.is_empty() {
             let dns = tunnel.dns.iter().map(ToString::to_string).collect();
             rows.push(row("proxies.vpn.dns", joined(dns)));
+        }
+        rows
+    }
+
+    /// The same with a server of Xray and its link.
+    fn server_rows(server: &Server, cx: &App) -> Vec<AnyElement> {
+        let looks_like = match &server.cover {
+            Cover::Tls { name, .. } | Cover::Reality { name, .. } => name.as_str(),
+            Cover::None => "",
+        };
+        let mut rows = vec![told("proxies.vpn.server", server.address(), cx)];
+        if !looks_like.is_empty() && looks_like != server.host.to_string() {
+            rows.push(told("proxies.vpn.looks_like", looks_like.to_owned(), cx));
         }
         rows
     }
@@ -506,6 +521,13 @@ impl Details {
     }
 }
 
+/// A row nobody can change.
+fn told(key: &str, value: String, cx: &App) -> AnyElement {
+    FormRow::new(i18n::text(key, cx))
+        .child(Value::new(SharedString::from(value)))
+        .into_any_element()
+}
+
 impl Render for Details {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The proxy may have been deleted while its panel was open.
@@ -516,6 +538,9 @@ impl Render for Details {
         let checking = self.store.read(cx).is_checking(self.id);
         let trouble = card.last_check.as_ref().filter(|_| !checking);
         let trouble = trouble.and_then(|last| words::trouble(last, &card.way, cx));
+        let program = self.store.read(cx).missing_program(&card);
+        let program = program.and_then(|program| words::program(program, cx));
+        let trouble = program.map_or(trouble, |(text, _)| Some(text));
         let note = |text: SharedString| {
             div()
                 .px(metrics::CELL)
@@ -530,6 +555,7 @@ impl Render for Details {
             Way::Proxy(proxy) => self.proxy_rows(proxy, cx),
             Way::Chain { hops } => Self::chain_rows(hops, cx),
             Way::Tunnel(tunnel) => Self::tunnel_rows(tunnel, cx),
+            Way::Xray(server) => Self::server_rows(server, cx),
             Way::Direct => Vec::new(),
         };
         let exit = card

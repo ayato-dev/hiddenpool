@@ -1,6 +1,7 @@
 //! A network process and our connection to it.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,6 +78,7 @@ impl Link {
         home: &Home,
         route_id: RouteId,
         way: FullWay,
+        program: Option<PathBuf>,
     ) -> Result<(Self, Told, WorkerRecord), NoLink> {
         let worker_id = Uuid::new_v4();
         let init = WorkerInit {
@@ -87,6 +89,7 @@ impl Link {
             session_key: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
             logs: home.logs.clone(),
             way,
+            program,
         };
         let spec = SpawnSpec {
             program: home.program.clone(),

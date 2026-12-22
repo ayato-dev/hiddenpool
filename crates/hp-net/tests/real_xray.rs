@@ -1,0 +1,262 @@
+//! Every kind of server with the real Xray at both ends. `HIDDENPOOL_XRAY` is the way to the
+//! program; nothing leaves this computer.
+#![cfg(windows)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::print_stdout,
+    reason = "a broken helper must fail its test"
+)]
+
+use std::ffi::OsString;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hp_domain::Secret;
+use hp_domain::route::{Line, Listed, Protocol, Way, parse_line, xray::ServerKeys};
+use hp_net::check::{Depth, check};
+use hp_net::world::{Outside, SITE, Spy, browse, entrance, talk};
+use hp_net::{Route, Target};
+use hp_platform::net::listen_on_loopback;
+use hp_platform::process::{Child, SpawnSpec, environment_without, spawn_with_input};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+const ID: &str = "0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f";
+const NAME: &str = "vpn.test";
+
+fn xray() -> PathBuf {
+    std::env::var_os("HIDDENPOOL_XRAY").unwrap().into()
+}
+
+fn free_port() -> u16 {
+    listen_on_loopback(0).unwrap().local_addr().unwrap().port()
+}
+
+struct Certificate {
+    settings: Value,
+    /// SHA-256 of it.
+    pin: String,
+}
+
+fn certificate() -> Certificate {
+    let made = rcgen::generate_simple_self_signed([NAME.to_owned()]).unwrap();
+    let lines = |pem: String| pem.lines().map(str::to_owned).collect::<Vec<_>>();
+    let digest = Sha256::digest(made.cert.der());
+    let hex = digest.iter().map(|byte| format!("{byte:02x}"));
+    Certificate {
+        settings: json!([{
+            "certificate": lines(made.cert.pem()),
+            "key": lines(made.signing_key.serialize_pem()),
+        }]),
+        pin: hex.collect(),
+    }
+}
+
+/// A server that leads every connection to `site`.
+async fn serve(
+    protocol: &str,
+    settings: Value,
+    stream: Value,
+    port: u16,
+    site: SocketAddr,
+) -> Child {
+    let settings = json!({
+        "log": { "loglevel": "warning" },
+        "inbounds": [{
+            "listen": "127.0.0.1", "port": port, "protocol": protocol,
+            "settings": settings, "streamSettings": stream,
+        }],
+        "outbounds": [{ "protocol": "freedom", "settings": {
+            "redirect": site.to_string(),
+            // On its own it keeps connections away from this computer.
+            "finalRules": [{ "action": "allow" }],
+        } }],
+    });
+    let spec = SpawnSpec {
+        program: xray(),
+        args: ["run", "-config", "stdin:"].map(OsString::from).into(),
+        env: environment_without(|_| false),
+    };
+    let input = Secret::new(settings.to_string().into_bytes());
+    let child = spawn_with_input(spec, false, input).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    if let Some(code) = child.process.exit_code() {
+        let mut words = Vec::new();
+        let _ = tokio::io::AsyncReadExt::read_to_end(&mut { child.output }, &mut words).await;
+        let words = String::from_utf8_lossy(&words).into_owned();
+        panic!("the server of {protocol} ended with {code}: {words}");
+    }
+    child
+}
+
+async fn route(link: &str) -> Arc<Route> {
+    let Line::Other(Listed {
+        way: Way::Xray(server),
+        password,
+        ..
+    }) = parse_line(link, &Protocol::Unknown)
+    else {
+        panic!("{link}")
+    };
+    let keys = ServerKeys::read(password.expose());
+    let dialer = Arc::new(Spy::default());
+    Arc::new(Route::xray(&xray(), &server, &keys, dialer).await.unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Xray"]
+async fn a_site_opens_through_every_kind_of_server() {
+    let outside = Outside::with_a_site().await;
+    let site = outside.address_of(SITE);
+    let Certificate { settings, pin } = certificate();
+    let tls = |alpn: &[&str]| json!({ "certificates": settings, "alpn": alpn });
+    let clients = json!({ "clients": [{ "id": ID }], "decryption": "none" });
+    let cover = format!("security=tls&sni={NAME}&pcs={pin}");
+    let with = |network: &str, own: Value| {
+        let mut stream = json!({ "network": network, "security": "tls", "tlsSettings": tls(&["h2", "http/1.1"]) });
+        stream[format!("{network}Settings")] = own;
+        stream
+    };
+    let path = json!({ "path": "/a" });
+    let secret = [7; 32];
+    let private = boringtun::x25519::StaticSecret::from(secret);
+    let public = URL_SAFE_NO_PAD.encode(boringtun::x25519::PublicKey::from(&private).as_bytes());
+    let trojan = json!({ "clients": [{ "password": "s3cret" }] });
+    // The site REALITY hides behind: any TLS 1.3 will do.
+    let target = free_port();
+    let _target = serve(
+        "trojan",
+        trojan.clone(),
+        with("raw", json!({})),
+        target,
+        site,
+    )
+    .await;
+    let reality = json!({ "network": "raw", "security": "reality", "realitySettings": {
+        "target": format!("127.0.0.1:{target}"), "serverNames": [NAME], "shortIds": ["6ba8"],
+        "privateKey": URL_SAFE_NO_PAD.encode(secret),
+    } });
+    let vision = json!({
+        "clients": [{ "id": ID, "flow": "xtls-rprx-vision" }], "decryption": "none"
+    });
+    let hysteria = json!({
+        "network": "hysteria", "security": "tls", "tlsSettings": tls(&["h3"]),
+        "hysteriaSettings": { "version": 2, "auth": "s3cret" },
+        "finalmask": { "udp": [{ "type": "salamander", "settings": { "password": "m4sk" } }] },
+    });
+    let kinds = [
+        (
+            "vless",
+            clients.clone(),
+            json!({ "network": "raw" }),
+            format!("vless://{ID}@HERE"),
+        ),
+        (
+            "vless",
+            vision.clone(),
+            with("raw", json!({})),
+            format!("vless://{ID}@HERE?{cover}&flow=xtls-rprx-vision"),
+        ),
+        (
+            "vless",
+            vision.clone(),
+            reality,
+            format!(
+                "vless://{ID}@HERE?security=reality&sni={NAME}&pbk={public}&sid=6ba8&flow=xtls-rprx-vision"
+            ),
+        ),
+        (
+            "vless",
+            clients.clone(),
+            with("ws", path.clone()),
+            format!("vless://{ID}@HERE?{cover}&type=ws&path=%2Fa&alpn=http%2F1.1"),
+        ),
+        (
+            "vless",
+            clients.clone(),
+            with("grpc", json!({ "serviceName": "a" })),
+            format!("vless://{ID}@HERE?{cover}&type=grpc&serviceName=a"),
+        ),
+        (
+            "vless",
+            clients.clone(),
+            with("httpupgrade", path.clone()),
+            format!("vless://{ID}@HERE?{cover}&type=httpupgrade&path=%2Fa&alpn=http%2F1.1"),
+        ),
+        (
+            "vless",
+            clients.clone(),
+            with("xhttp", path),
+            format!("vless://{ID}@HERE?{cover}&type=xhttp&path=%2Fa&alpn=h2"),
+        ),
+        (
+            "vmess",
+            json!({ "clients": [{ "id": ID }] }),
+            json!({ "network": "raw" }),
+            format!("vmess://{ID}@HERE"),
+        ),
+        (
+            "trojan",
+            trojan,
+            with("raw", json!({})),
+            format!("trojan://s3cret@HERE?{cover}"),
+        ),
+        (
+            "hysteria",
+            json!({ "version": 2, "clients": [{ "auth": "s3cret" }] }),
+            hysteria,
+            format!(
+                "hy2://s3cret@HERE?sni={NAME}&pinSHA256={pin}&obfs=salamander&obfs-password=m4sk"
+            ),
+        ),
+    ];
+    let tries = kinds.map(|(protocol, settings, stream, link)| async move {
+        let port = free_port();
+        let link = link.replace("HERE", &format!("127.0.0.1:{port}"));
+        let _server = serve(protocol, settings, stream.clone(), port, site).await;
+        let route = route(&link).await;
+        let door = entrance(&route);
+        let opened = tokio::time::timeout(Duration::from_secs(8), async {
+            let mut site = browse(&door, SITE, 80).await.unwrap();
+            talk(&mut site, b"hello through the server").await;
+        });
+        let is_fine = opened.await.is_ok();
+        println!(
+            "{is_fine}: {protocol} {} {}",
+            stream["network"], stream["security"]
+        );
+        is_fine
+    });
+    let all = futures::future::join_all(tries).await;
+    assert!(all.iter().all(|is_fine| *is_fine));
+}
+
+/// What a person is told when the key is not the right one, or nobody is there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Xray"]
+async fn a_server_that_does_not_let_in_is_told_about() {
+    let outside = Outside::with_a_site().await;
+    let site = outside.address_of(SITE);
+    let port = free_port();
+    let clients = json!({ "clients": [{ "id": ID }], "decryption": "none" });
+    let _server = serve("vless", clients, json!({ "network": "raw" }), port, site).await;
+    let stranger = ID.replace("0c5a", "ffff");
+    for link in [
+        format!("vless://{stranger}@127.0.0.1:{port}"),
+        format!("vless://{ID}@127.0.0.1:{}", free_port()),
+    ] {
+        let route = route(&link).await;
+        let report = check(&route, &Outside::probes(), Depth::LAUNCH, 1).await;
+        println!("{:?} {:?}", report.exit, report.problem);
+        let direct = Target {
+            host: SITE.parse().unwrap(),
+            port: 80,
+        };
+        println!("{:?}", route.connect(&direct).await.map(|_| ()));
+    }
+}

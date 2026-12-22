@@ -8,11 +8,12 @@ use hp_domain::command::routes::{
     ImportedLine, LineResult, Link, MAX_LINES, Reading, RouteCreate, RouteDelete, RouteImport,
     RouteImportOutput, RouteLink, RouteListOutput, RouteUpdate,
 };
+use hp_domain::engine::EngineVersion;
 use hp_domain::event::CoreEvent;
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{
-    Conf, FullWay, Line, Password, PasswordState, Protocol, RouteCard, Way, is_conf, link,
+    Conf, FullWay, Line, Listed, PasswordState, Protocol, RouteCard, Way, is_conf, link,
     parse_conf, parse_list,
 };
 use hp_domain::session::LaunchProblem;
@@ -55,12 +56,14 @@ impl RoutesService {
         &self,
         checking: Vec<RouteId>,
         places: GeoBaseState,
+        programs: Vec<EngineVersion>,
     ) -> Result<RouteListOutput, CoreError> {
         Ok(RouteListOutput {
             items: self.store.routes().list().await?,
             passwords_readable: self.vault.is_readable().await?,
             checking,
             places,
+            programs,
         })
     }
 
@@ -81,13 +84,14 @@ impl RoutesService {
 
     pub async fn update(&self, request: RouteUpdate) -> Result<RouteCard, CoreError> {
         let before = self.store.routes().get(request.route_id).await?;
-        let way = request.way.as_ref().unwrap_or(&before.way);
         let new_password = request.password.as_ref();
         let keeps = new_password.is_none() && before.password == PasswordState::Set;
         let key = self
             .key(keeps || new_password.is_some_and(|password| !password.is_empty()))
             .await?;
-        if keeps && request.way.is_some() {
+        if let Some(way) = &request.way
+            && keeps
+        {
             // The kept password has to fit the new protocol as well.
             let kept = self.store.routes().full_way(before.id, key.clone()).await?;
             let kept = kept
@@ -95,7 +99,8 @@ impl RoutesService {
                 .first()
                 .map_or("", |hop| hop.password.expose());
             check(way, kept)?;
-        } else {
+        } else if request.way.is_some() || new_password.is_some() {
+            let way = request.way.as_ref().unwrap_or(&before.way);
             check(way, new_password.map_or("", |password| password.expose()))?;
         }
         let edit = RouteEdit {
@@ -190,23 +195,33 @@ impl RoutesService {
 
     pub async fn link(&self, request: RouteLink) -> Result<Link, CoreError> {
         let card = self.store.routes().get(request.route_id).await?;
-        let Way::Proxy(proxy) = &card.way else {
-            return Err(CoreError::Invalid {
-                field: "route_id",
-                reason: "no_link",
-            });
-        };
-        let password = if request.with_password {
+        let full = if request.with_password {
             let key = self.key(card.password == PasswordState::Set).await?;
             Some(self.store.routes().full_way(card.id, key).await?)
         } else {
             None
         };
-        let hop = password.as_ref().and_then(|way| way.proxies().first());
-        let password = hop.map(|hop| hop.password.expose().as_str());
-        Ok(Link {
-            link: link(card.name.as_str(), proxy, password),
-        })
+        let name = card.name.as_str();
+        let link = match &card.way {
+            Way::Proxy(proxy) => {
+                let hop = full.as_ref().and_then(|way| way.proxies().first());
+                link(name, proxy, hop.map(|hop| hop.password.expose().as_str()))
+            }
+            Way::Xray(server) => {
+                let keys = match &full {
+                    Some(FullWay::Xray(_, keys)) => Some(keys),
+                    _ => None,
+                };
+                server.link(name, keys)
+            }
+            Way::Direct | Way::Chain { .. } | Way::Tunnel(_) => {
+                return Err(CoreError::Invalid {
+                    field: "route_id",
+                    reason: "no_link",
+                });
+            }
+        };
+        Ok(Link { link })
     }
 
     pub async fn forget_passwords(&self) -> Result<(), CoreError> {
@@ -283,20 +298,13 @@ fn check(way: &Way, password: &str) -> Result<(), CoreError> {
         Way::Proxy(proxy) => Ok(proxy.check(password)?),
         // Whether the proxies of a chain exist is a question to the database.
         Way::Chain { .. } => Ok(()),
-        // It is taken from a file as a whole.
-        Way::Tunnel(_) => Err(CoreError::Invalid {
+        // They are taken from a file or a link as a whole.
+        Way::Tunnel(_) | Way::Xray(_) => Err(CoreError::Invalid {
             field: "way",
-            reason: "tunnel_from_file",
+            reason: "way_as_a_whole",
         }),
         Way::Direct => Err(StoreError::RouteIsBuiltIn.into()),
     }
-}
-
-/// Something to save.
-struct Listed {
-    way: Way,
-    name: Option<String>,
-    password: Password,
 }
 
 /// A list sorted into what is new in it and what is not.
@@ -334,31 +342,31 @@ impl Found {
 
     fn take(&mut self, number: usize, line: Line, unclear: Option<Reading>) {
         let listed = match (line, unclear) {
-            (Line::Proxy(listed), _) => Ok(listed),
-            (Line::Unclear { address_first, .. }, Some(Reading::AddressFirst)) => Ok(address_first),
-            (Line::Unclear { login_first, .. }, Some(Reading::LoginFirst)) => Ok(login_first),
+            (Line::Other(listed), _) => Ok(listed),
+            (Line::Proxy(listed), _) => Ok(listed.into()),
+            (Line::Unclear { address_first, .. }, Some(Reading::AddressFirst)) => {
+                Ok(address_first.into())
+            }
+            (Line::Unclear { login_first, .. }, Some(Reading::LoginFirst)) => {
+                Ok(login_first.into())
+            }
             (Line::Unclear { .. }, None) => Err(LineResult::Unclear),
             (Line::Bad(problem), _) => Err(LineResult::Bad(problem)),
         };
         let result = listed.map_or_else(
             |other| other,
             |listed| {
-                // Without the name and the protocol: it is the same server all the same.
-                let (address, login) = (listed.proxy.address(), &listed.proxy.login);
-                let same = format!(
-                    "{address} {login}
-{}",
-                    listed.password.expose()
-                );
+                let same = match &listed.way {
+                    // Without the protocol: it is the same server all the same.
+                    Way::Proxy(proxy) => format!("{} {}", proxy.address(), proxy.login),
+                    other => format!("{other:?}"),
+                };
+                let same = format!("{same}\n{}", listed.password.expose());
                 if let Some(first) = self.seen.get(&same) {
                     return LineResult::Repeated { of_line: *first };
                 }
                 self.seen.insert(same, number);
-                self.add(Listed {
-                    way: Way::Proxy(listed.proxy),
-                    name: listed.name,
-                    password: listed.password,
-                })
+                self.add(listed)
             },
         );
         self.lines.push(ImportedLine {

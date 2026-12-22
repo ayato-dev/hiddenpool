@@ -1,0 +1,667 @@
+//! Links of servers (03 §9.3) and back. Other formats are read by way of the same parameters.
+
+use std::collections::HashMap;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use percent_encoding::utf8_percent_encode;
+use serde_json::{Map, Value, json};
+
+use super::{Browser, Carrier, Cover, Server, ServerKeys, ServerProblem, Speech, VmessCipher, Web};
+use crate::route::list::{ESCAPED, address_of, decoded, from_base64, without_name};
+use crate::route::{LineProblem, Listed, Password, Way};
+
+const HTTPS: &str = "443";
+/// The settings in `extra` that would let a link read and write files of this computer or
+/// choose its network cards.
+const NOT_FOR_LINKS: [&str; 3] = ["masterKeyLog", "certificates", "sockopt"];
+
+/// What is told about a server, by the names links have for it.
+#[derive(Debug, Default)]
+pub struct Params(HashMap<String, String>);
+
+impl Params {
+    fn from_query(query: &str) -> Self {
+        let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+        Self(
+            pairs
+                .map(|(key, value)| (key.to_owned(), decoded(value)))
+                .collect(),
+        )
+    }
+
+    pub fn put(&mut self, key: &str, value: impl Into<String>) {
+        self.0.insert(key.to_owned(), value.into());
+    }
+
+    /// Empty when nothing is told.
+    fn get(&self, key: &str) -> &str {
+        self.0.get(key).map_or("", String::as_str)
+    }
+
+    fn text(&self, key: &str) -> String {
+        self.get(key).to_owned()
+    }
+
+    fn is_on(&self, key: &str) -> bool {
+        matches!(self.get(key), "1" | "true")
+    }
+
+    fn number(&self, key: &str) -> Option<u32> {
+        // `100 mbps` is a hundred as well.
+        let text = self.get(key).split_whitespace().next()?;
+        text.parse().ok()
+    }
+}
+
+/// `None`: a link of another kind.
+pub fn read(scheme: &str, rest: &str) -> Option<Result<Listed, LineProblem>> {
+    match scheme {
+        "vmess" => Some(vmess_of_base64(rest).unwrap_or_else(|| from_url(scheme, rest))),
+        "vless" | "trojan" | "hysteria2" | "hy2" => Some(from_url(scheme, rest)),
+        _ => None,
+    }
+}
+
+fn from_url(scheme: &str, rest: &str) -> Result<Listed, LineProblem> {
+    let (rest, name) = without_name(rest);
+    let (main, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (secret, address) = main.rsplit_once('@').ok_or(LineProblem::Form)?;
+    let address = address.trim_end_matches('/');
+    server(
+        scheme,
+        address,
+        &decoded(secret),
+        &Params::from_query(query),
+        name,
+    )
+}
+
+/// Puts a server together out of what is told about it. `address` is `host:port`; Hysteria2
+/// may have several ports there, or none.
+pub fn server(
+    kind: &str,
+    address: &str,
+    secret: &str,
+    params: &Params,
+    name: Option<String>,
+) -> Result<Listed, LineProblem> {
+    let is_hysteria = matches!(kind, "hysteria2" | "hy2");
+    let mut mask = String::new();
+    let mut listed_ports = None;
+    let (host, port) = if is_hysteria {
+        let (host, ports) = host_and_ports(address);
+        let first = ports.split([',', '-']).next().unwrap_or(ports);
+        listed_ports = (first != ports).then(|| ports.to_owned());
+        address_of(host, first)?
+    } else {
+        let (host, port) = address.rsplit_once(':').ok_or(LineProblem::Form)?;
+        address_of(host, port)?
+    };
+    let speech = match kind {
+        "vless" => Speech::Vless {
+            vision: params.get("flow").starts_with("xtls-rprx-vision"),
+            encryption: Some(params.text("encryption"))
+                .filter(|encryption| !matches!(encryption.as_str(), "" | "none")),
+        },
+        "vmess" => {
+            if params.number("aid").is_some_and(|aid| aid > 0) {
+                return Err(ServerProblem::Old.into());
+            }
+            Speech::Vmess {
+                cipher: VmessCipher::from_name(params.get("encryption")).unwrap_or_default(),
+            }
+        }
+        "trojan" => Speech::Trojan,
+        _ => {
+            match params.get("obfs") {
+                "" | "none" => {}
+                "salamander" => mask = params.text("obfs-password"),
+                other => return Err(carrier_problem(other)),
+            }
+            if mask.is_empty() && params.get("obfs") == "salamander" {
+                return Err(ServerProblem::Key.into());
+            }
+            Speech::Hysteria2 {
+                ports: listed_ports,
+                up: params.number("up"),
+                down: params.number("down"),
+            }
+        }
+    };
+    let carrier = if is_hysteria {
+        Carrier::Raw
+    } else {
+        carrier(params)?
+    };
+    let security = match params.get("security") {
+        "" if is_hysteria || kind == "trojan" => "tls",
+        told => told,
+    };
+    let cover = cover(security, params, &carrier)?;
+    let server = Server {
+        speech,
+        host,
+        port,
+        carrier,
+        cover,
+    };
+    let keys = ServerKeys {
+        main: Password::new(secret.to_owned()),
+        mask: Password::new(mask),
+    };
+    server.check(&keys)?;
+    Ok(Listed {
+        name,
+        way: Way::Xray(Box::new(server)),
+        password: keys.write(),
+    })
+}
+
+/// `[2001:db8::1]:443,5000-6000` and `hy.example.com`.
+fn host_and_ports(address: &str) -> (&str, &str) {
+    let host_ends = address.rfind(']').map_or(0, |bracket| bracket + 1);
+    match address[host_ends..].find(':') {
+        Some(colon) => (
+            &address[..host_ends + colon],
+            &address[host_ends + colon + 1..],
+        ),
+        None => (address, HTTPS),
+    }
+}
+
+fn carrier_problem(name: &str) -> LineProblem {
+    LineProblem::Carrier {
+        name: name.chars().take(20).collect(),
+    }
+}
+
+fn carrier(params: &Params) -> Result<Carrier, LineProblem> {
+    let web = || Web {
+        path: params.text("path"),
+        host: params.text("host"),
+    };
+    Ok(match params.get("type") {
+        "" | "tcp" | "raw" => match params.get("headerType") {
+            "" | "none" => Carrier::Raw,
+            other => return Err(carrier_problem(other)),
+        },
+        "ws" | "websocket" => Carrier::Ws(web()),
+        "httpupgrade" => Carrier::Httpupgrade(web()),
+        "grpc" => Carrier::Grpc {
+            service: params.text("serviceName"),
+            multi: params.get("mode") == "multi",
+            authority: params.text("authority"),
+        },
+        "xhttp" | "splithttp" => Carrier::Xhttp {
+            web: web(),
+            mode: params.text("mode"),
+            extra: extra(params.get("extra"))?,
+        },
+        other => return Err(carrier_problem(other)),
+    })
+}
+
+fn extra(text: &str) -> Result<Map<String, Value>, ServerProblem> {
+    fn clean(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.retain(|key, _| {
+                    // Xray reads its settings without looking at the case.
+                    !NOT_FOR_LINKS
+                        .iter()
+                        .any(|not| key.eq_ignore_ascii_case(not))
+                });
+                map.values_mut().for_each(clean);
+            }
+            Value::Array(items) => items.iter_mut().for_each(clean),
+            _ => {}
+        }
+    }
+    if text.is_empty() {
+        return Ok(Map::new());
+    }
+    let mut value = serde_json::from_str(text).map_err(|_| ServerProblem::Settings)?;
+    clean(&mut value);
+    match value {
+        Value::Object(map) => Ok(map),
+        _ => Err(ServerProblem::Settings),
+    }
+}
+
+fn cover(security: &str, params: &Params, carrier: &Carrier) -> Result<Cover, LineProblem> {
+    let browser = Browser::from_name(params.get("fp"));
+    let name = match (params.text("sni"), carrier) {
+        // The site it pretends to be is the name others would see.
+        (name, Carrier::Ws(web) | Carrier::Httpupgrade(web) | Carrier::Xhttp { web, .. })
+            if name.is_empty() =>
+        {
+            web.host.clone()
+        }
+        (name, _) => name,
+    };
+    Ok(match security {
+        "" | "none" => Cover::None,
+        "tls" | "xtls" => {
+            let pins = [params.get("pcs"), params.get("pinSHA256")];
+            let pin = pins.into_iter().find(|pin| !pin.is_empty());
+            let pin = pin
+                .unwrap_or_default()
+                .replace(':', "")
+                .to_ascii_lowercase();
+            let trusts_all = ["allowInsecure", "insecure"]
+                .iter()
+                .any(|key| params.is_on(key));
+            if trusts_all && pin.is_empty() {
+                return Err(ServerProblem::Insecure.into());
+            }
+            let alpn = params.get("alpn").split(',').map(str::trim);
+            Cover::Tls {
+                name,
+                browser,
+                alpn: alpn.filter(|a| !a.is_empty()).map(str::to_owned).collect(),
+                ech: params.text("ech"),
+                pin,
+            }
+        }
+        "reality" => Cover::Reality {
+            name,
+            browser,
+            public_key: params.get("pbk").trim_end_matches('=').to_owned(),
+            short_id: params.text("sid"),
+            spider: params.text("spx"),
+            mldsa: params.text("pqv"),
+        },
+        other => return Err(carrier_problem(other)),
+    })
+}
+
+/// The form of v2rayN: JSON in base64. `None`: it is not one.
+fn vmess_of_base64(rest: &str) -> Option<Result<Listed, LineProblem>> {
+    let text = from_base64(rest.split(['#', '?']).next()?)?;
+    let told: Map<String, Value> = serde_json::from_str(&text).ok()?;
+    // Numbers come as texts and as numbers.
+    let text = |key: &str| match told.get(key) {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) => number.to_string(),
+        _ => String::new(),
+    };
+    let mut params = Params::default();
+    for (ours, theirs) in [
+        ("aid", "aid"),
+        ("encryption", "scy"),
+        ("type", "net"),
+        ("host", "host"),
+        ("path", "path"),
+        ("security", "tls"),
+        ("sni", "sni"),
+        ("alpn", "alpn"),
+        ("fp", "fp"),
+        ("insecure", "insecure"),
+        ("pbk", "pbk"),
+        ("sid", "sid"),
+    ] {
+        params.put(ours, text(theirs));
+    }
+    match text("net").as_str() {
+        // The same two fields mean other things here.
+        "grpc" => {
+            params.put("serviceName", text("path"));
+            params.put("authority", text("host"));
+            params.put("mode", text("type"));
+        }
+        "" | "tcp" | "raw" => params.put("headerType", text("type")),
+        "xhttp" => params.put("mode", text("type")),
+        _ => {}
+    }
+    let host = text("add");
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    let address = format!("{host}:{}", text("port"));
+    let name = Some(text("ps").trim().to_owned()).filter(|name| !name.is_empty());
+    Some(server("vmess", &address, &text("id"), &params, name))
+}
+
+/// See [`Server::link`].
+pub fn write(name: &str, server: &Server, keys: Option<&ServerKeys>) -> String {
+    let secret = keys.map_or("", |keys| keys.main.expose());
+    let mut params: Vec<(&str, String)> = Vec::new();
+    let mut put = |key, value: &str| {
+        if !value.is_empty() {
+            params.push((key, value.to_owned()));
+        }
+    };
+    let mut address = server.address();
+    let scheme = match &server.speech {
+        Speech::Vless { vision, encryption } => {
+            put("encryption", encryption.as_deref().unwrap_or("none"));
+            put("flow", if *vision { "xtls-rprx-vision" } else { "" });
+            "vless"
+        }
+        Speech::Vmess { cipher } => {
+            put("encryption", cipher.name());
+            "vmess"
+        }
+        Speech::Trojan => "trojan",
+        Speech::Hysteria2 { ports, up, down } => {
+            if let Some(ports) = ports {
+                let port = server.port.to_string();
+                address.truncate(address.len() - port.len());
+                address.push_str(ports);
+            }
+            for (key, speed) in [("up", up), ("down", down)] {
+                put(key, &speed.map_or_default(|speed| speed.to_string()));
+            }
+            if let Some(keys) = keys.filter(|keys| !keys.mask.is_empty()) {
+                put("obfs", "salamander");
+                put("obfs-password", keys.mask.expose());
+            }
+            "hysteria2"
+        }
+    };
+    let is_hysteria = scheme == "hysteria2";
+    match &server.carrier {
+        Carrier::Raw if is_hysteria => {}
+        Carrier::Raw => put("type", "tcp"),
+        Carrier::Ws(web) | Carrier::Httpupgrade(web) | Carrier::Xhttp { web, .. } => {
+            put(
+                "type",
+                match &server.carrier {
+                    Carrier::Ws(_) => "ws",
+                    Carrier::Httpupgrade(_) => "httpupgrade",
+                    _ => "xhttp",
+                },
+            );
+            put("path", &web.path);
+            put("host", &web.host);
+            if let Carrier::Xhttp { mode, extra, .. } = &server.carrier {
+                put("mode", mode);
+                if !extra.is_empty() {
+                    put("extra", &json!(extra).to_string());
+                }
+            }
+        }
+        Carrier::Grpc {
+            service,
+            multi,
+            authority,
+        } => {
+            put("type", "grpc");
+            put("serviceName", service);
+            put("mode", if *multi { "multi" } else { "gun" });
+            put("authority", authority);
+        }
+    }
+    match &server.cover {
+        Cover::None => put("security", "none"),
+        Cover::Tls {
+            name,
+            browser,
+            alpn,
+            ech,
+            pin,
+        } => {
+            if !is_hysteria {
+                put("security", "tls");
+                put("fp", browser.name());
+                put("alpn", &alpn.join(","));
+            }
+            put("sni", name);
+            put("ech", ech);
+            put(if is_hysteria { "pinSHA256" } else { "pcs" }, pin);
+        }
+        Cover::Reality {
+            name,
+            browser,
+            public_key,
+            short_id,
+            spider,
+            mldsa,
+        } => {
+            put("security", "reality");
+            put("sni", name);
+            put("fp", browser.name());
+            put("pbk", public_key);
+            put("sid", short_id);
+            put("spx", spider);
+            put("pqv", mldsa);
+        }
+    }
+    if scheme == "vmess" {
+        return vmess_as_base64(name, server, secret, &params);
+    }
+    let escaped = |text: &str| utf8_percent_encode(text, ESCAPED).to_string();
+    let query: Vec<_> = params
+        .iter()
+        .map(|(key, value)| format!("{key}={}", escaped(value)))
+        .collect();
+    let (secret, name) = (escaped(secret), escaped(name));
+    format!("{scheme}://{secret}@{address}?{}#{name}", query.join("&"))
+}
+
+/// Not every program reads the links of `VMess` that look like the others.
+fn vmess_as_base64(name: &str, server: &Server, id: &str, params: &[(&str, String)]) -> String {
+    let get = |key: &str| {
+        let found = params.iter().find(|(known, _)| *known == key);
+        found.map_or("", |(_, value)| value.as_str())
+    };
+    let (path, host, kind) = match &server.carrier {
+        Carrier::Grpc { .. } => (get("serviceName"), get("authority"), get("mode")),
+        Carrier::Xhttp { .. } => (get("path"), get("host"), get("mode")),
+        _ => (get("path"), get("host"), "none"),
+    };
+    let security = match get("security") {
+        "none" => "",
+        other => other,
+    };
+    let told = json!({
+        "v": "2", "ps": name, "add": server.host.to_string(), "port": server.port.to_string(),
+        "id": id, "aid": "0", "scy": get("encryption"), "net": get("type"), "type": kind,
+        "host": host, "path": path, "tls": security, "sni": get("sni"), "alpn": get("alpn"),
+        "fp": get("fp"), "pbk": get("pbk"), "sid": get("sid"),
+    });
+    format!("vmess://{}", STANDARD.encode(told.to_string()))
+}
+
+#[cfg(test)]
+#[allow(clippy::panic, reason = "a broken helper must fail its test")]
+mod tests {
+    use super::*;
+    use crate::route::{Line, Protocol, parse_line};
+
+    const ID: &str = "0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f";
+    const PBK: &str = "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0";
+
+    fn read(link: &str) -> (Option<String>, Server, ServerKeys) {
+        match parse_line(link, &Protocol::Unknown) {
+            Line::Other(Listed {
+                name,
+                way: Way::Xray(server),
+                password,
+            }) => (name, *server, ServerKeys::read(password.expose())),
+            other => panic!("{link}: {other:?}"),
+        }
+    }
+
+    fn problem(link: &str) -> LineProblem {
+        match parse_line(link, &Protocol::Unknown) {
+            Line::Bad(problem) => problem,
+            other => panic!("{link}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_link_of_vless_with_reality_is_read_whole() {
+        let link = format!(
+            "vless://{ID}@198.51.100.7:443?encryption=none&flow=xtls-rprx-vision&security=reality\
+             &sni=www.example.com&fp=chrome&pbk={PBK}&sid=6ba85179e30d4fc2&type=tcp#NL-Reality"
+        );
+        let (name, server, keys) = read(&link);
+        assert_eq!(name.as_deref(), Some("NL-Reality"));
+        assert_eq!(server.address(), "198.51.100.7:443");
+        assert_eq!(keys.main.expose(), ID);
+        let vless = Speech::Vless {
+            vision: true,
+            encryption: None,
+        };
+        assert_eq!(server.speech, vless);
+        assert!(matches!(
+            &server.cover,
+            Cover::Reality { name, public_key, short_id, .. }
+                if name == "www.example.com" && public_key == PBK && short_id.len() == 16
+        ));
+        // Nothing of the secret is among the things that are shown.
+        assert!(!serde_json::to_string(&server).unwrap().contains(ID));
+        assert!(!format!("{keys:?}").contains(ID));
+    }
+
+    #[test]
+    fn a_link_reads_back_as_the_same_server() {
+        for link in [
+            format!(
+                "vless://{ID}@cdn.example.com:443?security=tls&type=ws&path=%2Fws&host=a.example#WS"
+            ),
+            format!(
+                "vless://{ID}@[2001:db8::7]:8443?security=tls&type=grpc&serviceName=s&mode=multi#G"
+            ),
+            format!(
+                "vless://{ID}@h.example:443?security=reality&pbk={PBK}&type=xhttp&path=%2Fx\
+                 &mode=auto&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A3%7D%7D#X"
+            ),
+            format!("vmess://{ID}@h.example:80?encryption=zero&type=httpupgrade&path=%2Fa#V"),
+            "trojan://s3%20cret@h.example:443?alpn=h2%2Chttp%2F1.1&fp=firefox#%D0%94%D0%BE%D0%BC"
+                .into(),
+            "hysteria2://a%3Ab@h.example:443,20000-30000/?obfs=salamander&obfs-password=m&up=50#H"
+                .into(),
+            format!(
+                "hy2://s@h.example?insecure=1&pinSHA256={}#P",
+                "AB:".repeat(31) + "AB"
+            ),
+        ] {
+            let (name, server, keys) = read(&link);
+            let again = write(name.as_deref().unwrap(), &server, Some(&keys));
+            assert_eq!(read(&again), (name, server, keys), "{link} and {again}");
+        }
+    }
+
+    #[test]
+    fn a_link_of_v2rayn_is_json_in_base64() {
+        let told = json!({
+            "v": "2", "ps": "DE-ws", "add": "198.51.100.8", "port": 443, "id": ID, "aid": "0",
+            "scy": "auto", "net": "ws", "type": "none", "host": "vm.example.com", "path": "/vm",
+            "tls": "tls", "sni": ""
+        });
+        let (name, server, keys) = read(&format!("vmess://{}", STANDARD.encode(told.to_string())));
+        assert_eq!(name.as_deref(), Some("DE-ws"));
+        assert_eq!(
+            (server.address().as_str(), keys.main.expose()),
+            ("198.51.100.8:443", ID)
+        );
+        // The name others see is the site it pretends to be.
+        assert!(matches!(&server.cover, Cover::Tls { name, .. } if name == "vm.example.com"));
+    }
+
+    #[test]
+    fn a_link_without_a_password_asks_for_one() {
+        let (_, server, keys) =
+            read("hy2://s3cret@h.example:443?obfs=salamander&obfs-password=m4sk");
+        let open = write("a", &server, None);
+        assert!(!open.contains("s3cret") && !open.contains("m4sk"), "{open}");
+        assert_eq!(keys.write().expose(), "s3cret\nm4sk");
+    }
+
+    #[test]
+    fn a_bad_link_tells_what_is_wrong() {
+        let server = |reason| LineProblem::Server { reason };
+        let carrier = |name: &str| LineProblem::Carrier { name: name.into() };
+        for (link, wanted) in [
+            (
+                format!("vless://{ID}@h.example:443?type=kcp"),
+                carrier("kcp"),
+            ),
+            (
+                format!("vless://{ID}@h.example:443?headerType=http"),
+                carrier("http"),
+            ),
+            ("vless://@h.example:443".into(), server(ServerProblem::Key)),
+            (
+                format!("vless://{ID}@h.example:443?security=reality"),
+                server(ServerProblem::Key),
+            ),
+            (
+                format!("vless://{ID}@h.example:443?flow=xtls-rprx-vision"),
+                server(ServerProblem::Settings),
+            ),
+            (
+                format!("vless://{ID}@h.example:443?security=reality&pbk={PBK}&type=ws"),
+                server(ServerProblem::Settings),
+            ),
+            (
+                "trojan://a@h.example:443?security=none".into(),
+                server(ServerProblem::Settings),
+            ),
+            (
+                "trojan://a@h.example:443?allowInsecure=1".into(),
+                server(ServerProblem::Insecure),
+            ),
+            (
+                "hy2://a@h.example:443,9-5".into(),
+                server(ServerProblem::Settings),
+            ),
+            (
+                "hy2://a@h.example:443?obfs=salamander".into(),
+                server(ServerProblem::Key),
+            ),
+            ("hysteria2://h.example:443".into(), LineProblem::Form),
+            (
+                format!("vless://{ID}@h.example:0"),
+                LineProblem::Port { text: "0".into() },
+            ),
+            (
+                format!(
+                    "vmess://{}",
+                    STANDARD.encode(json!({"add":"a.b","port":1,"id":ID,"aid":64}).to_string())
+                ),
+                server(ServerProblem::Old),
+            ),
+            (
+                "tuic://a:b@h.example:443".into(),
+                LineProblem::Scheme {
+                    scheme: "tuic".into(),
+                },
+            ),
+        ] {
+            assert_eq!(problem(&link), wanted, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_link_cannot_make_xray_write_files() {
+        let extra = json!({
+            "xmux": { "maxConnections": 1 },
+            "downloadSettings": {
+                "address": "b.example",
+                "tlsSettings": { "MasterKeyLog": "C:/keys.txt", "serverName": "b.example",
+                                 "certificates": [{ "certificateFile": "C:/a" }] },
+                "sockopt": { "interface": "eth0" }
+            }
+        });
+        let extra = utf8_percent_encode(&extra.to_string(), ESCAPED).to_string();
+        let (_, server, _) = read(&format!(
+            "vless://{ID}@h.example:443?security=tls&type=xhttp&extra={extra}"
+        ));
+        let wanted = json!({
+            "xmux": { "maxConnections": 1 },
+            "downloadSettings": {
+                "address": "b.example", "tlsSettings": { "serverName": "b.example" }
+            }
+        });
+        assert!(
+            matches!(&server.carrier, Carrier::Xhttp { extra, .. } if json!(extra) == wanted),
+            "{server:?}"
+        );
+    }
+}

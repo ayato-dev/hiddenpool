@@ -153,7 +153,9 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
     CheckReport {
         checked_at: now_ms,
         // A site that does not answer is no news about a way that works.
-        problem: trouble.filter(|_| matches!(exit, Exit::Unknown { .. })),
+        problem: trouble
+            .filter(|_| matches!(exit, Exit::Unknown { .. }))
+            .map(|trouble| route.told(trouble)),
         exit,
         ipv6,
         latency_ms,

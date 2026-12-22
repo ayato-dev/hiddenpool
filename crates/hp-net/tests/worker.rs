@@ -38,6 +38,7 @@ fn start(hops: Vec<hp_domain::route::Hop>) -> (String, JoinHandle<WorkerExit>) {
         session_key: KEY.to_owned(),
         logs: "logs".into(),
         way: hp_domain::route::FullWay::Proxies(hops),
+        program: None,
     };
     // As it goes through the standard input of a real process.
     let bytes = init.expose_for_bootstrap().unwrap();

@@ -18,6 +18,7 @@ use hp_domain::id::RequestId;
 use hp_domain::identity::{Computer, Monitor, Os, OsFamily};
 use hp_domain::settings::{FileSettings, Settings};
 use hp_domain::{Clock as _, RouteId, SystemClock};
+use hp_engines::TOOLS;
 use hp_fingerprint::sample::{Entry, bases};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::test_support::MemoryKeychain;
@@ -138,6 +139,7 @@ async fn start(
         Arc::new(MemoryKeychain::default()),
     )
     .with_geo_source(places)
+    .with_tools(TOOLS.replace("https://github.com", NOBODY))
     .with_hooks(hooks);
     let core = Core::start(deps).unwrap();
     TestCore { core, dir, store }

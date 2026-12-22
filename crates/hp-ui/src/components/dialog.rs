@@ -13,6 +13,9 @@ pub fn framed(dialog: Dialog, width: Pixels, cx: &App) -> Dialog {
     let t = tokens(cx);
     dialog
         .close_button(false)
+        // `Enter` belongs to the field or the button that has the focus. By itself the dialog
+        // would take it for a yes and close, whatever is written in it.
+        .on_ok(|_, _, _| false)
         .w(width)
         .p(px(0.))
         .bg(t.bg.page)

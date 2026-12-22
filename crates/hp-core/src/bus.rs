@@ -768,8 +768,8 @@ impl Core {
             }
             Command::ProfileUnlock(request) => {
                 let opened = async {
-                    let opened = sessions.unlock(request).await?;
-                    Ok::<_, CoreError>(ProfileUnlockOutput { opened })
+                    let profiles = sessions.unlock(request).await?;
+                    Ok::<_, CoreError>(ProfileUnlockOutput { profiles })
                 };
                 self.change(opened).await
             }

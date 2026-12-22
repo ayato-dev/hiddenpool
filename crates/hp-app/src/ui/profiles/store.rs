@@ -101,6 +101,19 @@ impl ProfilesStore {
         &self.reading
     }
 
+    /// Takes these cards in at once, before the next reading.
+    pub fn learn(&mut self, cards: Vec<ProfileCard>, cx: &mut Context<Self>) {
+        let mut profiles = self.lists.profiles.to_vec();
+        for card in cards {
+            if let Some(known) = profiles.iter_mut().find(|known| known.id == card.id) {
+                *known = card;
+            }
+        }
+        self.lists.profiles = Arc::new(profiles);
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.turns.begin() {
@@ -143,6 +156,33 @@ impl ProfilesStore {
     ) {
         let first = self.lists.profiles.iter().map(|card| card.id).take(1);
         self.lists.sessions = Arc::new(first.zip([SessionState::Failed(problem)]).collect());
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Two locked profiles, one whose password has been given, and one at work, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_seals(&mut self, cx: &mut Context<Self>) {
+        use hp_domain::profile::Seal;
+        let mut profiles = self.lists.profiles.to_vec();
+        profiles.sort_by_key(|card| (!card.pinned, card.name.to_string()));
+        for (card, is_locked) in profiles.iter_mut().zip([true, false, true, false]) {
+            card.seal = Some(Seal {
+                is_locked,
+                size: 1_400_000_000,
+                sealed_at: 0,
+            });
+            if is_locked {
+                *card = card.concealed();
+            }
+        }
+        let at_work = SessionState::Sealing {
+            done: 42,
+            whole: 100,
+        };
+        let sessions = profiles.iter().skip(3).map(|card| card.id).zip([at_work]);
+        self.lists.sessions = Arc::new(sessions.collect());
+        self.lists.profiles = Arc::new(profiles);
         cx.emit(Changed);
         cx.notify();
     }

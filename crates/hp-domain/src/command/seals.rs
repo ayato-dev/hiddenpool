@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Ack, CommandMeta, Request};
 use crate::id::ProfileId;
+use crate::profile::ProfileCard;
 use crate::route::Password;
 
 /// Making a key of a password takes a second or two.
@@ -25,7 +26,7 @@ macro_rules! request {
 }
 
 /// Gives the profiles a password. Those that have one already and those that keep nothing are
-/// left alone.
+/// left alone. Without profiles it only tells whether the password is good enough.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileSeal {
     pub profile_ids: Vec<ProfileId>,
@@ -44,8 +45,8 @@ pub struct ProfileUnlock {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileUnlockOutput {
-    /// None of the wanted ones: the password is wrong.
-    pub opened: Vec<ProfileId>,
+    /// Those that are open now. None of the wanted ones: the password is wrong.
+    pub profiles: Vec<ProfileCard>,
 }
 
 request!(

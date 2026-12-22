@@ -109,11 +109,11 @@ impl SessionsService {
         Ok(())
     }
 
-    pub async fn unlock(&self, request: ProfileUnlock) -> Result<Vec<ProfileId>, CoreError> {
-        let opened = self
-            .seals()
-            .unlock(&request.profile_ids, words(&request.password));
-        opened.await
+    /// Answers with the profiles that are open now.
+    pub async fn unlock(&self, request: ProfileUnlock) -> Result<Vec<ProfileCard>, CoreError> {
+        let password = words(&request.password);
+        let opened = self.seals().unlock(&request.profile_ids, password).await?;
+        self.cards(&opened).await
     }
 
     /// `ids`: nobody means everybody. What still lies in the open is sealed first.

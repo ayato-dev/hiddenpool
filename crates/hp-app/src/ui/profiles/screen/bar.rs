@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, Context, IntoElement, ParentElement as _, SharedString, Styled, div, px};
 use hp_domain::ProfileId;
+use hp_domain::profile::ProfileCard;
 use hp_domain::query::{QueryError, QueryErrorKind};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::cell_list::{CellList, ListItem, ListLook};
@@ -18,7 +19,7 @@ use crate::ui::i18n;
 use crate::ui::profiles::labels::{self, List};
 use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::view;
-use crate::ui::profiles::{entries, label_color};
+use crate::ui::profiles::{entries, label_color, password};
 
 /// What is on the bar above the list.
 impl ProfilesScreen {
@@ -190,6 +191,7 @@ impl ProfilesScreen {
                     .border_color(t.line.cell)
                     .child(view::button(&cx.entity(), self.search.read(cx).value(), cx)),
             )
+            .children(self.lock_all(cx))
             .child(if self.tab == Tab::Bin {
                 Action::new(
                     "empty-bin",
@@ -214,6 +216,28 @@ impl ProfilesScreen {
                 )
                 .icon(Icon::Plus)
             })
+    }
+
+    /// Whoever leaves the computer locks everything with one press. There is nothing to press
+    /// when nothing is unlocked.
+    fn lock_all(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let lists = self.lists(cx);
+        let is_unlocked = |card: &ProfileCard| card.seal.is_some() && !card.is_locked();
+        lists.profiles.iter().any(is_unlocked).then(|| {
+            div()
+                .flex_none()
+                .border_l_1()
+                .border_color(tokens(cx).line.cell)
+                .child(
+                    IconCell::new(
+                        "lock-all",
+                        Icon::Lock,
+                        i18n::text("password.lock_all", cx),
+                        |_, cx| password::lock_all(cx),
+                    )
+                    .large(),
+                )
+        })
     }
 
     /// Why the query was not understood.

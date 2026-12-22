@@ -212,7 +212,7 @@ impl Column {
         };
         let text = |text: SharedString| div().truncate().child(text).into_any_element();
         let content = match self {
-            Self::Browser => Some(text(browser(card))),
+            Self::Browser => Some(text(browser(card, cx))),
             Self::Group => {
                 let group = card.group_id.and_then(|id| lists.group(id));
                 group.map(|group| label(group.name.to_string(), group.color))

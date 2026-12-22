@@ -280,7 +280,9 @@ impl Worker {
             .map_err(taken)?;
         let limits = Limits::new(Arc::clone(&self.everywhere));
         let route = self.route()?.apart(wanted.listener_id);
-        let entrance = Entrance::open(listener, route, wanted.datagrams, limits).map_err(taken)?;
+        let stun = self.probes.stun.clone();
+        let entrance = Entrance::open(listener, route, wanted.datagrams, stun, limits);
+        let entrance = entrance.map_err(taken)?;
         let port = entrance.port();
         let door = Door {
             entrance,

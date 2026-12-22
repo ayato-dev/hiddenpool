@@ -1,7 +1,7 @@
 //! Checks a route by the same way the connections of profiles go (03 §8).
 
 mod http;
-mod stun;
+pub(crate) mod stun;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};

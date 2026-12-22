@@ -10,6 +10,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use hp_domain::host::NAMELESS;
 use hp_domain::route::Cipher;
 use hp_net::{Counts, Entrance, Route};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -229,6 +230,33 @@ async fn datagrams_go_through_the_proxies_that_carry_them() {
     }
 }
 
+/// A browser that knows no names in datagrams asks about its address all the same.
+#[tokio::test]
+async fn a_question_without_a_name_is_answered_by_our_servers() {
+    let outside = Outside::with_a_site().await;
+    outside.exits_at([198, 51, 100, 7].into()).await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let spy = Spy::default();
+    let entrance = entrance(&through(&spy, vec![hop(Kind::Socks5, server, "", "")]));
+    let radio = Radio::open(&entrance).await.unwrap();
+    let question = [&[0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42][..], &[7; 12]].concat();
+    let nameless = NAMELESS.to_string();
+    radio.send(&nameless, &question).await;
+    let mut packet = [0; 256];
+    let length = radio.socket.recv(&mut packet).await.unwrap();
+    // From whom the browser has asked, not from whom it was.
+    assert_eq!(packet[..10], [0, 0, 0, 1, 192, 0, 2, 1, 0, 80]);
+    assert_eq!(packet[length - 4..length], [198, 51, 100, 7]);
+    assert_eq!(outside.asked(), ["silent.test", "stun.test"]);
+    // Anything else would be for a server nobody knows.
+    radio.send(&nameless, b"hello").await;
+    radio
+        .send(&nameless, &[&question[..], b"more"].concat())
+        .await;
+    assert_eq!(radio.hear().await, None);
+    assert_eq!(outside.asked(), Vec::<String>::new());
+}
+
 /// K7: a way without datagrams says so, and nothing leaves.
 #[tokio::test]
 async fn datagrams_are_refused_where_they_cannot_go() {
@@ -252,7 +280,7 @@ async fn datagrams_are_refused_where_they_cannot_go() {
     // The proxy could, but the check saw no answer.
     let route = through(&spy, vec![hop(Kind::Socks5, socks, "", "")]);
     let listener = hp_platform::net::listen_on_loopback(0).unwrap();
-    let unchecked = Entrance::open(listener, route, false, limits()).unwrap();
+    let unchecked = Entrance::open(listener, route, false, Vec::new(), limits()).unwrap();
     assert_eq!(Radio::open(&unchecked).await.err(), Some(7));
     assert_eq!(spy.seen(), Vec::<String>::new());
 }

@@ -2,7 +2,9 @@
 // expression that gives a promise.
 (async () => {
   const facts = scope => {
-    const { navigator, Intl, Date } = scope;
+    const { navigator } = scope;
+    // Firefox shows a script from beside the page only a shadow of the page's own things.
+    const { Intl, Date } = scope.wrappedJSObject ?? scope;
     return {
       agent: navigator.userAgent,
       platform: navigator.platform,

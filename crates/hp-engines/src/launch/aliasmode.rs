@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::io;
 
+use hp_domain::host::NAMELESS;
 use hp_domain::identity::OsFamily;
 use hp_domain::profile::Startup;
 use hp_platform::process::{SpawnSpec, environment_without};
@@ -111,6 +112,11 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         network.port
     ));
     add("--proxy-bypass-list=<-loopback>".to_owned());
+    // Pages go to the proxy by name, but calls would look the names of their servers up on this
+    // computer. The network process understands this address.
+    add(format!(
+        "--host-resolver-rules=MAP * {NAMELESS} , EXCLUDE 127.0.0.1"
+    ));
     if let Some(exit) = network.exit {
         add(format!("--fingerprint-webrtc-ip={exit}"));
     }

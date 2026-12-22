@@ -397,14 +397,15 @@ impl SessionsService {
         if !changes.is_empty() {
             // Sites have not seen a new profile yet, so it has nothing to lose.
             let is_new = card.last_launch_at.is_none();
-            if wishes.on_computer_change != OnMismatch::Fit && !is_new {
+            if is_new || wishes.on_computer_change == OnMismatch::Fit {
+                identity = hp_fingerprint::grown_into(&identity, &computer);
+                if !is_check {
+                    let identities = parts.store.identities();
+                    let grown = identities.replace(id, identity.clone(), ReplaceReason::Computer);
+                    grown.await.map_err(|e| internal(&e))?;
+                }
+            } else if !is_check {
                 return Err(LaunchProblem::Computer { changes });
-            }
-            identity = hp_fingerprint::grown_into(&identity, &computer);
-            if !is_check {
-                let identities = parts.store.identities();
-                let grown = identities.replace(id, identity.clone(), ReplaceReason::Computer);
-                grown.await.map_err(|e| internal(&e))?;
             }
         }
         let accepted = parts.store.profiles().accepted_place(id).await;
@@ -439,9 +440,14 @@ impl SessionsService {
             let place = gate::place_of(&report, &parts.places).await?;
             Ok::<_, LaunchProblem>((report, place))
         };
+        // A check tells what sites see, whatever they make of it.
+        let judged = |verdict| match verdict {
+            Err(LaunchProblem::Geo(_)) if is_check => Ok(Verdict::Agrees),
+            verdict => verdict,
+        };
         let verdict = match seen.await {
             Ok((report, place)) => {
-                let verdict = gate::judge(card, identity, &place, accepted, wish)?;
+                let verdict = judged(gate::judge(card, identity, &place, accepted, wish))?;
                 ready.exit = report.ip();
                 ready.point = place.point;
                 // Datagrams that leave this computer past its VPN would show its real address.
@@ -457,7 +463,7 @@ impl SessionsService {
             Err(problem) if is_direct => {
                 tracing::warn!(?problem, "the place of this computer is taken from Windows");
                 let here = parts.profiles.here().await.map_err(|e| internal(&e))?;
-                gate::judge_by_clock(card, identity, here, accepted, wish)?
+                judged(gate::judge_by_clock(card, identity, here, accepted, wish))?
             }
             Err(problem) => return Err(problem),
         };

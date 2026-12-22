@@ -10,6 +10,7 @@ use hp_domain::command::app::{AppAutostartSet, AppQuit};
 use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EnginePause, EngineRemove,
 };
+use hp_domain::command::fingerprints::FingerprintOutput;
 use hp_domain::command::profiles::{
     Changed, GroupCreate, ProfilesOutput, StageCreate, StageDelete, TagRename,
 };
@@ -674,9 +675,10 @@ impl Core {
             Command::FingerprintGet(request) => {
                 let id = request.profile_id;
                 let shown = async {
-                    let mut output = profiles.fingerprint(id).await?;
-                    output.checking = self.inner.sessions.checking(id);
-                    Ok::<_, CoreError>(output)
+                    // Before the result: a check that ends in between must not look lost.
+                    let checking = self.inner.sessions.checking(id);
+                    let output = profiles.fingerprint(id).await?;
+                    Ok::<_, CoreError>(FingerprintOutput { checking, ..output })
                 };
                 answer(shown).await
             }

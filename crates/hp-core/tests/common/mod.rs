@@ -36,6 +36,7 @@ pub struct TestCore {
     pub core: Core,
     pub dir: TempDir,
     pub store: Store,
+    pub keychain: Arc<MemoryKeychain>,
 }
 
 /// Where the computer of the tests goes online from.
@@ -131,6 +132,18 @@ pub async fn core_with_stores(stores: Stores) -> TestCore {
     core
 }
 
+/// The next start of the program on the same computer.
+pub async fn core_after(dir: TempDir, keychain: Arc<MemoryKeychain>) -> TestCore {
+    let env = portable_env(dir.path());
+    let around = Around {
+        keychain,
+        ..Around::default()
+    };
+    let core = start(dir, env, around).await;
+    core.computer_is_at(HOME.ip).await;
+    core
+}
+
 /// A core with the browsers installed in the folder `components`.
 pub async fn core_with_real_browsers(components: &Path) -> TestCore {
     let dir = tempfile::tempdir().unwrap();
@@ -157,6 +170,7 @@ struct Around {
     index: EngineIndex,
     computer: fn() -> Computer,
     system_proxy: fn() -> Option<String>,
+    keychain: Arc<MemoryKeychain>,
 }
 
 impl Default for Around {
@@ -171,6 +185,7 @@ impl Default for Around {
             index: EngineIndex::sample().unwrap(),
             computer,
             system_proxy: || None,
+            keychain: Arc::default(),
         }
     }
 }
@@ -197,7 +212,7 @@ async fn start(dir: TempDir, env: AppEnv, around: Around) -> TestCore {
         env,
         around.index,
         around.computer,
-        Arc::new(MemoryKeychain::default()),
+        around.keychain.clone(),
     )
     .with_geo_source(&around.places)
     .with_stores(around.stores)
@@ -205,7 +220,12 @@ async fn start(dir: TempDir, env: AppEnv, around: Around) -> TestCore {
     .with_system_proxy(around.system_proxy)
     .with_hooks(around.hooks);
     let core = Core::start(deps).unwrap();
-    TestCore { core, dir, store }
+    TestCore {
+        core,
+        dir,
+        store,
+        keychain: around.keychain,
+    }
 }
 
 /// The same computer in every test.

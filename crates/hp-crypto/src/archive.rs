@@ -318,7 +318,7 @@ mod tests {
     }
 
     fn content(length: usize) -> Vec<u8> {
-        (0..length).map(|ix| (ix % 251) as u8).collect()
+        (0..=250).cycle().take(length).collect()
     }
 
     #[test]

@@ -101,13 +101,17 @@ impl Key {
     #[must_use]
     pub fn mark(&self, text: &[u8]) -> String {
         let key = hmac::Key::new(hmac::HMAC_SHA256, self.expose());
-        let mark = hmac::sign(&key, text);
-        mark.as_ref().iter().fold(String::new(), |mut text, byte| {
-            // Writing into a String cannot fail.
-            let _ = write!(text, "{byte:02x}");
-            text
-        })
+        digits(hmac::sign(&key, text).as_ref())
     }
+}
+
+/// The bytes in hexadecimal digits.
+fn digits(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing into a String cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 #[cfg(test)]

@@ -212,7 +212,7 @@ impl ExtensionsRepo {
                 conn.prepare_cached("DELETE FROM extension_set WHERE id = ?1")?
                     .execute([id.to_string()])?;
                 let touched = forget(conn, &keys, now, |chosen| {
-                    chosen.sets.retain(|set| *set != id)
+                    chosen.sets.retain(|set| *set != id);
                 })?;
                 Ok(((), changed(touched)))
             })

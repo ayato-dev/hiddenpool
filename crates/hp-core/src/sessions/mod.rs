@@ -18,6 +18,7 @@ use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::event::CoreEvent;
 use hp_domain::identity::Identity;
 use hp_domain::profile::{ProfileCard, ProfileKind};
+use hp_domain::route::DatagramCheck;
 use hp_domain::session::{LaunchProblem, OnMismatch, Session, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{Clock, ProfileId, RouteId};
@@ -383,15 +384,31 @@ impl SessionsService {
             identity,
         };
         let Ready { card, identity, .. } = &ready;
-        let verdict = if is_direct {
-            let here = parts.profiles.here().await.map_err(|e| internal(&e))?;
-            gate::judge_direct(card, identity, here, accepted, wish)?
-        } else {
+        let seen = async {
             let report = parts.checks.for_launch(card.route_id).await?;
             let place = gate::place_of(&report, &parts.places).await?;
-            let verdict = gate::judge(card, identity, &place, accepted, wish)?;
-            (ready.exit, ready.datagrams) = (report.ip(), report.datagrams.come_back());
-            verdict
+            Ok::<_, LaunchProblem>((report, place))
+        };
+        let verdict = match seen.await {
+            Ok((report, place)) => {
+                let verdict = gate::judge(card, identity, &place, accepted, wish)?;
+                ready.exit = report.ip();
+                // Datagrams that leave this computer past its VPN would show its real address.
+                ready.datagrams = if is_direct {
+                    report.datagrams == DatagramCheck::Yes
+                } else {
+                    report.datagrams.come_back()
+                };
+                verdict
+            }
+            // Nobody tells where this computer goes online from. Its own clock knows it well
+            // enough, unless there is a VPN.
+            Err(problem) if is_direct => {
+                tracing::warn!(?problem, "the place of this computer is taken from Windows");
+                let here = parts.profiles.here().await.map_err(|e| internal(&e))?;
+                gate::judge_by_clock(card, identity, here, accepted, wish)?
+            }
+            Err(problem) => return Err(problem),
         };
         match verdict {
             Verdict::Agrees => {}

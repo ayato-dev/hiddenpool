@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem};
@@ -10,12 +11,17 @@ use hp_domain::{Clock, RouteId};
 use hp_ipc::worker::CheckDepth;
 use hp_store::Store;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
+use tokio::time::timeout;
 
 use crate::network::NetworkService;
 use crate::places::Places;
 
 /// Profiles opened one after another go by one check.
 const FRESH_MS: i64 = 10 * 60 * 1000;
+/// A VPN of the computer itself may be switched on at any moment.
+const FRESH_DIRECT_MS: i64 = 15 * 1000;
+/// Without an answer Windows tells the time zone, so nobody has to wait long.
+const DIRECT_ANSWERS: Duration = Duration::from_secs(8);
 const AT_ONCE: usize = 8;
 
 struct Inner {
@@ -65,7 +71,7 @@ impl ChecksService {
 
     /// Answers at once; the list of routes tells the results.
     pub fn begin(&self, ids: Vec<RouteId>) {
-        self.inner.places.bring();
+        self.bring_places();
         for id in ids {
             if !lock(&self.inner.running).insert(id) {
                 continue;
@@ -89,22 +95,76 @@ impl ChecksService {
 
     /// What is known of the route, asked anew when it is not fresh.
     pub async fn for_launch(&self, id: RouteId) -> Result<CheckReport, LaunchProblem> {
-        self.inner.places.bring();
+        self.bring_places();
         let turn = self.turn(id);
         let _turn = turn.lock().await;
         let last = self.inner.store.routes().get(id).await.map_err(|error| {
             tracing::error!(%error, route = %id, "a route cannot be read");
             LaunchProblem::Internal
         })?;
+        let fresh = if id == RouteId::DIRECT {
+            FRESH_DIRECT_MS
+        } else {
+            FRESH_MS
+        };
         if let Some(report) = last.last_check
             && matches!(report.exit, Exit::Known { .. })
-            && self.inner.clock.now_ms() - report.checked_at < FRESH_MS
+            && self.inner.clock.now_ms() - report.checked_at < fresh
         {
             return Ok(report);
         }
-        let report = self.check(id, CheckDepth::Launch).await?;
+        let checked = self.check(id, CheckDepth::Launch);
+        let report = if id == RouteId::DIRECT {
+            let checked = timeout(DIRECT_ANSWERS, checked).await;
+            checked.map_err(|_late| LaunchProblem::ExitUnknown)??
+        } else {
+            checked.await?
+        };
         self.tell();
         Ok(report)
+    }
+
+    /// Gets the base of places in the background when somebody needs it.
+    fn bring_places(&self) {
+        if self.inner.places.is_wanted() {
+            let this = self.clone();
+            tokio::spawn(async move {
+                if this.inner.places.bring().await {
+                    this.find_missing_places().await;
+                }
+            });
+        }
+    }
+
+    /// The first proxies are checked before the base is here. Their places are told as soon as
+    /// it comes.
+    async fn find_missing_places(&self) {
+        let routes = self.inner.store.routes();
+        let cards = match routes.list().await {
+            Ok(cards) => cards,
+            Err(error) => {
+                tracing::warn!(%error, "the places of proxies stay unknown");
+                return;
+            }
+        };
+        for card in cards {
+            // A check that goes on now writes its own report.
+            let turn = self.turn(card.id);
+            let _turn = turn.lock().await;
+            // A route removed meanwhile needs no place.
+            let Ok(card) = routes.get(card.id).await else {
+                continue;
+            };
+            let Some(mut report) = card.last_check.filter(|last| last.place.is_none()) else {
+                continue;
+            };
+            let Some(ip) = report.ip() else { continue };
+            report.place = self.inner.places.find(ip).await.ok().flatten();
+            if let Err(error) = routes.note_check(card.id, report).await {
+                tracing::info!(%error, "a place is not remembered");
+            }
+        }
+        self.tell();
     }
 
     async fn check(&self, id: RouteId, depth: CheckDepth) -> Result<CheckReport, LaunchProblem> {

@@ -1,0 +1,207 @@
+//! Real browsers behind a proxy of this computer. Opens windows and needs installed browsers,
+//! so it runs only when asked: `HIDDENPOOL_BROWSERS=<the folder with "engines">
+//! cargo test -p hp-core --all-features --test real_browsers -- --ignored --test-threads 1`.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::print_stderr,
+    reason = "test helpers outside #[test] functions"
+)]
+
+mod common;
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{TestCore, core_with_real_browsers, put_base, ui_env};
+use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::session::{Session, SessionState};
+use hp_fingerprint::sample::Entry;
+use hp_net::world::{Kind, Outside, proxy};
+use hp_platform::process::Process;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+
+const BERLIN: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 1),
+    country: "DE",
+    city: "Berlin",
+    point: (13.4, 52.52),
+    network: "Example Net",
+};
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Tells what a site can see, shows that it is alive, and knocks on this computer.
+const PAGE: &str = r"<!doctype html><title>HiddenPool</title><script>
+const tell = what => fetch('/tell?' + encodeURIComponent(JSON.stringify(what))).catch(() => {});
+tell({ language: navigator.language, zone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+setInterval(() => fetch('/alive', { cache: 'no-store' }).catch(() => {}), 200);
+for (const host of ['127.0.0.1', 'localhost', '[::1]', '2130706433'])
+  fetch('http://' + host + ':PORT/', { mode: 'no-cors' }).catch(() => {});
+const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.test:80' }] });
+peer.createDataChannel('x');
+peer.onicecandidate = event => event.candidate && tell({ candidate: event.candidate.candidate });
+peer.createOffer().then(offer => peer.setLocalDescription(offer));
+</script>";
+
+/// A server of this computer that remembers what it was asked for.
+struct Server {
+    address: SocketAddr,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+async fn server(page: String) -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (page, log) = (page.clone(), Arc::clone(&log));
+            tokio::spawn(async move {
+                let mut request = vec![0; 8192];
+                let length = stream.read(&mut request).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or("?").to_owned();
+                log.lock().unwrap().push(path);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    page.len()
+                );
+                let _ = stream.write_all((head + &page).as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    Server { address, asked }
+}
+
+impl Server {
+    fn count(&self, path: &str) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|asked| asked.starts_with(path)).count()
+    }
+
+    /// What the page has told, one value of JSON a line.
+    fn told(&self) -> String {
+        let asked = self.asked.lock().unwrap();
+        let told = asked.iter().filter_map(|path| path.strip_prefix("/tell?"));
+        told.map(|text| {
+            text.replace("%22", "\"")
+                .replace("%20", " ")
+                .replace("%3A", ":")
+                .replace("%2F", "/")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
+    async fn until_alive(&self, times: usize) {
+        let (wanted, since) = (self.count("/alive") + times, Instant::now());
+        while self.count("/alive") < wanted {
+            assert!(
+                since.elapsed() < PATIENCE,
+                "the page is silent: {:?}",
+                self.asked.lock()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+async fn ask(core: &TestCore, name: &str, params: Value) -> Value {
+    match core.dispatch(ui_env(name, params)).await {
+        Ok(Reply::Done(value)) => value,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+async fn state(core: &TestCore) -> Option<SessionState> {
+    let sessions = ask(core, "session_list", json!({})).await;
+    let sessions: Vec<Session> = serde_json::from_value(sessions).unwrap();
+    sessions.into_iter().next().map(|session| session.state)
+}
+
+fn worker(core: &TestCore) -> Process {
+    let state = std::fs::read(core.dir.path().join("run/state.json"));
+    let state: Value = serde_json::from_slice(&state.unwrap()).unwrap();
+    let pid = state["workers"][0]["process"]["pid"].as_u64().unwrap();
+    Process::open(pid.try_into().unwrap()).unwrap()
+}
+
+/// K1: whatever happens, a real browser goes through its proxy or nowhere.
+async fn goes_only_through_its_proxy(engine: &str) {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+
+    let here = server(String::new()).await;
+    let site = server(PAGE.replace("PORT", &here.address.port().to_string())).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("site.test", site.address);
+    let address = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
+    let list = json!({ "text": format!("{address}:alice:s3cret") });
+    let route = ask(&core, "route_import", list).await["lines"][0]["route_id"].take();
+    let pages = json!({ "pages": ["http://site.test/"] });
+    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route],
+        "launch": { "startup": pages } });
+    let profile = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let ids = json!({ "profile_ids": [profile] });
+    ask(&core, "profile_launch", ids).await;
+
+    let since = Instant::now();
+    while site.count("/alive") == 0 {
+        let state = state(&core).await;
+        assert!(!matches!(state, Some(SessionState::Failed(_))), "{state:?}");
+        assert!(since.elapsed() < PATIENCE, "no page: {state:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eprintln!("{engine}: the page is there after {:?}", since.elapsed());
+    site.until_alive(10).await;
+
+    // The network falls over under an open page and gets up again.
+    let fallen = worker(&core);
+    let before = fallen.identity().pid;
+    fallen.terminate().unwrap();
+    fallen.exited().await.unwrap();
+    site.until_alive(10).await;
+    assert_ne!(worker(&core).identity().pid, before);
+
+    let told = site.told();
+    eprintln!("{engine}: {told}");
+    eprintln!("{engine}: names asked for: {:?}", outside.asked());
+    assert!(
+        told.contains("Europe/Berlin") && told.contains("de-DE"),
+        "{told}"
+    );
+    // The address this computer has in its own network; nothing is sent to find it.
+    let own = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    own.connect("198.51.100.1:9").unwrap();
+    let own = own.local_addr().unwrap().ip().to_string();
+    assert!(!told.contains(&own), "the address of this computer is seen");
+    assert_eq!(*here.asked.lock().unwrap(), Vec::<String>::new());
+
+    let close = json!({ "profile_ids": [profile] });
+    ask(&core, "profile_stop", close).await;
+    let since = Instant::now();
+    while state(&core).await.is_some() {
+        assert!(since.elapsed() < PATIENCE, "it does not close");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_goes_only_through_its_proxy() {
+    goes_only_through_its_proxy("aliasmode").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_goes_only_through_its_proxy() {
+    goes_only_through_its_proxy("camoucat").await;
+}

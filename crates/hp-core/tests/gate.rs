@@ -11,13 +11,14 @@ use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{TestCore, test_core, ui_env};
+use common::{TestCore, put_base, test_core, ui_env};
+use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
 use hp_domain::route::NetProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
 use hp_engines::Packages;
-use hp_fingerprint::sample::{Entry, bases};
+use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, page_with, proxy};
 use serde_json::{Value, json};
 
@@ -61,12 +62,7 @@ async fn shop() -> Shop {
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
     let engines = core.dir.path().join("engines");
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
-    let folder = core.dir.path().join("geo");
-    std::fs::create_dir_all(&folder).unwrap();
-    let (cities, networks) = bases(&[CHICAGO, TOKYO, OSAKA]);
-    // Of a month long gone: the tests ask for a newer one, and nobody answers.
-    std::fs::write(folder.join("dbip-city-lite-2020-01.mmdb"), cities).unwrap();
-    std::fs::write(folder.join("dbip-asn-lite-2020-01.mmdb"), networks).unwrap();
+    put_base(core.dir.path(), &[CHICAGO, TOKYO, OSAKA]);
 
     let outside = Outside::default();
     let server = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
@@ -325,4 +321,56 @@ async fn without_a_proxy_the_person_is_asked_first() {
     let patch = json!({ "profile_id": shop.profile, "patch": { "skip_direct_prompt": false } });
     ask(&shop.core, "profile_update", patch).await;
     assert_eq!(shop.fails("fail").await, LaunchProblem::DirectForbidden);
+}
+
+/// Without a proxy sites see the address of this computer, and a VPN changes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_proxy_the_profile_takes_the_place_of_the_computer() {
+    let shop = shop().await;
+    let patch = json!({ "route_id": RouteId::DIRECT, "skip_direct_prompt": true });
+    let patch = json!({ "profile_id": shop.profile, "patch": patch });
+    ask(&shop.core, "profile_update", patch).await;
+    shop.core.computer_is_at(TOKYO.ip).await;
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    for wanted in [
+        "--fingerprint-timezone=Asia/Tokyo",
+        "--fingerprint-webrtc-ip=198.51.100.2",
+    ] {
+        assert!(
+            args.lines().any(|arg| arg == wanted),
+            "no {wanted} in {args}"
+        );
+    }
+    shop.close().await;
+
+    // The VPN is off, or another one is on.
+    shop.core.computer_is_at(CHICAGO.ip).await;
+    let LaunchProblem::Geo(question) = shop.fails("fail").await else {
+        panic!("no question")
+    };
+    assert_eq!(question.place.unwrap().country, "US");
+    shop.runs("align").await;
+    assert!(
+        shop.args()
+            .unwrap()
+            .contains("--fingerprint-timezone=America/Chicago")
+    );
+}
+
+/// Nobody knows where the address is: the clock of Windows is the next best thing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
+    let shop = shop().await;
+    let patch = json!({ "route_id": RouteId::DIRECT, "skip_direct_prompt": true });
+    let patch = json!({ "profile_id": shop.profile, "patch": patch });
+    ask(&shop.core, "profile_update", patch).await;
+    shop.core.computer_is_at(Ipv4Addr::new(9, 9, 9, 9)).await;
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    assert!(
+        args.contains("--fingerprint-timezone=Europe/Berlin"),
+        "{args}"
+    );
+    assert!(!args.contains("--fingerprint-webrtc-ip"), "{args}");
 }

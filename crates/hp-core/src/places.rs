@@ -10,9 +10,11 @@ use hp_domain::route::Place;
 use hp_engines::{GeoFiles, GeoPaths};
 use hp_fingerprint::{GeoBase, GeoError};
 use hp_platform::mapped::MappedFile;
+use tokio::time::sleep;
 
 /// An old base serves well: a newer one is asked for no more often than this.
 const ASK_AGAIN: Duration = Duration::from_hours(12);
+const LOOK_EVERY: Duration = Duration::from_millis(300);
 
 /// There is no base to ask yet.
 #[derive(Debug)]
@@ -39,18 +41,43 @@ impl Places {
         self.files.state()
     }
 
-    /// Gets the base in the background when somebody needs it. Call as often as you like.
-    pub fn bring(&self) {
+    /// Whether it is time to ask for a base: there is none, or it was not asked for lately.
+    pub fn is_wanted(&self) -> bool {
         let is_here = matches!(self.state(), GeoBaseState::Ready { .. });
         {
             let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
             if is_here && asked.is_some_and(|asked| asked.elapsed() < ASK_AGAIN) {
-                return;
+                return false;
             }
             *asked = Some(Instant::now());
         }
+        true
+    }
+
+    /// Gets the newest base and tells whether it is another one than before.
+    pub async fn bring(&self) -> bool {
+        let before = self.state();
+        self.load().await;
+        let after = self.state();
+        matches!(after, GeoBaseState::Ready { .. }) && after != before
+    }
+
+    /// Waits for the base that is on its way and tells whether it has come.
+    pub async fn wait(&self) -> bool {
+        self.load().await;
+        while matches!(self.state(), GeoBaseState::Downloading { .. }) {
+            sleep(LOOK_EVERY).await;
+        }
+        matches!(self.state(), GeoBaseState::Ready { .. })
+    }
+
+    /// Goes on to its end even if nobody waits any more.
+    async fn load(&self) {
         let (files, now) = (self.files.clone(), self.clock.now_ms());
-        tokio::spawn(async move { files.bring(now, is_good).await });
+        let loaded = tokio::spawn(async move { files.bring(now, is_good).await }).await;
+        if let Err(error) = loaded {
+            tracing::error!(%error, "the base of places was not loaded");
+        }
     }
 
     /// Opens the base for every question, so that a new one can take its place at any time.

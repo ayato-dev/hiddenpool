@@ -52,14 +52,20 @@ pub async fn place_of(report: &CheckReport, places: &Places) -> Result<Place, La
 }
 
 async fn find(ip: IpAddr, places: &Places) -> Result<Place, LaunchProblem> {
-    match places.find(ip).await {
+    let found = match places.find(ip).await {
+        // The first profile may be opened while the base is still on its way.
+        Err(NoBase) if places.wait().await => places.find(ip).await,
+        found => found,
+    };
+    match found {
         Err(NoBase) => Err(LaunchProblem::NoGeoBase),
         Ok(Some(place)) if place.time_zone.is_some() => Ok(place),
         Ok(_) => Err(LaunchProblem::PlaceUnknown { ip }),
     }
 }
 
-/// Compares a profile that goes through a proxy with the place of its exit.
+/// Compares a profile with the place it goes online from: that of its proxy, or that of this
+/// computer with its own VPN if there is one.
 pub fn judge(
     card: &ProfileCard,
     identity: &Identity,
@@ -73,8 +79,9 @@ pub fn judge(
     decide(card, asked, fitted(identity, place), accepted, wish)
 }
 
-/// The same for a profile that goes straight to sites: they see this computer.
-pub fn judge_direct(
+/// The same for a profile without a proxy when the place is not known: Windows tells the time
+/// zone.
+pub fn judge_by_clock(
     card: &ProfileCard,
     identity: &Identity,
     here: Option<(String, String)>,

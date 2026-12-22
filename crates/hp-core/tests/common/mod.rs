@@ -5,30 +5,69 @@
     reason = "test helpers outside #[test] functions; each test file uses a different subset"
 )]
 
+use std::net::Ipv4Addr;
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, TestHooks};
-use hp_domain::SystemClock;
 use hp_domain::command::{Caller, Command, CommandBus, Envelope};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
 use hp_domain::identity::{Computer, Monitor, Os, OsFamily};
 use hp_domain::settings::{FileSettings, Settings};
+use hp_domain::{Clock as _, RouteId, SystemClock};
+use hp_fingerprint::sample::{Entry, bases};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::test_support::MemoryKeychain;
 use hp_store::Store;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::broadcast;
+
+/// Nobody answers there: a test never goes to the internet.
+const NOBODY: &str = "http://127.0.0.1:1";
 
 /// A core on a fresh database; the temporary directory lives as long as this value.
 pub struct TestCore {
     pub core: Core,
     pub dir: TempDir,
     pub store: Store,
+}
+
+/// Where the computer of the tests goes online from.
+const HOME: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 200),
+    country: "DE",
+    city: "Berlin",
+    point: (13.4, 52.52),
+    network: "Example Net",
+};
+
+/// Puts a base of places into the data in `dir`. It is of a month long gone: the core asks for
+/// a newer one, and nobody answers.
+pub fn put_base(dir: &Path, entries: &[Entry]) {
+    let folder = dir.join("geo");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (cities, networks) = bases(entries);
+    std::fs::write(folder.join("dbip-city-lite-2020-01.mmdb"), cities).unwrap();
+    std::fs::write(folder.join("dbip-asn-lite-2020-01.mmdb"), networks).unwrap();
+}
+
+impl TestCore {
+    /// This computer goes online from there, with a VPN of its own perhaps. Nobody asks the
+    /// real network about it then.
+    pub async fn computer_is_at(&self, ip: Ipv4Addr) {
+        let report = json!({
+            // Long enough ahead to be fresh in a slow test.
+            "checked_at": SystemClock.now_ms() + 600_000, "exit": "known", "ip": ip,
+            "datagrams": "yes",
+        });
+        let report = serde_json::from_value(report).unwrap();
+        let routes = self.store.routes();
+        routes.note_check(RouteId::DIRECT, report).await.unwrap();
+    }
 }
 
 impl Deref for TestCore {
@@ -50,18 +89,37 @@ pub async fn core_in(dir: TempDir, hooks: TestHooks) -> TestCore {
 }
 
 pub async fn core_with(dir: TempDir, env: AppEnv, hooks: TestHooks) -> TestCore {
-    // Nobody answers there: a test never goes to the internet.
-    start(dir, env, hooks, "http://127.0.0.1:1").await
+    let index = EngineIndex::sample().unwrap();
+    put_base(dir.path(), &[HOME]);
+    let core = start(dir, env, hooks, NOBODY, index).await;
+    core.computer_is_at(HOME.ip).await;
+    core
 }
 
 /// A core that gets the base of addresses from `source`.
 pub async fn core_with_places(source: &str) -> TestCore {
     let dir = tempfile::tempdir().unwrap();
     let env = portable_env(dir.path());
-    start(dir, env, TestHooks::default(), source).await
+    let index = EngineIndex::sample().unwrap();
+    start(dir, env, TestHooks::default(), source, index).await
 }
 
-async fn start(dir: TempDir, env: AppEnv, hooks: TestHooks, places: &str) -> TestCore {
+/// A core with the browsers installed in the folder `components`.
+pub async fn core_with_real_browsers(components: &Path) -> TestCore {
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = portable_env(dir.path());
+    env.roots.components = components.to_path_buf();
+    let index = EngineIndex::embedded().unwrap();
+    start(dir, env, TestHooks::default(), NOBODY, index).await
+}
+
+async fn start(
+    dir: TempDir,
+    env: AppEnv,
+    hooks: TestHooks,
+    places: &str,
+    index: EngineIndex,
+) -> TestCore {
     let clock = Arc::new(SystemClock);
     let store = Store::open(dir.path(), clock.clone()).await.unwrap();
     let settings = SettingsService::new(
@@ -70,7 +128,6 @@ async fn start(dir: TempDir, env: AppEnv, hooks: TestHooks, places: &str) -> Tes
         FileSettings::default(),
         Settings::default(),
     );
-    let index = EngineIndex::sample().unwrap();
     let deps = CoreDeps::new(
         store.clone(),
         clock,

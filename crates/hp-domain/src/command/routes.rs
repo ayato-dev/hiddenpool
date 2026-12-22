@@ -31,7 +31,8 @@ macro_rules! request {
     };
 }
 
-/// Every route with the direct one, in no particular order.
+/// Lists the proxies, chains and VPNs profiles can go through, and what their last checks told:
+/// address, country, speed. Passwords are not shown.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteList {}
 
@@ -51,6 +52,7 @@ pub struct RouteListOutput {
 
 request!(RouteList, "route_list", READ, RouteListOutput);
 
+/// One proxy, chain or VPN without its password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteGet {
     pub route_id: RouteId,
@@ -72,7 +74,8 @@ pub struct RouteCreate {
 
 request!(RouteCreate, "route_create", WRITE, RouteCard);
 
-/// What to change; a missing field stays as it is.
+/// Changes a proxy, a chain or a VPN; a missing field stays as it is. An open profile keeps the old
+/// one until it is opened again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteUpdate {
     pub route_id: RouteId,
@@ -88,6 +91,7 @@ pub struct RouteUpdate {
 // An open profile keeps the old proxy until it is opened again.
 request!(RouteUpdate, "route_update", DANGER, RouteCard);
 
+/// Removes proxies, chains or VPNs. Those that profiles use need `reassign_to`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteDelete {
     pub route_ids: Vec<RouteId>,
@@ -171,7 +175,8 @@ pub enum LineResult {
 
 request!(RouteImport, "route_import", WRITE, RouteImportOutput);
 
-/// Checks routes a few at a time. Answers at once; `route_list` tells the results.
+/// Checks proxies: whether they work, their address and country. Answers at once; `route_list`
+/// tells the results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteCheck {
     pub route_ids: Vec<RouteId>,
@@ -179,8 +184,8 @@ pub struct RouteCheck {
 
 request!(RouteCheck, "route_check", READ, Ack);
 
-/// Gives routes to profiles: one to each in turn, from the beginning again when there are
-/// fewer routes. Answers with the profiles as they were before.
+/// Gives proxies to profiles: one to each in turn, from the beginning again when there are fewer
+/// proxies. Answers with the profiles as they were before.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteDistribute {
     pub profile_ids: Vec<ProfileId>,

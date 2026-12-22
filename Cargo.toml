@@ -11,6 +11,7 @@ members = [
   "crates/hp-net",
   "crates/hp-platform",
   "crates/hp-ipc",
+  "crates/hp-mcp",
   "crates/hp-store",
   "crates/hp-core",
   "crates/hp-ui",
@@ -33,6 +34,7 @@ hp-extensions = { path = "crates/hp-extensions" }
 hp-fingerprint = { path = "crates/hp-fingerprint" }
 hp-platform = { path = "crates/hp-platform" }
 hp-ipc = { path = "crates/hp-ipc" }
+hp-mcp = { path = "crates/hp-mcp" }
 hp-net = { path = "crates/hp-net" }
 hp-store = { path = "crates/hp-store" }
 hp-automation = { path = "crates/hp-automation" }
@@ -66,6 +68,7 @@ memmap2 = "0.9.12"
 percent-encoding = "2.3.2"
 # Pinned: a seed must mean the same identity after an update.
 rand_chacha = "=0.9.0"
+rmcp = { version = "=3.17.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "socks", "system-proxy"] }
 rustls-platform-verifier = "0.7.1"

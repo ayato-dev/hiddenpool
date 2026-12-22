@@ -93,6 +93,9 @@ fn names_are_unique_and_match_the_request_constants() {
         "text": "198.51.100.1:80", "with_password": false, "url": "https://a.example/b",
         "subscription_id": id, "subscription_ids": [id],
         "password": "a", "old": "a", "new": "b", "source": "a", "extension_id": id, "extension_ids": [id], "set_id": id,
+        "agent_id": id, "ask_id": id, "is_allowed": true, "remember": "no", "limit": 1,
+        "tab_id": "t1", "direction": "back", "keys": "Enter", "options": [], "accept": true,
+        "script": "", "reason": "a", "is_taken": true,
     });
     for n in CommandName::ALL {
         let mut params = params.clone();
@@ -100,6 +103,13 @@ fn names_are_unique_and_match_the_request_constants() {
             // A profile has a kind too, and another one.
             params["kind"] = json!("chain");
             params["hops"] = json!([id, id]);
+        }
+        if *n == CommandName::PageDrag {
+            params["from"] = json!({ "ref": "e1" });
+            params["to"] = json!({ "ref": "e2" });
+        }
+        if *n == CommandName::PageScroll {
+            params["to"] = json!("top");
         }
         let cmd = Command::from_json(n.as_str(), params, &Caller::System).unwrap();
         assert_eq!(cmd.name(), *n);

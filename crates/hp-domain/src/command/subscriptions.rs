@@ -9,6 +9,7 @@ use crate::profile::RouteName;
 use crate::route::Password;
 use crate::subscription::SubscriptionCard;
 
+/// Lists the subscriptions that bring servers, without their addresses.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionList {}
 
@@ -19,8 +20,8 @@ pub struct SubscriptionListOutput {
     pub refreshing: Vec<SubscriptionId>,
 }
 
-/// Reads the address and saves it with everything it gives. Nothing is saved when it cannot
-/// be read.
+/// Adds a subscription: reads its address and saves the servers it gives. Nothing is saved when it
+/// cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionAdd {
     /// It lets anybody in, so no answer has it.
@@ -30,7 +31,7 @@ pub struct SubscriptionAdd {
     pub name: Option<RouteName>,
 }
 
-/// Reads them again. Answers at once; `subscription_list` tells the results.
+/// Reads subscriptions again. Answers at once; `subscription_list` tells the results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionRefresh {
     pub subscription_ids: Vec<SubscriptionId>,

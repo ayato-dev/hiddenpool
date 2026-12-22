@@ -1,5 +1,6 @@
 //! Domain types without I/O: ids, time, secrets, errors, settings and the command bus types.
 
+pub mod agent;
 pub mod app_id;
 pub mod clock;
 pub mod command;
@@ -24,7 +25,7 @@ pub mod text;
 pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};
 pub use id::{
-    ErrorId, ExtensionId, ExtensionSetId, GroupId, HistoryId, OperationId, ParseIdError, ProfileId,
-    RequestId, RouteId, StageId, SubscriptionId,
+    AgentId, AskId, ErrorId, ExtensionId, ExtensionSetId, GroupId, HistoryId, OperationId,
+    ParseIdError, ProfileId, RequestId, RouteId, StageId, SubscriptionId,
 };
 pub use secret::Secret;

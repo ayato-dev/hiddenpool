@@ -38,11 +38,12 @@ pub fn ask(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
     if ids.is_empty() || window.has_active_dialog(cx) {
         return;
     }
-    let title = i18n::text_counted("transfer.export.title", ids.len(), cx);
+    let count = ids.len();
     let export = cx.new(|cx| Export::new(ids, window, cx));
     let fields = export.read(cx).fields.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
-        dialog::titled(dialog, title.clone(), metrics::DIALOG, cx).child(export.clone())
+        let title = i18n::text_counted("transfer.export.title", count, cx);
+        dialog::titled(dialog, title, metrics::DIALOG, cx).child(export.clone())
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     fields.update(cx, |fields, cx| fields.focus(0, window, cx));

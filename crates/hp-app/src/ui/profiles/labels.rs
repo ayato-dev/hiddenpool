@@ -72,15 +72,12 @@ struct Labels {
 pub fn open(list: List, window: &mut Window, cx: &mut App) {
     let labels = cx.new(|cx| Labels::new(list, window, cx));
     let first_field = labels.read(cx).new.clone();
-    let title = i18n::text(
-        match list {
-            List::Groups => "groups.title",
-            List::Stages => "stages.title",
-        },
-        cx,
-    );
+    let title = match list {
+        List::Groups => "groups.title",
+        List::Stages => "stages.title",
+    };
     window.open_dialog(cx, move |dialog, _, cx| {
-        dialog::titled(dialog, title.clone(), metrics::DIALOG, cx).child(labels.clone())
+        dialog::titled(dialog, i18n::text(title, cx), metrics::DIALOG, cx).child(labels.clone())
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     first_field.update(cx, |field, cx| field.focus(window, cx));

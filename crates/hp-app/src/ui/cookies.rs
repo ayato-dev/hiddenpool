@@ -110,9 +110,10 @@ fn ask(id: ProfileId, window: &mut Window, cx: &mut App) {
     let load = cx.new(|cx| Load::new(id, window, cx));
     let text = load.read(cx).text.clone();
     let name = lists(cx).profile(id).map(|card| card.name.to_string());
-    let title = i18n::text_with("cookies.title", "name", &name.unwrap_or_default(), cx);
+    let name = name.unwrap_or_default();
     window.open_dialog(cx, move |dialog, _, cx| {
-        dialog::titled(dialog, title.clone(), metrics::DIALOG, cx).child(load.clone())
+        let title = i18n::text_with("cookies.title", "name", &name, cx);
+        dialog::titled(dialog, title, metrics::DIALOG, cx).child(load.clone())
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     text.update(cx, |text, cx| text.focus(window, cx));

@@ -3974,11 +3974,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hp-crypto"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "hp-domain"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "icu_normalizer",
+ "percent-encoding",
  "serde",
  "serde_json",
  "strsim",
@@ -4075,7 +4085,9 @@ name = "hp-store"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "hp-crypto",
  "hp-domain",
+ "hp-platform",
  "rusqlite",
  "rusqlite_migration",
  "serde",

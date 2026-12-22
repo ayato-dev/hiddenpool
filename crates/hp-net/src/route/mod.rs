@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hp_domain::proxy::{Hop, HopProblem, NetProblem, Protocol, ProxyProblem};
+use hp_domain::route::{Hop, HopProblem, NetProblem, Protocol, ProxyProblem};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;

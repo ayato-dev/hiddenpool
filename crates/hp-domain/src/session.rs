@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::ProfileId;
 use crate::profile::RunState;
-use crate::proxy::HopProblem;
+use crate::route::HopProblem;
 
 /// Why a profile did not open, or what ended it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

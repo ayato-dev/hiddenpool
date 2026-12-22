@@ -5,7 +5,7 @@ mod world;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use hp_domain::proxy::{Cipher, HopProblem, NetProblem, Protocol};
+use hp_domain::route::{Cipher, HopProblem, NetProblem, Protocol};
 use hp_net::Route;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

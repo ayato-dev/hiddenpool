@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hp_domain::RouteId;
 use hp_domain::event::CoreEvent;
-use hp_domain::proxy::Hop;
+use hp_domain::route::Hop;
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::Holder;
 use hp_platform::PlatformError;

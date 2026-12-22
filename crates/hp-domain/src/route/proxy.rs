@@ -1,5 +1,6 @@
 //! A proxy server: where it is, how to speak to it and what it asks for.
 
+use std::net::IpAddr;
 use std::num::NonZeroU16;
 
 use base64::Engine as _;
@@ -35,6 +36,9 @@ pub enum Protocol {
     Shadowsocks {
         cipher: Cipher,
     },
+    /// Written down without a kind. The first check finds out whether it is `SOCKS5` or
+    /// HTTP.
+    Unknown,
 }
 
 /// The ciphers of `Shadowsocks` that are still safe.
@@ -110,7 +114,8 @@ pub struct Proxy {
 }
 
 /// What is wrong with a proxy as it was written down.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
 pub enum ProxyProblem {
     #[error("the login is too long or has control characters")]
     Login,
@@ -127,6 +132,15 @@ pub enum ProxyProblem {
 }
 
 impl Proxy {
+    /// `host:port`, an IPv6 address in brackets.
+    #[must_use]
+    pub fn address(&self) -> String {
+        match &self.host {
+            Host::Ip(IpAddr::V6(address)) => format!("[{address}]:{}", self.port),
+            host => format!("{host}:{}", self.port),
+        }
+    }
+
     /// Checks the login and the password against what the protocol can carry.
     pub fn check(&self, password: &str) -> Result<(), ProxyProblem> {
         let login_fits = self.login.len() <= SOCKS_FIELD && !has_control(&self.login);
@@ -154,7 +168,7 @@ impl Proxy {
             }
             Protocol::Http | Protocol::Https { .. } if password_fits(LONGEST_PASSWORD) => Ok(()),
             Protocol::Socks4 => Ok(()),
-            Protocol::Socks5 if password_fits(SOCKS_FIELD) => Ok(()),
+            Protocol::Socks5 | Protocol::Unknown if password_fits(SOCKS_FIELD) => Ok(()),
             _ => Err(ProxyProblem::Password),
         }
     }

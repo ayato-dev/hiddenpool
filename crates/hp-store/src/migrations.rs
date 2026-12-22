@@ -1,7 +1,7 @@
 use rusqlite_migration::{M, Migrations};
 
 /// The schema version a database has after every migration below is applied.
-pub const LATEST_SCHEMA: i64 = 3;
+pub const LATEST_SCHEMA: i64 = 4;
 
 #[must_use]
 pub fn migrations() -> Migrations<'static> {
@@ -9,6 +9,7 @@ pub fn migrations() -> Migrations<'static> {
         M::up(include_str!("../migrations/0001_core_setting.sql")),
         M::up(include_str!("../migrations/0002_profiles.sql")),
         M::up(include_str!("../migrations/0003_network.sql")),
+        M::up(include_str!("../migrations/0004_subscriptions.sql")),
     ])
 }
 

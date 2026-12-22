@@ -91,9 +91,17 @@ pub async fn core_in(dir: TempDir, hooks: TestHooks) -> TestCore {
 pub async fn core_with(dir: TempDir, env: AppEnv, hooks: TestHooks) -> TestCore {
     let index = EngineIndex::sample().unwrap();
     put_base(dir.path(), &[HOME]);
-    let core = start(dir, env, hooks, NOBODY, index).await;
+    let core = start(dir, env, hooks, NOBODY, index, || None).await;
     core.computer_is_at(HOME.ip).await;
     core
+}
+
+/// A core on a computer whose Windows has a proxy.
+pub async fn core_with_system_proxy(read: fn() -> Option<String>) -> TestCore {
+    let dir = tempfile::tempdir().unwrap();
+    let env = portable_env(dir.path());
+    let index = EngineIndex::sample().unwrap();
+    start(dir, env, TestHooks::default(), NOBODY, index, read).await
 }
 
 /// A core that gets the base of addresses from `source`.
@@ -101,7 +109,7 @@ pub async fn core_with_places(source: &str) -> TestCore {
     let dir = tempfile::tempdir().unwrap();
     let env = portable_env(dir.path());
     let index = EngineIndex::sample().unwrap();
-    start(dir, env, TestHooks::default(), source, index).await
+    start(dir, env, TestHooks::default(), source, index, || None).await
 }
 
 /// A core with the browsers installed in the folder `components`.
@@ -110,7 +118,7 @@ pub async fn core_with_real_browsers(components: &Path) -> TestCore {
     let mut env = portable_env(dir.path());
     env.roots.components = components.to_path_buf();
     let index = EngineIndex::embedded().unwrap();
-    start(dir, env, TestHooks::default(), NOBODY, index).await
+    start(dir, env, TestHooks::default(), NOBODY, index, || None).await
 }
 
 async fn start(
@@ -119,6 +127,7 @@ async fn start(
     hooks: TestHooks,
     places: &str,
     index: EngineIndex,
+    system_proxy: fn() -> Option<String>,
 ) -> TestCore {
     let clock = Arc::new(SystemClock);
     let store = Store::open(dir.path(), clock.clone()).await.unwrap();
@@ -138,6 +147,8 @@ async fn start(
         Arc::new(MemoryKeychain::default()),
     )
     .with_geo_source(places)
+    .alone()
+    .with_system_proxy(system_proxy)
     .with_hooks(hooks);
     let core = Core::start(deps).unwrap();
     TestCore { core, dir, store }

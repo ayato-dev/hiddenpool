@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::RouteId;
-use hp_domain::route::CheckReport;
+use hp_domain::route::{CheckReport, Proxy};
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{
-    CheckDepth, Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, STATS_TICK,
+    Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, RouteCheck, STATS_TICK,
 };
 use hp_ipc::{IpcError, RpcRequest};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -38,6 +38,7 @@ pub(super) type Answer = oneshot::Sender<Result<Entrance, LaunchProblem>>;
 #[derive(Debug)]
 pub(super) enum Ask {
     Open {
+        listener_id: Uuid,
         /// Whether datagrams come back this way.
         datagrams: bool,
         reply: Answer,
@@ -55,8 +56,7 @@ pub(super) enum Ask {
         listener_id: Uuid,
     },
     Check {
-        depth: CheckDepth,
-        now_ms: i64,
+        wanted: RouteCheck,
         reply: oneshot::Sender<Result<CheckReport, LaunchProblem>>,
     },
     /// The route is not what the process was started with.
@@ -86,6 +86,10 @@ pub(super) struct Way {
     missed: u32,
     /// The process works with a route that has been changed since.
     is_old: bool,
+    /// Where Xray or Tor listens for the process. Pages must not notice it.
+    inner_port: Option<u16>,
+    /// For the straight way: the proxy of Windows the process was started with.
+    system_proxy: Option<Proxy>,
     next_beat: Instant,
     idle_since: Instant,
 }
@@ -112,6 +116,8 @@ impl Way {
             falls: VecDeque::new(),
             missed: 0,
             is_old: false,
+            inner_port: None,
+            system_proxy: None,
             next_beat: Instant::now() + BEAT,
             idle_since: Instant::now(),
         };
@@ -151,8 +157,12 @@ impl Way {
 
     async fn answer(&mut self, ask: Ask) {
         match ask {
-            Ask::Open { datagrams, reply } => {
-                let opened = self.open(datagrams).await;
+            Ask::Open {
+                listener_id,
+                datagrams,
+                reply,
+            } => {
+                let opened = self.open(listener_id, datagrams).await;
                 let _ = reply.send(opened);
             }
             Ask::FindAgain {
@@ -187,13 +197,9 @@ impl Way {
                 self.idle_since = Instant::now();
                 self.renew().await;
             }
-            Ask::Check {
-                depth,
-                now_ms,
-                reply,
-            } => match self.linked().await {
+            Ask::Check { wanted, reply } => match self.linked().await {
                 Ok(link) => {
-                    let check = link.check(depth, now_ms);
+                    let check = link.check(wanted);
                     // The process has to live as long as the check may take.
                     self.idle_since = Instant::now() + CHECKS_IN;
                     tokio::spawn(async move {
@@ -218,6 +224,15 @@ impl Way {
 
     /// The process of this route: the one we have, the one from before a crash, or a new one.
     async fn linked(&mut self) -> Result<&Link, LaunchProblem> {
+        if self.route_id == RouteId::DIRECT {
+            let now = self.shared.routes.system_proxy();
+            // A VPN program has been started or ended since.
+            if std::mem::replace(&mut self.system_proxy, now.clone()) != now && self.link.is_some()
+            {
+                self.is_old = true;
+                self.renew().await;
+            }
+        }
         if self.link.is_none() {
             let state = &self.shared.state;
             let known = {
@@ -232,8 +247,9 @@ impl Way {
                 link = Link::find(&known).await;
             }
             if link.is_none() {
-                let hops = self.shared.routes.hops(self.route_id).await?;
-                let started = Link::start(&self.shared.home, self.route_id, hops).await;
+                let way = self.shared.routes.full_way(self.route_id).await?;
+                let program = self.shared.program(way.program()).await?;
+                let started = Link::start(&self.shared.home, self.route_id, way, program).await;
                 let (new, told, record) = started.map_err(|error| {
                     tracing::error!(%error, route = %self.route_id, "no network process");
                     LaunchProblem::NoNetwork
@@ -244,8 +260,8 @@ impl Way {
                         .retain(|worker| worker.route_id != record.route_id);
                     state.workers.push(record);
                 });
-                let found = match new.begin().await {
-                    Ok(found) => found,
+                let started = match new.begin().await {
+                    Ok(started) => started,
                     Err(not_begun) => {
                         new.shut_down().await;
                         self.forget();
@@ -258,7 +274,12 @@ impl Way {
                         });
                     }
                 };
-                self.shared.routes.note_kinds(self.route_id, found).await;
+                self.inner_port = started.inner_port;
+                lock(&self.shared.ports).extend(started.inner_port);
+                self.shared
+                    .routes
+                    .note_kinds(self.route_id, started.found)
+                    .await;
                 link = Some((new, told));
             }
             self.link = link;
@@ -270,9 +291,13 @@ impl Way {
         link.ok_or(LaunchProblem::NoNetwork)
     }
 
-    async fn open(&mut self, datagrams: bool) -> Result<Entrance, LaunchProblem> {
+    async fn open(
+        &mut self,
+        listener_id: Uuid,
+        datagrams: bool,
+    ) -> Result<Entrance, LaunchProblem> {
         let wanted = ListenerOpen {
-            listener_id: Uuid::new_v4(),
+            listener_id,
             port: 0,
             avoid_ports: lock(&self.shared.ports).iter().copied().collect(),
             datagrams,
@@ -383,7 +408,10 @@ impl Way {
         self.forget();
     }
 
-    fn forget(&self) {
+    fn forget(&mut self) {
+        if let Some(port) = self.inner_port.take() {
+            self.free(port);
+        }
         let route = self.route_id;
         let state = &self.shared.state;
         state.change(|state| state.workers.retain(|worker| worker.route_id != route));

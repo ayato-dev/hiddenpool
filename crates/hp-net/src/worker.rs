@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use hp_domain::Secret;
-use hp_domain::route::{Hop, HopProblem};
+use hp_domain::route::{FullWay, Hop, HopProblem, NetProblem};
 use hp_ipc::server::{Notices, Service, parse_params, serve, to_value};
 use hp_ipc::worker::{
     AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LARGEST_INIT,
@@ -79,7 +80,9 @@ pub async fn run_with(init: WorkerInit, probes: Probes, patience: Duration) -> W
     let worker = Arc::new(Worker {
         id: init.worker_id,
         key: init.session_key,
-        hops: tokio::sync::Mutex::new(Some(init.hops)),
+        way: tokio::sync::Mutex::new(Some(init.way)),
+        program: init.program,
+        folder: init.folder,
         route: OnceLock::new(),
         probes,
         patience,
@@ -114,8 +117,10 @@ pub async fn run_with(init: WorkerInit, probes: Probes, patience: Duration) -> W
 struct Worker {
     id: Uuid,
     key: String,
-    /// Until the route is started with them.
-    hops: tokio::sync::Mutex<Option<Vec<Hop>>>,
+    /// Until the route is started with it.
+    way: tokio::sync::Mutex<Option<FullWay>>,
+    program: Option<PathBuf>,
+    folder: PathBuf,
     route: OnceLock<Arc<Route>>,
     probes: Probes,
     patience: Duration,
@@ -210,29 +215,48 @@ impl Service for Worker {
 impl Worker {
     /// Learns what the proxies are. Asking again after a failure tries again.
     async fn start(&self) -> Result<Value, RpcError> {
-        let mut hops = self.hops.lock().await;
+        let mut way = self.way.lock().await;
         let mut found = Vec::new();
-        if let Some(waiting) = hops.as_ref() {
+        if let Some(waiting) = way.as_ref() {
             let dialer = Arc::new(System);
-            let route = if waiting.is_empty() {
-                Route::direct(dialer)
-            } else {
-                let copies = waiting.iter().map(copy_of).collect();
-                let explored = Route::explore(copies, dialer).await.map_err(|error| {
-                    let mut failed = RpcError::new(ROUTE_FAILED, error.to_string());
-                    if let Unexplored::Problem(problem) = error {
-                        failed.data = serde_json::to_value(problem).ok();
+            let route = match waiting {
+                FullWay::Proxies(hops) if hops.is_empty() => Route::direct(dialer),
+                FullWay::Proxies(hops) => {
+                    let copies = hops.iter().map(copy_of).collect();
+                    let explored = Route::explore(copies, dialer).await;
+                    let explored = explored.map_err(|error| failed(&error))?;
+                    let kinds = explored.found.into_iter();
+                    found = kinds.map(|(hop, kind)| FoundKind { hop, kind }).collect();
+                    explored.route
+                }
+                FullWay::Tunnel(tunnel, keys) => {
+                    let tunnel = Route::tunnel((**tunnel).clone(), keys, dialer).await;
+                    tunnel.map_err(no_server)?
+                }
+                FullWay::Xray(server, keys) => {
+                    let route = Route::xray(self.program()?, server, keys, dialer).await;
+                    route.map_err(no_server)?
+                }
+                FullWay::Tor(tor, bridges) => {
+                    let folder = &self.folder;
+                    if let Err(error) = std::fs::create_dir_all(folder) {
+                        tracing::error!(%error, "Tor has no folder");
                     }
-                    failed
-                })?;
-                let kinds = explored.found.into_iter();
-                found = kinds.map(|(hop, kind)| FoundKind { hop, kind }).collect();
-                explored.route
+                    let (program, bridges) = (self.program()?, bridges.expose());
+                    let route = Route::tor(program, folder, tor, bridges, dialer).await;
+                    route.map_err(no_server)?
+                }
             };
             let _ = self.route.set(Arc::new(route));
-            *hops = None;
+            *way = None;
         }
-        to_value(&RouteStarted { found })
+        let inner_port = self.route.get().and_then(|route| route.inner_port());
+        to_value(&RouteStarted { found, inner_port })
+    }
+
+    fn program(&self) -> Result<&Path, RpcError> {
+        let program = self.program.as_deref();
+        program.ok_or_else(|| no_server(NetProblem::ProgramMissing))
     }
 
     fn route(&self) -> Result<Arc<Route>, RpcError> {
@@ -245,7 +269,8 @@ impl Worker {
             CheckDepth::Launch => Depth::LAUNCH,
             CheckDepth::Full => Depth::FULL,
         };
-        to_value(&check(&*self.route()?, &self.probes, depth, wanted.now_ms).await)
+        let route = self.route()?.apart(wanted.listener_id);
+        to_value(&check(&route, &self.probes, depth, wanted.now_ms).await)
     }
 
     async fn open(&self, wanted: ListenerOpen) -> Result<Value, RpcError> {
@@ -254,7 +279,7 @@ impl Worker {
             .await
             .map_err(taken)?;
         let limits = Limits::new(Arc::clone(&self.everywhere));
-        let route = self.route()?;
+        let route = self.route()?.apart(wanted.listener_id);
         let entrance = Entrance::open(listener, route, wanted.datagrams, limits).map_err(taken)?;
         let port = entrance.port();
         let door = Door {
@@ -311,6 +336,11 @@ impl Worker {
             let application = lock(&self.application)
                 .clone()
                 .filter(|client| !client.is_gone());
+            if self.route.get().is_some_and(|route| route.has_fallen()) {
+                // The next process begins anew on the same ports.
+                tracing::error!("the way has fallen over");
+                self.done.cancel();
+            }
             let mut doors = lock(&self.doors);
             if let Some(application) = application {
                 (alone_since, idle_since) = (Instant::now(), Instant::now());
@@ -338,6 +368,18 @@ impl Worker {
             }
         }
     }
+}
+
+fn no_server(problem: NetProblem) -> RpcError {
+    failed(&Unexplored::Problem(HopProblem { hop: 0, problem }))
+}
+
+fn failed(error: &Unexplored) -> RpcError {
+    let mut failed = RpcError::new(ROUTE_FAILED, error.to_string());
+    if let Unexplored::Problem(problem) = error {
+        failed.data = serde_json::to_value(problem).ok();
+    }
+    failed
 }
 
 fn copy_of(hop: &Hop) -> Hop {

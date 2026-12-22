@@ -2,8 +2,8 @@
 
 use ::windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
 use ::windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_SZ,
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD,
+    RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use ::windows::core::PCWSTR;
 
@@ -32,6 +32,26 @@ fn found(call: &'static str, status: WIN32_ERROR) -> Result<bool, PlatformError>
     }
     status.ok().map_err(|e| os_error(call, &e))?;
     Ok(true)
+}
+
+pub(crate) fn read_number(hive: Hive, key: &str, name: &str) -> Result<Option<u32>, PlatformError> {
+    let (key, name) = (wide(key), wide(name));
+    let mut number = 0_u32;
+    let mut bytes = 4_u32;
+    // SAFETY: both strings are NUL-terminated and outlive the call, and `number` holds the four
+    // bytes the call is told about.
+    let status = unsafe {
+        RegGetValueW(
+            hive.handle(),
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut number).cast()),
+            Some(&raw mut bytes),
+        )
+    };
+    Ok(found("RegGetValueW", status)?.then_some(number))
 }
 
 pub(crate) fn read_string(

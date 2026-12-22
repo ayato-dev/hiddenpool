@@ -90,8 +90,8 @@ async fn a_list_is_added_once() {
     let params = json!({ "text": "1.2.3.4:80:5.6.7.8:90\n3.3.3.3:80\n4.4.4.4:80",
         "unclear": "login_first", "name_prefix": "DE", "protocol": { "protocol": "http" } });
     let named = ask(&core, "route_import", params).await.unwrap();
-    assert_eq!(named["lines"][0]["proxy"]["host"], "5.6.7.8");
-    assert_eq!(named["lines"][0]["proxy"]["protocol"], "http");
+    assert_eq!(named["lines"][0]["host"], "5.6.7.8");
+    assert_eq!(named["lines"][0]["protocol"], "http");
     let mut names: Vec<_> = routes(&core)
         .await
         .iter()

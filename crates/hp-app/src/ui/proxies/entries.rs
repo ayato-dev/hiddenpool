@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::{App, Entity, Window};
 use hp_domain::RouteId;
+use hp_domain::route::tor::Bridges;
 use hp_domain::route::{Cipher, PasswordState, Protocol, Way};
 use hp_ui::components::menu::{Entries, MenuEntry};
 
@@ -69,6 +70,59 @@ pub fn ciphers(
     })
 }
 
+/// Where a person may want to come out of Tor: the countries with the most ways out.
+const COUNTRIES: [&str; 16] = [
+    "AT", "CA", "CH", "CZ", "DE", "ES", "FI", "FR", "GB", "LU", "NL", "NO", "PL", "RO", "SE", "US",
+];
+
+pub fn countries(
+    current: Option<String>,
+    choose: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
+) -> Entries {
+    let choose = Rc::new(choose);
+    Rc::new(move |cx| {
+        let entry = |country: Option<String>, name| {
+            let (choose, chosen) = (Rc::clone(&choose), country == current);
+            MenuEntry::item(name, move |window, cx| {
+                choose(country.clone(), window, cx);
+            })
+            .chosen(chosen)
+        };
+        let known = COUNTRIES.map(|code| (words::country(code, cx), code));
+        let mut known = known.to_vec();
+        known.sort();
+        let known = known
+            .into_iter()
+            .map(|(name, code)| entry(Some(code.to_owned()), name));
+        let any = entry(None, i18n::text("proxies.tor.any", cx));
+        std::iter::once(any).chain(known).collect()
+    })
+}
+
+pub fn bridges(
+    current: Bridges,
+    choose: impl Fn(Bridges, &mut Window, &mut App) + 'static,
+) -> Entries {
+    let choose = Rc::new(choose);
+    Rc::new(move |cx| {
+        let entry = |bridges: Bridges| {
+            let choose = Rc::clone(&choose);
+            MenuEntry::item(words::bridges(bridges, cx), move |window, cx| {
+                choose(bridges, window, cx);
+            })
+            .chosen(bridges == current)
+        };
+        [
+            Bridges::None,
+            Bridges::Obfs4,
+            Bridges::Snowflake,
+            Bridges::Own,
+        ]
+        .map(entry)
+        .into()
+    })
+}
+
 /// What can be done with these proxies. One proxy gets a few entries more.
 pub fn proxies(screen: &Entity<ProxiesScreen>, ids: Vec<RouteId>) -> Entries {
     let screen = screen.clone();
@@ -100,6 +154,11 @@ pub fn proxies(screen: &Entity<ProxiesScreen>, ids: Vec<RouteId>) -> Entries {
                     entries.push(work("proxies.copy_whole", Work::CopyLink { whole: true }));
                     entries.push(work("proxies.drop_password", Work::DropPassword));
                 }
+            }
+            // Without its key such a link is of no use to anybody.
+            if matches!(card.way, Way::Xray(_)) && card.password == PasswordState::Set {
+                entries.push(MenuEntry::separator());
+                entries.push(work("proxies.copy_whole", Work::CopyLink { whole: true }));
             }
         } else {
             let is_proxy =

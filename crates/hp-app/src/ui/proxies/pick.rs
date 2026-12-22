@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{LineResult, RouteCheck, RouteImport};
-use hp_domain::route::{Line, Password, Protocol, parse_list};
+use hp_domain::route::{Line, Password, Protocol, Way, parse_list};
 use hp_ui::components::dialog;
 use hp_ui::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -184,6 +184,10 @@ fn pasted(text: &str) -> Option<Pasted> {
     let list = text.split_whitespace().collect::<Vec<_>>().join("\n");
     let mut addresses = parse_list(&list, &Protocol::Unknown).filter_map(|(_, line)| match line {
         Line::Proxy(listed) => Some(listed.proxy.address()),
+        Line::Other(listed) => match listed.way {
+            Way::Xray(server) => Some(server.address()),
+            _ => None,
+        },
         Line::Unclear { address_first, .. } => Some(address_first.proxy.address()),
         Line::Bad(_) => None,
     });

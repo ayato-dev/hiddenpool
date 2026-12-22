@@ -1,12 +1,14 @@
 //! The page with the proxies: the search, the list, the bar of the chosen ones and the panel
 //! on the right.
 
+use std::path::PathBuf;
+
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, ExternalPaths,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
 use hp_domain::RouteId;
@@ -30,6 +32,7 @@ use hp_ui::{Flag, Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
 use super::add::{Add, Added};
 use super::details::Details;
 use super::store::{Changed, ProxiesStore, Reading};
+use super::subscriptions::Subscriptions;
 use super::{entries, words};
 use crate::ui::actions::{
     CheckProxies, ChooseAll, DeleteProxies, NewProxy, PROXIES, PROXY_LIST, RenameProxy,
@@ -63,6 +66,7 @@ pub enum Work {
 enum Panel {
     Details(Entity<Details>),
     Add,
+    Subscriptions(Entity<Subscriptions>),
 }
 
 pub struct ProxiesScreen {
@@ -95,17 +99,26 @@ impl ProxiesScreen {
                 }
             }),
             cx.subscribe_in(&add, window, |this, _, event: &Added, window, cx| {
-                this.awaited = event.0.first().copied();
+                let new = match event {
+                    Added::Proxies(new) => new,
+                    Added::Subscription => {
+                        this.show_subscriptions(cx);
+                        return;
+                    }
+                    Added::Tor(id) => {
+                        this.awaited = Some(*id);
+                        this.show_details(*id, window, cx);
+                        return;
+                    }
+                };
+                this.awaited = new.first().copied();
                 this.close_panel(window, cx);
                 // What a proxy is good for is known only after a check.
-                send(
-                    RouteCheck {
-                        route_ids: event.0.clone(),
-                    },
-                    cx,
-                    |_, _, _| {},
-                );
-                let text = i18n::text_counted("proxies.added", event.0.len(), cx);
+                let request = RouteCheck {
+                    route_ids: new.clone(),
+                };
+                send(request, cx, |_, _, _| {});
+                let text = i18n::text_counted("proxies.added", new.len(), cx);
                 toast::show(ToastKind::Info, text, None, window, cx);
             }),
             cx.observe_in(&settings, window, |this, _, window, cx| {
@@ -196,6 +209,17 @@ impl ProxiesScreen {
         self.show_add(window, cx);
         self.add
             .update(cx, |add, cx| add.pretend_paste(text, window, cx));
+    }
+
+    pub fn take_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_add(window, cx);
+        self.add
+            .update(cx, |add, cx| add.take_files(files, window, cx));
+    }
+
+    pub fn show_subscriptions(&mut self, cx: &mut Context<Self>) {
+        self.panel = Some(Panel::Subscriptions(cx.new(Subscriptions::new)));
+        cx.notify();
     }
 
     fn show_details(&mut self, id: RouteId, window: &mut Window, cx: &mut Context<Self>) {
@@ -430,6 +454,19 @@ impl ProxiesScreen {
                 &self.search,
                 i18n::text("proxies.search", cx),
             )))
+            .when(!self.store.read(cx).subscriptions().is_empty(), |bar| {
+                let this = this.clone();
+                let label = i18n::text("proxies.subs.title", cx);
+                let press = move |_: &mut Window, cx: &mut App| {
+                    this.update(cx, Self::show_subscriptions);
+                };
+                bar.child(cell().child(Action::new(
+                    "subscriptions",
+                    label,
+                    ActionLook::Quiet,
+                    press,
+                )))
+            })
             .when(!all.is_empty(), |bar| {
                 let press = move |_: &mut Window, cx: &mut App| {
                     send(
@@ -581,10 +618,13 @@ impl ProxiesScreen {
     ) -> AnyElement {
         let id = card.id;
         let this = cx.entity();
-        let checking = self.store.read(cx).is_checking(id);
-        let chain = matches!(card.way, Way::Chain { .. });
+        let store = self.store.read(cx);
+        let checking = store.is_checking(id);
+        let program = store.missing_program(card);
+        let program = program.and_then(|program| words::program(program, cx));
         let last = card.last_check.as_ref();
         let detail = match last {
+            _ if let Some((text, false)) = &program => text.clone(),
             _ if checking => i18n::text("proxies.checking", cx),
             Some(report) => words::result(report, cx),
             // A proxy without a name of its own is called by its address.
@@ -595,7 +635,11 @@ impl ProxiesScreen {
         };
         let trouble = last
             .filter(|_| !checking)
-            .and_then(|report| words::trouble(report, chain, cx));
+            .and_then(|report| words::trouble(report, &card.way, cx));
+        let trouble = match program {
+            Some((text, is_bad)) => is_bad.then_some(text),
+            None => trouble,
+        };
         let (on_click, on_check) = (this.clone(), this.clone());
         let row = ListRow::new(
             id.to_string(),
@@ -879,6 +923,7 @@ impl Render for ProxiesScreen {
             let content = match panel {
                 Panel::Details(details) => details.clone().into_any_element(),
                 Panel::Add => self.add.clone().into_any_element(),
+                Panel::Subscriptions(all) => all.clone().into_any_element(),
             };
             div()
                 .flex()
@@ -908,6 +953,10 @@ impl Render for ProxiesScreen {
         div()
             .key_context(PROXIES)
             .on_action(cx.listener(|this, _: &NewProxy, window, cx| this.show_add(window, cx)))
+            // Files of a VPN and lists may be thrown anywhere on the page.
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.take_files(files.paths().to_vec(), window, cx);
+            }))
             .relative()
             .flex()
             .flex_1()

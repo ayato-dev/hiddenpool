@@ -15,7 +15,12 @@ test-support = ["dep:rcgen"]
 
 [dependencies]
 base64 = { workspace = true }
+blake2 = { workspace = true }
+boringtun = { workspace = true }
+chacha20poly1305 = { workspace = true }
 futures = { workspace = true }
+getrandom = { workspace = true }
+hickory-proto = { workspace = true }
 hp-domain = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
@@ -26,6 +31,8 @@ hp-platform = { workspace = true }
 serde_json = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 shadowsocks = { workspace = true }
+smoltcp = { workspace = true }
+socket2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { workspace = true }
@@ -35,7 +42,22 @@ uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+rcgen = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+
+[[bin]]
+name = "fake-xray"
+required-features = ["test-support"]
+
+[[test]]
+name = "program"
+required-features = ["test-support"]
+
+[[test]]
+name = "real_programs"
+required-features = ["test-support"]
 
 [[test]]
 name = "ways"
@@ -51,4 +73,8 @@ required-features = ["test-support"]
 
 [[test]]
 name = "worker"
+required-features = ["test-support"]
+
+[[test]]
+name = "tunnel"
 required-features = ["test-support"]

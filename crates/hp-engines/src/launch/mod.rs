@@ -24,6 +24,8 @@ pub struct Network {
     pub exit: Option<IpAddr>,
     /// Ports of this computer that pages must not notice.
     pub closed_ports: Vec<u16>,
+    /// Whether sites inside Tor can be opened.
+    pub onion: bool,
 }
 
 /// What a browser is started with.
@@ -142,6 +144,7 @@ mod tests {
         datagrams: true,
         exit: None,
         closed_ports: Vec::new(),
+        onion: false,
     };
 
     pub fn launch<'a>(identity: &'a Identity, options: &'a LaunchOptions) -> Launch<'a> {

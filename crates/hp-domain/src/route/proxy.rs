@@ -239,6 +239,15 @@ pub enum NetProblem {
     NoNetwork,
     #[error("the destination is not allowed")]
     Forbidden,
+    #[error("the program that speaks to the server is not here")]
+    ProgramMissing,
+    /// Smart App Control or an antivirus.
+    #[error("Windows does not let the program start that speaks to the server")]
+    ProgramBlocked,
+    #[error("the program that speaks to the server does not work")]
+    ProgramFailed,
+    #[error("Tor does not get into its network")]
+    TorSilent,
 }
 
 impl NetProblem {

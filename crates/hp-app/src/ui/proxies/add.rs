@@ -2,34 +2,65 @@
 //! line (07 §4.5). It lives as long as the page, so what was pasted is still there when the
 //! panel opens again.
 
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, Window, div, px,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 use hp_domain::RouteId;
-use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteImport};
-use hp_domain::route::{Password, Protocol};
+use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteCreate, RouteImport};
+use hp_domain::command::subscriptions::SubscriptionAdd;
+use hp_domain::error::CommandError;
+use hp_domain::profile::RouteName;
+use hp_domain::route::tor::Tor;
+use hp_domain::route::{ConfProblem, Password, Protocol, Way, is_conf};
+use hp_domain::subscription::address_of;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormRow, TextArea};
 use hp_ui::components::menu::MenuCell;
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{entries, words};
+use crate::ui::core_link::send;
 use crate::ui::profiles::chosen;
 use crate::ui::{Ui, i18n, window};
+use url::Url;
 
 /// The list is read this long after the last letter.
 const TYPING: Duration = Duration::from_millis(150);
 /// Bad lines shown one by one; the rest are only counted.
 const SHOWN_PROBLEMS: usize = 6;
+/// Ten thousand proxies take less.
+const LARGEST_FILE: u64 = 4 << 20;
 
-/// The proxies that were added.
-pub struct Added(pub Vec<RouteId>);
+enum FileProblem {
+    Unreadable,
+    Bad(ConfProblem),
+    Refused(CommandError),
+}
+
+/// `None`: too large for a list, not a text or not to be read.
+fn read_text(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    file.take(LARGEST_FILE + 1).read_to_end(&mut bytes).ok()?;
+    let fits = u64::try_from(bytes.len()).is_ok_and(|length| length <= LARGEST_FILE);
+    fits.then(|| String::from_utf8(bytes).ok()).flatten()
+}
+
+/// What has come of the panel.
+pub enum Added {
+    Proxies(Vec<RouteId>),
+    Subscription,
+    /// A way through Tor, to be set up as the person likes.
+    Tor(RouteId),
+}
 
 pub struct Add {
     text: Entity<TextareaState>,
@@ -82,6 +113,85 @@ impl Add {
         self.read_soon(cx);
     }
 
+    fn choose_files(window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // No answer: the person has closed the window of Windows.
+            if let Ok(Ok(Some(files))) = chosen.await {
+                let _ = this.update_in(cx, |this, window, cx| this.take_files(files, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Adds what is in the files at once: there is nothing in them to look at first.
+    pub fn take_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.problem = None;
+        let core = Ui::global(cx).core.clone();
+        let protocol = self.protocol.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (mut added, mut problems) = (Vec::new(), Vec::new());
+            for file in files {
+                let path = file.clone();
+                let text = cx.background_spawn(async move { read_text(&path) }).await;
+                let name = file.file_stem().unwrap_or_default().to_string_lossy();
+                let Some(text) = text else {
+                    problems.push((name.into_owned(), FileProblem::Unreadable));
+                    continue;
+                };
+                let request = RouteImport {
+                    name_prefix: is_conf(&text).then(|| RouteName::new(&name).ok()).flatten(),
+                    text: Password::new(text),
+                    protocol: Some(protocol.clone()),
+                    unclear: Some(Reading::AddressFirst),
+                    dry_run: false,
+                };
+                match core.call(request).await {
+                    Ok(done) => {
+                        for line in done.lines {
+                            match line.result {
+                                LineResult::New { route_id, .. } => added.extend(route_id),
+                                LineResult::BadFile(problem) => {
+                                    problems.push((name.to_string(), FileProblem::Bad(problem)));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        problems.push((name.into_owned(), FileProblem::Refused(error)));
+                    }
+                }
+            }
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.busy = false;
+                this.problem = problems.first().map(|(name, problem)| {
+                    let problem = match problem {
+                        FileProblem::Unreadable => i18n::text("proxies.file.unreadable", cx),
+                        FileProblem::Bad(problem) => words::file_problem(problem, cx),
+                        FileProblem::Refused(error) => window::explain(error, cx),
+                    };
+                    let values = [("name", &**name), ("problem", &*problem)];
+                    i18n::locale(cx).fill("proxies.file.at", &values).into()
+                });
+                if !added.is_empty() {
+                    cx.emit(Added::Proxies(added));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn request(&self, dry_run: bool, cx: &App) -> RouteImport {
         RouteImport {
             text: Password::new(self.text.read(cx).value().to_string()),
@@ -94,6 +204,12 @@ impl Add {
 
     fn read_soon(&mut self, cx: &mut Context<Self>) {
         self.problem = None;
+        if self.subscription(cx).is_some() {
+            self.lines = Vec::new();
+            self.reading = Task::ready(());
+            cx.notify();
+            return;
+        }
         self.reading = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING).await;
             let Ok(answer) = this.update(cx, |this, cx| {
@@ -117,6 +233,49 @@ impl Add {
         cx.notify();
     }
 
+    /// The address of a subscription, when nothing else is pasted.
+    fn subscription(&self, cx: &App) -> Option<Url> {
+        address_of(&self.text.read(cx).value())
+    }
+
+    fn subscribe(&mut self, url: &Url, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        let request = SubscriptionAdd {
+            url: Password::new(url.to_string()),
+            name: None,
+        };
+        let answer = Ui::global(cx).core.call(request);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match answer {
+                    Ok(_) => {
+                        this.text
+                            .update(cx, |text, cx| text.set_value("", window, cx));
+                        cx.emit(Added::Subscription);
+                    }
+                    Err(error) => this.problem = Some(window::explain(&error, cx)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn add_tor(cx: &mut Context<Self>) {
+        let request = RouteCreate {
+            name: None,
+            way: Way::Tor(Tor::default()),
+            password: Password::default(),
+        };
+        let this = cx.weak_entity();
+        send(request, cx, move |card, _, cx| {
+            let _ = this.update(cx, |_, cx| cx.emit(Added::Tor(card.id)));
+        });
+    }
+
     fn count(&self, wanted: impl Fn(&LineResult) -> bool) -> usize {
         self.lines
             .iter()
@@ -129,7 +288,14 @@ impl Add {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.new_ones() == 0 {
+        if self.busy {
+            return;
+        }
+        if let Some(url) = self.subscription(cx) {
+            self.subscribe(&url, window, cx);
+            return;
+        }
+        if self.new_ones() == 0 {
             return;
         }
         self.busy = true;
@@ -148,7 +314,7 @@ impl Add {
                             LineResult::New { route_id, .. } => *route_id,
                             _ => None,
                         });
-                        cx.emit(Added(added.collect()));
+                        cx.emit(Added::Proxies(added.collect()));
                     }
                     Err(error) => this.problem = Some(window::explain(&error, cx)),
                 }
@@ -248,6 +414,11 @@ impl Add {
             let text = i18n::text_counted("proxies.already_here", known, cx);
             lines.push(self.line(text, false, cx).into_any_element());
         }
+        let file = self.lines.iter().find_map(|line| match &line.result {
+            LineResult::BadFile(problem) => Some(words::file_problem(problem, cx)),
+            _ => None,
+        });
+        lines.extend(file.map(|text| self.line(text, true, cx).into_any_element()));
         let bad = self.lines.iter().filter_map(|line| match &line.result {
             LineResult::Bad(problem) => Some((line.line, problem)),
             _ => None,
@@ -273,17 +444,48 @@ impl Render for Add {
         let t = tokens(cx);
         let this = cx.entity();
         let count = self.new_ones();
-        let press = if count == 0 {
+        let subscription = self.subscription(cx);
+        let is_subscription = subscription.is_some();
+        let press = if self.busy {
+            i18n::text("proxies.adding", cx)
+        } else if is_subscription {
+            i18n::text("proxies.subs.add", cx)
+        } else if count == 0 {
             i18n::text("proxies.add_none", cx)
         } else {
             i18n::text_counted("proxies.add_many", count, cx)
         };
-        let look = if count == 0 {
+        let look = if self.busy || count == 0 && !is_subscription {
             ActionLook::Quiet
         } else {
             ActionLook::Main
         };
         let question = self.question(cx);
+        let choosing = cx.entity();
+        let files = Action::new(
+            "choose-files",
+            i18n::text("proxies.file.choose", cx),
+            ActionLook::Quiet,
+            move |window, cx| {
+                choosing.update(cx, |_, cx| Self::choose_files(window, cx));
+            },
+        )
+        .icon(Icon::Folder);
+        let making = cx.entity();
+        let tor = Action::new(
+            "add-tor",
+            i18n::text("proxies.tor.add", cx),
+            ActionLook::Quiet,
+            move |_, cx| making.update(cx, |_, cx| Self::add_tor(cx)),
+        )
+        .icon(Icon::Plus);
+        let about = subscription.map(|url| {
+            let mut told = vec![self.line(i18n::text("proxies.subs.is", cx), false, cx)];
+            if url.scheme() == "http" {
+                told.push(self.line(i18n::text("proxies.subs.open", cx), true, cx));
+            }
+            div().children(told)
+        });
         div()
             .flex()
             .flex_col()
@@ -309,7 +511,19 @@ impl Render for Add {
                             .problem(self.problem.clone())
                             .child(TextArea::new(&self.text, i18n::text("proxies.paste", cx))),
                     )
-                    .child(FormRow::new(i18n::text("proxies.kind", cx)).child(self.kinds(cx)))
+                    .child(
+                        div()
+                            .h(metrics::FORM_ROW)
+                            .border_b_1()
+                            .border_color(t.line.cell)
+                            .flex()
+                            .child(files)
+                            .child(div().border_l_1().border_color(t.line.cell).child(tor)),
+                    )
+                    .children(about)
+                    .children((!is_subscription).then(|| {
+                        FormRow::new(i18n::text("proxies.kind", cx)).child(self.kinds(cx))
+                    }))
                     .children(question)
                     .children(self.left_out(cx)),
             )

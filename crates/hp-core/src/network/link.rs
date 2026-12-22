@@ -1,17 +1,17 @@
 //! A network process and our connection to it.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::RouteId;
-use hp_domain::route::{CheckReport, Hop, HopProblem};
+use hp_domain::route::{CheckReport, FullWay, HopProblem};
 use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
-    AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER,
-    LISTENER_CLOSE, LISTENER_OPEN, ListenerClose, ListenerOpen, ListenerOpened, ListenerState,
-    Listeners, MAJOR, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted, SHUTDOWN,
-    STATE_DUMP, WorkerInit,
+    AttachHolder, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN,
+    ListenerClose, ListenerOpen, ListenerOpened, ListenerState, Listeners, MAJOR, ROUTE_CHECK,
+    ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted, SHUTDOWN, STATE_DUMP, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcRequest};
 use hp_platform::PlatformError;
@@ -35,7 +35,8 @@ const ANSWERS_IN: Duration = Duration::from_secs(2);
 /// Opening an exact port may take a while: its last owner has just ended.
 const OPENS_IN: Duration = Duration::from_secs(10);
 /// Two talks with every proxy of a chain that nobody knows yet.
-const BEGINS_IN: Duration = Duration::from_secs(100);
+/// Tor may look for its bridges for as long as this.
+const BEGINS_IN: Duration = Duration::from_secs(300);
 pub const CHECKS_IN: Duration = Duration::from_secs(32);
 const LINE: u64 = 4096;
 
@@ -76,7 +77,8 @@ impl Link {
     pub async fn start(
         home: &Home,
         route_id: RouteId,
-        hops: Vec<Hop>,
+        way: FullWay,
+        program: Option<PathBuf>,
     ) -> Result<(Self, Told, WorkerRecord), NoLink> {
         let worker_id = Uuid::new_v4();
         let init = WorkerInit {
@@ -86,7 +88,9 @@ impl Link {
             pipe_name: pipe_name(&home.instance, &format!("w-{}", worker_id.simple())),
             session_key: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
             logs: home.logs.clone(),
-            hops,
+            way,
+            program,
+            folder: home.tor.join(route_id.to_string()),
         };
         let spec = SpawnSpec {
             program: home.program.clone(),
@@ -163,12 +167,12 @@ impl Link {
 
     /// Asks the proxies of an unknown kind what they are. Tells which one is to blame when the
     /// route cannot start.
-    pub async fn begin(&self) -> Result<Vec<FoundKind>, NotBegun> {
+    pub async fn begin(&self) -> Result<RouteStarted, NotBegun> {
         match self
             .ask::<RouteStarted>(ROUTE_START, &Value::Null, BEGINS_IN)
             .await
         {
-            Ok(started) => Ok(started.found),
+            Ok(started) => Ok(started),
             Err(IpcError::Rpc(error)) if error.code == ROUTE_FAILED => {
                 let problem = error
                     .data
@@ -182,12 +186,11 @@ impl Link {
     /// A check goes on while the link does other things.
     pub fn check(
         &self,
-        depth: CheckDepth,
-        now_ms: i64,
+        wanted: RouteCheck,
     ) -> impl Future<Output = Result<CheckReport, IpcError>> + Send + 'static {
         let client = Arc::clone(&self.client);
         async move {
-            let params = to_value(&RouteCheck { depth, now_ms }).map_err(IpcError::Rpc)?;
+            let params = to_value(&wanted).map_err(IpcError::Rpc)?;
             let answer = client.call(ROUTE_CHECK, params, CHECKS_IN).await?;
             parse_params(answer).map_err(IpcError::Rpc)
         }

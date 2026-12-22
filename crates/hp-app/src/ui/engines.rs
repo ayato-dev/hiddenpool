@@ -267,7 +267,7 @@ fn note(version: &EngineVersion, cx: &App) -> Note {
     })
 }
 
-fn progress(version: &EngineVersion) -> Option<f32> {
+pub fn progress(version: &EngineVersion) -> Option<f32> {
     match version.state {
         EngineState::Downloading { done } | EngineState::Paused { done } => {
             Some(share(done, version.download_size))

@@ -18,7 +18,7 @@ use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::event::CoreEvent;
 use hp_domain::identity::Identity;
 use hp_domain::profile::{ProfileCard, ProfileKind};
-use hp_domain::route::DatagramCheck;
+use hp_domain::route::{DatagramCheck, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch, Session, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{Clock, ProfileId, RouteId};
@@ -27,6 +27,7 @@ use hp_platform::process::{SpawnError, SpawnSpec, spawn};
 use hp_store::Store;
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::checks::ChecksService;
 use crate::error::CoreError;
@@ -64,6 +65,10 @@ struct Entry {
 
 /// A profile nothing stands in the way of.
 struct Ready {
+    /// The entrance it is going to have.
+    listener_id: Uuid,
+    /// Whether it goes through Tor, where other sites are.
+    onion: bool,
     card: ProfileCard,
     identity: Identity,
     executable: PathBuf,
@@ -286,7 +291,9 @@ impl SessionsService {
             };
             // The network comes first: a browser must not run a moment without it.
             let network = &self.inner.parts.network;
-            let entrance = network.open(start.card.route_id, start.datagrams).await?;
+            let entrance = network
+                .open(start.card.route_id, start.listener_id, start.datagrams)
+                .await?;
             self.connect(id, &entrance);
             let (spec, patience) = self.prepare(start, &entrance).await?;
             let child = spawn(spec, true).await.map_err(|e| {
@@ -374,18 +381,27 @@ impl SessionsService {
         let accepted: Option<Accepted> =
             accepted.and_then(|accepted| serde_json::from_str(&accepted).ok());
         let accepted = accepted.as_ref();
-        let wish = wishes.on_mismatch;
+        let way = parts.store.routes().get(card.route_id).await;
+        let onion = matches!(way.map_err(|e| internal(&e))?.way, Way::Tor(_));
+        let wish = match wishes.on_mismatch {
+            // The address is another one at every start. Whoever chose Tor knows it.
+            OnMismatch::Ask if onion => OnMismatch::Fit,
+            wish => wish,
+        };
 
+        let listener_id = Uuid::new_v4();
         let mut ready = Ready {
             executable,
             exit: None,
             datagrams: true,
+            listener_id,
+            onion,
             card,
             identity,
         };
         let Ready { card, identity, .. } = &ready;
         let seen = async {
-            let report = parts.checks.for_launch(card.route_id).await?;
+            let report = parts.checks.for_launch(card.route_id, listener_id).await?;
             let place = gate::place_of(&report, &parts.places).await?;
             Ok::<_, LaunchProblem>((report, place))
         };
@@ -439,6 +455,7 @@ impl SessionsService {
             datagrams: entrance.record.datagrams,
             exit: ready.exit,
             closed_ports: parts.network.ports(),
+            onion: ready.onion,
         };
         let prepared = tokio::task::spawn_blocking(move || {
             let card = &ready.card;

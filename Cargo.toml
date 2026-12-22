@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["vendor"]
 resolver = "3"
 members = [
   "crates/hp-crypto",
@@ -67,10 +68,12 @@ rust-i18n = "4.2.4"
 rust-i18n-support = { version = "4.2.4", features = ["codegen"] }   # reads the locale files in tests
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml_ng = "0.10"
 sha2 = "0.11.3"
 shadowsocks = { version = "1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
 socket2 = "0.6.7"
 strsim = "0.11.1"
+tar = { version = "0.4.47", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
@@ -87,6 +90,13 @@ uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
 windows = "0.101.0"
 zeroize = "1"
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+boringtun = "0.7.1"
+# the versions boringtun has as well
+blake2 = "0.10"
+chacha20poly1305 = "0.10"
+getrandom = "0.4"
+smoltcp = { version = "0.14.0", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-tcp-cubic", "socket-udp", "async", "iface-max-addr-count-8", "assembler-max-segment-count-32"] }
+hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"               # hp-platform lifts the ban narrowly
@@ -129,3 +139,7 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 panic = "unwind"
+
+# With two repairs that are not released yet: vendor/smoltcp/README.md.
+[patch.crates-io]
+smoltcp = { path = "vendor/smoltcp" }

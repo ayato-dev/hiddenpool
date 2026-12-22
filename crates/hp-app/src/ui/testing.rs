@@ -74,7 +74,8 @@ impl Page {
                 Arc::new(MemoryKeychain::default()),
             );
             // Nobody answers there: a test never goes to the internet.
-            let core = Core::start(deps.with_geo_source("http://127.0.0.1:1")).unwrap();
+            let deps = deps.with_geo_source("http://127.0.0.1:1").alone();
+            let core = Core::start(deps).unwrap();
             Start {
                 runtime: tokio::runtime::Handle::current(),
                 shutdown: core.shutdown_signal().clone(),

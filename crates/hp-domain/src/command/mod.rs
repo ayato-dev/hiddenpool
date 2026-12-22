@@ -8,6 +8,7 @@ pub mod registry;
 pub mod routes;
 pub mod sessions;
 pub mod settings;
+pub mod subscriptions;
 pub mod system;
 
 use std::future::Future;

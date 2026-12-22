@@ -5,7 +5,9 @@ use std::fmt::Display;
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::query::QueryError;
 use hp_domain::route::ProxyProblem;
+use hp_domain::route::tor::TorProblem;
 use hp_domain::settings::SettingsError;
+use hp_domain::subscription::FetchProblem;
 use hp_engines::PackagesError;
 use hp_platform::PlatformError;
 use hp_store::StoreError;
@@ -22,6 +24,12 @@ pub enum CoreError {
     Platform(#[from] PlatformError),
     #[error(transparent)]
     Settings(#[from] SettingsError),
+    #[error(transparent)]
+    Subscription(#[from] FetchProblem),
+    #[error(transparent)]
+    Tor(#[from] TorProblem),
+    #[error(transparent)]
+    Tools(#[from] hp_engines::IndexError),
     #[error("settings file {}: {source}", path.display())]
     SettingsFile {
         path: std::path::PathBuf,
@@ -61,6 +69,8 @@ impl HasErrorCode for CoreError {
             Self::Query(_)
             | Self::Proxy(_)
             | Self::Invalid { .. }
+            | Self::Subscription(_)
+            | Self::Tor(_)
             | Self::Packages(PackagesError::Unknown { .. }) => ErrorCode::ValidationError,
             Self::SettingsFile { source, .. }
                 if source.kind() == std::io::ErrorKind::StorageFull =>
@@ -86,6 +96,20 @@ impl HasErrorCode for CoreError {
             Self::Store(e) => e.reason(),
             Self::Invalid { reason, .. } => Some(reason),
             Self::ProgramGoesThrough => Some("program_goes_through"),
+            Self::Tor(problem) => Some(match problem {
+                TorProblem::Country => "tor_country",
+                TorProblem::Bridge => "tor_bridge",
+                TorProblem::NoBridges => "tor_no_bridges",
+            }),
+            Self::Subscription(problem) => Some(match problem {
+                FetchProblem::Address => "subscription_address",
+                FetchProblem::AddressLost => "subscription_address_lost",
+                FetchProblem::Network => "subscription_network",
+                FetchProblem::Proxy => "subscription_proxy",
+                FetchProblem::Refused { .. } => "subscription_refused",
+                FetchProblem::TooLarge => "subscription_too_large",
+                FetchProblem::Nothing => "subscription_nothing",
+            }),
             Self::Packages(PackagesError::Unknown { .. }) => Some("engine_unknown"),
             Self::Proxy(problem) => Some(match problem {
                 ProxyProblem::Login => "proxy_login",

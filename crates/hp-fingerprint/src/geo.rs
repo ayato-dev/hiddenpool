@@ -61,11 +61,17 @@ impl<S: AsRef<[u8]>> GeoBase<S> {
         });
         Some(Place {
             country,
-            city: city.ok().flatten(),
+            city: city.ok().flatten().map(|city| without_quarter(&city)),
             time_zone: point.and_then(|(longitude, latitude)| time_zone(longitude, latitude)),
             network,
         })
     }
+}
+
+/// `Chicago` for `Chicago (Streeterville)`.
+fn without_quarter(city: &str) -> String {
+    let city = city.split_once(" (").map_or(city, |(city, _)| city);
+    city.to_owned()
 }
 
 fn time_zone(longitude: f64, latitude: f64) -> Option<String> {
@@ -86,7 +92,7 @@ mod tests {
         let berlin = Entry {
             ip: [198, 51, 100, 20].into(),
             country: "DE",
-            city: "Berlin",
+            city: "Berlin (Mitte)",
             point: (13.4, 52.52),
             network: "Deutsche Telekom AG",
         };

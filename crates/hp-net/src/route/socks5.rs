@@ -66,7 +66,8 @@ async fn ask(
     })
 }
 
-async fn greet(stream: &mut Stream, (login, password): (&str, &str)) -> Result<(), NetProblem> {
+/// Comes in and asks for nothing yet.
+pub async fn greet(stream: &mut Stream, (login, password): (&str, &str)) -> Result<(), NetProblem> {
     let has_login = !login.is_empty() || !password.is_empty();
     let greeting: &[u8] = if has_login {
         &[VERSION, 2, NO_LOGIN, LOGIN]

@@ -5,6 +5,7 @@ pub mod labels;
 pub mod profiles;
 pub mod routes;
 pub mod settings;
+pub mod subscriptions;
 
 use hp_domain::ProfileId;
 use serde::Serialize;

@@ -11,6 +11,7 @@ mod network;
 mod operations;
 mod profiles;
 mod request_cache;
+mod routes;
 #[cfg(windows)]
 mod run_state;
 #[cfg(windows)]

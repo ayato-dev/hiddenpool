@@ -5,7 +5,9 @@ use std::num::NonZeroU16;
 
 use base64::Engine as _;
 use base64::alphabet::{STANDARD, URL_SAFE};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -88,13 +90,13 @@ pub fn parse_list<'a>(
 pub fn parse_line(line: &str, kind: &Protocol) -> Line {
     let line = line.trim();
     let parsed = match line.split_once("://") {
-        Some((scheme, rest)) => link(scheme, rest).map(Line::Proxy),
+        Some((scheme, rest)) => from_link(scheme, rest).map(Line::Proxy),
         None => plain(line, kind),
     };
     parsed.unwrap_or_else(Line::Bad)
 }
 
-fn link(scheme: &str, rest: &str) -> Result<ListedProxy, LineProblem> {
+fn from_link(scheme: &str, rest: &str) -> Result<ListedProxy, LineProblem> {
     let protocol = match scheme.to_ascii_lowercase().as_str() {
         "http" => Protocol::Http,
         "https" => Protocol::Https {
@@ -254,6 +256,51 @@ fn shadowsocks(rest: &str) -> Result<ListedProxy, LineProblem> {
     listed.name = name;
     Ok(listed)
 }
+
+/// A proxy as other programs read it. Without a password the login is left out as well.
+#[must_use]
+pub fn link(name: &str, proxy: &Proxy, password: Option<&str>) -> String {
+    let escaped = |text: &str| utf8_percent_encode(text, ESCAPED).to_string();
+    let address = proxy.address();
+    let user = password.map(|password| (proxy.login.as_str(), password));
+    let scheme = match &proxy.protocol {
+        Protocol::Shadowsocks { cipher } => {
+            let method = cipher.name();
+            // The keys of 2022 are in base64 already.
+            let user = match password {
+                None => method.to_owned(),
+                Some(key) if cipher.key_bytes().is_some() => format!("{method}:{}", escaped(key)),
+                Some(password) => URL_SAFE_NO_PAD.encode(format!("{method}:{password}")),
+            };
+            return format!("ss://{user}@{address}#{}", escaped(name));
+        }
+        Protocol::Unknown => {
+            return match user {
+                Some((login, password)) if !login.is_empty() => {
+                    format!("{address}:{login}:{password}")
+                }
+                _ => address,
+            };
+        }
+        Protocol::Http => "http",
+        Protocol::Https { .. } => "https",
+        Protocol::Socks4 => "socks4",
+        Protocol::Socks5 => "socks5",
+    };
+    let user = match user {
+        Some(("", "")) | None => String::new(),
+        Some((login, "")) => format!("{}@", escaped(login)),
+        Some((login, password)) => format!("{}:{}@", escaped(login), escaped(password)),
+    };
+    format!("{scheme}://{user}{address}#{}", escaped(name))
+}
+
+/// Everything but the letters and digits and what never needs it.
+const ESCAPED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 fn without_name(rest: &str) -> (&str, Option<String>) {
     match rest.split_once('#') {
@@ -440,6 +487,36 @@ mod tests {
             told("ss://2022-blake3-aes-128-gcm:short@h.example:1"),
             "Proxy { reason: Key(16) }"
         );
+    }
+
+    fn listed(line: &str) -> Option<ListedProxy> {
+        match parse_line(line, &ANY) {
+            Line::Proxy(listed) => Some(listed),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_link_reads_back_as_the_same_proxy() {
+        for line in [
+            "http://1.2.3.4:80#a",
+            "https://alice:p%40ss@h.example:1#%D0%94%D0%BE%D0%BC",
+            "socks4://id@1.2.3.4:80#a%20b",
+            "socks5://al%3Aice:%23%25@[2001:db8::10]:1#a",
+            "ss://YWVzLTI1Ni1nY206cGE6c3M@1.2.3.4:8388#My%20server",
+            "ss://2022-blake3-aes-128-gcm:AAECAwQFBgcICQoLDA0ODw%3D%3D@h.example:1#a",
+        ] {
+            let listed = listed(line).unwrap();
+            let name = listed.name.as_deref().unwrap_or_default();
+            let made = link(name, &listed.proxy, Some(listed.password.expose()));
+            assert_eq!(made, line);
+            let open = link(name, &listed.proxy, None);
+            assert!(
+                !open.contains("alice") && !open.contains("p%40ss"),
+                "{open}"
+            );
+        }
+        assert_eq!(told("1.2.3.4:80:a:b"), "? 1.2.3.4:80 [a] [b] -");
     }
 
     #[test]

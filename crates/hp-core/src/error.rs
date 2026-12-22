@@ -4,6 +4,7 @@ use std::fmt::Display;
 
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::query::QueryError;
+use hp_domain::route::ProxyProblem;
 use hp_domain::settings::SettingsError;
 use hp_engines::PackagesError;
 use hp_platform::PlatformError;
@@ -40,6 +41,8 @@ pub enum CoreError {
     ProfileRunning,
     #[error("profiles are pinned to this version of the browser")]
     EnginePinned,
+    #[error(transparent)]
+    Proxy(#[from] ProxyProblem),
     #[error("cannot prepare the downloads: {0}")]
     Downloads(String),
     /// A value of a request is outside its limits; `reason` is for the caller's own words.
@@ -56,6 +59,7 @@ impl HasErrorCode for CoreError {
             Self::Store(e) => e.code(),
             Self::Settings(e) => e.code(),
             Self::Query(_)
+            | Self::Proxy(_)
             | Self::Invalid { .. }
             | Self::Packages(PackagesError::Unknown { .. }) => ErrorCode::ValidationError,
             Self::SettingsFile { source, .. }
@@ -81,6 +85,14 @@ impl HasErrorCode for CoreError {
             Self::Store(e) => e.reason(),
             Self::Invalid { reason, .. } => Some(reason),
             Self::Packages(PackagesError::Unknown { .. }) => Some("engine_unknown"),
+            Self::Proxy(problem) => Some(match problem {
+                ProxyProblem::Login => "proxy_login",
+                ProxyProblem::LoginNotUsed => "proxy_login_not_used",
+                ProxyProblem::Password => "proxy_password",
+                ProxyProblem::PasswordNotUsed => "proxy_password_not_used",
+                ProxyProblem::PasswordMissing => "proxy_password_missing",
+                ProxyProblem::Key(_) => "proxy_key",
+            }),
             _ => None,
         }
     }

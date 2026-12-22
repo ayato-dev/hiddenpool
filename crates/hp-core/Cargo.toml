@@ -65,3 +65,7 @@ required-features = ["test-support"]
 [[test]]
 name = "control"
 required-features = ["test-support"]
+
+[[test]]
+name = "routes"
+required-features = ["test-support"]

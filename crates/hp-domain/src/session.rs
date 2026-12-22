@@ -26,6 +26,8 @@ pub enum LaunchProblem {
     Disk,
     /// The network process does not start.
     NoNetwork,
+    /// The password of the proxy is gone or cannot be read.
+    PasswordLost,
     /// Another program has taken the port of the profile while its network was down.
     PortTaken,
     /// The network process fell over again and again.

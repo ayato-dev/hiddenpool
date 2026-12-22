@@ -1,0 +1,197 @@
+//! Commands of proxies (06 §7.5). Passwords only go in: no answer has one.
+
+use serde::{Deserialize, Serialize};
+
+use super::profiles::{Changed, ProfilesOutput};
+use super::{Ack, CommandMeta, Request};
+use crate::id::{ProfileId, RouteId};
+use crate::profile::RouteName;
+use crate::route::{LineProblem, Password, Protocol, Proxy, RouteCard, Way};
+
+/// Lines one list may have.
+pub const MAX_LINES: usize = 10_000;
+
+const READ: CommandMeta = CommandMeta::immediate(true);
+const WRITE: CommandMeta = CommandMeta::immediate(false);
+const DANGER: CommandMeta = CommandMeta {
+    dangerous: true,
+    ..WRITE
+};
+
+macro_rules! request {
+    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
+        impl Request for $ty {
+            const NAME: &'static str = $name;
+            const META: CommandMeta = $meta;
+            type Output = $output;
+        }
+    };
+}
+
+/// Every route with the direct one, in no particular order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteList {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteListOutput {
+    pub items: Vec<RouteCard>,
+    /// `false`: the key to the passwords is gone, and `vault_reset` is the only way on.
+    pub passwords_readable: bool,
+}
+
+request!(RouteList, "route_list", READ, RouteListOutput);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteGet {
+    pub route_id: RouteId,
+}
+
+request!(RouteGet, "route_get", READ, RouteCard);
+
+/// Adds a proxy or a chain of saved ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteCreate {
+    /// Without it a proxy is called after its address.
+    #[serde(default)]
+    pub name: Option<RouteName>,
+    #[serde(flatten)]
+    pub way: Way,
+    #[serde(default)]
+    pub password: Password,
+}
+
+request!(RouteCreate, "route_create", WRITE, RouteCard);
+
+/// What to change; a missing field stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteUpdate {
+    pub route_id: RouteId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<RouteName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<Way>,
+    /// An empty text takes the password away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<Password>,
+}
+
+// An open profile keeps the old proxy until it is opened again.
+request!(RouteUpdate, "route_update", DANGER, RouteCard);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteDelete {
+    pub route_ids: Vec<RouteId>,
+    /// Where the profiles of these routes go. Without it a route in use is not removed.
+    #[serde(default)]
+    pub reassign_to: Option<RouteId>,
+}
+
+request!(RouteDelete, "route_delete", DANGER, Changed);
+
+/// Adds the proxies of a list, one a line. With `dry_run` only tells what is in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteImport {
+    pub text: Password,
+    /// The protocol of the lines without one. Missing: the first check finds it out.
+    #[serde(default)]
+    pub protocol: Option<Protocol>,
+    /// Proxies without a name are called `prefix 1`, `prefix 2` and so on.
+    #[serde(default)]
+    pub name_prefix: Option<RouteName>,
+    /// What `1.1.1.1:80:2.2.2.2:90` is. Missing: such lines are left out.
+    #[serde(default)]
+    pub unclear: Option<Reading>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reading {
+    /// `host:port:login:password`.
+    AddressFirst,
+    /// `login:password:host:port`.
+    LoginFirst,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteImportOutput {
+    /// Every line that is not empty and not a comment.
+    pub lines: Vec<ImportedLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedLine {
+    /// The number of the line in the list, from one.
+    pub line: usize,
+    #[serde(flatten)]
+    pub result: LineResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum LineResult {
+    /// `route_id` is there after the import.
+    New {
+        proxy: Proxy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        has_password: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route_id: Option<RouteId>,
+    },
+    /// The same proxy as in an earlier line.
+    Repeated {
+        of_line: usize,
+    },
+    /// The proxy has been saved before.
+    Known {
+        route_id: RouteId,
+        name: RouteName,
+    },
+    /// The line may be read in two ways, and nobody said in which.
+    Unclear,
+    Bad(LineProblem),
+}
+
+request!(RouteImport, "route_import", WRITE, RouteImportOutput);
+
+/// Gives routes to profiles: one to each in turn, from the beginning again when there are
+/// fewer routes. Answers with the profiles as they were before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteDistribute {
+    pub profile_ids: Vec<ProfileId>,
+    pub route_ids: Vec<RouteId>,
+}
+
+request!(RouteDistribute, "route_distribute", WRITE, ProfilesOutput);
+
+/// A proxy as a link for another program. The password only when it is asked for, and only
+/// for the interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteLink {
+    pub route_id: RouteId,
+    #[serde(default)]
+    pub with_password: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub link: String,
+}
+
+request!(
+    RouteLink,
+    "route_link",
+    CommandMeta {
+        ui_only: true,
+        ..READ
+    },
+    Link
+);
+
+/// Forgets all passwords, for when the key to them is gone. The proxies stay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultReset {}
+
+request!(VaultReset, "vault_reset", DANGER, Ack);

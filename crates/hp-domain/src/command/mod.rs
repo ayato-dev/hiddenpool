@@ -5,6 +5,7 @@ pub mod engines;
 pub mod fingerprints;
 pub mod profiles;
 pub mod registry;
+pub mod routes;
 pub mod sessions;
 pub mod settings;
 pub mod system;

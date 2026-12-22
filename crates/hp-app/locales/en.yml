@@ -201,6 +201,7 @@ engines:
     no_space: "Not enough space: %{size} are needed."
     disk: "Windows did not let the files be written. Check the free space and the antivirus."
     no_network: "The network of the profile did not start. Try again."
+    password_lost: "The password of the proxy is lost. Enter it again on the Proxies page."
     port_taken: "Another program has taken the port of the profile, so the browser was closed. Check the computer for viruses."
     network_lost: "The network of the profile kept failing, so the browser was closed. Open the profile again."
     damaged: "Files have changed or are missing."

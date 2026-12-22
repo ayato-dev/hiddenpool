@@ -90,6 +90,7 @@ pub fn trouble(state: Option<&SessionState>, cx: &App) -> Option<SharedString> {
         LaunchProblem::NoWindow => "no_window",
         LaunchProblem::Disk => "disk",
         LaunchProblem::NoNetwork => "no_network",
+        LaunchProblem::PasswordLost => "password_lost",
         LaunchProblem::PortTaken => "port_taken",
         LaunchProblem::NetworkLost => "network_lost",
         LaunchProblem::Crashed { code } => {

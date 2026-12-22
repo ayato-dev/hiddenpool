@@ -13,7 +13,7 @@ use crate::profile::RouteName;
 use crate::secret::Secret;
 use crate::text::text_key;
 
-pub use list::{Line, LineProblem, ListedProxy, parse_line, parse_list};
+pub use list::{Line, LineProblem, ListedProxy, link, parse_line, parse_list};
 pub use proxy::{
     Cipher, Hop, HopProblem, LONGEST_CHAIN, NetProblem, Protocol, Proxy, ProxyProblem,
 };

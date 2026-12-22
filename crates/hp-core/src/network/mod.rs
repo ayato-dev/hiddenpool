@@ -13,15 +13,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hp_domain::RouteId;
 use hp_domain::event::CoreEvent;
-use hp_domain::route::Hop;
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::Holder;
-use hp_platform::PlatformError;
-use hp_platform::instance::{current_user_sid, instance_id};
 use hp_platform::process::Identity;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::app_env::AppEnv;
+use crate::routes::RoutesService;
 use crate::run_state::{EntranceRecord, StateFile};
 use way::{Ask, Way};
 
@@ -38,6 +36,7 @@ struct Home {
 #[derive(Debug)]
 struct Shared {
     home: Home,
+    routes: RoutesService,
     state: Arc<StateFile>,
     events: broadcast::Sender<CoreEvent>,
     ways: Mutex<HashMap<RouteId, mpsc::UnboundedSender<Ask>>>,
@@ -70,24 +69,27 @@ struct Door {
 impl NetworkService {
     pub fn new(
         env: &AppEnv,
+        instance: String,
+        routes: RoutesService,
         state: Arc<StateFile>,
         events: broadcast::Sender<CoreEvent>,
-    ) -> Result<Self, PlatformError> {
+    ) -> Self {
         let home = Home {
             program: env.exe.clone(),
-            instance: instance_id(&current_user_sid()?, &env.roots.data),
+            instance,
             logs: env.roots.logs(),
         };
         let shared = Shared {
             home,
+            routes,
             state,
             events,
             ways: Mutex::new(HashMap::new()),
             ports: Mutex::new(HashSet::new()),
         };
-        Ok(Self {
+        Self {
             shared: Arc::new(shared),
-        })
+        }
     }
 
     /// A port that leads to the route.
@@ -115,6 +117,14 @@ impl NetworkService {
             },
         );
         answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
+    }
+
+    /// The route has changed: its process goes on with the old one only for the browsers that
+    /// are open now.
+    pub fn renew(&self, route_id: RouteId) {
+        if let Some(way) = lock(&self.shared.ways).get(&route_id) {
+            let _ = way.send(Ask::Renew);
+        }
     }
 
     /// Ends the processes nobody needs. The others end after their browsers.
@@ -145,15 +155,6 @@ impl NetworkService {
 }
 
 impl Shared {
-    /// The proxies of a route with their passwords.
-    #[expect(
-        clippy::unused_async,
-        reason = "the store of routes comes with the next part"
-    )]
-    async fn hops(&self, _route: RouteId) -> Result<Vec<Hop>, LaunchProblem> {
-        Ok(Vec::new())
-    }
-
     fn tell(&self) {
         let _ = self.events.send(CoreEvent::SessionsChanged);
     }

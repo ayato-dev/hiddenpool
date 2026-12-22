@@ -35,6 +35,9 @@ impl<S: AsyncRead + AsyncWrite + Send + Unpin> Duplex for S {}
 pub enum BadHop {
     #[error("a way through proxies has at least one")]
     None,
+    /// A check has to find out first.
+    #[error("nobody knows what kind of proxy it is")]
+    Unknown,
     #[error(transparent)]
     Written(#[from] ProxyProblem),
     #[error("TLS cannot be used here: {0}")]
@@ -175,6 +178,7 @@ impl Ready {
             }
             Protocol::Socks4 => Kit::Socks4,
             Protocol::Socks5 => Kit::Socks5,
+            Protocol::Unknown => return Err(BadHop::Unknown),
             Protocol::Shadowsocks { cipher } => {
                 Kit::Shadowsocks(Box::new(Cryptor::new(*cipher, password)?))
             }

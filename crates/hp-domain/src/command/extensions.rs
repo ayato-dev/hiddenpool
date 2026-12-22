@@ -52,11 +52,24 @@ pub struct ExtensionDelete {
 
 request!(ExtensionDelete, "extension_delete", WRITE, Ack);
 
-/// Looks for newer versions in the stores. Answers at once; `extension_list` tells the results.
+/// Looks for newer versions in the stores and puts them into the library.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtensionCheckUpdates {}
 
-request!(ExtensionCheckUpdates, "extension_check_updates", WRITE, Ack);
+/// What has come of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionUpdates {
+    pub updated: usize,
+    /// Extensions whose newer version wants more than the person has agreed to.
+    pub waiting: usize,
+}
+
+request!(
+    ExtensionCheckUpdates,
+    "extension_check_updates",
+    WRITE,
+    ExtensionUpdates
+);
 
 /// The person agrees with what the waiting version wants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

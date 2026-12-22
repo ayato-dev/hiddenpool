@@ -92,6 +92,7 @@ fn names_are_unique_and_match_the_request_constants() {
         "tag": "a", "from": "a", "to": "b", "history_id": id, "route_id": id, "route_ids": [id],
         "text": "198.51.100.1:80", "with_password": false, "url": "https://a.example/b",
         "subscription_id": id, "subscription_ids": [id],
+        "source": "a", "extension_id": id, "extension_ids": [id], "set_id": id,
     });
     for n in CommandName::ALL {
         let mut params = params.clone();

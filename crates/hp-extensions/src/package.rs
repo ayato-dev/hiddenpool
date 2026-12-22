@@ -175,9 +175,9 @@ mod tests {
     const PLAIN: &str = r#"{ "manifest_version": 3, "name": "A", "version": "1",
         "icons": { "48": "a.png" } }"#;
 
-    fn made(files: Files, asked: &Asked) -> (tempfile::TempDir, Result<Prepared, PackageProblem>) {
+    fn made(files: &Files, asked: &Asked) -> (tempfile::TempDir, Result<Prepared, PackageProblem>) {
         let folder = tempfile::tempdir().unwrap();
-        let prepared = prepare(&files, asked, folder.path());
+        let prepared = prepare(files, asked, folder.path());
         (folder, prepared)
     }
 
@@ -197,7 +197,7 @@ mod tests {
             family: Some(Family::Chromium),
             browser_id: Some(author.id().to_string()),
         };
-        let (folder, prepared) = made(Files::Package(crx.clone()), &asked);
+        let (folder, prepared) = made(&Files::Package(crx.clone()), &asked);
         let prepared = prepared.unwrap();
         assert_eq!(prepared.description.browser_id, author.id().to_string());
         assert_eq!(prepared.icon.as_deref(), Some("icon.png"));
@@ -208,18 +208,18 @@ mod tests {
             browser_id: Some("a".repeat(32)),
             ..asked
         };
-        let (_folder, refused) = made(Files::Package(crx), &another);
+        let (_folder, refused) = made(&Files::Package(crx), &another);
         assert_eq!(refused.unwrap_err(), PackageProblem::AnotherOne);
     }
 
     #[test]
     fn a_package_without_a_key_gets_one_and_keeps_it() {
         let zip = sample::zip(&[("manifest.json", PLAIN), ("a.png", "")]);
-        let (folder, prepared) = made(Files::Package(zip), &Asked::default());
+        let (folder, prepared) = made(&Files::Package(zip), &Asked::default());
         let id = prepared.unwrap().description.browser_id;
         // The same files as a folder: the key is in the manifest now.
         let files = Files::Folder(folder.path().join(UNPACKED));
-        let (_folder, again) = made(files, &Asked::default());
+        let (_folder, again) = made(&files, &Asked::default());
         assert_eq!(again.unwrap().description.browser_id, id);
     }
 
@@ -228,18 +228,28 @@ mod tests {
         let named = r#"{ "manifest_version": 2, "name": "A", "version": "1",
             "browser_specific_settings": { "gecko": { "id": "a@example.com" } } }"#;
         let xpi = sample::zip(&[("manifest.json", named)]);
-        let (folder, prepared) = made(Files::Package(xpi.clone()), &Asked::default());
+        let (folder, prepared) = made(&Files::Package(xpi.clone()), &Asked::default());
         assert_eq!(prepared.unwrap().description.browser_id, "a@example.com");
         assert_eq!(std::fs::read(folder.path().join(XPI)).unwrap(), xpi);
 
-        let nameless = r#"{ "manifest_version": 2, "name": "A", "version": "1" }"#;
-        let xpi = sample::zip(&[("manifest.json", nameless)]);
-        let (folder, prepared) = made(Files::Package(xpi), &Asked::default());
-        let id = prepared.unwrap().description.browser_id;
-        assert!(is_gecko_id(&id), "{id}");
-        let written = std::fs::read(folder.path().join(XPI)).unwrap();
-        let entries = archive::unzip(&written).unwrap();
-        assert_eq!(Manifest::read(&entries).unwrap().gecko_id(), Some(&*id));
+        for settings in [
+            "{}",
+            "\"odd\"",
+            r#"{ "gecko": "odd" }"#,
+            r#"{ "gecko": {} }"#,
+        ] {
+            let nameless = format!(
+                r#"{{ "manifest_version": 2, "name": "A", "version": "1",
+                "browser_specific_settings": {settings} }}"#
+            );
+            let xpi = sample::zip(&[("manifest.json", &nameless)]);
+            let (folder, prepared) = made(&Files::Package(xpi), &Asked::default());
+            let id = prepared.unwrap().description.browser_id;
+            assert!(is_gecko_id(&id), "{id}");
+            let written = std::fs::read(folder.path().join(XPI)).unwrap();
+            let entries = archive::unzip(&written).unwrap();
+            assert_eq!(Manifest::read(&entries).unwrap().gecko_id(), Some(&*id));
+        }
     }
 
     #[test]

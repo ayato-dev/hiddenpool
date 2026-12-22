@@ -129,6 +129,10 @@ pub struct Newer {
 
 /// What the Chrome Web Store says of one extension: a newer version, or that there is none.
 pub fn read_chrome_versions(answer: &str, id: &str) -> Result<Option<Newer>, PackageProblem> {
+    if !answer.contains("<gupdate") {
+        // Something on the way has answered in the place of the store.
+        return Err(PackageProblem::Network);
+    }
     let mut apps = answer.split("<app ").skip(1);
     let app = apps.find(|app| attribute(app, "appid").as_deref() == Some(id));
     let app = app.ok_or(PackageProblem::NotFound)?;
@@ -165,7 +169,7 @@ pub struct Addon {
 }
 
 pub fn read_mozilla(answer: &str) -> Result<Addon, PackageProblem> {
-    let addon: Value = serde_json::from_str(answer).map_err(|_| PackageProblem::NotFound)?;
+    let addon: Value = serde_json::from_str(answer).map_err(|_| PackageProblem::Network)?;
     if addon["type"] != "extension" {
         return Err(PackageProblem::NotAnExtension);
     }
@@ -278,6 +282,8 @@ mod tests {
         );
         let theme = read_mozilla(r#"{ "type": "statictheme" }"#);
         assert_eq!(theme, Err(PackageProblem::NotAnExtension));
-        assert_eq!(read_mozilla("oh"), Err(PackageProblem::NotFound));
+        // Neither store has answered this.
+        assert_eq!(read_mozilla("oh"), Err(PackageProblem::Network));
+        assert_eq!(read_chrome_versions("oh", ID), Err(PackageProblem::Network));
     }
 }

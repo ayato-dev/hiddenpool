@@ -104,8 +104,13 @@ impl<'a> Manifest<'a> {
     }
 
     pub fn with_gecko_id(mut self, id: &str) -> Vec<u8> {
-        let settings = self.json.entry("browser_specific_settings");
-        settings.or_insert_with(|| json!({}))["gecko"]["id"] = json!(id);
+        // Whatever else stands there may be of any shape.
+        let gecko = self.gecko().and_then(Value::as_object);
+        let mut gecko = gecko.cloned().unwrap_or_default();
+        gecko.insert("id".into(), json!(id));
+        let settings = json!({ "gecko": gecko });
+        self.json
+            .insert("browser_specific_settings".into(), settings);
         Value::Object(self.json).to_string().into_bytes()
     }
 

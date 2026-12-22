@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use hp_domain::command::extensions::{
-    ExtensionListOutput, ExtensionSetCreate, ExtensionSetUpdate, ProfileExtensions,
+    ExtensionListOutput, ExtensionSetCreate, ExtensionSetUpdate, ExtensionUpdates,
+    ProfileExtensions,
 };
 use hp_domain::command::profiles::ProfilesOutput;
 use hp_domain::event::CoreEvent;
@@ -58,10 +59,40 @@ pub(crate) struct ExtensionsService {
     inner: Arc<Inner>,
 }
 
+/// What one look for newer versions has come to.
+#[derive(Default)]
+struct Round {
+    updated: usize,
+    /// A store did not answer.
+    unreachable: Option<PackageProblem>,
+}
+
+/// The page tells that newer versions are being looked for, for as long as this lives.
+struct Checking<'a>(&'a ExtensionsService);
+
+impl<'a> Checking<'a> {
+    fn begin(service: &'a ExtensionsService) -> Self {
+        service.inner.is_checking.store(true, Ordering::Relaxed);
+        service.tell();
+        Self(service)
+    }
+}
+
+impl Drop for Checking<'_> {
+    fn drop(&mut self) {
+        self.0.inner.is_checking.store(false, Ordering::Relaxed);
+        self.0.tell();
+    }
+}
+
 fn to_package(problem: FetchProblem) -> PackageProblem {
     match problem {
         FetchProblem::Proxy => PackageProblem::Proxy,
-        FetchProblem::Refused { .. } => PackageProblem::NotFound,
+        // A store keeps what its author or the law has taken away behind these. Any other
+        // refusal is a trouble of the store itself.
+        FetchProblem::Refused {
+            status: 401 | 403 | 404 | 410 | 451,
+        } => PackageProblem::NotFound,
         FetchProblem::TooLarge => PackageProblem::TooLarge,
         _ => PackageProblem::Network,
     }
@@ -102,7 +133,9 @@ impl ExtensionsService {
             ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
                 ticks.tick().await;
-                this.look_for_newer().await;
+                if let Err(error) = this.check_updates().await {
+                    tracing::warn!(%error, "extensions were not brought up to date");
+                }
             }
         });
     }
@@ -327,26 +360,24 @@ impl ExtensionsService {
         Ok(())
     }
 
-    /// Answers at once; the list tells the results.
-    pub fn check_updates(&self) {
-        let this = self.clone();
-        tokio::spawn(async move { this.look_for_newer().await });
-    }
-
-    async fn look_for_newer(&self) {
-        if self.inner.is_checking.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        self.tell();
-        if let Err(error) = self.update_all().await {
-            tracing::warn!(%error, "extensions were not brought up to date");
-        }
-        self.inner.is_checking.store(false, Ordering::Relaxed);
-        self.tell();
-    }
-
-    async fn update_all(&self) -> Result<(), CoreError> {
+    /// Looks for newer versions and tells what has come of it.
+    pub async fn check_updates(&self) -> Result<ExtensionUpdates, CoreError> {
         let _turn = self.inner.turn.lock().await;
+        let _checking = Checking::begin(self);
+        let mut round = Round::default();
+        // Downloads and packages make it too large for the future of every command.
+        Box::pin(self.update_all(&mut round)).await?;
+        if let Some(problem) = round.unreachable {
+            return Err(problem.into());
+        }
+        let known = self.inner.store.extensions().list().await?;
+        Ok(ExtensionUpdates {
+            updated: round.updated,
+            waiting: known.iter().filter(|known| known.waiting.is_some()).count(),
+        })
+    }
+
+    async fn update_all(&self, round: &mut Round) -> Result<(), CoreError> {
         let known = self.inner.store.extensions().list().await?;
         let (chrome, others): (Vec<_>, Vec<_>) = known
             .into_iter()
@@ -358,23 +389,29 @@ impl ExtensionsService {
                 (told.browser_id.as_str(), told.version.as_str())
             });
             let address = self.inner.stores.chrome_versions(ids, &self.chromium());
-            let answer = self.answer(&address).await?;
+            // A refusal of the whole question says nothing about any of them.
+            let answer = self
+                .answer(&address)
+                .await
+                .map_err(|problem| match problem {
+                    PackageProblem::NotFound => PackageProblem::Network,
+                    other => other,
+                });
             for known in together {
-                let newer = read_chrome_versions(&answer, &known.card.description.browser_id);
-                self.update(known.clone(), newer).await?;
+                let id = &known.card.description.browser_id;
+                let newer = match &answer {
+                    Ok(answer) => read_chrome_versions(answer, id),
+                    Err(problem) => Err(*problem),
+                };
+                self.update(known.clone(), newer, round).await?;
             }
         }
         for known in others {
             let Origin::Mozilla { slug } = &known.card.origin else {
                 continue;
             };
-            let newer = match self.addon(slug).await {
-                Ok(addon) => Ok(Some(addon.newest)),
-                // The person may simply be offline.
-                Err(PackageProblem::Network | PackageProblem::Proxy) => continue,
-                Err(problem) => Err(problem),
-            };
-            self.update(known, newer).await?;
+            let newer = self.addon(slug).await.map(|addon| Some(addon.newest));
+            self.update(known, newer, round).await?;
         }
         Ok(())
     }
@@ -383,6 +420,7 @@ impl ExtensionsService {
         &self,
         known: Stored,
         newer: Result<Option<Newer>, PackageProblem>,
+        round: &mut Round,
     ) -> Result<(), CoreError> {
         let is_newer = |newer: &Newer| {
             let known = &known.card;
@@ -409,6 +447,7 @@ impl ExtensionsService {
                 new.card.problem = None;
                 if wants.is_empty() {
                     self.replace(&mut new, version);
+                    round.updated += 1;
                 } else {
                     new.card.waiting = Some(Waiting {
                         version: version.description.version.clone(),
@@ -417,7 +456,11 @@ impl ExtensionsService {
                     new.waiting = Some(version);
                 }
             }
-            Err(PackageProblem::Network | PackageProblem::Proxy) => return Ok(()),
+            // Nothing is wrong with the extension: the person may simply be offline.
+            Err(problem @ (PackageProblem::Network | PackageProblem::Proxy)) => {
+                round.unreachable = Some(problem);
+                return Ok(());
+            }
             Err(problem) => new.card.problem = Some(problem),
         }
         self.put(new, Some(known)).await
@@ -518,8 +561,8 @@ impl ExtensionsService {
         })
     }
 
-    /// What the browser of the profile gets. An extension it does not take is left out: its
-    /// panel tells why.
+    /// What the browser of the profile gets. An extension it does not take is left out, and
+    /// the list where the person ticks them tells why.
     pub async fn of_profile(
         &self,
         card: &ProfileCard,

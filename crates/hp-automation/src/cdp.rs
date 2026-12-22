@@ -1,106 +1,112 @@
 //! The protocol of Chromium. `Runtime.enable` is never called: pages can notice it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use hp_platform::process::Channel;
 use serde_json::{Value, json};
 
 use crate::wire::{DriveError, Wire, until};
-use crate::{BODY, PAGE};
+use crate::{ANSWERS_IN, EMPTY, EMPTY_BODY, TALLEST, text};
 
-const ANSWERS_IN: Duration = Duration::from_secs(10);
 /// Seen by nobody but us.
 const WORLD: &str = "hp";
 
+pub async fn greet(wire: &Wire, patience: Duration) -> Result<(), DriveError> {
+    let greeted = wire.call(None, "Browser.getVersion", json!({}), patience);
+    greeted.await.map(|_| ())
+}
+
 #[derive(Debug)]
-pub struct Cdp(Wire);
+pub struct Page {
+    wire: Arc<Wire>,
+    session: String,
+}
 
-impl Cdp {
-    pub async fn connect(channel: Channel, patience: Duration) -> Result<Self, DriveError> {
-        let wire = Wire::new(channel);
-        wire.call(None, "Browser.getVersion", json!({}), patience)
-            .await?;
-        Ok(Self(wire))
-    }
-
-    async fn ask(
-        &self,
-        session: Option<&str>,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, DriveError> {
-        self.0.call(session, method, params, ANSWERS_IN).await
-    }
-
-    pub async fn ask_a_page(&self, script: &str, patience: Duration) -> Result<Value, DriveError> {
+impl Page {
+    pub async fn open(wire: Arc<Wire>) -> Result<Self, DriveError> {
+        let ask = |method, params| wire.call(None, method, params, ANSWERS_IN);
         let page = json!({ "url": "about:blank" });
-        let page = self.ask(None, "Target.createTarget", page).await?;
-        let target = text(&page["targetId"])?;
-        let attach = json!({ "targetId": target, "flatten": true });
-        let attached = self.ask(None, "Target.attachToTarget", attach).await?;
+        let page = ask("Target.createTarget", page).await?;
+        let attach = json!({ "targetId": page["targetId"], "flatten": true });
+        let attached = ask("Target.attachToTarget", attach).await?;
         let session = text(&attached["sessionId"])?;
-        let session = Some(session.as_str());
-        let frame = self.go_to_the_page(session).await?;
-        let world = json!({ "frameId": frame, "worldName": WORLD });
-        let world = self.ask(session, "Page.createIsolatedWorld", world).await?;
-        let evaluate = json!({
-            "expression": script,
-            "contextId": world["executionContextId"],
-            "awaitPromise": true,
-            "returnByValue": true,
-        });
-        let mut answer = self
-            .0
-            .call(session, "Runtime.evaluate", evaluate, patience)
-            .await?;
-        if let Some(failure) = answer.get("exceptionDetails") {
-            let reason = failure["exception"]["description"].as_str();
-            let reason = reason.or(failure["text"].as_str()).unwrap_or("?");
-            return Err(DriveError::Script(reason.to_owned()));
-        }
-        let close = json!({ "targetId": target });
-        // The answer is there; a page that stays open closes with the browser.
-        let _ = self.ask(None, "Target.closeTarget", close).await;
-        Ok(answer["result"]["value"].take())
+        let page = Self { wire, session };
+        page.ask("Page.enable", json!({})).await?;
+        Ok(page)
     }
 
-    /// Answers with the frame of the page.
-    async fn go_to_the_page(&self, session: Option<&str>) -> Result<String, DriveError> {
-        let mut events = self.0.events();
-        self.ask(session, "Page.enable", json!({})).await?;
-        let ours = json!({ "patterns": [{ "urlPattern": format!("{PAGE}*") }] });
-        self.ask(session, "Fetch.enable", ours).await?;
+    async fn ask(&self, method: &str, params: Value) -> Result<Value, DriveError> {
+        let session = Some(self.session.as_str());
+        self.wire.call(session, method, params, ANSWERS_IN).await
+    }
+
+    pub async fn go(&self, address: &str, patience: Duration) -> Result<(), DriveError> {
+        let mut events = self.wire.events();
+        let went = self.ask("Page.navigate", json!({ "url": address })).await?;
+        if let Some(problem) = went["errorText"].as_str() {
+            return Err(DriveError::NotThere(problem.to_owned()));
+        }
+        until(&mut events, address, patience, |event| {
+            let is_ours = event.method == "Page.loadEventFired"
+                && event.session.as_deref() == Some(&self.session);
+            is_ours.then_some(())
+        })
+        .await
+    }
+
+    pub async fn go_nowhere(&self) -> Result<(), DriveError> {
+        let mut events = self.wire.events();
+        let ours = json!({ "patterns": [{ "urlPattern": format!("{EMPTY}*") }] });
+        self.ask("Fetch.enable", ours).await?;
         let answer = async {
             let request = until(&mut events, "a request", ANSWERS_IN, |event| {
-                let is_ours =
-                    event.method == "Fetch.requestPaused" && event.session.as_deref() == session;
+                let is_ours = event.method == "Fetch.requestPaused"
+                    && event.session.as_deref() == Some(&self.session);
                 is_ours.then(|| event.params["requestId"].clone())
             });
             let answer = json!({
                 "requestId": request.await?,
                 "responseCode": 200,
                 "responseHeaders": [{ "name": "Content-Type", "value": "text/html" }],
-                "body": BODY,
+                "body": EMPTY_BODY,
             });
-            self.ask(session, "Fetch.fulfillRequest", answer).await?;
-            until(&mut events, "a page", ANSWERS_IN, |event| {
-                let is_ours =
-                    event.method == "Page.loadEventFired" && event.session.as_deref() == session;
-                is_ours.then_some(())
-            })
-            .await
+            self.ask("Fetch.fulfillRequest", answer).await.map(|_| ())
         };
-        let navigate = self.ask(session, "Page.navigate", json!({ "url": PAGE }));
-        let (went, ()) = tokio::try_join!(navigate, answer)?;
-        text(&went["frameId"])
+        tokio::try_join!(self.go(EMPTY, ANSWERS_IN), answer).map(|_| ())
     }
 
-    pub async fn close(&self) -> Result<(), DriveError> {
-        self.ask(None, "Browser.close", json!({})).await.map(|_| ())
+    pub async fn evaluate(&self, script: &str, patience: Duration) -> Result<Value, DriveError> {
+        let tree = self.ask("Page.getFrameTree", json!({})).await?;
+        let world = json!({
+            "frameId": tree["frameTree"]["frame"]["id"],
+            "worldName": WORLD,
+        });
+        let world = self.ask("Page.createIsolatedWorld", world).await?;
+        let evaluate = json!({
+            "expression": script,
+            "contextId": world["executionContextId"],
+            "awaitPromise": true,
+            "returnByValue": true,
+        });
+        let session = Some(self.session.as_str());
+        let answer = self
+            .wire
+            .call(session, "Runtime.evaluate", evaluate, patience);
+        let mut answer = answer.await?;
+        if let Some(failure) = answer.get("exceptionDetails") {
+            let reason = failure["exception"]["description"].as_str();
+            let reason = reason.or(failure["text"].as_str()).unwrap_or("?");
+            return Err(DriveError::Script(reason.to_owned()));
+        }
+        Ok(answer["result"]["value"].take())
     }
-}
 
-fn text(value: &Value) -> Result<String, DriveError> {
-    let text = value.as_str().map(str::to_owned);
-    text.ok_or(DriveError::Nonsense("an id is missing"))
+    pub async fn picture(&self) -> Result<String, DriveError> {
+        let metrics = self.ask("Page.getLayoutMetrics", json!({})).await?;
+        let size = &metrics["cssContentSize"];
+        let height = size["height"].as_f64().unwrap_or(0.).min(TALLEST);
+        let clip = json!({ "x": 0, "y": 0, "width": size["width"], "height": height, "scale": 1 });
+        let take = json!({ "format": "png", "captureBeyondViewport": true, "clip": clip });
+        text(&self.ask("Page.captureScreenshot", take).await?["data"])
+    }
 }

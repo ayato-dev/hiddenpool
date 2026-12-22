@@ -139,6 +139,36 @@ pub fn question(geo: Option<&Geo>, place: &Place) -> Option<GeoQuestion> {
     })
 }
 
+/// The place most of those who know the address believe in: services of the internet, the most
+/// trusted one first, and our own base. When nobody agrees, the first one is right: sites ask
+/// such services too.
+#[must_use]
+pub fn agreed(told: Vec<Place>, ours: Option<Place>) -> Option<Place> {
+    let network = ours.as_ref().and_then(|ours| ours.network.clone());
+    let is_known = |place: &Place| {
+        let zone = place.time_zone.as_deref();
+        zone.is_some_and(crate::edit::is_time_zone)
+    };
+    let told = told.into_iter().filter(is_known);
+    let mut all: Vec<Place> = told.chain(ours).collect();
+    let same = |one: &Place, other: &Place| {
+        let zone = |place: &Place| {
+            place
+                .time_zone
+                .as_deref()
+                .map(current_name)
+                .map(str::to_owned)
+        };
+        one.country == other.country && zone(one) == zone(other)
+    };
+    let votes = |place: &Place| all.iter().filter(|other| same(place, other)).count();
+    // The first of the best ones: `max_by_key` would give the last.
+    let best = (0..all.len()).rev().max_by_key(|ix| votes(&all[*ix]))?;
+    let mut place = all.swap_remove(best);
+    place.network = network.or(place.network);
+    Some(place)
+}
+
 fn difference(own: Option<&str>, wanted: &str) -> Difference {
     Difference {
         own: own.map(str::to_owned),
@@ -238,6 +268,39 @@ mod tests {
             ..place("DE", "")
         };
         assert_eq!(question(None, &nowhere), None);
+    }
+
+    #[test]
+    fn most_of_those_who_know_the_address_are_right() {
+        let denver = || place("US", "America/Denver");
+        let chicago = || Place {
+            network: Some("Example Net".to_owned()),
+            ..place("US", "America/Chicago")
+        };
+        let zone = |told: Vec<Place>, ours| agreed(told, ours).and_then(|place| place.time_zone);
+        let (west, middle) = (
+            Some("America/Denver".to_owned()),
+            Some("America/Chicago".to_owned()),
+        );
+        assert_eq!(zone(vec![denver(), denver()], Some(chicago())), west);
+        assert_eq!(zone(vec![denver(), chicago()], Some(chicago())), middle);
+        assert_eq!(zone(vec![denver()], Some(chicago())), west);
+        assert_eq!(
+            zone(vec![place("US", "Mars/Olympus")], Some(chicago())),
+            middle
+        );
+        assert_eq!(zone(Vec::new(), Some(chicago())), middle);
+        assert_eq!(agreed(Vec::new(), None), None);
+        // Whom the address belongs to is told by our base.
+        let place = agreed(vec![denver()], Some(chicago())).unwrap();
+        assert_eq!(place.network.as_deref(), Some("Example Net"));
+        let ukraine = vec![place_of("Europe/Kiev"), denver()];
+        let ours = Some(place_of("Europe/Kyiv"));
+        assert_eq!(zone(ukraine, ours), Some("Europe/Kiev".to_owned()));
+    }
+
+    fn place_of(time_zone: &str) -> Place {
+        place("UA", time_zone)
     }
 
     #[test]

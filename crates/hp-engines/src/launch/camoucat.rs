@@ -127,7 +127,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 28] = [
+    let prefs: [(&str, Value); 29] = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -151,6 +151,11 @@ fn user_js(launch: &Launch<'_>) -> String {
         (
             "media.peerconnection.enabled",
             json!(launch.identity.webrtc != WebRtc::Off),
+        ),
+        // A page in a window nobody sees would fall asleep.
+        (
+            "widget.windows.window_occlusion_tracking.enabled",
+            json!(!launch.is_driven),
         ),
         // No question may stand in the way of closing or starting.
         ("browser.tabs.warnOnClose", json!(false)),

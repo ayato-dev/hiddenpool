@@ -210,9 +210,23 @@ pub enum EditProblem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "change", rename_all = "snake_case")]
 pub enum ComputerChange {
-    Cores { own: u16, real: u16 },
-    Screen { own: ScreenSize, real: ScreenSize },
-    System { own: Os, real: Os },
+    Cores {
+        own: u16,
+        real: u16,
+    },
+    /// In gigabytes.
+    Memory {
+        own: u16,
+        real: u16,
+    },
+    Screen {
+        own: ScreenSize,
+        real: ScreenSize,
+    },
+    System {
+        own: Os,
+        real: Os,
+    },
 }
 
 /// Why an identity was replaced.

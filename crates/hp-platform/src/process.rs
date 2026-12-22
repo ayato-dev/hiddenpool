@@ -172,6 +172,11 @@ pub fn close_windows(pids: &[u32]) {
     sys::close_windows(pids);
 }
 
+/// Moves the windows of these processes beside every screen: nobody works in them.
+pub fn put_windows_aside(pids: &[u32]) {
+    sys::put_windows_aside(pids);
+}
+
 /// The environment of this process without the variables `unwanted` tells about.
 #[must_use]
 pub fn environment_without(unwanted: impl Fn(&str) -> bool) -> Vec<(OsString, OsString)> {

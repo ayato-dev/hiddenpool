@@ -22,7 +22,7 @@ pub use edit::{choices, edited, grown_into, outgrown};
 pub use fonts::stock_fonts;
 pub use geo::{GeoBase, GeoError};
 pub use languages::languages;
-pub use place::{around, fitted, main_language, question};
+pub use place::{agreed, around, fitted, main_language, question};
 pub use selfcheck::{compare, probe};
 
 /// Changes when the same seed begins to give another identity.

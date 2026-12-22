@@ -2,6 +2,8 @@
 //! changed (04 §4.3). Only values that ordinary computers have and this one can carry are
 //! offered, so nobody has to know the rules between them.
 
+use std::sync::LazyLock;
+
 use hp_domain::identity::{
     Choices, Computer, ComputerChange, EditProblem, Geo, Geolocation, Identity, IdentityEdit,
     Machine, Os, OsFamily, ScreenSize, WebRtc,
@@ -9,7 +11,26 @@ use hp_domain::identity::{
 use icu_locale::LanguageIdentifier;
 use tzf_rs::DefaultFinder;
 
+use crate::place::current_name;
 use crate::{COMMON_CORES, languages, stock_fonts};
+
+/// Every time zone there is, in the order of the alphabet.
+static TIME_ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let mut time_zones: Vec<String> = DefaultFinder::new()
+        .timezonenames()
+        .into_iter()
+        .filter(|name| !name.starts_with("Etc/"))
+        .map(str::to_owned)
+        .collect();
+    time_zones.sort_unstable();
+    time_zones.dedup();
+    time_zones
+});
+
+pub(crate) fn is_time_zone(name: &str) -> bool {
+    let name = current_name(name);
+    TIME_ZONES.iter().any(|zone| current_name(zone) == name)
+}
 
 /// Screens people have, in CSS pixels, the largest last.
 const SCREENS: [(u32, u32); 14] = [
@@ -29,7 +50,7 @@ const SCREENS: [(u32, u32); 14] = [
     (3840, 2160),
 ];
 /// What Chromium tells of the memory, in gigabytes. More is told as the last one.
-const MEMORY: [u16; 3] = [2, 4, 8];
+const MEMORY: [u16; 5] = [2, 4, 8, 16, 32];
 /// The languages browsers are used in most, by what a site sees.
 const LANGUAGES: [&str; 62] = [
     "ar-AE", "ar-EG", "ar-SA", "az-AZ", "be-BY", "bg-BG", "ca-ES", "cs-CZ", "da-DK", "de-AT",
@@ -40,6 +61,12 @@ const LANGUAGES: [&str; 62] = [
     "pt-PT", "ro-RO", "ru-RU", "sk-SK", "sr-RS", "sv-SE", "th-TH", "tr-TR", "uk-UA", "vi-VN",
     "zh-CN", "zh-TW",
 ];
+
+/// A page can fill the memory to see how much there is, and a computer of 16 GB has a little
+/// less than that.
+fn fitting_memory(real: u16) -> impl Iterator<Item = u16> {
+    MEMORY.into_iter().filter(move |memory| *memory < real)
+}
 
 /// What the fingerprint may be changed to on this computer.
 #[must_use]
@@ -58,25 +85,16 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         // Firefox does not tell it.
         Machine::Camoucat { .. } => Vec::new(),
         Machine::AliasMode { .. } => {
-            let real = computer.memory_gb;
-            let fits = |memory: &u16| real.is_none_or(|real| *memory <= real);
-            MEMORY.into_iter().filter(fits).collect()
+            let real = computer.memory_gb.unwrap_or_default();
+            fitting_memory(real).collect()
         }
     };
-    let mut time_zones: Vec<String> = DefaultFinder::new()
-        .timezonenames()
-        .into_iter()
-        .filter(|name| !name.starts_with("Etc/"))
-        .map(str::to_owned)
-        .collect();
-    time_zones.sort_unstable();
-    time_zones.dedup();
     Choices {
         screens,
         cores: cores.collect(),
         memory,
         languages: LANGUAGES.map(str::to_owned).to_vec(),
-        time_zones,
+        time_zones: TIME_ZONES.clone(),
     }
 }
 
@@ -185,6 +203,16 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
         let real = computer.cores;
         changes.push(ComputerChange::Cores { own, real });
     }
+    if let (
+        Machine::AliasMode {
+            memory: Some(own), ..
+        },
+        Some(real),
+    ) = (&identity.machine, computer.memory_gb)
+        && *own >= real
+    {
+        changes.push(ComputerChange::Memory { own: *own, real });
+    }
     let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
     if let (Some(own), Some(real)) = (identity.screen, monitor)
         && (own.width > real.width || own.height > real.height)
@@ -213,6 +241,11 @@ pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
                 match &mut new.machine {
                     Machine::Camoucat { cores, .. } => *cores = fitting,
                     Machine::AliasMode { cores, .. } => *cores = Some(fitting),
+                }
+            }
+            ComputerChange::Memory { real, .. } => {
+                if let Machine::AliasMode { memory, .. } = &mut new.machine {
+                    *memory = fitting_memory(real).last();
                 }
             }
             ComputerChange::Screen { real, .. } => new.screen = Some(real),
@@ -386,5 +419,26 @@ mod tests {
         assert_eq!(fitted.seed, promised.seed);
         // More than was promised is no news.
         assert_eq!(outgrown(&fitted, &computer(32, 3840, 2160)).len(), 1);
+    }
+
+    #[test]
+    fn memory_the_computer_does_not_have_is_given_back() {
+        let small = computer(12, 1920, 1080);
+        let large = Computer {
+            memory_gb: Some(64),
+            ..small.clone()
+        };
+        let edit = IdentityEdit {
+            memory: Some(32),
+            ..IdentityEdit::default()
+        };
+        let promised = edited(&identity(&EngineId::ALIASMODE, &large), &edit, &large).unwrap();
+        assert_eq!(outgrown(&promised, &large), []);
+        let change = ComputerChange::Memory { own: 32, real: 16 };
+        assert_eq!(outgrown(&promised, &small), [change]);
+        let fitted = grown_into(&promised, &small);
+        let memory = Some(8);
+        assert!(matches!(fitted.machine, Machine::AliasMode { memory: own, .. } if own == memory));
+        assert_eq!(outgrown(&fitted, &small), []);
     }
 }

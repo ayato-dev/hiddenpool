@@ -8,6 +8,7 @@ use hp_domain::event::CoreEvent;
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Proxy, Way};
 use hp_domain::session::LaunchProblem;
 use hp_domain::{Clock, RouteId};
+use hp_fingerprint::agreed;
 use hp_ipc::worker::{CheckDepth, RouteCheck};
 use hp_store::Store;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
@@ -237,12 +238,17 @@ impl ChecksService {
                     hop,
                     problem: reason,
                 }),
+                told: Vec::new(),
                 place: None,
             },
             Err(problem) => return Err(problem),
         };
+        let told = std::mem::take(&mut report.told);
         if let Some(ip) = report.ip() {
-            report.place = inner.places.find(ip).await.ok().flatten();
+            let ours = inner.places.find(ip).await.ok().flatten();
+            // A proxy that changes its address may have shown them another one.
+            let told = told.into_iter().filter(|told| told.ip == ip);
+            report.place = agreed(told.map(|told| told.place).collect(), ours);
         }
         // A route removed meanwhile is no reason to fail.
         if let Err(error) = inner.store.routes().note_check(id, report.clone()).await {

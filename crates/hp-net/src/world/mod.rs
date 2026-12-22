@@ -123,6 +123,7 @@ impl Outside {
             v6: vec![page("six.test")],
             ping: page("ping.test"),
             stun: vec![target("silent.test"), target("stun.test")],
+            places: ["map.test", "atlas.test"].map(page).into(),
         }
     }
 

@@ -156,6 +156,10 @@ pub fn explain(problem: &LaunchProblem, cx: &App) -> SharedString {
             let country = words::country(&place.country, cx);
             return i18n::text_with("profiles.problem.geo", "country", &country, cx);
         }
+        LaunchProblem::ForeignExtensions { names } => {
+            let names = names.join(", ");
+            return i18n::text_with("profiles.problem.foreign_extensions", "names", &names, cx);
+        }
         LaunchProblem::Computer { .. } => "computer",
         LaunchProblem::PortTaken => "port_taken",
         LaunchProblem::NetworkLost => "network_lost",
@@ -212,6 +216,9 @@ mod tests {
             LaunchProblem::DirectAsks,
             LaunchProblem::DirectForbidden,
             LaunchProblem::Geo(Box::new(nowhere)),
+            LaunchProblem::ForeignExtensions {
+                names: vec!["VPN".into()],
+            },
             LaunchProblem::PortTaken,
             LaunchProblem::NetworkLost,
             LaunchProblem::Crashed { code: 1 },

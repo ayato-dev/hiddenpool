@@ -8,8 +8,21 @@ use url::Url;
 
 use crate::crx::ChromeId;
 
-const CHROME: &str = "https://clients2.google.com/service/update2/crx";
-const MOZILLA: &str = "https://addons.mozilla.org/api/v5/addons/addon/";
+/// Where the two stores are.
+#[derive(Debug, Clone)]
+pub struct Stores {
+    pub chrome: String,
+    pub mozilla: String,
+}
+
+impl Default for Stores {
+    fn default() -> Self {
+        Self {
+            chrome: "https://clients2.google.com/service/update2/crx".to_owned(),
+            mozilla: "https://addons.mozilla.org/api/v5/addons/addon/".to_owned(),
+        }
+    }
+}
 
 /// What a person has asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,44 +64,59 @@ impl Wanted {
     }
 }
 
-/// Whether a store may send a package from there.
-#[must_use]
-pub fn is_from_a_store(address: &Url) -> bool {
-    const HOSTS: [&str; 4] = [
-        "google.com",
-        "googleusercontent.com",
-        "mozilla.org",
-        "mozilla.net",
-    ];
-    let host = address.host_str().unwrap_or_default();
-    let is_below = |known: &str| {
-        host.strip_suffix(known)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-    };
-    address.scheme() == "https" && HOSTS.into_iter().any(is_below)
-}
-
-/// Where the Chrome Web Store gives the package for this version of Chromium.
-#[must_use]
-pub fn chrome_package(id: ChromeId, browser: &str) -> String {
-    format!(
-        "{CHROME}?response=redirect&acceptformat=crx3&prodversion={browser}\
-         &x=id%3D{id}%26installsource%3Dondemand%26uc"
-    )
-}
-
-/// Where it tells of the newest versions. Twenty at once are no trouble for it.
-#[must_use]
-pub fn chrome_versions<'a>(
-    known: impl Iterator<Item = (&'a str, &'a str)>,
-    browser: &str,
-) -> String {
-    let mut address =
-        format!("{CHROME}?response=updatecheck&acceptformat=crx3&prodversion={browser}");
-    for (id, version) in known {
-        address.extend(["&x=id%3D", id, "%26v%3D", version, "%26uc"]);
+impl Stores {
+    /// Whether they may send a package from there.
+    #[must_use]
+    pub fn send_from(&self, address: &Url) -> bool {
+        const HOSTS: [&str; 4] = [
+            "google.com",
+            "googleusercontent.com",
+            "mozilla.org",
+            "mozilla.net",
+        ];
+        let host = address.host_str().unwrap_or_default();
+        let is_below = |known: &str| {
+            host.strip_suffix(known)
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        };
+        let is_own = [&self.chrome, &self.mozilla]
+            .into_iter()
+            .any(|store| Url::parse(store).is_ok_and(|store| store.origin() == address.origin()));
+        is_own || address.scheme() == "https" && HOSTS.into_iter().any(is_below)
     }
-    address
+
+    /// Where the Chrome Web Store gives the package for this version of Chromium.
+    #[must_use]
+    pub fn chrome_package(&self, id: ChromeId, browser: &str) -> String {
+        format!(
+            "{}?response=redirect&acceptformat=crx3&prodversion={browser}\
+         &x=id%3D{id}%26installsource%3Dondemand%26uc",
+            self.chrome
+        )
+    }
+
+    /// Where it tells of the newest versions. Twenty at once are no trouble for it.
+    #[must_use]
+    pub fn chrome_versions<'a>(
+        &self,
+        known: impl Iterator<Item = (&'a str, &'a str)>,
+        browser: &str,
+    ) -> String {
+        let mut address = format!(
+            "{}?response=updatecheck&acceptformat=crx3&prodversion={browser}",
+            self.chrome
+        );
+        for (id, version) in known {
+            address.extend(["&x=id%3D", id, "%26v%3D", version, "%26uc"]);
+        }
+        address
+    }
+
+    #[must_use]
+    pub fn mozilla_page(&self, name: &str) -> String {
+        let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
+        format!("{}{name}/", self.mozilla)
+    }
 }
 
 /// A version that is newer than ours.
@@ -126,12 +154,6 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
     let start = tag.find(&format!("{name}=\""))? + name.len() + 2;
     let value = tag[start..].split('"').next()?;
     Some(value.replace("&amp;", "&"))
-}
-
-#[must_use]
-pub fn mozilla_page(name: &str) -> String {
-    let name: String = url::form_urlencoded::byte_serialize(name.as_bytes()).collect();
-    format!("{MOZILLA}{name}/")
 }
 
 /// An extension of addons.mozilla.org in its newest version.
@@ -209,7 +231,8 @@ mod tests {
 
     #[test]
     fn a_package_comes_only_from_a_store() {
-        let is_good = |address: &str| is_from_a_store(&address.parse().unwrap());
+        let stores = Stores::default();
+        let is_good = |address: &str| stores.send_from(&address.parse().unwrap());
         assert!(is_good(
             "https://clients2.googleusercontent.com/crx/blobs/a.crx"
         ));

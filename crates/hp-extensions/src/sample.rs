@@ -24,6 +24,7 @@ pub fn zip(files: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// Somebody who signs packages for Chromium.
+#[derive(Debug)]
 pub struct Author {
     key: EcdsaKeyPair,
     public: Vec<u8>,

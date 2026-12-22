@@ -127,7 +127,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 29] = [
+    let prefs: [(&str, Value); 34] = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -164,6 +164,13 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("browser.sessionstore.warnOnQuit", json!(false)),
         ("browser.shell.checkDefaultBrowser", json!(false)),
         ("toolkit.startup.max_resumed_crashes", json!(-1)),
+        // Packages in the folder of the profile are extensions, without a question. New ones
+        // are looked for at every start, and only the program updates them.
+        ("xpinstall.signatures.required", json!(false)),
+        ("extensions.startupScanScopes", json!(1)),
+        ("extensions.enabledScopes", json!(5)),
+        ("extensions.autoDisableScopes", json!(0)),
+        ("extensions.update.enabled", json!(false)),
         // The cache of an ordinary Firefox; Camoucat comes without one.
         ("browser.cache.memory.enable", json!(true)),
         ("browser.cache.disk_cache_ssl", json!(true)),

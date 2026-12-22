@@ -50,6 +50,8 @@ pub struct Launch<'a> {
     /// The browser listens to a channel (`hp_platform::process::Channel`) and nobody works in
     /// its window.
     pub is_driven: bool,
+    /// Folders of extensions, for the browsers that have to be told.
+    pub extensions: &'a [PathBuf],
 }
 
 impl Launch<'_> {
@@ -207,6 +209,7 @@ mod tests {
             options,
             label: "Shop 1",
             is_driven: false,
+            extensions: &[],
         }
     }
 

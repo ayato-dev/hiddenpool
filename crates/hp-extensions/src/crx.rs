@@ -41,7 +41,9 @@ impl ChromeId {
             .map(|letter| matches!(letter, b'a'..=b'p').then(|| letter - b'a'))
             .collect::<Option<_>>()?;
         let bytes: Vec<u8> = letters
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| pair[0] << 4 | pair[1])
             .collect();
         (letters.len() == 32).then_some(Self(bytes.try_into().ok()?))

@@ -1,0 +1,131 @@
+//! Commands of extensions (05 §13).
+
+use serde::{Deserialize, Serialize};
+
+use super::profiles::ProfilesOutput;
+use super::{Ack, CommandMeta, Request};
+use crate::extension::{ExtensionCard, ExtensionSet};
+use crate::id::{ExtensionId, ExtensionSetId, ProfileId};
+use crate::profile::GroupName;
+
+const READ: CommandMeta = CommandMeta::immediate(true);
+const WRITE: CommandMeta = CommandMeta::immediate(false);
+
+macro_rules! request {
+    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
+        impl Request for $ty {
+            const NAME: &'static str = $name;
+            const META: CommandMeta = $meta;
+            type Output = $output;
+        }
+    };
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionList {}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionListOutput {
+    pub extensions: Vec<ExtensionCard>,
+    pub sets: Vec<ExtensionSet>,
+    /// Newer versions are being looked for.
+    pub is_checking: bool,
+}
+
+request!(ExtensionList, "extension_list", READ, ExtensionListOutput);
+
+/// Puts an extension into the library, or a newer version in the place of the one that is
+/// there. No profile gets it by that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionAdd {
+    /// The address of its page in a store, its identifier, or a file or a folder.
+    pub source: String,
+}
+
+request!(ExtensionAdd, "extension_add", WRITE, ExtensionCard);
+
+/// The profiles lose them at their next start, together with their data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionDelete {
+    pub extension_ids: Vec<ExtensionId>,
+}
+
+request!(ExtensionDelete, "extension_delete", WRITE, Ack);
+
+/// Looks for newer versions in the stores. Answers at once; `extension_list` tells the results.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionCheckUpdates {}
+
+request!(ExtensionCheckUpdates, "extension_check_updates", WRITE, Ack);
+
+/// The person agrees with what the waiting version wants.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionAcceptUpdate {
+    pub extension_id: ExtensionId,
+}
+
+request!(
+    ExtensionAcceptUpdate,
+    "extension_accept_update",
+    WRITE,
+    ExtensionCard
+);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionSetCreate {
+    pub name: GroupName,
+    #[serde(default)]
+    pub extension_ids: Vec<ExtensionId>,
+}
+
+request!(
+    ExtensionSetCreate,
+    "extension_set_create",
+    WRITE,
+    ExtensionSet
+);
+
+/// A missing field stays as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionSetUpdate {
+    pub set_id: ExtensionSetId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<GroupName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_ids: Option<Vec<ExtensionId>>,
+}
+
+request!(
+    ExtensionSetUpdate,
+    "extension_set_update",
+    WRITE,
+    ExtensionSet
+);
+
+/// The extensions stay in the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionSetDelete {
+    pub set_id: ExtensionSetId,
+}
+
+request!(ExtensionSetDelete, "extension_set_delete", WRITE, Ack);
+
+/// Gives sets and extensions to profiles, or takes them away. What is not named stays. An open
+/// profile gets them at its next start.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfileExtensions {
+    pub profile_ids: Vec<ProfileId>,
+    pub add_sets: Vec<ExtensionSetId>,
+    pub remove_sets: Vec<ExtensionSetId>,
+    pub add: Vec<ExtensionId>,
+    pub remove: Vec<ExtensionId>,
+}
+
+// Answers with the profiles as they were before.
+request!(
+    ProfileExtensions,
+    "profile_extensions",
+    WRITE,
+    ProfilesOutput
+);

@@ -25,7 +25,7 @@ const SELECT: &str = "SELECT id, name, group_id, stage_id, pinned, note, engine,
      last_launch_at, last_stop_at, deleted_at, \
      (SELECT json_group_array(name) FROM (SELECT tag.name FROM profile_tag \
       JOIN tag ON tag.id = profile_tag.tag_id WHERE profile_tag.profile_id = profile.id \
-      ORDER BY tag.name_key)) \
+      ORDER BY tag.name_key)), extensions \
      FROM profile";
 
 fn bad_row(reason: impl Display) -> StoreError {
@@ -58,6 +58,7 @@ fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
         last_stop_at: row.get(16)?,
         deleted_at: row.get(17)?,
         tags: serde_json::from_str(&row.get::<_, String>(18)?)?,
+        extensions: serde_json::from_str(&row.get::<_, String>(19)?)?,
     })
 }
 
@@ -79,7 +80,10 @@ fn id_list(ids: &[ProfileId]) -> Result<String, StoreError> {
 const IN_LIST: &str = "WHERE id IN (SELECT value FROM json_each(?1))";
 
 /// The profiles outside the bin with these ids. A missing one fails the whole request.
-fn existing(conn: &Connection, ids: &[ProfileId]) -> Result<Vec<ProfileCard>, StoreError> {
+pub(super) fn existing(
+    conn: &Connection,
+    ids: &[ProfileId],
+) -> Result<Vec<ProfileCard>, StoreError> {
     let cards = select(conn, IN_LIST, &[&id_list(ids)?])?;
     let found: HashSet<ProfileId> = cards.iter().map(|card| card.id).collect();
     if let Some(missing) = ids.iter().find(|id| !found.contains(id)) {
@@ -130,12 +134,22 @@ fn drop_unused_tags(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The profiles that have chosen anything, the ones in the bin too.
+pub(super) fn with_extensions(conn: &Connection) -> Result<Vec<ProfileCard>, StoreError> {
+    select(conn, "WHERE extensions <> '{}'", &[])
+}
+
 /// Writes every column a person can change; the tags are written by [`set_tags`].
-fn write_card(conn: &Connection, card: &ProfileCard, now: i64) -> Result<(), StoreError> {
+pub(super) fn write_card(
+    conn: &Connection,
+    card: &ProfileCard,
+    now: i64,
+) -> Result<(), StoreError> {
     conn.prepare_cached(
         "UPDATE profile SET name = ?2, name_key = ?3, group_id = ?4, stage_id = ?5, \
          pinned = ?6, note = ?7, kind = ?8, launch_mode = ?9, launch = ?10, launch_schema = ?11, \
-         skip_direct_prompt = ?12, updated_at = ?13, route_id = ?14 WHERE id = ?1",
+         skip_direct_prompt = ?12, updated_at = ?13, route_id = ?14, extensions = ?15 \
+         WHERE id = ?1",
     )?
     .execute((
         card.id.to_string(),
@@ -152,6 +166,7 @@ fn write_card(conn: &Connection, card: &ProfileCard, now: i64) -> Result<(), Sto
         card.skip_direct_prompt,
         now,
         card.route_id.to_string(),
+        serde_json::to_string(&card.extensions)?,
     ))?;
     Ok(())
 }
@@ -334,6 +349,7 @@ impl ProfilesRepo {
                         engine: request.engine.clone(),
                         engine_version: engine_version.clone(),
                         route_id,
+                        extensions: request.extensions.clone(),
                         kind: request.kind,
                         launch_mode: request.launch_mode,
                         skip_direct_prompt: false,
@@ -452,6 +468,7 @@ impl ProfilesRepo {
                     card.stage_id = old.stage_id;
                     card.pinned = old.pinned;
                     card.route_id = old.route_id;
+                    card.extensions = old.extensions;
                     if check_links(conn, &card).is_ok() {
                         write_card(conn, &card, now)?;
                     }

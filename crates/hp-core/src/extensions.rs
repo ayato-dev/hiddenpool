@@ -1,0 +1,579 @@
+//! The library of extensions: added by hand, brought up to date by itself (05 §7, §10), and
+//! handed to the profiles that want them.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use hp_domain::command::extensions::{
+    ExtensionListOutput, ExtensionSetCreate, ExtensionSetUpdate, ProfileExtensions,
+};
+use hp_domain::command::profiles::ProfilesOutput;
+use hp_domain::event::CoreEvent;
+use hp_domain::extension::{
+    ExtensionCard, ExtensionSet, Family, Origin, PackageProblem, Waiting, compare_versions,
+};
+use hp_domain::profile::{EngineId, ProfileCard};
+use hp_domain::subscription::FetchProblem;
+use hp_domain::{Clock, ExtensionId, ExtensionSetId};
+use hp_engines::{Packages, WayOut, load};
+use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_mozilla};
+use hp_extensions::{Asked, Files, Installed, Prepared, prepare};
+use hp_store::{Store, Stored, Version};
+use sha2::{Digest as _, Sha256};
+use tokio::sync::{Mutex, broadcast};
+use tokio::time::{MissedTickBehavior, interval_at};
+use uuid::Uuid;
+
+use crate::error::CoreError;
+
+const LARGEST: usize = 128 << 20;
+const LONGEST_ANSWER: usize = 4 << 20;
+/// A profile that is just opening may still be taking its copies.
+const KEPT_FOR: Duration = Duration::from_mins(1);
+const FIRST_LOOK_IN: Duration = Duration::from_mins(2);
+const LOOK_EVERY: Duration = Duration::from_hours(12);
+/// The Chrome Web Store is asked about this many at once.
+const TOGETHER: usize = 20;
+
+struct Inner {
+    store: Store,
+    packages: Packages,
+    way_out: Arc<dyn WayOut>,
+    clock: Arc<dyn Clock>,
+    events: broadcast::Sender<CoreEvent>,
+    stores: Stores,
+    /// With a folder for each version.
+    root: PathBuf,
+    /// Whoever changes the library does it alone.
+    turn: Mutex<()>,
+    is_checking: AtomicBool,
+}
+
+/// A cheap handle; clones share one state.
+#[derive(Clone)]
+pub(crate) struct ExtensionsService {
+    inner: Arc<Inner>,
+}
+
+fn to_package(problem: FetchProblem) -> PackageProblem {
+    match problem {
+        FetchProblem::Proxy => PackageProblem::Proxy,
+        FetchProblem::Refused { .. } => PackageProblem::NotFound,
+        FetchProblem::TooLarge => PackageProblem::TooLarge,
+        _ => PackageProblem::Network,
+    }
+}
+
+impl ExtensionsService {
+    pub fn new(
+        store: Store,
+        packages: Packages,
+        way_out: Arc<dyn WayOut>,
+        clock: Arc<dyn Clock>,
+        events: broadcast::Sender<CoreEvent>,
+        stores: Stores,
+        root: PathBuf,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                store,
+                packages,
+                way_out,
+                clock,
+                events,
+                stores,
+                root,
+                turn: Mutex::default(),
+                is_checking: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// Looks for newer versions from time to time, and takes away what a crash has left.
+    pub fn keep_fresh(&self) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            this.tidy().await;
+            let first = tokio::time::Instant::now() + FIRST_LOOK_IN;
+            let mut ticks = interval_at(first, LOOK_EVERY);
+            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            loop {
+                ticks.tick().await;
+                this.look_for_newer().await;
+            }
+        });
+    }
+
+    fn tell(&self) {
+        // No subscriber is not an error: events are for whoever listens.
+        let _ = self.inner.events.send(CoreEvent::ExtensionsChanged);
+    }
+
+    fn folder(&self, version: Uuid) -> PathBuf {
+        self.inner.root.join(version.to_string())
+    }
+
+    pub async fn list(&self) -> Result<ExtensionListOutput, CoreError> {
+        let stored = self.inner.store.extensions().list().await?;
+        Ok(ExtensionListOutput {
+            extensions: stored.into_iter().map(|one| self.shown(one)).collect(),
+            sets: self.inner.store.extensions().sets().await?,
+            is_checking: self.inner.is_checking.load(Ordering::Relaxed),
+        })
+    }
+
+    /// With the whole way to its picture.
+    fn shown(&self, stored: Stored) -> ExtensionCard {
+        let folder = self.folder(stored.folder);
+        let mut card = stored.card;
+        let icon = card.icon.take();
+        card.icon = icon.map(|icon| folder.join(icon).display().to_string());
+        card
+    }
+
+    /// Nothing is kept of what does not get into the library.
+    pub async fn add(&self, source: &str) -> Result<ExtensionCard, CoreError> {
+        let wanted = Wanted::read(source).ok_or(PackageProblem::Unclear)?;
+        let _turn = self.inner.turn.lock().await;
+        let (files, asked, origin) = match wanted {
+            Wanted::Chrome(id) => {
+                let address = self.inner.stores.chrome_package(id, &self.chromium());
+                let asked = Asked {
+                    family: Some(Family::Chromium),
+                    browser_id: Some(id.to_string()),
+                };
+                let package = self.package(&address, None).await?;
+                (Files::Package(package), asked, Origin::ChromeStore)
+            }
+            Wanted::Mozilla(name) => {
+                let addon = self.addon(&name).await?;
+                let newest = &addon.newest;
+                let package = self.package(&newest.address, Some(&newest.sha256)).await?;
+                let asked = Asked {
+                    family: Some(Family::Firefox),
+                    browser_id: Some(addon.gecko_id),
+                };
+                let origin = Origin::Mozilla { slug: addon.slug };
+                (Files::Package(package), asked, origin)
+            }
+            Wanted::Path(path) if path.is_dir() => {
+                (Files::Folder(path), Asked::default(), Origin::File)
+            }
+            Wanted::Path(path) => {
+                let is_small = path
+                    .metadata()
+                    .is_ok_and(|file| file.len() <= LARGEST as u64);
+                if !is_small {
+                    return Err(PackageProblem::TooLarge.into());
+                }
+                let package = tokio::fs::read(path).await;
+                let package = package.map_err(|_| PackageProblem::Unreadable)?;
+                (Files::Package(package), Asked::default(), Origin::File)
+            }
+        };
+        let (folder, prepared) = self.prepare(files, asked).await?;
+        // A file from the store is as good as the store itself.
+        let origin = if prepared.is_from_store {
+            Origin::ChromeStore
+        } else if origin == Origin::ChromeStore {
+            self.throw_away(folder);
+            return Err(PackageProblem::Signature.into());
+        } else {
+            origin
+        };
+        let known = self.inner.store.extensions().list().await?;
+        let known = known.into_iter().find(|known| {
+            let (one, other) = (&known.card.description, &prepared.description);
+            (one.family, &one.browser_id) == (other.family, &other.browser_id)
+        });
+        let now = self.inner.clock.now_ms();
+        let card = ExtensionCard {
+            id: known
+                .as_ref()
+                .map_or_else(ExtensionId::new, |known| known.card.id),
+            description: prepared.description,
+            origin,
+            added_at: known.as_ref().map_or(now, |known| known.card.added_at),
+            updated_at: now,
+            size: prepared.size,
+            icon: prepared.icon,
+            waiting: None,
+            problem: None,
+        };
+        let new = Stored {
+            card,
+            folder,
+            waiting: None,
+        };
+        self.put(new.clone(), known).await?;
+        Ok(self.shown(new))
+    }
+
+    /// Writes the new version down and forgets the files of the `old` one.
+    async fn put(&self, new: Stored, old: Option<Stored>) -> Result<(), CoreError> {
+        self.inner.store.extensions().put(new.clone()).await?;
+        if let Some(old) = old {
+            let folders = [Some(old.folder), old.waiting.map(|version| version.folder)];
+            let kept = [Some(new.folder), new.waiting.map(|version| version.folder)];
+            for folder in folders.into_iter().flatten() {
+                if !kept.contains(&Some(folder)) {
+                    self.throw_away(folder);
+                }
+            }
+        }
+        self.tell();
+        Ok(())
+    }
+
+    fn throw_away(&self, version: Uuid) {
+        let folder = self.folder(version);
+        tokio::spawn(async move {
+            tokio::time::sleep(KEPT_FOR).await;
+            // The next start of the program tries once more.
+            if let Err(error) = tokio::fs::remove_dir_all(folder).await {
+                tracing::info!(%error, "an old version of an extension stays for now");
+            }
+        });
+    }
+
+    async fn prepare(
+        &self,
+        files: Files,
+        asked: Asked,
+    ) -> Result<(Uuid, Prepared), PackageProblem> {
+        let version = Uuid::new_v4();
+        let folder = self.folder(version);
+        let prepared = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&folder).map_err(|_| PackageProblem::Disk)?;
+            prepare(&files, &asked, &folder)
+        });
+        let prepared = prepared.await.unwrap_or_else(|error| {
+            tracing::error!(%error, "an extension was not prepared");
+            Err(PackageProblem::Broken)
+        });
+        match prepared {
+            Ok(prepared) => Ok((version, prepared)),
+            Err(problem) => {
+                self.throw_away(version);
+                Err(problem)
+            }
+        }
+    }
+
+    /// The version of Chromium the store gives packages for: that of the newest browser.
+    fn chromium(&self) -> String {
+        let index = self.inner.packages.index();
+        let newest = index.recommended(&EngineId::ALIASMODE);
+        newest.map_or_else(
+            || "159.0.0.0".to_owned(),
+            |entry| entry.browser_version.clone(),
+        )
+    }
+
+    /// The stores are to see a browser, not a program for many profiles.
+    fn agent(&self) -> String {
+        let version = self.chromium();
+        let major = version.split('.').next().unwrap_or("159");
+        format!(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
+             Chrome/{major}.0.0.0 Safari/537.36"
+        )
+    }
+
+    async fn package(
+        &self,
+        address: &str,
+        sha256: Option<&str>,
+    ) -> Result<Vec<u8>, PackageProblem> {
+        let loaded = load(&*self.inner.way_out, address, &self.agent(), LARGEST).await;
+        let loaded = loaded.map_err(to_package)?;
+        if loaded.body.is_empty() || !self.inner.stores.send_from(&loaded.address) {
+            return Err(PackageProblem::NotFound);
+        }
+        if sha256.is_some_and(|expected| !is_hash(expected, &loaded.body)) {
+            return Err(PackageProblem::Signature);
+        }
+        Ok(loaded.body)
+    }
+
+    async fn answer(&self, address: &str) -> Result<String, PackageProblem> {
+        let loaded = load(&*self.inner.way_out, address, &self.agent(), LONGEST_ANSWER).await;
+        let loaded = loaded.map_err(to_package)?;
+        Ok(String::from_utf8_lossy(&loaded.body).into_owned())
+    }
+
+    async fn addon(&self, name: &str) -> Result<hp_extensions::store::Addon, PackageProblem> {
+        let page = self.inner.stores.mozilla_page(name);
+        read_mozilla(&self.answer(&page).await?)
+    }
+
+    pub async fn delete(&self, ids: Vec<ExtensionId>) -> Result<(), CoreError> {
+        let _turn = self.inner.turn.lock().await;
+        let known = self.inner.store.extensions().list().await?;
+        self.inner.store.extensions().delete(ids.clone()).await?;
+        for old in known
+            .into_iter()
+            .filter(|known| ids.contains(&known.card.id))
+        {
+            self.throw_away(old.folder);
+            if let Some(waiting) = old.waiting {
+                self.throw_away(waiting.folder);
+            }
+        }
+        self.tell();
+        Ok(())
+    }
+
+    /// Answers at once; the list tells the results.
+    pub fn check_updates(&self) {
+        let this = self.clone();
+        tokio::spawn(async move { this.look_for_newer().await });
+    }
+
+    async fn look_for_newer(&self) {
+        if self.inner.is_checking.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        self.tell();
+        if let Err(error) = self.update_all().await {
+            tracing::warn!(%error, "extensions were not brought up to date");
+        }
+        self.inner.is_checking.store(false, Ordering::Relaxed);
+        self.tell();
+    }
+
+    async fn update_all(&self) -> Result<(), CoreError> {
+        let _turn = self.inner.turn.lock().await;
+        let known = self.inner.store.extensions().list().await?;
+        let (chrome, others): (Vec<_>, Vec<_>) = known
+            .into_iter()
+            .filter(|known| known.card.origin != Origin::File)
+            .partition(|known| known.card.origin == Origin::ChromeStore);
+        for together in chrome.chunks(TOGETHER) {
+            let ids = together.iter().map(|known| {
+                let told = &known.card.description;
+                (told.browser_id.as_str(), told.version.as_str())
+            });
+            let address = self.inner.stores.chrome_versions(ids, &self.chromium());
+            let answer = self.answer(&address).await?;
+            for known in together {
+                let newer = read_chrome_versions(&answer, &known.card.description.browser_id);
+                self.update(known.clone(), newer).await?;
+            }
+        }
+        for known in others {
+            let Origin::Mozilla { slug } = &known.card.origin else {
+                continue;
+            };
+            let newer = match self.addon(slug).await {
+                Ok(addon) => Ok(Some(addon.newest)),
+                // The person may simply be offline.
+                Err(PackageProblem::Network | PackageProblem::Proxy) => continue,
+                Err(problem) => Err(problem),
+            };
+            self.update(known, newer).await?;
+        }
+        Ok(())
+    }
+
+    async fn update(
+        &self,
+        known: Stored,
+        newer: Result<Option<Newer>, PackageProblem>,
+    ) -> Result<(), CoreError> {
+        let is_newer = |newer: &Newer| {
+            let known = &known.card;
+            let than = known.waiting.as_ref().map(|waiting| &waiting.version);
+            let than = than.unwrap_or(&known.description.version);
+            compare_versions(&newer.version, than).is_gt()
+        };
+        let brought = match newer {
+            Ok(newer) => match newer.filter(is_newer) {
+                Some(newer) => self.bring(&known, &newer).await.map(Some),
+                None => Ok(None),
+            },
+            Err(problem) => Err(problem),
+        };
+        let mut new = known.clone();
+        match brought {
+            Ok(None) if known.card.problem.is_none() => return Ok(()),
+            Ok(None) => new.card.problem = None,
+            Ok(Some(version)) => {
+                let wants = version
+                    .description
+                    .rights
+                    .beyond(&known.card.description.rights);
+                new.card.problem = None;
+                if wants.is_empty() {
+                    self.replace(&mut new, version);
+                } else {
+                    new.card.waiting = Some(Waiting {
+                        version: version.description.version.clone(),
+                        wants,
+                    });
+                    new.waiting = Some(version);
+                }
+            }
+            Err(PackageProblem::Network | PackageProblem::Proxy) => return Ok(()),
+            Err(problem) => new.card.problem = Some(problem),
+        }
+        self.put(new, Some(known)).await
+    }
+
+    async fn bring(&self, known: &Stored, newer: &Newer) -> Result<Version, PackageProblem> {
+        let package = self.package(&newer.address, Some(&newer.sha256)).await?;
+        let told = &known.card.description;
+        let asked = Asked {
+            family: Some(told.family),
+            browser_id: Some(told.browser_id.clone()),
+        };
+        let (folder, prepared) = self.prepare(Files::Package(package), asked).await?;
+        Ok(Version {
+            folder,
+            description: prepared.description,
+            size: prepared.size,
+            icon: prepared.icon,
+        })
+    }
+
+    fn replace(&self, stored: &mut Stored, version: Version) {
+        stored.folder = version.folder;
+        stored.waiting = None;
+        stored.card.description = version.description;
+        stored.card.size = version.size;
+        stored.card.icon = version.icon;
+        stored.card.waiting = None;
+        stored.card.updated_at = self.inner.clock.now_ms();
+    }
+
+    pub async fn accept_update(&self, id: ExtensionId) -> Result<ExtensionCard, CoreError> {
+        let _turn = self.inner.turn.lock().await;
+        let known = self.inner.store.extensions().get(id).await?;
+        let mut new = known.clone();
+        if let Some(waiting) = new.waiting.take() {
+            self.replace(&mut new, waiting);
+            self.put(new.clone(), Some(known)).await?;
+        }
+        Ok(self.shown(new))
+    }
+
+    pub async fn create_set(&self, new: ExtensionSetCreate) -> Result<ExtensionSet, CoreError> {
+        let set = ExtensionSet {
+            id: ExtensionSetId::new(),
+            name: new.name,
+            extensions: new.extension_ids,
+        };
+        self.inner.store.extensions().put_set(set.clone()).await?;
+        self.tell();
+        Ok(set)
+    }
+
+    pub async fn update_set(&self, change: ExtensionSetUpdate) -> Result<ExtensionSet, CoreError> {
+        let ExtensionSetUpdate {
+            set_id,
+            name,
+            extension_ids,
+        } = change;
+        let sets = self.inner.store.extensions().sets().await?;
+        let set = sets.into_iter().find(|set| set.id == set_id);
+        let mut set = set.ok_or(hp_store::StoreError::ExtensionSetNotFound(set_id))?;
+        set.name = name.unwrap_or(set.name);
+        set.extensions = extension_ids.unwrap_or(set.extensions);
+        self.inner.store.extensions().put_set(set.clone()).await?;
+        self.tell();
+        Ok(set)
+    }
+
+    pub async fn delete_set(&self, id: ExtensionSetId) -> Result<(), CoreError> {
+        self.inner.store.extensions().delete_set(id).await?;
+        self.tell();
+        Ok(())
+    }
+
+    /// Answers with the profiles as they were before.
+    pub async fn choose(&self, wish: ProfileExtensions) -> Result<ProfilesOutput, CoreError> {
+        let ProfileExtensions {
+            profile_ids,
+            add_sets,
+            remove_sets,
+            add,
+            remove,
+        } = wish;
+        let extensions = self.inner.store.extensions();
+        let before = extensions.choose(profile_ids, move |chosen, sets| {
+            let is_kept = |id: &ExtensionSetId| !remove_sets.contains(id) && !add_sets.contains(id);
+            chosen.sets.retain(is_kept);
+            chosen.sets.extend(&add_sets);
+            for (ids, is_wanted) in [(&add, true), (&remove, false)] {
+                for id in ids {
+                    chosen.want(*id, is_wanted, sets);
+                }
+            }
+        });
+        Ok(ProfilesOutput {
+            profiles: before.await?,
+        })
+    }
+
+    /// What the browser of the profile gets. An extension it does not take is left out: its
+    /// panel tells why.
+    pub async fn of_profile(
+        &self,
+        card: &ProfileCard,
+        browser_version: &str,
+    ) -> Result<Vec<Installed>, CoreError> {
+        if card.extensions == <_>::default() {
+            return Ok(Vec::new());
+        }
+        let extensions = self.inner.store.extensions();
+        let (known, sets) = (extensions.list().await?, extensions.sets().await?);
+        let wanted = card.extensions.all(&sets).into_iter();
+        let wanted = wanted.filter_map(|id| known.iter().find(|known| known.card.id == id));
+        let fits = wanted.filter(|known| {
+            let misfit = known.card.description.misfit(&card.engine, browser_version);
+            misfit.is_none()
+        });
+        Ok(fits
+            .map(|known| Installed {
+                browser_id: known.card.description.browser_id.clone(),
+                folder: self.folder(known.folder),
+            })
+            .collect())
+    }
+
+    /// Folders of versions nobody knows of any more.
+    async fn tidy(&self) {
+        let _turn = self.inner.turn.lock().await;
+        let Ok(known) = self.inner.store.extensions().list().await else {
+            return;
+        };
+        let known = known.into_iter().flat_map(|known| {
+            let waiting = known.waiting.map(|version| version.folder);
+            [Some(known.folder), waiting].into_iter().flatten()
+        });
+        let known: HashSet<PathBuf> = known.map(|version| self.folder(version)).collect();
+        let root = self.inner.root.clone();
+        let _ = tokio::task::spawn_blocking(move || delete_others(&root, &known)).await;
+    }
+}
+
+fn delete_others(root: &Path, known: &HashSet<PathBuf>) {
+    let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
+    for path in entries.map(|entry| entry.path()) {
+        if !known.contains(&path)
+            && let Err(error) = std::fs::remove_dir_all(path)
+        {
+            tracing::warn!(%error, "an old version of an extension is not deleted");
+        }
+    }
+}
+
+fn is_hash(expected: &str, content: &[u8]) -> bool {
+    let digits = |ix: usize| expected.get(ix * 2..ix * 2 + 2);
+    let byte = |ix| u8::from_str_radix(digits(ix)?, 16).ok();
+    let mut hash = Sha256::digest(content).into_iter().enumerate();
+    expected.len() == 64 && hash.all(|(ix, wanted)| byte(ix) == Some(wanted))
+}

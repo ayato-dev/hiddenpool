@@ -23,7 +23,7 @@ pub mod text;
 pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};
 pub use id::{
-    ErrorId, GroupId, HistoryId, OperationId, ParseIdError, ProfileId, RequestId, RouteId, StageId,
-    SubscriptionId,
+    ErrorId, ExtensionId, ExtensionSetId, GroupId, HistoryId, OperationId, ParseIdError, ProfileId,
+    RequestId, RouteId, StageId, SubscriptionId,
 };
 pub use secret::Secret;

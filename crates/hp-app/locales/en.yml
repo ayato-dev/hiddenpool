@@ -317,6 +317,7 @@ profiles:
     refused: "The browser did not accept the fingerprint: %{reason}"
     no_window: "The browser did not show a window. Try again."
     silent: "The browser has opened but does not answer. Try again."
+    foreign_extensions: "The browser has %{names}. Such an extension may show your address to sites."
     no_program: "Xray was not downloaded, and this VPN does not work without it. %{problem}"
     disk: "The files of the profile could not be written. Check the free space."
     crashed: "The browser closed unexpectedly (%{code})."

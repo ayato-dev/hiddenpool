@@ -22,42 +22,14 @@ impl Page {
     /// Reads `url` along the way the program goes now. The address is a secret and is in no
     /// log.
     pub async fn read(way_out: &dyn WayOut, url: &str) -> Result<Self, FetchProblem> {
-        let line = way_out.open().await.map_err(|NoLine(cause)| {
-            tracing::warn!(cause, "no way to a subscription");
-            FetchProblem::Proxy
-        })?;
-        let broken = |error: reqwest::Error| {
-            tracing::warn!(error = %error.without_url(), "a subscription is not read");
-            if line.is_proxied {
-                FetchProblem::Proxy
-            } else {
-                FetchProblem::Network
-            }
-        };
-        let read = async {
-            let agent = concat!("HiddenPool/", env!("CARGO_PKG_VERSION"));
-            let request = line.client.get(url).header("User-Agent", agent);
-            let mut answer = request.send().await.map_err(broken)?;
-            let status = answer.status();
-            if !status.is_success() {
-                let status = status.as_u16();
-                return Err(FetchProblem::Refused { status });
-            }
-            let mut body = Vec::new();
-            while let Some(chunk) = answer.chunk().await.map_err(broken)? {
-                if body.len() + chunk.len() > LARGEST {
-                    return Err(FetchProblem::TooLarge);
-                }
-                body.extend_from_slice(&chunk);
-            }
-            Ok(Self {
-                body: String::from_utf8_lossy(&body).into_owned(),
-                headers: std::mem::take(answer.headers_mut()),
-            })
-        };
-        timeout(ANSWERS_IN, read)
-            .await
-            .unwrap_or(Err(FetchProblem::Network))
+        let agent = concat!("HiddenPool/", env!("CARGO_PKG_VERSION"));
+        let answer = load(way_out, url, agent, LARGEST);
+        let answer = timeout(ANSWERS_IN, answer).await;
+        let answer = answer.unwrap_or(Err(FetchProblem::Network))?;
+        Ok(Self {
+            body: String::from_utf8_lossy(&answer.body).into_owned(),
+            headers: answer.headers,
+        })
     }
 
     /// A header of the answer; some providers write theirs in plain UTF-8.
@@ -66,4 +38,53 @@ impl Page {
         let value = self.headers.get(name)?;
         Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
     }
+}
+
+/// What came, and from where in the end.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub address: reqwest::Url,
+    pub body: Vec<u8>,
+    headers: reqwest::header::HeaderMap,
+}
+
+/// Loads `url` along the way the program goes now, at most `largest` bytes. `agent`: whom the
+/// server is to see.
+pub async fn load(
+    way_out: &dyn WayOut,
+    url: &str,
+    agent: &str,
+    largest: usize,
+) -> Result<Loaded, FetchProblem> {
+    let line = way_out.open().await.map_err(|NoLine(cause)| {
+        tracing::warn!(cause, "no way to a server");
+        FetchProblem::Proxy
+    })?;
+    let broken = |error: reqwest::Error| {
+        tracing::warn!(error = %error.without_url(), "a page is not read");
+        if line.is_proxied {
+            FetchProblem::Proxy
+        } else {
+            FetchProblem::Network
+        }
+    };
+    let request = line.client.get(url).header("User-Agent", agent);
+    let mut answer = request.send().await.map_err(broken)?;
+    let status = answer.status();
+    if !status.is_success() {
+        let status = status.as_u16();
+        return Err(FetchProblem::Refused { status });
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = answer.chunk().await.map_err(broken)? {
+        if body.len() + chunk.len() > largest {
+            return Err(FetchProblem::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Loaded {
+        address: answer.url().clone(),
+        body,
+        headers: std::mem::take(answer.headers_mut()),
+    })
 }

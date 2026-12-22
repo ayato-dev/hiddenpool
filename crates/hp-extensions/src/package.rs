@@ -48,13 +48,13 @@ pub struct Prepared {
 }
 
 /// Checks everything and writes the version into the empty folder `into`.
-pub fn prepare(files: Files, asked: &Asked, into: &Path) -> Result<Prepared, PackageProblem> {
-    let bytes = match &files {
+pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, PackageProblem> {
+    let bytes = match files {
         Files::Package(bytes) => &bytes[..],
         Files::Folder(_) => &[],
     };
     let crx = Crx::open(bytes).transpose()?;
-    let entries = match (&files, &crx) {
+    let entries = match (files, &crx) {
         (Files::Folder(folder), _) => archive::read_folder(folder)?,
         (_, Some(crx)) => archive::unzip(crx.zip)?,
         (_, None) => archive::unzip(bytes)?,
@@ -177,7 +177,7 @@ mod tests {
 
     fn made(files: Files, asked: &Asked) -> (tempfile::TempDir, Result<Prepared, PackageProblem>) {
         let folder = tempfile::tempdir().unwrap();
-        let prepared = prepare(files, asked, folder.path());
+        let prepared = prepare(&files, asked, folder.path());
         (folder, prepared)
     }
 

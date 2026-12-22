@@ -403,6 +403,72 @@ async fn keeps_an_extension(engine: &str) {
     }
 }
 
+/// What a site keeps survives the way through the archive, and nothing lies open in between.
+async fn keeps_its_data_under_a_password(engine: &str) {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let page = "<!doctype html><title>Site</title><script>
+        const met = Number(localStorage.met || 0) + 1;
+        localStorage.met = met;
+        const told = JSON.stringify({ met, cookie: document.cookie });
+        document.cookie = 'kept=yes; max-age=86400';
+        fetch('/tell?' + encodeURIComponent(told));
+    </script>";
+    let site = server(page.to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("site.test", site.address);
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let pages = json!({ "pages": ["http://site.test/"] });
+    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route],
+        "launch": { "startup": pages } });
+    let profile = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let ids = json!({ "profile_ids": [profile] });
+    let profiles = core.dir.path().join("profiles");
+    let folder = profiles.join(profile.as_str().unwrap());
+    let closed = || async {
+        while let Some(now) = state(&core).await {
+            assert!(!matches!(now, SessionState::Failed(_)), "{now:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let seal = json!({ "profile_ids": [profile], "password": "seven quiet lamps under water" });
+    ask(&core, "profile_seal", seal).await;
+    closed().await;
+    for met in 1..=3 {
+        ask(&core, "profile_launch", ids.clone()).await;
+        let since = Instant::now();
+        let wanted = format!("\"met\":{met}");
+        while !site.told().contains(&wanted) {
+            let state = state(&core).await;
+            assert!(!matches!(state, Some(SessionState::Failed(_))), "{state:?}");
+            assert!(since.elapsed() < PATIENCE, "{state:?} {}", site.told());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let told = site.told();
+        let told = told.lines().last().unwrap().to_owned();
+        eprintln!("{engine}: {told} after {:?}", since.elapsed());
+        assert_eq!(told.contains("kept%3Dyes"), met > 1, "{told}");
+        // The browser writes its cookies down once in a while.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let since = Instant::now();
+        ask(&core, "profile_stop", ids.clone()).await;
+        closed().await;
+        let archive = std::fs::read_dir(format!("{}.sealed", folder.display()));
+        let sizes = archive
+            .unwrap()
+            .flatten()
+            .map(|file| file.metadata().unwrap().len());
+        eprintln!(
+            "{engine}: sealed after {:?}, {:?} bytes",
+            since.elapsed(),
+            sizes.collect::<Vec<_>>()
+        );
+        assert!(!folder.exists());
+    }
+}
+
 /// Puts the new files into the library as the next version of the extension that is there.
 async fn newer(core: &TestCore, work: &Path, folder: &Path, engine: &str) {
     std::fs::create_dir_all(folder).unwrap();
@@ -431,4 +497,16 @@ async fn aliasmode_keeps_an_extension() {
 #[ignore = "opens a real browser"]
 async fn camoucat_keeps_an_extension() {
     keeps_an_extension("camoucat").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_keeps_its_data_under_a_password() {
+    keeps_its_data_under_a_password("aliasmode").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_keeps_its_data_under_a_password() {
+    keeps_its_data_under_a_password("camoucat").await;
 }

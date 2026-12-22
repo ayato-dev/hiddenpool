@@ -75,8 +75,9 @@ impl SessionsService {
     }
 
     pub async fn change_password(&self, request: ProfilePassword) -> Result<(), CoreError> {
-        let ids = request.profile_ids;
-        let cards = self.cards(&ids).await?;
+        let mut cards = self.cards(&request.profile_ids).await?;
+        cards.retain(|card| card.seal.is_some());
+        let ids: Vec<ProfileId> = cards.iter().map(|card| card.id).collect();
         if !self.seals().fits(&ids, words(&request.old)).await? {
             return Err(refused("password_wrong"));
         }

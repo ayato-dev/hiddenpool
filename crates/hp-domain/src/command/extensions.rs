@@ -12,16 +12,6 @@ use crate::profile::GroupName;
 const READ: CommandMeta = CommandMeta::immediate(true);
 const WRITE: CommandMeta = CommandMeta::immediate(false);
 
-macro_rules! request {
-    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
-        impl Request for $ty {
-            const NAME: &'static str = $name;
-            const META: CommandMeta = $meta;
-            type Output = $output;
-        }
-    };
-}
-
 /// Lists the extensions of the library, the sets they are in and which profiles have them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionList {}

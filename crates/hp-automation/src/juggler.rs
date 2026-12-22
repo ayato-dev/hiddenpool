@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hp_domain::page::{Dialog, DialogKind, MouseButton, Point, Stage, Travel};
+use hp_domain::page::{MouseButton, Point, Stage, Travel};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
@@ -432,15 +432,7 @@ fn hear(method: &str, params: &Value, is_main: bool, state: &mut State) {
             };
         }
         "Page.dialogOpened" => {
-            state.dialog = Some(Dialog {
-                kind: match params["type"].as_str() {
-                    Some("confirm") => DialogKind::Confirm,
-                    Some("prompt") => DialogKind::Prompt,
-                    Some("beforeunload") => DialogKind::BeforeUnload,
-                    _ => DialogKind::Alert,
-                },
-                message: params["message"].as_str().unwrap_or_default().to_owned(),
-            });
+            state.ask(params);
         }
         "Page.dialogClosed" => state.dialog = None,
         _ => {}

@@ -8,11 +8,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, ScrollStrategy,
-    SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    ScrollStrategy, SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
+    div, px,
 };
 use hp_domain::command::profiles::{
     ProfileBulkUpdate, ProfileClone, ProfileDataSize, ProfilePurge, ProfileRestore, ProfileRevert,
@@ -26,7 +26,7 @@ use hp_domain::settings::ListOrder;
 use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::Callback;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{metrics, tokens};
+use hp_ui::metrics;
 
 use super::create::{Create, Created};
 use super::details::Details;
@@ -35,17 +35,18 @@ use super::rows::{Names, Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::view;
 use super::{entries, fingerprint, gate, password, send};
-use crate::ui::actions::{NewProfile, PROFILES, UndoChange};
+use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
 use crate::ui::confirm::{self, Question};
+use crate::ui::cookies;
 use crate::ui::extensions;
 use crate::ui::proxies::pick;
 use crate::ui::selection::{Selection, Step};
+use crate::ui::side_panel::{fits_beside, side_panel};
+use crate::ui::transfer;
 use crate::ui::{Ui, i18n, window};
 
 /// The search waits this long for the next letter.
 const TYPING: Duration = Duration::from_millis(120);
-/// Rows a page key goes over.
-const PAGE: usize = 10;
 
 /// Something to do with profiles.
 #[derive(Debug, Clone)]
@@ -61,6 +62,8 @@ pub enum Work {
     GiveProxy,
     Extensions,
     Password(password::Work),
+    Cookies(cookies::Work),
+    Export,
     Trash,
     Restore,
     Purge,
@@ -408,6 +411,8 @@ impl ProfilesScreen {
             Work::GiveProxy => self.give_proxy(ids, window, cx),
             Work::Extensions => extensions::for_profiles(ids, window, cx),
             Work::Password(work) => password::run(work, ids, window, cx),
+            Work::Cookies(work) => cookies::run(work, first, window, cx),
+            Work::Export => transfer::ask_to_export(ids, window, cx),
             Work::Trash => self.trash(ids, window, cx),
             Work::Restore => {
                 self.selection.clear();
@@ -525,13 +530,8 @@ impl ProfilesScreen {
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.ids();
-        let step = match event.keystroke.key.as_str() {
-            "up" => Step::Up(1),
-            "down" => Step::Down(1),
-            "pageup" => Step::Up(PAGE),
-            "pagedown" => Step::Down(PAGE),
-            "home" => Step::First,
-            "end" => Step::Last,
+        let key = event.keystroke.key.as_str();
+        match key {
             "space" => {
                 if let Some(id) = self.selection.cursor() {
                     self.selection.toggle(id);
@@ -559,7 +559,10 @@ impl ProfilesScreen {
                 cx.stop_propagation();
                 return;
             }
-            _ => return,
+            _ => {}
+        }
+        let Some(step) = Step::of(key) else {
+            return;
         };
         let extend = event.keystroke.modifiers.shift;
         if let Some(ix) = self.selection.step(step, extend, &ids) {
@@ -672,44 +675,25 @@ fn tell_about_kept(purged: Purged, _: &mut Window, cx: &mut App) {
 
 impl Render for ProfilesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let width = window.viewport_size().width;
         let open = self.panel.is_some();
-        // A panel that leaves the list too little room lies over it.
-        let beside = open && width - metrics::SIDE_PANEL >= metrics::BESIDE_PANEL;
+        let beside = open && fits_beside(window);
         let room = if beside {
             width - metrics::SIDE_PANEL
         } else {
             width
         };
+        let this = cx.entity();
         let panel = self.panel.as_ref().map(|panel| {
             let content = match panel {
                 Panel::Details(details) => details.clone().into_any_element(),
                 Panel::Create => self.create.clone().into_any_element(),
             };
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .h_full()
-                .w(metrics::SIDE_PANEL)
-                .bg(t.bg.cell)
-                .border_l_1()
-                .border_color(t.line.cell)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.close_panel(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
-                .when(!beside, |this| {
-                    this.absolute()
-                        .top_0()
-                        .right_0()
-                        .occlude()
-                        .border_color(t.text.primary)
-                })
-                .child(content)
+            let this = this.clone();
+            let close = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.close_panel(window, cx));
+            };
+            side_panel(content, close, window, cx)
         });
         div()
             .key_context(PROFILES)
@@ -717,6 +701,13 @@ impl Render for ProfilesScreen {
                 this.show_create(window, cx);
             }))
             .on_action(cx.listener(|this, _: &UndoChange, _, cx| this.take_back(cx)))
+            .on_action(|_: &OpenFile, window, cx| transfer::choose_file(window, cx))
+            .on_drop(|files: &ExternalPaths, window, cx| {
+                let ours = files.paths().iter().find(|path| transfer::is_ours(path));
+                if let Some(path) = ours {
+                    transfer::open_file(path.clone(), window, cx);
+                }
+            })
             .relative()
             .flex()
             .flex_1()

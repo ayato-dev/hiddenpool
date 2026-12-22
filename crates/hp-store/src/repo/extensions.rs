@@ -57,7 +57,7 @@ fn set(row: &Row<'_>) -> Result<ExtensionSet, StoreError> {
     })
 }
 
-fn sets(conn: &Connection) -> Result<Vec<ExtensionSet>, StoreError> {
+pub(super) fn sets(conn: &Connection) -> Result<Vec<ExtensionSet>, StoreError> {
     let mut statement = conn.prepare_cached(&format!("{SELECT_SET} ORDER BY created_at"))?;
     statement.query_and_then([], set)?.collect()
 }
@@ -87,6 +87,95 @@ fn forget(
     Ok(touched)
 }
 
+pub(super) fn all(conn: &Connection) -> Result<Vec<Stored>, StoreError> {
+    let mut statement = conn.prepare_cached(&format!("{SELECT} ORDER BY created_at, id"))?;
+    statement.query_and_then([], stored)?.collect()
+}
+
+/// The same extension in the library, whatever its id there is.
+pub(super) fn find(
+    conn: &Connection,
+    card: &ExtensionCard,
+) -> Result<Option<ExtensionId>, StoreError> {
+    let same = "SELECT id FROM extension WHERE family = ?1 AND browser_id = ?2";
+    let told = &card.description;
+    let found: Option<String> = conn
+        .prepare_cached(same)?
+        .query_row((told.family.to_string(), &told.browser_id), |row| {
+            row.get(0)
+        })
+        .optional()?;
+    found.map(|id| id.parse().map_err(bad_row)).transpose()
+}
+
+pub(super) fn write(conn: &Connection, extension: &Stored) -> Result<(), StoreError> {
+    let Stored {
+        card,
+        folder,
+        waiting,
+    } = extension;
+    conn.prepare_cached(
+        "INSERT INTO extension (id, family, browser_id, folder, waiting, card, \
+         created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+         ON CONFLICT(id) DO UPDATE SET folder = excluded.folder, \
+         waiting = excluded.waiting, card = excluded.card",
+    )?
+    .execute((
+        card.id.to_string(),
+        card.description.family.to_string(),
+        &card.description.browser_id,
+        folder.to_string(),
+        waiting.as_ref().map(serde_json::to_string).transpose()?,
+        serde_json::to_string(card)?,
+        card.added_at,
+    ))?;
+    Ok(())
+}
+
+fn write_set(conn: &Connection, set: &ExtensionSet, now: i64) -> Result<(), StoreError> {
+    let (id, key) = (set.id.to_string(), set.name.key());
+    let other: Option<String> = conn
+        .prepare_cached("SELECT id FROM extension_set WHERE name_key = ?1 AND id <> ?2")?
+        .query_row((&key, &id), |row| row.get(0))
+        .optional()?;
+    if other.is_some() {
+        return Err(StoreError::NameTaken(set.name.to_string()));
+    }
+    conn.prepare_cached(
+        "INSERT INTO extension_set (id, name, name_key, created_at) \
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET \
+         name = excluded.name, name_key = excluded.name_key",
+    )?
+    .execute((&id, set.name.as_str(), &key, now))?;
+    write_members(conn, set)
+}
+
+/// The set with this id; a new one when there is none, with a name nobody has yet.
+pub(super) fn settle_set(
+    conn: &Connection,
+    set: &ExtensionSet,
+    now: i64,
+) -> Result<ExtensionSetId, StoreError> {
+    let known = sets(conn)?;
+    if known.iter().any(|other| other.id == set.id) {
+        return Ok(set.id);
+    }
+    let is_taken = |name: &GroupName| known.iter().any(|other| other.name.key() == name.key());
+    let mut names = std::iter::once(set.name.clone()).chain((2_usize..).filter_map(|number| {
+        // A name that is too long already loses its end.
+        let room = GroupName::MAX_CHARS - number.to_string().len() - 1;
+        let start: String = set.name.as_str().chars().take(room).collect();
+        GroupName::new(&format!("{} {number}", start.trim_end())).ok()
+    }));
+    let name = names.find(|name| !is_taken(name));
+    let set = ExtensionSet {
+        name: name.unwrap_or_else(|| set.name.clone()),
+        ..set.clone()
+    };
+    write_set(conn, &set, now)?;
+    Ok(set.id)
+}
+
 #[derive(Debug, Clone)]
 pub struct ExtensionsRepo {
     store: Store,
@@ -99,13 +188,7 @@ impl ExtensionsRepo {
 
     /// In the order they were added.
     pub async fn list(&self) -> Result<Vec<Stored>, StoreError> {
-        self.store
-            .read(|conn| {
-                let mut statement =
-                    conn.prepare_cached(&format!("{SELECT} ORDER BY created_at, id"))?;
-                statement.query_and_then([], stored)?.collect()
-            })
-            .await
+        self.store.read(all).await
     }
 
     pub async fn get(&self, id: ExtensionId) -> Result<Stored, StoreError> {
@@ -123,26 +206,7 @@ impl ExtensionsRepo {
     pub async fn put(&self, extension: Stored) -> Result<(), StoreError> {
         self.store
             .write(move |conn| {
-                let Stored {
-                    card,
-                    folder,
-                    waiting,
-                } = &extension;
-                conn.prepare_cached(
-                    "INSERT INTO extension (id, family, browser_id, folder, waiting, card, \
-                     created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-                     ON CONFLICT(id) DO UPDATE SET folder = excluded.folder, \
-                     waiting = excluded.waiting, card = excluded.card",
-                )?
-                .execute((
-                    card.id.to_string(),
-                    card.description.family.to_string(),
-                    &card.description.browser_id,
-                    folder.to_string(),
-                    waiting.as_ref().map(serde_json::to_string).transpose()?,
-                    serde_json::to_string(card)?,
-                    card.added_at,
-                ))?;
+                write(conn, &extension)?;
                 Ok(((), Vec::new()))
             })
             .await
@@ -183,23 +247,7 @@ impl ExtensionsRepo {
         let now = self.store.now_ms();
         self.store
             .write(move |conn| {
-                let (id, key) = (set.id.to_string(), set.name.key());
-                let other: Option<String> = conn
-                    .prepare_cached(
-                        "SELECT id FROM extension_set WHERE name_key = ?1 AND id <> ?2",
-                    )?
-                    .query_row((&key, &id), |row| row.get(0))
-                    .optional()?;
-                if other.is_some() {
-                    return Err(StoreError::NameTaken(set.name.to_string()));
-                }
-                conn.prepare_cached(
-                    "INSERT INTO extension_set (id, name, name_key, created_at) \
-                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET \
-                     name = excluded.name, name_key = excluded.name_key",
-                )?
-                .execute((&id, set.name.as_str(), &key, now))?;
-                write_members(conn, &set)?;
+                write_set(conn, &set, now)?;
                 Ok(((), Vec::new()))
             })
             .await

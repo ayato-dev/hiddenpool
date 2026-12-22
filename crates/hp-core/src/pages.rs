@@ -25,6 +25,8 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
+use crate::sessions::{CookieWork, CookiesDone};
+
 /// The first start of a browser reads fonts and builds caches.
 const SPEAKS_IN: Duration = Duration::from_secs(90);
 /// An agent that has not done anything for so long has gone.
@@ -364,6 +366,18 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
             Ok(told)
         })
         .await
+    }
+
+    /// The person need not ask anybody: what the agent does goes on meanwhile.
+    pub async fn cookies(&self, work: CookieWork) -> Result<CookiesDone, PagesError> {
+        let done = async { Ok(work.run(&self.pages.driver).await?) };
+        if self.worker.agent.is_none() {
+            done.await
+        } else if work.is_read() {
+            self.read(done).await
+        } else {
+            self.write(done).await
+        }
     }
 
     pub async fn open_tab(&self, request: TabOpen) -> Result<page::Tab, PagesError> {

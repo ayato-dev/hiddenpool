@@ -1,0 +1,94 @@
+# Installs, installs once more and removes, and looks each time at what is there:
+#
+#   pwsh installer/test.ps1 -Setup dist/HiddenPool-0.1.0-windows-x64-setup.exe
+#
+# On a computer that has the program already, give the installer another name (package.ps1
+# -Product) and tell it here as well.
+param(
+    [Parameter(Mandatory)] [string] $Setup,
+    [string] $Product = 'HiddenPool'
+)
+$ErrorActionPreference = 'Stop'
+
+$place = Join-Path $env:LOCALAPPDATA "Programs\$Product"
+$key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product"
+$shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$Product.lnk"
+if ((Test-Path $place) -or (Test-Path $key)) { throw "$Product is installed here already" }
+# The data of whoever runs this stay out of it, and no window appears.
+$data = Join-Path ([IO.Path]::GetTempPath()) "hiddenpool-installer-$PID"
+$elsewhere = "$data in another place"
+$env:HIDDENPOOL_DATA_DIR = $data
+$env:HIDDENPOOL_HEADLESS = '1'
+
+function Assert([bool] $is, [string] $what) {
+    if (-not $is) { throw "it is not so: $what" }
+    Write-Output "ok: $what"
+}
+function Invoke-Setup([string] $file, [string[]] $arguments) {
+    $done = Start-Process $file -ArgumentList $arguments -PassThru -Wait
+    $done.ExitCode
+}
+function Invoke-Uninstall([string[]] $arguments) {
+    # The uninstaller goes on from a copy of itself; with _?= it stays and can be waited for.
+    $code = Invoke-Setup (Join-Path $place 'uninstall.exe') ($arguments + "_?=$place")
+    if (Test-Path $place) { Remove-Item -Recurse -Force $place }
+    $code
+}
+function Invoke-Program([string[]] $arguments) {
+    & (Join-Path $place 'hiddenpool-console.exe') @arguments
+}
+function Wait-Program {
+    foreach ($try in 1..60) {
+        Invoke-Program @('cli', 'system_status') *> $null
+        if ($LASTEXITCODE -eq 0) { return }
+        Start-Sleep -Milliseconds 500
+    }
+    throw 'the program does not start'
+}
+
+try {
+    Assert ((Invoke-Setup $Setup @('/S')) -eq 0) 'it is installed'
+    foreach ($file in 'hiddenpool.exe', 'hiddenpool-console.exe', 'uninstall.exe', 'NOTICE', 'THIRD_PARTY_LICENSES.txt') {
+        Assert (Test-Path (Join-Path $place $file)) "$file is there"
+    }
+    Assert (Test-Path $shortcut) 'the shortcut is there'
+    Assert ((Get-ItemProperty $key).DisplayName -eq $Product) 'Windows knows it'
+    Assert ("$(Invoke-Program @('--version'))" -match '^hiddenpool \d') 'it tells its version'
+
+    # As an update does: the program ends, and the installer starts it again.
+    Start-Process (Join-Path $place 'hiddenpool.exe') -ArgumentList '--background'
+    Wait-Program
+    $update = Start-Process $Setup -ArgumentList '/S', '/R' -PassThru
+    Start-Sleep -Seconds 3
+    Assert (-not $update.HasExited) 'the installer waits for the end of the program'
+    Invoke-Program @('cli', 'app_quit') *> $null
+    $update.WaitForExit()
+    Assert ($update.ExitCode -eq 0) 'it is installed over the old one'
+    Wait-Program
+    Assert $true 'the program runs again'
+    Invoke-Program @('cli', 'app_quit') *> $null
+    Start-Sleep -Seconds 3
+
+    # A program with its data in another place comes back to them.
+    # -Wait would wait for the program as well.
+    (Start-Process $Setup -ArgumentList '/S', '/R', '/DATA', "`"$elsewhere`"" -PassThru).WaitForExit()
+    $env:HIDDENPOOL_DATA_DIR = $elsewhere
+    Wait-Program
+    Assert (Test-Path (Join-Path $elsewhere 'hiddenpool.db')) 'it finds its data in another place'
+    Invoke-Program @('cli', 'app_quit') *> $null
+    Start-Sleep -Seconds 3
+    $env:HIDDENPOOL_DATA_DIR = $data
+
+    Assert ((Invoke-Uninstall @('/S')) -eq 0) 'it is removed'
+    Assert (-not (Test-Path $key)) 'Windows does not know it any more'
+    Assert (-not (Test-Path $shortcut)) 'the shortcut is gone'
+    Assert (Test-Path (Join-Path $data 'hiddenpool.db')) 'the data are still there'
+
+    Assert ((Invoke-Setup $Setup @('/S')) -eq 0) 'it is installed once more'
+    Assert ((Invoke-Uninstall @('/S', '/REMOVEDATA')) -eq 0) 'it is removed with its data'
+    Assert (-not (Test-Path $data)) 'the data are gone'
+} finally {
+    foreach ($folder in $data, $elsewhere) {
+        if (Test-Path $folder) { Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue }
+    }
+}

@@ -28,7 +28,7 @@ pub(crate) use self::datagrams::{Datagrams, unpack};
 pub use self::explore::{Explored, Unexplored};
 use self::shadowsocks::Cryptor;
 pub(crate) use self::socks5::greet;
-use crate::dial::{self, Dialer, Miss};
+use crate::dial::{self, Dialer};
 use crate::program::{Program, tor, xray};
 use crate::tls::{self, NoTls, Trust};
 use crate::tunnel::Tunnel;
@@ -276,7 +276,7 @@ impl Route {
         if self.hops.is_empty() {
             return match dial::reach(&*self.dialer, target, policy::allows_address).await {
                 Ok(stream) => Ok(Box::new(stream)),
-                Err(miss) => Err(at(0)(site_problem(miss))),
+                Err(miss) => Err(at(0)(miss.of_site())),
             };
         }
         let Some(trodden) = &self.trodden else {
@@ -356,7 +356,7 @@ impl Route {
     async fn reach(&self, server: &Target) -> Result<Stream, NetProblem> {
         match timeout(SERVER_ANSWERS, dial::reach(&*self.dialer, server, |_| true)).await {
             Ok(Ok(stream)) => Ok(Box::new(stream)),
-            Ok(Err(miss)) => Err(server_problem(miss)),
+            Ok(Err(miss)) => Err(miss.of_server()),
             Err(_) => Err(NetProblem::ServerSilent),
         }
     }
@@ -424,24 +424,5 @@ impl Ready {
             }
             Kit::Shadowsocks(cryptor) => Ok(cryptor.wrap(stream, next)),
         }
-    }
-}
-
-fn site_problem(miss: Miss) -> NetProblem {
-    match miss {
-        Miss::NotFound => NetProblem::SiteNotFound,
-        Miss::Forbidden => NetProblem::Forbidden,
-        Miss::Refused => NetProblem::SiteRefused,
-        Miss::Silent => NetProblem::SiteSilent,
-        Miss::NoNetwork => NetProblem::NoNetwork,
-    }
-}
-
-fn server_problem(miss: Miss) -> NetProblem {
-    match miss {
-        Miss::NotFound | Miss::Forbidden => NetProblem::ServerNotFound,
-        Miss::Refused => NetProblem::ServerRefused,
-        Miss::Silent => NetProblem::ServerSilent,
-        Miss::NoNetwork => NetProblem::NoNetwork,
     }
 }

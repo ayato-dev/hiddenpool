@@ -1,4 +1,4 @@
-//! A folder inside a stream (09 §4.5): what is packed, and what may come out of it again.
+//! Folders inside a stream (09 §4.5): what is packed, and what may come out of it again.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -18,7 +18,7 @@ const LONGEST_SETTINGS: u64 = 16 << 20;
 #[derive(Debug, thiserror::Error)]
 pub enum FolderProblem {
     #[error(transparent)]
-    Io(#[from] io::Error),
+    Io(io::Error),
     /// Nothing may be lost in silence.
     #[error("a file has a name that cannot be written down")]
     Name,
@@ -32,12 +32,15 @@ pub enum FolderProblem {
     Stopped,
 }
 
+impl From<io::Error> for FolderProblem {
+    /// A person who stops the work does it in the middle of a file.
+    fn from(error: io::Error) -> Self {
+        error.downcast::<Self>().unwrap_or_else(Self::Io)
+    }
+}
+
 /// Hears how many bytes are done, and answers whether to go on.
 pub type Progress<'a> = &'a mut dyn FnMut(u64) -> bool;
-
-fn tell(progress: &mut dyn FnMut(u64) -> bool, done: u64) -> Result<(), FolderProblem> {
-    progress(done).then_some(()).ok_or(FolderProblem::Stopped)
-}
 
 /// What a folder weighs without what is left out.
 pub fn weigh(folder: &Path, is_left_out: &dyn Fn(&str) -> bool) -> Result<u64, FolderProblem> {
@@ -81,14 +84,107 @@ fn walk(
     Ok(())
 }
 
-/// Counts what really comes out of a file.
-struct Counted<R>(R, u64);
+/// Counts what really goes through it and tells about it.
+struct Told<'a, R> {
+    from: R,
+    done: u64,
+    before: u64,
+    progress: Progress<'a>,
+}
 
-impl<R: Read> Read for Counted<R> {
+impl<R: Read> Read for Told<'_, R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        let length = self.0.read(into)?;
-        self.1 += length as u64;
+        let length = self.from.read(into)?;
+        self.done += length as u64;
+        if length > 0 && !(self.progress)(self.before + self.done) {
+            return Err(io::Error::other(FolderProblem::Stopped));
+        }
         Ok(length)
+    }
+}
+
+/// Writes folders and single parts into one stream.
+pub struct Packer<W: Write>(Builder<W>);
+
+impl<W: Write> std::fmt::Debug for Packer<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Packer")
+    }
+}
+
+impl<W: Write> Packer<W> {
+    pub fn new(into: W) -> Self {
+        Self(Builder::new(into))
+    }
+
+    pub fn put(&mut self, name: &str, content: &[u8]) -> Result<(), FolderProblem> {
+        let mut header = plain(EntryType::Regular, content.len() as u64);
+        Ok(self.0.append_data(&mut header, name, content)?)
+    }
+
+    /// Nobody may change the file meanwhile.
+    pub fn put_file(
+        &mut self,
+        name: &str,
+        path: &Path,
+        progress: Progress<'_>,
+    ) -> Result<(), FolderProblem> {
+        self.put_after(name, path, 0, progress).map(|_| ())
+    }
+
+    /// Answers with the size of the file.
+    fn put_after(
+        &mut self,
+        name: &str,
+        path: &Path,
+        before: u64,
+        progress: Progress<'_>,
+    ) -> Result<u64, FolderProblem> {
+        let about = path.metadata()?;
+        let length = about.len();
+        if let Ok(changed) = about.modified()?.duration_since(UNIX_EPOCH) {
+            let changed = format!("{}.{:09}", changed.as_secs(), changed.subsec_nanos());
+            self.0
+                .append_pax_extensions([(CHANGED, changed.as_bytes())])?;
+        }
+        let mut content = Told {
+            from: File::open(path)?.take(length),
+            done: 0,
+            before,
+            progress,
+        };
+        let mut header = plain(EntryType::Regular, length);
+        self.0.append_data(&mut header, name, &mut content)?;
+        if content.done != length {
+            return Err(FolderProblem::Busy);
+        }
+        Ok(length)
+    }
+
+    /// Everything in the folder, with names that begin with `under`. Nobody may change it
+    /// meanwhile.
+    pub fn put_folder(
+        &mut self,
+        under: &str,
+        folder: &Path,
+        is_left_out: &dyn Fn(&str) -> bool,
+        progress: Progress<'_>,
+    ) -> Result<(), FolderProblem> {
+        let mut done = 0;
+        walk(folder, is_left_out, &mut |name, path| {
+            let inside = format!("{under}/{name}");
+            if path.is_dir() {
+                let mut header = plain(EntryType::Directory, 0);
+                self.0.append_data(&mut header, inside, io::empty())?;
+            } else {
+                done += self.put_after(&inside, path, done, progress)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn finish(self) -> Result<W, FolderProblem> {
+        Ok(self.0.into_inner()?)
     }
 }
 
@@ -100,31 +196,10 @@ pub fn pack<W: Write>(
     into: W,
     progress: Progress<'_>,
 ) -> Result<W, FolderProblem> {
-    let mut archive = Builder::new(into);
-    let mut header = plain(EntryType::Regular, settings.len() as u64);
-    archive.append_data(&mut header, SETTINGS, settings)?;
-    let mut done = 0;
-    walk(folder, is_left_out, &mut |name, path| {
-        let inside = format!("{FILES}/{name}");
-        let about = path.metadata()?;
-        if about.is_dir() {
-            archive.append_data(&mut plain(EntryType::Directory, 0), inside, io::empty())?;
-            return Ok(());
-        }
-        let length = about.len();
-        if let Ok(changed) = about.modified()?.duration_since(UNIX_EPOCH) {
-            let changed = format!("{}.{:09}", changed.as_secs(), changed.subsec_nanos());
-            archive.append_pax_extensions([(CHANGED, changed.as_bytes())])?;
-        }
-        let mut content = Counted(File::open(path)?.take(length), 0);
-        archive.append_data(&mut plain(EntryType::Regular, length), inside, &mut content)?;
-        if content.1 != length {
-            return Err(FolderProblem::Busy);
-        }
-        done += length;
-        tell(progress, done)
-    })?;
-    Ok(archive.into_inner()?)
+    let mut packer = Packer::new(into);
+    packer.put(SETTINGS, settings)?;
+    packer.put_folder(FILES, folder, is_left_out, progress)?;
+    packer.finish()
 }
 
 fn plain(kind: EntryType, size: u64) -> Header {
@@ -135,46 +210,117 @@ fn plain(kind: EntryType, size: u64) -> Header {
     header
 }
 
+/// A file or a folder on its way out of a stream.
+pub struct Part<'a> {
+    /// With `/` in it. It may come from somebody else and is not a path yet.
+    pub name: String,
+    pub size: u64,
+    is_folder: bool,
+    changed: Option<SystemTime>,
+    content: &'a mut dyn Read,
+}
+
+impl std::fmt::Debug for Part<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Part")
+    }
+}
+
+impl Part<'_> {
+    /// The whole of it, unless it is longer than anybody would expect.
+    pub fn read(&mut self, longest: u64) -> Result<Zeroizing<Vec<u8>>, FolderProblem> {
+        if self.is_folder || self.size > longest {
+            return Err(FolderProblem::Unknown);
+        }
+        let mut content = Zeroizing::new(Vec::new());
+        self.content.read_to_end(&mut content)?;
+        Ok(content)
+    }
+
+    /// Writes it below `folder`, where nothing has its name yet.
+    pub fn put_below(
+        &mut self,
+        folder: &Path,
+        progress: Progress<'_>,
+    ) -> Result<(), FolderProblem> {
+        let path = folder.join(below(&self.name)?);
+        if self.is_folder {
+            return Ok(fs::create_dir_all(path)?);
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = File::create_new(path)?;
+        let mut content = Told {
+            from: &mut *self.content,
+            done: 0,
+            before: 0,
+            progress,
+        };
+        io::copy(&mut content, &mut file)?;
+        if let Some(changed) = self.changed {
+            file.set_modified(changed)?;
+        }
+        Ok(())
+    }
+}
+
+/// Shows the parts of a stream one after another, for as long as `visit` wants more. After the
+/// last one the stream has been read to its end.
+pub fn read_parts(
+    from: impl Read,
+    visit: &mut dyn FnMut(&mut Part<'_>) -> Result<bool, FolderProblem>,
+) -> Result<(), FolderProblem> {
+    let mut archive = Archive::new(from);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let name = String::from_utf8(entry.path_bytes().into_owned());
+        let is_folder = match entry.header().entry_type() {
+            EntryType::Directory => true,
+            EntryType::Regular => false,
+            _ => return Err(FolderProblem::Unknown),
+        };
+        let mut part = Part {
+            name: name.map_err(|_| FolderProblem::Name)?,
+            size: entry.size(),
+            is_folder,
+            changed: changed(&mut entry)?,
+            content: &mut entry,
+        };
+        if !visit(&mut part)? {
+            return Ok(());
+        }
+    }
+    // A TAR ends before the stream does, and the last piece of an encrypted one is checked
+    // only when somebody reads it.
+    io::copy(&mut archive.into_inner(), &mut io::sink())?;
+    Ok(())
+}
+
 /// Writes the files into the empty `folder` and gives the settings back.
 pub fn unpack(
     from: impl Read,
     folder: &Path,
     progress: Progress<'_>,
 ) -> Result<Zeroizing<Vec<u8>>, FolderProblem> {
-    let mut archive = Archive::new(from);
     let mut settings = None;
     let mut done = 0;
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let name = String::from_utf8(entry.path_bytes().into_owned());
-        let name = name.map_err(|_| FolderProblem::Name)?;
-        let size = entry.size();
+    read_parts(from, &mut |part| {
         if settings.is_none() {
             // They always come first, so nothing is written for a stranger's archive.
-            if name != SETTINGS || size > LONGEST_SETTINGS {
+            if part.name != SETTINGS {
                 return Err(FolderProblem::Unknown);
             }
-            let mut content = Zeroizing::new(Vec::new());
-            entry.read_to_end(&mut content)?;
-            settings = Some(content);
-            continue;
+            settings = Some(part.read(LONGEST_SETTINGS)?);
+            return Ok(true);
         }
-        let path = folder.join(inside(&name)?);
-        match entry.header().entry_type() {
-            EntryType::Directory => fs::create_dir_all(path)?,
-            EntryType::Regular => {
-                let changed = changed(&mut entry)?;
-                let mut file = File::create_new(path)?;
-                io::copy(&mut entry, &mut file)?;
-                if let Some(changed) = changed {
-                    file.set_modified(changed)?;
-                }
-                done += size;
-                tell(progress, done)?;
-            }
-            _ => return Err(FolderProblem::Unknown),
-        }
-    }
+        let rest = part.name.strip_prefix(FILES);
+        let rest = rest.and_then(|rest| rest.strip_prefix('/'));
+        part.name = rest.ok_or(FolderProblem::Unknown)?.to_owned();
+        part.put_below(folder, &mut |of_part| progress(done + of_part))?;
+        done += part.size;
+        Ok(true)
+    })?;
     settings.ok_or(FolderProblem::Unknown)
 }
 
@@ -193,17 +339,19 @@ fn changed(entry: &mut tar::Entry<'_, impl Read>) -> io::Result<Option<SystemTim
     }))
 }
 
-/// The path below the folder of the profile. An archive may come from somebody else.
-fn inside(name: &str) -> Result<PathBuf, FolderProblem> {
-    let rest = name
-        .strip_prefix(FILES)
-        .and_then(|rest| rest.strip_prefix('/'));
-    let path = PathBuf::from(rest.ok_or(FolderProblem::Unknown)?);
+/// The path of a part below a folder. An archive may come from somebody else.
+fn below(name: &str) -> Result<PathBuf, FolderProblem> {
+    let name = name.strip_suffix('/').unwrap_or(name);
+    let path = PathBuf::from(name);
     let is_below = path
         .components()
         .all(|part| matches!(part, Component::Normal(_)));
-    // After a colon Windows expects a stream of the file.
-    if !is_below || path.as_os_str().is_empty() || name.contains([':', '\\', '\0']) {
+    let is_plain = name.split('/').all(|part| {
+        // After a colon Windows expects a stream of the file; a dot or a space at the end it
+        // drops, and then it is another name.
+        !part.is_empty() && !part.ends_with(['.', ' ']) && !part.contains([':', '\\', '\0'])
+    });
+    if !is_below || !is_plain {
         return Err(FolderProblem::Outside);
     }
     Ok(path)
@@ -256,19 +404,12 @@ mod tests {
     #[test]
     fn nothing_gets_out_of_the_folder() {
         for name in [
-            "files/../x",
-            "files//x",
-            "files/C:/x",
-            "files/a:b",
-            "files/a\\..\\x",
-            "files/",
-            "x",
-            "/files/x",
-            "files/./x",
+            "../x", "a//x", "C:/x", "a:b", "a\\..\\x", "", "/", "/x", "./x", "a/./x", "a./x",
+            "a /x",
         ] {
-            assert!(inside(name).is_err(), "{name}");
+            assert!(below(name).is_err(), "{name}");
         }
-        assert_eq!(inside("files/browser/a").unwrap(), Path::new("browser/a"));
+        assert_eq!(below("browser/a").unwrap(), Path::new("browser/a"));
     }
 
     #[test]

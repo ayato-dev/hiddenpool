@@ -48,7 +48,7 @@ impl Tunnel {
         let stack = Stack::new(&written.addresses, written.mtu);
         let (alive, mut is_alive) = watch::channel(false);
         let engine = Engine::new(&written, keys, Arc::clone(&stack), dialer, alive);
-        let engine = engine.await.map_err(server_problem)?;
+        let engine = engine.await.map_err(Miss::of_server)?;
         let ending = CancellationToken::new();
         let running = ending.clone().drop_guard();
         let engine = tokio::spawn(async move {
@@ -142,15 +142,6 @@ impl Datagrams {
 
     pub async fn receive(&self, buffer: &mut [u8]) -> (usize, SocketAddr) {
         self.letters.receive(buffer).await
-    }
-}
-
-fn server_problem(miss: Miss) -> NetProblem {
-    match miss {
-        Miss::NotFound | Miss::Forbidden => NetProblem::ServerNotFound,
-        Miss::Refused => NetProblem::ServerRefused,
-        Miss::Silent => NetProblem::ServerSilent,
-        Miss::NoNetwork => NetProblem::NoNetwork,
     }
 }
 

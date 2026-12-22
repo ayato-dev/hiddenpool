@@ -106,7 +106,7 @@ impl Parts {
         let (surroundings, verdict) = self.look_around(&ready, wishes).await?;
         ready.surroundings = surroundings;
         self.settle(&mut ready, verdict, wishes).await?;
-        if !wishes.is_check {
+        if wishes.purpose.has_data() {
             // The longest comes last: nothing else may keep the profile from opening then.
             let opened = self.seals.open(id, hears).await;
             opened.map_err(opening_problem)?;
@@ -122,8 +122,7 @@ impl Parts {
         }
         match self.settings.view().await.db.launch_direct_policy {
             DirectPolicy::Deny => Err(LaunchProblem::DirectForbidden),
-            // A check visits no site.
-            DirectPolicy::Ask if !wishes.is_check => Err(LaunchProblem::DirectAsks),
+            DirectPolicy::Ask if wishes.purpose.is_seen() => Err(LaunchProblem::DirectAsks),
             DirectPolicy::Ask | DirectPolicy::Allow => Ok(()),
         }
     }
@@ -131,14 +130,14 @@ impl Parts {
     async fn program(&self, card: &ProfileCard, wishes: &Wishes) -> Result<Program, LaunchProblem> {
         let (packages, folder) = (self.packages.clone(), self.folders.path(card.id));
         let (engine, version) = (card.engine.clone(), card.engine_version.clone());
-        let is_check = wishes.is_check;
+        let has_data = wishes.purpose.has_data();
         let found = tokio::task::spawn_blocking(move || {
             let executable = packages.trusted_executable(&engine, &version);
             let executable = executable.map_err(|e| match e {
                 PackagesError::NotInstalled { .. } => LaunchProblem::NotInstalled,
                 _ => LaunchProblem::Damaged,
             })?;
-            if !is_check && is_taken(&folder) {
+            if has_data && is_taken(&folder) {
                 return Err(LaunchProblem::InUse);
             }
             let inside = packages.browser_version(&engine, &version);
@@ -157,7 +156,7 @@ impl Parts {
         program: &Program,
         wishes: &Wishes,
     ) -> Result<Vec<Installed>, LaunchProblem> {
-        if wishes.is_check {
+        if !wishes.purpose.has_data() {
             return Ok(Vec::new());
         }
         let ours = self.extensions.of_profile(card, &program.browser_version);
@@ -191,7 +190,7 @@ impl Parts {
         wishes: &Wishes,
     ) -> Result<(Identity, Option<ScreenSize>), LaunchProblem> {
         let id = card.id;
-        if card.kind == ProfileKind::Disposable && !wishes.is_check {
+        if card.kind == ProfileKind::Disposable && wishes.purpose.is_seen() {
             // Each start begins from nothing, as another computer.
             let renewed = self.profiles.regenerate(vec![id]).await;
             renewed.map_err(internal(id))?;
@@ -207,13 +206,13 @@ impl Parts {
         // Sites have not seen a new profile yet, so it has nothing to lose.
         let is_new = card.last_launch_at.is_none();
         if !is_new && wishes.on_computer_change != OnMismatch::Fit {
-            if wishes.is_check {
+            if !wishes.purpose.is_seen() {
                 return Ok((identity, monitor));
             }
             return Err(LaunchProblem::Computer { changes });
         }
         let fitted = hp_fingerprint::grown_into(&identity, &computer);
-        if !wishes.is_check {
+        if wishes.purpose.is_seen() {
             let replaced = identities.replace(id, fitted.clone(), ReplaceReason::Computer);
             replaced.await.map_err(internal(id))?;
         }
@@ -276,12 +275,14 @@ impl Parts {
         };
         match verdict {
             // A check tells what sites see, whatever they make of it.
-            Err(LaunchProblem::Geo(_)) if wishes.is_check => Ok((surroundings, Verdict::Agrees)),
+            Err(LaunchProblem::Geo(_)) if !wishes.purpose.is_seen() => {
+                Ok((surroundings, Verdict::Agrees))
+            }
             verdict => Ok((surroundings, verdict?)),
         }
     }
 
-    /// Does what the gate has decided. A check only pretends to.
+    /// Does what the gate has decided, or only pretends to where no site sees the profile.
     async fn settle(
         &self,
         ready: &mut Ready,
@@ -291,8 +292,8 @@ impl Parts {
         let id = ready.card.id;
         match verdict {
             Verdict::Agrees => {}
-            Verdict::Fit(geo) if wishes.is_check => ready.identity.geo = Some(geo),
-            Verdict::Accept(_) if wishes.is_check => {}
+            Verdict::Fit(geo) if !wishes.purpose.is_seen() => ready.identity.geo = Some(geo),
+            Verdict::Accept(_) if !wishes.purpose.is_seen() => {}
             Verdict::Fit(geo) => {
                 let fitted = self.store.identities().fit(id, geo).await;
                 ready.identity = fitted.map_err(internal(id))?;

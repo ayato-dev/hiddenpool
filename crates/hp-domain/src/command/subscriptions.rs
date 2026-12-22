@@ -44,16 +44,6 @@ pub struct SubscriptionDelete {
     pub subscription_id: SubscriptionId,
 }
 
-macro_rules! request {
-    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
-        impl Request for $ty {
-            const NAME: &'static str = $name;
-            const META: CommandMeta = $meta;
-            type Output = $output;
-        }
-    };
-}
-
 request!(
     SubscriptionList,
     "subscription_list",

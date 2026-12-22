@@ -33,7 +33,7 @@ async fn repeated_request_id_returns_cached_reply() {
     let first = core.dispatch(env.clone()).await.unwrap();
     let second = core.dispatch(env).await.unwrap();
     assert_eq!(first, second);
-    assert_eq!(core.handler_calls("settings_general_get"), 1);
+    assert_eq!(core.handler_calls(CommandName::SettingsGeneralGet), 1);
 }
 
 #[tokio::test]
@@ -44,7 +44,7 @@ async fn same_request_id_from_another_caller_is_not_a_repeat() {
     ui.request_id = cli.request_id;
     core.dispatch(cli).await.unwrap();
     core.dispatch(ui).await.unwrap();
-    assert_eq!(core.handler_calls("settings_general_get"), 2);
+    assert_eq!(core.handler_calls(CommandName::SettingsGeneralGet), 2);
 }
 
 #[tokio::test]
@@ -56,7 +56,7 @@ async fn failed_request_is_not_cached() {
     );
     assert!(core.dispatch(env.clone()).await.is_err());
     assert!(core.dispatch(env).await.is_err());
-    assert_eq!(core.handler_calls("operation_get"), 2);
+    assert_eq!(core.handler_calls(CommandName::OperationGet), 2);
 }
 
 #[tokio::test]

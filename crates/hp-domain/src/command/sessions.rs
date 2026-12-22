@@ -14,11 +14,12 @@ use crate::session::{OnMismatch, Session};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionList {}
 
-impl Request for SessionList {
-    const NAME: &'static str = "session_list";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = Vec<Session>;
-}
+request!(
+    SessionList,
+    "session_list",
+    CommandMeta::immediate(true),
+    Vec<Session>
+);
 
 /// Opens profiles in browsers of their own, each through its proxy. Those that are open stay as
 /// they are. Set `wait_s` to get the answer when they are ready. When one has failed with
@@ -50,12 +51,13 @@ pub struct ProfileLaunch {
     pub wait_s: Option<u16>,
 }
 
-impl Request for ProfileLaunch {
-    const NAME: &'static str = "profile_launch";
-    const META: CommandMeta = CommandMeta::immediate(false).slow();
-    /// How they are now. One that is not there is closed.
-    type Output = Vec<Session>;
-}
+// How they are now. One that is not there is closed.
+request!(
+    ProfileLaunch,
+    "profile_launch",
+    CommandMeta::immediate(false).slow(),
+    Vec<Session>
+);
 
 /// Closes profiles as the cross of their windows does. A profile that did not open is forgotten.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -66,8 +68,9 @@ pub struct ProfileStop {
     pub force: bool,
 }
 
-impl Request for ProfileStop {
-    const NAME: &'static str = "profile_stop";
-    const META: CommandMeta = CommandMeta::immediate(false);
-    type Output = Ack;
-}
+request!(
+    ProfileStop,
+    "profile_stop",
+    CommandMeta::immediate(false),
+    Ack
+);

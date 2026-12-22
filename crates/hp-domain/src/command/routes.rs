@@ -21,16 +21,6 @@ const DANGER: CommandMeta = CommandMeta {
     ..WRITE
 };
 
-macro_rules! request {
-    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
-        impl Request for $ty {
-            const NAME: &'static str = $name;
-            const META: CommandMeta = $meta;
-            type Output = $output;
-        }
-    };
-}
-
 /// Lists the proxies, chains and VPNs profiles can go through, and what their last checks told:
 /// address, country, speed. Passwords are not shown.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -10,6 +10,7 @@ use super::agents::{
     AgentUpdate,
 };
 use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
+use super::cookies::{CookieClear, CookieExport, CookieImport, CookieList};
 use super::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
 };
@@ -44,6 +45,10 @@ use super::subscriptions::{
 };
 use super::system::{
     OperationCancel, OperationGet, StorageUsage, SystemReport, SystemSnapshot, SystemStatus,
+};
+use super::transfer::{ProfileExport, ProfileImport, ProfileImportLook};
+use super::upkeep::{
+    BackupList, BackupMake, BackupRestore, UpdateCancel, UpdateCheck, UpdateInstall, UpdateStatus,
 };
 use super::{Caller, CommandMeta, Request};
 use crate::error::{CommandError, ErrorCode};
@@ -144,6 +149,13 @@ commands! {
     AppAutostartGet(AppAutostartGet),
     AppAutostartSet(AppAutostartSet),
     AppQuit(AppQuit),
+    BackupList(BackupList),
+    BackupMake(BackupMake),
+    BackupRestore(BackupRestore),
+    UpdateStatus(UpdateStatus),
+    UpdateCheck(UpdateCheck),
+    UpdateInstall(UpdateInstall),
+    UpdateCancel(UpdateCancel),
     AgentList(AgentList),
     AgentCreate(AgentCreate),
     AgentUpdate(AgentUpdate),
@@ -163,6 +175,13 @@ commands! {
     ProfileRestore(ProfileRestore),
     ProfileDataSize(ProfileDataSize),
     ProfilePurge(ProfilePurge),
+    ProfileExport(ProfileExport),
+    ProfileImportLook(ProfileImportLook),
+    ProfileImport(ProfileImport),
+    CookieList(CookieList),
+    CookieImport(CookieImport),
+    CookieExport(CookieExport),
+    CookieClear(CookieClear),
     ExtensionList(ExtensionList),
     ExtensionAdd(ExtensionAdd),
     ExtensionDelete(ExtensionDelete),
@@ -241,10 +260,6 @@ commands! {
     TagDelete(TagDelete),
 }
 
-fn hidden_from(caller: &Caller) -> bool {
-    matches!(caller, Caller::Cli | Caller::Mcp { .. })
-}
-
 fn unknown_command(name: &str) -> CommandError {
     CommandError::new(
         ErrorCode::ValidationError,
@@ -256,21 +271,12 @@ impl CommandName {
     /// Commands the caller may see and call. `ui_only` commands are hidden from CLI and MCP.
     #[must_use]
     pub fn visible_to(caller: &Caller) -> Vec<CommandName> {
-        Self::visible_to_with(caller, |n| n.meta().ui_only)
+        let all = Self::ALL.iter().copied();
+        all.filter(|name| !name.is_hidden_from(caller)).collect()
     }
 
-    /// `visible_to` with the `ui_only` flag supplied by the caller of the function, so the
-    /// rule can be tested before any command carries the flag (M7).
-    #[must_use]
-    pub fn visible_to_with(
-        caller: &Caller,
-        is_ui_only: impl Fn(CommandName) -> bool,
-    ) -> Vec<CommandName> {
-        Self::ALL
-            .iter()
-            .copied()
-            .filter(|n| !(hidden_from(caller) && is_ui_only(*n)))
-            .collect()
+    fn is_hidden_from(self, caller: &Caller) -> bool {
+        self.meta().ui_only && matches!(caller, Caller::Cli | Caller::Mcp { .. })
     }
 }
 
@@ -278,18 +284,8 @@ impl Command {
     /// Parses a command for MCP, CLI and the wire. Missing parameters mean an empty object.
     /// A `ui_only` command is answered like an unknown one for CLI and MCP (01 §4.2).
     pub fn from_json(name: &str, params: Value, caller: &Caller) -> Result<Self, CommandError> {
-        Self::parse_with(name, params, caller, |n| n.meta().ui_only)
-    }
-
-    /// `from_json` with the `ui_only` flag supplied by the caller (see `visible_to_with`).
-    pub fn parse_with(
-        name: &str,
-        params: Value,
-        caller: &Caller,
-        is_ui_only: impl Fn(CommandName) -> bool,
-    ) -> Result<Self, CommandError> {
         let command_name = CommandName::parse(name)
-            .filter(|n| !(hidden_from(caller) && is_ui_only(*n)))
+            .filter(|name| !name.is_hidden_from(caller))
             .ok_or_else(|| unknown_command(name))?;
         let params = if params.is_null() {
             Value::Object(serde_json::Map::new())

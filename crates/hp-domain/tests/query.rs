@@ -5,7 +5,7 @@ use hp_domain::profile::{
     EngineId, LaunchMode, LaunchOptions, Note, ProfileCard, ProfileKind, ProfileName, RunState,
     Seal, Tag,
 };
-use hp_domain::query::{Now, ProfileQuery, QueryErrorKind, Subject, field_names, field_values};
+use hp_domain::query::{Now, ProfileQuery, QueryErrorKind, Subject};
 
 const DAY: i64 = 24 * 60 * 60 * 1000;
 /// 2026-12-22, 21:30 UTC: already the 23rd in Moscow.
@@ -274,15 +274,4 @@ fn an_error_says_what_and_where() {
         error("tag:ads \"warm up"),
         ("\"warm up".to_owned(), QueryErrorKind::UnclosedQuote)
     );
-}
-
-#[test]
-fn every_hint_can_be_typed() {
-    for name in field_names() {
-        for value in field_values(name) {
-            let query = format!("{name}:{value}");
-            assert!(ProfileQuery::parse(&query).is_ok(), "{query}");
-        }
-    }
-    assert_eq!(field_values("name"), [""; 0]);
 }

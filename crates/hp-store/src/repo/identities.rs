@@ -1,7 +1,8 @@
 //! Fingerprints of profiles and those they had before.
 
 use hp_domain::identity::{
-    Geo, IDENTITY_SCHEMA, Identity, MAX_HISTORY, ReplaceReason, ReplacedIdentity, SelfCheck,
+    Geo, IDENTITY_SCHEMA, Identity, IdentitySeed, MAX_HISTORY, ReplaceReason, ReplacedIdentity,
+    SelfCheck,
 };
 use hp_domain::{HistoryId, ProfileId};
 use rusqlite::{Connection, OptionalExtension as _};
@@ -98,11 +99,22 @@ pub(super) fn delete(conn: &Connection, profile: ProfileId) -> Result<(), StoreE
     Ok(())
 }
 
-fn read(conn: &Connection, keys: &Keyring, profile: ProfileId) -> Result<Identity, StoreError> {
+pub(super) fn read(
+    conn: &Connection,
+    keys: &Keyring,
+    profile: ProfileId,
+) -> Result<Identity, StoreError> {
     match seals::hidden(conn, keys, profile)? {
         Some(hidden) => Ok(hidden.identity),
         None => open_identity(conn, profile),
     }
+}
+
+/// Whether a profile without a password has this seed.
+pub(super) fn has_seed(conn: &Connection, seed: IdentitySeed) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM identity WHERE seed = ?1)";
+    let mut statement = conn.prepare_cached(sql)?;
+    Ok(statement.query_row([seed.to_hex()], |row| row.get(0))?)
 }
 
 fn open_identity(conn: &Connection, profile: ProfileId) -> Result<Identity, StoreError> {

@@ -20,6 +20,7 @@ use crate::ui::profiles::labels::{self, List};
 use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::view;
 use crate::ui::profiles::{entries, label_color, password};
+use crate::ui::transfer;
 
 /// What is on the bar above the list.
 impl ProfilesScreen {
@@ -192,6 +193,7 @@ impl ProfilesScreen {
                     .child(view::button(&cx.entity(), self.search.read(cx).value(), cx)),
             )
             .children(self.lock_all(cx))
+            .children((self.tab != Tab::Bin).then(|| Self::from_file(cx)))
             .child(if self.tab == Tab::Bin {
                 Action::new(
                     "empty-bin",
@@ -216,6 +218,22 @@ impl ProfilesScreen {
                 )
                 .icon(Icon::Plus)
             })
+    }
+
+    fn from_file(cx: &App) -> impl IntoElement + use<> {
+        div()
+            .flex_none()
+            .border_l_1()
+            .border_color(tokens(cx).line.cell)
+            .child(
+                IconCell::new(
+                    "profiles-from-file",
+                    Icon::Folder,
+                    i18n::text("transfer.open", cx),
+                    transfer::choose_file,
+                )
+                .large(),
+            )
     }
 
     /// Whoever leaves the computer locks everything with one press. There is nothing to press

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use common::{TestCore, core_with_real_browsers, put_base, ui_env};
 use hp_domain::AgentId;
-use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
+use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, OperationOutcome, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::id::RequestId;
 use hp_domain::session::{Session, SessionState};
@@ -581,6 +581,90 @@ async fn keeps_its_data_under_a_password(engine: &str) {
         );
         assert!(!folder.exists());
     }
+}
+
+/// Cookies are put into a closed profile, the profile moves to another computer in a file, and
+/// the site there sees whom it knows.
+async fn moves_with_its_cookies(engine: &str) {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let page = "<!doctype html><title>Site</title><script>
+        fetch('/tell?' + encodeURIComponent(JSON.stringify({ cookie: document.cookie })));
+    </script>";
+    let site = server(page.to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("site.test", site.address);
+    let old = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(old.dir.path(), &[BERLIN]);
+    let (route, _server) = way(&old, &outside, Through::Proxy).await;
+    let pages = json!({ "pages": ["http://site.test/"] });
+    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route],
+        "launch": { "startup": pages } });
+    let profile = ask(&old, "profile_create", profile).await["profiles"][0]["id"].take();
+    let cookies = json!([
+        { "name": "signed", "value": "in", "domain": "site.test", "session": true },
+        { "name": "below", "value": "too", "domain": ".site.test", "expirationDate": 2_000_000_000 },
+    ]);
+    let since = Instant::now();
+    let import = json!({ "profile_id": profile, "text": cookies.to_string() });
+    let put = ask(&old, "cookie_import", import).await;
+    eprintln!("{engine}: {put} after {:?}", since.elapsed());
+    assert_eq!(put, json!({ "count": 2, "skipped": 0 }));
+    assert_eq!(site.count("/"), 0, "a site has been visited");
+    let export = ask(&old, "cookie_export", json!({ "profile_id": profile })).await;
+    assert_eq!(export["count"], 2, "{export}");
+
+    let file = old.dir.path().join("real.hiddenpool");
+    let password = "seven quiet lamps under water";
+    let export = json!({ "profile_ids": [profile], "path": file, "password": password });
+    let since = Instant::now();
+    let made = run(&old, "profile_export", export).await;
+    eprintln!("{engine}: {made} after {:?}", since.elapsed());
+    let new = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(new.dir.path(), &[BERLIN]);
+    let import = json!({ "profile_ids": [profile], "path": file, "password": password });
+    run(&new, "profile_import", import).await;
+    ask(&new, "profile_launch", json!({ "profile_ids": [profile] })).await;
+    let since = Instant::now();
+    while !site.told().contains("cookie") {
+        let state = state(&new).await;
+        assert!(!matches!(state, Some(SessionState::Failed(_))), "{state:?}");
+        assert!(since.elapsed() < PATIENCE, "{state:?} {}", site.told());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let told = site.told();
+    eprintln!("{engine}: {told} after {:?}", since.elapsed());
+    assert!(
+        told.contains("signed%3Din") && told.contains("below%3Dtoo"),
+        "{told}"
+    );
+    ask(&new, "profile_stop", json!({ "profile_ids": [profile] })).await;
+    while state(&new).await.is_some() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Waits for the end of a long command.
+async fn run(core: &TestCore, name: &str, params: Value) -> Value {
+    let Ok(Reply::Started(started)) = core.dispatch(ui_env(name, params)).await else {
+        panic!("{name} does not start")
+    };
+    match core.wait(started.op_id, PATIENCE).await {
+        Ok(OperationOutcome::Succeeded(value)) => value,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_moves_with_its_cookies() {
+    moves_with_its_cookies("aliasmode").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_moves_with_its_cookies() {
+    moves_with_its_cookies("camoucat").await;
 }
 
 /// Puts the new files into the library as the next version of the extension that is there.

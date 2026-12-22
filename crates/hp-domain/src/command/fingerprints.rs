@@ -38,11 +38,12 @@ pub enum Checking {
     Failed { problem: LaunchProblem },
 }
 
-impl Request for FingerprintGet {
-    const NAME: &'static str = "fingerprint_get";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = FingerprintOutput;
-}
+request!(
+    FingerprintGet,
+    "fingerprint_get",
+    CommandMeta::immediate(true),
+    FingerprintOutput
+);
 
 /// Gives closed profiles new fingerprints, so that sites see new computers. The old ones stay in
 /// the history.
@@ -51,11 +52,12 @@ pub struct FingerprintRegenerate {
     pub profile_ids: Vec<ProfileId>,
 }
 
-impl Request for FingerprintRegenerate {
-    const NAME: &'static str = "fingerprint_regenerate";
-    const META: CommandMeta = CommandMeta::immediate(false);
-    type Output = Changed;
-}
+request!(
+    FingerprintRegenerate,
+    "fingerprint_regenerate",
+    CommandMeta::immediate(false),
+    Changed
+);
 
 /// Changes the fingerprint of a closed profile by hand. The one before goes to the history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -65,11 +67,12 @@ pub struct FingerprintUpdate {
     pub edit: IdentityEdit,
 }
 
-impl Request for FingerprintUpdate {
-    const NAME: &'static str = "fingerprint_update";
-    const META: CommandMeta = CommandMeta::immediate(false);
-    type Output = FingerprintOutput;
-}
+request!(
+    FingerprintUpdate,
+    "fingerprint_update",
+    CommandMeta::immediate(false),
+    FingerprintOutput
+);
 
 /// Opens a hidden browser with the fingerprint and the proxy of a profile and compares what a site
 /// sees. Answers at once; `fingerprint_get` tells the result.
@@ -78,11 +81,12 @@ pub struct FingerprintCheck {
     pub profile_id: ProfileId,
 }
 
-impl Request for FingerprintCheck {
-    const NAME: &'static str = "fingerprint_check";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = Ack;
-}
+request!(
+    FingerprintCheck,
+    "fingerprint_check",
+    CommandMeta::immediate(true),
+    Ack
+);
 
 /// Brings a fingerprint back from the history. The present one takes its place there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -91,8 +95,9 @@ pub struct FingerprintRestore {
     pub history_id: HistoryId,
 }
 
-impl Request for FingerprintRestore {
-    const NAME: &'static str = "fingerprint_restore";
-    const META: CommandMeta = CommandMeta::immediate(false);
-    type Output = FingerprintOutput;
-}
+request!(
+    FingerprintRestore,
+    "fingerprint_restore",
+    CommandMeta::immediate(false),
+    FingerprintOutput
+);

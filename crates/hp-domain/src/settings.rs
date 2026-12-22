@@ -67,12 +67,6 @@ pub struct Settings {
     pub updates_auto_check: bool,
     #[serde(rename = "updates.skipped_version")]
     pub updates_skipped_version: Option<String>,
-    #[serde(rename = "index.auto_refresh")]
-    pub index_auto_refresh: bool,
-    #[serde(rename = "index.extra_urls")]
-    pub index_extra_urls: Vec<String>,
-    #[serde(rename = "index.testing_channel")]
-    pub index_testing_channel: bool,
 }
 
 impl Default for Settings {
@@ -86,9 +80,6 @@ impl Default for Settings {
             backup_daily: true,
             updates_auto_check: true,
             updates_skipped_version: None,
-            index_auto_refresh: true,
-            index_extra_urls: Vec::new(),
-            index_testing_channel: false,
         }
     }
 }

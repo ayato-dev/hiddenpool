@@ -2,6 +2,8 @@
 //! that may contain `unsafe` (every block carries a `// SAFETY:` comment and a test).
 
 pub mod autostart;
+#[cfg(windows)]
+pub mod bound;
 mod error;
 pub mod instance;
 pub mod keychain;

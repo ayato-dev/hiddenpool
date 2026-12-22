@@ -7,12 +7,15 @@ mod appearance;
 mod choose;
 mod close_question;
 mod confirm;
+mod cookies;
+mod copies;
 mod core_link;
 mod engines;
 mod extensions;
 mod format;
 mod i18n;
 mod palette;
+mod password_fields;
 mod placement;
 mod profiles;
 mod proxies;
@@ -23,6 +26,7 @@ mod settings_screen;
 mod settings_store;
 mod shell;
 mod shortcuts;
+mod side_panel;
 mod sounds;
 #[cfg(feature = "test-support")]
 pub(crate) mod stage;
@@ -31,7 +35,9 @@ mod testing;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
 mod tick;
+mod transfer;
 mod tray;
+mod updates;
 mod window;
 
 use std::cell::Cell;
@@ -56,6 +62,8 @@ use crate::ui::proxies::ProxiesStore;
 use crate::ui::section::Section;
 use crate::ui::settings_screen::Part;
 use crate::ui::settings_store::SettingsStore;
+use crate::ui::transfer::TransferStore;
+use crate::ui::updates::UpdatesStore;
 
 /// What went wrong before there was a window to say it in.
 #[derive(Debug, Clone, Default)]
@@ -103,6 +111,8 @@ struct Ui {
     proxies: Entity<ProxiesStore>,
     extensions: Entity<ExtensionsStore>,
     agents: Entity<AgentsStore>,
+    transfer: Entity<TransferStore>,
+    updates: Entity<UpdatesStore>,
     /// A search another page wants the page of the profiles to do.
     wanted_profiles: Entity<Option<String>>,
     /// The section on screen. It outlives the window, which is closed while the program works
@@ -163,6 +173,8 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     let proxies = cx.new(|cx| ProxiesStore::new(core.clone(), cx));
     let extensions = cx.new(|cx| ExtensionsStore::new(core.clone(), cx));
     let agents = cx.new(|cx| AgentsStore::new(core.clone(), cx));
+    let updates = cx.new(|cx| UpdatesStore::new(core.clone(), cx));
+    let transfer = transfer::new_store(cx);
     let ui = Ui {
         core,
         settings,
@@ -171,6 +183,8 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         proxies,
         extensions,
         agents,
+        transfer,
+        updates,
         wanted_profiles: cx.new(|_| None),
         section: cx.new(|_| Section::Profiles),
         settings_part: cx.new(|_| Part::Look),

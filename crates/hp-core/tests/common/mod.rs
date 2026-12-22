@@ -39,7 +39,11 @@ impl Deref for TestCore {
 }
 
 pub async fn build_core(hooks: TestHooks) -> TestCore {
-    let dir = tempfile::tempdir().unwrap();
+    core_in(tempfile::tempdir().unwrap(), hooks).await
+}
+
+/// A core on the data of an earlier one.
+pub async fn core_in(dir: TempDir, hooks: TestHooks) -> TestCore {
     let clock = Arc::new(SystemClock);
     let store = Store::open(dir.path(), clock.clone()).await.unwrap();
     let settings = SettingsService::new(

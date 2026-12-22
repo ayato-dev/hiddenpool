@@ -16,6 +16,7 @@ use hp_domain::command::fingerprints::{FingerprintGet, FingerprintRestore};
 use hp_domain::command::profiles::{GroupCreate, ProfileCreate, ProfileTrash, StageCreate};
 use hp_domain::command::{Command, Request};
 use hp_domain::profile::{GroupName, LabelColor, ProfileCard, StageName};
+use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::{FileSettings, Language, Settings, Theme};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_store::Store;
@@ -25,7 +26,8 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 use super::store::Lists;
-use super::{ProfilesScreen, labels};
+use super::{ProfilesScreen, labels, opening};
+use crate::ui::section::Section;
 use crate::ui::shell::Shell;
 use crate::ui::{Start, StartupNotes, Ui, launch};
 
@@ -387,4 +389,28 @@ fn a_new_fingerprint_is_shown_and_can_be_taken_back(cx: &mut TestAppContext) {
         history_id: history[0].id,
     });
     assert_eq!(seed(&mut page).0, first);
+}
+
+#[gpui_kit::test]
+fn a_profile_without_a_browser_says_so_and_leads_to_the_browsers(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let id = page.lists().profiles[0].id;
+    page.press("home");
+    page.press("ctrl-enter");
+    page.settle();
+    let missing = SessionState::Failed(LaunchProblem::NotInstalled);
+    assert_eq!(page.lists().session(id), Some(&missing));
+    page.window.update(|_, cx| {
+        let session = Ui::global(cx)
+            .profiles
+            .read(cx)
+            .lists()
+            .session(id)
+            .cloned();
+        let button = opening::button(session.as_ref());
+        assert!(opening::trouble(session.as_ref(), cx).is_some());
+        opening::press(button.press, vec![id], cx);
+        assert_eq!(*Ui::global(cx).section.read(cx), Section::Engines);
+    });
 }

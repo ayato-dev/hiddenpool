@@ -166,8 +166,26 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
 }
 
 /// Asks the core to shut down; the interface follows it.
+///
+/// Browsers would close together with the program, so with open profiles it asks first.
 pub(crate) fn quit(cx: &mut App) {
-    Ui::global(cx).core.quit();
+    let ui = Ui::global(cx);
+    let open = ui.profiles.read(cx).lists().open_count();
+    let stays_open = settings_store::SettingsStore::read(cx)
+        .app
+        .keep_browsers_on_exit;
+    if open == 0 || stays_open || ui.headless {
+        ui.core.quit();
+        return;
+    }
+    let question = confirm::Question {
+        title: i18n::text_counted("closing.open", open, cx),
+        text: i18n::text("closing.open_text", cx),
+        yes: i18n::text("closing.quit", cx),
+    };
+    window::show_and(cx, |window, cx| {
+        confirm::ask(question, |_, cx| Ui::global(cx).core.quit(), window, cx);
+    });
 }
 
 fn quit_with_the_core(cx: &mut App) {

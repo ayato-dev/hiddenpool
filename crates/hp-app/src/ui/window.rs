@@ -41,15 +41,24 @@ pub fn open_first(failure: Failure, cx: &mut App) {
 
 /// Brings the window to the person, opening it if it is closed.
 pub fn show(cx: &mut App) {
-    let is_opening = matches!(cx.try_global::<Presence>(), Some(Presence::Opening));
-    if is_opening || with_window(cx, |window, _| window.activate_window()).is_some() {
+    show_and(cx, |_, _| {});
+}
+
+/// [`show`] that runs `act` on the window as soon as it is there.
+pub fn show_and(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) + 'static) {
+    if matches!(cx.try_global::<Presence>(), Some(Presence::Opening)) {
+        return;
+    }
+    if with_window(cx, |window, _| window.activate_window()).is_some() {
+        with_window(cx, act);
         return;
     }
     let opening = open(cx);
-    cx.spawn(async move |_| {
-        if let Err(error) = opening.await {
-            tracing::error!(%error, "cannot open the window again");
-        }
+    cx.spawn(async move |cx| match opening.await {
+        Ok(()) => cx.update(|cx| {
+            with_window(cx, act);
+        }),
+        Err(error) => tracing::error!(%error, "cannot open the window again"),
     })
     .detach();
 }

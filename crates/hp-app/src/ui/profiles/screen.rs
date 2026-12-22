@@ -19,6 +19,7 @@ use hp_domain::command::profiles::{
 };
 use hp_domain::profile::{EngineId, ProfileCard, ProfileName};
 use hp_domain::query::{ProfileQuery, QueryError, QueryErrorKind};
+use hp_domain::session::SessionState;
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::cell_list::{CellList, ListItem, ListLook};
@@ -33,13 +34,14 @@ use hp_ui::{Beast, BeastPicture, Icon, PixelIcon, TextRole, TextStyled as _, met
 use super::create::{Create, Created};
 use super::details::Details;
 use super::labels::{self, List};
+use super::opening::{self, Press};
 use super::rows::{Rows, Tab};
 use super::selection::{Selection, Step};
 use super::store::{Changed, Lists, ProfilesStore, Reading};
 use super::{browser, entries, fingerprint, send};
 use crate::ui::actions::{
-    ChooseAll, CopyProfile, CopyProfileId, NewProfile, PROFILE_LIST, PROFILES, PinProfile,
-    RenameProfile, TrashProfile, UndoChange,
+    ChooseAll, CopyProfile, CopyProfileId, LaunchProfile, NewProfile, PROFILE_LIST, PROFILES,
+    PinProfile, RenameProfile, TrashProfile, UndoChange,
 };
 use crate::ui::confirm::{self, Question};
 use crate::ui::{Ui, i18n, window};
@@ -56,6 +58,7 @@ pub enum Work {
     Rename,
     /// A copy on this engine.
     Copy(EngineId),
+    Press(Press),
     Pin(bool),
     CopyId,
     NewFingerprint,
@@ -356,6 +359,7 @@ impl ProfilesScreen {
                 },
                 cx,
             ),
+            Work::Press(press) => opening::press(press, ids, cx),
             Work::CopyId => {
                 let text: Vec<String> = ids.iter().map(ToString::to_string).collect();
                 cx.write_to_clipboard(ClipboardItem::new_string(text.join("\n")));
@@ -505,6 +509,22 @@ impl ProfilesScreen {
     fn run_on_targets(&mut self, work: Work, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.selection.targets(&self.ids());
         self.run(work, ids, window, cx);
+    }
+
+    /// Opens the profiles, or closes them if all of them are open.
+    fn open_or_close_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids = self.selection.targets(&self.ids());
+        if self.tab == Tab::Bin {
+            return;
+        }
+        let lists = self.lists(cx);
+        let is_open = |id: &ProfileId| lists.session(*id).is_some_and(SessionState::is_active);
+        let press = if ids.iter().all(is_open) {
+            Press::Close
+        } else {
+            Press::Open
+        };
+        self.run(Work::Press(press), ids, window, cx);
     }
 
     fn pin_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -843,6 +863,9 @@ impl ProfilesScreen {
             .on_action(cx.listener(|this, _: &CopyProfile, window, cx| {
                 this.copy_target(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &LaunchProfile, window, cx| {
+                this.open_or_close_targets(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &PinProfile, window, cx| {
                 this.pin_targets(window, cx);
             }))
@@ -907,7 +930,11 @@ impl ProfilesScreen {
         let this = cx.entity();
         let lists = self.lists(cx);
         let id_text = id.to_string();
-        let beast = BeastPicture::new(Beast::from_id(&id_text), metrics::BEAST_ROW, false);
+        let session = lists.session(id);
+        // The beast of an open profile has its eyes open.
+        let awake = matches!(session, Some(SessionState::Running { .. }));
+        let beast = BeastPicture::new(Beast::from_id(&id_text), metrics::BEAST_ROW, awake);
+        let button = opening::button(session);
         let (on_click, on_check) = (this.clone(), this.clone());
         let row = ListRow::new(
             id_text,
@@ -920,6 +947,7 @@ impl ProfilesScreen {
             move |event, _, cx| on_check.update(cx, |this, cx| this.check(id, event, cx)),
         )
         .detail(browser(card))
+        .trouble(opening::trouble(session, cx))
         .when(card.pinned, |row| {
             row.mark(
                 div()
@@ -966,7 +994,9 @@ impl ProfilesScreen {
                 },
             )
         } else {
-            row
+            row.end(button.icon, i18n::text(button.label, cx), move |_, cx| {
+                opening::press(button.press, vec![id], cx);
+            })
         };
         // The menu is about the chosen rows if this one is among them.
         let ids = if state.checked {
@@ -1034,6 +1064,10 @@ impl ProfilesScreen {
         let this = cx.entity();
         let ids = self.selection.targets(&self.ids());
         let in_bin = self.tab == Tab::Bin;
+        let lists = self.lists(cx);
+        let all_open = ids
+            .iter()
+            .all(|id| lists.session(*id).is_some_and(SessionState::is_active));
         let work = |id: &'static str, label: &str, icon: Icon, work: Work| {
             let (this, ids) = (this.clone(), ids.clone());
             div()
@@ -1099,7 +1133,17 @@ impl ProfilesScreen {
                             Work::Purge,
                         ))
                     } else {
-                        bar.child(
+                        bar.child(work(
+                            "chosen-press",
+                            if all_open {
+                                "profiles.close"
+                            } else {
+                                "profiles.launch"
+                            },
+                            if all_open { Icon::Stop } else { Icon::Play },
+                            Work::Press(if all_open { Press::Close } else { Press::Open }),
+                        ))
+                        .child(
                             div()
                                 .flex_none()
                                 .border_l_1()

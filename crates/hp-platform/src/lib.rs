@@ -9,6 +9,8 @@ pub mod paths;
 #[cfg(windows)]
 pub mod pipe;
 #[cfg(windows)]
+pub mod process;
+#[cfg(windows)]
 pub mod sys;
 #[cfg(feature = "test-support")]
 pub mod test_support;

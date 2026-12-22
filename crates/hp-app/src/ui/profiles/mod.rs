@@ -5,6 +5,7 @@ mod details;
 mod entries;
 mod fingerprint;
 mod labels;
+mod opening;
 mod rows;
 mod screen;
 mod selection;

@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use ::windows::Globalization::Calendar;
 use ::windows::Win32::Foundation::POINT;
 use ::windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory, IDWriteFontFamily,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFont,
 };
 use ::windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
@@ -46,7 +47,9 @@ pub fn main_monitor() -> Option<Monitor> {
     })
 }
 
-/// The installed font families by their English names.
+/// The installed fonts by the names programs know them by, in English. A family in the sense
+/// of the oldest programs has four styles at most, so `Segoe UI Light` stands beside
+/// `Segoe UI`; browsers keep to that.
 pub fn font_families() -> Result<BTreeSet<String>> {
     // SAFETY: the calls below only read; every pointer is to a local that outlives its call.
     unsafe {
@@ -58,24 +61,39 @@ pub fn font_families() -> Result<BTreeSet<String>> {
         };
         // A font that cannot be read does not hide the others.
         Ok((0..collection.GetFontFamilyCount())
-            .filter_map(|index| english_name(&collection.GetFontFamily(index).ok()?).ok())
+            .filter_map(|index| collection.GetFontFamily(index).ok())
+            .flat_map(|family| {
+                (0..family.GetFontCount()).filter_map(move |index| {
+                    let font = family.GetFont(index).ok()?;
+                    english_name(&font).ok().flatten()
+                })
+            })
             .collect())
     }
 }
 
-fn english_name(family: &IDWriteFontFamily) -> Result<String> {
+/// `None` for a font that does not tell its name.
+fn english_name(font: &IDWriteFont) -> Result<Option<String>> {
     // SAFETY: the calls only read; the pointers are to locals, and the buffer has room for the
     // name with its terminator.
     unsafe {
-        let names = family.GetFamilyNames()?;
-        let (mut index, mut exists) = (0, false.into());
+        let (mut names, mut exists) = (None, false.into());
+        font.GetInformationalStrings(
+            DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES,
+            &raw mut names,
+            &raw mut exists,
+        )?;
+        let Some(names) = names else {
+            return Ok(None);
+        };
+        let mut index = 0;
         names.FindLocaleName(w!("en-us"), &raw mut index, &raw mut exists)?;
-        // A family without an English name has its own one first.
+        // A font without an English name has its own one first.
         let index = if exists.as_bool() { index } else { 0 };
         let length = names.GetStringLength(index)? as usize;
         let mut name = vec![0; length + 1];
         names.GetString(index, &mut name)?;
-        Ok(String::from_utf16_lossy(&name[..length]))
+        Ok(Some(String::from_utf16_lossy(&name[..length])))
     }
 }
 
@@ -87,7 +105,10 @@ mod tests {
     fn this_computer_describes_itself() {
         let zone = time_zone().unwrap();
         assert!(zone.contains('/') || zone == "UTC", "{zone}");
-        assert!(font_families().unwrap().contains("Arial"));
+        let fonts = font_families().unwrap();
+        for font in ["Arial", "Arial Black", "Segoe UI", "Segoe UI Light"] {
+            assert!(fonts.contains(font), "{font}");
+        }
         // A computer without a monitor, such as a build server, has none to describe.
         if let Some(monitor) = main_monitor() {
             assert!(monitor.width > 0 && monitor.height > 0, "{monitor:?}");

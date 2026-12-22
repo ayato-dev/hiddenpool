@@ -45,6 +45,8 @@ pub struct ListRow {
     name: SharedString,
     marks: Vec<AnyElement>,
     detail: SharedString,
+    /// The second line tells about something that is wrong.
+    troubled: bool,
     picture: AnyElement,
     state: RowState,
     cells: Vec<AnyElement>,
@@ -68,6 +70,7 @@ impl ListRow {
             name: name.into(),
             marks: Vec::new(),
             detail: SharedString::default(),
+            troubled: false,
             picture: picture.into_any_element(),
             state,
             cells: Vec::new(),
@@ -81,6 +84,16 @@ impl ListRow {
     #[must_use]
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = detail.into();
+        self
+    }
+
+    /// In the place of the second line: what is wrong.
+    #[must_use]
+    pub fn trouble(mut self, trouble: Option<SharedString>) -> Self {
+        if let Some(trouble) = trouble {
+            self.detail = trouble;
+            self.troubled = true;
+        }
         self
     }
 
@@ -234,7 +247,11 @@ impl RenderOnce for ListRow {
                             .mt(px(2.))
                             .truncate()
                             .text_role(TextRole::Small)
-                            .text_color(t.text.tertiary)
+                            .text_color(if self.troubled {
+                                t.signal.fg
+                            } else {
+                                t.text.tertiary
+                            })
                             .child(self.detail),
                     ),
             )

@@ -2,7 +2,9 @@
 //! (02 §5).
 
 mod index;
+mod launch;
 mod packages;
 
 pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile};
+pub use launch::{Launch, refusal};
 pub use packages::{Packages, PackagesError};

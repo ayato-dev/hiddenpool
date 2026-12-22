@@ -36,6 +36,8 @@ pub enum CoreError {
     Query(#[from] QueryError),
     #[error(transparent)]
     Packages(#[from] PackagesError),
+    #[error("the browser of a profile is open")]
+    ProfileRunning,
     #[error("profiles are pinned to this version of the browser")]
     EnginePinned,
     #[error("cannot prepare the downloads: {0}")]
@@ -62,10 +64,13 @@ impl HasErrorCode for CoreError {
                 ErrorCode::DiskFull
             }
             Self::SettingsFile { .. } => ErrorCode::StorageError,
+            Self::ProfileRunning => ErrorCode::ProfileRunning,
             Self::EnginePinned | Self::Packages(PackagesError::InUse { .. }) => {
                 ErrorCode::EngineInUse
             }
-            Self::Packages(PackagesError::NotInstalled { .. }) => ErrorCode::EngineNotInstalled,
+            Self::Packages(PackagesError::NotInstalled { .. } | PackagesError::Damaged { .. }) => {
+                ErrorCode::EngineNotInstalled
+            }
             Self::Packages(PackagesError::Busy { .. }) => ErrorCode::Busy,
             _ => ErrorCode::Internal,
         }

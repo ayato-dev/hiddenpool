@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use hp_domain::profile::{ProfileCard, RunState};
 use hp_domain::query::{Now, ProfileQuery, Subject};
+use hp_domain::session::SessionState;
 use hp_domain::text::natural_key;
 use hp_domain::{Clock as _, GroupId, ProfileId, SystemClock};
 
@@ -57,7 +58,9 @@ impl Rows {
                 stage: card
                     .stage_id
                     .and_then(|id| Some(lists.stage(id)?.name.as_str())),
-                state: RunState::Stopped,
+                state: lists
+                    .session(card.id)
+                    .map_or(RunState::Stopped, SessionState::run_state),
             };
             tab.holds(card) && query.matches(&subject, now)
         };

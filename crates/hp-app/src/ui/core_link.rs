@@ -114,11 +114,16 @@ fn decode<R: Request>(reply: Reply) -> Result<R::Output, CommandError> {
 }
 
 /// What a batch of events means for the interface.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each names one thing to read again"
+)]
 #[derive(Debug, Default, PartialEq, Eq)]
 struct News {
     settings_changed: bool,
     profiles_changed: bool,
     engines_changed: bool,
+    sessions_changed: bool,
     /// Text keys of errors to tell about.
     errors: Vec<String>,
 }
@@ -129,6 +134,7 @@ impl News {
             CoreEvent::SettingsChanged { .. } => self.settings_changed = true,
             CoreEvent::ProfilesChanged { .. } => self.profiles_changed = true,
             CoreEvent::EnginesChanged => self.engines_changed = true,
+            CoreEvent::SessionsChanged => self.sessions_changed = true,
             CoreEvent::Notification {
                 level: Level::Error,
                 message,
@@ -143,6 +149,7 @@ impl News {
         self.settings_changed = true;
         self.profiles_changed = true;
         self.engines_changed = true;
+        self.sessions_changed = true;
     }
 }
 
@@ -190,6 +197,9 @@ fn tell(news: News, cx: &mut App) {
     if news.profiles_changed {
         let profiles = Ui::global(cx).profiles.clone();
         profiles.update(cx, ProfilesStore::refresh);
+    } else if news.sessions_changed {
+        let profiles = Ui::global(cx).profiles.clone();
+        profiles.update(cx, ProfilesStore::refresh_sessions);
     }
     // A browser tells how many profiles need it.
     if news.engines_changed || news.profiles_changed {

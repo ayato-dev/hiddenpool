@@ -5,6 +5,9 @@ pub mod autostart;
 pub mod clock;
 pub mod computer;
 pub mod desktop;
+#[cfg(feature = "test-support")]
+pub mod fake_window;
+pub mod process;
 mod registry;
 
 use std::ffi::OsStr;

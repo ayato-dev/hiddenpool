@@ -1,0 +1,471 @@
+//! Open profiles (01 §5): starting their browsers a few at a time, following them to their
+//! end and finding them again after a crash of HiddenPool.
+
+mod browser;
+mod record;
+
+use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use futures::FutureExt as _;
+use futures::future::FusedFuture as _;
+use hp_domain::event::CoreEvent;
+use hp_domain::profile::{ProfileCard, ProfileKind};
+use hp_domain::session::{LaunchProblem, Session, SessionState};
+use hp_domain::{Clock, ProfileId};
+use hp_engines::{Launch, Packages, PackagesError};
+use hp_platform::process::{SpawnError, SpawnSpec, spawn};
+use hp_store::Store;
+use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use crate::error::CoreError;
+use crate::profiles::{ProfileFolders, ProfilesService};
+use crate::settings::SettingsService;
+use browser::{Browser, LOOK_EVERY};
+use record::{Record, RecordFile};
+
+/// A browser that has not closed after this long is probably asking the person something.
+const CLOSES_IN: Duration = Duration::from_secs(10);
+/// The last words of a browser may come after its end.
+const LAST_WORDS_IN: Duration = Duration::from_secs(1);
+/// `STATUS_INVALID_IMAGE_HASH`: Windows does not trust a file of the browser.
+const UNTRUSTED: u32 = 0xC000_0428;
+
+/// What a person wants from an open profile.
+#[derive(Debug, Clone, Default)]
+struct Wishes {
+    close: CancellationToken,
+    /// Without waiting for the browser.
+    force: CancellationToken,
+}
+
+struct Entry {
+    state: SessionState,
+    wishes: Wishes,
+    record: Option<Record>,
+}
+
+/// What the service works with.
+pub(crate) struct Parts {
+    pub store: Store,
+    pub clock: Arc<dyn Clock>,
+    pub settings: SettingsService,
+    pub profiles: ProfilesService,
+    pub folders: ProfileFolders,
+    pub packages: Packages,
+    pub events: broadcast::Sender<CoreEvent>,
+}
+
+struct Inner {
+    parts: Parts,
+    slots: OnceCell<Semaphore>,
+    entries: Mutex<HashMap<ProfileId, Entry>>,
+    records: RecordFile,
+}
+
+/// A cheap handle; clones share one state.
+#[derive(Clone)]
+pub(crate) struct SessionsService {
+    inner: Arc<Inner>,
+}
+
+impl SessionsService {
+    pub fn new(parts: Parts, data: &Path) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                parts,
+                slots: OnceCell::new(),
+                entries: Mutex::new(HashMap::new()),
+                records: RecordFile::new(data),
+            }),
+        }
+    }
+
+    pub fn list(&self) -> Vec<Session> {
+        self.entries()
+            .iter()
+            .map(|(id, entry)| Session {
+                profile_id: *id,
+                state: entry.state.clone(),
+            })
+            .collect()
+    }
+
+    /// Answers at once; [`Self::list`] tells how far each of them is.
+    pub async fn launch(&self, ids: Vec<ProfileId>) -> Result<(), CoreError> {
+        for id in &ids {
+            // A profile that is not there or in the bin is refused before anything starts.
+            let card = self.inner.parts.store.profiles().get(*id).await?;
+            if card.deleted_at.is_some() {
+                return Err(hp_store::StoreError::ProfileInTrash(*id).into());
+            }
+        }
+        for id in ids {
+            let wishes = Wishes::default();
+            {
+                let mut entries = self.entries();
+                if entries
+                    .get(&id)
+                    .is_some_and(|entry| entry.state.is_active())
+                {
+                    continue;
+                }
+                let entry = Entry {
+                    state: SessionState::Queued,
+                    wishes: wishes.clone(),
+                    record: None,
+                };
+                entries.insert(id, entry);
+            }
+            self.see_to_the_end(id, move |this| async move { this.open(id, &wishes).await });
+        }
+        self.tell();
+        Ok(())
+    }
+
+    pub fn stop(&self, ids: &[ProfileId], force: bool) {
+        let mut entries = self.entries();
+        for id in ids {
+            let Some(entry) = entries.get(id) else {
+                continue;
+            };
+            if !entry.state.is_active() {
+                entries.remove(id);
+                continue;
+            }
+            entry.wishes.close.cancel();
+            if force {
+                entry.wishes.force.cancel();
+            }
+        }
+        drop(entries);
+        self.tell();
+    }
+
+    /// Refuses when a browser works with one of the profiles.
+    pub fn make_sure_closed(&self, ids: &[ProfileId]) -> Result<(), CoreError> {
+        let entries = self.entries();
+        let open = |id: &ProfileId| entries.get(id).is_some_and(|entry| entry.state.is_active());
+        if ids.iter().any(open) {
+            return Err(CoreError::ProfileRunning);
+        }
+        Ok(())
+    }
+
+    /// Before the program ends: closes every browser, or leaves them to the next start.
+    pub async fn wind_up(&self) {
+        let settings = self.inner.parts.settings.view().await;
+        if settings.file.app.keep_browsers_on_exit {
+            return;
+        }
+        let ids: Vec<ProfileId> = self.entries().keys().copied().collect();
+        self.stop(&ids, false);
+        let closed = async {
+            while !self.entries().is_empty() {
+                tokio::time::sleep(LOOK_EVERY).await;
+            }
+        };
+        if tokio::time::timeout(CLOSES_IN, closed).await.is_err() {
+            self.stop(&ids, true);
+            let _ = tokio::time::timeout(CLOSES_IN, async {
+                while !self.entries().is_empty() {
+                    tokio::time::sleep(LOOK_EVERY).await;
+                }
+            })
+            .await;
+        }
+    }
+
+    /// Follows the browsers that have outlived a crash of the program. Call once at the start.
+    pub fn find_again(&self) {
+        for record in self.inner.records.read() {
+            let Some(process) = record.process.find() else {
+                continue;
+            };
+            let (id, wishes) = (record.profile_id, Wishes::default());
+            tracing::info!(profile = %id, "a browser has outlived the program");
+            let entry = Entry {
+                state: SessionState::Running {
+                    since: record.since,
+                },
+                wishes: wishes.clone(),
+                record: Some(record),
+            };
+            self.entries().insert(id, entry);
+            let browser = Browser::found(process);
+            self.see_to_the_end(id, move |this| async move {
+                this.follow(id, &browser, &wishes).await
+            });
+        }
+        self.remember();
+    }
+
+    /// Runs the `work` of one session. Whatever happens in it, a profile does not stay
+    /// "opening" for ever.
+    fn see_to_the_end<W>(&self, id: ProfileId, work: impl FnOnce(Self) -> W + Send + 'static)
+    where
+        W: Future<Output = Result<(), LaunchProblem>> + Send + 'static,
+    {
+        let this = self.clone();
+        let work = tokio::spawn(work(self.clone()));
+        tokio::spawn(async move {
+            let ended = work.await.unwrap_or_else(|e| {
+                tracing::error!(profile = %id, error = %e, "a session fell over");
+                Err(LaunchProblem::Internal)
+            });
+            this.finish(id, ended).await;
+        });
+    }
+
+    /// From the queue to the end of the browser.
+    async fn open(&self, id: ProfileId, wishes: &Wishes) -> Result<(), LaunchProblem> {
+        let limits = self.inner.parts.settings.view().await.file.limits;
+        let slots = || async { Semaphore::new(limits.parallel_launches as usize) };
+        let slots = self.inner.slots.get_or_init(slots).await;
+        let browser = {
+            let _slot = tokio::select! {
+                slot = slots.acquire() => slot,
+                () = wishes.close.cancelled() => return Ok(()),
+            };
+            self.set(id, SessionState::Starting);
+            let (spec, patience) = self.prepare(id).await?;
+            let child = spawn(spec, true).await.map_err(|e| {
+                tracing::warn!(profile = %id, error = %e, "a browser does not start");
+                match e {
+                    SpawnError::NotFound => LaunchProblem::Damaged,
+                    SpawnError::Blocked => LaunchProblem::Blocked,
+                    SpawnError::Other(_) => LaunchProblem::Internal,
+                }
+            })?;
+            let (browser, refused) = Browser::started(child);
+            match until_open(&browser, refused, patience, wishes).await {
+                Ok(true) => browser,
+                // Without a window there is nothing a person could lose.
+                other => {
+                    browser.end();
+                    browser.everybody_left().await;
+                    return other.map(|_| ());
+                }
+            }
+        };
+        let since = self.inner.parts.clock.now_ms();
+        if let Some(entry) = self.entries().get_mut(&id) {
+            entry.state = SessionState::Running { since };
+            entry.record = Some(Record {
+                profile_id: id,
+                process: browser.identity().clone(),
+                since,
+            });
+        }
+        self.remember();
+        self.tell();
+        self.note(id, true).await;
+        self.follow(id, &browser, wishes).await
+    }
+
+    /// Everything before the program itself: which one, with what, and what it reads.
+    async fn prepare(&self, id: ProfileId) -> Result<(SpawnSpec, Duration), LaunchProblem> {
+        let internal = |e: &dyn std::fmt::Display| {
+            tracing::error!(profile = %id, error = %e, "cannot prepare a profile");
+            LaunchProblem::Internal
+        };
+        let parts = &self.inner.parts;
+        let card = parts.store.profiles().get(id).await;
+        let card = card.map_err(|e| internal(&e))?;
+        if card.kind == ProfileKind::Disposable {
+            // Each start begins from nothing, as another computer.
+            let renewed = parts.profiles.regenerate(vec![id]).await;
+            renewed.map_err(|e| internal(&e))?;
+        }
+        let identity = parts.store.identities().get(id).await;
+        let (identity, _) = identity.map_err(|e| internal(&e))?;
+        let packages = parts.packages.clone();
+        let folder = parts.folders.path(id);
+        let prepared = tokio::task::spawn_blocking(move || {
+            let ProfileCard {
+                engine,
+                engine_version,
+                ..
+            } = &card;
+            let executable = packages.trusted_executable(engine, engine_version);
+            let executable = executable.map_err(|e| match e {
+                PackagesError::NotInstalled { .. } => LaunchProblem::NotInstalled,
+                _ => LaunchProblem::Damaged,
+            })?;
+            if is_taken(&folder) {
+                return Err(LaunchProblem::InUse);
+            }
+            let disk = |e: std::io::Error| {
+                tracing::error!(profile = %id, error = %e, "cannot write the files of a profile");
+                LaunchProblem::Disk
+            };
+            if card.kind == ProfileKind::Disposable && folder.exists() {
+                std::fs::remove_dir_all(&folder).map_err(disk)?;
+            }
+            let launch = Launch {
+                executable: &executable,
+                folder: &folder,
+                identity: &identity,
+                options: &card.launch,
+                label: card.name.as_str(),
+            };
+            Ok((launch.prepare().map_err(disk)?, launch.patience()))
+        });
+        prepared.await.map_err(|e| internal(&e))?
+    }
+
+    /// Until the browser has ended, by itself or because somebody wanted it to.
+    async fn follow(
+        &self,
+        id: ProfileId,
+        browser: &Browser,
+        wishes: &Wishes,
+    ) -> Result<(), LaunchProblem> {
+        let internal = |e| {
+            tracing::error!(profile = %id, error = %e, "cannot follow a browser");
+            LaunchProblem::Internal
+        };
+        let by_itself = tokio::select! {
+            code = browser.exited() => Some(code.map_err(internal)?),
+            () = wishes.close.cancelled() => None,
+        };
+        if by_itself.is_none() {
+            self.set(id, SessionState::Closing { stuck: false });
+            browser.ask_to_close();
+            let patience = async {
+                tokio::time::sleep(CLOSES_IN).await;
+                self.set(id, SessionState::Closing { stuck: true });
+                std::future::pending::<()>().await;
+            };
+            tokio::select! {
+                code = browser.exited() => { code.map_err(internal)?; }
+                () = wishes.force.cancelled() => browser.end(),
+                () = patience => {}
+            }
+            browser.exited().await.map_err(internal)?;
+        }
+        browser.everybody_left().await;
+        match by_itself {
+            None | Some(0) => Ok(()),
+            Some(code) => Err(LaunchProblem::Crashed { code }),
+        }
+    }
+
+    async fn finish(&self, id: ProfileId, ended: Result<(), LaunchProblem>) {
+        let was_open = {
+            let mut entries = self.entries();
+            let was_open = entries.get(&id).is_some_and(|entry| entry.record.is_some());
+            match ended {
+                Ok(()) => {
+                    entries.remove(&id);
+                }
+                Err(problem) => {
+                    tracing::warn!(profile = %id, ?problem, "a profile is not open");
+                    if let Some(entry) = entries.get_mut(&id) {
+                        entry.state = SessionState::Failed(problem);
+                        entry.record = None;
+                    }
+                }
+            }
+            was_open
+        };
+        self.remember();
+        self.tell();
+        if was_open {
+            self.note(id, false).await;
+        }
+    }
+
+    /// Writes down when a profile was opened or closed.
+    async fn note(&self, id: ProfileId, opened: bool) {
+        let parts = &self.inner.parts;
+        match parts.store.profiles().note_session(id, opened).await {
+            Ok(()) => {
+                let revision = parts.profiles.bump();
+                let _ = parts.events.send(CoreEvent::ProfilesChanged { revision });
+            }
+            // The program may be ending.
+            Err(e) => tracing::info!(profile = %id, error = %e, "a session is not noted"),
+        }
+    }
+
+    fn set(&self, id: ProfileId, state: SessionState) {
+        if let Some(entry) = self.entries().get_mut(&id) {
+            entry.state = state;
+        }
+        self.tell();
+    }
+
+    fn remember(&self) {
+        let entries = self.entries();
+        let records = entries.values().filter_map(|entry| entry.record.clone());
+        // Written under the lock: two writers would leave the older list.
+        if let Err(e) = self.inner.records.write(records.collect()) {
+            tracing::error!(error = %e, "cannot remember which profiles are open");
+        }
+    }
+
+    fn tell(&self) {
+        // No subscriber is not an error: events are for whoever listens.
+        let _ = self.inner.parts.events.send(CoreEvent::SessionsChanged);
+    }
+
+    fn entries(&self) -> MutexGuard<'_, HashMap<ProfileId, Entry>> {
+        self.inner
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Waits for the first window. `false`: the person has changed their mind.
+async fn until_open(
+    browser: &Browser,
+    refused: oneshot::Receiver<String>,
+    patience: Duration,
+    wishes: &Wishes,
+) -> Result<bool, LaunchProblem> {
+    // The browser may close its output long before its window appears.
+    let mut refused = refused.fuse();
+    let window = async {
+        while !browser.has_window() {
+            tokio::time::sleep(LOOK_EVERY).await;
+        }
+    };
+    let code = tokio::select! {
+        biased;
+        Ok(reason) = &mut refused => return Err(LaunchProblem::Refused { reason }),
+        code = browser.exited() => code,
+        () = window => return Ok(true),
+        () = wishes.close.cancelled() => return Ok(false),
+        () = tokio::time::sleep(patience) => return Err(LaunchProblem::NoWindow),
+    };
+    if !refused.is_terminated()
+        && let Ok(Ok(reason)) = tokio::time::timeout(LAST_WORDS_IN, refused).await
+    {
+        return Err(LaunchProblem::Refused { reason });
+    }
+    Err(match code {
+        Ok(0) => LaunchProblem::NoWindow,
+        Ok(UNTRUSTED) => LaunchProblem::Blocked,
+        Ok(code) => LaunchProblem::Crashed { code },
+        Err(_) => LaunchProblem::Internal,
+    })
+}
+
+/// Whether a browser we do not follow works with the data of the profile. It would take our
+/// command line for its own or ask the person a question.
+fn is_taken(folder: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    /// `ERROR_SHARING_VIOLATION`.
+    const SHARING: i32 = 32;
+    ["lockfile", "parent.lock"].iter().any(|name| {
+        let lock = folder.join("browser").join(name);
+        let opened = OpenOptions::new().read(true).share_mode(0).open(lock);
+        opened.is_err_and(|e| e.raw_os_error() == Some(SHARING))
+    })
+}

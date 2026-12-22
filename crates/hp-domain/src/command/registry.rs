@@ -14,6 +14,7 @@ use super::profiles::{
     ProfileRevert, ProfileTrash, ProfileUpdate, StageCreate, StageDelete, StageList, StageUpdate,
     TagDelete, TagList, TagRename, TrashEmpty,
 };
+use super::sessions::{ProfileLaunch, ProfileStop, SessionList};
 use super::settings::{SettingsGeneralGet, SettingsGeneralSet};
 use super::system::{
     OperationCancel, OperationGet, StorageUsage, SystemReport, SystemSnapshot, SystemStatus,
@@ -119,6 +120,9 @@ commands! {
     FingerprintRegenerate(FingerprintRegenerate),
     FingerprintRestore(FingerprintRestore),
     TrashEmpty(TrashEmpty),
+    SessionList(SessionList),
+    ProfileLaunch(ProfileLaunch),
+    ProfileStop(ProfileStop),
     EngineList(EngineList),
     EngineInstall(EngineInstall),
     EnginePause(EnginePause),

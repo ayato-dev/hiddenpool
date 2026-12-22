@@ -587,6 +587,10 @@ impl ProxiesScreen {
         let detail = match last {
             _ if checking => i18n::text("proxies.checking", cx),
             Some(report) => words::result(report, cx),
+            // A proxy without a name of its own is called by its address.
+            None if *words::address(card, cx) == *card.name.as_str() => {
+                i18n::text("proxies.never_checked", cx)
+            }
             None => words::address(card, cx),
         };
         let trouble = last
@@ -784,10 +788,13 @@ fn cell(text: SharedString, width: gpui_kit::Pixels, cx: &App) -> impl IntoEleme
 }
 
 /// Whom the places come from.
-pub(super) fn places_by(cx: &App) -> impl IntoElement {
+fn places_by(cx: &App) -> impl IntoElement {
     let (text, link) = PLACES_BY;
     div()
         .id("places-by")
+        .flex_none()
+        .border_t_1()
+        .border_color(tokens(cx).line.cell)
         .px(metrics::CELL)
         .py(px(10.))
         .text_role(TextRole::Small)

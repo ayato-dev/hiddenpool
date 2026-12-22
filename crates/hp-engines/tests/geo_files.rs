@@ -79,7 +79,7 @@ fn setup(url: &str) -> Setup {
     let count = Arc::clone(&told);
     let (folder, downloads) = (dir.path().join("geo"), dir.path().join("downloads"));
     let files = GeoFiles::from_source(url, folder, downloads, Arc::new(Straight), move || {
-        *count.lock().unwrap() += 1
+        *count.lock().unwrap() += 1;
     });
     Setup { dir, files, told }
 }

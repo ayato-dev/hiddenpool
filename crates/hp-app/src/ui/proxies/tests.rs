@@ -1,4 +1,5 @@
 //! The page with the proxies on a platform without a screen, with a real core behind it.
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use gpui_kit::{App, TestAppContext, Window};
 use hp_domain::command::profiles::ProfileUpdate;
@@ -213,7 +214,7 @@ fn a_profile_without_a_proxy_asks_before_it_opens(cx: &mut TestAppContext) {
     page.in_window(|_, cx| {
         let settings = Ui::global(cx).settings.clone();
         settings.update(cx, |settings, cx| {
-            settings.set_direct_policy(DirectPolicy::Deny, cx)
+            settings.set_direct_policy(DirectPolicy::Deny, cx);
         });
     });
     open(&mut page);

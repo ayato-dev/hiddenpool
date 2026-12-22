@@ -1,4 +1,9 @@
 //! The page with the profiles on a platform without a screen, with a real core behind it.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
 
 use gpui_kit::TestAppContext;
 use hp_domain::command::fingerprints::{FingerprintGet, FingerprintRestore};

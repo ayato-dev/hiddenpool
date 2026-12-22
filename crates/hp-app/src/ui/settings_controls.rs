@@ -137,7 +137,12 @@ pub fn places_row(title: SharedString, cx: &App) -> AnyElement {
                 .progress(Some(format::share(*done, *total)))
         }
         GeoBaseState::Ready { month } => {
-            let text = i18n::text_with("settings.places.ready", "month", month, cx);
+            let text = i18n::text_with(
+                "settings.places.ready",
+                "month",
+                &format::month(month, cx),
+                cx,
+            );
             row.note(Some(Note::Plain(text)))
         }
         GeoBaseState::Failed { problem } => row

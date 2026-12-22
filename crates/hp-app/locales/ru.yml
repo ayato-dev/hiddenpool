@@ -65,7 +65,7 @@ settings:
   places:
     title: "Карта адресов"
     none: "Скачается, когда понадобится."
-    ready: "За %{month}, IP Geolocation by DB-IP"
+    ready: "Данные за %{month}, IP Geolocation by DB-IP"
   shortcuts:
     title: "Сочетания клавиш"
     show: "Показать"
@@ -88,6 +88,8 @@ settings:
     title: "HiddenPool"
   license:
     title: "Лицензия"
+  data:
+    title: "Данные о местах"
 
 closing:
   open_one: "Закрыть %{count}\u00a0открытый профиль и выйти?"
@@ -450,7 +452,7 @@ proxies:
   kind: "Тип"
   kind_is: "Тип: %{name}"
   kind_unknown: "Не определён"
-  find_out: "Определить самому"
+  find_out: "Определится сам"
   address: "Адрес"
   login: "Логин"
   password: "Пароль"

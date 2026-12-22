@@ -64,7 +64,15 @@ fn is_headless() -> bool {
 
 pub fn run(args: &Args) -> ExitCode {
     let mut locale = Locale::wanted(Language::System);
-    let ended = start_and_serve(args, &mut locale);
+    let mut ended = start_and_serve(args, &mut locale);
+    if let Err(error) = &ended
+        && !is_headless()
+        && let Some(copy) = error.remedy()
+        && hp_platform::msgbox::ask("HiddenPool", &copy.offer(locale))
+        && copy.take()
+    {
+        ended = start_and_serve(args, &mut locale);
+    }
     let ended = ended.and_then(|after| match after {
         Some(after) => Ok(after::follow(after, args)?),
         None => Ok(()),

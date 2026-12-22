@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::{App, Entity, Window};
 use hp_domain::command::profiles::ProfileBulkUpdate;
-use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Tag};
+use hp_domain::profile::{EngineId, LabelColor, ProfileCard, ProfileKind, Tag};
 use hp_domain::{GroupId, ProfileId, StageId};
 use hp_ui::components::menu::{Entries, MenuEntry};
 
@@ -13,6 +13,7 @@ use super::opening::{self, Press};
 use super::screen::{ProfilesScreen, Work};
 use super::{engine_name, label_color, password};
 use crate::ui::actions;
+use crate::ui::cookies;
 use crate::ui::i18n;
 use crate::ui::{Ui, profiles::store::Lists};
 
@@ -186,6 +187,7 @@ pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries
                 MenuEntry::separator(),
                 work("profiles.rename", Work::Rename),
                 MenuEntry::menu(i18n::text("profiles.to_group", cx), set_group),
+                work("transfer.save", Work::Export),
                 work("profiles.copy_id", Work::CopyId),
                 MenuEntry::separator(),
                 work("profiles.trash", Work::Trash).danger(),
@@ -271,7 +273,21 @@ pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries
             ));
             entries.push(ask_password("password.take.title", password::Work::Take));
         }
+        entries.push(MenuEntry::separator());
+        if let [card] = cards[..]
+            && card.kind == ProfileKind::Persistent
+        {
+            entries.push(work(
+                "cookies.load_menu",
+                Work::Cookies(cookies::Work::Load),
+            ));
+            entries.push(work(
+                "cookies.save_menu",
+                Work::Cookies(cookies::Work::Save),
+            ));
+        }
         entries.extend([
+            work("transfer.save", Work::Export),
             MenuEntry::separator(),
             work("profiles.trash", Work::Trash).danger(),
         ]);

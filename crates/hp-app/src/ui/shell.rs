@@ -28,7 +28,7 @@ use super::proxies::ProxiesScreen;
 use super::section::Section;
 use super::settings_screen::SettingsScreen;
 use super::sounds::{self, Sound};
-use super::{Ui, appearance, i18n, palette, shortcuts, window};
+use super::{Ui, appearance, i18n, palette, shortcuts, transfer, updates, window};
 
 pub struct Shell {
     /// Belongs to the cell of the open section.
@@ -64,6 +64,8 @@ impl Shell {
             // Their questions are over every page.
             cx.observe(&Ui::global(cx).agents.clone(), |_, _, cx| cx.notify()),
             cx.observe(&Ui::global(cx).profiles.clone(), |_, _, cx| cx.notify()),
+            cx.observe(&Ui::global(cx).transfer.clone(), |_, _, cx| cx.notify()),
+            cx.observe(&Ui::global(cx).updates.clone(), |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| appearance::follow(cx)),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.settling = window::remember_place(window, cx);
@@ -265,6 +267,8 @@ impl Render for Shell {
             .child(self.bar(cx))
             .children(banners(cx))
             .children(asks::bars(cx))
+            .children(transfer::bar(cx))
+            .children(updates::bar(cx))
             .child(
                 div()
                     .track_focus(&self.page)

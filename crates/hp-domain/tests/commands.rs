@@ -98,6 +98,7 @@ fn names_are_unique_and_match_the_request_constants() {
         "agent_id": id, "ask_id": id, "is_allowed": true, "remember": "no", "limit": 1,
         "tab_id": "t1", "direction": "back", "keys": "Enter", "options": [], "accept": true,
         "script": "", "reason": "a", "is_taken": true,
+        "path": "C:/a",
     });
     for n in CommandName::ALL {
         let mut params = params.clone();

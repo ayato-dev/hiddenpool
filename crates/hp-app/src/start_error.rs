@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use hp_core::CoreError;
+use hp_domain::backup::Copy;
+use hp_domain::clock::{CivilUtc, civil_utc};
 use hp_platform::PlatformError;
 use hp_platform::paths::StartupProblem;
 use hp_store::StoreError;
@@ -46,6 +48,21 @@ impl StartError {
             Self::Channel(_) => EXIT_CONTROL_CHANNEL,
             _ => 1,
         }
+    }
+
+    /// The copy of the database that could take the place of a broken one.
+    pub fn remedy(&self) -> Option<Remedy> {
+        let Self::Database { data, source, .. } = self else {
+            return None;
+        };
+        if !matches!(**source, StoreError::Corrupted(_)) {
+            return None;
+        }
+        let latest = hp_store::copies(data).into_iter().next()?;
+        Some(Remedy {
+            data: data.clone(),
+            copy: latest,
+        })
     }
 
     pub fn explain(&self, locale: Locale) -> String {
@@ -97,9 +114,78 @@ impl StartError {
     }
 }
 
+/// The latest copy of a broken database.
+pub struct Remedy {
+    data: PathBuf,
+    copy: Copy,
+}
+
+impl Remedy {
+    pub fn offer(&self, locale: Locale) -> String {
+        let created_at = self.copy.created_at;
+        let local = created_at + hp_platform::os::utc_offset_ms(created_at);
+        let CivilUtc {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            ..
+        } = civil_utc(local);
+        let at = format!("{day:02}.{month:02}.{year} {hour:02}:{minute:02}");
+        locale.fill("start.damaged_offer", &[("at", &at)])
+    }
+
+    /// Whether the next start gets it.
+    pub fn take(&self) -> bool {
+        let wanted = hp_store::want_back(&self.data, &self.copy.name);
+        wanted
+            .inspect_err(|error| tracing::error!(%error, "a copy of the database is not taken"))
+            .is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nobody can open the settings to choose a copy when the program does not start.
+    #[tokio::test]
+    async fn a_broken_database_comes_back_from_its_copy() {
+        use std::sync::Arc;
+
+        use hp_domain::SystemClock;
+        use hp_domain::backup::CopyKind;
+        use hp_domain::profile::{GroupName, LabelColor};
+        use hp_store::Store;
+
+        let folder = tempfile::tempdir().unwrap();
+        let data = folder.path();
+        let open = || Store::open(data, Arc::new(SystemClock));
+        let store = open().await.unwrap();
+        let name = GroupName::new("Kept").unwrap();
+        store.groups().create(name, LabelColor::Blue).await.unwrap();
+        store.back_up(data, CopyKind::Daily).await.unwrap();
+        store.close().await.unwrap();
+        std::fs::write(hp_store::database_path(data), "no database at all").unwrap();
+        let broken = StartError::Database {
+            data: data.to_path_buf(),
+            logs: data.to_path_buf(),
+            source: Box::new(open().await.unwrap_err()),
+        };
+        let remedy = broken.remedy().unwrap();
+        assert!(!remedy.offer(Locale::Ru).contains("%{"));
+        assert!(remedy.take());
+        let store = open().await.unwrap();
+        assert_eq!(
+            store.groups().list().await.unwrap()[0].name.as_str(),
+            "Kept"
+        );
+        // What was broken is still there for whoever can read it.
+        let aside = std::fs::read_dir(data.join("backups").join("pre-restore")).unwrap();
+        assert_eq!(aside.count(), 1);
+        assert!(database(StoreError::WriterGone).remedy().is_none());
+    }
 
     fn database(source: StoreError) -> StartError {
         StartError::Database {

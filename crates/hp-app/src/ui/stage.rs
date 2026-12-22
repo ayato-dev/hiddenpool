@@ -6,16 +6,21 @@ use std::path::Path;
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{App, Context, Keystroke, Task, Window, px, size};
 use hp_domain::ProfileId;
+use hp_domain::command::transfer::{FileContents, FileProfile};
 use hp_domain::identity::{ComputerChange, ScreenSize};
+use hp_domain::profile::ProfileCard;
 use hp_domain::session::LaunchProblem;
 use hp_domain::settings::{Language, Theme};
+use hp_domain::update::{Release, UpdateState};
 
 use super::extensions::ExtensionsScreen;
 use super::proxies::ProxiesScreen;
 use super::section::Section;
 use super::settings_screen::{Part, show_part};
 use super::shell::Shell;
-use super::{StartupNotes, Ui, UiError, close_question, i18n, palette, shortcuts, window};
+use super::{
+    StartupNotes, Ui, UiError, close_question, i18n, palette, shortcuts, transfer, window,
+};
 
 /// Something worth a picture.
 #[derive(Debug, Clone, Copy)]
@@ -68,6 +73,13 @@ pub enum Scene {
     AgentAsksMore,
     AgentsJournal,
     ProfilesHeld,
+    ExportQuestion,
+    ImportList,
+    ImportLocked,
+    FileAtWork,
+    CookiesLoad,
+    UpdateThere,
+    CopiesList,
     Settings(Part),
     Palette,
     Shortcuts,
@@ -127,6 +139,13 @@ impl Scene {
             Self::AgentAsksMore,
             Self::AgentsJournal,
             Self::ProfilesHeld,
+            Self::ExportQuestion,
+            Self::ImportList,
+            Self::ImportLocked,
+            Self::FileAtWork,
+            Self::CookiesLoad,
+            Self::UpdateThere,
+            Self::CopiesList,
             Self::Palette,
             Self::Shortcuts,
             Self::CloseQuestion,
@@ -347,6 +366,23 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
             set_dense(true, cx);
         }
+        Scene::ExportQuestion
+        | Scene::ImportList
+        | Scene::ImportLocked
+        | Scene::FileAtWork
+        | Scene::CookiesLoad => files(scene, window, cx),
+        Scene::UpdateThere => {
+            let release = Release {
+                version: "0.2.0".to_owned(),
+                notes: "https://example.test".to_owned(),
+                size: 1,
+            };
+            let updates = Ui::global(cx).updates.clone();
+            updates.update(cx, |updates, cx| {
+                updates.pretend(UpdateState::Available { release }, cx);
+            });
+        }
+        Scene::CopiesList => super::copies::pretend(window, cx),
         Scene::ProfileCreate => press(&["ctrl-n"], window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
         Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
@@ -392,6 +428,48 @@ fn agents(scene: Scene, window: &mut Window, cx: &mut App) {
             Scene::AgentAdd => screen.show_add(cx),
             _ => screen.pretend_journal(cx),
         });
+    }
+}
+
+/// Profiles on their way into a file and out of it.
+fn files(scene: Scene, window: &mut Window, cx: &mut App) {
+    let lists = Ui::global(cx).profiles.read(cx).lists();
+    let ids: Vec<ProfileId> = lists.profiles.iter().take(3).map(|card| card.id).collect();
+    match scene {
+        Scene::ExportQuestion => transfer::ask_to_export(ids, window, cx),
+        Scene::ImportLocked => transfer::pretend_import(None, window, cx),
+        Scene::ImportList => {
+            let profile = |(ix, card): (usize, &ProfileCard)| FileProfile {
+                id: card.id,
+                name: card.name.clone(),
+                engine: (ix != 2).then(|| card.engine.clone()),
+                has_data: true,
+                is_here: ix == 1,
+            };
+            let contents = FileContents {
+                is_locked: false,
+                made_at: 0,
+                profiles: lists
+                    .profiles
+                    .iter()
+                    .take(5)
+                    .enumerate()
+                    .map(profile)
+                    .collect(),
+                new_routes: 3,
+                new_extensions: vec!["uBlock Origin".to_owned()],
+            };
+            transfer::pretend_import(Some(contents), window, cx);
+        }
+        Scene::CookiesLoad => {
+            if let Some(id) = ids.first() {
+                super::cookies::pretend(*id, window, cx);
+            }
+        }
+        _ => {
+            let transfer = Ui::global(cx).transfer.clone();
+            transfer.update(cx, |transfer, cx| transfer.pretend(true, cx));
+        }
     }
 }
 
@@ -450,6 +528,10 @@ pub fn clear(cx: &mut App) {
     extensions.update(cx, super::extensions::ExtensionsStore::refresh);
     let agents = Ui::global(cx).agents.clone();
     agents.update(cx, super::agents::AgentsStore::refresh);
+    let transfer = Ui::global(cx).transfer.clone();
+    transfer.update(cx, |transfer, cx| transfer.pretend(false, cx));
+    let updates = Ui::global(cx).updates.clone();
+    updates.update(cx, super::updates::UpdatesStore::refresh);
     set_notes(StartupNotes::default(), cx);
     set_fingerprint_open(false, cx);
     set_dense(false, cx);

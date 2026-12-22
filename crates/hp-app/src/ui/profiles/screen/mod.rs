@@ -10,9 +10,10 @@ use std::time::Duration;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle, ScrollStrategy,
-    SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
+    ScrollStrategy, SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
+    div, px,
 };
 use hp_domain::command::profiles::{
     ProfileBulkUpdate, ProfileClone, ProfileDataSize, ProfilePurge, ProfileRestore, ProfileRevert,
@@ -35,11 +36,13 @@ use super::rows::{Names, Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::view;
 use super::{entries, fingerprint, gate, password, send};
-use crate::ui::actions::{NewProfile, PROFILES, UndoChange};
+use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
 use crate::ui::confirm::{self, Question};
+use crate::ui::cookies;
 use crate::ui::extensions;
 use crate::ui::proxies::pick;
 use crate::ui::selection::{Selection, Step};
+use crate::ui::transfer;
 use crate::ui::{Ui, i18n, window};
 
 /// The search waits this long for the next letter.
@@ -61,6 +64,8 @@ pub enum Work {
     GiveProxy,
     Extensions,
     Password(password::Work),
+    Cookies(cookies::Work),
+    Export,
     Trash,
     Restore,
     Purge,
@@ -408,6 +413,8 @@ impl ProfilesScreen {
             Work::GiveProxy => self.give_proxy(ids, window, cx),
             Work::Extensions => extensions::for_profiles(ids, window, cx),
             Work::Password(work) => password::run(work, ids, window, cx),
+            Work::Cookies(work) => cookies::run(work, first, window, cx),
+            Work::Export => transfer::ask_to_export(ids, window, cx),
             Work::Trash => self.trash(ids, window, cx),
             Work::Restore => {
                 self.selection.clear();
@@ -717,6 +724,13 @@ impl Render for ProfilesScreen {
                 this.show_create(window, cx);
             }))
             .on_action(cx.listener(|this, _: &UndoChange, _, cx| this.take_back(cx)))
+            .on_action(|_: &OpenFile, window, cx| transfer::choose_file(window, cx))
+            .on_drop(|files: &ExternalPaths, window, cx| {
+                let ours = files.paths().iter().find(|path| transfer::is_ours(path));
+                if let Some(path) = ours {
+                    transfer::open_file(path.clone(), window, cx);
+                }
+            })
             .relative()
             .flex()
             .flex_1()

@@ -4,10 +4,9 @@
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::seals::{
@@ -20,12 +19,11 @@ use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog;
-use hp_ui::components::form::{FormRow, TextField};
-use hp_ui::components::icon_cell::IconCell;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::{entries, gate, send};
+use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::{Ui, i18n, window};
 
 /// What to do with the passwords of profiles.
@@ -111,6 +109,15 @@ impl Purpose {
         }
     }
 
+    /// The names of its fields, from the first to the last.
+    fn fields(&self) -> &'static [&'static str] {
+        match self {
+            Self::Unlock { .. } | Self::Take => &["password.password"],
+            Self::Give | Self::New(_) => &["password.password", "password.again"],
+            Self::Change => &["password.old", "password.new", "password.again"],
+        }
+    }
+
     fn asks_for_old(&self) -> bool {
         matches!(self, Self::Unlock { .. } | Self::Change | Self::Take)
     }
@@ -128,14 +135,11 @@ impl Purpose {
 struct Form {
     purpose: Purpose,
     ids: Vec<ProfileId>,
-    old: Entity<InputState>,
-    new: Entity<InputState>,
-    again: Entity<InputState>,
-    is_shown: bool,
+    fields: Entity<PasswordFields>,
     understands: bool,
     is_busy: bool,
     problem: Option<SharedString>,
-    _subscriptions: Vec<Subscription>,
+    _subscription: Subscription,
 }
 
 fn open(purpose: Purpose, ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
@@ -143,14 +147,14 @@ fn open(purpose: Purpose, ids: Vec<ProfileId>, window: &mut Window, cx: &mut App
         return;
     }
     let form = cx.new(|cx| Form::new(purpose, ids, window, cx));
-    let first = form.read(cx).fields()[0].clone();
+    let fields = form.read(cx).fields.clone();
     let shown = form.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = shown.read(cx).title(cx);
         dialog::titled(dialog, title, metrics::DIALOG, cx).child(shown.clone())
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
-    first.update(cx, |field, cx| field.focus(window, cx));
+    fields.update(cx, |fields, cx| fields.focus(0, window, cx));
 }
 
 impl Form {
@@ -160,44 +164,27 @@ impl Form {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut field = || cx.new(|cx| InputState::new(window, cx).masked(true));
-        let (old, new, again) = (field(), field(), field());
-        let subscriptions = [&old, &new, &again].map(|field| {
-            cx.subscribe_in(
-                field,
-                window,
-                |this, field, event, window, cx| match event {
-                    InputEvent::Change if this.problem.is_some() => {
-                        // What is being corrected needs no blame.
-                        this.problem = None;
-                        cx.notify();
-                    }
-                    InputEvent::PressEnter { .. } => this.go_on(field, window, cx),
-                    _ => {}
-                },
-            )
+        let fields = cx.new(|cx| PasswordFields::new(purpose.fields(), window, cx));
+        let subscription = cx.subscribe_in(&fields, window, |this, _, event, window, cx| {
+            match event {
+                PasswordEvent::Changed if this.problem.is_some() => {
+                    // What is being corrected needs no blame.
+                    this.problem = None;
+                    cx.notify();
+                }
+                PasswordEvent::Changed => {}
+                PasswordEvent::Done => this.submit(window, cx),
+            }
         });
         Self {
             purpose,
             ids,
-            old,
-            new,
-            again,
-            is_shown: false,
+            fields,
             understands: false,
             is_busy: false,
             problem: None,
-            _subscriptions: subscriptions.into(),
+            _subscription: subscription,
         }
-    }
-
-    /// In the order they stand in.
-    fn fields(&self) -> Vec<Entity<InputState>> {
-        let old = self.purpose.asks_for_old().then_some(&self.old);
-        let new = self.purpose.asks_for_new();
-        let new = new.then_some([&self.new, &self.again]);
-        let fields = old.into_iter().chain(new.into_iter().flatten());
-        fields.cloned().collect()
     }
 
     fn title(&self, cx: &App) -> SharedString {
@@ -214,30 +201,19 @@ impl Form {
         }
     }
 
-    /// `Enter` leads from field to field, and from the last one to the answer.
-    fn go_on(&mut self, field: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
-        let fields = self.fields();
-        let at = fields.iter().position(|other| other == field);
-        match at.and_then(|at| fields.get(at + 1)) {
-            Some(next) => next.update(cx, |next, cx| next.focus(window, cx)),
-            None => self.submit(window, cx),
-        }
-    }
-
-    fn password(field: &Entity<InputState>, cx: &App) -> Password {
-        Password::new(field.read(cx).value().to_string())
-    }
-
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy {
             return;
         }
-        let read = |field: &Entity<InputState>| Self::password(field, cx);
-        let (old, new, again) = (read(&self.old), read(&self.new), read(&self.again));
-        let is_empty = self.fields().iter().any(|field| read(field).is_empty());
+        let fields = self.fields.read(cx);
+        let is_empty = fields.is_any_empty(cx);
+        // The old one comes first, where there is one, and the new one twice after it.
+        let of_new = usize::from(self.purpose.asks_for_old());
+        let (old, new) = (fields.read(0, cx), fields.read(of_new, cx));
+        let again = fields.read(of_new + 1, cx);
         let problem = if is_empty {
             Some("password.empty")
-        } else if new != again {
+        } else if self.purpose.asks_for_new() && new != again {
             Some("password.differ")
         } else if self.purpose.warns() && !self.understands {
             Some("password.must_understand")
@@ -334,9 +310,9 @@ impl Form {
                 } else {
                     i18n::text_counted("password.others", self.ids.len(), cx)
                 });
-                self.old.update(cx, |old, cx| {
-                    old.set_value("", window, cx);
-                    old.focus(window, cx);
+                self.fields.update(cx, |fields, cx| {
+                    fields.clear(0, window, cx);
+                    fields.focus(0, window, cx);
                 });
             }
             Purpose::New(ready) => {
@@ -345,51 +321,6 @@ impl Form {
             }
             Purpose::Give | Purpose::Change | Purpose::Take => window.close_dialog(cx),
         }
-    }
-
-    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.is_shown = !self.is_shown;
-        let is_masked = !self.is_shown;
-        for field in [&self.old, &self.new, &self.again] {
-            field.update(cx, |field, cx| field.set_masked(is_masked, window, cx));
-        }
-        cx.notify();
-    }
-
-    fn row(&self, ix: usize, field: &Entity<InputState>, cx: &mut Context<Self>) -> AnyElement {
-        let key = if *field == self.again {
-            "password.again"
-        } else if *field == self.old && self.purpose.asks_for_new() {
-            "password.old"
-        } else if *field == self.new && self.purpose.asks_for_old() {
-            "password.new"
-        } else {
-            "password.password"
-        };
-        let name = i18n::text(key, cx);
-        let this = cx.entity();
-        let label = if self.is_shown {
-            "password.hide"
-        } else {
-            "password.show"
-        };
-        // One eye is enough for all of the fields.
-        let eye = (ix == 0).then(|| {
-            let icon = if self.is_shown {
-                Icon::EyeClosed
-            } else {
-                Icon::Eye
-            };
-            let label = i18n::text(label, cx);
-            IconCell::new("password-eye", icon, label, move |window, cx| {
-                this.update(cx, |this, cx| this.show(window, cx));
-            })
-            .large()
-        });
-        FormRow::new(name.clone())
-            .child(TextField::new(field, name))
-            .children(eye)
-            .into_any_element()
     }
 
     fn understand(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -412,23 +343,12 @@ impl Form {
 }
 
 impl Render for Form {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let this = cx.entity();
         let key = self.purpose.key();
         let about = (key != "unlock").then(|| i18n::text(&format!("password.{key}.about"), cx));
-        let fields = self.fields();
-        let rows: Vec<_> = fields
-            .iter()
-            .enumerate()
-            .map(|(ix, field)| self.row(ix, field, cx))
-            .collect();
         let understand = self.purpose.warns().then(|| self.understand(cx));
-        let is_typing = fields
-            .iter()
-            .any(|field| field.focus_handle(cx).is_focused(window));
-        let caps = is_typing && window.capslock().on;
-        let hint = caps.then(|| i18n::text("password.caps_lock", cx));
         let label = if self.is_busy {
             i18n::text("password.busy", cx)
         } else {
@@ -444,9 +364,8 @@ impl Render for Form {
         };
         div()
             .children(about.map(|text| line(text, t.text.secondary).pt(px(0.)).pb(px(20.))))
-            .child(div().border_t_1().border_color(t.line.cell).children(rows))
+            .child(self.fields.clone())
             .children(understand)
-            .children(hint.map(|text| line(text, t.text.secondary)))
             .children(self.problem.clone().map(|text| line(text, t.signal.fg)))
             .child(
                 div()

@@ -80,10 +80,11 @@ pub enum Link {
 }
 
 macro_rules! either {
+    // In a box: these are at the bottom of everything, and what waits for them stays small.
     ($link:expr, $page:ident => $work:expr) => {
         match $link {
-            Link::Cdp($page) => $work.await,
-            Link::Juggler($page) => $work.await,
+            Link::Cdp($page) => Box::pin($work).await,
+            Link::Juggler($page) => Box::pin($work).await,
         }
     };
 }

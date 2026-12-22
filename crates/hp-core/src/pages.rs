@@ -288,6 +288,16 @@ impl Pages {
         Ok(tab)
     }
 
+    /// Which site the worker is about to touch, as far as that is known without asking.
+    pub fn site(&self, worker: &Worker, wanted: Option<TabId>) -> Option<String> {
+        let wanted = wanted.or_else(|| lock(&self.current).get(&worker.key).copied());
+        let tab = match wanted {
+            Some(wanted) => self.driver.tab(wanted),
+            None => self.driver.tabs().into_iter().next(),
+        };
+        tab.map(|tab| site(&tab.address()))
+    }
+
     fn use_tab(&self, worker: &Worker, tab: TabId) {
         lock(&self.current).insert(worker.key.clone(), tab);
     }
@@ -605,6 +615,13 @@ fn address(wanted: &str) -> Result<String, PagesError> {
         return Err(PagesError::Address);
     }
     Ok(parsed.into())
+}
+
+/// `https://shop.example`: who, but not what.
+pub fn site(address: &str) -> String {
+    let host = address.find("://").map_or(0, |scheme| scheme + 3);
+    let end = address[host..].find(['/', '?', '#']);
+    end.map_or(address, |end| &address[..host + end]).to_owned()
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {

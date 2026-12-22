@@ -53,6 +53,8 @@ pub enum CoreError {
     Query(#[from] QueryError),
     #[error(transparent)]
     Packages(#[from] PackagesError),
+    #[error("Windows gives no random numbers")]
+    NoRandomness,
     #[error("the browser of a profile is open")]
     ProfileRunning,
     #[error("profiles are pinned to this version of the browser")]

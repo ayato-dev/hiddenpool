@@ -14,7 +14,7 @@ mod store;
 mod tests;
 mod view;
 
-use gpui_kit::{App, Hsla, SharedString, Window};
+use gpui_kit::{App, Hsla, SharedString};
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard};
 use hp_domain::text::TextProblem;
 use hp_ui::theme::Labels;
@@ -29,7 +29,7 @@ pub use screen::ask_to_purge;
 pub use store::ProfilesStore;
 
 #[cfg(feature = "test-support")]
-pub fn edit_groups(window: &mut Window, cx: &mut App) {
+pub fn edit_groups(window: &mut gpui_kit::Window, cx: &mut App) {
     labels::open(labels::List::Groups, window, cx);
 }
 

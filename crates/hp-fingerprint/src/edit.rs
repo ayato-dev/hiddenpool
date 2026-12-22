@@ -1,0 +1,390 @@
+//! Changing a fingerprint by hand (04 §10.2), and what no longer fits after the computer has
+//! changed (04 §4.3). Only values that ordinary computers have and this one can carry are
+//! offered, so nobody has to know the rules between them.
+
+use hp_domain::identity::{
+    Choices, Computer, ComputerChange, EditProblem, Geo, Geolocation, Identity, IdentityEdit,
+    Machine, Os, OsFamily, ScreenSize, WebRtc,
+};
+use icu_locale::LanguageIdentifier;
+use tzf_rs::DefaultFinder;
+
+use crate::{COMMON_CORES, languages, stock_fonts};
+
+/// Screens people have, in CSS pixels, the largest last.
+const SCREENS: [(u32, u32); 14] = [
+    (1280, 720),
+    (1280, 800),
+    (1366, 768),
+    (1440, 900),
+    (1536, 864),
+    (1600, 900),
+    (1680, 1050),
+    (1920, 1080),
+    (1920, 1200),
+    (2048, 1152),
+    (2560, 1080),
+    (2560, 1440),
+    (3440, 1440),
+    (3840, 2160),
+];
+/// What Chromium tells of the memory, in gigabytes. More is told as the last one.
+const MEMORY: [u16; 3] = [2, 4, 8];
+/// The languages browsers are used in most, by what a site sees.
+const LANGUAGES: [&str; 62] = [
+    "ar-AE", "ar-EG", "ar-SA", "az-AZ", "be-BY", "bg-BG", "ca-ES", "cs-CZ", "da-DK", "de-AT",
+    "de-CH", "de-DE", "el-GR", "en-AU", "en-CA", "en-GB", "en-IE", "en-IN", "en-US", "es-AR",
+    "es-CL", "es-CO", "es-ES", "es-MX", "et-EE", "fa-IR", "fi-FI", "fr-BE", "fr-CA", "fr-CH",
+    "fr-FR", "he-IL", "hi-IN", "hr-HR", "hu-HU", "hy-AM", "id-ID", "it-IT", "ja-JP", "ka-GE",
+    "kk-KZ", "ko-KR", "lt-LT", "lv-LV", "ms-MY", "nb-NO", "nl-BE", "nl-NL", "pl-PL", "pt-BR",
+    "pt-PT", "ro-RO", "ru-RU", "sk-SK", "sr-RS", "sv-SE", "th-TH", "tr-TR", "uk-UA", "vi-VN",
+    "zh-CN", "zh-TW",
+];
+
+/// What the fingerprint may be changed to on this computer.
+#[must_use]
+pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
+    let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
+    let fits = |screen: &ScreenSize| {
+        monitor.is_none_or(|real| screen.width <= real.width && screen.height <= real.height)
+    };
+    let known = SCREENS.map(|(width, height)| ScreenSize { width, height });
+    let mut screens: Vec<ScreenSize> = known.into_iter().filter(fits).collect();
+    screens.extend(monitor.filter(|real| !screens.contains(real)));
+    let cores = COMMON_CORES
+        .into_iter()
+        .filter(|cores| *cores <= computer.cores);
+    let memory = match identity.machine {
+        // Firefox does not tell it.
+        Machine::Camoucat { .. } => Vec::new(),
+        Machine::AliasMode { .. } => {
+            let real = computer.memory_gb;
+            let fits = |memory: &u16| real.is_none_or(|real| *memory <= real);
+            MEMORY.into_iter().filter(fits).collect()
+        }
+    };
+    let mut time_zones: Vec<String> = DefaultFinder::new()
+        .timezonenames()
+        .into_iter()
+        .filter(|name| !name.starts_with("Etc/"))
+        .map(str::to_owned)
+        .collect();
+    time_zones.sort_unstable();
+    time_zones.dedup();
+    Choices {
+        screens,
+        cores: cores.collect(),
+        memory,
+        languages: LANGUAGES.map(str::to_owned).to_vec(),
+        time_zones,
+    }
+}
+
+/// The identity with the changes, if they fit this computer and each other.
+pub fn edited(
+    identity: &Identity,
+    edit: &IdentityEdit,
+    computer: &Computer,
+) -> Result<Identity, EditProblem> {
+    let choices = choices(identity, computer);
+    let mut new = identity.clone();
+    if let Some(screen) = edit.screen {
+        if !choices.screens.contains(&screen) {
+            return Err(EditProblem::Screen);
+        }
+        new.screen = Some(screen);
+    }
+    if let Some(wanted) = edit.cores {
+        if wanted != 0 && !choices.cores.contains(&wanted) {
+            return Err(EditProblem::Cores);
+        }
+        match &mut new.machine {
+            Machine::Camoucat { cores, .. } if wanted != 0 => *cores = wanted,
+            // It has nothing that would draw them instead.
+            Machine::Camoucat { .. } => return Err(EditProblem::Cores),
+            Machine::AliasMode { cores, .. } => *cores = (wanted != 0).then_some(wanted),
+        }
+    }
+    if let Some(wanted) = edit.memory {
+        let Machine::AliasMode { memory, .. } = &mut new.machine else {
+            return Err(EditProblem::Memory);
+        };
+        if wanted != 0 && !choices.memory.contains(&wanted) {
+            return Err(EditProblem::Memory);
+        }
+        *memory = (wanted != 0).then_some(wanted);
+    }
+    if let Some(webrtc) = edit.webrtc {
+        if webrtc == WebRtc::Off && matches!(new.machine, Machine::AliasMode { .. }) {
+            return Err(EditProblem::WebRtc);
+        }
+        new.webrtc = webrtc;
+    }
+    edit_place(&mut new, edit, &choices, computer)?;
+    Ok(new)
+}
+
+fn edit_place(
+    new: &mut Identity,
+    edit: &IdentityEdit,
+    choices: &Choices,
+    computer: &Computer,
+) -> Result<(), EditProblem> {
+    if edit.language.is_some() || edit.time_zone.is_some() {
+        new.has_own_place = true;
+    }
+    // The next start fits it to the place of the proxy again.
+    if let Some(own) = edit.has_own_place {
+        new.has_own_place = own;
+    }
+    if edit.language.is_none() && edit.time_zone.is_none() && edit.geolocation.is_none() {
+        return Ok(());
+    }
+    let mut geo = match new.geo.take() {
+        Some(geo) => geo,
+        None => Geo {
+            languages: languages(computer.language.as_deref().unwrap_or("en-US"), &new.seed),
+            time_zone: computer
+                .time_zone
+                .clone()
+                .unwrap_or_else(|| "UTC".to_owned()),
+            geolocation: Geolocation::default(),
+        },
+    };
+    if let Some(language) = &edit.language {
+        // Any language may be written, not only those in the list.
+        let known = language.parse::<LanguageIdentifier>();
+        if language.len() > 20 || known.map_or(true, |id| id.language.is_unknown()) {
+            return Err(EditProblem::Language);
+        }
+        geo.languages = languages(language, &new.seed);
+    }
+    if let Some(zone) = &edit.time_zone {
+        if !choices.time_zones.contains(zone) {
+            return Err(EditProblem::TimeZone);
+        }
+        geo.time_zone.clone_from(zone);
+    }
+    if let Some(geolocation) = edit.geolocation {
+        geo.geolocation = geolocation;
+    }
+    new.geo = Some(geo);
+    Ok(())
+}
+
+/// What the fingerprint promises and this computer does not have any more.
+#[must_use]
+pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange> {
+    let mut changes = Vec::new();
+    let cores = match identity.machine {
+        Machine::Camoucat { cores, .. } => Some(cores),
+        Machine::AliasMode { cores, .. } => cores,
+    };
+    // Sites measure how many of them really work.
+    if let Some(own) = cores.filter(|own| *own > computer.cores) {
+        let real = computer.cores;
+        changes.push(ComputerChange::Cores { own, real });
+    }
+    let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
+    if let (Some(own), Some(real)) = (identity.screen, monitor)
+        && (own.width > real.width || own.height > real.height)
+    {
+        changes.push(ComputerChange::Screen { own, real });
+    }
+    let is_known = |os: &Os| os.family == OsFamily::Windows && !os.version.is_empty();
+    if identity.os != computer.os && is_known(&computer.os) {
+        changes.push(ComputerChange::System {
+            own: identity.os.clone(),
+            real: computer.os.clone(),
+        });
+    }
+    changes
+}
+
+/// The same fingerprint within what this computer has.
+#[must_use]
+pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
+    let mut new = identity.clone();
+    for change in outgrown(identity, computer) {
+        match change {
+            ComputerChange::Cores { real, .. } => {
+                let fitting = COMMON_CORES.into_iter().rev().find(|cores| *cores <= real);
+                let fitting = fitting.unwrap_or(real);
+                match &mut new.machine {
+                    Machine::Camoucat { cores, .. } => *cores = fitting,
+                    Machine::AliasMode { cores, .. } => *cores = Some(fitting),
+                }
+            }
+            ComputerChange::Screen { real, .. } => new.screen = Some(real),
+            ComputerChange::System { real, .. } => {
+                // Another version of Windows comes with other fonts.
+                if let Machine::Camoucat { fonts, .. } = &mut new.machine {
+                    *fonts = stock_fonts(&real, &computer.fonts);
+                }
+                new.os = real;
+            }
+        }
+    }
+    new
+}
+
+#[cfg(test)]
+mod tests {
+    use hp_domain::identity::{IdentitySeed, Monitor};
+    use hp_domain::profile::EngineId;
+
+    use super::*;
+
+    fn computer(cores: u16, width: u32, height: u32) -> Computer {
+        Computer {
+            os: Os {
+                family: OsFamily::Windows,
+                version: "11".into(),
+            },
+            cores,
+            memory_gb: Some(16),
+            monitor: Some(Monitor {
+                width,
+                height,
+                scale_percent: 100,
+            }),
+            fonts: ["Arial", "Segoe UI"].map(String::from).into(),
+            language: Some("de-DE".into()),
+            time_zone: Some("Europe/Berlin".into()),
+        }
+    }
+
+    fn identity(engine: &EngineId, computer: &Computer) -> Identity {
+        crate::generate(engine, computer, IdentitySeed::from_bytes([7; 16]), 0)
+    }
+
+    #[test]
+    fn only_what_fits_the_computer_is_offered_and_taken() {
+        let computer = computer(12, 1920, 1080);
+        let alias = identity(&EngineId::ALIASMODE, &computer);
+        let offered = choices(&alias, &computer);
+        assert_eq!(offered.cores, [4, 6, 8, 12]);
+        assert_eq!(offered.memory, [2, 4, 8]);
+        assert!(offered.time_zones.iter().any(|zone| zone == "Asia/Tokyo"));
+        let largest = offered.screens.last().unwrap();
+        assert_eq!((largest.width, largest.height), (1920, 1080));
+
+        let edit = IdentityEdit {
+            cores: Some(8),
+            memory: Some(4),
+            screen: Some(ScreenSize {
+                width: 1366,
+                height: 768,
+            }),
+            ..IdentityEdit::default()
+        };
+        let new = edited(&alias, &edit, &computer).unwrap();
+        let machine = Machine::AliasMode {
+            cores: Some(8),
+            memory: Some(4),
+        };
+        assert_eq!((new.machine, new.screen), (machine, edit.screen));
+        assert_eq!((new.seed, new.geo), (alias.seed, alias.geo.clone()));
+
+        let bad = |edit: IdentityEdit| edited(&alias, &edit, &computer).unwrap_err();
+        let nothing = IdentityEdit::default;
+        assert_eq!(
+            bad(IdentityEdit {
+                cores: Some(16),
+                ..nothing()
+            }),
+            EditProblem::Cores
+        );
+        assert_eq!(
+            bad(IdentityEdit {
+                memory: Some(3),
+                ..nothing()
+            }),
+            EditProblem::Memory
+        );
+        let screen = Some(ScreenSize {
+            width: 2560,
+            height: 1440,
+        });
+        assert_eq!(
+            bad(IdentityEdit {
+                screen,
+                ..nothing()
+            }),
+            EditProblem::Screen
+        );
+        let webrtc = Some(WebRtc::Off);
+        assert_eq!(
+            bad(IdentityEdit {
+                webrtc,
+                ..nothing()
+            }),
+            EditProblem::WebRtc
+        );
+        for language in ["", "x", "klingon!", "de-DE; rm"] {
+            let language = Some(language.to_owned());
+            assert_eq!(
+                bad(IdentityEdit {
+                    language,
+                    ..nothing()
+                }),
+                EditProblem::Language
+            );
+        }
+        let time_zone = Some("Mars/Olympus".to_owned());
+        assert_eq!(
+            bad(IdentityEdit {
+                time_zone,
+                ..nothing()
+            }),
+            EditProblem::TimeZone
+        );
+    }
+
+    #[test]
+    fn a_place_of_the_person_stays_until_it_is_given_back() {
+        let computer = computer(12, 1920, 1080);
+        let first = identity(&EngineId::CAMOUCAT, &computer);
+        let edit = IdentityEdit {
+            language: Some("fr-FR".into()),
+            geolocation: Some(Geolocation::Exit),
+            ..IdentityEdit::default()
+        };
+        let own = edited(&first, &edit, &computer).unwrap();
+        let geo = own.geo.as_ref().unwrap();
+        assert_eq!(
+            (geo.languages[0].as_str(), geo.time_zone.as_str()),
+            ("fr-FR", "Europe/Berlin")
+        );
+        assert_eq!(geo.geolocation, Geolocation::Exit);
+        assert!(own.has_own_place);
+        let back = IdentityEdit {
+            has_own_place: Some(false),
+            ..IdentityEdit::default()
+        };
+        assert!(!edited(&own, &back, &computer).unwrap().has_own_place);
+    }
+
+    #[test]
+    fn a_smaller_computer_is_noticed_and_fitted() {
+        let large = computer(24, 2560, 1440);
+        let edit = IdentityEdit {
+            cores: Some(24),
+            ..IdentityEdit::default()
+        };
+        let promised = edited(&identity(&EngineId::CAMOUCAT, &large), &edit, &large).unwrap();
+        assert_eq!(outgrown(&promised, &large), []);
+
+        let mut small = computer(10, 1920, 1080);
+        small.os.version = "10".into();
+        let changes = outgrown(&promised, &small);
+        assert_eq!(changes.len(), 3);
+        assert!(changes.contains(&ComputerChange::Cores { own: 24, real: 10 }));
+        let fitted = grown_into(&promised, &small);
+        assert_eq!(outgrown(&fitted, &small), []);
+        assert!(matches!(fitted.machine, Machine::Camoucat { cores: 8, .. }));
+        assert_eq!(fitted.seed, promised.seed);
+        // More than was promised is no news.
+        assert_eq!(outgrown(&fitted, &computer(32, 3840, 2160)).len(), 1);
+    }
+}

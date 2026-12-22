@@ -39,6 +39,34 @@ impl DatagramCheck {
     }
 }
 
+/// A place on the map, in millionths of a degree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
+    pub latitude: i32,
+    pub longitude: i32,
+}
+
+impl Point {
+    #[must_use]
+    pub fn from_degrees(latitude: f64, longitude: f64) -> Self {
+        #[allow(clippy::cast_possible_truncation, reason = "at most 180 million")]
+        let millionths = |degrees: f64| (degrees * 1e6).round() as i32;
+        Self {
+            latitude: millionths(latitude.clamp(-90., 90.)),
+            longitude: millionths(longitude.clamp(-180., 180.)),
+        }
+    }
+
+    /// Latitude and longitude.
+    #[must_use]
+    pub fn degrees(self) -> (f64, f64) {
+        (
+            f64::from(self.latitude) / 1e6,
+            f64::from(self.longitude) / 1e6,
+        )
+    }
+}
+
 /// Where the exit is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
@@ -49,6 +77,9 @@ pub struct Place {
     /// An IANA name such as `Europe/Berlin`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
+    /// About where it is: the middle of the city.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<Point>,
     /// Who the address belongs to, such as `Deutsche Telekom AG`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
@@ -112,6 +143,7 @@ mod tests {
                 country: "DE".to_owned(),
                 city: None,
                 time_zone: Some("Europe/Berlin".to_owned()),
+                point: None,
                 network: None,
             }),
         };

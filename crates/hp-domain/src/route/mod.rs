@@ -19,7 +19,7 @@ use crate::profile::{EngineId, RouteName};
 use crate::secret::Secret;
 use crate::text::text_key;
 
-pub use check::{CheckReport, DatagramCheck, Exit, Place};
+pub use check::{CheckReport, DatagramCheck, Exit, Place, Point};
 pub use conf::{Conf, ConfProblem, is_conf, parse_conf};
 pub use config::parse_config;
 pub use list::{Line, LineProblem, Listed, ListedProxy, link, parse_line, parse_list};

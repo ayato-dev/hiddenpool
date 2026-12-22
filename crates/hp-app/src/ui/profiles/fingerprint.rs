@@ -185,7 +185,7 @@ fn values(identity: &Identity, cx: &App) -> Vec<(SharedString, SharedString)> {
             };
             values.push((name("fonts"), fonts));
         }
-        Machine::AliasMode => {
+        Machine::AliasMode { .. } => {
             let browser = engine_name(&EngineId::ALIASMODE);
             let drawn = i18n::text_with("profiles.fingerprint.drawn", "browser", &browser, cx);
             values.push((name("cpu"), drawn.clone()));

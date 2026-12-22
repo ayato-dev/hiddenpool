@@ -275,6 +275,7 @@ fn sample_question() -> hp_domain::session::GeoQuestion {
             country: "DE".to_owned(),
             city: Some("Berlin".to_owned()),
             time_zone: Some("Europe/Berlin".to_owned()),
+            point: None,
             network: None,
         }),
         time_zone: Some(difference("America/New_York", "Europe/Berlin")),

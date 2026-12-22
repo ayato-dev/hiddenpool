@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::profiles::Changed;
 use super::{CommandMeta, Request};
 use crate::id::{HistoryId, ProfileId};
-use crate::identity::{Identity, ReplacedIdentity};
+use crate::identity::{Choices, Identity, IdentityEdit, ReplacedIdentity};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FingerprintGet {
@@ -17,6 +17,9 @@ pub struct FingerprintOutput {
     pub identity: Identity,
     /// The latest first.
     pub history: Vec<ReplacedIdentity>,
+    /// What it may be changed to on this computer.
+    #[serde(default)]
+    pub choices: Choices,
 }
 
 impl Request for FingerprintGet {
@@ -35,6 +38,20 @@ impl Request for FingerprintRegenerate {
     const NAME: &'static str = "fingerprint_regenerate";
     const META: CommandMeta = CommandMeta::immediate(false);
     type Output = Changed;
+}
+
+/// Changes the fingerprint by hand. The one before goes to the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FingerprintUpdate {
+    pub profile_id: ProfileId,
+    #[serde(flatten)]
+    pub edit: IdentityEdit,
+}
+
+impl Request for FingerprintUpdate {
+    const NAME: &'static str = "fingerprint_update";
+    const META: CommandMeta = CommandMeta::immediate(false);
+    type Output = FingerprintOutput;
 }
 
 /// Brings an identity back from the history. The present one takes its place there.

@@ -3,6 +3,7 @@
 use std::fmt::Display;
 
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
+use hp_domain::identity::EditProblem;
 use hp_domain::query::QueryError;
 use hp_domain::route::ProxyProblem;
 use hp_domain::route::tor::TorProblem;
@@ -26,6 +27,8 @@ pub enum CoreError {
     Settings(#[from] SettingsError),
     #[error(transparent)]
     Subscription(#[from] FetchProblem),
+    #[error(transparent)]
+    Fingerprint(#[from] EditProblem),
     #[error(transparent)]
     Tor(#[from] TorProblem),
     #[error(transparent)]
@@ -71,6 +74,7 @@ impl HasErrorCode for CoreError {
             | Self::Invalid { .. }
             | Self::Subscription(_)
             | Self::Tor(_)
+            | Self::Fingerprint(_)
             | Self::Packages(PackagesError::Unknown { .. }) => ErrorCode::ValidationError,
             Self::SettingsFile { source, .. }
                 if source.kind() == std::io::ErrorKind::StorageFull =>
@@ -96,6 +100,14 @@ impl HasErrorCode for CoreError {
             Self::Store(e) => e.reason(),
             Self::Invalid { reason, .. } => Some(reason),
             Self::ProgramGoesThrough => Some("program_goes_through"),
+            Self::Fingerprint(problem) => Some(match problem {
+                EditProblem::Screen => "fingerprint_screen",
+                EditProblem::Cores => "fingerprint_cores",
+                EditProblem::Memory => "fingerprint_memory",
+                EditProblem::Language => "fingerprint_language",
+                EditProblem::TimeZone => "fingerprint_time_zone",
+                EditProblem::WebRtc => "fingerprint_webrtc",
+            }),
             Self::Tor(problem) => Some(match problem {
                 TorProblem::Country => "tor_country",
                 TorProblem::Bridge => "tor_bridge",

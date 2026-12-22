@@ -45,6 +45,10 @@ name = "fake-browser"
 required-features = ["test-support"]
 
 [[test]]
+name = "fingerprints"
+required-features = ["test-support"]
+
+[[test]]
 name = "sessions"
 required-features = ["test-support"]
 

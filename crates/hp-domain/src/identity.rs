@@ -73,11 +73,28 @@ pub struct ScreenSize {
     pub height: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What a site hears when it asks where the person is. Never the real place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Geolocation {
-    /// Sites are refused without a question, so the real place is never told.
+    /// Sites are refused without a question.
+    #[default]
     Blocked,
+    /// The browser asks the person, and tells the place the profile goes online from.
+    Exit,
+}
+
+/// How sites may talk to other computers past their own server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WebRtc {
+    /// As the proxy allows: datagrams when it carries them.
+    #[default]
+    Auto,
+    /// Connections only, even when the proxy carries datagrams.
+    Connections,
+    /// Not at all. Only Camoucat can do it, and few browsers are like that.
+    Off,
 }
 
 /// What must agree with the place a profile goes online from.
@@ -99,8 +116,22 @@ pub enum Machine {
         /// The only font families pages can find. Empty for a system whose fonts are not known.
         fonts: Vec<String>,
     },
-    /// The engine derives its machine from the seed by itself.
-    AliasMode,
+    /// The engine derives its machine from the seed by itself, except for what is told here.
+    AliasMode {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cores: Option<u16>,
+        /// In gigabytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<u16>,
+    },
+}
+
+impl Machine {
+    /// Everything as the engine draws it.
+    pub const ALIASMODE: Self = Self::AliasMode {
+        cores: None,
+        memory: None,
+    };
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,7 +145,74 @@ pub struct Identity {
     pub screen: Option<ScreenSize>,
     /// `None`: the browser takes the language and the time zone of the computer.
     pub geo: Option<Geo>,
+    /// The person has chosen the language or the time zone. A start does not change them
+    /// without a question.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_own_place: bool,
+    #[serde(default)]
+    pub webrtc: WebRtc,
     pub machine: Machine,
+}
+
+/// Changes to an identity by hand; a missing one stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<ScreenSize>,
+    /// 0: as the browser decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cores: Option<u16>,
+    /// 0: as the browser decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<u16>,
+    /// The main language: `de-DE`. The rest of the list follows from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<String>,
+    /// `false`: the language and the time zone follow the proxy again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_own_place: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geolocation: Option<Geolocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webrtc: Option<WebRtc>,
+}
+
+/// What an identity may be changed to on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choices {
+    pub screens: Vec<ScreenSize>,
+    pub cores: Vec<u16>,
+    /// Empty for a browser that does not tell it.
+    pub memory: Vec<u16>,
+    pub languages: Vec<String>,
+    pub time_zones: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum EditProblem {
+    #[error("the screen does not fit the monitor")]
+    Screen,
+    #[error("this computer does not have so many cores")]
+    Cores,
+    #[error("this browser does not tell so much memory")]
+    Memory,
+    #[error("there is no such language")]
+    Language,
+    #[error("there is no such time zone")]
+    TimeZone,
+    #[error("this browser cannot switch WebRTC off")]
+    WebRtc,
+}
+
+/// What a fingerprint promises and the computer does not have any more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum ComputerChange {
+    Cores { own: u16, real: u16 },
+    Screen { own: ScreenSize, real: ScreenSize },
+    System { own: Os, real: Os },
 }
 
 /// Why an identity was replaced.
@@ -126,6 +224,10 @@ pub enum ReplaceReason {
     Restore,
     /// The languages and the time zone follow the place of the proxy.
     Fit,
+    /// Changed by hand.
+    Edit,
+    /// The computer has less than the fingerprint has promised.
+    Computer,
 }
 
 /// A replaced identity the profile can go back to.
@@ -163,6 +265,8 @@ pub struct Computer {
     pub os: Os,
     /// Logical ones.
     pub cores: u16,
+    /// In gigabytes, rounded.
+    pub memory_gb: Option<u16>,
     pub monitor: Option<Monitor>,
     /// Families by their English names.
     pub fonts: BTreeSet<String>,

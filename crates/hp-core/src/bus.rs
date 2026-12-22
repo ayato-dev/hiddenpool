@@ -47,6 +47,7 @@ use crate::routes::RoutesService;
 use crate::run_state::StateFile;
 use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
+use crate::subscriptions::SubscriptionsService;
 use crate::tools::ToolsService;
 use crate::way_out::ProgramWay;
 
@@ -202,6 +203,7 @@ pub async fn quit(bus: &dyn CommandBus, shutdown: &ShutdownSignal, caller: Calle
 
 struct Inner {
     tools: ToolsService,
+    subscriptions: SubscriptionsService,
     store: hp_store::Store,
     settings: SettingsService,
     profiles: ProfilesService,
@@ -358,7 +360,7 @@ impl Core {
         let sid = hp_platform::instance::current_user_sid()?;
         let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
         let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
-        let routes = RoutesService::new(deps.store.clone(), vault, events.clone());
+        let routes = RoutesService::new(deps.store.clone(), vault.clone(), events.clone());
         let network = NetworkService::new(
             &deps.env,
             instance,
@@ -403,6 +405,14 @@ impl Core {
                 let _ = news.send(CoreEvent::RoutesChanged);
             },
         );
+        let subscriptions = SubscriptionsService::new(
+            deps.store.clone(),
+            vault,
+            Arc::new(way_out.clone()),
+            Arc::clone(&deps.clock),
+            events.clone(),
+        );
+        subscriptions.keep_fresh();
         let places = Places::new(files, Arc::clone(&deps.clock));
         let checks = ChecksService::new(
             deps.store.clone(),
@@ -437,6 +447,7 @@ impl Core {
                 routes,
                 way_out,
                 tools,
+                subscriptions,
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -553,6 +564,7 @@ impl Core {
         let engines = &self.inner.engines;
         let sessions = &self.inner.sessions;
         let routes = &self.inner.routes;
+        let subscriptions = &self.inner.subscriptions;
         let closed = |ids: &[_]| {
             let closed = sessions.make_sure_closed(ids);
             closed.map_err(|e| command_error(&e))
@@ -713,6 +725,21 @@ impl Core {
                     })
                 };
                 self.change(before).await
+            }
+            Command::SubscriptionList(_) => answer(subscriptions.list()).await,
+            Command::SubscriptionAdd(request) => {
+                let added = self.change_routes(subscriptions.add(request)).await;
+                self.bring_programs();
+                added
+            }
+            Command::SubscriptionRefresh(request) => {
+                subscriptions.refresh(request.subscription_ids);
+                done(&Ack {})
+            }
+            Command::SubscriptionDelete(request) => {
+                let deleted = subscriptions.delete(request.subscription_id);
+                let deleted = async { deleted.await.map(|()| Ack {}) };
+                self.change_routes(deleted).await
             }
             Command::VaultReset(_) => {
                 let reset = async { routes.forget_passwords().await.map(|()| Ack {}) };

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::xray::ServerProblem;
-use super::{Cipher, Password, Protocol, Proxy, ProxyProblem, Way, xray};
+use super::{Cipher, ConfProblem, Password, Protocol, Proxy, ProxyProblem, Way, config, xray};
 use crate::host::Host;
 
 /// A proxy from a list, not saved yet.
@@ -84,6 +84,10 @@ pub enum LineProblem {
     Proxy {
         reason: ProxyProblem,
     },
+    /// The entry of a `WireGuard` or `AmneziaWG` tunnel.
+    Tunnel {
+        reason: ConfProblem,
+    },
     /// The talk with a server of Xray goes inside something this program does not know.
     Carrier {
         name: String,
@@ -125,6 +129,9 @@ pub fn parse_line(line: &str, kind: &Protocol) -> Line {
     let parsed = match line.split_once("://") {
         Some((scheme, rest)) => {
             let scheme = scheme.to_ascii_lowercase();
+            if scheme == "vpn" {
+                return config::amnezia(rest).map_or_else(Line::Bad, Line::Other);
+            }
             match xray::link::read(&scheme, rest) {
                 Some(server) => server.map(Line::Other),
                 None => from_link(&scheme, rest).map(Line::Proxy),
@@ -236,7 +243,7 @@ fn is_address(text: &str) -> bool {
     text.contains('.') && text.parse::<Host>().is_ok()
 }
 
-fn proxy(
+pub(super) fn proxy(
     address: &str,
     login: &str,
     password: &str,

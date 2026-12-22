@@ -543,7 +543,7 @@ proxies:
     form: "This does not look like a proxy."
     host: "“%{text}” does not look like an address."
     port: "The port “%{text}” does not fit, it has to be from 1 to 65535."
-    scheme: "Links of the kind %{scheme} are not supported yet."
+    scheme: "%{scheme} is not supported yet."
     cipher: "The cipher %{name} is unsafe or unknown."
     plugin: "Plugins of Shadowsocks are not supported."
     carrier: "The transport %{name} is not supported."

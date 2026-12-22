@@ -6,6 +6,7 @@ use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::query::QueryError;
 use hp_domain::route::ProxyProblem;
 use hp_domain::settings::SettingsError;
+use hp_domain::subscription::FetchProblem;
 use hp_engines::PackagesError;
 use hp_platform::PlatformError;
 use hp_store::StoreError;
@@ -22,6 +23,8 @@ pub enum CoreError {
     Platform(#[from] PlatformError),
     #[error(transparent)]
     Settings(#[from] SettingsError),
+    #[error(transparent)]
+    Subscription(#[from] FetchProblem),
     #[error(transparent)]
     Tools(#[from] hp_engines::IndexError),
     #[error("settings file {}: {source}", path.display())]
@@ -63,6 +66,7 @@ impl HasErrorCode for CoreError {
             Self::Query(_)
             | Self::Proxy(_)
             | Self::Invalid { .. }
+            | Self::Subscription(_)
             | Self::Packages(PackagesError::Unknown { .. }) => ErrorCode::ValidationError,
             Self::SettingsFile { source, .. }
                 if source.kind() == std::io::ErrorKind::StorageFull =>
@@ -88,6 +92,15 @@ impl HasErrorCode for CoreError {
             Self::Store(e) => e.reason(),
             Self::Invalid { reason, .. } => Some(reason),
             Self::ProgramGoesThrough => Some("program_goes_through"),
+            Self::Subscription(problem) => Some(match problem {
+                FetchProblem::Address => "subscription_address",
+                FetchProblem::AddressLost => "subscription_address_lost",
+                FetchProblem::Network => "subscription_network",
+                FetchProblem::Proxy => "subscription_proxy",
+                FetchProblem::Refused { .. } => "subscription_refused",
+                FetchProblem::TooLarge => "subscription_too_large",
+                FetchProblem::Nothing => "subscription_nothing",
+            }),
             Self::Packages(PackagesError::Unknown { .. }) => Some("engine_unknown"),
             Self::Proxy(problem) => Some(match problem {
                 ProxyProblem::Login => "proxy_login",

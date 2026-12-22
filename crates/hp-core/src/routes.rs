@@ -14,7 +14,7 @@ use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{
     Conf, FullWay, Line, Listed, PasswordState, Protocol, RouteCard, Way, is_conf, link,
-    parse_conf, parse_list,
+    parse_conf, parse_config, parse_list,
 };
 use hp_domain::session::LaunchProblem;
 use hp_domain::text::text_key;
@@ -126,8 +126,8 @@ impl RoutesService {
             found.take_file(text, request.name_prefix.as_ref());
         } else {
             let protocol = request.protocol.unwrap_or(Protocol::Unknown);
-            let lines: Vec<(usize, Line)> =
-                parse_list(text, &protocol).take(MAX_LINES + 1).collect();
+            let lines = parse_config(text, &protocol)
+                .unwrap_or_else(|| parse_list(text, &protocol).take(MAX_LINES + 1).collect());
             if lines.len() > MAX_LINES {
                 return Err(CoreError::Invalid {
                     field: "text",
@@ -174,7 +174,7 @@ impl RoutesService {
                 name: listed
                     .name
                     .as_deref()
-                    .and_then(short_name)
+                    .and_then(RouteName::shortened)
                     .or_else(|| names.next()),
                 way: listed.way.clone(),
                 password: listed.password.clone(),
@@ -398,14 +398,8 @@ impl Names {
             self.number += 1;
             let name = format!("{prefix} {}", self.number);
             if !self.taken.contains(&text_key(&name)) {
-                return short_name(&name);
+                return RouteName::shortened(&name);
             }
         }
     }
-}
-
-/// A link may carry any text as a name.
-fn short_name(text: &str) -> Option<RouteName> {
-    let text = text.chars().filter(|c| !c.is_control());
-    RouteName::new(&text.take(RouteName::MAX_CHARS).collect::<String>()).ok()
 }

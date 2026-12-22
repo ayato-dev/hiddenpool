@@ -3,6 +3,7 @@
 pub mod app_id;
 pub mod clock;
 pub mod command;
+pub mod engine;
 pub mod error;
 pub mod event;
 pub mod id;

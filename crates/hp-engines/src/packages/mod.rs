@@ -1,0 +1,640 @@
+//! Gets versions of the browsers onto this computer and off it (02 §5.5).
+//!
+//! What is installed is told by the receipts on the disk and what is half downloaded by the
+//! files of the downloads, so nothing has to be remembered between two runs of the program.
+
+mod download;
+mod receipt;
+mod unpack;
+
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
+use hp_domain::profile::EngineId;
+use reqwest::Client;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+
+use crate::index::{EngineIndex, IndexEntry, IndexFile};
+use receipt::Receipt;
+use unpack::Contents;
+
+/// Downloads at the same time: more would only share the line.
+const DOWNLOADS: usize = 2;
+/// Kept free on the disk after unpacking.
+const RESERVE: u64 = 1024 * 1024 * 1024;
+/// Progress is told this often.
+const TELL_EVERY: Duration = Duration::from_millis(250);
+/// An unfinished download nobody came back to.
+const FORGOTTEN: Duration = Duration::from_hours(14 * 24);
+/// An antivirus holds new files for a moment.
+const RENAME_ATTEMPTS: u32 = 10;
+const RENAME_PAUSE: Duration = Duration::from_secs(1);
+
+/// Why an installation ended before its end.
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error("stopped")]
+    Stopped,
+    #[error("no connection: {0}")]
+    Network(String),
+    #[error("the server refused with {0}")]
+    Refused(u16),
+    #[error("this is not the file of the list")]
+    WrongFile,
+    #[error("the archive is not safe: {0}")]
+    UnsafeArchive(&'static str),
+    #[error("cannot read the archive: {0}")]
+    Archive(#[from] zip::result::ZipError),
+    #[error("{needed} bytes are needed")]
+    NoSpace { needed: u64 },
+    #[error("the files are not what was installed")]
+    Damaged,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Receipt(#[from] serde_json::Error),
+    #[error("a task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
+}
+
+impl From<reqwest::Error> for Failure {
+    fn from(error: reqwest::Error) -> Self {
+        // The address is ours and is in the log already.
+        let error = error.without_url();
+        let mut text = error.to_string();
+        let mut cause = std::error::Error::source(&error);
+        while let Some(next) = cause {
+            text = format!("{text}: {next}");
+            cause = next.source();
+        }
+        Self::Network(text)
+    }
+}
+
+impl Failure {
+    /// `None` when somebody wanted it to stop.
+    fn problem(&self) -> Option<InstallProblem> {
+        Some(match self {
+            Self::Stopped => return None,
+            Self::Network(_) => InstallProblem::Network,
+            Self::Refused(_) => InstallProblem::Refused,
+            Self::WrongFile | Self::UnsafeArchive(_) | Self::Archive(_) => {
+                InstallProblem::WrongFile
+            }
+            Self::NoSpace { needed } => InstallProblem::NoSpace { needed: *needed },
+            Self::Damaged => InstallProblem::Damaged,
+            Self::Io(_) | Self::Receipt(_) | Self::Task(_) => InstallProblem::Disk,
+        })
+    }
+
+    /// What has been downloaded cannot be of use any more.
+    fn spoils_the_download(&self) -> bool {
+        matches!(
+            self,
+            Self::WrongFile | Self::UnsafeArchive(_) | Self::Archive(_)
+        )
+    }
+}
+
+/// Why a request was not taken up.
+#[derive(Debug, thiserror::Error)]
+pub enum PackagesError {
+    #[error("there is no version {version} of {engine} for this computer")]
+    Unknown { engine: EngineId, version: String },
+    #[error("{engine} {version} is not installed")]
+    NotInstalled { engine: EngineId, version: String },
+    #[error("{engine} {version} is busy")]
+    Busy { engine: EngineId, version: String },
+    #[error("the files of {engine} {version} are in use")]
+    InUse { engine: EngineId, version: String },
+}
+
+type Key = (EngineId, String);
+
+/// What has happened to a version since the program started.
+struct Job {
+    state: EngineState,
+    stop: CancellationToken,
+    /// Delete the half of the file when it stops.
+    discard: bool,
+}
+
+struct Inner {
+    index: EngineIndex,
+    engines: PathBuf,
+    downloads: PathBuf,
+    client: Client,
+    slots: Semaphore,
+    jobs: Mutex<HashMap<Key, Job>>,
+    told: Mutex<Instant>,
+    on_change: Box<dyn Fn() + Send + Sync>,
+}
+
+/// A cheap handle; clones share one state. Its methods need a tokio runtime.
+#[derive(Clone)]
+pub struct Packages {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for Packages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Packages").finish_non_exhaustive()
+    }
+}
+
+impl Packages {
+    /// `engines` holds the versions, `downloads` the archives on their way. `on_change` is
+    /// called whenever [`Self::list`] would answer something else.
+    pub fn new(
+        index: EngineIndex,
+        engines: PathBuf,
+        downloads: PathBuf,
+        on_change: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, reqwest::Error> {
+        Ok(Self {
+            inner: Arc::new(Inner {
+                index,
+                engines,
+                downloads,
+                client: download::client()?,
+                slots: Semaphore::new(DOWNLOADS),
+                jobs: Mutex::new(HashMap::new()),
+                told: Mutex::new(Instant::now()),
+                on_change: Box::new(on_change),
+            }),
+        })
+    }
+
+    #[must_use]
+    pub fn index(&self) -> &EngineIndex {
+        &self.inner.index
+    }
+
+    /// Every version that can be had or is there. The number of profiles is left at zero.
+    /// Reads the disk.
+    #[must_use]
+    pub fn list(&self) -> Vec<EngineVersion> {
+        let mut installed: HashMap<Key, Receipt> = receipt::installed(&self.inner.engines)
+            .into_iter()
+            .map(|(_, receipt)| ((receipt.engine.clone(), receipt.version.clone()), receipt))
+            .collect();
+        let mut versions: Vec<EngineVersion> = self
+            .inner
+            .index
+            .entries()
+            .iter()
+            .filter_map(|entry| {
+                let file = entry.file()?;
+                let key = (entry.id.clone(), entry.version.clone());
+                let receipt = installed.remove(&key);
+                Some(EngineVersion {
+                    engine: entry.id.clone(),
+                    name: entry.name.clone(),
+                    based_on: entry.based_on.clone(),
+                    version: entry.version.clone(),
+                    browser_version: entry.browser_version.clone(),
+                    recommended: entry.recommended,
+                    source_url: entry.source_url.clone(),
+                    license: entry.license.clone(),
+                    download_size: file.size,
+                    installed_size: file.unpacked_size,
+                    profiles: 0,
+                    state: self.state(&key, receipt.is_some(), file),
+                })
+            })
+            .collect();
+        // A version that has left the list still runs the profiles pinned to it.
+        versions.extend(installed.into_iter().map(|(key, receipt)| EngineVersion {
+            installed_size: receipt.size(),
+            state: self.job_state(&key).unwrap_or(EngineState::Installed),
+            engine: receipt.engine,
+            name: receipt.name,
+            based_on: receipt.based_on,
+            version: receipt.version,
+            browser_version: receipt.browser_version,
+            recommended: false,
+            source_url: receipt.source_url,
+            license: receipt.license,
+            download_size: 0,
+            profiles: 0,
+        }));
+        versions
+    }
+
+    fn state(&self, key: &Key, installed: bool, file: &IndexFile) -> EngineState {
+        if let Some(state) = self.job_state(key) {
+            return state;
+        }
+        if installed {
+            return EngineState::Installed;
+        }
+        match std::fs::metadata(self.part(key)) {
+            Ok(part) if part.len() > 0 => EngineState::Paused {
+                done: part.len().min(file.size),
+            },
+            _ => EngineState::Available,
+        }
+    }
+
+    fn job_state(&self, key: &Key) -> Option<EngineState> {
+        self.jobs().get(key).map(|job| job.state)
+    }
+
+    /// The program of an installed version.
+    #[must_use]
+    pub fn executable(&self, engine: &EngineId, version: &str) -> Option<PathBuf> {
+        let folder = self.folder(&(engine.clone(), version.to_owned()));
+        let receipt = Receipt::read(&folder)?;
+        Some(folder.join(receipt.executable))
+    }
+
+    /// Begins or goes on. Answers at once; asking for what is already going on is no error.
+    pub fn install(&self, engine: &EngineId, version: &str) -> Result<(), PackagesError> {
+        let key = (engine.clone(), version.to_owned());
+        let entry = self.inner.index.find(engine, version).cloned();
+        let entry = entry.ok_or_else(|| unknown(&key))?;
+        let Some(stop) = self.begin(&key, EngineState::Queued) else {
+            return Ok(());
+        };
+        let this = self.clone();
+        tokio::spawn(async move {
+            let ended = this.bring(&key, &entry, &stop).await;
+            this.end(&key, ended).await;
+        });
+        Ok(())
+    }
+
+    /// Stops a download; [`Self::install`] goes on from there.
+    pub fn pause(&self, engine: &EngineId, version: &str) {
+        if let Some(job) = self.jobs().get(&(engine.clone(), version.to_owned())) {
+            job.stop.cancel();
+        }
+    }
+
+    /// Stops a download and forgets it.
+    pub fn cancel(&self, engine: &EngineId, version: &str) {
+        let key = (engine.clone(), version.to_owned());
+        let running = {
+            let mut jobs = self.jobs();
+            match jobs.get_mut(&key) {
+                Some(job) if job.state.is_busy() => {
+                    job.discard = true;
+                    job.stop.cancel();
+                    true
+                }
+                _ => {
+                    jobs.remove(&key);
+                    false
+                }
+            }
+        };
+        if !running {
+            delete_file(&self.part(&key));
+            self.tell();
+        }
+    }
+
+    /// Compares the files with those that were installed.
+    pub fn check(&self, engine: &EngineId, version: &str) -> Result<(), PackagesError> {
+        let key = (engine.clone(), version.to_owned());
+        let folder = self.folder(&key);
+        let receipt = Receipt::read(&folder).ok_or_else(|| not_installed(&key))?;
+        let Some(stop) = self.begin(&key, EngineState::Checking) else {
+            return Ok(());
+        };
+        let this = self.clone();
+        tokio::spawn(async move {
+            let checked = tokio::task::spawn_blocking(move || receipt.check(&folder, &stop)).await;
+            this.end(&key, checked.unwrap_or_else(|e| Err(e.into())))
+                .await;
+        });
+        Ok(())
+    }
+
+    /// Whether anybody still needs the version is for the caller to know.
+    pub async fn remove(&self, engine: &EngineId, version: &str) -> Result<(), PackagesError> {
+        let key = (engine.clone(), version.to_owned());
+        if self.job_state(&key).is_some_and(EngineState::is_busy) {
+            return Err(PackagesError::Busy {
+                engine: key.0,
+                version: key.1,
+            });
+        }
+        let folder = self.folder(&key);
+        let trash = self.beside(&key, "trash");
+        // Moving is all or nothing, and it fails while a program runs from the folder.
+        let moved = tokio::fs::rename(&folder, &trash).await;
+        match moved {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(not_installed(&key)),
+            Err(e) => {
+                tracing::info!(error = %e, engine = %key.0, version = key.1, "a browser is in use");
+                return Err(PackagesError::InUse {
+                    engine: key.0,
+                    version: key.1,
+                });
+            }
+        }
+        self.jobs().remove(&key);
+        self.tell();
+        tokio::task::spawn_blocking(move || delete_folder(&trash));
+        Ok(())
+    }
+
+    /// Deletes what an interrupted installation, removal or a forgotten download has left.
+    /// Call once, before anything is installed. Works with the disk.
+    pub fn tidy(&self) {
+        for folder in receipt::leftovers(&self.inner.engines) {
+            delete_folder(&folder);
+        }
+        let parts = std::fs::read_dir(&self.inner.downloads);
+        for part in parts.into_iter().flatten().filter_map(Result::ok) {
+            let age = part
+                .metadata()
+                .and_then(|file| file.modified())
+                .map(|changed| SystemTime::now().duration_since(changed));
+            if matches!(age, Ok(Ok(age)) if age > FORGOTTEN) {
+                delete_file(&part.path());
+            }
+        }
+    }
+
+    /// From an entry of the list to a folder with a receipt.
+    async fn bring(
+        &self,
+        key: &Key,
+        entry: &IndexEntry,
+        stop: &CancellationToken,
+    ) -> Result<(), Failure> {
+        let file = entry.file().cloned().ok_or(Failure::WrongFile)?;
+        let _slot = tokio::select! {
+            slot = self.inner.slots.acquire() => slot.ok(),
+            () = stop.cancelled() => return Err(Failure::Stopped),
+        };
+        let part = self.part(key);
+        tokio::fs::create_dir_all(&self.inner.downloads).await?;
+        self.make_sure_it_fits(&part, &file)?;
+        let this = self.clone();
+        let about = key.clone();
+        download::download(
+            &self.inner.client,
+            &file.url,
+            file.size,
+            &part,
+            stop,
+            move |done| this.progress(&about, EngineState::Downloading { done }),
+        )
+        .await?;
+        self.set(key, EngineState::Checking);
+        let (archive, token) = (part.clone(), stop.clone());
+        let hash = tokio::task::spawn_blocking(move || unpack::hash_of(&archive, &token)).await??;
+        if hash != file.sha256 {
+            return Err(Failure::WrongFile);
+        }
+        self.set(key, EngineState::Unpacking { done: 0 });
+        let staging = self.beside(key, "staging");
+        let unpacked = {
+            let (this, about, entry) = (self.clone(), key.clone(), entry.clone());
+            let (part, staging, stop) = (part.clone(), staging.clone(), stop.clone());
+            tokio::task::spawn_blocking(move || {
+                put_together(&entry, &file, &part, &staging, &stop, |done| {
+                    this.progress(&about, EngineState::Unpacking { done });
+                })
+            })
+            .await?
+        };
+        let finished = match unpacked {
+            Ok(()) => self.move_into_place(key, &staging).await,
+            Err(e) => Err(e),
+        };
+        if finished.is_err() {
+            tokio::task::spawn_blocking(move || delete_folder(&staging)).await?;
+        } else {
+            delete_file(&part);
+        }
+        finished
+    }
+
+    fn make_sure_it_fits(&self, part: &Path, file: &IndexFile) -> Result<(), Failure> {
+        let arrived = std::fs::metadata(part).map_or(0, |part| part.len());
+        let needed = file.size.saturating_sub(arrived) + file.unpacked_size + RESERVE;
+        // Both folders are on one disk unless the person has moved one of them; then a little
+        // more than necessary is asked for.
+        let free = hp_platform::os::free_space(&self.inner.engines);
+        if free.is_some_and(|free| free < needed) {
+            return Err(Failure::NoSpace { needed });
+        }
+        Ok(())
+    }
+
+    /// The last step: until now there was no such version.
+    async fn move_into_place(&self, key: &Key, staging: &Path) -> Result<(), Failure> {
+        let folder = self.folder(key);
+        // A damaged installation makes room for the new one.
+        if folder.exists() {
+            let trash = self.beside(key, "trash");
+            tokio::fs::rename(&folder, &trash).await?;
+            tokio::task::spawn_blocking(move || delete_folder(&trash));
+        }
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match tokio::fs::rename(staging, &folder).await {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt == RENAME_ATTEMPTS => return Err(e.into()),
+                Err(_) => tokio::time::sleep(RENAME_PAUSE).await,
+            }
+        }
+    }
+
+    /// `None` when something is going on with this version already.
+    fn begin(&self, key: &Key, state: EngineState) -> Option<CancellationToken> {
+        let stop = CancellationToken::new();
+        {
+            let mut jobs = self.jobs();
+            if jobs.get(key).is_some_and(|job| job.state.is_busy()) {
+                return None;
+            }
+            jobs.insert(
+                key.clone(),
+                Job {
+                    state,
+                    stop: stop.clone(),
+                    discard: false,
+                },
+            );
+        }
+        self.tell();
+        Some(stop)
+    }
+
+    async fn end(&self, key: &Key, ended: Result<(), Failure>) {
+        let (engine, version) = (&key.0, key.1.as_str());
+        let problem = match &ended {
+            Ok(()) => {
+                tracing::info!(%engine, version, "a browser is in order");
+                None
+            }
+            Err(failure) => {
+                tracing::warn!(%engine, version, error = %failure, "a browser is not installed");
+                failure.problem()
+            }
+        };
+        let spoiled = ended.is_err_and(|failure| failure.spoils_the_download());
+        let discard = {
+            let mut jobs = self.jobs();
+            let discard = jobs.get(key).is_some_and(|job| job.discard);
+            match problem.filter(|_| !discard) {
+                // The disk tells the rest: installed, half downloaded or neither.
+                None => {
+                    jobs.remove(key);
+                }
+                Some(problem) => {
+                    if let Some(job) = jobs.get_mut(key) {
+                        job.state = EngineState::Failed(problem);
+                    }
+                }
+            }
+            discard
+        };
+        if spoiled || discard {
+            let _ = tokio::fs::remove_file(self.part(key)).await;
+        }
+        self.tell();
+    }
+
+    fn set(&self, key: &Key, state: EngineState) {
+        if let Some(job) = self.jobs().get_mut(key) {
+            job.state = state;
+        }
+        self.tell();
+    }
+
+    /// [`Self::set`] for what changes many times a second.
+    fn progress(&self, key: &Key, state: EngineState) {
+        if let Some(job) = self.jobs().get_mut(key) {
+            job.state = state;
+        }
+        let due = {
+            let told = self.inner.told.lock();
+            told.unwrap_or_else(PoisonError::into_inner).elapsed() >= TELL_EVERY
+        };
+        if due {
+            self.tell();
+        }
+    }
+
+    fn tell(&self) {
+        *self
+            .inner
+            .told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        (self.inner.on_change)();
+    }
+
+    fn jobs(&self) -> MutexGuard<'_, HashMap<Key, Job>> {
+        self.inner
+            .jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn folder(&self, (engine, version): &Key) -> PathBuf {
+        self.inner.engines.join(engine.as_str()).join(version)
+    }
+
+    /// A folder on the same disk whose name says that it is not a version.
+    fn beside(&self, (engine, version): &Key, what: &str) -> PathBuf {
+        self.inner
+            .engines
+            .join(engine.as_str())
+            .join(format!(".{what}-{version}"))
+    }
+
+    fn part(&self, (engine, version): &Key) -> PathBuf {
+        self.inner
+            .downloads
+            .join(format!("{engine}-{version}.zip.part"))
+    }
+}
+
+/// Unpacks the archive, looks at the program and writes the receipt.
+fn put_together(
+    entry: &IndexEntry,
+    file: &IndexFile,
+    archive: &Path,
+    staging: &Path,
+    stop: &CancellationToken,
+    on_progress: impl Fn(u64),
+) -> Result<(), Failure> {
+    delete_folder(staging);
+    std::fs::create_dir_all(staging)?;
+    let expected = Contents {
+        entries: file.entries,
+        bytes: file.unpacked_size,
+    };
+    let files = unpack::unpack(archive, staging, expected, stop, on_progress)?;
+    let executable = Path::new(&file.archive_root).join(&file.executable);
+    let name = executable.to_string_lossy().replace('\\', "/");
+    let unpacked = files.iter().find(|file| file.path == name);
+    let unpacked = unpacked.ok_or(Failure::WrongFile)?;
+    let expected = file.executable_sha256.as_ref();
+    if expected.is_some_and(|expected| *expected != unpacked.sha256) {
+        return Err(Failure::WrongFile);
+    }
+    // Read from the disk again: an antivirus may have taken it away in the meantime.
+    if unpack::hash_of(&staging.join(&executable), stop)? != unpacked.sha256 {
+        return Err(Failure::Damaged);
+    }
+    Receipt {
+        engine: entry.id.clone(),
+        name: entry.name.clone(),
+        based_on: entry.based_on.clone(),
+        version: entry.version.clone(),
+        browser_version: entry.browser_version.clone(),
+        license: entry.license.clone(),
+        source_url: entry.source_url.clone(),
+        executable: name,
+        files,
+    }
+    .write(staging)
+}
+
+fn unknown((engine, version): &Key) -> PackagesError {
+    PackagesError::Unknown {
+        engine: engine.clone(),
+        version: version.clone(),
+    }
+}
+
+fn not_installed((engine, version): &Key) -> PackagesError {
+    PackagesError::NotInstalled {
+        engine: engine.clone(),
+        version: version.clone(),
+    }
+}
+
+fn delete_file(path: &Path) {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            tracing::warn!(error = %e, "cannot delete a download");
+        }
+        _ => {}
+    }
+}
+
+/// What cannot be deleted now is deleted by [`Packages::tidy`] at the next start.
+fn delete_folder(path: &Path) {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            tracing::warn!(error = %e, "cannot delete a folder of a browser");
+        }
+        _ => {}
+    }
+}

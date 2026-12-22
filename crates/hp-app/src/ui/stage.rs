@@ -22,6 +22,8 @@ pub enum Scene {
     ProfileCreate,
     Groups,
     PurgeQuestion,
+    Engines,
+    EnginesAtWork,
     Empty,
     Settings(Part),
     Palette,
@@ -41,6 +43,8 @@ impl Scene {
             Self::ProfileCreate,
             Self::Groups,
             Self::PurgeQuestion,
+            Self::Engines,
+            Self::EnginesAtWork,
             Self::Empty,
             Self::Palette,
             Self::Shortcuts,
@@ -83,6 +87,7 @@ pub fn show(scene: Scene, cx: &mut App) {
         }
         // The sections that are still to come are empty.
         Scene::Empty => Section::Agents,
+        Scene::Engines | Scene::EnginesAtWork => Section::Engines,
         _ => Section::Profiles,
     };
     Ui::global(cx).section.clone().update(cx, |open, cx| {
@@ -101,7 +106,8 @@ pub fn show(scene: Scene, cx: &mut App) {
         window::tell_error(&i18n::text("notice.crashed", cx), cx);
     }
     window::with_window(cx, |window, cx| match scene {
-        Scene::Profiles | Scene::Empty | Scene::Settings(_) | Scene::Problems => {}
+        Scene::EnginesAtWork => super::engines::pretend(cx),
+        Scene::Profiles | Scene::Engines | Scene::Empty | Scene::Settings(_) | Scene::Problems => {}
         Scene::ProfilesChosen => press(&["home", "space", "down", "down", "space"], window, cx),
         Scene::ProfileDetails => press(&["home", "down", "enter"], window, cx),
         Scene::Fingerprint => {
@@ -132,6 +138,8 @@ fn press(keys: &[&'static str], window: &mut Window, cx: &mut App) {
 
 /// Puts everything back that [`show`] has laid over the page.
 pub fn clear(cx: &mut App) {
+    let engines = Ui::global(cx).engines.clone();
+    engines.update(cx, super::engines::EnginesStore::refresh);
     set_notes(StartupNotes::default(), cx);
     set_fingerprint_open(false, cx);
     window::with_window(cx, |window, cx| {

@@ -20,6 +20,7 @@ use super::actions::{
     CopyReport, FocusSearch, NextRegion, OpenAgents, OpenEngines, OpenExtensions, OpenPalette,
     OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, SwitchTheme, keys_of,
 };
+use super::engines::EnginesScreen;
 use super::profiles::ProfilesScreen;
 use super::section::Section;
 use super::settings_screen::SettingsScreen;
@@ -34,6 +35,7 @@ pub struct Shell {
     page: FocusHandle,
     settings: Entity<SettingsScreen>,
     profiles: Entity<ProfilesScreen>,
+    engines: Entity<EnginesScreen>,
     /// Waits for the window to settle before its place is saved.
     settling: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -69,6 +71,7 @@ impl Shell {
             page: cx.focus_handle(),
             settings: cx.new(|cx| SettingsScreen::new(window, cx)),
             profiles: cx.new(|cx| ProfilesScreen::new(window, cx)),
+            engines: cx.new(|cx| EnginesScreen::new(window, cx)),
             settling: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -181,9 +184,9 @@ impl Shell {
         let title = match *Ui::global(cx).section.read(cx) {
             Section::Settings => return self.settings.clone().into_any_element(),
             Section::Profiles => return self.profiles.clone().into_any_element(),
+            Section::Engines => return self.engines.clone().into_any_element(),
             Section::Routes => "empty.routes",
             Section::Extensions => "empty.extensions",
-            Section::Engines => "empty.engines",
             Section::Agents => "empty.agents",
         };
         EmptyState::new(i18n::text(title, cx), i18n::text("empty.hint", cx)).into_any_element()

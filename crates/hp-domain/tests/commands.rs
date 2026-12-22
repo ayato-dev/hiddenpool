@@ -88,7 +88,7 @@ fn names_are_unique_and_match_the_request_constants() {
     let id = OperationId::new();
     let params = json!({
         "op_id": id, "profile_id": id, "group_id": id, "stage_id": id, "profile_ids": [id],
-        "enabled": true, "name": "A", "engine": "aliasmode", "patch": {}, "profiles": [],
+        "enabled": true, "version": "1", "name": "A", "engine": "aliasmode", "patch": {}, "profiles": [],
         "tag": "a", "from": "a", "to": "b", "history_id": id,
     });
     for n in CommandName::ALL {

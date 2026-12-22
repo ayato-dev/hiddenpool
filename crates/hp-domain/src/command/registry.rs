@@ -4,6 +4,9 @@
 use serde_json::Value;
 
 use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
+use super::engines::{
+    EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
+};
 use super::fingerprints::{FingerprintGet, FingerprintRegenerate, FingerprintRestore};
 use super::profiles::{
     GroupCreate, GroupDelete, GroupList, GroupUpdate, ProfileBulkUpdate, ProfileClone,
@@ -116,6 +119,12 @@ commands! {
     FingerprintRegenerate(FingerprintRegenerate),
     FingerprintRestore(FingerprintRestore),
     TrashEmpty(TrashEmpty),
+    EngineList(EngineList),
+    EngineInstall(EngineInstall),
+    EnginePause(EnginePause),
+    EngineCancel(EngineCancel),
+    EngineCheck(EngineCheck),
+    EngineRemove(EngineRemove),
     GroupList(GroupList),
     GroupCreate(GroupCreate),
     GroupUpdate(GroupUpdate),

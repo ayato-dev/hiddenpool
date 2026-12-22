@@ -15,6 +15,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc};
 
+use super::engines::EnginesStore;
 use super::profiles::ProfilesStore;
 use super::settings_store::SettingsStore;
 use super::{Ui, i18n, window};
@@ -117,6 +118,7 @@ fn decode<R: Request>(reply: Reply) -> Result<R::Output, CommandError> {
 struct News {
     settings_changed: bool,
     profiles_changed: bool,
+    engines_changed: bool,
     /// Text keys of errors to tell about.
     errors: Vec<String>,
 }
@@ -126,6 +128,7 @@ impl News {
         match event {
             CoreEvent::SettingsChanged { .. } => self.settings_changed = true,
             CoreEvent::ProfilesChanged { .. } => self.profiles_changed = true,
+            CoreEvent::EnginesChanged => self.engines_changed = true,
             CoreEvent::Notification {
                 level: Level::Error,
                 message,
@@ -139,6 +142,7 @@ impl News {
     fn assume_everything_changed(&mut self) {
         self.settings_changed = true;
         self.profiles_changed = true;
+        self.engines_changed = true;
     }
 }
 
@@ -186,6 +190,11 @@ fn tell(news: News, cx: &mut App) {
     if news.profiles_changed {
         let profiles = Ui::global(cx).profiles.clone();
         profiles.update(cx, ProfilesStore::refresh);
+    }
+    // A browser tells how many profiles need it.
+    if news.engines_changed || news.profiles_changed {
+        let engines = Ui::global(cx).engines.clone();
+        engines.update(cx, EnginesStore::refresh);
     }
     for key in news.errors {
         let text = i18n::text(&key, cx);

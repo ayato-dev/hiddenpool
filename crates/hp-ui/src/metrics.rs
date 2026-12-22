@@ -28,6 +28,9 @@ pub const TOAST: Pixels = px(380.);
 pub const CELL: Pixels = px(24.);
 pub const CELL_SMALL: Pixels = px(18.);
 
+/// The line that shows how far something is.
+pub const PROGRESS: Pixels = px(4.);
+
 /// Pixel icons keep their pixels square at multiples of twelve.
 pub const ICON_SMALL: Pixels = px(12.);
 pub const ICON: Pixels = px(24.);

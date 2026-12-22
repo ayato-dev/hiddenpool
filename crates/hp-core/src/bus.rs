@@ -1088,6 +1088,7 @@ mod tests {
         target: TargetKind::None,
         limiter: LimiterClass::None,
         ui_only: false,
+        slow: false,
     };
     const NAME: CommandName = CommandName::SettingsGeneralSet;
 

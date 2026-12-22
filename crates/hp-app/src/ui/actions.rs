@@ -115,6 +115,7 @@ impl Shortcut {
         match self.context {
             None => true,
             Some(PROFILES | PROFILE_LIST) => section == Section::Profiles,
+            Some(EXTENSIONS) => section == Section::Extensions,
             Some(_) => section == Section::Routes,
         }
     }

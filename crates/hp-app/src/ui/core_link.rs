@@ -66,7 +66,11 @@ impl CoreLink {
         let envelope = envelope(request);
         // A list of ten thousand profiles is decoded here as well, away from the window.
         let answer = self.run(async move {
-            match tokio::time::timeout(ANSWER_TIMEOUT, bus.dispatch(envelope)).await {
+            let answer = bus.dispatch(envelope);
+            if R::META.slow {
+                return decode::<R>(answer.await?);
+            }
+            match tokio::time::timeout(ANSWER_TIMEOUT, answer).await {
                 Ok(reply) => decode::<R>(reply?),
                 Err(_elapsed) => Err(CommandError::new(
                     ErrorCode::Timeout,
@@ -278,6 +282,7 @@ fn tell(news: News, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use hp_domain::command::extensions::ExtensionCheckUpdates;
     use hp_domain::command::system::SystemReport;
     use hp_domain::command::{BusFuture, OperationOutcome};
     use hp_domain::error::UserMessage;
@@ -349,6 +354,14 @@ mod tests {
         let error = core.call(SystemReport {}).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::Timeout);
         assert_eq!(started.elapsed().as_secs(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_may_take_its_time() {
+        let core = link(FakeCore::NeverAnswers);
+        let answer = core.call(ExtensionCheckUpdates {});
+        let hour = Duration::from_secs(3600);
+        assert!(tokio::time::timeout(hour, answer).await.is_err());
     }
 
     #[tokio::test(start_paused = true)]

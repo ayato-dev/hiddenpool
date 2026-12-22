@@ -112,6 +112,9 @@ hp-engines/src/
 - `locale:all` — список через запятую с пробелом. Запрет геолокации: у AliasMode `profile.default_content_setting_values.geolocation = 2`, у Camoucat `permissions.default.geo = 2` через `CAMOU_PREFS`. Оба работают: страница видит `denied`.
 - AliasMode может заявить свой `devicePixelRatio` (1,25 при масштабе монитора 100 %).
 - Первое окно: AliasMode около 1 с, Camoucat около 5 с при первом запуске. `WM_CLOSE` закрывает оба за 1–2 с с кодом 0.
+- Проверка на настоящих браузерах за прокси: `cargo test -p hp-core --all-features --test real_browsers -- --ignored --test-threads 1` с `HIDDENPOOL_BROWSERS` (папка, где лежит `engines`). Оба ходят только через прокси, переживают падение сетевого процесса и показывают сайту место и IP прокси, в том числе через WebRTC.
+- Стартовые страницы Camoucat передаются с `-url`: адрес без флага после `-wait-for-browser` он пропускает.
+- Ошибка AliasMode 159.0.8154.34: если сетевой процесс умирает во время разговора WebRTC, браузер занимает ядро процессора и больше не открывает сайты, пока профиль не закрыть. Утечки нет. Обычный конец разговора ему не вредит.
 
 ### 3.1 Типы
 

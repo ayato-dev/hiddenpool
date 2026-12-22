@@ -4,6 +4,7 @@ members = [
   "crates/hp-domain",
   "crates/hp-engines",
   "crates/hp-fingerprint",
+  "crates/hp-net",
   "crates/hp-platform",
   "crates/hp-ipc",
   "crates/hp-store",
@@ -26,12 +27,14 @@ hp-engines = { path = "crates/hp-engines" }
 hp-fingerprint = { path = "crates/hp-fingerprint" }
 hp-platform = { path = "crates/hp-platform" }
 hp-ipc = { path = "crates/hp-ipc" }
+hp-net = { path = "crates/hp-net" }
 hp-store = { path = "crates/hp-store" }
 hp-core = { path = "crates/hp-core" }
 hp-ui = { path = "crates/hp-ui" }
 
 # external
 anyhow = "1"
+base64 = "0.23.1"
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 directories = "6.0.0"
@@ -44,7 +47,9 @@ gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "eb183b773db4
 image = { version = "0.25.10", default-features = false, features = ["ico", "png"] }
 # Pinned: a seed must mean the same identity after an update.
 rand_chacha = "=0.9.0"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "system-proxy"] }
+rustls-platform-verifier = "0.7.1"
 rusqlite = { version = "=0.42.0", features = ["bundled"] }
 rusqlite_migration = "=2.8.0"
 rust-i18n = "4.2.4"
@@ -52,10 +57,13 @@ rust-i18n-support = { version = "4.2.4", features = ["codegen"] }   # reads the 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11.3"
+shadowsocks = { version = "1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022"] }
+socket2 = "0.6.7"
 strsim = "0.11.1"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-util = "0.7"
 toml = "1"
 tracing = "0.1"

@@ -3,7 +3,7 @@
 //! What is installed is told by the receipts on the disk and what is half downloaded by the
 //! files of the downloads, so nothing has to be remembered between two runs of the program.
 
-mod download;
+pub(crate) mod download;
 mod receipt;
 mod unpack;
 
@@ -37,7 +37,7 @@ const RENAME_PAUSE: Duration = Duration::from_secs(1);
 
 /// Why an installation ended before its end.
 #[derive(Debug, thiserror::Error)]
-enum Failure {
+pub(crate) enum Failure {
     #[error("stopped")]
     Stopped,
     #[error("no connection: {0}")]
@@ -78,7 +78,7 @@ impl From<reqwest::Error> for Failure {
 
 impl Failure {
     /// `None` when somebody wanted it to stop.
-    fn problem(&self) -> Option<InstallProblem> {
+    pub(crate) fn problem(&self) -> Option<InstallProblem> {
         Some(match self {
             Self::Stopped => return None,
             Self::Network(_) => InstallProblem::Network,

@@ -6,14 +6,20 @@
 
 mod draw;
 mod fonts;
+mod geo;
 mod languages;
+mod place;
+#[cfg(feature = "test-support")]
+pub mod sample;
 
 use hp_domain::identity::{Computer, Geo, Geolocation, Identity, IdentitySeed, Machine};
 use hp_domain::profile::EngineId;
 
 pub use draw::Draw;
 pub use fonts::stock_fonts;
+pub use geo::{GeoBase, GeoError};
 pub use languages::languages;
+pub use place::{fitted, main_language, question};
 
 /// Changes when the same seed begins to give another identity.
 pub const DATA_VERSION: &str = "base-1";

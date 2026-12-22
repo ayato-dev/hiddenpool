@@ -135,7 +135,7 @@ async fn a_wrong_password_is_told_apart_and_belongs_to_its_proxy() {
             1,
             "{kind:?}"
         );
-        let trouble = *entrance.trouble().borrow();
+        let trouble = entrance.trouble();
         let expected = HopProblem {
             hop: 1,
             problem: NetProblem::Rejected,
@@ -150,10 +150,7 @@ async fn a_wrong_password_is_told_apart_and_belongs_to_its_proxy() {
     )];
     let entrance = entrance(&through(&Spy::default(), nobody));
     assert_eq!(browse(&entrance, SITE, 80).await.unwrap_err(), 1);
-    assert_eq!(
-        entrance.trouble().borrow().unwrap().problem,
-        NetProblem::Rejected
-    );
+    assert_eq!(entrance.trouble().unwrap().problem, NetProblem::Rejected);
 }
 
 /// K3: the proxy is gone, so there is no network.
@@ -188,7 +185,7 @@ async fn a_dead_proxy_means_no_network() {
 
     assert_eq!(browse(&entrance, SITE, 80).await.unwrap_err(), 1);
     assert_eq!(
-        entrance.trouble().borrow().unwrap().problem,
+        entrance.trouble().unwrap().problem,
         NetProblem::ServerRefused
     );
     assert_eq!(
@@ -231,11 +228,7 @@ async fn a_wrong_kind_of_proxy_is_recognised() {
     ] {
         let entrance = entrance(&through(&Spy::default(), vec![hop(kind, server, "", "")]));
         assert_eq!(browse(&entrance, SITE, 80).await.unwrap_err(), 1);
-        assert_eq!(
-            entrance.trouble().borrow().unwrap().problem,
-            problem,
-            "{kind:?}"
-        );
+        assert_eq!(entrance.trouble().unwrap().problem, problem, "{kind:?}");
     }
 }
 
@@ -251,10 +244,7 @@ async fn a_strange_certificate_is_refused() {
     };
     let entrance = entrance(&through(&Spy::default(), vec![strict]));
     assert_eq!(browse(&entrance, SITE, 80).await.unwrap_err(), 1);
-    assert_eq!(
-        entrance.trouble().borrow().unwrap().problem,
-        NetProblem::Certificate
-    );
+    assert_eq!(entrance.trouble().unwrap().problem, NetProblem::Certificate);
 }
 
 /// What the site does wrong is told to the browser and is no trouble of the proxy.
@@ -269,7 +259,7 @@ async fn a_name_nobody_knows_is_not_the_fault_of_the_proxy() {
             code,
             "{kind:?}"
         );
-        assert_eq!(*entrance.trouble().borrow(), None, "{kind:?}");
+        assert_eq!(entrance.trouble(), None, "{kind:?}");
     }
 }
 

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::ProfileId;
 use crate::profile::RunState;
+use crate::proxy::HopProblem;
 
 /// Why a profile did not open, or what ended it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +24,12 @@ pub enum LaunchProblem {
     NoWindow,
     /// The files of the profile cannot be written.
     Disk,
+    /// The network process does not start.
+    NoNetwork,
+    /// Another program has taken the port of the profile while its network was down.
+    PortTaken,
+    /// The network process fell over again and again.
+    NetworkLost,
     /// The browser ended by itself, and not as it should.
     Crashed { code: u32 },
     /// Something nobody has foreseen; the log knows more.
@@ -65,9 +72,25 @@ impl SessionState {
     }
 }
 
+/// How the network of an open profile is doing.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct NetworkState {
+    /// Bytes from the browser to sites since the profile was opened.
+    pub up: u64,
+    pub down: u64,
+    /// What is wrong with a proxy now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<HopProblem>,
+    /// The network process has fallen over and is being started again.
+    #[serde(default)]
+    pub is_down: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub profile_id: ProfileId,
     #[serde(flatten)]
     pub state: SessionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkState>,
 }

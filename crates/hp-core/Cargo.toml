@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # test doubles and hooks (slow handlers, test-only entry points)
-test-support = ["hp-engines/test-support", "hp-store/test-support", "hp-platform/test-support"]
+test-support = ["dep:hp-net", "hp-engines/test-support", "hp-store/test-support", "hp-platform/test-support"]
 
 [dependencies]
 bytes = { workspace = true }
@@ -20,6 +20,8 @@ hp-domain = { workspace = true }
 hp-engines = { workspace = true }
 hp-fingerprint = { workspace = true }
 hp-ipc = { workspace = true }
+# only for the made-up browser, which is a network process as well
+hp-net = { workspace = true, optional = true }
 hp-platform = { workspace = true }
 hp-store = { workspace = true }
 serde = { workspace = true }
@@ -29,6 +31,7 @@ tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true, features = ["codec", "rt"] }
 toml = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

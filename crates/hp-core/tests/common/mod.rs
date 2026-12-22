@@ -44,6 +44,11 @@ pub async fn build_core(hooks: TestHooks) -> TestCore {
 
 /// A core on the data of an earlier one.
 pub async fn core_in(dir: TempDir, hooks: TestHooks) -> TestCore {
+    let env = portable_env(dir.path());
+    core_with(dir, env, hooks).await
+}
+
+pub async fn core_with(dir: TempDir, env: AppEnv, hooks: TestHooks) -> TestCore {
     let clock = Arc::new(SystemClock);
     let store = Store::open(dir.path(), clock.clone()).await.unwrap();
     let settings = SettingsService::new(
@@ -52,7 +57,6 @@ pub async fn core_in(dir: TempDir, hooks: TestHooks) -> TestCore {
         FileSettings::default(),
         Settings::default(),
     );
-    let env = portable_env(dir.path());
     let index = EngineIndex::sample().unwrap();
     let deps =
         CoreDeps::new(store.clone(), clock, settings, env, index, computer).with_hooks(hooks);
@@ -84,7 +88,8 @@ pub fn computer() -> Computer {
 /// A portable program: the tests must not touch what starts with Windows on this computer.
 pub fn portable_env(data: &Path) -> AppEnv {
     AppEnv {
-        exe: data.join("hiddenpool.exe"),
+        // The made-up browser is a network process as well, as the program itself is.
+        exe: env!("CARGO_BIN_EXE_fake-browser").into(),
         roots: DataRoots::from(
             data.to_path_buf(),
             AppMode::Portable,

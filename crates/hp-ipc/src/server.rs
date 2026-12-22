@@ -1,0 +1,175 @@
+//! The server side of a JSON-RPC connection.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures::{SinkExt, StreamExt};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Semaphore, mpsc};
+use tokio_util::codec::{FramedRead, FramedWrite};
+use tokio_util::task::TaskTracker;
+
+use crate::rpc::MAX_IN_FLIGHT;
+use crate::{FrameCodec, RpcError, RpcRequest, RpcResponse};
+
+pub const HELLO: &str = "hello";
+
+/// A client that does not say `hello` within this time is dropped.
+const HELLO_DEADLINE: Duration = Duration::from_secs(5);
+const OUTGOING_QUEUE: usize = 64;
+
+/// What a server does with requests.
+pub trait Service: Send + Sync + 'static {
+    /// Answers `hello`. An error keeps the client out.
+    fn hello(&self, params: Value) -> Result<Value, RpcError>;
+
+    fn handle(&self, request: RpcRequest) -> impl Future<Output = Result<Value, RpcError>> + Send;
+
+    /// The client has said `hello` and may be told things from now on.
+    fn greeted(&self, _client: &Notices) {}
+}
+
+/// Tells a client things it has not asked about.
+#[derive(Debug, Clone)]
+pub struct Notices(mpsc::Sender<Bytes>);
+
+impl Notices {
+    /// `false` when the client is gone or does not keep up with what it is told.
+    pub fn tell(&self, method: &str, params: Value) -> bool {
+        match serde_json::to_vec(&RpcRequest::notification(method, params)) {
+            Ok(frame) => self.0.try_send(frame.into()).is_ok(),
+            Err(_) => false,
+        }
+    }
+
+    #[must_use]
+    pub fn is_gone(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    /// Waits until the client is gone.
+    pub async fn gone(&self) {
+        self.0.closed().await;
+    }
+}
+
+pub fn parse_params<T: DeserializeOwned>(params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params)
+        .map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, e.to_string()))
+}
+
+pub fn to_value<T: Serialize>(value: &T) -> Result<Value, RpcError> {
+    serde_json::to_value(value).map_err(|e| RpcError::new(RpcError::INTERNAL_ERROR, e.to_string()))
+}
+
+fn encode(response: &RpcResponse) -> Option<Bytes> {
+    serde_json::to_vec(response).ok().map(Bytes::from)
+}
+
+/// Serves one connection until it closes. Requests run on `tracker`, several at a time.
+pub async fn serve<T, S>(io: T, service: Arc<S>, tracker: TaskTracker)
+where
+    T: AsyncRead + AsyncWrite + Send + 'static,
+    S: Service,
+{
+    let (read, write) = tokio::io::split(io);
+    let mut frames = FramedRead::new(read, FrameCodec::new());
+    let (out, mut outbox) = mpsc::channel::<Bytes>(OUTGOING_QUEUE);
+    // Apart from the answers: whoever keeps `Notices` must not keep the connection.
+    let (tell, mut told) = mpsc::channel::<Bytes>(OUTGOING_QUEUE);
+    let writer = tokio::spawn(async move {
+        let mut sink = FramedWrite::new(write, FrameCodec::new());
+        loop {
+            let frame = tokio::select! {
+                answer = outbox.recv() => match answer {
+                    Some(frame) => frame,
+                    None => break,
+                },
+                Some(notice) = told.recv() => notice,
+            };
+            if sink.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+    let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+    let deadline = tokio::time::Instant::now() + HELLO_DEADLINE;
+    let mut greeted = false;
+
+    loop {
+        let next = if greeted {
+            frames.next().await
+        } else {
+            let Ok(next) = tokio::time::timeout_at(deadline, frames.next()).await else {
+                tracing::debug!("a client sent no hello in time, closing");
+                break;
+            };
+            next
+        };
+        let frame = match next {
+            Some(Ok(frame)) => frame,
+            Some(Err(e)) => {
+                tracing::warn!(error = %e, "a client broke the framing, closing");
+                break;
+            }
+            None => break,
+        };
+        let request = match serde_json::from_slice::<RpcRequest>(&frame) {
+            Ok(request) => request,
+            Err(e) => {
+                tracing::warn!(error = %e, "a client sent an unreadable message, closing");
+                break;
+            }
+        };
+        // Notifications get no answer, and clients send none.
+        let Some(id) = request.id else { continue };
+
+        if !greeted {
+            let result = if request.method == HELLO {
+                service.hello(request.params)
+            } else {
+                Err(RpcError::new(
+                    RpcError::HANDSHAKE_REQUIRED,
+                    "send hello first",
+                ))
+            };
+            greeted = result.is_ok();
+            if let Some(bytes) = encode(&RpcResponse { id, result })
+                && out.send(bytes).await.is_err()
+            {
+                break;
+            }
+            if greeted {
+                service.greeted(&Notices(tell.clone()));
+            }
+            continue;
+        }
+
+        let Ok(permit) = Arc::clone(&in_flight).try_acquire_owned() else {
+            if let Some(bytes) = encode(&RpcResponse::err(id, RpcError::busy())) {
+                let _ = out.send(bytes).await;
+            }
+            continue;
+        };
+        let service = Arc::clone(&service);
+        let out = out.clone();
+        tracker.spawn(async move {
+            let result = if request.method == HELLO {
+                service.hello(request.params)
+            } else {
+                service.handle(request).await
+            };
+            if let Some(bytes) = encode(&RpcResponse { id, result }) {
+                let _ = out.send(bytes).await;
+            }
+            drop(permit);
+        });
+    }
+    drop(out);
+    // Answers of requests that are still running go out before the writer stops.
+    let _ = writer.await;
+}

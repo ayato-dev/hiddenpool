@@ -2,7 +2,6 @@
 //! end and finding them again after a crash of HiddenPool.
 
 mod browser;
-mod record;
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -17,17 +16,18 @@ use hp_domain::event::CoreEvent;
 use hp_domain::profile::{ProfileCard, ProfileKind};
 use hp_domain::session::{LaunchProblem, Session, SessionState};
 use hp_domain::{Clock, ProfileId};
-use hp_engines::{Launch, Packages, PackagesError};
+use hp_engines::{Launch, Network, Packages, PackagesError};
 use hp_platform::process::{SpawnError, SpawnSpec, spawn};
 use hp_store::Store;
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::CoreError;
+use crate::network::{Entrance, NetworkService, Watch};
 use crate::profiles::{ProfileFolders, ProfilesService};
+use crate::run_state::{SessionRecord, StateFile};
 use crate::settings::SettingsService;
 use browser::{Browser, LOOK_EVERY};
-use record::{Record, RecordFile};
 
 /// A browser that has not closed after this long is probably asking the person something.
 const CLOSES_IN: Duration = Duration::from_secs(10);
@@ -47,7 +47,8 @@ struct Wishes {
 struct Entry {
     state: SessionState,
     wishes: Wishes,
-    record: Option<Record>,
+    record: Option<SessionRecord>,
+    network: Option<Watch>,
 }
 
 /// What the service works with.
@@ -58,6 +59,8 @@ pub(crate) struct Parts {
     pub profiles: ProfilesService,
     pub folders: ProfileFolders,
     pub packages: Packages,
+    pub network: NetworkService,
+    pub state: Arc<StateFile>,
     pub events: broadcast::Sender<CoreEvent>,
 }
 
@@ -65,7 +68,6 @@ struct Inner {
     parts: Parts,
     slots: OnceCell<Semaphore>,
     entries: Mutex<HashMap<ProfileId, Entry>>,
-    records: RecordFile,
 }
 
 /// A cheap handle; clones share one state.
@@ -75,13 +77,12 @@ pub(crate) struct SessionsService {
 }
 
 impl SessionsService {
-    pub fn new(parts: Parts, data: &Path) -> Self {
+    pub fn new(parts: Parts) -> Self {
         Self {
             inner: Arc::new(Inner {
                 parts,
                 slots: OnceCell::new(),
                 entries: Mutex::new(HashMap::new()),
-                records: RecordFile::new(data),
             }),
         }
     }
@@ -92,6 +93,7 @@ impl SessionsService {
             .map(|(id, entry)| Session {
                 profile_id: *id,
                 state: entry.state.clone(),
+                network: entry.network.as_ref().map(Watch::state),
             })
             .collect()
     }
@@ -119,6 +121,7 @@ impl SessionsService {
                     state: SessionState::Queued,
                     wishes: wishes.clone(),
                     record: None,
+                    network: None,
                 };
                 entries.insert(id, entry);
             }
@@ -181,11 +184,13 @@ impl SessionsService {
 
     /// Follows the browsers that have outlived a crash of the program. Call once at the start.
     pub fn find_again(&self) {
-        for record in self.inner.records.read() {
+        let records = self.inner.parts.state.state().sessions.clone();
+        for record in records {
             let Some(process) = record.process.find() else {
                 continue;
             };
             let (id, wishes) = (record.profile_id, Wishes::default());
+            let entrance = record.entrance;
             tracing::info!(profile = %id, "a browser has outlived the program");
             let entry = Entry {
                 state: SessionState::Running {
@@ -193,11 +198,23 @@ impl SessionsService {
                 },
                 wishes: wishes.clone(),
                 record: Some(record),
+                network: None,
             };
             self.entries().insert(id, entry);
             let browser = Browser::found(process);
             self.see_to_the_end(id, move |this| async move {
-                this.follow(id, &browser, &wishes).await
+                let network = &this.inner.parts.network;
+                match network.find_again(entrance, browser.identity()).await {
+                    Ok(entrance) => {
+                        this.connect(id, &entrance);
+                        this.follow(id, &browser, &entrance, &wishes).await
+                    }
+                    Err(problem) => {
+                        // Its port may lead somebody else to somewhere else from now on.
+                        this.end(&browser).await;
+                        Err(problem)
+                    }
+                }
             });
         }
         self.remember();
@@ -225,13 +242,15 @@ impl SessionsService {
         let limits = self.inner.parts.settings.view().await.file.limits;
         let slots = || async { Semaphore::new(limits.parallel_launches as usize) };
         let slots = self.inner.slots.get_or_init(slots).await;
-        let browser = {
+        let (browser, entrance) = {
             let _slot = tokio::select! {
                 slot = slots.acquire() => slot,
                 () = wishes.close.cancelled() => return Ok(()),
             };
             self.set(id, SessionState::Starting);
-            let (spec, patience) = self.prepare(id).await?;
+            // The network comes first: a browser must not run a moment without it.
+            let entrance = self.enter(id).await?;
+            let (spec, patience) = self.prepare(id, &entrance).await?;
             let child = spawn(spec, true).await.map_err(|e| {
                 tracing::warn!(profile = %id, error = %e, "a browser does not start");
                 match e {
@@ -241,8 +260,9 @@ impl SessionsService {
                 }
             })?;
             let (browser, refused) = Browser::started(child);
+            entrance.hold(browser.identity());
             match until_open(&browser, refused, patience, wishes).await {
-                Ok(true) => browser,
+                Ok(true) => (browser, entrance),
                 // Without a window there is nothing a person could lose.
                 other => {
                     browser.end();
@@ -254,20 +274,43 @@ impl SessionsService {
         let since = self.inner.parts.clock.now_ms();
         if let Some(entry) = self.entries().get_mut(&id) {
             entry.state = SessionState::Running { since };
-            entry.record = Some(Record {
+            entry.record = Some(SessionRecord {
                 profile_id: id,
                 process: browser.identity().clone(),
                 since,
+                entrance: entrance.record,
             });
         }
         self.remember();
         self.tell();
         self.note(id, true).await;
-        self.follow(id, &browser, wishes).await
+        self.follow(id, &browser, &entrance, wishes).await
+    }
+
+    /// Opens the way to the network that the profile has chosen.
+    async fn enter(&self, id: ProfileId) -> Result<Entrance, LaunchProblem> {
+        let parts = &self.inner.parts;
+        let card = parts.store.profiles().get(id).await.map_err(|e| {
+            tracing::error!(profile = %id, error = %e, "cannot read a profile");
+            LaunchProblem::Internal
+        })?;
+        let entrance = parts.network.open(card.route_id).await?;
+        self.connect(id, &entrance);
+        Ok(entrance)
+    }
+
+    fn connect(&self, id: ProfileId, entrance: &Entrance) {
+        if let Some(entry) = self.entries().get_mut(&id) {
+            entry.network = Some(entrance.watch());
+        }
     }
 
     /// Everything before the program itself: which one, with what, and what it reads.
-    async fn prepare(&self, id: ProfileId) -> Result<(SpawnSpec, Duration), LaunchProblem> {
+    async fn prepare(
+        &self,
+        id: ProfileId,
+        entrance: &Entrance,
+    ) -> Result<(SpawnSpec, Duration), LaunchProblem> {
         let internal = |e: &dyn std::fmt::Display| {
             tracing::error!(profile = %id, error = %e, "cannot prepare a profile");
             LaunchProblem::Internal
@@ -284,6 +327,12 @@ impl SessionsService {
         let (identity, _) = identity.map_err(|e| internal(&e))?;
         let packages = parts.packages.clone();
         let folder = parts.folders.path(id);
+        let network = Network {
+            port: entrance.record.port,
+            datagrams: entrance.record.datagrams,
+            exit: None,
+            closed_ports: parts.network.ports(),
+        };
         let prepared = tokio::task::spawn_blocking(move || {
             let ProfileCard {
                 engine,
@@ -310,6 +359,7 @@ impl SessionsService {
                 folder: &folder,
                 identity: &identity,
                 options: &card.launch,
+                network: &network,
                 label: card.name.as_str(),
             };
             Ok((launch.prepare().map_err(disk)?, launch.patience()))
@@ -322,6 +372,7 @@ impl SessionsService {
         &self,
         id: ProfileId,
         browser: &Browser,
+        entrance: &Entrance,
         wishes: &Wishes,
     ) -> Result<(), LaunchProblem> {
         let internal = |e| {
@@ -331,6 +382,10 @@ impl SessionsService {
         let by_itself = tokio::select! {
             code = browser.exited() => Some(code.map_err(internal)?),
             () = wishes.close.cancelled() => None,
+            problem = entrance.lost() => {
+                self.end(browser).await;
+                return Err(problem);
+            }
         };
         if by_itself.is_none() {
             self.set(id, SessionState::Closing { stuck: false });
@@ -354,6 +409,18 @@ impl SessionsService {
         }
     }
 
+    /// Ends a browser that has lost its network: what it goes to next may be another's.
+    async fn end(&self, browser: &Browser) {
+        browser.ask_to_close();
+        if tokio::time::timeout(CLOSES_IN, browser.exited())
+            .await
+            .is_err()
+        {
+            browser.end();
+        }
+        browser.everybody_left().await;
+    }
+
     async fn finish(&self, id: ProfileId, ended: Result<(), LaunchProblem>) {
         // Somebody else works with the data: they are not ours to erase now.
         if ended != Err(LaunchProblem::InUse) {
@@ -371,6 +438,7 @@ impl SessionsService {
                     if let Some(entry) = entries.get_mut(&id) {
                         entry.state = SessionState::Failed(problem);
                         entry.record = None;
+                        entry.network = None;
                     }
                 }
             }
@@ -424,10 +492,11 @@ impl SessionsService {
     fn remember(&self) {
         let entries = self.entries();
         let records = entries.values().filter_map(|entry| entry.record.clone());
-        // Written under the lock: two writers would leave the older list.
-        if let Err(e) = self.inner.records.write(records.collect()) {
-            tracing::error!(error = %e, "cannot remember which profiles are open");
-        }
+        let records = records.collect();
+        self.inner
+            .parts
+            .state
+            .change(|state| state.sessions = records);
     }
 
     fn tell(&self) {

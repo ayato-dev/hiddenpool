@@ -36,9 +36,11 @@ use tokio_util::sync::CancellationToken;
 use crate::app_env::AppEnv;
 use crate::engines::EnginesService;
 use crate::error::{CoreError, command_error};
+use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
 use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
+use crate::run_state::StateFile;
 use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
 
@@ -174,6 +176,7 @@ struct Inner {
     profiles: ProfilesService,
     engines: EnginesService,
     sessions: SessionsService,
+    network: NetworkService,
     env: Arc<AppEnv>,
     registry: OperationRegistry,
     shutdown: ShutdownSignal,
@@ -329,6 +332,8 @@ impl Core {
         .map_err(|e| CoreError::Downloads(e.to_string()))?;
         let leftovers = packages.clone();
         tokio::task::spawn_blocking(move || leftovers.tidy());
+        let state = Arc::new(StateFile::open(&deps.env.roots.data));
+        let network = NetworkService::new(&deps.env, Arc::clone(&state), events.clone())?;
         let parts = Parts {
             store: deps.store.clone(),
             clock: deps.clock,
@@ -336,14 +341,17 @@ impl Core {
             profiles: profiles.clone(),
             folders,
             packages: packages.clone(),
+            network: network.clone(),
+            state,
             events: events.clone(),
         };
-        let sessions = SessionsService::new(parts, &deps.env.roots.data);
+        let sessions = SessionsService::new(parts);
         sessions.find_again();
         let core = Self {
             inner: Arc::new(Inner {
                 engines: EnginesService::new(deps.store.clone(), packages),
                 sessions,
+                network,
                 store: deps.store,
                 settings: deps.settings,
                 profiles,
@@ -673,6 +681,7 @@ impl Core {
         };
         self.inner.registry.progress(report(0.0)).await;
         self.inner.sessions.wind_up().await;
+        self.inner.network.wind_up().await;
         let outcome = match self.inner.store.clone().close().await {
             Ok(()) => OperationOutcome::Succeeded(json!({})),
             Err(e) => OperationOutcome::Failed(command_error(&CoreError::from(e))),

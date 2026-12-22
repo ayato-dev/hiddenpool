@@ -3,8 +3,11 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::io::Write as _;
+use std::os::windows::io::OwnedHandle;
 use std::path::PathBuf;
 
+use hp_domain::Secret;
 use serde::{Deserialize, Serialize};
 use tokio::net::windows::named_pipe::NamedPipeServer;
 
@@ -61,6 +64,16 @@ pub struct Child {
 
 /// `outlives_us`: the program goes on when this one ends or crashes. Needs a tokio runtime.
 pub async fn spawn(spec: SpawnSpec, outlives_us: bool) -> Result<Child, SpawnError> {
+    spawn_with_input(spec, outlives_us, Secret::new(Vec::new())).await
+}
+
+/// Like [`spawn`]; the program finds `input` in its standard input. Nobody else can read it,
+/// unlike the arguments and the environment.
+pub async fn spawn_with_input(
+    spec: SpawnSpec,
+    outlives_us: bool,
+    input: Secret<Vec<u8>>,
+) -> Result<Child, SpawnError> {
     let name = format!(
         r"\\.\pipe\hiddenpool-output-{}",
         uuid::Uuid::new_v4().simple()
@@ -68,8 +81,16 @@ pub async fn spawn(spec: SpawnSpec, outlives_us: bool) -> Result<Child, SpawnErr
     let mut server = PipeServer::bind(&name)?;
     let job = Job::new(!outlives_us)?;
     let starting = tokio::task::spawn_blocking(move || {
-        let started = sys::spawn(&spec, &job, &name);
-        started.map(|process| (process, job))
+        let (reader, mut writer) = std::io::pipe().map_err(PlatformError::from)?;
+        let reader = OwnedHandle::from(reader);
+        let process = sys::spawn(&spec, &job, &reader, &name)?;
+        // From now on a write ends when the program does.
+        drop(reader);
+        // A program that does not want its input is not a failure.
+        if let Err(e) = writer.write_all(input.expose()) {
+            tracing::debug!(error = %e, "a program did not read its input");
+        }
+        Ok::<_, SpawnError>((process, job))
     });
     let (process, job) = starting.await.map_err(|e| PlatformError::Os {
         call: "spawn",

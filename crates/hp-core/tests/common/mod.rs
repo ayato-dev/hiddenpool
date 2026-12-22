@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
-use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, TestHooks};
+use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, TestHooks, UpdateSource};
 use hp_domain::command::{Caller, Command, CommandBus, Envelope};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
@@ -120,6 +120,26 @@ pub async fn core_with_places(source: &str) -> TestCore {
     start_anew(around).await
 }
 
+/// A program with the file `mark` beside it, which gets newer versions from there.
+pub async fn core_with_updates(updates: UpdateSource, mark: &str) -> TestCore {
+    let dir = tempfile::tempdir().unwrap();
+    let place = dir.path().join("program");
+    std::fs::create_dir(&place).unwrap();
+    let mut env = portable_env(dir.path());
+    let exe = place.join("program.exe");
+    std::fs::copy(&env.exe, &exe).unwrap();
+    std::fs::write(place.join(mark), "").unwrap();
+    env.exe = exe;
+    let around = Around {
+        updates,
+        ..Around::default()
+    };
+    put_base(dir.path(), &[HOME]);
+    let core = start(dir, env, around).await;
+    core.computer_is_at(HOME.ip).await;
+    core
+}
+
 /// A core that gets extensions from there.
 pub async fn core_with_stores(stores: Stores) -> TestCore {
     let around = Around {
@@ -167,6 +187,7 @@ struct Around {
     hooks: TestHooks,
     places: String,
     stores: Stores,
+    updates: UpdateSource,
     index: EngineIndex,
     computer: fn() -> Computer,
     system_proxy: fn() -> Option<String>,
@@ -181,6 +202,10 @@ impl Default for Around {
             stores: Stores {
                 chrome: NOBODY.to_owned(),
                 mozilla: NOBODY.to_owned(),
+            },
+            updates: UpdateSource {
+                address: NOBODY.to_owned(),
+                keys: Vec::new(),
             },
             index: EngineIndex::sample().unwrap(),
             computer,
@@ -216,6 +241,7 @@ async fn start(dir: TempDir, env: AppEnv, around: Around) -> TestCore {
     )
     .with_geo_source(&around.places)
     .with_stores(around.stores)
+    .with_updates(around.updates)
     .alone()
     .with_system_proxy(around.system_proxy)
     .with_hooks(around.hooks);

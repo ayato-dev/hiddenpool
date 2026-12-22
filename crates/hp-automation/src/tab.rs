@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use hp_domain::page::{Condition, Dialog, ElementId, Named, Point, Snapshot, Stage, TabId, Travel};
+use hp_domain::page::{
+    Condition, Dialog, DialogKind, ElementId, Named, Point, Snapshot, Stage, TabId, Travel,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -47,6 +49,19 @@ impl State {
         self.documents += 1;
         self.stage = Stage::Begun;
         self.is_moving = false;
+    }
+
+    /// The page asks something. Both browsers tell it in the same words.
+    pub fn ask(&mut self, params: &Value) {
+        self.dialog = Some(Dialog {
+            kind: match params["type"].as_str() {
+                Some("confirm") => DialogKind::Confirm,
+                Some("prompt") => DialogKind::Prompt,
+                Some("beforeunload") => DialogKind::BeforeUnload,
+                _ => DialogKind::Alert,
+            },
+            message: params["message"].as_str().unwrap_or_default().to_owned(),
+        });
     }
 }
 

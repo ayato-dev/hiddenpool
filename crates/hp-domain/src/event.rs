@@ -14,17 +14,17 @@ pub enum Level {
     Error,
 }
 
-/// The step an operation is in. Later milestones add launch, download and seal steps.
+/// The step an operation is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum StepKind {
     Shutdown,
+    /// Profiles go into a file or come out of one.
+    Transfer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum ProgressDetail {
     None,
-    QueuePosition(u32),
-    TorBootstrap(u8),
     Bytes { done: u64, total: u64 },
 }
 
@@ -73,6 +73,8 @@ pub enum CoreEvent {
     SessionsChanged,
     /// An agent has come or gone, waits for an answer or has done something.
     AgentsChanged,
+    /// There is a newer version of the program, or its way here went on.
+    UpdateChanged,
     /// The library of extensions or a set of them is not what it was.
     ExtensionsChanged,
 }

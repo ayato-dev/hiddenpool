@@ -4,6 +4,7 @@
 
 mod act;
 mod cdp;
+mod cookies;
 mod hand;
 mod juggler;
 mod keys;

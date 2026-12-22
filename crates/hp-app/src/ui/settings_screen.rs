@@ -22,12 +22,12 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::section::Section;
 use super::settings_controls::{
-    button, change, closings, direct_policies, download_route, folder_row, languages, places_row,
-    switch, theme_row,
+    bin_days, button, change, closings, direct_policies, download_route, folder_row, languages,
+    places_row, switch, theme_row,
 };
 use super::settings_store::{Setting, SettingsStore};
 use super::sounds::{self, Sound};
-use super::{Ui, i18n, shell, shortcuts, tray, window};
+use super::{Ui, copies, i18n, shell, shortcuts, tray, updates, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
@@ -65,9 +65,15 @@ impl Part {
             Self::Look => &[Row::Theme, Row::Language, Row::Sounds],
             Self::Work => &[Row::Autostart, Row::Closing, Row::Shortcuts],
             Self::Network => &[Row::Direct, Row::Downloads, Row::Places],
-            Self::Storage => &[Row::Folders],
+            Self::Storage => &[Row::Copies, Row::Restore, Row::Bin, Row::Folders],
             Self::Diagnostics => &[Row::VerboseLog, Row::Logs, Row::Report],
-            Self::About => &[Row::Version, Row::License, Row::Data, Row::Programs],
+            Self::About => &[
+                Row::Version,
+                Row::Updates,
+                Row::License,
+                Row::Data,
+                Row::Programs,
+            ],
         }
     }
 }
@@ -83,11 +89,15 @@ enum Row {
     Direct,
     Downloads,
     Places,
+    Copies,
+    Restore,
+    Bin,
     Folders,
     VerboseLog,
     Logs,
     Report,
     Version,
+    Updates,
     License,
     /// Whom the licenses of the data want to be named.
     Data,
@@ -107,11 +117,15 @@ impl Row {
             Self::Direct => "settings.direct.title",
             Self::Downloads => "settings.downloads.title",
             Self::Places => "settings.places.title",
+            Self::Copies => "settings.copies.title",
+            Self::Restore => "settings.restore.title",
+            Self::Bin => "settings.bin.title",
             Self::Folders => "settings.folder.data",
             Self::VerboseLog => "settings.verbose_log.title",
             Self::Logs => "settings.logs.title",
             Self::Report => "settings.report.title",
             Self::Version => "settings.version.title",
+            Self::Updates => "settings.updates.title",
             Self::License => "settings.license.title",
             Self::Data => "settings.data.title",
             Self::Programs => "settings.programs.title",
@@ -145,6 +159,7 @@ impl SettingsScreen {
                 cx.notify();
             }),
             cx.observe(&section, |_, _, cx| Self::refresh(cx)),
+            cx.observe(&Ui::global(cx).updates.clone(), |_, _, cx| cx.notify()),
             cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -312,6 +327,30 @@ impl SettingsScreen {
                     .into_any_element()
             }
             Row::Places => places_row(title, cx),
+            Row::Copies => {
+                let hint = Note::Plain(i18n::text("settings.copies.hint", cx));
+                SettingRow::new(Icon::Copy, title.clone())
+                    .note(problem(Setting::Copies, cx).or(Some(hint)))
+                    .child(switch(
+                        "daily-copies",
+                        title,
+                        SettingsStore::db(cx).backup_daily,
+                        |on, cx| change(cx, |settings, cx| settings.set_daily_copies(on, cx)),
+                    ))
+                    .into_any_element()
+            }
+            Row::Restore => SettingRow::new(Icon::Undo, title)
+                .child(button(
+                    "restore-copy",
+                    "settings.restore.choose",
+                    cx,
+                    copies::choose,
+                ))
+                .into_any_element(),
+            Row::Bin => SettingRow::new(Icon::Bin, title.clone())
+                .note(problem(Setting::Bin, cx))
+                .child(bin_days(title, cx))
+                .into_any_element(),
             Row::Folders => self.folder_rows(cx),
             Row::VerboseLog => {
                 let hint = Note::Plain(i18n::text("settings.verbose_log.hint", cx));
@@ -335,15 +374,27 @@ impl SettingsScreen {
                     shell::copy_report,
                 ))
                 .into_any_element(),
-            Row::Version => SettingRow::new(Icon::Info, title)
-                .note(Some(Note::Data(Ui::global(cx).env.full_version().into())))
-                .into_any_element(),
-            Row::License => SettingRow::new(Icon::License, title)
-                .note(Some(Note::Data("MIT OR Apache-2.0".into())))
-                .into_any_element(),
+            Row::Version => updates::row(title, cx),
+            Row::Updates => {
+                if !updates::is_possible(cx) {
+                    return None;
+                }
+                SettingRow::new(Icon::Up, title.clone())
+                    .note(problem(Setting::Updates, cx))
+                    .child(switch(
+                        "update-checks",
+                        title,
+                        SettingsStore::db(cx).updates_auto_check,
+                        |on, cx| change(cx, |settings, cx| settings.set_update_checks(on, cx)),
+                    ))
+                    .into_any_element()
+            }
+            Row::License => license_row(title, cx),
             Row::Programs => SettingRow::new(Icon::Download, title)
                 .note(Some(Note::Data(
-                    "Xray (MPL-2.0), Tor (BSD-3-Clause), lyrebird (BSD-2-Clause)".into(),
+                    "AliasMode (GPL-3.0), Camoucat (MPL-2.0), Xray (MPL-2.0), Tor (BSD-3-Clause), \
+                     lyrebird (BSD-2-Clause)"
+                        .into(),
                 )))
                 .into_any_element(),
             Row::Data => SettingRow::new(Icon::Globe, title)
@@ -473,6 +524,24 @@ impl Render for SettingsScreen {
                     ),
             )
     }
+}
+
+/// The license of the program, and those of everybody whose work is in it, when their file is
+/// beside the program.
+fn license_row(title: SharedString, cx: &App) -> AnyElement {
+    let file = Ui::global(cx)
+        .env
+        .exe
+        .with_file_name("THIRD_PARTY_LICENSES.txt");
+    let others = file.is_file().then(|| {
+        button("licenses", "settings.license.others", cx, move |_, cx| {
+            cx.open_with_system(&file);
+        })
+    });
+    SettingRow::new(Icon::License, title)
+        .note(Some(Note::Data("MIT OR Apache-2.0".into())))
+        .children(others)
+        .into_any_element()
 }
 
 /// Opens a part of the settings.

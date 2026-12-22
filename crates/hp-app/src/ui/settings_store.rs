@@ -27,6 +27,9 @@ pub enum Setting {
     ProfileList,
     Direct,
     Downloads,
+    Bin,
+    Copies,
+    Updates,
 }
 
 pub struct SettingsStore {
@@ -73,7 +76,10 @@ impl SettingsStore {
             | Setting::WindowPlace
             | Setting::ProfileList
             | Setting::Direct
-            | Setting::Downloads => return None,
+            | Setting::Downloads
+            | Setting::Bin
+            | Setting::Copies
+            | Setting::Updates => return None,
         };
         self.view
             .corrections
@@ -147,6 +153,19 @@ impl SettingsStore {
             json!({ "network.app_route": route }),
             cx,
         );
+    }
+
+    /// How long profiles stay in the bin. `None`: until somebody empties it.
+    pub fn set_bin_days(&mut self, days: Option<u16>, cx: &mut Context<Self>) {
+        self.change_db(Setting::Bin, json!({ "trash.retention_days": days }), cx);
+    }
+
+    pub fn set_daily_copies(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change_db(Setting::Copies, json!({ "backup.daily": on }), cx);
+    }
+
+    pub fn set_update_checks(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change_db(Setting::Updates, json!({ "updates.auto_check": on }), cx);
     }
 
     fn change(&mut self, setting: Setting, patch: Value, cx: &mut Context<Self>) {

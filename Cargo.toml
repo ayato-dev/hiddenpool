@@ -66,6 +66,9 @@ gpui-kit = { git = "https://github.com/longbridge/gpui-kit", rev = "eb183b773db4
 image = { version = "0.25.10", default-features = false, features = ["ico", "jpeg", "png"] }
 maxminddb = "0.34.0"
 memmap2 = "0.9.12"
+# Signs in tests only.
+minisign = "0.7"
+minisign-verify = "0.3"
 percent-encoding = "2.3.2"
 # Pinned: a seed must mean the same identity after an update.
 rand_chacha = "=0.9.0"

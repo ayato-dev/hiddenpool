@@ -5,8 +5,8 @@ use std::rc::Rc;
 use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Axis, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, Axis, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::Callback;
@@ -48,7 +48,10 @@ impl Choice {
         let frame = focus_frame(&focus, window, cx);
         let chosen = self.chosen;
         let on_choose = self.on_choose;
+        let selector = id.to_string();
         let words = div()
+            // How a test finds what to press; nothing outside the tests.
+            .debug_selector(move || selector)
             .flex()
             .flex_1()
             .items_center()

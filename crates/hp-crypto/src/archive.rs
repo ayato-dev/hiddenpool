@@ -56,6 +56,12 @@ pub fn problem_in(error: &io::Error) -> Option<ArchiveProblem> {
     error.get_ref()?.downcast_ref().copied()
 }
 
+/// Whether these are the first bytes of an archive.
+#[must_use]
+pub fn is_one(start: &[u8]) -> bool {
+    start.starts_with(MAGIC)
+}
+
 /// What an archive says of itself in the open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {

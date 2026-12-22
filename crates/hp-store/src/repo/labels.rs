@@ -202,6 +202,50 @@ impl Kind {
     }
 }
 
+pub(super) fn groups(conn: &Connection) -> Result<Vec<Group>, StoreError> {
+    GROUPS.list(conn)?.into_iter().map(Raw::group).collect()
+}
+
+pub(super) fn stages(conn: &Connection) -> Result<Vec<Stage>, StoreError> {
+    STAGES.list(conn)?.into_iter().map(Raw::stage).collect()
+}
+
+/// The group with this id or with this name; the group itself when there is none.
+pub(super) fn settle_group(
+    conn: &Connection,
+    group: &Group,
+    now: i64,
+) -> Result<GroupId, StoreError> {
+    let same = |other: &Group| other.id == group.id || other.name.key() == group.name.key();
+    if let Some(known) = groups(conn)?.iter().find(|other| same(other)) {
+        return Ok(known.id);
+    }
+    let key = group.name.key();
+    let name = (group.name.as_str(), key.as_str());
+    GROUPS.insert(conn, &group.id.to_string(), name, group.color, now)?;
+    Ok(group.id)
+}
+
+/// As [`settle_group`]. `None`: there may be no more stages than there are.
+pub(super) fn settle_stage(
+    conn: &Connection,
+    stage: &Stage,
+    now: i64,
+) -> Result<Option<StageId>, StoreError> {
+    let same = |other: &Stage| other.id == stage.id || other.name.key() == stage.name.key();
+    let known = stages(conn)?;
+    if let Some(known) = known.iter().find(|other| same(other)) {
+        return Ok(Some(known.id));
+    }
+    if known.len() >= MAX_STAGES {
+        return Ok(None);
+    }
+    let key = stage.name.key();
+    let name = (stage.name.as_str(), key.as_str());
+    STAGES.insert(conn, &stage.id.to_string(), name, stage.color, now)?;
+    Ok(Some(stage.id))
+}
+
 #[derive(Debug, Clone)]
 pub struct GroupsRepo {
     store: Store,

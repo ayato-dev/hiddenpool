@@ -1,4 +1,4 @@
-//! The application process: the start order of 01 §9.1 for the part that exists in M1.
+//! The application process, started in the order of 01 §9.1.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use hp_core::{
-    AppEnv, ControlServer, Core, CoreDeps, EngineIndex, FileSettingsLoad, SettingsService,
-    load_file_settings,
+    AfterQuit, AppEnv, ControlServer, Core, CoreDeps, EngineIndex, FileSettingsLoad,
+    SettingsService, load_file_settings,
 };
 use hp_domain::command::{Caller, CommandBus as _};
 use hp_domain::event::CoreEvent;
@@ -35,7 +35,7 @@ use crate::output::err;
 use crate::paths::{control_pipe_name, resolve_root};
 use crate::start_error::StartError;
 use crate::ui::{self, Start, StartupNotes};
-use crate::{crash, logging};
+use crate::{after, crash, logging};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LOG_ENV: &str = "HIDDENPOOL_LOG";
@@ -64,15 +64,28 @@ fn is_headless() -> bool {
 
 pub fn run(args: &Args) -> ExitCode {
     let mut locale = Locale::wanted(Language::System);
-    match start_and_serve(args, &mut locale) {
+    let mut ended = start_and_serve(args, &mut locale);
+    if let Err(error) = &ended
+        && !is_headless()
+        && let Some(copy) = error.remedy()
+        && hp_platform::msgbox::ask("HiddenPool", &copy.offer(locale))
+        && copy.take()
+    {
+        ended = start_and_serve(args, &mut locale);
+    }
+    let ended = ended.and_then(|after| match after {
+        Some(after) => Ok(after::follow(after, args)?),
+        None => Ok(()),
+    });
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => report(&error, locale),
     }
 }
 
-/// The whole life of the program. `locale` becomes the language of the settings once they are
-/// read.
-fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<(), StartError> {
+/// The whole life of the program, and what is to come after it. `locale` becomes the language
+/// of the settings once they are read.
+fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>, StartError> {
     let (data, mode) = resolve_root(args)?;
     // Step 1a: first of all, before keys and secrets exist in memory.
     let wer = hp_platform::wer::no_heap_in_reports();
@@ -95,7 +108,7 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<(), StartError> {
         source,
     })?;
     let Some(lock) = lock else {
-        return second_launch(&data);
+        return second_launch(&data).map(|()| None);
     };
 
     // Steps 4 and 5 run in the opposite order: the log level lives in settings.toml. The file
@@ -129,6 +142,7 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<(), StartError> {
         crashed_last_time: crash::take_news(&roots.crash_reports()),
     };
     crash::prune(&roots.crash_reports(), crash::KEPT_REPORTS);
+    after::tidy(&exe_dir);
 
     // Step 6.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -152,12 +166,13 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<(), StartError> {
                 let level = log.level_control();
                 runtime.spawn(follow_log_level(running.core.clone(), level));
             }
-            show(args, &runtime, running, env, notes)
+            let shutdown = running.core.shutdown_signal().clone();
+            show(args, &runtime, running, env, notes).map(|()| shutdown.after())
         });
     runtime.shutdown_timeout(Duration::from_secs(2));
     drop(lock);
     match &result {
-        Ok(()) => tracing::info!(step = "stopped", "HiddenPool stopped"),
+        Ok(after) => tracing::info!(step = "stopped", ?after, "HiddenPool stopped"),
         Err(error) => tracing::error!(step = "stopped", %error, "HiddenPool stopped"),
     }
     result

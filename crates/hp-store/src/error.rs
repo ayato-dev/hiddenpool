@@ -85,6 +85,8 @@ pub enum StoreError {
     RouteInUse { profiles: u32, chains: u32 },
     #[error("the direct way cannot be changed")]
     RouteIsBuiltIn,
+    #[error("this copy of the database is not there any more")]
+    CopyGone,
     #[error("a chain is two to {LONGEST_CHAIN} different proxies")]
     BadChain,
     #[error("the password of route {0} is lost")]
@@ -135,7 +137,8 @@ impl HasErrorCode for StoreError {
             | Self::KindIsFinal
             | Self::RouteIsBuiltIn
             | Self::BadChain
-            | Self::HistoryGone => ErrorCode::ValidationError,
+            | Self::HistoryGone
+            | Self::CopyGone => ErrorCode::ValidationError,
             Self::ProfileNotFound(_) => ErrorCode::ProfileNotFound,
             Self::ProfileInTrash(_) => ErrorCode::ProfileInTrash,
             Self::Locked(_) => ErrorCode::ProfileLocked,

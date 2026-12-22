@@ -130,7 +130,7 @@ fn reveal(conn: &Connection, keys: &Keyring, open: ProfileCard) -> Result<Profil
     Ok(card)
 }
 
-fn exists(conn: &Connection, table: &str, id: String) -> Result<bool, StoreError> {
+pub(super) fn exists(conn: &Connection, table: &str, id: String) -> Result<bool, StoreError> {
     let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE id = ?1)");
     Ok(conn
         .prepare_cached(&sql)?
@@ -184,7 +184,7 @@ pub(super) fn existing(
 }
 
 /// Tags that differ only in case are one tag; the first spelling wins.
-fn distinct(tags: impl IntoIterator<Item = Tag>) -> Result<Vec<Tag>, StoreError> {
+pub(super) fn distinct(tags: impl IntoIterator<Item = Tag>) -> Result<Vec<Tag>, StoreError> {
     let mut by_key = BTreeMap::new();
     for tag in tags {
         by_key.entry(tag.key()).or_insert(tag);
@@ -272,7 +272,7 @@ pub(super) fn write_card(
 }
 
 /// The row of a sealed profile: nothing but what lies in the open.
-fn insert_open_part(conn: &Connection, card: &ProfileCard) -> Result<(), StoreError> {
+pub(super) fn insert_open_part(conn: &Connection, card: &ProfileCard) -> Result<(), StoreError> {
     conn.prepare_cached(
         "INSERT INTO profile (id, name, name_key, group_id, sealed, note, dir_name, \
          created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 1, NULL, ?1, ?5, ?5)",

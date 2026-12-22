@@ -54,7 +54,7 @@ fn entries_round_trip_through_diff() {
     let s = Settings {
         launch_direct_policy: DirectPolicy::Deny,
         trash_retention_days: None,
-        index_extra_urls: vec!["https://example.test/index.json".into()],
+        updates_skipped_version: Some("0.4.0".into()),
         ..Settings::default()
     };
     let back = Settings::from_entries(s.diff_from_default()).unwrap();
@@ -71,9 +71,6 @@ fn json_keys_use_dots() {
         "backup.daily",
         "updates.auto_check",
         "updates.skipped_version",
-        "index.auto_refresh",
-        "index.extra_urls",
-        "index.testing_channel",
     ] {
         assert!(v.get(key).is_some(), "missing {key}");
     }

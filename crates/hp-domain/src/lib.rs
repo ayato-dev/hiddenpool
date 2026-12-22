@@ -2,8 +2,10 @@
 
 pub mod agent;
 pub mod app_id;
+pub mod backup;
 pub mod clock;
 pub mod command;
+pub mod cookie;
 pub mod engine;
 pub mod error;
 pub mod event;
@@ -21,6 +23,7 @@ pub mod session;
 pub mod settings;
 pub mod subscription;
 pub mod text;
+pub mod update;
 
 pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};

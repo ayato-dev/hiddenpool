@@ -1,0 +1,205 @@
+//! Cookies of profiles, open and closed, with a made-up browser.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
+
+mod common;
+
+use std::path::Path;
+
+use common::{TestCore, test_core};
+use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
+use hp_domain::error::ErrorCode;
+use hp_domain::id::RequestId;
+use hp_domain::profile::EngineId;
+use hp_domain::{AgentId, RouteId};
+use hp_engines::Packages;
+use serde_json::{Value, json};
+
+struct Shop {
+    core: TestCore,
+    id: Value,
+}
+
+impl Shop {
+    async fn new(kind: &str) -> Self {
+        let core = test_core().await;
+        let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+        let engines = core.dir.path().join("engines");
+        Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
+        // Without a proxy: no site is visited, so nobody is asked about that.
+        let new = json!({
+            "name": "Shop", "engine": "aliasmode", "kind": kind, "route_ids": [RouteId::DIRECT],
+        });
+        let shop = Self {
+            core,
+            id: Value::Null,
+        };
+        let id = shop.ask("profile_create", new).await["profiles"][0]["id"].take();
+        Self { id, ..shop }
+    }
+
+    async fn send(&self, caller: Caller, name: &str, params: Value) -> Result<Value, String> {
+        let envelope = Envelope {
+            request_id: RequestId::new(),
+            command: Command::from_json(name, params, &caller).unwrap(),
+            caller,
+            confirmed: true,
+        };
+        match self.core.dispatch(envelope).await {
+            Ok(Reply::Done(value)) => Ok(value),
+            Ok(other) => panic!("{name}: {other:?}"),
+            Err(error) => {
+                let reason = error.message.args.get("reason").cloned();
+                Err(reason.unwrap_or_else(|| error.code.as_str().to_owned()))
+            }
+        }
+    }
+
+    async fn ask(&self, name: &str, params: Value) -> Value {
+        self.send(Caller::Ui, name, params).await.unwrap()
+    }
+
+    /// Something with the cookies of the profile.
+    async fn cookies(&self, what: &str, mut params: Value) -> Result<Value, String> {
+        params["profile_id"] = self.id.clone();
+        let name = format!("cookie_{what}");
+        self.send(Caller::Ui, &name, params).await
+    }
+
+    async fn names(&self) -> Vec<String> {
+        let list = self.cookies("list", json!({})).await.unwrap();
+        let list = list.as_array().unwrap();
+        assert!(list.iter().all(|cookie| cookie.get("value").is_none()));
+        let names = list.iter().map(|cookie| cookie["name"].as_str().unwrap());
+        let mut names: Vec<String> = names.map(str::to_owned).collect();
+        names.sort();
+        names
+    }
+
+    async fn sessions(&self) -> Value {
+        self.ask("session_list", json!({})).await
+    }
+
+    async fn launch(&self, caller: Caller, mode: &str) {
+        let launch = json!({
+            "profile_ids": [self.id], "allow_direct": true, "wait_s": 30, "launch_mode": mode,
+        });
+        let sessions = self.send(caller, "profile_launch", launch).await.unwrap();
+        assert_eq!(sessions[0]["state"], "running", "{sessions}");
+    }
+}
+
+fn text() -> String {
+    json!([
+        { "name": "sid", "value": "secret-1", "domain": ".example.com", "secure": true,
+          "expirationDate": 4_000_000_000_i64 },
+        // It would end with the browser that is opened for it.
+        { "name": "short", "value": "2", "domain": "shop.example.com", "session": true },
+        { "name": "other", "value": "3", "domain": "example.org" },
+        { "name": "bad", "value": "4", "domain": "example.org" },
+        { "value": "nameless" },
+    ])
+    .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_profile_gets_cookies_and_gives_them_back() {
+    let shop = Shop::new("persistent").await;
+    let put = shop.cookies("import", json!({ "text": text() })).await;
+    assert_eq!(put.unwrap(), json!({ "count": 3, "skipped": 2 }));
+    assert_eq!(shop.sessions().await, json!([]));
+    assert_eq!(shop.names().await, ["other", "short", "sid"]);
+
+    let export = json!({ "sites": ["example.com"], "format": "netscape" });
+    let export = shop.cookies("export", export).await.unwrap();
+    assert_eq!(export["count"], 2);
+    let written = export["text"].as_str().unwrap();
+    let sid = written.lines().find(|line| line.contains("sid")).unwrap();
+    assert!(sid.starts_with(".example.com\tTRUE\t/\tTRUE\t") && sid.ends_with("\tsid\tsecret-1"));
+    // No browser keeps a cookie for a hundred years.
+    assert!(!written.contains("4000000000"));
+    assert!(!written.contains("example.org"));
+
+    // Only what belongs to the same sites makes room for the new.
+    let new = r#"[{ "name": "new", "value": "5", "domain": "example.com" }]"#;
+    let put = shop
+        .cookies("import", json!({ "text": new, "replace": true }))
+        .await;
+    assert_eq!(put.unwrap()["count"], 1);
+    assert_eq!(shop.names().await, ["new", "other"]);
+    let cleared = shop
+        .cookies("clear", json!({ "sites": ["example.org"] }))
+        .await;
+    assert_eq!(cleared.unwrap()["count"], 1);
+    assert_eq!(shop.names().await, ["new"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_are_read_and_written() {
+    let shop = Shop::new("persistent").await;
+    let folder = tempfile::tempdir().unwrap();
+    let (from, to) = (
+        folder.path().join("in.json"),
+        folder.path().join("out.json"),
+    );
+    std::fs::write(&from, text()).unwrap();
+    let nothing = shop.cookies("export", json!({ "path": to })).await;
+    assert_eq!(nothing.unwrap_err(), "cookies_nothing");
+    assert!(!to.exists());
+    shop.cookies("import", json!({ "path": from }))
+        .await
+        .unwrap();
+    let export = shop.cookies("export", json!({ "path": to })).await.unwrap();
+    assert_eq!(export, json!({ "count": 3 }));
+    assert!(std::fs::read_to_string(&to).unwrap().contains("secret-1"));
+    for (params, reason) in [
+        (
+            json!({ "path": folder.path().join("nowhere") }),
+            "cookies_unreadable",
+        ),
+        (json!({ "text": "hello" }), "cookies_none"),
+        (json!({}), "cookies_none"),
+    ] {
+        assert_eq!(shop.cookies("import", params).await.unwrap_err(), reason);
+    }
+}
+
+/// The browser a person has opened has no channel, and it would not let another one in.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_browser_is_asked_if_it_listens() {
+    let shop = Shop::new("persistent").await;
+    shop.launch(Caller::Ui, "normal").await;
+    let refused = shop.cookies("list", json!({})).await.unwrap_err();
+    assert_eq!(refused, ErrorCode::ProfileNotManaged.as_str());
+    let stop = json!({ "profile_ids": [shop.id] });
+    shop.ask("profile_stop", stop.clone()).await;
+    while shop.sessions().await != json!([]) {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let claude = Caller::Mcp {
+        agent_id: AgentId::new(),
+        name: "Claude".to_owned(),
+    };
+    shop.launch(claude.clone(), "managed").await;
+    let import = json!({ "profile_id": shop.id, "text": text() });
+    let put = shop.send(claude.clone(), "cookie_import", import).await;
+    assert_eq!(put.unwrap()["count"], 3);
+    assert_eq!(shop.sessions().await[0]["hold"]["who"], "agent");
+    // The person looks at them without taking the profile away.
+    assert_eq!(shop.names().await.len(), 3);
+    let take = json!({ "profile_id": shop.id, "is_taken": true });
+    shop.ask("profile_take", take).await;
+    let list = json!({ "profile_id": shop.id });
+    let refused = shop.send(claude, "cookie_list", list).await.unwrap_err();
+    assert_eq!(refused, ErrorCode::ProfileWithPerson.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_keeps_nothing_takes_no_cookies() {
+    let shop = Shop::new("disposable").await;
+    let refused = shop.cookies("import", json!({ "text": text() })).await;
+    assert_eq!(refused.unwrap_err(), "cookies_disposable");
+}

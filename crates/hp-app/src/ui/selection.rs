@@ -22,6 +22,32 @@ pub enum Step {
     Last,
 }
 
+impl Step {
+    pub fn of(key: &str) -> Option<Self> {
+        const PAGE: usize = 10;
+        Some(match key {
+            "up" => Self::Up(1),
+            "down" => Self::Down(1),
+            "pageup" => Self::Up(PAGE),
+            "pagedown" => Self::Down(PAGE),
+            "home" => Self::First,
+            "end" => Self::Last,
+            _ => return None,
+        })
+    }
+
+    /// The row this step leads to from the row `from`, if there are any rows.
+    pub fn from(self, from: Option<usize>, count: usize) -> Option<usize> {
+        let last = count.checked_sub(1)?;
+        Some(match (self, from) {
+            (Self::First, _) | (Self::Down(_), None) => 0,
+            (Self::Last, _) | (Self::Up(_), None) => last,
+            (Self::Up(by), Some(from)) => from.saturating_sub(by),
+            (Self::Down(by), Some(from)) => (from + by).min(last),
+        })
+    }
+}
+
 impl<I> Default for Selection<I> {
     fn default() -> Self {
         Self {
@@ -85,16 +111,10 @@ impl<I: Copy + Eq + Hash> Selection<I> {
 
     /// Answers with the place of the cursor after the step.
     pub fn step(&mut self, step: Step, extend: bool, rows: &[I]) -> Option<usize> {
-        let last = rows.len().checked_sub(1)?;
         let from = self
             .cursor
             .and_then(|id| rows.iter().position(|&other| other == id));
-        let to = match (step, from) {
-            (Step::First, _) | (Step::Down(_), None) => 0,
-            (Step::Last, _) | (Step::Up(_), None) => last,
-            (Step::Up(by), Some(from)) => from.saturating_sub(by),
-            (Step::Down(by), Some(from)) => (from + by).min(last),
-        };
+        let to = step.from(from, rows.len())?;
         if extend {
             if let Some(from) = from
                 && self.anchor.is_none()

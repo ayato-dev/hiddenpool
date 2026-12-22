@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::Clock;
-use hp_domain::clock::format_utc_dashed;
+use hp_domain::backup::CopyKind;
 use rusqlite::{Connection, ErrorCode};
 
+use crate::backup;
 use crate::error::StoreError;
 use crate::migrations::{LATEST_SCHEMA, migrations};
 
@@ -15,7 +16,6 @@ use crate::migrations::{LATEST_SCHEMA, migrations};
 pub const APPLICATION_ID: i64 = 0x4850_4442;
 pub const DB_FILE_NAME: &str = "hiddenpool.db";
 const BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
-const PRE_MIGRATE_KEEP: usize = 3;
 
 #[must_use]
 pub fn database_path(data_root: &Path) -> PathBuf {
@@ -28,6 +28,7 @@ pub fn database_path(data_root: &Path) -> PathBuf {
 /// open it with the right program.
 pub fn open_database(data_root: &Path, clock: &dyn Clock) -> Result<Connection, StoreError> {
     fs::create_dir_all(data_root).map_err(StoreError::io_at(data_root))?;
+    backup::bring_back(data_root, clock);
     let path = database_path(data_root);
     let existed = fs::metadata(&path).is_ok_and(|m| m.len() > 0);
 
@@ -47,7 +48,7 @@ pub fn open_database(data_root: &Path, clock: &dyn Clock) -> Result<Connection, 
         });
     }
     if existed && version < LATEST_SCHEMA {
-        backup_before_migration(&conn, data_root, clock, version)?;
+        backup::make(&conn, data_root, CopyKind::PreMigrate, clock)?;
     }
 
     // Persistent settings go last: everything above leaves a refused file byte-for-byte intact.
@@ -98,61 +99,6 @@ fn quick_check(conn: &Connection) -> Result<(), StoreError> {
     } else {
         Err(StoreError::Corrupted(verdict))
     }
-}
-
-fn backup_before_migration(
-    conn: &Connection,
-    data_root: &Path,
-    clock: &dyn Clock,
-    version: i64,
-) -> Result<(), StoreError> {
-    let now_ms = clock.now_ms();
-    let dir = data_root.join("backups").join("pre-migrate");
-    fs::create_dir_all(&dir).map_err(StoreError::io_at(&dir))?;
-    let stem = format!("hiddenpool-{}-s{version}", format_utc_dashed(now_ms));
-    let temp = dir.join(format!("{stem}.db.tmp"));
-    let target = dir.join(format!("{stem}.db"));
-    if temp.exists() {
-        fs::remove_file(&temp).map_err(StoreError::io_at(&temp))?;
-    }
-    let temp_str = temp.to_str().ok_or_else(|| StoreError::Io {
-        path: temp.clone(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is not UTF-8"),
-    })?;
-    conn.execute("VACUUM INTO ?1", [temp_str])?;
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&temp)
-        .and_then(|file| file.sync_all())
-        .map_err(StoreError::io_at(&temp))?;
-    fs::rename(&temp, &target).map_err(StoreError::io_at(&target))?;
-    let sidecar = serde_json::json!({
-        "created_at": now_ms,
-        "schema": version,
-        "app_version": env!("CARGO_PKG_VERSION"),
-    });
-    let sidecar_path = dir.join(format!("{stem}.json"));
-    fs::write(&sidecar_path, serde_json::to_vec(&sidecar)?)
-        .map_err(StoreError::io_at(&sidecar_path))?;
-    prune_backups(&dir, PRE_MIGRATE_KEEP)
-}
-
-/// Names sort by their UTC stamp, so the oldest copies are the first ones.
-fn prune_backups(dir: &Path, keep: usize) -> Result<(), StoreError> {
-    let mut copies: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(StoreError::io_at(dir))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "db"))
-        .collect();
-    copies.sort();
-    let surplus = copies.len().saturating_sub(keep);
-    for copy in copies.into_iter().take(surplus) {
-        fs::remove_file(&copy).map_err(StoreError::io_at(&copy))?;
-        // The sidecar may be missing after a crash between the two writes.
-        let _ = fs::remove_file(copy.with_extension("json"));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

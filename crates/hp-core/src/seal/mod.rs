@@ -548,6 +548,12 @@ pub(crate) struct Lockable {
 }
 
 impl Lockable {
+    /// A key for a file that is no profile.
+    pub fn for_file(&self) -> Result<(Envelope, DataKey), StoreError> {
+        let key = DataKey::random()?;
+        Ok((Envelope::new(self.effort, &self.key, &key)?, key))
+    }
+
     /// Every profile has a key of its own, whatever its password is.
     fn new_key(&self, id: ProfileId) -> Result<(Envelope, Arc<Unlocked>), SealProblem> {
         let made = DataKey::random().map_err(StoreError::from).and_then(|key| {

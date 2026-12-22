@@ -3,7 +3,7 @@
 
 mod aliasmode;
 mod camoucat;
-mod files;
+pub(crate) mod files;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};

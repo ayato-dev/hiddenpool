@@ -168,6 +168,11 @@ pub enum SessionState {
         done: u64,
         whole: u64,
     },
+    /// Its data are being read into a file, in bytes. Nobody can open it meanwhile.
+    Moving {
+        done: u64,
+        whole: u64,
+    },
     Failed(LaunchProblem),
 }
 
@@ -189,7 +194,10 @@ impl SessionState {
     pub fn run_state(&self) -> RunState {
         match self {
             Self::Queued | Self::Starting | Self::Unsealing { .. } => RunState::Starting,
-            Self::Running { .. } | Self::Closing { .. } | Self::Sealing { .. } => RunState::Running,
+            Self::Running { .. }
+            | Self::Closing { .. }
+            | Self::Sealing { .. }
+            | Self::Moving { .. } => RunState::Running,
             Self::Failed(_) => RunState::Error,
         }
     }

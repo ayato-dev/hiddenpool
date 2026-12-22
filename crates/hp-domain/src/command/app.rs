@@ -16,32 +16,35 @@ pub struct AutostartView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AppAutostartGet {}
 
-impl Request for AppAutostartGet {
-    const NAME: &'static str = "app_autostart_get";
-    const META: CommandMeta = CommandMeta::immediate(true);
-    type Output = AutostartView;
-}
+request!(
+    AppAutostartGet,
+    "app_autostart_get",
+    CommandMeta::immediate(true),
+    AutostartView
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AppAutostartSet {
     pub enabled: bool,
 }
 
-impl Request for AppAutostartSet {
-    const NAME: &'static str = "app_autostart_set";
-    const META: CommandMeta = CommandMeta::immediate(false);
-    type Output = AutostartView;
-}
+request!(
+    AppAutostartSet,
+    "app_autostart_set",
+    CommandMeta::immediate(false),
+    AutostartView
+);
 
 /// Quits the application by the rules of 01 §9.4.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AppQuit {}
 
-impl Request for AppQuit {
-    const NAME: &'static str = "app_quit";
-    const META: CommandMeta = CommandMeta {
+request!(
+    AppQuit,
+    "app_quit",
+    CommandMeta {
         kind: CommandKind::Operation,
         ..CommandMeta::immediate(false)
-    };
-    type Output = Ack;
-}
+    },
+    Ack
+);

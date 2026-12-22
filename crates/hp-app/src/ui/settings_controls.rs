@@ -99,6 +99,23 @@ pub fn direct_policies(title: SharedString, cx: &App) -> Choices {
     Choices::new("direct-policy", title, choices)
 }
 
+/// How long profiles stay in the bin.
+pub fn bin_days(title: SharedString, cx: &App) -> Choices {
+    let chosen = SettingsStore::db(cx).trash_retention_days;
+    let choice = |days: Option<u16>, key: &str| {
+        Choice::new(i18n::text(key, cx), days == chosen, move |_, cx| {
+            change(cx, |settings, cx| settings.set_bin_days(days, cx));
+        })
+    };
+    let choices = [
+        choice(Some(7), "settings.bin.week"),
+        choice(Some(30), "settings.bin.month"),
+        choice(Some(90), "settings.bin.months"),
+        choice(None, "settings.bin.never"),
+    ];
+    Choices::new("bin-days", title, choices)
+}
+
 /// The proxy the program itself downloads through.
 pub fn download_route(cx: &App) -> impl IntoElement {
     let chosen = SettingsStore::db(cx).network_app_route;

@@ -22,16 +22,6 @@ const DANGER: CommandMeta = CommandMeta {
     ..WRITE
 };
 
-macro_rules! request {
-    ($ty:ty, $name:literal, $meta:expr, $output:ty) => {
-        impl Request for $ty {
-            const NAME: &'static str = $name;
-            const META: CommandMeta = $meta;
-            type Output = $output;
-        }
-    };
-}
-
 /// Keeps `null` ("take it away") apart from a missing field ("leave it as it is").
 #[allow(
     clippy::option_option,

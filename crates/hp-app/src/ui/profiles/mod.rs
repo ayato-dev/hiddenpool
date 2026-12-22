@@ -3,7 +3,7 @@
 mod checkup;
 mod create;
 mod details;
-mod entries;
+pub mod entries;
 mod fingerprint;
 pub mod gate;
 mod labels;

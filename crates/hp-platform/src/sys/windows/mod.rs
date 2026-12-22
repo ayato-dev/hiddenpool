@@ -6,6 +6,7 @@ pub mod clock;
 pub mod computer;
 pub mod credentials;
 pub mod desktop;
+pub(crate) mod dpapi;
 #[cfg(feature = "test-support")]
 pub mod fake_window;
 pub mod process;
@@ -245,33 +246,44 @@ pub mod wer {
 }
 
 pub mod msgbox {
-    //! A system message box for errors before any window exists.
+    //! A system message box for errors and questions before any window exists.
 
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        MB_ICONERROR, MB_OK, MESSAGEBOX_STYLE, MessageBoxW,
+        IDYES, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
+        MessageBoxW,
     };
     use ::windows::core::PCWSTR;
 
     use super::wide;
 
     pub(super) const STYLE: u32 = MB_OK.0 | MB_ICONERROR.0;
+    pub(super) const QUESTION: u32 = MB_YESNO.0 | MB_ICONWARNING.0;
 
     /// Modal: a test cannot run this call without a person (or a UI driver) to close the
     /// window. The strings it hands to Windows and the style are covered by the tests below;
     /// the call itself is checked by hand.
     pub fn error(title: &str, text: &str) {
+        show(title, text, STYLE);
+    }
+
+    /// Whether the person says yes.
+    pub fn ask(title: &str, text: &str) -> bool {
+        show(title, text, QUESTION) == IDYES
+    }
+
+    fn show(title: &str, text: &str, style: u32) -> MESSAGEBOX_RESULT {
         let title = wide(title);
         let text = wide(text);
         // SAFETY: both strings are NUL-terminated and outlive the call; a null owner window
         // is allowed.
-        let _ = unsafe {
+        unsafe {
             MessageBoxW(
                 None,
                 PCWSTR(text.as_ptr()),
                 PCWSTR(title.as_ptr()),
-                MESSAGEBOX_STYLE(STYLE),
+                MESSAGEBOX_STYLE(style),
             )
-        };
+        }
     }
 }
 
@@ -330,7 +342,7 @@ mod tests {
             String::from_utf16(&text[..text.len() - 1]).unwrap(),
             "Не удалось: файл"
         );
-        assert_eq!(msgbox::STYLE, 0x10);
+        assert_eq!((msgbox::STYLE, msgbox::QUESTION), (0x10, 0x34));
     }
 
     #[test]

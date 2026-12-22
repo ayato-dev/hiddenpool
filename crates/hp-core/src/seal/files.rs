@@ -7,12 +7,16 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use hp_crypto::archive::{self, ArchiveProblem, HEADER_BYTES, Header, Reader, Writer};
 use hp_crypto::envelope::{DataKey, Envelope, KeyId};
 use hp_crypto::folder::{self, FolderProblem};
 use hp_domain::ProfileId;
 use hp_domain::session::SealProblem;
 use hp_store::Written;
+use serde_json::Value;
+use zeroize::Zeroizing;
 
 use crate::profiles::ProfileFolders;
 
@@ -51,7 +55,7 @@ fn of_folder(error: FolderProblem) -> SealProblem {
     }
 }
 
-fn make_sure_of_room(at: &Path, wanted: u64) -> Result<(), SealProblem> {
+pub fn make_sure_of_room(at: &Path, wanted: u64) -> Result<(), SealProblem> {
     let free = hp_platform::os::free_space(at);
     match free {
         Some(free) if free < wanted.saturating_add(SPARE) => Err(SealProblem::NoRoom),
@@ -69,6 +73,33 @@ pub struct Contents<'a> {
     pub is_left_out: &'a dyn Fn(&str) -> bool,
 }
 
+/// Chromium binds the key of its cookies to this computer. The archive has it in a way that
+/// opens on another one as well.
+const COOKIE_KEY: &str = "cookie_key";
+
+fn with_cookie_key(settings: &[u8], folder: &Path) -> Zeroizing<Vec<u8>> {
+    let with = || {
+        let key = hp_engines::cookie_key(folder)?;
+        let mut settings: Value = serde_json::from_slice(settings).ok()?;
+        let text = BASE64_STANDARD.encode(&*key);
+        settings
+            .as_object_mut()?
+            .insert(COOKIE_KEY.to_owned(), text.into());
+        serde_json::to_vec(&settings).ok()
+    };
+    Zeroizing::new(with().unwrap_or_else(|| settings.to_vec()))
+}
+
+/// Nothing happens where the browser can read its own copy of the key.
+fn bind_cookies(settings: &[u8], folder: &Path) -> io::Result<()> {
+    let settings: Value = serde_json::from_slice(settings).unwrap_or_default();
+    let key = settings[COOKIE_KEY].as_str();
+    match key.and_then(|key| BASE64_STANDARD.decode(key).ok()) {
+        Some(key) => hp_engines::bind_cookie_key(folder, &Zeroizing::new(key)),
+        None => Ok(()),
+    }
+}
+
 /// Seals the folder of the profile into a new archive. The folder stays, and so does the
 /// archive before it: they go when the database knows of the new one.
 pub fn pack(
@@ -80,18 +111,12 @@ pub fn pack(
 ) -> Result<Written, SealProblem> {
     let folder = folders.path(id);
     let open_bytes = folder::weigh(&folder, contents.is_left_out).map_err(of_folder)?;
+    let settings = with_cookie_key(contents.settings, &folder);
     // Writing is a half of the work, reading it again the other.
     let whole = open_bytes * 2;
     let archive_bytes = write_new(folders, id, key, contents, open_bytes, |writer| {
         let mut half = |done| progress(done, whole);
-        folder::pack(
-            contents.settings,
-            &folder,
-            contents.is_left_out,
-            writer,
-            &mut half,
-        )
-        .map_err(of_folder)
+        folder::pack(&settings, &folder, contents.is_left_out, writer, &mut half).map_err(of_folder)
     })?;
     let mut half = |done: u64| progress(open_bytes + done.min(open_bytes), whole);
     settle(folders, id, contents.generation, key, &mut half)?;
@@ -118,7 +143,7 @@ pub fn change_key(
     let whole = size * 2;
     let mut open_bytes = 0;
     let archive_bytes = write_new(folders, id, new, contents, size, |mut writer| {
-        let mut piece = zeroize::Zeroizing::new(vec![0; 256 * 1024]);
+        let mut piece = Zeroizing::new(vec![0; 256 * 1024]);
         loop {
             let length = old.read(&mut piece).map_err(|e| problem(&e))?;
             if length == 0 {
@@ -144,7 +169,7 @@ pub fn change_key(
 
 /// The endings of an archive that is being written and of a whole one.
 const NEW: &str = "hpa.new";
-const WHOLE: &str = "hpa";
+pub const WHOLE: &str = "hpa";
 
 type Sink = Writer<BufWriter<File>>;
 
@@ -189,7 +214,7 @@ fn check(
 ) -> Result<(), SealProblem> {
     let file = File::open(path).map_err(|e| problem(&e))?;
     let (_, mut reader) = Reader::new(BufReader::new(file), key).map_err(|e| problem(&e))?;
-    let mut piece = zeroize::Zeroizing::new(vec![0; 256 * 1024]);
+    let mut piece = Zeroizing::new(vec![0; 256 * 1024]);
     let mut done = 0;
     loop {
         let length = reader.read(&mut piece).map_err(|e| problem(&e))?;
@@ -243,9 +268,12 @@ pub fn unpack(
         let file = File::open(folders.archive(id, generation, WHOLE)).map_err(|e| problem(&e))?;
         let (_, reader) = Reader::new(BufReader::new(file), key).map_err(|e| problem(&e))?;
         let mut half_done = |done| progress(done, open_bytes);
-        if let Err(error) = folder::unpack(reader, &half, &mut half_done) {
+        let unpacked = folder::unpack(reader, &half, &mut half_done).map_err(of_folder);
+        let ready = unpacked
+            .and_then(|settings| bind_cookies(&settings, &half).map_err(|error| problem(&error)));
+        if let Err(problem) = ready {
             let _ = remove(&half);
-            return Err(of_folder(error));
+            return Err(problem);
         }
     }
     fs::rename(&half, folder).map_err(|e| problem(&e))
@@ -425,6 +453,27 @@ mod tests {
         desk.unpack(1).unwrap();
         assert_eq!(desk.read("browser/Cookies").unwrap(), b"cookies");
         assert_eq!(desk.read("browser/Cache/a"), None);
+    }
+
+    /// The key of the cookies belongs to one computer; the archive can go to another.
+    #[test]
+    fn the_key_of_the_cookies_comes_back_on_another_computer() {
+        let desk = Desk::new();
+        let own = desk.folders.path(desk.id);
+        fs::create_dir_all(own.join("browser")).unwrap();
+        hp_engines::bind_cookie_key(&own, &[7; 32]).unwrap();
+        desk.pack(1).unwrap();
+        drop_open(&desk.folders, desk.id).unwrap();
+        let archive = File::open(desk.folders.archive(desk.id, 1, WHOLE)).unwrap();
+        let (_, reader) = Reader::new(archive, &desk.key).unwrap();
+        let there = tempfile::tempdir().unwrap();
+        let settings = folder::unpack(reader, there.path(), &mut |_| true).unwrap();
+        // Somebody else is signed in to Windows there.
+        let strange = br#"{"os_crypt":{"encrypted_key":"RFBBUEkBAAAA"}}"#;
+        fs::write(there.path().join("browser/Local State"), strange).unwrap();
+        assert!(hp_engines::cookie_key(there.path()).is_none());
+        bind_cookies(&settings, there.path()).unwrap();
+        assert_eq!(&**hp_engines::cookie_key(there.path()).unwrap(), [7; 32]);
     }
 
     #[test]

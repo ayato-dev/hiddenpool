@@ -106,7 +106,8 @@ impl Key {
 }
 
 /// The bytes in hexadecimal digits.
-fn digits(bytes: &[u8]) -> String {
+#[must_use]
+pub fn digits(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut text, byte| {
         // Writing into a String cannot fail.
         let _ = write!(text, "{byte:02x}");

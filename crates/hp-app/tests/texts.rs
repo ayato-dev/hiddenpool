@@ -52,6 +52,7 @@ fn every_error_of_the_core_has_words() {
         ErrorCode::AppNotRunning,
         ErrorCode::ProfileNotFound,
         ErrorCode::ProfileInTrash,
+        ErrorCode::ProfileLocked,
         ErrorCode::GroupNotFound,
         ErrorCode::StageNotFound,
         ErrorCode::RouteNotFound,

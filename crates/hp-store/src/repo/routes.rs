@@ -14,6 +14,7 @@ use hp_domain::route::{
 use hp_domain::{RouteId, Secret};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
+use super::profiles;
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
@@ -230,11 +231,22 @@ impl RoutesRepo {
 
     /// Every route with the direct one, in no particular order.
     pub async fn list(&self) -> Result<Vec<RouteCard>, StoreError> {
+        let keys = self.store.keys().clone();
         self.store
-            .read(|conn| {
+            .read(move |conn| {
                 let mut statement = conn.prepare_cached(SELECT)?;
                 let rows = statement.query_and_then([], card)?;
-                rows.collect()
+                let mut cards = rows.collect::<Result<Vec<RouteCard>, StoreError>>()?;
+                // The table does not tell which way a profile with a password goes.
+                for profile in profiles::unlocked(conn, &keys)? {
+                    let mut ways = cards.iter_mut();
+                    if let Some(way) = ways.find(|way| way.id == profile.route_id)
+                        && profile.deleted_at.is_none()
+                    {
+                        way.profiles += 1;
+                    }
+                }
+                Ok(cards)
             })
             .await
     }
@@ -373,7 +385,7 @@ impl RoutesRepo {
         ids: Vec<RouteId>,
         to: Option<RouteId>,
     ) -> Result<usize, StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
                 if ids.contains(&RouteId::DIRECT) || to.is_some_and(|to| ids.contains(&to)) {
@@ -389,12 +401,21 @@ impl RoutesRepo {
                     );
                     conn.execute(&sql, (&list, to.to_string(), now))?;
                 }
+                let mut sealed = profiles::unlocked(conn, &keys)?;
+                sealed.retain(|profile| ids.contains(&profile.route_id));
+                if let Some(to) = to {
+                    for mut profile in sealed.drain(..) {
+                        profile.route_id = to;
+                        profiles::write_card(conn, &keys, &profile, now)?;
+                    }
+                }
                 let count = |sql: &str| -> Result<u32, StoreError> {
                     Ok(conn.query_row(sql, [&list], |row| row.get(0))?)
                 };
                 let profiles = count(&format!(
                     "SELECT COUNT(*) FROM profile WHERE route_id IN {in_list}"
                 ))?;
+                let profiles = profiles + u32::try_from(sealed.len()).unwrap_or(u32::MAX);
                 let chains = count(&format!(
                     "SELECT COUNT(DISTINCT chain_id) FROM route_hop \
                      WHERE hop_id IN {in_list} AND chain_id NOT IN {in_list}"

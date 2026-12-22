@@ -160,6 +160,68 @@ pub struct ProfileCard {
     pub last_stop_at: Option<i64>,
     /// Set while the profile is in the bin.
     pub deleted_at: Option<i64>,
+    /// `None`: the profile has no password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal: Option<Seal>,
+}
+
+/// What can be told of a profile with a password without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seal {
+    /// The password has not been given since the program was started. Of the card only the
+    /// name, the group and the times are true then.
+    pub is_locked: bool,
+    /// Of its archive, in bytes.
+    pub size: u64,
+    pub sealed_at: i64,
+}
+
+impl ProfileCard {
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        self.seal.is_some_and(|seal| seal.is_locked)
+    }
+
+    /// The card as somebody without the password sees it.
+    #[must_use]
+    pub fn concealed(&self) -> Self {
+        Self {
+            group_id: self.group_id,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            deleted_at: self.deleted_at,
+            seal: self.seal,
+            ..Self::blank(self.id, self.name.clone())
+        }
+    }
+
+    /// A card with nothing on it but the name.
+    #[must_use]
+    pub fn blank(id: ProfileId, name: ProfileName) -> Self {
+        Self {
+            id,
+            name,
+            group_id: None,
+            created_at: 0,
+            updated_at: 0,
+            deleted_at: None,
+            seal: None,
+            stage_id: None,
+            pinned: false,
+            tags: Vec::new(),
+            note: Note::default(),
+            engine: EngineId::ALIASMODE,
+            engine_version: String::new(),
+            route_id: RouteId::DIRECT,
+            extensions: Chosen::default(),
+            kind: ProfileKind::Persistent,
+            launch_mode: LaunchMode::Normal,
+            skip_direct_prompt: false,
+            launch: LaunchOptions::default(),
+            last_launch_at: None,
+            last_stop_at: None,
+        }
+    }
 }
 
 /// What a profile is doing, as far as search and sorting care.

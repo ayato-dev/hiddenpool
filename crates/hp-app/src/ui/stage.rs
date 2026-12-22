@@ -44,6 +44,11 @@ pub enum Scene {
     PlaceQuestion,
     ComputerQuestion,
     ForeignQuestion,
+    ProfilesLocked,
+    ProfileLocked,
+    PasswordUnlock,
+    PasswordGive,
+    PasswordChange,
     PurgeQuestion,
     Extensions,
     ExtensionDetails,
@@ -90,6 +95,11 @@ impl Scene {
             Self::PlaceQuestion,
             Self::ComputerQuestion,
             Self::ForeignQuestion,
+            Self::ProfilesLocked,
+            Self::ProfileLocked,
+            Self::PasswordUnlock,
+            Self::PasswordGive,
+            Self::PasswordChange,
             Self::PurgeQuestion,
             Self::Extensions,
             Self::ExtensionDetails,
@@ -273,6 +283,15 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             ];
             ask_about(LaunchProblem::Computer { changes }, window, cx);
         }
+        Scene::ProfilesLocked
+        | Scene::ProfileLocked
+        | Scene::PasswordUnlock
+        | Scene::PasswordGive
+        | Scene::PasswordChange => {
+            let profiles = Ui::global(cx).profiles.clone();
+            profiles.update(cx, super::profiles::ProfilesStore::pretend_seals);
+            passwords(scene, window, cx);
+        }
         Scene::ForeignQuestion => {
             let names = vec!["Proxy SwitchyOmega".to_owned()];
             ask_about(LaunchProblem::ForeignExtensions { names }, window, cx);
@@ -317,6 +336,29 @@ fn on_extensions(
     if let Ok(shell) = shell {
         let screen = shell.read(cx).extensions().clone();
         screen.update(cx, |screen, cx| act(screen, window, cx));
+    }
+}
+
+fn passwords(scene: Scene, window: &mut Window, cx: &mut App) {
+    use super::profiles::password::{Work, run};
+    let lists = Ui::global(cx).profiles.read(cx).lists();
+    let find = |is_locked: bool| {
+        let mut cards = lists.profiles.iter();
+        let found = cards.find(|card| card.seal.is_some() && card.is_locked() == is_locked);
+        found.map(|card| card.id).into_iter().collect()
+    };
+    match scene {
+        Scene::PasswordUnlock => run(Work::Unlock, find(true), window, cx),
+        Scene::PasswordGive => run(Work::Give, find(false), window, cx),
+        Scene::PasswordChange => run(Work::Change, find(false), window, cx),
+        // The rows are there after the next frame.
+        _ => cx.defer(move |cx| {
+            window::with_window(cx, |window, cx| {
+                if matches!(scene, Scene::ProfileLocked) {
+                    press(&["home", "enter"], window, cx);
+                }
+            });
+        }),
     }
 }
 

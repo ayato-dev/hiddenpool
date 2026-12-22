@@ -66,8 +66,36 @@ pub enum LaunchProblem {
     NetworkLost,
     /// The browser ended by itself, and not as it should.
     Crashed { code: u32 },
+    /// Its proxy has been deleted while the profile was locked.
+    NoRoute,
+    /// It has a password, and nobody has given it.
+    Locked,
+    /// Its data could not be decrypted.
+    NotOpened(SealProblem),
+    /// Its data could not be encrypted again and lie in the open.
+    NotSealed(SealProblem),
     /// Something nobody has foreseen; the log knows more.
     Internal,
+}
+
+/// Why the data of a profile with a password stay as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SealProblem {
+    Locked,
+    NoRoom,
+    /// The archive is cut or changed.
+    Damaged,
+    Missing,
+    /// It was written by a newer version of the program.
+    Newer,
+    /// Another program holds a file.
+    Busy,
+    /// A file has a name that cannot be written down.
+    Name,
+    Disk,
+    /// The person has changed their mind.
+    Stopped,
 }
 
 impl From<HopProblem> for LaunchProblem {
@@ -129,6 +157,16 @@ pub enum SessionState {
     Closing {
         stuck: bool,
     },
+    /// Its data are being decrypted, in bytes.
+    Unsealing {
+        done: u64,
+        whole: u64,
+    },
+    /// Its data are being encrypted, in bytes. Nothing can be done with the profile meanwhile.
+    Sealing {
+        done: u64,
+        whole: u64,
+    },
     Failed(LaunchProblem),
 }
 
@@ -143,8 +181,8 @@ impl SessionState {
     #[must_use]
     pub fn run_state(&self) -> RunState {
         match self {
-            Self::Queued | Self::Starting => RunState::Starting,
-            Self::Running { .. } | Self::Closing { .. } => RunState::Running,
+            Self::Queued | Self::Starting | Self::Unsealing { .. } => RunState::Starting,
+            Self::Running { .. } | Self::Closing { .. } | Self::Sealing { .. } => RunState::Running,
             Self::Failed(_) => RunState::Error,
         }
     }

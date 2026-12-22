@@ -142,7 +142,7 @@ impl ProfilesScreen {
         // A flag in the list means a proxy.
         let proxy_flag = Some(card.route_id).filter(|route| *route != RouteId::DIRECT);
         let proxy_flag = proxy_flag.and_then(|route| proxies::flag(route, cx));
-        let detail = opening::waits_for(session, cx).unwrap_or_else(|| browser(card));
+        let detail = opening::waits_for(session, cx).unwrap_or_else(|| browser(card, cx));
         let (on_click, on_check) = (this.clone(), this.clone());
         let row = ListRow::new(
             id_text,
@@ -158,6 +158,18 @@ impl ProfilesScreen {
         .detail(detail)
         .trouble(opening::trouble(session, lists.network(card.id), cx))
         .when_some(proxy_flag, ListRow::mark)
+        .when_some(card.seal, |row, seal| {
+            let icon = if seal.is_locked {
+                Icon::Lock
+            } else {
+                Icon::LockOpen
+            };
+            row.mark(
+                div()
+                    .text_color(t.text.tertiary)
+                    .child(PixelIcon::new(icon, metrics::ICON_SMALL)),
+            )
+        })
         .when(card.pinned, |row| {
             row.mark(
                 div()

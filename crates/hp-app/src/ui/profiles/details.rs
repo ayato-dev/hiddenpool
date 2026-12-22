@@ -1,20 +1,22 @@
 //! The panel about one profile (07 §3.9). Every field is saved when the person leaves it.
 
+use std::rc::Rc;
+
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::error::CommandError;
-use hp_domain::profile::{MAX_TAGS, Note, ProfileCard, ProfileName, Tag};
+use hp_domain::profile::{MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag};
 use hp_domain::session::SessionState;
 use hp_domain::text::TextProblem;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::{FormRow, TextArea, TextField, Value};
-use hp_ui::components::menu::MenuCell;
+use hp_ui::components::menu::{MenuCell, MenuEntry};
 use hp_ui::components::swatch;
 use hp_ui::{Beast, BeastPicture, TextRole, TextStyled as _, metrics, tokens};
 
@@ -22,7 +24,7 @@ use super::entries::is;
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
-use super::{browser, entries, explain_text, gate, label_color};
+use super::{browser, entries, explain_text, gate, label_color, password};
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, format, i18n, window};
@@ -243,8 +245,8 @@ impl Details {
         let id = self.id;
         let button = opening::button(session);
         let look = match button.press {
-            Press::Open | Press::Decide | Press::GetBrowser => ActionLook::Main,
-            Press::Close | Press::End => ActionLook::Quiet,
+            Press::Open | Press::Decide | Press::GetBrowser | Press::Seal => ActionLook::Main,
+            Press::Close | Press::End | Press::Wait => ActionLook::Quiet,
         };
         div()
             .flex_none()
@@ -274,6 +276,7 @@ impl Details {
         let session = self.store.read(cx).lists().session(self.id);
         let awake = matches!(session, Some(SessionState::Running { .. }));
         let last_launch = match card.last_launch_at {
+            _ if card.is_locked() => i18n::text("password.locked", cx),
             Some(at) => format::moment(at, cx),
             None => i18n::text("profiles.never_launched", cx),
         };
@@ -348,6 +351,43 @@ impl Details {
         proxies::cell_with("profile-extensions", chosen, None, cx, move |window, cx| {
             extensions::for_profiles(vec![id], window, cx);
         })
+    }
+
+    /// Whether the profile has a password, and what can be done about it.
+    fn password_cell(card: &ProfileCard, cx: &App) -> AnyElement {
+        let id = card.id;
+        let run = move |work: password::Work| {
+            move |window: &mut Window, cx: &mut App| password::run(work, vec![id], window, cx)
+        };
+        if card.seal.is_none() {
+            let none = i18n::text("password.none", cx);
+            let give = run(password::Work::Give);
+            return proxies::cell_with("profile-password", none, None, cx, give).into_any_element();
+        }
+        if card.is_locked() {
+            let ask = i18n::text("password.enter", cx);
+            let unlock = run(password::Work::Unlock);
+            return proxies::cell_with("profile-password", ask, None, cx, unlock)
+                .into_any_element();
+        }
+        let has = i18n::text("password.has", cx);
+        let entries = move |cx: &App| {
+            let entry = |label: &str, work| MenuEntry::item(i18n::text(label, cx), run(work));
+            vec![
+                entry("password.lock", password::Work::Lock),
+                entry("password.change.title", password::Work::Change),
+                MenuEntry::separator(),
+                entry("password.take.title", password::Work::Take).danger(),
+            ]
+        };
+        let name = i18n::text("password.password", cx);
+        MenuCell::new(
+            "profile-password",
+            name,
+            chosen(has, None),
+            Rc::new(entries),
+        )
+        .into_any_element()
     }
 
     /// What has gone through the proxy since the profile was opened.
@@ -460,7 +500,20 @@ impl Render for Details {
                     .text_color(tokens(cx).signal.fg)
                     .child(problem)
             }))
-            .child(FormRow::new(i18n::text("profiles.group", cx)).child(self.group_cell(&card, cx)))
+            .child(
+                FormRow::new(i18n::text("profiles.group", cx)).child(self.group_cell(&card, cx)),
+            );
+        let password = (card.kind == ProfileKind::Persistent).then(|| {
+            FormRow::new(i18n::text("password.password", cx)).child(Self::password_cell(&card, cx))
+        });
+        if card.is_locked() {
+            // Of a locked profile there is nothing else to show.
+            return panel(
+                fields.children(password),
+                self.press_bar(session.as_ref(), cx),
+            );
+        }
+        let fields = fields
             .child(FormRow::new(i18n::text("profiles.stage", cx)).child(self.stage_cell(&card, cx)))
             .child(
                 FormRow::new(i18n::text("profiles.tags", cx))
@@ -468,7 +521,8 @@ impl Render for Details {
                     .child(TextField::new(&self.tags, i18n::text("profiles.tags", cx))),
             )
             .child(
-                FormRow::new(i18n::text("profiles.browser", cx)).child(Value::new(browser(&card))),
+                FormRow::new(i18n::text("profiles.browser", cx))
+                    .child(Value::new(browser(&card, cx))),
             )
             .child(FormRow::new(i18n::text("proxies.one", cx)).child(Self::proxy_cell(&card, cx)))
             .children(self.traffic(cx))
@@ -487,12 +541,17 @@ impl Render for Details {
                     .problem(self.problem_of(Field::Note))
                     .child(TextArea::new(&self.note, i18n::text("profiles.note", cx))),
             );
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(fields)
-            .child(self.press_bar(session.as_ref(), cx))
-            .into_any_element()
+        panel(fields, self.press_bar(session.as_ref(), cx))
     }
+}
+
+/// What can be scrolled, and the big button that always stays.
+fn panel(fields: impl IntoElement, button: impl IntoElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .child(fields)
+        .child(button)
+        .into_any_element()
 }

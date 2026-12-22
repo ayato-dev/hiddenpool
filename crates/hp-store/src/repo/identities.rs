@@ -6,13 +6,14 @@ use hp_domain::identity::{
 use hp_domain::{HistoryId, ProfileId};
 use rusqlite::{Connection, OptionalExtension as _};
 
+use super::seals::{self, Hidden, Keyring};
 use super::{changed, from_text, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
 
 const TABLE: &str = "identity";
 
-/// Writes the identity of a profile over the one it had.
+/// Writes the identity of a profile without a password over the one it had.
 pub(super) fn write(
     conn: &Connection,
     profile: ProfileId,
@@ -39,7 +40,72 @@ pub(super) fn write(
     Ok(())
 }
 
-fn read(conn: &Connection, profile: ProfileId) -> Result<Identity, StoreError> {
+/// Everything the tables tell of the fingerprints of a profile; the history has the latest
+/// first.
+type Everything = (
+    Identity,
+    Option<SelfCheck>,
+    Vec<(ReplacedIdentity, Identity)>,
+);
+
+/// Of a profile that is about to get a password.
+pub(super) fn everything(conn: &Connection, profile: ProfileId) -> Result<Everything, StoreError> {
+    let mut old = Vec::new();
+    for entry in open_history(conn, profile)? {
+        let payload: String = conn
+            .prepare_cached("SELECT payload FROM identity_history WHERE id = ?1")?
+            .query_row([entry.id.to_string()], |row| row.get(0))?;
+        old.push((entry, serde_json::from_str(&payload)?));
+    }
+    let identity = open_identity(conn, profile)?;
+    Ok((identity, open_check(conn, profile)?, old))
+}
+
+/// Of a profile that does not have a password any more.
+pub(super) fn fill(
+    conn: &Connection,
+    profile: ProfileId,
+    hidden: &Hidden,
+    now: i64,
+) -> Result<(), StoreError> {
+    write(conn, profile, &hidden.identity, now)?;
+    if let Some(check) = &hidden.checked {
+        note(conn, profile, check)?;
+    }
+    // The latest is written last, as it was the first time.
+    for (entry, identity) in hidden.history.iter().rev() {
+        conn.prepare_cached(
+            "INSERT INTO identity_history (id, profile_id, schema, payload, reason, replaced_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?
+        .execute((
+            entry.id.to_string(),
+            profile.to_string(),
+            IDENTITY_SCHEMA,
+            serde_json::to_string(identity)?,
+            to_text(TABLE, entry.reason)?,
+            entry.replaced_at,
+        ))?;
+    }
+    Ok(())
+}
+
+pub(super) fn delete(conn: &Connection, profile: ProfileId) -> Result<(), StoreError> {
+    for table in ["identity", "identity_history"] {
+        conn.prepare_cached(&format!("DELETE FROM {table} WHERE profile_id = ?1"))?
+            .execute([profile.to_string()])?;
+    }
+    Ok(())
+}
+
+fn read(conn: &Connection, keys: &Keyring, profile: ProfileId) -> Result<Identity, StoreError> {
+    match seals::hidden(conn, keys, profile)? {
+        Some(hidden) => Ok(hidden.identity),
+        None => open_identity(conn, profile),
+    }
+}
+
+fn open_identity(conn: &Connection, profile: ProfileId) -> Result<Identity, StoreError> {
     let payload: Option<String> = conn
         .prepare_cached("SELECT payload FROM identity WHERE profile_id = ?1")?
         .query_row([profile.to_string()], |row| row.get(0))
@@ -48,7 +114,10 @@ fn read(conn: &Connection, profile: ProfileId) -> Result<Identity, StoreError> {
     Ok(serde_json::from_str(&payload)?)
 }
 
-fn history(conn: &Connection, profile: ProfileId) -> Result<Vec<ReplacedIdentity>, StoreError> {
+fn open_history(
+    conn: &Connection,
+    profile: ProfileId,
+) -> Result<Vec<ReplacedIdentity>, StoreError> {
     let mut statement = conn.prepare_cached(
         "SELECT id, reason, replaced_at FROM identity_history WHERE profile_id = ?1 \
          ORDER BY replaced_at DESC, rowid DESC",
@@ -66,14 +135,43 @@ fn history(conn: &Connection, profile: ProfileId) -> Result<Vec<ReplacedIdentity
     entries.collect()
 }
 
+fn open_check(conn: &Connection, profile: ProfileId) -> Result<Option<SelfCheck>, StoreError> {
+    let check: Option<String> = conn
+        .prepare_cached("SELECT checked FROM identity WHERE profile_id = ?1")?
+        .query_row([profile.to_string()], |row| row.get(0))
+        .optional()?
+        .flatten();
+    let check = check.map(|check| serde_json::from_str(&check));
+    Ok(check.transpose()?)
+}
+
+fn note(conn: &Connection, profile: ProfileId, check: &SelfCheck) -> Result<(), StoreError> {
+    conn.prepare_cached("UPDATE identity SET checked = ?2 WHERE profile_id = ?1")?
+        .execute((profile.to_string(), serde_json::to_string(check)?))?;
+    Ok(())
+}
+
 /// Puts `identity` in the place of the present one, which goes to the history.
 fn replace(
     conn: &Connection,
+    keys: &Keyring,
     profile: ProfileId,
     identity: &Identity,
     reason: ReplaceReason,
     now: i64,
 ) -> Result<(), StoreError> {
+    if let Some(mut hidden) = seals::hidden(conn, keys, profile)? {
+        let old = std::mem::replace(&mut hidden.identity, identity.clone());
+        let entry = ReplacedIdentity {
+            id: HistoryId::new(),
+            reason,
+            replaced_at: now,
+        };
+        hidden.history.insert(0, (entry, old));
+        hidden.history.truncate(MAX_HISTORY as usize);
+        hidden.checked = None;
+        return seals::hide(conn, keys, profile, &hidden);
+    }
     let id = profile.to_string();
     let kept = conn
         .prepare_cached(
@@ -114,23 +212,25 @@ impl IdentitiesRepo {
         &self,
         profile: ProfileId,
     ) -> Result<(Identity, Vec<ReplacedIdentity>), StoreError> {
+        let keys = self.store.keys().clone();
         self.store
-            .read(move |conn| Ok((read(conn, profile)?, history(conn, profile)?)))
+            .read(move |conn| match seals::hidden(conn, &keys, profile)? {
+                Some(hidden) => {
+                    let history = hidden.history.into_iter().map(|(entry, _)| entry);
+                    Ok((hidden.identity, history.collect()))
+                }
+                None => Ok((open_identity(conn, profile)?, open_history(conn, profile)?)),
+            })
             .await
     }
 
     /// What a page saw of the present identity last.
     pub async fn last_check(&self, profile: ProfileId) -> Result<Option<SelfCheck>, StoreError> {
+        let keys = self.store.keys().clone();
         self.store
-            .read(move |conn| {
-                let check: Option<String> = conn
-                    .prepare_cached("SELECT checked FROM identity WHERE profile_id = ?1")?
-                    .query_row([profile.to_string()], |row| row.get(0))
-                    .optional()?
-                    .flatten();
-                Ok(check
-                    .map(|check| serde_json::from_str(&check))
-                    .transpose()?)
+            .read(move |conn| match seals::hidden(conn, &keys, profile)? {
+                Some(hidden) => Ok(hidden.checked),
+                None => open_check(conn, profile),
             })
             .await
     }
@@ -142,11 +242,18 @@ impl IdentitiesRepo {
         identity: Identity,
         check: SelfCheck,
     ) -> Result<(), StoreError> {
+        let keys = self.store.keys().clone();
         self.store
             .write(move |conn| {
-                if read(conn, profile)? == identity {
-                    conn.prepare_cached("UPDATE identity SET checked = ?2 WHERE profile_id = ?1")?
-                        .execute((profile.to_string(), serde_json::to_string(&check)?))?;
+                match seals::hidden(conn, &keys, profile)? {
+                    Some(mut hidden) if hidden.identity == identity => {
+                        hidden.checked = Some(check);
+                        seals::hide(conn, &keys, profile, &hidden)?;
+                    }
+                    None if open_identity(conn, profile)? == identity => {
+                        note(conn, profile, &check)?;
+                    }
+                    _ => {}
                 }
                 Ok(((), changed([profile])))
             })
@@ -158,11 +265,18 @@ impl IdentitiesRepo {
         &self,
         identities: Vec<(ProfileId, Identity)>,
     ) -> Result<usize, StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
                 for (profile, identity) in &identities {
-                    replace(conn, *profile, identity, ReplaceReason::Regenerate, now)?;
+                    replace(
+                        conn,
+                        &keys,
+                        *profile,
+                        identity,
+                        ReplaceReason::Regenerate,
+                        now,
+                    )?;
                 }
                 let changes = changed(identities.iter().map(|(profile, _)| *profile));
                 Ok((identities.len(), changes))
@@ -177,10 +291,10 @@ impl IdentitiesRepo {
         identity: Identity,
         reason: ReplaceReason,
     ) -> Result<(), StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write(move |conn| {
-                replace(conn, profile, &identity, reason, now)?;
+                replace(conn, &keys, profile, &identity, reason, now)?;
                 Ok(((), changed([profile])))
             })
             .await
@@ -188,12 +302,12 @@ impl IdentitiesRepo {
 
     /// Changes the place a profile tells of.
     pub async fn fit(&self, profile: ProfileId, geo: Geo) -> Result<Identity, StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write(move |conn| {
-                let mut identity = read(conn, profile)?;
+                let mut identity = read(conn, &keys, profile)?;
                 identity.geo = Some(geo);
-                replace(conn, profile, &identity, ReplaceReason::Fit, now)?;
+                replace(conn, &keys, profile, &identity, ReplaceReason::Fit, now)?;
                 Ok((identity, changed([profile])))
             })
             .await
@@ -201,9 +315,17 @@ impl IdentitiesRepo {
 
     /// Swaps the present identity with one from the history.
     pub async fn restore(&self, profile: ProfileId, entry: HistoryId) -> Result<(), StoreError> {
-        let now = self.store.now_ms();
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write(move |conn| {
+                if let Some(mut hidden) = seals::hidden(conn, &keys, profile)? {
+                    let mut history = hidden.history.iter();
+                    let at = history.position(|(known, _)| known.id == entry);
+                    let (_, identity) = hidden.history.remove(at.ok_or(StoreError::HistoryGone)?);
+                    seals::hide(conn, &keys, profile, &hidden)?;
+                    replace(conn, &keys, profile, &identity, ReplaceReason::Restore, now)?;
+                    return Ok(((), changed([profile])));
+                }
                 let payload: Option<String> = conn
                     .prepare_cached(
                         "DELETE FROM identity_history WHERE id = ?1 AND profile_id = ?2 \
@@ -213,7 +335,7 @@ impl IdentitiesRepo {
                     .optional()?;
                 let payload = payload.ok_or(StoreError::HistoryGone)?;
                 let identity = serde_json::from_str(&payload)?;
-                replace(conn, profile, &identity, ReplaceReason::Restore, now)?;
+                replace(conn, &keys, profile, &identity, ReplaceReason::Restore, now)?;
                 Ok(((), changed([profile])))
             })
             .await

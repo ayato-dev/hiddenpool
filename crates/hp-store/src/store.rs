@@ -15,6 +15,7 @@ use crate::repo::identities::IdentitiesRepo;
 use crate::repo::labels::{GroupsRepo, StagesRepo};
 use crate::repo::profiles::ProfilesRepo;
 use crate::repo::routes::RoutesRepo;
+use crate::repo::seals::{Keyring, SealsRepo};
 use crate::repo::settings::SettingsRepo;
 use crate::repo::subscriptions::SubscriptionsRepo;
 use crate::writer::{Change, Msg, WriterStats, erase, run_writer};
@@ -41,6 +42,7 @@ struct Inner {
     #[cfg(any(test, feature = "test-support"))]
     stats: Arc<WriterStats>,
     writer: Mutex<Option<JoinHandle<()>>>,
+    keys: Keyring,
 }
 
 impl std::fmt::Debug for Inner {
@@ -87,6 +89,7 @@ impl Store {
                 #[cfg(any(test, feature = "test-support"))]
                 stats,
                 writer: Mutex::new(Some(writer)),
+                keys: Keyring::default(),
             }),
         })
     }
@@ -109,6 +112,16 @@ impl Store {
     #[must_use]
     pub fn profiles(&self) -> ProfilesRepo {
         ProfilesRepo::new(self.clone())
+    }
+
+    #[must_use]
+    pub fn seals(&self) -> SealsRepo {
+        SealsRepo::new(self.clone())
+    }
+
+    /// The keys of the profiles whose password has been given.
+    pub(crate) fn keys(&self) -> &Keyring {
+        &self.inner.keys
     }
 
     #[must_use]
@@ -166,6 +179,12 @@ impl Store {
 
     pub(crate) fn now_ms(&self) -> i64 {
         self.inner.clock.now_ms()
+    }
+
+    /// Empties the journal: what a page held before its last change is still in there.
+    pub(crate) async fn wipe_journal(&self) -> Result<(), StoreError> {
+        let wiped = self.inner.queue.send(Msg::Wipe).await;
+        wiped.map_err(|_| StoreError::WriterGone)
     }
 
     /// A single job: grouped with its neighbours into one transaction.

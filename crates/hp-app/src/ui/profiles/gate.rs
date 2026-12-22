@@ -9,6 +9,7 @@ use gpui_kit::{
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::command::sessions::ProfileLaunch;
 use hp_domain::identity::{ComputerChange, Os, ScreenSize};
+use hp_domain::profile::ProfileCard;
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
@@ -18,7 +19,7 @@ use hp_ui::components::dialog;
 use hp_ui::components::form::{FormRow, Value};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
-use super::{entries, send};
+use super::{entries, password, send};
 use crate::ui::confirm::{self, Question};
 use crate::ui::proxies::{pick, words};
 use crate::ui::settings_store::SettingsStore;
@@ -28,6 +29,16 @@ use crate::ui::{i18n, window};
 pub fn launch(profile_ids: Vec<ProfileId>, cx: &mut App) {
     let asks = SettingsStore::db(cx).launch_direct_policy == DirectPolicy::Ask;
     let lists = entries::lists(cx);
+    let is_locked = |id: &&ProfileId| lists.profile(**id).is_some_and(ProfileCard::is_locked);
+    let locked: Vec<ProfileId> = profile_ids.iter().filter(is_locked).copied().collect();
+    if !locked.is_empty() {
+        cx.defer(|cx| {
+            window::with_window(cx, |window, cx| {
+                password::unlock_and_launch(locked, profile_ids, window, cx);
+            });
+        });
+        return;
+    }
     let open = |id: &ProfileId| lists.session(*id).is_some_and(SessionState::is_active);
     let bare = profile_ids.iter().filter(|id| !open(id)).filter(|id| {
         let card = lists.profile(**id);

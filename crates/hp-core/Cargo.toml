@@ -16,6 +16,7 @@ test-support = ["dep:hp-net", "hp-net?/test-support", "hp-engines/test-support",
 [dependencies]
 bytes = { workspace = true }
 futures = { workspace = true }
+hp-crypto = { workspace = true }
 hp-domain = { workspace = true }
 hp-automation = { workspace = true }
 hp-engines = { workspace = true }
@@ -35,6 +36,7 @@ tokio-util = { workspace = true, features = ["codec", "rt"] }
 toml = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
@@ -90,4 +92,8 @@ required-features = ["test-support"]
 
 [[test]]
 name = "real_browsers"
+required-features = ["test-support"]
+
+[[test]]
+name = "seals"
 required-features = ["test-support"]

@@ -19,6 +19,7 @@ mod routes;
 #[cfg(windows)]
 mod run_state;
 #[cfg(windows)]
+mod seal;
 mod sessions;
 pub mod settings;
 mod subscriptions;

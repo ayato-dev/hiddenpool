@@ -17,6 +17,7 @@ pub use repo::identities::IdentitiesRepo;
 pub use repo::labels::{GroupsRepo, StagesRepo};
 pub use repo::profiles::ProfilesRepo;
 pub use repo::routes::{NewRoute, RouteEdit, RoutesRepo};
+pub use repo::seals::{SealRow, SealsRepo, Unlocked, Written};
 pub use repo::settings::SettingsRepo;
 pub use repo::subscriptions::Fetched;
 #[cfg(any(test, feature = "test-support"))]

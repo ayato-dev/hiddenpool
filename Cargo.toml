@@ -41,6 +41,9 @@ hp-ui = { path = "crates/hp-ui" }
 
 # external
 anyhow = "1"
+aead-stream = { version = "0.6", features = ["alloc"] }
+aes-gcm = "0.11"
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "parallel", "zeroize"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 base64 = "0.23.1"
 bytes = "1"
@@ -66,7 +69,7 @@ rand_chacha = "=0.9.0"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "socks", "system-proxy"] }
 rustls-platform-verifier = "0.7.1"
-rusqlite = { version = "=0.42.0", features = ["bundled"] }
+rusqlite = { version = "=0.42.0", features = ["bundled", "fallible_uint"] }
 rusqlite_migration = "=2.8.0"
 rust-i18n = "4.2.4"
 rust-i18n-support = { version = "4.2.4", features = ["codegen"] }   # reads the locale files in tests
@@ -88,12 +91,14 @@ tracing = "0.1"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tray-icon = { version = "=0.28.0", default-features = false }
+unicode-normalization = "0.1"
 url = "2.5.9"
 tzf-rs = { version = "2.3.1", default-features = false, features = ["bundled"] }
 uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
 windows = "0.101.0"
 zeroize = "1"
 zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zxcvbn = "3"
 boringtun = "0.7.1"
 # the versions boringtun has as well
 blake2 = "0.10"

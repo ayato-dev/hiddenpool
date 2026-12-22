@@ -20,6 +20,7 @@ pub(super) enum FieldKind {
     Version,
     State,
     Pinned,
+    Locked,
     Kind,
     Date(DateField),
 }
@@ -28,7 +29,7 @@ impl FieldKind {
     pub(super) fn values(self) -> &'static [&'static str] {
         match self {
             Self::State => &["running", "stopped", "starting", "error"],
-            Self::Pinned => &["yes", "no"],
+            Self::Pinned | Self::Locked => &["yes", "no"],
             Self::Kind => &["persistent", "disposable"],
             Self::Text(_) | Self::Version | Self::Date(_) => &[],
         }
@@ -41,6 +42,7 @@ pub(super) const FIELDS: &[Field] = &[
     text("group", &["группа"], TextField::Group),
     text("stage", &["этап"], TextField::Stage),
     other("pinned", &["закреплён"], FieldKind::Pinned),
+    other("locked", &["закрыт"], FieldKind::Locked),
     text("note", &["заметка"], TextField::Note),
     text("id", &[], TextField::Id),
     text("proxy", &["прокси", "route"], TextField::Route),
@@ -178,6 +180,7 @@ fn term(word: &Word) -> Result<Term, QueryError> {
         }
         FieldKind::State => Test::State(chosen(field, &values, state).map_err(fail)?),
         FieldKind::Pinned => Test::Pinned(chosen(field, &values, yes_or_no).map_err(fail)?),
+        FieldKind::Locked => Test::Locked(chosen(field, &values, yes_or_no).map_err(fail)?),
         FieldKind::Kind => Test::Kind(chosen(field, &values, kind).map_err(fail)?),
         FieldKind::Date(date) => Test::Date(
             date,

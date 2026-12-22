@@ -63,6 +63,13 @@ impl StateFile {
         }
     }
 
+    /// The profiles whose browser has outlived the program.
+    pub fn still_open(&self) -> Vec<ProfileId> {
+        let records = self.state().sessions.clone().into_iter();
+        let records = records.filter(|record| record.process.find().is_some());
+        records.map(|record| record.profile_id).collect()
+    }
+
     pub fn state(&self) -> MutexGuard<'_, RunState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }

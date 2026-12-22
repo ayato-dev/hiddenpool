@@ -17,12 +17,12 @@ use hp_ui::components::window_bar::{CaptionNames, WindowButtons, drags_window};
 use hp_ui::{Beast, BeastPicture, TextRole, TextStyled as _, ThemeMode, metrics, theme, tokens};
 
 use super::actions::{
-    CopyReport, FocusSearch, NextRegion, OpenAgents, OpenEngines, OpenExtensions, OpenPalette,
-    OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, SwitchTheme, keys_of,
+    CopyReport, FocusSearch, LockProfiles, NextRegion, OpenAgents, OpenEngines, OpenExtensions,
+    OpenPalette, OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, SwitchTheme, keys_of,
 };
 use super::engines::EnginesScreen;
 use super::extensions::ExtensionsScreen;
-use super::profiles::ProfilesScreen;
+use super::profiles::{ProfilesScreen, password};
 use super::proxies::ProxiesScreen;
 use super::section::Section;
 use super::settings_screen::SettingsScreen;
@@ -243,6 +243,7 @@ impl Render for Shell {
             .on_action(|_: &SwitchTheme, _, cx| switch_theme(cx))
             .on_action(|_: &CopyReport, window, cx| copy_report(window, cx))
             .on_action(|_: &Quit, _, cx| super::quit(cx))
+            .on_action(|_: &LockProfiles, _, cx| password::lock_all(cx))
             .on_action(cx.listener(|this, _: &NextRegion, window, cx| {
                 this.next_region(window, cx);
             }))

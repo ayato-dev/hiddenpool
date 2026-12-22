@@ -1,0 +1,496 @@
+//! Profiles with a password: their data lie in the open only while a browser needs them, whatever
+//! happens in between.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::{TestCore, core_after, test_core, ui_env};
+use hp_domain::command::{Caller, Command, CommandBus as _, Reply};
+use hp_domain::profile::{EngineId, ProfileCard};
+use hp_domain::session::{LaunchProblem, SealProblem, Session, SessionState};
+use hp_engines::Packages;
+use hp_platform::process::Identity;
+use serde_json::{Value, json};
+use tokio::runtime::Runtime;
+
+const PASSWORD: &str = "seven quiet lamps under water";
+const OTHER: &str = "eleven loud trains above clouds";
+
+struct Shop {
+    core: TestCore,
+    card: ProfileCard,
+}
+
+impl Shop {
+    /// A profile that has been open once and keeps something since then.
+    async fn new() -> Self {
+        let core = test_core().await;
+        let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+        let engines = core.dir.path().join("engines");
+        Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
+        let new = json!({ "name": "Shop", "engine": "aliasmode", "note": "secret-note" });
+        let card = ask(&core, "profile_create", new).await["profiles"][0].take();
+        let card = serde_json::from_value(card).unwrap();
+        let shop = Self { core, card };
+        shop.open().await;
+        shop.keep("Cookies", b"cookies");
+        shop.keep("Default/Cache/one", b"cache");
+        shop.close().await;
+        shop
+    }
+
+    async fn sealed() -> Self {
+        let shop = Self::new().await;
+        shop.ask("profile_seal", json!({ "password": PASSWORD }))
+            .await;
+        shop.is_closed().await;
+        shop
+    }
+
+    /// Asks for something with this profile.
+    async fn ask(&self, name: &str, mut params: Value) -> Value {
+        params["profile_ids"] = json!([self.card.id]);
+        ask(&self.core, name, params).await
+    }
+
+    async fn refused(&self, name: &str, mut params: Value) -> String {
+        params["profile_ids"] = json!([self.card.id]);
+        let answer = self.core.dispatch(ui_env(name, params)).await;
+        format!("{:?}", answer.unwrap_err())
+    }
+
+    async fn unlock(&self, password: &str) -> usize {
+        let answer = self
+            .ask("profile_unlock", json!({ "password": password }))
+            .await;
+        answer["profiles"].as_array().unwrap().len()
+    }
+
+    async fn state(&self) -> Option<SessionState> {
+        let sessions = ask(&self.core, "session_list", json!({})).await;
+        let sessions: Vec<Session> = serde_json::from_value(sessions).unwrap();
+        let mut own = sessions.into_iter();
+        let own = own.find(|session| session.profile_id == self.card.id);
+        own.map(|session| session.state)
+    }
+
+    async fn until(&self, wanted: impl Fn(Option<&SessionState>) -> bool) -> Option<SessionState> {
+        for _ in 0..1000 {
+            let state = self.state().await;
+            if wanted(state.as_ref()) {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("still {:?}", self.state().await);
+    }
+
+    async fn is_closed(&self) {
+        self.until(|state| state.is_none()).await;
+    }
+
+    async fn launch(&self) {
+        self.ask("profile_launch", json!({ "allow_direct": true }))
+            .await;
+    }
+
+    async fn open(&self) {
+        self.launch().await;
+        let runs =
+            |state: Option<&SessionState>| matches!(state, Some(SessionState::Running { .. }));
+        self.until(runs).await;
+    }
+
+    async fn close(&self) {
+        self.ask("profile_stop", json!({})).await;
+        self.is_closed().await;
+    }
+
+    async fn failure(&self) -> LaunchProblem {
+        let failed = |state: Option<&SessionState>| matches!(state, Some(SessionState::Failed(_)));
+        match self.until(failed).await {
+            Some(SessionState::Failed(problem)) => problem,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn folder(&self) -> PathBuf {
+        let profiles = self.core.dir.path().join("profiles");
+        profiles.join(self.card.id.to_string())
+    }
+
+    fn keep(&self, name: &str, content: &[u8]) {
+        let path = self.folder().join("browser").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn kept(&self, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.folder().join("browser").join(name)).ok()
+    }
+
+    /// The numbers of the archives.
+    fn archives(&self) -> Vec<String> {
+        let folder = format!("{}.sealed", self.folder().display());
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        entries
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect()
+    }
+
+    async fn card(&self) -> ProfileCard {
+        let card = json!({ "profile_id": self.card.id });
+        serde_json::from_value(ask(&self.core, "profile_get", card).await).unwrap()
+    }
+
+    /// The main process of its browser, as the program would find it again.
+    fn browser(&self) -> Identity {
+        let state = std::fs::read(self.core.dir.path().join("run/state.json")).unwrap();
+        let mut state: Value = serde_json::from_slice(&state).unwrap();
+        serde_json::from_value(state["sessions"][0]["process"].take()).unwrap()
+    }
+}
+
+async fn ask(core: &TestCore, name: &str, params: Value) -> Value {
+    match core.dispatch(ui_env(name, params)).await {
+        Ok(Reply::Done(value)) => value,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// The program falls over at once, with everything it was doing.
+fn crash(program: Runtime, shop: Shop) -> impl Future<Output = Shop> {
+    let Shop { core, card } = shop;
+    let TestCore {
+        dir,
+        keychain,
+        store,
+        core,
+    } = core;
+    program.shutdown_background();
+    drop((core, store));
+    async move {
+        Shop {
+            core: core_after(dir, keychain).await,
+            card,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_with_a_password_lies_open_only_while_it_runs() {
+    let shop = Shop::sealed().await;
+    assert!(!shop.folder().exists());
+    assert_eq!(shop.archives(), ["1.hpa"]);
+    let card = shop.card().await;
+    assert!(!card.is_locked() && card.seal.unwrap().size > 0);
+
+    shop.open().await;
+    assert_eq!(shop.kept("Cookies").unwrap(), b"cookies");
+    assert_eq!(
+        shop.kept("Default/Cache/one"),
+        None,
+        "caches are not worth it"
+    );
+    shop.keep("Cookies", b"new cookies");
+    shop.close().await;
+    assert!(!shop.folder().exists());
+    assert_eq!(shop.archives(), ["2.hpa"]);
+
+    shop.ask("profile_lock", json!({})).await;
+    assert!(shop.card().await.is_locked());
+    assert!(
+        shop.refused("profile_launch", json!({}))
+            .await
+            .contains("ProfileLocked")
+    );
+    assert_eq!(shop.unlock(OTHER).await, 0);
+    assert_eq!(shop.unlock(PASSWORD).await, 1);
+    assert_eq!(shop.card().await.note.as_str(), "secret-note");
+    assert!(shop.card().await.last_stop_at.is_some());
+    shop.open().await;
+    assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
+    // Locked while it is open: it goes on, and closes for good.
+    shop.ask("profile_lock", json!({})).await;
+    assert!(!shop.card().await.is_locked());
+    shop.close().await;
+    assert!(shop.card().await.is_locked() && !shop.folder().exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_mind_leaves_no_open_data() {
+    let shop = Shop::sealed().await;
+    for wait in [0, 5, 20, 60] {
+        shop.launch().await;
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        shop.close().await;
+        assert!(!shop.folder().exists(), "after {wait} ms");
+        assert_eq!(shop.archives().len(), 1);
+    }
+    shop.open().await;
+    assert_eq!(shop.kept("Cookies").unwrap(), b"cookies");
+    shop.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_password_takes_over_at_once() {
+    let shop = Shop::sealed().await;
+    let wrong = json!({ "old": OTHER, "new": OTHER });
+    assert!(
+        shop.refused("profile_password", wrong)
+            .await
+            .contains("password_wrong")
+    );
+    let right = json!({ "old": PASSWORD, "new": OTHER });
+    shop.ask("profile_password", right).await;
+    shop.is_closed().await;
+    shop.ask("profile_lock", json!({})).await;
+    assert_eq!(shop.unlock(PASSWORD).await, 0);
+    assert_eq!(shop.unlock(OTHER).await, 1);
+    assert_eq!(shop.archives(), ["2.hpa"]);
+    shop.open().await;
+    assert_eq!(shop.kept("Cookies").unwrap(), b"cookies");
+    shop.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_password_the_profile_is_an_ordinary_one() {
+    let shop = Shop::sealed().await;
+    shop.ask("profile_lock", json!({})).await;
+    let wrong = shop
+        .refused("profile_unseal", json!({ "password": OTHER }))
+        .await;
+    assert!(wrong.contains("password_wrong"));
+    shop.ask("profile_unseal", json!({ "password": PASSWORD }))
+        .await;
+    shop.is_closed().await;
+    assert_eq!(shop.card().await.seal, None);
+    assert_eq!(shop.kept("Cookies").unwrap(), b"cookies");
+    assert_eq!(shop.archives().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn weak_passwords_and_strangers_are_refused() {
+    let shop = Shop::new().await;
+    for (password, reason) in [
+        ("short", "password_short"),
+        ("passwordpassword", "password_guessable"),
+    ] {
+        let answer = shop
+            .refused("profile_seal", json!({ "password": password }))
+            .await;
+        assert!(answer.contains(reason), "{answer}");
+    }
+    assert_eq!(shop.card().await.seal, None);
+    // An agent or a script cannot give a password, whatever it is.
+    let params = json!({ "profile_ids": [shop.card.id], "password": PASSWORD });
+    for name in [
+        "profile_seal",
+        "profile_unlock",
+        "profile_password",
+        "profile_unseal",
+    ] {
+        let command = Command::from_json(name, params.clone(), &Caller::Cli);
+        assert!(command.is_err(), "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_archive_opens_nothing_and_is_not_overwritten() {
+    let shop = Shop::sealed().await;
+    let path = format!("{}.sealed/1.hpa", shop.folder().display());
+    let mut archive = std::fs::read(&path).unwrap();
+    let middle = archive.len() / 2;
+    archive[middle] ^= 1;
+    std::fs::write(&path, &archive).unwrap();
+    shop.launch().await;
+    let problem = LaunchProblem::NotOpened(SealProblem::Damaged);
+    assert_eq!(shop.failure().await, problem);
+    assert!(!shop.folder().exists());
+    assert_eq!(std::fs::read(&path).unwrap(), archive);
+    std::fs::remove_file(&path).unwrap();
+    shop.launch().await;
+    let problem = LaunchProblem::NotOpened(SealProblem::Missing);
+    assert_eq!(shop.failure().await, problem);
+    // Neither does another password pretend that all is well.
+    shop.ask("profile_stop", json!({})).await;
+    shop.ask("profile_password", json!({ "old": PASSWORD, "new": OTHER }))
+        .await;
+    let problem = LaunchProblem::NotSealed(SealProblem::Missing);
+    assert_eq!(shop.failure().await, problem);
+}
+
+/// The other browsers may stay open after the program: they have nothing to hide.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_program_does_not_end_before_the_data_are_sealed() {
+    let shop = Shop::sealed().await;
+    let keep = json!({ "app": { "keep_browsers_on_exit": true } });
+    ask(&shop.core, "settings_general_set", keep).await;
+    shop.open().await;
+    shop.keep("Cookies", b"new cookies");
+    let quit = shop.core.dispatch(ui_env("app_quit", json!({}))).await;
+    let Ok(Reply::Started(quit)) = quit else {
+        panic!("{quit:?}")
+    };
+    let ended = shop.core.wait(quit.op_id, Duration::from_secs(40)).await;
+    ended.unwrap();
+    assert!(!shop.folder().exists());
+    assert_eq!(shop.archives(), ["2.hpa"]);
+}
+
+/// Nobody could know that the proxy was in use. Going online without it would be the worst.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_whose_proxy_is_gone_does_not_open() {
+    let shop = Shop::new().await;
+    let text = json!({ "text": "socks5://198.51.100.1:1080" });
+    ask(&shop.core, "route_import", text).await;
+    let routes = ask(&shop.core, "route_list", json!({})).await;
+    let routes = routes["items"].as_array().unwrap();
+    let route = routes.iter().find(|route| route["kind"] == "proxy");
+    let route = route.unwrap()["id"].clone();
+    shop.ask("route_distribute", json!({ "route_ids": [route] }))
+        .await;
+    shop.ask("profile_seal", json!({ "password": PASSWORD }))
+        .await;
+    shop.is_closed().await;
+    // While it is unlocked the proxy is known to be in use.
+    let delete = json!({ "route_ids": [route] });
+    let in_use = shop
+        .core
+        .dispatch(ui_env("route_delete", delete.clone()))
+        .await;
+    assert!(in_use.is_err());
+    shop.ask("profile_lock", json!({})).await;
+    ask(&shop.core, "route_delete", delete).await;
+    shop.unlock(PASSWORD).await;
+    shop.launch().await;
+    assert_eq!(shop.failure().await, LaunchProblem::NoRoute);
+    let note = json!({ "profile_id": shop.card.id, "patch": { "note": "x" } });
+    ask(&shop.core, "profile_update", note).await;
+}
+
+/// Whoever deletes the open data does not delete the archive with them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_archive_never_takes_the_place_of_the_data() {
+    let shop = Shop::sealed().await;
+    for name in ["profile_lock", "profile_password"] {
+        // The database says that the data lie open, and there are none.
+        let seals = shop.core.store.seals();
+        seals.opens(shop.card.id, None).await.unwrap();
+        shop.ask(name, json!({ "old": PASSWORD, "new": PASSWORD }))
+            .await;
+        shop.is_closed().await;
+        shop.unlock(PASSWORD).await;
+        shop.open().await;
+        assert_eq!(shop.kept("Cookies").unwrap(), b"cookies", "{name}");
+        shop.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_left_of_a_deleted_profile() {
+    let shop = Shop::sealed().await;
+    shop.ask("profile_lock", json!({})).await;
+    shop.ask("profile_trash", json!({})).await;
+    assert_eq!(shop.archives().len(), 1);
+    shop.ask("profile_purge", json!({})).await;
+    assert_eq!(shop.archives().len(), 0);
+}
+
+#[test]
+fn what_a_crash_has_left_open_is_sealed_at_the_next_start() {
+    let program = Runtime::new().unwrap();
+    let shop = program.block_on(async {
+        let shop = Shop::sealed().await;
+        shop.open().await;
+        shop.keep("Cookies", b"new cookies");
+        shop
+    });
+    let browser = shop.browser();
+    let next = crash(program, shop);
+    // The browser goes down as well, as when the power fails.
+    browser.find().unwrap().terminate().unwrap();
+    Runtime::new().unwrap().block_on(async {
+        let shop = next.await;
+        for _ in 0..500 {
+            if !shop.folder().exists() && shop.state().await.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!shop.folder().exists(), "{:?}", shop.state().await);
+        assert_eq!(shop.archives(), ["2.hpa"]);
+        assert!(
+            shop.card().await.is_locked(),
+            "nobody has given the password yet"
+        );
+        assert_eq!(shop.unlock(PASSWORD).await, 1);
+        shop.open().await;
+        assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
+        shop.close().await;
+    });
+}
+
+#[test]
+fn a_browser_that_outlives_the_program_is_sealed_when_it_closes() {
+    let program = Runtime::new().unwrap();
+    let shop = program.block_on(async {
+        let shop = Shop::sealed().await;
+        shop.open().await;
+        shop
+    });
+    let next = crash(program, shop);
+    Runtime::new().unwrap().block_on(async {
+        let shop = next.await;
+        shop.keep("Cookies", b"new cookies");
+        shop.close().await;
+        assert!(!shop.folder().exists());
+        assert!(shop.card().await.is_locked());
+        shop.unlock(PASSWORD).await;
+        shop.open().await;
+        assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
+        shop.close().await;
+    });
+}
+
+#[test]
+fn without_the_key_of_the_computer_open_data_wait_for_the_password() {
+    let program = Runtime::new().unwrap();
+    let mut shop = program.block_on(async {
+        let shop = Shop::sealed().await;
+        shop.open().await;
+        shop.keep("Cookies", b"new cookies");
+        shop
+    });
+    // Another Windows: its keychain knows nothing.
+    shop.core.keychain = Arc::default();
+    let browser = shop.browser();
+    let next = crash(program, shop);
+    browser.find().unwrap().terminate().unwrap();
+    Runtime::new().unwrap().block_on(async {
+        let shop = next.await;
+        assert!(shop.card().await.is_locked());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            shop.kept("Cookies").unwrap(),
+            b"new cookies",
+            "nothing is lost"
+        );
+        shop.unlock(PASSWORD).await;
+        shop.ask("profile_lock", json!({})).await;
+        shop.is_closed().await;
+        assert!(!shop.folder().exists() && shop.card().await.is_locked());
+        shop.unlock(PASSWORD).await;
+        shop.open().await;
+        assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
+        shop.close().await;
+    });
+}

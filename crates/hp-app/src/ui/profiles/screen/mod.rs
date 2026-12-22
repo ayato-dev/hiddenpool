@@ -34,7 +34,7 @@ use super::opening::{self, Press};
 use super::rows::{Names, Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::view;
-use super::{entries, fingerprint, gate, send};
+use super::{entries, fingerprint, gate, password, send};
 use crate::ui::actions::{NewProfile, PROFILES, UndoChange};
 use crate::ui::confirm::{self, Question};
 use crate::ui::extensions;
@@ -60,6 +60,7 @@ pub enum Work {
     NewFingerprint,
     GiveProxy,
     Extensions,
+    Password(password::Work),
     Trash,
     Restore,
     Purge,
@@ -406,6 +407,7 @@ impl ProfilesScreen {
             Work::NewFingerprint => fingerprint::renew(ids, window, cx),
             Work::GiveProxy => self.give_proxy(ids, window, cx),
             Work::Extensions => extensions::for_profiles(ids, window, cx),
+            Work::Password(work) => password::run(work, ids, window, cx),
             Work::Trash => self.trash(ids, window, cx),
             Work::Restore => {
                 self.selection.clear();

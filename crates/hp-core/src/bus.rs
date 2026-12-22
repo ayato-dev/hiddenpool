@@ -5,6 +5,7 @@ use std::fmt::Display;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use hp_crypto::password::Effort;
 use hp_domain::Clock;
 use hp_domain::command::app::{AppAutostartSet, AppQuit};
 use hp_domain::command::engines::{
@@ -15,6 +16,7 @@ use hp_domain::command::profiles::{
     Changed, GroupCreate, ProfilesOutput, StageCreate, StageDelete, TagRename,
 };
 use hp_domain::command::registry::CommandName;
+use hp_domain::command::seals::ProfileUnlockOutput;
 use hp_domain::command::settings::{SettingsGeneralGet, SettingsGeneralSet};
 use hp_domain::command::system::{
     OperationCancel, OperationGet, StorageUsageOutput, SystemReportOutput, SystemSnapshotOutput,
@@ -48,6 +50,7 @@ use crate::profiles::{ProfileFolders, ProfilesService, ReadComputer};
 use crate::request_cache::{CacheKey, RequestCache};
 use crate::routes::RoutesService;
 use crate::run_state::StateFile;
+use crate::seal::{Measure, SealParts, SealService};
 use crate::sessions::{Parts, SessionsService};
 use crate::settings::SettingsService;
 use crate::subscriptions::SubscriptionsService;
@@ -112,6 +115,7 @@ pub struct CoreDeps {
     /// The list of the programs that ways need.
     tools: String,
     system_proxy: fn() -> Option<String>,
+    measure_password: Measure,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -145,6 +149,7 @@ impl CoreDeps {
             stores: Stores::default(),
             tools: TOOLS.to_owned(),
             system_proxy: hp_platform::os::system_proxy,
+            measure_password: Effort::measure,
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
@@ -173,6 +178,15 @@ impl CoreDeps {
     pub fn alone(mut self) -> Self {
         self.tools = self.tools.replace("https://", "http://127.0.0.1:1/");
         self.system_proxy = || None;
+        // A real password takes a second, and tests have many of them.
+        self.measure_password = || {
+            Ok(Effort {
+                memory_kib: 64,
+                passes: 1,
+                lanes: 1,
+                ..Effort::new(1)?
+            })
+        };
         self
     }
 
@@ -385,6 +399,7 @@ impl Core {
         let sid = hp_platform::instance::current_user_sid()?;
         let instance = hp_platform::instance::instance_id(&sid, &deps.env.roots.data);
         let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
+        let seal_vault = vault.clone();
         let routes = RoutesService::new(
             deps.store.clone(),
             vault.clone(),
@@ -462,7 +477,16 @@ impl Core {
             Arc::clone(&deps.clock),
             events.clone(),
         );
+        let seals = SealService::new(SealParts {
+            store: deps.store.clone(),
+            vault: seal_vault,
+            folders: folders.clone(),
+            clock: Arc::clone(&deps.clock),
+            running: state.still_open(),
+            measure: deps.measure_password,
+        });
         let parts = Parts {
+            seals,
             checks: checks.clone(),
             places: places.clone(),
             store: deps.store.clone(),
@@ -478,6 +502,7 @@ impl Core {
         };
         let sessions = SessionsService::new(parts);
         sessions.find_again();
+        sessions.seal_what_is_left();
         let core = Self {
             inner: Arc::new(Inner {
                 engines: EnginesService::new(deps.store.clone(), packages),
@@ -729,6 +754,29 @@ impl Core {
                 self.change(async { deleted.await.map(|()| Ack {}) }).await
             }
             Command::ProfileExtensions(request) => self.change(extensions.choose(request)).await,
+            Command::ProfileSeal(request) => {
+                closed(&request.profile_ids)?;
+                answer(async { sessions.seal(request).await.map(|()| Ack {}) }).await
+            }
+            Command::ProfilePassword(request) => {
+                closed(&request.profile_ids)?;
+                answer(async { sessions.change_password(request).await.map(|()| Ack {}) }).await
+            }
+            Command::ProfileUnseal(request) => {
+                closed(&request.profile_ids)?;
+                answer(async { sessions.unseal(request).await.map(|()| Ack {}) }).await
+            }
+            Command::ProfileUnlock(request) => {
+                let opened = async {
+                    let profiles = sessions.unlock(request).await?;
+                    Ok::<_, CoreError>(ProfileUnlockOutput { profiles })
+                };
+                self.change(opened).await
+            }
+            Command::ProfileLock(request) => {
+                let locked = sessions.lock(&request.profile_ids);
+                self.change(async { locked.await.map(|()| Ack {}) }).await
+            }
             Command::FingerprintGet(request) => {
                 let id = request.profile_id;
                 let shown = async {

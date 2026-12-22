@@ -6,6 +6,7 @@ pub mod command;
 pub mod engine;
 pub mod error;
 pub mod event;
+pub mod extension;
 pub mod geo;
 pub mod host;
 pub mod id;

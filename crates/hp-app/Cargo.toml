@@ -36,6 +36,7 @@ directories = { workspace = true }
 hp-core = { workspace = true }
 hp-domain = { workspace = true }
 hp-ipc = { workspace = true }
+hp-mcp = { workspace = true }
 hp-net = { workspace = true }
 hp-platform = { workspace = true }
 hp-store = { workspace = true }
@@ -61,6 +62,8 @@ embed-resource = { workspace = true }
 [dev-dependencies]
 hp-core = { workspace = true, features = ["test-support"] }
 hp-platform = { workspace = true, features = ["test-support"] }
+rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 rust-i18n-support = { workspace = true }
+sha2 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }

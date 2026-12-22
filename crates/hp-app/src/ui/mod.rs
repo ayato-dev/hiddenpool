@@ -2,6 +2,7 @@
 //! core and sends it commands; it never touches files or the database itself.
 
 mod actions;
+mod agents;
 mod appearance;
 mod choose;
 mod close_question;
@@ -45,6 +46,7 @@ use hp_domain::command::settings::GeneralSettingsView;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
+use crate::ui::agents::AgentsStore;
 use crate::ui::core_link::CoreLink;
 use crate::ui::engines::EnginesStore;
 use crate::ui::extensions::ExtensionsStore;
@@ -99,6 +101,7 @@ struct Ui {
     engines: Entity<EnginesStore>,
     proxies: Entity<ProxiesStore>,
     extensions: Entity<ExtensionsStore>,
+    agents: Entity<AgentsStore>,
     /// A search another page wants the page of the profiles to do.
     wanted_profiles: Entity<Option<String>>,
     /// The section on screen. It outlives the window, which is closed while the program works
@@ -154,6 +157,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     let engines = cx.new(|cx| EnginesStore::new(core.clone(), cx));
     let proxies = cx.new(|cx| ProxiesStore::new(core.clone(), cx));
     let extensions = cx.new(|cx| ExtensionsStore::new(core.clone(), cx));
+    let agents = cx.new(|cx| AgentsStore::new(core.clone(), cx));
     let ui = Ui {
         core,
         settings,
@@ -161,6 +165,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         engines,
         proxies,
         extensions,
+        agents,
         wanted_profiles: cx.new(|_| None),
         section: cx.new(|_| Section::Profiles),
         settings_part: cx.new(|_| Part::Look),

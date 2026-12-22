@@ -1,0 +1,126 @@
+//! The page of agents as a person uses it, with an agent that really comes in.
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+use gpui_kit::TestAppContext;
+use hp_domain::agent::{AgentLevel, Door};
+use hp_domain::command::agents::{AgentCreate, AgentJournal, AgentList, NewKey};
+use hp_domain::command::settings::SettingsGeneralSet;
+use hp_domain::profile::AgentName;
+use rmcp::ServiceExt as _;
+use rmcp::model::CallToolRequestParams;
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use serde_json::json;
+use tokio::task::JoinHandle;
+
+use crate::ui::section::Section;
+use crate::ui::testing::Page;
+
+/// Tests run side by side, and each needs a port of its own.
+fn take_a_free_port(page: &mut Page) {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    page.ask(SettingsGeneralSet {
+        db: Some(json!({ "mcp.port": port })),
+        file: None,
+    });
+}
+
+/// An agent asks to empty the bin. Tells whether it was allowed to.
+fn wants_to_empty_the_bin(page: &mut Page, key: String) -> JoinHandle<bool> {
+    let port = page.ask(AgentList {}).port;
+    let asks = async move {
+        let address = format!("http://127.0.0.1:{port}/mcp");
+        let config = StreamableHttpClientTransportConfig::with_uri(address).auth_header(key);
+        let transport = StreamableHttpClientTransport::from_config(config);
+        let client = ().serve(transport).await.unwrap();
+        let told = client
+            .call_tool(CallToolRequestParams::new("trash_empty"))
+            .await;
+        told.is_ok_and(|told| told.is_error != Some(true))
+    };
+    let asked = page.spawn(asks);
+    page.settle();
+    asked
+}
+
+fn let_in(page: &mut Page, name: &str) -> NewKey {
+    let key = page.ask(AgentCreate {
+        name: AgentName::new(name).unwrap(),
+        level: AgentLevel::Work,
+    });
+    page.settle();
+    key
+}
+
+#[gpui_kit::test]
+fn a_person_lets_an_agent_in_and_shows_it_out(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    page.go_to(Section::Agents);
+    page.click("add-agent");
+    page.click("agent-cursor");
+    assert!(page.has_dialog(), "it is told how to connect");
+    page.click("recipe-done");
+    page.click("agent-cursor");
+    page.click("recipe-done");
+    let list = page.ask(AgentList {});
+    let names: Vec<_> = list
+        .agents
+        .iter()
+        .map(|agent| agent.name.to_string())
+        .collect();
+    assert_eq!(names, ["Cursor", "Cursor 2"]);
+    assert_eq!(list.door, Door::Open { problem: None });
+
+    let second = &*list.agents[1].id.to_string().leak();
+    page.click(second);
+    page.click("agent-delete");
+    page.click("confirm-yes");
+    let left = page.ask(AgentList {}).agents;
+    assert_eq!(left.len(), 1);
+    // With the keyboard as well.
+    page.click(&*left[0].id.to_string().leak());
+    page.press("escape");
+    page.press("delete");
+    page.click("confirm-yes");
+    assert_eq!(page.ask(AgentList {}).agents, []);
+}
+
+#[gpui_kit::test]
+fn a_question_of_an_agent_is_answered_on_any_page(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    let key = let_in(&mut page, "Claude Code").key;
+    // The person is among their profiles, and nothing opens by itself.
+    let asked = wants_to_empty_the_bin(&mut page, key.clone());
+    assert!(!page.has_dialog());
+    page.click("ask-no");
+    assert!(!page.wait(asked));
+
+    let asked = wants_to_empty_the_bin(&mut page, key);
+    page.click("ask-details");
+    assert!(page.has_dialog());
+    page.click("ask-details-yes");
+    assert!(page.wait(asked));
+    assert_eq!(page.ask(AgentList {}).asks, []);
+    let journal = page.ask(AgentJournal {
+        agent_id: None,
+        before: None,
+        limit: 10,
+    });
+    assert_eq!(journal.len(), 2);
+
+    page.go_to(Section::Agents);
+    page.click("agents-journal");
+    page.click(&*format!("entry-{}", journal[0].id).leak());
+    page.click("journal-clear");
+    page.click("confirm-yes");
+    let empty = AgentJournal {
+        agent_id: None,
+        before: None,
+        limit: 10,
+    };
+    assert_eq!(page.ask(empty), []);
+}

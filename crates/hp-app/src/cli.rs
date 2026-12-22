@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use hp_domain::command::{OperationOutcome, Reply};
+use hp_domain::command::{CommandName, OperationOutcome, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::id::RequestId;
 use hp_domain::settings::Language;
@@ -21,7 +21,7 @@ use crate::paths::control_pipe_name;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long `--wait` waits for an operation.
+/// How long a command may take that goes online, and `--wait` waits for an operation.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 const MARGIN: Duration = Duration::from_secs(5);
 
@@ -163,6 +163,8 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
     let Some(command) = &args.name else {
         return Err(Failure::NoName);
     };
+    let is_slow = CommandName::parse(command).is_some_and(|name| name.meta().slow);
+    let patience = if is_slow { WAIT_TIMEOUT } else { CALL_TIMEOUT };
     let dispatch = BusDispatch {
         name: command.clone(),
         params,
@@ -170,11 +172,7 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
         yes: args.yes,
     };
     let reply = client
-        .call(
-            hp_ipc::control::BUS_DISPATCH,
-            to_json(&dispatch),
-            CALL_TIMEOUT,
-        )
+        .call(hp_ipc::control::BUS_DISPATCH, to_json(&dispatch), patience)
         .await?;
     let reply = serde_json::from_value(reply).map_err(Failure::BadAnswer)?;
     match reply {

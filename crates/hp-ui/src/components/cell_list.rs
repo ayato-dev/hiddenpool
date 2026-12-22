@@ -9,9 +9,9 @@ use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, px,
+    AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::feedback::{Hover, focus_frame, focus_of};
@@ -26,17 +26,23 @@ const HOVER_LINE: f32 = 2.;
 pub enum ListLook {
     /// A row in the top bar: the current cell joins the page under a yellow strip.
     Bar,
+    /// A row in the bar of a page: the current cell is solid.
+    Tabs,
     /// A column on a page: the current cell is solid.
     Column,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ListItem {
     pub label: SharedString,
     /// Shown instead of the label, which then moves to the tooltip.
     pub icon: Option<Icon>,
     /// The shortcut for the tooltip, such as `Ctrl+2`.
     pub keys: Option<SharedString>,
+    /// How many things are inside.
+    pub count: Option<SharedString>,
+    /// A square of this colour before the label.
+    pub color: Option<Hsla>,
 }
 
 type OnOpen = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -110,7 +116,7 @@ impl CellList {
 fn target(look: ListLook, key: &str, from: usize, count: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
     let (back, forth) = match look {
-        ListLook::Bar => ("left", "right"),
+        ListLook::Bar | ListLook::Tabs => ("left", "right"),
         ListLook::Column => ("up", "down"),
     };
     match key {
@@ -149,7 +155,7 @@ impl RenderOnce for CellList {
             .on_key_down(on_key)
             .flex()
             .map(|this| match look {
-                ListLook::Bar => this.h_full(),
+                ListLook::Bar | ListLook::Tabs => this.h_full(),
                 ListLook::Column => this.flex_col(),
             })
             .children(cells)
@@ -217,6 +223,14 @@ impl CellList {
                             .h(px(strip))
                             .bg(t.accent.fill),
                     ),
+                ListLook::Tabs => this
+                    .h_full()
+                    .gap(px(8.))
+                    .px(metrics::CELL_SMALL)
+                    .border_r_1()
+                    .when(current, |this| {
+                        this.bg(t.bg.inverse).text_color(t.text.on_inverse)
+                    }),
                 ListLook::Column => this
                     .h(metrics::SECTION_BAR)
                     .px(metrics::CELL)
@@ -234,9 +248,18 @@ impl CellList {
                     .h(px(line))
                     .bg(t.text.primary),
             )
+            .children(item.color.map(super::swatch))
             .map(|this| match item.icon {
                 Some(icon) => this.child(PixelIcon::new(icon, metrics::ICON)),
-                None => this.child(item.label.clone()),
+                None => this.whitespace_nowrap().child(item.label.clone()),
+            })
+            .when_some(item.count.clone(), |this, count| {
+                this.child(
+                    div()
+                        .text_role(TextRole::Caption)
+                        .when(!current, |this| this.text_color(t.text.tertiary))
+                        .child(count),
+                )
             })
             .when_some(hint, |this, hint| {
                 this.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))

@@ -1,0 +1,171 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::{TestCore, cli_env, next_event, test_core, test_core_with_events, ui_env};
+use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::error::{CommandError, ErrorCode};
+use hp_domain::event::CoreEvent;
+use hp_domain::profile::ProfileCard;
+use serde_json::{Value, json};
+
+async fn ask(core: &TestCore, name: &str, params: Value) -> Result<Value, CommandError> {
+    match core.dispatch(ui_env(name, params)).await? {
+        Reply::Done(value) => Ok(value),
+        Reply::Started(_) => panic!("{name} is answered at once"),
+    }
+}
+
+async fn create(core: &TestCore, name: &str, count: u32) -> Vec<ProfileCard> {
+    let params = json!({ "name": name, "count": count, "engine": "aliasmode" });
+    let mut answer = ask(core, "profile_create", params).await.unwrap();
+    serde_json::from_value(answer["profiles"].take()).unwrap()
+}
+
+async fn names(core: &TestCore, params: Value) -> Vec<String> {
+    let answer = ask(core, "profile_list", params).await.unwrap();
+    let mut names: Vec<String> = answer["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn folder(core: &TestCore, card: &ProfileCard) -> PathBuf {
+    core.dir.path().join("profiles").join(card.id.to_string())
+}
+
+#[tokio::test]
+async fn a_profile_is_created_found_and_everybody_hears_of_it() {
+    let (core, mut events) = test_core_with_events().await;
+    let created = create(&core, "Shop", 2).await;
+    assert_eq!(created[0].engine_version, "159.0");
+    assert_eq!(
+        next_event(&mut events).await,
+        CoreEvent::ProfilesChanged { revision: 1 }
+    );
+    assert_eq!(names(&core, json!({})).await, ["Shop 1", "Shop 2"]);
+    assert_eq!(
+        names(&core, json!({ "query": "name:=\"shop 2\"" })).await,
+        ["Shop 2"]
+    );
+    let bad = ask(&core, "profile_list", json!({ "query": "grup:x" }))
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, ErrorCode::ValidationError);
+}
+
+#[tokio::test]
+async fn a_request_outside_the_limits_is_refused_with_its_reason() {
+    let core = test_core().await;
+    let too_many: Vec<String> = (0..21).map(|n| format!("https://a.b/{n}")).collect();
+    for (params, reason) in [
+        (json!({ "count": 0 }), "count_out_of_range"),
+        (json!({ "count": 501 }), "count_out_of_range"),
+        (json!({ "engine": "netscape" }), "engine_unknown"),
+        (
+            json!({ "launch": { "startup": { "pages": too_many } } }),
+            "start_pages_out_of_range",
+        ),
+    ] {
+        let mut request = json!({ "name": "A", "engine": "aliasmode" });
+        for (key, value) in params.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        let refused = ask(&core, "profile_create", request).await.unwrap_err();
+        assert_eq!(refused.message.args["reason"], reason, "{params}");
+    }
+    assert!(names(&core, json!({})).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_copy_with_another_engine_gets_the_version_of_that_engine() {
+    let core = test_core().await;
+    let source = create(&core, "Shop", 1).await.remove(0);
+    let copy = |params: Value| {
+        let mut request = json!({ "profile_id": source.id, "name": "Copy" });
+        for (key, value) in params.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        ask(&core, "profile_clone", request)
+    };
+    let same = copy(json!({})).await.unwrap();
+    assert_eq!(same["engine_version"], "159.0");
+    assert_ne!(same["id"], json!(source.id));
+    let other = copy(json!({ "engine": "camoucat", "kind": "disposable" }))
+        .await
+        .unwrap();
+    assert_eq!(other["engine_version"], "158.0");
+    assert_eq!(other["kind"], "disposable");
+}
+
+#[tokio::test]
+async fn deleting_for_good_takes_the_data_along() {
+    let core = test_core().await;
+    let cards = create(&core, "Shop", 2).await;
+    for card in &cards {
+        std::fs::create_dir_all(folder(&core, card).join("browser")).unwrap();
+        std::fs::write(folder(&core, card).join("browser/Cookies"), [0; 1000]).unwrap();
+    }
+    let both = json!({ "profile_ids": [cards[0].id, cards[1].id] });
+    let size = ask(&core, "profile_data_size", both.clone()).await.unwrap();
+    assert_eq!(size["bytes"], 2000);
+
+    // Outside the bin nothing is deleted.
+    let purged = ask(&core, "profile_purge", both.clone()).await.unwrap();
+    assert_eq!(purged, json!({ "count": 0, "kept": 0 }));
+
+    ask(&core, "profile_trash", both).await.unwrap();
+    assert_eq!(
+        names(&core, json!({ "in_trash": true })).await,
+        ["Shop 1", "Shop 2"]
+    );
+    let purged = ask(&core, "trash_empty", json!({})).await.unwrap();
+    assert_eq!(purged, json!({ "count": 2, "kept": 0 }));
+    assert!(names(&core, json!({ "in_trash": true })).await.is_empty());
+    for card in &cards {
+        assert!(!folder(&core, card).exists());
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_profile_whose_files_are_in_use_stays_in_the_bin() {
+    let core = test_core().await;
+    let cards = create(&core, "Shop", 2).await;
+    let locked = folder(&core, &cards[0]);
+    std::fs::create_dir_all(&locked).unwrap();
+    let file = std::fs::File::create(locked.join("Cookies")).unwrap();
+    let both = json!({ "profile_ids": [cards[0].id, cards[1].id] });
+    ask(&core, "profile_trash", both.clone()).await.unwrap();
+
+    let purged = ask(&core, "profile_purge", both).await.unwrap();
+    assert_eq!(purged, json!({ "count": 1, "kept": 1 }));
+    assert_eq!(names(&core, json!({ "in_trash": true })).await, ["Shop 1"]);
+    assert!(locked.join("Cookies").exists());
+
+    drop(file);
+    ask(&core, "trash_empty", json!({})).await.unwrap();
+    assert!(!locked.exists());
+}
+
+#[tokio::test]
+async fn the_command_line_needs_yes_to_throw_away() {
+    let core = test_core().await;
+    let card = create(&core, "Shop", 1).await.remove(0);
+    let request = || cli_env("profile_trash", json!({ "profile_ids": [card.id] }));
+    let refused = core.dispatch(request()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ConfirmationRequired);
+    let mut confirmed = request();
+    confirmed.confirmed = true;
+    core.dispatch(confirmed).await.unwrap();
+}

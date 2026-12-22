@@ -20,6 +20,10 @@ pub enum ErrorCode {
     DiskFull,
     ConfirmationRequired,
     AppNotRunning,
+    ProfileNotFound,
+    ProfileInTrash,
+    GroupNotFound,
+    StageNotFound,
     Internal,
 }
 
@@ -37,6 +41,10 @@ impl ErrorCode {
             Self::DiskFull => "DISK_FULL",
             Self::ConfirmationRequired => "CONFIRMATION_REQUIRED",
             Self::AppNotRunning => "APP_NOT_RUNNING",
+            Self::ProfileNotFound => "PROFILE_NOT_FOUND",
+            Self::ProfileInTrash => "PROFILE_IN_TRASH",
+            Self::GroupNotFound => "GROUP_NOT_FOUND",
+            Self::StageNotFound => "STAGE_NOT_FOUND",
             Self::Internal => "INTERNAL",
         }
     }
@@ -92,4 +100,10 @@ impl CommandError {
 /// Implemented by each crate's error type so the core can pick the user-facing code.
 pub trait HasErrorCode {
     fn code(&self) -> ErrorCode;
+
+    /// What a `VALIDATION_ERROR` is about, for a caller that has its own words for it, such
+    /// as `name_taken`.
+    fn reason(&self) -> Option<&'static str> {
+        None
+    }
 }

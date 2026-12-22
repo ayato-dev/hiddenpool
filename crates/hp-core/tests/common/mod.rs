@@ -10,11 +10,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hp_core::{AppEnv, Core, CoreDeps, SettingsService, TestHooks};
+use hp_core::{AppEnv, Core, CoreDeps, EngineCatalogue, SettingsService, TestHooks};
 use hp_domain::SystemClock;
 use hp_domain::command::{Caller, Command, CommandBus, Envelope};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
+use hp_domain::profile::EngineId;
 use hp_domain::settings::{FileSettings, Settings};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_store::Store;
@@ -48,7 +49,11 @@ pub async fn build_core(hooks: TestHooks) -> TestCore {
         Settings::default(),
     );
     let env = portable_env(dir.path());
-    let deps = CoreDeps::new(store.clone(), clock, settings, env).with_hooks(hooks);
+    let catalogue = EngineCatalogue::new([
+        (EngineId::ALIASMODE, "159.0".to_owned()),
+        (EngineId::CAMOUCAT, "158.0".to_owned()),
+    ]);
+    let deps = CoreDeps::new(store.clone(), clock, settings, env, catalogue).with_hooks(hooks);
     let core = Core::start(deps).unwrap();
     TestCore { core, dir, store }
 }

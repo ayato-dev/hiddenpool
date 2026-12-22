@@ -10,9 +10,12 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+icu_normalizer = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+strsim = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
+url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }

@@ -4,6 +4,7 @@
 
 mod beast;
 pub mod components;
+mod fonts;
 mod icons;
 pub mod metrics;
 mod pixels;
@@ -17,11 +18,16 @@ pub use theme::{ThemeMode, Tokens, tokens};
 
 use gpui_kit::App;
 
-/// Prepares gpui-kit and the theme. Call once, before the first window.
-pub fn init(mode: ThemeMode, cx: &mut App) {
+/// Prepares gpui-kit, the typeface and the theme. Call once, before the first window.
+///
+/// An error means that Onest did not load. The interface works all the same: GPUI draws the
+/// text in Segoe UI then.
+pub fn init(mode: ThemeMode, cx: &mut App) -> gpui_kit::Result<()> {
     gpui_kit::init(cx);
+    let typeface = fonts::load(cx);
     theme::apply(mode, cx);
     components::toast::init(cx);
+    typeface
 }
 
 /// Switches the language of the texts gpui-kit draws itself, such as the menu of a text field.

@@ -1,0 +1,229 @@
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+use hp_domain::ProfileId;
+use hp_domain::profile::{
+    EngineId, LaunchMode, LaunchOptions, Note, ProfileCard, ProfileKind, ProfileName, RunState, Tag,
+};
+use hp_domain::query::{Now, ProfileQuery, QueryErrorKind, Subject, field_names, field_values};
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+/// 2026-12-22, 21:30 UTC: already the 23rd in Moscow.
+const NOW: Now = Now {
+    unix_ms: 1_797_975_000_000,
+    utc_offset_ms: 3 * 60 * 60 * 1000,
+};
+
+fn card() -> ProfileCard {
+    ProfileCard {
+        id: "0194f0c0-0000-4000-8000-000000000001"
+            .parse::<ProfileId>()
+            .unwrap(),
+        name: ProfileName::new("shop-de-001").unwrap(),
+        group_id: None,
+        stage_id: None,
+        pinned: true,
+        tags: vec![Tag::new("ads").unwrap(), Tag::new("warm up").unwrap()],
+        note: Note::new("Ещё не прогрет").unwrap(),
+        engine: EngineId::ALIASMODE,
+        engine_version: "159.0.8154.34-aliasmode.1".to_owned(),
+        route_id: hp_domain::RouteId::DIRECT,
+        kind: ProfileKind::Persistent,
+        launch_mode: LaunchMode::Normal,
+        skip_direct_prompt: false,
+        launch: LaunchOptions::default(),
+        created_at: NOW.unix_ms - 10 * DAY,
+        updated_at: NOW.unix_ms,
+        last_launch_at: Some(NOW.unix_ms - 2 * DAY),
+        last_stop_at: None,
+        deleted_at: None,
+    }
+}
+
+fn finds(query: &str) -> bool {
+    let card = card();
+    let subject = Subject {
+        card: &card,
+        group: Some("Магазины"),
+        stage: None,
+        state: RunState::Running,
+    };
+    ProfileQuery::parse(query).unwrap().matches(&subject, NOW)
+}
+
+#[test]
+fn words_and_fields_find_the_profile() {
+    for query in [
+        "",
+        "  ",
+        "SHOP",
+        "shop 001",
+        "\"warm up\"",
+        "еще",
+        "магаз",
+        "0194f0c0",
+        "name:de",
+        "имя:de",
+        "name:=shop-de-001",
+        "tag:ads",
+        "tag:seo,ads",
+        "tag:\"warm up\"",
+        "tag:=\"warm up\"",
+        "-tag:seo",
+        "-spam",
+        "group:Магазины",
+        "group:any",
+        "stage:none",
+        "-stage:any",
+        "pinned:yes",
+        "закреплен:yes",
+        "note:прогрет",
+        "id:0194",
+        "engine:aliasmode",
+        "version:159",
+        "version:<160",
+        "version:>=159",
+        "version:<=159.0.8154",
+        "state:running",
+        "state:error,running",
+        "kind:persistent",
+        // While the rest is still being typed.
+        "tag:",
+        "shop -",
+        "-tag:",
+        "tag:ads,",
+    ] {
+        assert!(finds(query), "{query:?}");
+    }
+}
+
+#[test]
+fn words_and_fields_leave_the_others_out() {
+    for query in [
+        "shop spam",
+        "-shop",
+        "warm-up",
+        "name:=shop",
+        "tag:seo",
+        "-tag:ads",
+        "tag:none",
+        "group:none",
+        "stage:any",
+        "pinned:no",
+        "version:<159",
+        "version:>159",
+        "version:>159.0.8154.34",
+        "state:stopped",
+        "kind:disposable",
+        "id:94f0",
+    ] {
+        assert!(!finds(query), "{query:?}");
+    }
+}
+
+#[test]
+fn dates_are_ages_or_days_on_the_clock_on_the_wall() {
+    for query in [
+        "created:>7d",
+        "created:<=2w",
+        "created:1m",
+        "created:<1y",
+        "launched:3d",
+        "launched:<72h",
+        "-launched:30m",
+        "launched:any",
+        // Ten days before the 23rd, which it is in Moscow.
+        "created:2026-12-13",
+        "created:2026-12-01..2026-12-13",
+        "created:>2026-12-12",
+        "created:>=2026-12-13",
+        "created:<2026-12-14",
+        "создан:2026-12-13",
+    ] {
+        assert!(finds(query), "{query:?}");
+    }
+    for query in [
+        "created:7d",
+        "created:<=1w",
+        "launched:>7d",
+        "launched:none",
+        "created:2026-12-12",
+        "created:>2026-12-13",
+        "created:<2026-12-13",
+        "created:2026-12-14..2026-12-20",
+    ] {
+        assert!(!finds(query), "{query:?}");
+    }
+}
+
+#[test]
+fn a_profile_that_never_ran_has_no_launch_date() {
+    let mut never = card();
+    never.last_launch_at = None;
+    let subject = Subject {
+        card: &never,
+        group: None,
+        stage: None,
+        state: RunState::Stopped,
+    };
+    let finds = |query: &str| ProfileQuery::parse(query).unwrap().matches(&subject, NOW);
+    assert!(finds("launched:none"));
+    assert!(!finds("launched:any"));
+    assert!(!finds("launched:>1d"));
+    assert!(!finds("launched:<1d"));
+}
+
+#[test]
+fn an_error_says_what_and_where() {
+    let error = |query: &str| {
+        let error = ProfileQuery::parse(query).unwrap_err();
+        (query[error.at].to_owned(), error.kind)
+    };
+    assert_eq!(
+        error("shop grup:Ads"),
+        (
+            "grup:Ads".to_owned(),
+            QueryErrorKind::UnknownField {
+                field: "grup".to_owned(),
+                suggestion: Some("group"),
+            }
+        )
+    );
+    assert!(matches!(
+        error("xyzzy:1").1,
+        QueryErrorKind::UnknownField {
+            suggestion: None,
+            ..
+        }
+    ));
+    let (at, kind) = error("-state:runing");
+    assert_eq!(at, "-state:runing");
+    assert_eq!(
+        kind,
+        QueryErrorKind::BadValue {
+            field: "state",
+            value: "runing".to_owned(),
+            allowed: &["running", "stopped", "starting", "error"],
+        }
+    );
+    for bad in ["7дн", "2026-13-01", "2026-02-30", "0d", "01.12.2026"] {
+        assert_eq!(
+            error(&format!("created:{bad}")).1,
+            QueryErrorKind::BadDate(bad.to_owned())
+        );
+    }
+    assert_eq!(
+        error("tag:ads \"warm up"),
+        ("\"warm up".to_owned(), QueryErrorKind::UnclosedQuote)
+    );
+}
+
+#[test]
+fn every_hint_can_be_typed() {
+    for name in field_names() {
+        for value in field_values(name) {
+            let query = format!("{name}:{value}");
+            assert!(ProfileQuery::parse(&query).is_ok(), "{query}");
+        }
+    }
+    assert!(field_values("name").is_empty());
+}

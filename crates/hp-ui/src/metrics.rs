@@ -10,6 +10,13 @@ pub const CAPTION_BUTTON: Pixels = px(46.);
 pub const PAGE_BAR: Pixels = px(60.);
 pub const ROW: Pixels = px(66.);
 pub const SIDE_LIST: Pixels = px(230.);
+/// The panel at the right edge of a page, and the least the page keeps beside it.
+pub const SIDE_PANEL: Pixels = px(396.);
+pub const BESIDE_PANEL: Pixels = px(600.);
+/// A line of a form in a panel.
+pub const FORM_ROW: Pixels = px(52.);
+/// The cell at the end of a row that does something with it.
+pub const ROW_ACTION: Pixels = px(156.);
 pub const SETTINGS_WIDTH: Pixels = px(800.);
 pub const DIALOG: Pixels = px(520.);
 pub const PALETTE: Pixels = px(640.);
@@ -26,4 +33,6 @@ pub const ICON: Pixels = px(24.);
 /// Beasts keep their pixels square at multiples of ten.
 pub const BEAST_SMALL: Pixels = px(30.);
 pub const BEAST: Pixels = px(50.);
+/// In a row of a list.
+pub const BEAST_ROW: Pixels = px(40.);
 pub const BEAST_LARGE: Pixels = px(80.);

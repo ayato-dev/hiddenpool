@@ -1,4 +1,4 @@
-//! SQLite storage: one writer actor, a pool of readers, migrations and the settings repository.
+//! SQLite storage: one writer actor, a pool of readers, migrations and one repository per area.
 
 mod error;
 mod migrations;
@@ -11,6 +11,8 @@ mod writer;
 pub use error::StoreError;
 pub use migrations::{LATEST_SCHEMA, migrations};
 pub use open::{APPLICATION_ID, DB_FILE_NAME, database_path, open_database};
+pub use repo::labels::{GroupsRepo, StagesRepo};
+pub use repo::profiles::ProfilesRepo;
 pub use repo::settings::SettingsRepo;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::WriterHold;

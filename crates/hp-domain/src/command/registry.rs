@@ -4,6 +4,12 @@
 use serde_json::Value;
 
 use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
+use super::profiles::{
+    GroupCreate, GroupDelete, GroupList, GroupUpdate, ProfileBulkUpdate, ProfileClone,
+    ProfileCreate, ProfileDataSize, ProfileGet, ProfileList, ProfilePurge, ProfileRestore,
+    ProfileRevert, ProfileTrash, ProfileUpdate, StageCreate, StageDelete, StageList, StageUpdate,
+    TagDelete, TagList, TagRename, TrashEmpty,
+};
 use super::settings::{SettingsGeneralGet, SettingsGeneralSet};
 use super::system::{
     OperationCancel, OperationGet, StorageUsage, SystemReport, SystemSnapshot, SystemStatus,
@@ -94,6 +100,29 @@ commands! {
     AppAutostartGet(AppAutostartGet),
     AppAutostartSet(AppAutostartSet),
     AppQuit(AppQuit),
+    ProfileList(ProfileList),
+    ProfileGet(ProfileGet),
+    ProfileCreate(ProfileCreate),
+    ProfileUpdate(ProfileUpdate),
+    ProfileBulkUpdate(ProfileBulkUpdate),
+    ProfileRevert(ProfileRevert),
+    ProfileClone(ProfileClone),
+    ProfileTrash(ProfileTrash),
+    ProfileRestore(ProfileRestore),
+    ProfileDataSize(ProfileDataSize),
+    ProfilePurge(ProfilePurge),
+    TrashEmpty(TrashEmpty),
+    GroupList(GroupList),
+    GroupCreate(GroupCreate),
+    GroupUpdate(GroupUpdate),
+    GroupDelete(GroupDelete),
+    StageList(StageList),
+    StageCreate(StageCreate),
+    StageUpdate(StageUpdate),
+    StageDelete(StageDelete),
+    TagList(TagList),
+    TagRename(TagRename),
+    TagDelete(TagDelete),
 }
 
 fn hidden_from(caller: &Caller) -> bool {

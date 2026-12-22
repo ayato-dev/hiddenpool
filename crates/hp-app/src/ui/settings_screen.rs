@@ -379,8 +379,7 @@ impl Render for SettingsScreen {
         )
         .items(Part::ALL.iter().map(|part| ListItem {
             label: i18n::text(part.name_key(), cx),
-            icon: None,
-            keys: None,
+            ..ListItem::default()
         }))
         .current((!searching).then(|| part_index(*Ui::global(cx).settings_part.read(cx))));
         div()

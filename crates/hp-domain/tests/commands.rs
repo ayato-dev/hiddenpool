@@ -84,13 +84,15 @@ fn names_are_unique_and_match_the_request_constants() {
     assert_eq!(names.len(), CommandName::ALL.len());
     assert!(names.contains(AppQuit::NAME));
     assert!(names.contains(SettingsGeneralSet::NAME));
+    // The required parameters of all commands together; each takes its own.
+    let id = OperationId::new();
+    let params = json!({
+        "op_id": id, "profile_id": id, "group_id": id, "stage_id": id, "profile_ids": [id],
+        "enabled": true, "name": "A", "engine": "aliasmode", "patch": {}, "profiles": [],
+        "tag": "a", "from": "a", "to": "b",
+    });
     for n in CommandName::ALL {
-        let cmd = Command::from_json(
-            n.as_str(),
-            json!({ "op_id": OperationId::new(), "enabled": true }),
-            &Caller::System,
-        )
-        .unwrap();
+        let cmd = Command::from_json(n.as_str(), params.clone(), &Caller::System).unwrap();
         assert_eq!(cmd.name(), *n);
     }
 }

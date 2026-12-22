@@ -105,6 +105,7 @@ impl Shell {
             label: i18n::text(section.name_key(), cx),
             icon: section.icon(),
             keys: keys_of(section),
+            ..ListItem::default()
         }))
         .current(current)
     }

@@ -50,6 +50,10 @@ fn every_error_of_the_core_has_words() {
         ErrorCode::DiskFull,
         ErrorCode::ConfirmationRequired,
         ErrorCode::AppNotRunning,
+        ErrorCode::ProfileNotFound,
+        ErrorCode::ProfileInTrash,
+        ErrorCode::GroupNotFound,
+        ErrorCode::StageNotFound,
         ErrorCode::Internal,
     ] {
         let key = CommandError::new(code, []).message.key;

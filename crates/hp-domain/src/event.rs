@@ -53,6 +53,15 @@ pub enum OperationEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CoreEvent {
     Operation(OperationEvent),
-    Notification { level: Level, message: UserMessage },
-    SettingsChanged { revision: u64 },
+    Notification {
+        level: Level,
+        message: UserMessage,
+    },
+    SettingsChanged {
+        revision: u64,
+    },
+    /// Profiles, groups, stages or tags are not what they were.
+    ProfilesChanged {
+        revision: u64,
+    },
 }

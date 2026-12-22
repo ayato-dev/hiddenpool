@@ -1,11 +1,15 @@
 //! The command pipeline (01 §4.3, M1 scope): request cache, visibility, confirmation, the
 //! per-caller limit, execution and the event channel.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::fmt::Display;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use hp_domain::Clock;
 use hp_domain::command::app::{AppAutostartSet, AppQuit};
+use hp_domain::command::profiles::{
+    Changed, GroupCreate, ProfilesOutput, StageCreate, StageDelete, TagRename,
+};
 use hp_domain::command::registry::CommandName;
 use hp_domain::command::settings::{SettingsGeneralGet, SettingsGeneralSet};
 use hp_domain::command::system::{
@@ -16,9 +20,10 @@ use hp_domain::command::{
     Ack, BusFuture, Caller, Command, CommandBus, CommandMeta, Envelope, OperationOutcome,
     OperationRef, Reply,
 };
-use hp_domain::error::{CommandError, ErrorCode};
+use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
+use hp_store::StoreError;
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
@@ -27,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use crate::app_env::AppEnv;
 use crate::error::{CoreError, command_error};
 use crate::operations::{OperationRegistry, WaitError};
+use crate::profiles::{EngineCatalogue, ProfileFolders, ProfilesService};
 use crate::request_cache::{CacheKey, RequestCache};
 use crate::settings::SettingsService;
 
@@ -80,6 +86,7 @@ pub struct CoreDeps {
     pub clock: Arc<dyn Clock>,
     pub settings: SettingsService,
     pub env: AppEnv,
+    pub catalogue: EngineCatalogue,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
 }
@@ -97,12 +104,14 @@ impl CoreDeps {
         clock: Arc<dyn Clock>,
         settings: SettingsService,
         env: AppEnv,
+        catalogue: EngineCatalogue,
     ) -> Self {
         Self {
             store,
             clock,
             settings,
             env,
+            catalogue,
             #[cfg(feature = "test-support")]
             hooks: TestHooks::default(),
         }
@@ -153,6 +162,7 @@ pub async fn quit(bus: &dyn CommandBus, shutdown: &ShutdownSignal, caller: Calle
 struct Inner {
     store: hp_store::Store,
     settings: SettingsService,
+    profiles: ProfilesService,
     env: Arc<AppEnv>,
     registry: OperationRegistry,
     shutdown: ShutdownSignal,
@@ -228,6 +238,50 @@ fn done<T: Serialize>(output: &T) -> Result<Reply, CommandError> {
         .map_err(|e| command_error(&CoreError::from(e)))
 }
 
+async fn answer<T, E>(work: impl Future<Output = Result<T, E>>) -> Result<Reply, CommandError>
+where
+    T: Serialize,
+    E: HasErrorCode + Display,
+{
+    done(&work.await.map_err(|e| command_error(&e))?)
+}
+
+async fn counted<E>(work: impl Future<Output = Result<usize, E>>) -> Result<Changed, E> {
+    work.await.map(|count| Changed { count })
+}
+
+/// Empties the bin of what has lain there longer than the settings allow (08 §5). Ends with
+/// the core.
+async fn keep_trash_tidy(core: Weak<Inner>) {
+    const FIRST: Duration = Duration::from_secs(60);
+    const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+    let mut pause = FIRST;
+    loop {
+        tokio::time::sleep(pause).await;
+        pause = EVERY;
+        let Some(core) = core.upgrade().map(|inner| Core { inner }) else {
+            return;
+        };
+        let profiles = &core.inner.profiles;
+        if let Err(e) = profiles.tidy_folders().await {
+            tracing::warn!(error = %e, "cannot tidy the folders of deleted profiles");
+        }
+        let Some(days) = core.inner.settings.view().await.db.trash_retention_days else {
+            continue;
+        };
+        match profiles.purge_older_than(days).await {
+            Ok(purged) if purged.count > 0 => {
+                tracing::info!(count = purged.count, "expired profiles left the bin");
+                core.publish(CoreEvent::ProfilesChanged {
+                    revision: profiles.bump(),
+                });
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "cannot empty the bin"),
+        }
+    }
+}
+
 fn caller_label(caller: &Caller) -> &'static str {
     match caller {
         Caller::Ui => "ui",
@@ -242,11 +296,18 @@ impl Core {
     pub fn start(deps: CoreDeps) -> Result<Self, CoreError> {
         tokio::runtime::Handle::try_current().map_err(|_| CoreError::NoRuntime)?;
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let registry = OperationRegistry::spawn(events.clone(), deps.clock)?;
-        Ok(Self {
+        let registry = OperationRegistry::spawn(events.clone(), Arc::clone(&deps.clock))?;
+        let profiles = ProfilesService::new(
+            deps.store.clone(),
+            deps.clock,
+            ProfileFolders::new(deps.env.roots.profiles.clone()),
+            deps.catalogue,
+        );
+        let core = Self {
             inner: Arc::new(Inner {
                 store: deps.store,
                 settings: deps.settings,
+                profiles,
                 env: Arc::new(deps.env),
                 registry,
                 shutdown: ShutdownSignal::default(),
@@ -259,7 +320,9 @@ impl Core {
                 #[cfg(feature = "test-support")]
                 calls: Mutex::new(std::collections::HashMap::new()),
             }),
-        })
+        };
+        tokio::spawn(keep_trash_tidy(Arc::downgrade(&core.inner)));
+        Ok(core)
     }
 
     #[must_use]
@@ -335,6 +398,7 @@ impl Core {
         Ok(reply)
     }
 
+    #[allow(clippy::too_many_lines, reason = "one arm for each command")]
     async fn execute(&self, caller: &Caller, command: Command) -> Result<Reply, CommandError> {
         #[cfg(feature = "test-support")]
         {
@@ -350,6 +414,8 @@ impl Core {
                 gate(name).await;
             }
         }
+        let store = &self.inner.store;
+        let profiles = &self.inner.profiles;
         match command {
             Command::SystemStatus(_) => self.system_status().await,
             Command::SystemSnapshot(_) => self.system_snapshot().await,
@@ -387,7 +453,87 @@ impl Core {
                 done(&view.map_err(|e| command_error(&CoreError::from(e)))?)
             }
             Command::AppQuit(_) => self.app_quit(caller).await,
+            Command::ProfileList(request) => answer(profiles.list(request)).await,
+            Command::ProfileGet(request) => answer(store.profiles().get(request.profile_id)).await,
+            Command::ProfileDataSize(request) => {
+                answer(profiles.data_size(request.profile_ids)).await
+            }
+            Command::GroupList(_) => answer(store.groups().list()).await,
+            Command::StageList(_) => answer(store.stages().list()).await,
+            Command::TagList(_) => answer(store.profiles().tags()).await,
+            Command::ProfileCreate(request) => self.change(profiles.create(request)).await,
+            Command::ProfileUpdate(request) => self.change(profiles.update(request)).await,
+            Command::ProfileBulkUpdate(request) => {
+                let before = async {
+                    let profiles = store.profiles().bulk_update(request).await?;
+                    Ok::<_, StoreError>(ProfilesOutput { profiles })
+                };
+                self.change(before).await
+            }
+            Command::ProfileRevert(request) => {
+                let reverted = async {
+                    store.profiles().revert(request.profiles).await?;
+                    Ok::<_, StoreError>(Ack {})
+                };
+                self.change(reverted).await
+            }
+            Command::ProfileClone(request) => self.change(profiles.duplicate(request)).await,
+            Command::ProfileTrash(request) => {
+                self.change(profiles.trash(request.profile_ids)).await
+            }
+            Command::ProfileRestore(request) => {
+                self.change(profiles.restore(request.profile_ids)).await
+            }
+            Command::ProfilePurge(request) => {
+                self.change(profiles.purge(request.profile_ids)).await
+            }
+            Command::TrashEmpty(_) => self.change(profiles.empty_trash()).await,
+            Command::GroupCreate(GroupCreate { name, color }) => {
+                self.change(store.groups().create(name, color)).await
+            }
+            Command::GroupUpdate(request) => self.change(store.groups().update(request)).await,
+            Command::GroupDelete(request) => {
+                self.change(counted(store.groups().delete(request.group_id)))
+                    .await
+            }
+            Command::StageCreate(StageCreate { name, color }) => {
+                self.change(store.stages().create(name, color)).await
+            }
+            Command::StageUpdate(request) => self.change(store.stages().update(request)).await,
+            Command::StageDelete(StageDelete {
+                stage_id,
+                move_to_stage_id,
+            }) => {
+                let stages = store.stages();
+                self.change(counted(stages.delete(stage_id, move_to_stage_id)))
+                    .await
+            }
+            Command::TagRename(TagRename { from, to }) => {
+                let rows = store.profiles();
+                self.change(counted(rows.replace_tag(from, Some(to)))).await
+            }
+            Command::TagDelete(request) => {
+                let rows = store.profiles();
+                self.change(counted(rows.replace_tag(request.tag, None)))
+                    .await
+            }
         }
+    }
+
+    /// Answers with the result of a change of profiles and tells everybody about it.
+    async fn change<T, E>(
+        &self,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<Reply, CommandError>
+    where
+        T: Serialize,
+        E: HasErrorCode + Display,
+    {
+        let reply = answer(work).await?;
+        self.publish(CoreEvent::ProfilesChanged {
+            revision: self.inner.profiles.bump(),
+        });
+        Ok(reply)
     }
 
     /// Runs `work`, which touches the disk or the registry, on a blocking thread.

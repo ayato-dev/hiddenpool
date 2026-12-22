@@ -71,6 +71,8 @@ pub enum CoreEvent {
     EnginesChanged,
     /// A profile is opening, has opened or closed.
     SessionsChanged,
+    /// An agent has come or gone, waits for an answer or has done something.
+    AgentsChanged,
     /// The library of extensions or a set of them is not what it was.
     ExtensionsChanged,
 }

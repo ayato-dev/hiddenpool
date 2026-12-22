@@ -63,6 +63,8 @@ names! {
     StageName, up to 40;
     /// Unique among the proxies without regard to case.
     RouteName, up to 100;
+    /// Unique among the agents without regard to case.
+    AgentName, up to 64;
     /// A comma separates tags where they are typed, so a tag cannot hold one.
     Tag, up to 32, without ',';
 }

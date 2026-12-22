@@ -9,7 +9,8 @@ use crate::id::ProfileId;
 use crate::profile::LaunchMode;
 use crate::session::{OnMismatch, Session};
 
-/// The profiles that are open, are opening or did not open.
+/// Lists the profiles that are open, are opening or did not open, and why. A profile that is not in
+/// the list is closed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SessionList {}
 
@@ -19,7 +20,8 @@ impl Request for SessionList {
     type Output = Vec<Session>;
 }
 
-/// Opens the profiles; those that are open stay as they are.
+/// Opens profiles in browsers of their own, each through its proxy. Those that are open stay as
+/// they are. Set `wait_s` to get the answer when they are ready.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileLaunch {
     pub profile_ids: Vec<ProfileId>,
@@ -52,8 +54,7 @@ impl Request for ProfileLaunch {
     type Output = Vec<Session>;
 }
 
-/// Closes the profiles as the cross of their windows does. A profile that did not open is
-/// forgotten.
+/// Closes profiles as the cross of their windows does. A profile that did not open is forgotten.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileStop {
     pub profile_ids: Vec<ProfileId>,

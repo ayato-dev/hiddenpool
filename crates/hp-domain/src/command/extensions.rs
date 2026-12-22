@@ -22,6 +22,7 @@ macro_rules! request {
     };
 }
 
+/// Lists the extensions of the library, the sets they are in and which profiles have them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionList {}
 
@@ -45,7 +46,8 @@ pub struct ExtensionAdd {
 
 request!(ExtensionAdd, "extension_add", WRITE.slow(), ExtensionCard);
 
-/// The profiles lose them at their next start, together with their data.
+/// Removes extensions from the library. Profiles lose them at their next start, together with their
+/// data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionDelete {
     pub extension_ids: Vec<ExtensionId>,
@@ -72,7 +74,7 @@ request!(
     ExtensionUpdates
 );
 
-/// The person agrees with what the waiting version wants.
+/// Agrees with the new rights a newer version of an extension wants.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionAcceptUpdate {
     pub extension_id: ExtensionId,
@@ -85,6 +87,7 @@ request!(
     ExtensionCard
 );
 
+/// Adds a named set of extensions that can be given to profiles together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionSetCreate {
     pub name: GroupName,
@@ -99,7 +102,7 @@ request!(
     ExtensionSet
 );
 
-/// A missing field stays as it is.
+/// Changes a set of extensions; a missing field stays as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionSetUpdate {
     pub set_id: ExtensionSetId,
@@ -116,7 +119,7 @@ request!(
     ExtensionSet
 );
 
-/// The extensions stay in the library.
+/// Removes a set. Its extensions stay in the library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionSetDelete {
     pub set_id: ExtensionSetId,

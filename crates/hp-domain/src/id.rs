@@ -119,6 +119,18 @@ uuid_id!(
     Uuid::now_v7()
 );
 uuid_id!(
+    /// Identifies an agent (random, v4).
+    AgentId,
+    Uuid::new_v4()
+);
+
+uuid_id!(
+    /// Identifies a question of an agent to the person (random, v4).
+    AskId,
+    Uuid::new_v4()
+);
+
+uuid_id!(
     /// Identifies a long-running operation; time-ordered (v7).
     OperationId,
     Uuid::now_v7()

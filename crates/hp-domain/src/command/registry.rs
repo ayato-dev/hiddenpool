@@ -5,6 +5,10 @@ use schemars::Schema;
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
 
+use super::agents::{
+    AgentAnswer, AgentCreate, AgentDelete, AgentJournal, AgentJournalClear, AgentList, AgentRenew,
+    AgentUpdate,
+};
 use super::app::{AppAutostartGet, AppAutostartSet, AppQuit};
 use super::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
@@ -140,6 +144,14 @@ commands! {
     AppAutostartGet(AppAutostartGet),
     AppAutostartSet(AppAutostartSet),
     AppQuit(AppQuit),
+    AgentList(AgentList),
+    AgentCreate(AgentCreate),
+    AgentUpdate(AgentUpdate),
+    AgentRenew(AgentRenew),
+    AgentDelete(AgentDelete),
+    AgentAnswer(AgentAnswer),
+    AgentJournal(AgentJournal),
+    AgentJournalClear(AgentJournalClear),
     ProfileList(ProfileList),
     ProfileGet(ProfileGet),
     ProfileCreate(ProfileCreate),

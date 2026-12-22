@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use hp_domain::proxy::HopProblem;
+use hp_domain::route::HopProblem;
 use hp_ipc::server::{Notices, Service, parse_params, serve, to_value};
 use hp_ipc::worker::{
     AttachHolder, HEALTH, Hello, Holder, LARGEST_INIT, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE,

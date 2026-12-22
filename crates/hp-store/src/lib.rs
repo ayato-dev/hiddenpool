@@ -6,6 +6,7 @@ mod open;
 mod read_pool;
 mod repo;
 mod store;
+mod vault;
 mod writer;
 
 pub use error::StoreError;
@@ -14,7 +15,9 @@ pub use open::{APPLICATION_ID, DB_FILE_NAME, database_path, open_database};
 pub use repo::identities::IdentitiesRepo;
 pub use repo::labels::{GroupsRepo, StagesRepo};
 pub use repo::profiles::ProfilesRepo;
+pub use repo::routes::{NewRoute, RouteEdit, RoutesRepo};
 pub use repo::settings::SettingsRepo;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::WriterHold;
 pub use store::{Store, StoreEvent};
+pub use vault::{Vault, VaultKey};

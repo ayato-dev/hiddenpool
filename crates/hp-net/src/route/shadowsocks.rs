@@ -3,7 +3,7 @@
 use std::io;
 
 use hp_domain::host::Host;
-use hp_domain::proxy::{Cipher, ProxyProblem};
+use hp_domain::route::{Cipher, ProxyProblem};
 use shadowsocks::ProxyClientStream;
 use shadowsocks::config::{ServerConfig, ServerType};
 use shadowsocks::context::{Context, SharedContext};

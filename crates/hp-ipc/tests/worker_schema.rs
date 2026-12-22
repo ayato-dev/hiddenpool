@@ -2,7 +2,7 @@
 //! the application that finds it, so none of this may change by accident.
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
-use hp_domain::proxy::{Hop, HopProblem, NetProblem, Protocol, Proxy};
+use hp_domain::route::{Hop, HopProblem, NetProblem, Protocol, Proxy};
 use hp_domain::{RouteId, Secret};
 use hp_ipc::worker::{
     AttachHolder, Hello, Holder, ListenerClose, ListenerOpen, ListenerOpened, ListenerState,

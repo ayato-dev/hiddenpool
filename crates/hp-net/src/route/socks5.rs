@@ -1,7 +1,7 @@
 //! `SOCKS5` (RFC 1928) with a login and a password (RFC 1929).
 
 use hp_domain::host::Host;
-use hp_domain::proxy::NetProblem;
+use hp_domain::route::NetProblem;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 

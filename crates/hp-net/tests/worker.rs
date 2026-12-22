@@ -28,7 +28,7 @@ use world::{Kind, Outside, SITE, ask, hop, proxy, talk};
 const SOON: Duration = Duration::from_secs(5);
 const KEY: &str = "the key of this start";
 
-fn start(hops: Vec<hp_domain::proxy::Hop>) -> (String, JoinHandle<WorkerExit>) {
+fn start(hops: Vec<hp_domain::route::Hop>) -> (String, JoinHandle<WorkerExit>) {
     let worker_id = Uuid::new_v4();
     let pipe = pipe_name("0123456789abcdef", &format!("w-{}", worker_id.simple()));
     let init = WorkerInit {

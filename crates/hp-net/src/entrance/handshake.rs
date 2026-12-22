@@ -2,7 +2,7 @@
 
 use std::io;
 
-use hp_domain::proxy::NetProblem;
+use hp_domain::route::NetProblem;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 

@@ -60,6 +60,8 @@ names! {
     GroupName, up to 100;
     /// Unique among the stages without regard to case.
     StageName, up to 40;
+    /// Unique among the proxies without regard to case.
+    RouteName, up to 100;
     /// A comma separates tags where they are typed, so a tag cannot hold one.
     Tag, up to 32, without ',';
 }

@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use hp_domain::proxy::{Hop, HopProblem, Proxy};
+use hp_domain::route::{Hop, HopProblem, Proxy};
 use hp_domain::{RouteId, Secret};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;

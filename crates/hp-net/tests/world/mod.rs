@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use hp_domain::Secret;
-use hp_domain::proxy::{Cipher, Hop, Protocol, Proxy};
+use hp_domain::route::{Cipher, Hop, Protocol, Proxy};
 use hp_net::{Dialer, Entrance, Limits, Route};
 use shadowsocks::config::{ServerConfig, ServerType};
 use shadowsocks::context::Context;

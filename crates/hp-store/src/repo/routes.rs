@@ -1,0 +1,439 @@
+//! Saved proxies and chains.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
+use std::sync::Arc;
+
+use hp_domain::profile::RouteName;
+use hp_domain::route::{
+    Hop, LONGEST_CHAIN, Password, PasswordState, Protocol, Proxy, RouteCard, Way, free_name,
+};
+use hp_domain::{RouteId, Secret};
+use rusqlite::{Connection, OptionalExtension as _, Row};
+
+use crate::error::StoreError;
+use crate::store::Store;
+use crate::vault::{Place, VaultKey};
+use crate::writer::Change;
+
+const TABLE: &str = "route";
+
+/// The columns [`card`] reads, in its order.
+const SELECT: &str = "SELECT id, name, kind, params, has_password, created_at, updated_at, \
+     (SELECT COUNT(*) FROM profile WHERE route_id = route.id AND deleted_at IS NULL), \
+     EXISTS (SELECT 1 FROM secret WHERE owner_kind = 'route' AND owner_id = route.id), \
+     (SELECT json_group_array(hop_id) FROM (SELECT hop_id FROM route_hop \
+      WHERE chain_id = route.id ORDER BY position)) \
+     FROM route";
+
+fn bad_row(reason: impl Display) -> StoreError {
+    StoreError::bad_row(TABLE, reason)
+}
+
+fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
+    let (kind, params): (String, String) = (row.get(2)?, row.get(3)?);
+    let way = match kind.as_str() {
+        "direct" => Way::Direct,
+        "proxy" => Way::Proxy(serde_json::from_str(&params)?),
+        "chain" => Way::Chain {
+            hops: serde_json::from_str(&row.get::<_, String>(9)?)?,
+        },
+        other => return Err(bad_row(format!("unknown kind {other}"))),
+    };
+    let password = match (row.get(4)?, row.get(8)?) {
+        (false, _) => PasswordState::None,
+        (true, true) => PasswordState::Set,
+        (true, false) => PasswordState::Lost,
+    };
+    Ok(RouteCard {
+        id: row.get::<_, String>(0)?.parse().map_err(bad_row)?,
+        name: RouteName::new(&row.get::<_, String>(1)?).map_err(bad_row)?,
+        way,
+        password,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+        profiles: row.get(7)?,
+    })
+}
+
+fn changed(routes: impl IntoIterator<Item = RouteId>) -> Vec<Change> {
+    vec![Change {
+        table: TABLE,
+        ids: routes.into_iter().map(|id| id.to_string()).collect(),
+    }]
+}
+
+fn get(conn: &Connection, id: RouteId) -> Result<RouteCard, StoreError> {
+    let mut statement = conn.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
+    let mut rows = statement.query_and_then([id.to_string()], card)?;
+    rows.next().unwrap_or(Err(StoreError::RouteNotFound(id)))
+}
+
+fn password_of(id: &str) -> Place<'_> {
+    Place {
+        owner_kind: "route",
+        owner_id: id,
+        field: "password",
+    }
+}
+
+/// The same for the same server with the same login and password, whatever the protocol: a
+/// list without protocols must find what a check has already told apart.
+fn mark(proxy: &Proxy, password: &str, key: Option<&VaultKey>) -> Option<String> {
+    let kind = match &proxy.protocol {
+        Protocol::Shadowsocks { cipher } => cipher.name(),
+        _ => "proxy",
+    };
+    let known = format!("{kind} {} {}", proxy.address(), proxy.login);
+    if password.is_empty() {
+        return Some(known);
+    }
+    key.map(|key| key.mark(&format!("{known}\n{password}")))
+}
+
+/// Fails with what is wrong before the database refuses without saying which.
+fn check_way(conn: &Connection, id: RouteId, way: &Way) -> Result<(), StoreError> {
+    let Way::Chain { hops } = way else {
+        return Ok(());
+    };
+    let distinct: HashSet<_> = hops.iter().collect();
+    if !(2..=LONGEST_CHAIN).contains(&hops.len()) || distinct.len() != hops.len() {
+        return Err(StoreError::BadChain);
+    }
+    for hop in hops {
+        if *hop == id || !matches!(get(conn, *hop)?.way, Way::Proxy(_)) {
+            return Err(StoreError::BadChain);
+        }
+    }
+    Ok(())
+}
+
+fn check_name(conn: &Connection, id: RouteId, name: &RouteName) -> Result<(), StoreError> {
+    let sql = "SELECT EXISTS (SELECT 1 FROM route WHERE name_key = ?1 AND id <> ?2)";
+    let taken: bool = conn
+        .prepare_cached(sql)?
+        .query_row((name.key(), id.to_string()), |row| row.get(0))?;
+    if taken {
+        return Err(StoreError::NameTaken(name.to_string()));
+    }
+    Ok(())
+}
+
+/// What is written about a route besides its secret.
+struct NewRow<'a> {
+    id: RouteId,
+    name: &'a RouteName,
+    way: &'a Way,
+    has_password: bool,
+    mark: Option<String>,
+}
+
+fn write_row(conn: &Connection, row: &NewRow<'_>, now: i64) -> Result<(), StoreError> {
+    let (kind, params) = match row.way {
+        Way::Direct => return Err(StoreError::RouteIsBuiltIn),
+        Way::Proxy(proxy) => ("proxy", serde_json::to_string(proxy)?),
+        Way::Chain { .. } => ("chain", "{}".to_owned()),
+    };
+    let id = row.id.to_string();
+    conn.prepare_cached(
+        "INSERT INTO route (id, name, name_key, kind, params, has_password, mark, created_at, \
+         updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) \
+         ON CONFLICT(id) DO UPDATE SET name = ?2, name_key = ?3, kind = ?4, params = ?5, \
+         has_password = ?6, mark = ?7, updated_at = ?8",
+    )?
+    .execute((
+        &id,
+        row.name.as_str(),
+        row.name.key(),
+        kind,
+        params,
+        row.has_password,
+        &row.mark,
+        now,
+    ))?;
+    conn.prepare_cached("DELETE FROM route_hop WHERE chain_id = ?1")?
+        .execute([&id])?;
+    if let Way::Chain { hops } = row.way {
+        for (position, hop) in hops.iter().enumerate() {
+            conn.prepare_cached("INSERT INTO route_hop VALUES (?1, ?2, ?3)")?
+                .execute((&id, i64::try_from(position).unwrap_or(0), hop.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+/// A proxy to add. Without a name it is called after its address.
+#[derive(Debug, Clone)]
+pub struct NewRoute {
+    pub name: Option<RouteName>,
+    pub way: Way,
+    pub password: Password,
+}
+
+/// What to change; a missing part stays as it is.
+#[derive(Debug, Clone, Default)]
+pub struct RouteEdit {
+    pub name: Option<RouteName>,
+    pub way: Option<Way>,
+    /// An empty one takes the password away.
+    pub password: Option<Password>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoutesRepo {
+    store: Store,
+}
+
+impl RoutesRepo {
+    pub(crate) fn new(store: Store) -> Self {
+        Self { store }
+    }
+
+    /// Every route with the direct one, in no particular order.
+    pub async fn list(&self) -> Result<Vec<RouteCard>, StoreError> {
+        self.store
+            .read(|conn| {
+                let mut statement = conn.prepare_cached(SELECT)?;
+                let rows = statement.query_and_then([], card)?;
+                rows.collect()
+            })
+            .await
+    }
+
+    pub async fn get(&self, id: RouteId) -> Result<RouteCard, StoreError> {
+        self.store.read(move |conn| get(conn, id)).await
+    }
+
+    /// Adds all of them or none. `key` is needed for passwords only. Names that are taken get
+    /// a number, except for the names a person has typed: `exact`.
+    pub async fn add(
+        &self,
+        routes: Vec<NewRoute>,
+        key: Option<Arc<VaultKey>>,
+        exact: bool,
+    ) -> Result<Vec<RouteCard>, StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write_bulk(move |conn| {
+                let mut taken = names(conn)?;
+                let mut added = Vec::new();
+                for route in routes {
+                    let id = RouteId::new();
+                    let (name, is_typed) = match route.name {
+                        Some(name) => (name, exact),
+                        None => (own_name(&route.way)?, false),
+                    };
+                    let name = if is_typed {
+                        check_name(conn, id, &name)?;
+                        name
+                    } else {
+                        free_name(&name, |key| taken.contains(key))
+                    };
+                    taken.insert(name.key());
+                    check_way(conn, id, &route.way)?;
+                    let mark = match &route.way {
+                        Way::Proxy(proxy) => mark(proxy, route.password.expose(), key.as_deref()),
+                        _ => None,
+                    };
+                    let row = NewRow {
+                        id,
+                        name: &name,
+                        way: &route.way,
+                        has_password: !route.password.is_empty(),
+                        mark,
+                    };
+                    write_row(conn, &row, now)?;
+                    if !route.password.is_empty() {
+                        let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
+                        let id = id.to_string();
+                        key.put(conn, password_of(&id), route.password.expose(), now)?;
+                    }
+                    added.push(get(conn, id)?);
+                }
+                let changes = changed(added.iter().map(|card| card.id));
+                Ok((added, changes))
+            })
+            .await
+    }
+
+    pub async fn update(
+        &self,
+        id: RouteId,
+        edit: RouteEdit,
+        key: Option<Arc<VaultKey>>,
+    ) -> Result<RouteCard, StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write(move |conn| {
+                let before = get(conn, id)?;
+                if before.is_built_in() {
+                    return Err(StoreError::RouteIsBuiltIn);
+                }
+                let name = edit.name.unwrap_or(before.name);
+                check_name(conn, id, &name)?;
+                let way = edit.way.unwrap_or(before.way);
+                check_way(conn, id, &way)?;
+                let text = id.to_string();
+                let has_password = match &edit.password {
+                    Some(password) if password.is_empty() => {
+                        forget_password(conn, &text)?;
+                        false
+                    }
+                    Some(password) => {
+                        let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
+                        key.put(conn, password_of(&text), password.expose(), now)?;
+                        true
+                    }
+                    None => before.password != PasswordState::None,
+                };
+                let mark = match &way {
+                    Way::Proxy(proxy) if has_password => {
+                        let kept = match key.as_deref() {
+                            Some(key) => key.take(conn, password_of(&text))?,
+                            None => None,
+                        };
+                        kept.and_then(|kept| mark(proxy, kept.expose(), key.as_deref()))
+                    }
+                    Way::Proxy(proxy) => mark(proxy, "", None),
+                    _ => None,
+                };
+                let row = NewRow {
+                    id,
+                    name: &name,
+                    way: &way,
+                    has_password,
+                    mark,
+                };
+                write_row(conn, &row, now)?;
+                Ok((get(conn, id)?, changed([id])))
+            })
+            .await
+    }
+
+    /// Removes routes; their profiles go `to` instead. Without it a route in use stays, and
+    /// nothing is removed.
+    pub async fn delete(
+        &self,
+        ids: Vec<RouteId>,
+        to: Option<RouteId>,
+    ) -> Result<usize, StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write_bulk(move |conn| {
+                if ids.contains(&RouteId::DIRECT) || to.is_some_and(|to| ids.contains(&to)) {
+                    return Err(StoreError::RouteIsBuiltIn);
+                }
+                let list = serde_json::to_string(&ids)?;
+                let in_list = "(SELECT value FROM json_each(?1))";
+                if let Some(to) = to {
+                    get(conn, to)?;
+                    let sql = format!(
+                        "UPDATE profile SET route_id = ?2, updated_at = ?3 \
+                         WHERE route_id IN {in_list}"
+                    );
+                    conn.execute(&sql, (&list, to.to_string(), now))?;
+                }
+                let count = |sql: &str| -> Result<u32, StoreError> {
+                    Ok(conn.query_row(sql, [&list], |row| row.get(0))?)
+                };
+                let profiles = count(&format!(
+                    "SELECT COUNT(*) FROM profile WHERE route_id IN {in_list}"
+                ))?;
+                let chains = count(&format!(
+                    "SELECT COUNT(DISTINCT chain_id) FROM route_hop \
+                     WHERE hop_id IN {in_list} AND chain_id NOT IN {in_list}"
+                ))?;
+                if profiles + chains > 0 {
+                    return Err(StoreError::RouteInUse { profiles, chains });
+                }
+                // Chains first: they hold on to their proxies.
+                let mut removed = 0;
+                for kind in ["chain", "proxy"] {
+                    let sql = format!("DELETE FROM route WHERE id IN {in_list} AND kind = ?2");
+                    removed += conn.execute(&sql, (&list, kind))?;
+                }
+                Ok((removed, changed(ids)))
+            })
+            .await
+    }
+
+    /// The proxies of a route with their passwords, in their order. Empty for the direct way.
+    pub async fn hops(
+        &self,
+        id: RouteId,
+        key: Option<Arc<VaultKey>>,
+    ) -> Result<Vec<Hop>, StoreError> {
+        self.store
+            .read(move |conn| {
+                let ids = match get(conn, id)?.way {
+                    Way::Direct => Vec::new(),
+                    Way::Proxy(_) => vec![id],
+                    Way::Chain { hops } => hops,
+                };
+                let hop = |id: &RouteId| {
+                    let card = get(conn, *id)?;
+                    let Way::Proxy(proxy) = card.way else {
+                        return Err(StoreError::BadChain);
+                    };
+                    let password = match card.password {
+                        PasswordState::None => Secret::new(String::new()),
+                        PasswordState::Lost => return Err(StoreError::PasswordLost(*id)),
+                        PasswordState::Set => {
+                            let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
+                            let kept = key.take(conn, password_of(&id.to_string()))?;
+                            kept.ok_or(StoreError::PasswordLost(*id))?
+                        }
+                    };
+                    Ok(Hop { proxy, password })
+                };
+                ids.iter().map(hop).collect()
+            })
+            .await
+    }
+
+    /// Which of these proxies are saved already, by their place in the list.
+    pub async fn known(
+        &self,
+        proxies: Vec<(Proxy, Password)>,
+        key: Option<Arc<VaultKey>>,
+    ) -> Result<HashMap<usize, RouteId>, StoreError> {
+        self.store
+            .read(move |conn| {
+                let sql = "SELECT id FROM route WHERE mark = ?1 LIMIT 1";
+                let mut statement = conn.prepare_cached(sql)?;
+                let mut known = HashMap::new();
+                for (index, (proxy, password)) in proxies.iter().enumerate() {
+                    let Some(mark) = mark(proxy, password.expose(), key.as_deref()) else {
+                        continue;
+                    };
+                    let id = statement.query_row([mark], |row| row.get::<_, String>(0));
+                    if let Some(id) = id.optional()? {
+                        known.insert(index, id.parse().map_err(bad_row)?);
+                    }
+                }
+                Ok(known)
+            })
+            .await
+    }
+}
+
+fn forget_password(conn: &Connection, id: &str) -> Result<(), StoreError> {
+    let sql = "DELETE FROM secret WHERE owner_kind = 'route' AND owner_id = ?1";
+    conn.prepare_cached(sql)?.execute([id])?;
+    Ok(())
+}
+
+fn names(conn: &Connection) -> Result<HashSet<String>, StoreError> {
+    let mut statement = conn.prepare_cached("SELECT name_key FROM route")?;
+    let names = statement.query_map([], |row| row.get(0))?;
+    Ok(names.collect::<Result<_, _>>()?)
+}
+
+/// `host:port`; a chain has to be named by the person.
+fn own_name(way: &Way) -> Result<RouteName, StoreError> {
+    let Way::Proxy(proxy) = way else {
+        return Err(StoreError::BadChain);
+    };
+    let short: String = proxy.address().chars().take(RouteName::MAX_CHARS).collect();
+    RouteName::new(&short).map_err(bad_row)
+}

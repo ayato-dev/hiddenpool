@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 
 use hp_domain::host::Host;
-use hp_domain::proxy::NetProblem;
+use hp_domain::route::NetProblem;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::{Stream, Target};

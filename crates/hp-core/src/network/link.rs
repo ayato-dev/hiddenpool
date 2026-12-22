@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use hp_domain::RouteId;
-use hp_domain::proxy::Hop;
+use hp_domain::route::Hop;
 use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
     AttachHolder, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN,

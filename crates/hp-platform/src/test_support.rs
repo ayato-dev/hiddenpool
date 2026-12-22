@@ -161,3 +161,45 @@ mod tests {
         assert!(p.wait_exit(Duration::from_millis(100)).unwrap().is_none());
     }
 }
+
+/// A keychain that forgets everything with the test.
+#[derive(Debug, Default)]
+pub struct MemoryKeychain(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+impl MemoryKeychain {
+    fn entries(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Vec<u8>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// As after a new installation of Windows.
+    pub fn forget(&self) {
+        self.entries().clear();
+    }
+}
+
+impl crate::keychain::Keychain for MemoryKeychain {
+    fn read(&self, name: &str) -> Result<Option<hp_domain::Secret<Vec<u8>>>, crate::PlatformError> {
+        Ok(self
+            .entries()
+            .get(name)
+            .cloned()
+            .map(hp_domain::Secret::new))
+    }
+
+    fn write(
+        &self,
+        name: &str,
+        secret: &hp_domain::Secret<Vec<u8>>,
+    ) -> Result<(), crate::PlatformError> {
+        self.entries()
+            .insert(name.to_owned(), secret.expose().clone());
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), crate::PlatformError> {
+        self.entries().remove(name);
+        Ok(())
+    }
+}

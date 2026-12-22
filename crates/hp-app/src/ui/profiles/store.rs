@@ -196,7 +196,7 @@ impl ProfilesStore {
     }
 
     fn newly_asked(&self, new: &HashMap<ProfileId, SessionState>) -> Vec<ProfileId> {
-        let is_asked = |state| super::gate::question_of(state).is_some();
+        let is_asked = |state| super::gate::is_asked(state);
         let asked = new
             .iter()
             .filter(|(id, state)| is_asked(Some(*state)) && !is_asked(self.lists.sessions.get(id)));

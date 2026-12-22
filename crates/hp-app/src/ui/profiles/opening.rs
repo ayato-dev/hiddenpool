@@ -48,7 +48,7 @@ pub fn button(state: Option<&SessionState>) -> Button {
         Some(SessionState::Failed(LaunchProblem::NotInstalled | LaunchProblem::Damaged)) => {
             (Press::GetBrowser, Icon::Download, "profiles.get_browser")
         }
-        Some(SessionState::Failed(LaunchProblem::Geo(_))) => {
+        Some(SessionState::Failed(LaunchProblem::Geo(_) | LaunchProblem::Computer { .. })) => {
             (Press::Decide, Icon::Alert, "profiles.decide")
         }
         None | Some(SessionState::Failed(_)) => (Press::Open, Icon::Play, "profiles.launch"),
@@ -63,7 +63,7 @@ pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
             // Whoever has pressed something holds the window until the press is over.
             cx.defer(|cx| {
                 window::with_window(cx, |window, cx| {
-                    gate::ask_about_place(profile_ids, window, cx);
+                    gate::ask(profile_ids, window, cx);
                 });
             });
         }

@@ -3,6 +3,7 @@
 
 mod actions;
 mod appearance;
+mod choose;
 mod close_question;
 mod confirm;
 mod core_link;

@@ -8,8 +8,8 @@ use hp_domain::profile::RouteName;
 use hp_domain::route::tunnel::TunnelKeys;
 use hp_domain::route::xray::ServerKeys;
 use hp_domain::route::{
-    CheckReport, FullWay, Hop, LONGEST_CHAIN, Password, PasswordState, Protocol, RouteCard, Way,
-    free_name,
+    CheckReport, FullWay, Hop, LONGEST_CHAIN, Listed, Password, PasswordState, Protocol, RouteCard,
+    Way, free_name,
 };
 use hp_domain::{RouteId, Secret};
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -29,7 +29,7 @@ const SELECT: &str = "SELECT id, name, kind, params, has_password, created_at, u
      (SELECT json_group_array(hop_id) FROM (SELECT hop_id FROM route_hop \
       WHERE chain_id = route.id ORDER BY position)), \
      (SELECT report FROM route_check WHERE route_id = route.id \
-      ORDER BY checked_at DESC, id DESC LIMIT 1) \
+      ORDER BY checked_at DESC, id DESC LIMIT 1), subscription_id, is_gone \
      FROM route";
 
 fn to_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
@@ -69,10 +69,16 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
             .get::<_, Option<String>>(10)?
             .map(|report| serde_json::from_str(&report))
             .transpose()?,
+        subscription: row
+            .get::<_, Option<String>>(11)?
+            .map(|id| id.parse())
+            .transpose()
+            .map_err(bad_row)?,
+        is_gone: row.get(12)?,
     })
 }
 
-fn changed(routes: impl IntoIterator<Item = RouteId>) -> Vec<Change> {
+pub(super) fn changed(routes: impl IntoIterator<Item = RouteId>) -> Vec<Change> {
     vec![Change {
         table: TABLE,
         ids: routes.into_iter().map(|id| id.to_string()).collect(),
@@ -246,40 +252,12 @@ impl RoutesRepo {
         let now = self.store.now_ms();
         self.store
             .write_bulk(move |conn| {
-                let mut taken = names(conn)?;
-                let mut added = Vec::new();
-                for route in routes {
-                    let id = RouteId::new();
-                    let (name, is_typed) = match route.name {
-                        Some(name) => (name, exact),
-                        None => (own_name(&route.way)?, false),
-                    };
-                    let name = if is_typed {
-                        check_name(conn, id, &name)?;
-                        name
-                    } else {
-                        free_name(&name, |key| taken.contains(key))
-                    };
-                    taken.insert(name.key());
-                    check_way(conn, id, &route.way)?;
-                    let mark = mark(&route.way, route.password.expose(), key.as_deref());
-                    let row = NewRow {
-                        id,
-                        name: &name,
-                        way: &route.way,
-                        has_password: !route.password.is_empty(),
-                        mark,
-                    };
-                    write_row(conn, &row, now)?;
-                    if !route.password.is_empty() {
-                        let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
-                        let id = id.to_string();
-                        key.put(conn, password_of(&id), route.password.expose(), now)?;
-                    }
-                    added.push(get(conn, id)?);
-                }
-                let changes = changed(added.iter().map(|card| card.id));
-                Ok((added, changes))
+                let ids = insert(conn, routes, key.as_deref(), exact, now)?;
+                let added: Vec<_> = ids
+                    .iter()
+                    .map(|id| get(conn, *id))
+                    .collect::<Result<_, _>>()?;
+                Ok((added, changed(ids)))
             })
             .await
     }
@@ -334,6 +312,11 @@ impl RoutesRepo {
                 write_row(conn, &row, now)?;
                 if edit.password.is_some() || is_another {
                     forget_checks(conn, id)?;
+                    // What a person has changed is not for the subscription to change back.
+                    conn.execute(
+                        "UPDATE route SET subscription_id = NULL, is_gone = 0 WHERE id = ?1",
+                        [&text],
+                    )?;
                 }
                 Ok((get(conn, id)?, changed([id])))
             })
@@ -498,6 +481,127 @@ impl RoutesRepo {
             })
             .await
     }
+}
+
+/// See [`RoutesRepo::add`].
+pub(super) fn insert(
+    conn: &Connection,
+    routes: Vec<NewRoute>,
+    key: Option<&VaultKey>,
+    exact: bool,
+    now: i64,
+) -> Result<Vec<RouteId>, StoreError> {
+    let mut taken = names(conn)?;
+    let mut added = Vec::new();
+    for route in routes {
+        let id = RouteId::new();
+        let (name, is_typed) = match route.name {
+            Some(name) => (name, exact),
+            None => (own_name(&route.way)?, false),
+        };
+        let name = if is_typed {
+            check_name(conn, id, &name)?;
+            name
+        } else {
+            free_name(&name, |key| taken.contains(key))
+        };
+        taken.insert(name.key());
+        check_way(conn, id, &route.way)?;
+        let row = NewRow {
+            id,
+            name: &name,
+            way: &route.way,
+            has_password: !route.password.is_empty(),
+            mark: mark(&route.way, route.password.expose(), key),
+        };
+        write_row(conn, &row, now)?;
+        if !route.password.is_empty() {
+            let key = key.ok_or(StoreError::VaultKeyMissing)?;
+            key.put(
+                conn,
+                password_of(&id.to_string()),
+                route.password.expose(),
+                now,
+            )?;
+        }
+        added.push(id);
+    }
+    Ok(added)
+}
+
+/// A route of a subscription, as far as it is needed to find it in the next answer.
+pub(super) struct Kept {
+    pub id: RouteId,
+    pub name: RouteName,
+    pub server: String,
+}
+
+/// Which server a way leads to, whatever its settings are. Never written down: it has the
+/// secret in it.
+pub(super) fn server_of(way: &Way, password: &str) -> String {
+    let server = match way {
+        Way::Proxy(proxy) => format!("{} {}", proxy.address(), proxy.login),
+        Way::Xray(server) => {
+            let speech = std::mem::discriminant(&server.speech);
+            format!("{speech:?} {}", server.address())
+        }
+        Way::Tunnel(tunnel) => {
+            let peers = tunnel.peers.iter().map(|peer| peer.public_key.to_string());
+            peers.collect::<Vec<_>>().join(" ")
+        }
+        Way::Direct | Way::Chain { .. } => String::new(),
+    };
+    format!("{server}\n{password}")
+}
+
+pub(super) fn of_subscription(
+    conn: &Connection,
+    id: &str,
+    key: &VaultKey,
+) -> Result<Vec<Kept>, StoreError> {
+    let mut statement = conn.prepare_cached(&format!("{SELECT} WHERE subscription_id = ?1"))?;
+    let cards = statement.query_and_then([id], card)?;
+    let cards = cards.collect::<Result<Vec<_>, _>>()?;
+    let kept = cards.into_iter().map(|card| {
+        // A lost password makes it another server, and the new one comes with its own.
+        let password = key.take(conn, password_of(&card.id.to_string())).ok();
+        let password = password
+            .flatten()
+            .map_or_default(|kept| kept.expose().clone());
+        Kept {
+            id: card.id,
+            server: server_of(&card.way, &password),
+            name: card.name,
+        }
+    });
+    Ok(kept.collect())
+}
+
+/// The same server with the settings it has now. It keeps the name the person knows.
+pub(super) fn replace(
+    conn: &Connection,
+    id: RouteId,
+    new: &Listed,
+    key: &VaultKey,
+    now: i64,
+) -> Result<(), StoreError> {
+    let before = get(conn, id)?;
+    if before.is_gone {
+        conn.prepare_cached("UPDATE route SET is_gone = 0 WHERE id = ?1")?
+            .execute([id.to_string()])?;
+    }
+    if before.way == new.way {
+        return Ok(());
+    }
+    let row = NewRow {
+        id,
+        name: &before.name,
+        way: &new.way,
+        has_password: !new.password.is_empty(),
+        mark: mark(&new.way, new.password.expose(), Some(key)),
+    };
+    write_row(conn, &row, now)?;
+    forget_checks(conn, id)
 }
 
 /// The checks of a route, and of the chains it is a part of, tell nothing any more.

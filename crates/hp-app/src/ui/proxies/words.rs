@@ -218,6 +218,7 @@ pub fn line_problem(problem: &LineProblem, cx: &App) -> SharedString {
         LineProblem::Cipher { name } => with("cipher", "name", name),
         LineProblem::Plugin => i18n::text("proxies.line.plugin", cx),
         LineProblem::Proxy { reason } => proxy_problem(*reason, cx),
+        LineProblem::Tunnel { reason } => file_problem(reason, cx),
         LineProblem::Carrier { name } => with("carrier", "name", name),
         LineProblem::Server { reason } => {
             let key = match reason {

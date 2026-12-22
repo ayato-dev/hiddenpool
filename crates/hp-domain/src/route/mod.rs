@@ -2,6 +2,7 @@
 
 mod check;
 mod conf;
+mod config;
 mod list;
 mod proxy;
 pub mod tunnel;
@@ -12,13 +13,14 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::id::RouteId;
+use crate::id::{RouteId, SubscriptionId};
 use crate::profile::{EngineId, RouteName};
 use crate::secret::Secret;
 use crate::text::text_key;
 
 pub use check::{CheckReport, DatagramCheck, Exit, Place};
 pub use conf::{Conf, ConfProblem, is_conf, parse_conf};
+pub use config::parse_config;
 pub use list::{Line, LineProblem, Listed, ListedProxy, link, parse_line, parse_list};
 pub use proxy::{
     Cipher, Hop, HopProblem, LONGEST_CHAIN, NetProblem, Protocol, Proxy, ProxyProblem,
@@ -137,6 +139,12 @@ pub struct RouteCard {
     pub password: PasswordState,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The subscription it came with. It is changed there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<SubscriptionId>,
+    /// The subscription does not name it any more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_gone: bool,
     /// How many profiles outside the bin go this way.
     pub profiles: u32,
     /// `None` after a change: the old result is about another proxy.

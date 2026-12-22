@@ -16,11 +16,13 @@ pub mod route;
 pub mod secret;
 pub mod session;
 pub mod settings;
+pub mod subscription;
 pub mod text;
 
 pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};
 pub use id::{
     ErrorId, GroupId, HistoryId, OperationId, ParseIdError, ProfileId, RequestId, RouteId, StageId,
+    SubscriptionId,
 };
 pub use secret::Secret;

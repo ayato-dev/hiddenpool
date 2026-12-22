@@ -71,6 +71,16 @@ names! {
 #[serde(into = "String", try_from = "String")]
 pub struct Note(String);
 
+impl RouteName {
+    /// A name somebody else has made up: cut to its length, without control characters.
+    /// `None`: nothing is left of it.
+    #[must_use]
+    pub fn shortened(text: &str) -> Option<Self> {
+        let text = text.chars().filter(|c| !c.is_control());
+        Self::new(&text.take(Self::MAX_CHARS).collect::<String>()).ok()
+    }
+}
+
 impl Note {
     pub const MAX_CHARS: usize = 4000;
 

@@ -20,6 +20,9 @@ use super::routes::{
 };
 use super::sessions::{ProfileLaunch, ProfileStop, SessionList};
 use super::settings::{SettingsGeneralGet, SettingsGeneralSet};
+use super::subscriptions::{
+    SubscriptionAdd, SubscriptionDelete, SubscriptionList, SubscriptionRefresh,
+};
 use super::system::{
     OperationCancel, OperationGet, StorageUsage, SystemReport, SystemSnapshot, SystemStatus,
 };
@@ -136,6 +139,10 @@ commands! {
     RouteCheck(RouteCheck),
     RouteDistribute(RouteDistribute),
     RouteLink(RouteLink),
+    SubscriptionList(SubscriptionList),
+    SubscriptionAdd(SubscriptionAdd),
+    SubscriptionRefresh(SubscriptionRefresh),
+    SubscriptionDelete(SubscriptionDelete),
     VaultReset(VaultReset),
     EngineList(EngineList),
     EngineInstall(EngineInstall),

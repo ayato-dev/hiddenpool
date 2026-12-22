@@ -15,6 +15,7 @@ use crate::repo::labels::{GroupsRepo, StagesRepo};
 use crate::repo::profiles::ProfilesRepo;
 use crate::repo::routes::RoutesRepo;
 use crate::repo::settings::SettingsRepo;
+use crate::repo::subscriptions::SubscriptionsRepo;
 use crate::writer::{Change, Msg, WriterStats, erase, run_writer};
 
 const QUEUE_CAPACITY: usize = 1024;
@@ -112,6 +113,11 @@ impl Store {
     #[must_use]
     pub fn routes(&self) -> RoutesRepo {
         RoutesRepo::new(self.clone())
+    }
+
+    #[must_use]
+    pub fn subscriptions(&self) -> SubscriptionsRepo {
+        SubscriptionsRepo::new(self.clone())
     }
 
     #[must_use]

@@ -98,6 +98,11 @@ uuid_id!(
     Uuid::new_v4()
 );
 uuid_id!(
+    /// Identifies a subscription (random, v4).
+    SubscriptionId,
+    Uuid::new_v4()
+);
+uuid_id!(
     /// Identifies one command call; time-ordered (v7) so logs sort by arrival.
     RequestId,
     Uuid::now_v7()

@@ -1,0 +1,870 @@
+//! Files of other programs (03 §9.5, §9.6): Clash and mihomo, sing-box, Xray, the keys of
+//! `AmneziaVPN`, and lists hidden in base64. Every entry is turned into what a link or a file
+//! of `WireGuard` would tell, so the same rules judge all of them.
+
+use std::io::Read as _;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use flate2::read::ZlibDecoder;
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use super::list::{from_base64, proxy};
+use super::xray::link::{Params, server};
+use super::{Cipher, Conf, Line, LineProblem, Listed, Protocol, Way, parse_conf, parse_list};
+
+/// A key of `AmneziaVPN` unpacks into no more than this.
+const LARGEST_KEY: u64 = 4 << 20;
+/// What the settings of `AmneziaWG` are called in every one of these files.
+const MASK: [&str; 16] = [
+    "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4",
+    "i5",
+];
+/// Parts of a file that are no servers.
+const NO_SERVERS: [&str; 10] = [
+    "selector",
+    "urltest",
+    "direct",
+    "block",
+    "dns",
+    "freedom",
+    "blackhole",
+    "loopback",
+    "pass",
+    "reject",
+];
+
+type Read = Result<Listed, LineProblem>;
+
+/// Every server of the file with its number from one. `None`: the text is a plain list.
+/// `kind` is the protocol of the proxies that do not name one.
+#[must_use]
+pub fn parse_config(text: &str, kind: &Protocol) -> Option<Vec<(usize, Line)>> {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let entries: Vec<Read> = if text.starts_with(['{', '[']) {
+        from_json(&serde_json::from_str(text).ok()?)?
+    } else if text.lines().any(|line| line.starts_with("proxies:")) {
+        #[derive(Deserialize)]
+        struct Clash {
+            #[serde(default)]
+            proxies: Vec<Map<String, Value>>,
+        }
+        let clash: Clash = serde_yaml_ng::from_str(text).ok()?;
+        clash
+            .proxies
+            .iter()
+            .map(|told| clash_entry(Told(told)))
+            .collect()
+    } else {
+        let list: String = text.split_whitespace().collect();
+        let list = from_base64(&list).filter(|list| list.contains("://"))?;
+        return Some(parse_list(&list, kind).collect());
+    };
+    let lines = entries
+        .into_iter()
+        .map(|read| read.map_or_else(Line::Bad, Line::Other));
+    Some(
+        lines
+            .enumerate()
+            .map(|(index, line)| (index + 1, line))
+            .collect(),
+    )
+}
+
+/// An entry of a file. What is missing is empty.
+#[derive(Clone, Copy)]
+struct Told<'a>(&'a Map<String, Value>);
+
+impl<'a> Told<'a> {
+    fn value(self, path: &str) -> Option<&'a Value> {
+        let mut keys = path.split('.');
+        let first = self.0.get(keys.next()?)?;
+        keys.try_fold(first, |value, key| match value {
+            // `users.0`: the first of a row.
+            Value::Array(items) => items.get(key.parse::<usize>().ok()?),
+            other => other.get(key),
+        })
+    }
+
+    /// The first of these places where something is told. A row is joined with commas.
+    fn text(self, paths: &[&str]) -> String {
+        fn text(value: &Value) -> String {
+            match value {
+                Value::String(text) => text.clone(),
+                Value::Number(number) => number.to_string(),
+                Value::Bool(is) => is.to_string(),
+                Value::Array(items) => items.iter().map(text).collect::<Vec<_>>().join(","),
+                Value::Null | Value::Object(_) => String::new(),
+            }
+        }
+        let mut texts = paths.iter().filter_map(|path| self.value(path).map(text));
+        texts.find(|text| !text.is_empty()).unwrap_or_default()
+    }
+
+    fn is(self, path: &str) -> bool {
+        self.value(path) == Some(&Value::Bool(true))
+    }
+
+    fn has(self, path: &str) -> bool {
+        self.value(path).is_some()
+    }
+
+    fn name(self, paths: &[&str]) -> Option<String> {
+        Some(self.text(paths).trim().to_owned()).filter(|name| !name.is_empty())
+    }
+
+    fn rows(self, path: &str) -> Vec<Told<'a>> {
+        let rows = self.value(path).and_then(Value::as_array);
+        let rows = rows.into_iter().flatten();
+        rows.filter_map(Value::as_object).map(Told).collect()
+    }
+
+    /// `host:port`, whatever the host is.
+    fn address(self, host: &[&str], port: &[&str]) -> String {
+        let (host, port) = (self.text(host), self.text(port));
+        if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        }
+    }
+
+    fn params(self, pairs: &[(&str, &[&str])]) -> Params {
+        let mut params = Params::default();
+        for (key, paths) in pairs {
+            params.put(key, self.text(paths));
+        }
+        params
+    }
+}
+
+fn unknown(kind: &str) -> LineProblem {
+    LineProblem::Scheme {
+        scheme: kind.chars().take(20).collect(),
+    }
+}
+
+/// A proxy of one of the old kinds.
+fn plain(protocol: &Protocol, address: &str, user: (&str, &str), name: Option<String>) -> Read {
+    let mut listed: Listed = proxy(address, user.0, user.1, protocol)?.into();
+    listed.name = name;
+    Ok(listed)
+}
+
+fn shadowsocks(method: &str, address: &str, password: &str, name: Option<String>) -> Read {
+    let cipher = Cipher::from_name(method).ok_or_else(|| LineProblem::Cipher {
+        name: method.chars().take(40).collect(),
+    })?;
+    plain(
+        &Protocol::Shadowsocks { cipher },
+        address,
+        ("", password),
+        name,
+    )
+}
+
+const HTTPS: fn(String, bool) -> Protocol = |name, insecure| Protocol::Https {
+    server_name: name.parse().ok(),
+    insecure,
+};
+
+fn clash_entry(told: Told<'_>) -> Read {
+    let name = told.name(&["name"]);
+    let address = told.address(&["server"], &["port"]);
+    let (login, password) = (told.text(&["username"]), told.text(&["password"]));
+    let user = (login.as_str(), password.as_str());
+    let kind = told.text(&["type"]);
+    match kind.as_str() {
+        "http" if told.is("tls") => {
+            let protocol = HTTPS(told.text(&["sni"]), told.is("skip-cert-verify"));
+            plain(&protocol, &address, user, name)
+        }
+        "http" => plain(&Protocol::Http, &address, user, name),
+        "socks5" if told.is("tls") => Err(unknown("SOCKS5 TLS")),
+        "socks5" => plain(&Protocol::Socks5, &address, user, name),
+        "ss" if told.has("plugin") => Err(LineProblem::Plugin),
+        "ss" => shadowsocks(&told.text(&["cipher"]), &address, &password, name),
+        "vless" | "vmess" | "trojan" | "hysteria2" | "hy2" => {
+            let mut params = told.params(&[
+                ("sni", &["servername", "sni"]),
+                ("fp", &["client-fingerprint"]),
+                ("alpn", &["alpn"]),
+                ("insecure", &["skip-cert-verify"]),
+                ("pcs", &["fingerprint"]),
+                ("flow", &["flow"]),
+                ("encryption", &["encryption", "cipher"]),
+                ("aid", &["alterId"]),
+                ("pbk", &["reality-opts.public-key"]),
+                ("sid", &["reality-opts.short-id"]),
+                ("type", &["network"]),
+                ("path", &["ws-opts.path", "xhttp-opts.path"]),
+                ("host", &["ws-opts.headers.Host", "xhttp-opts.host"]),
+                ("mode", &["xhttp-opts.mode"]),
+                ("serviceName", &["grpc-opts.grpc-service-name"]),
+                ("obfs", &["obfs"]),
+                ("obfs-password", &["obfs-password"]),
+                ("up", &["up"]),
+                ("down", &["down"]),
+            ]);
+            if told.has("reality-opts") {
+                params.put("security", "reality");
+            } else if told.is("tls") {
+                params.put("security", "tls");
+            }
+            if told.is("ws-opts.v2ray-http-upgrade") {
+                params.put("type", "httpupgrade");
+            }
+            let ports = told.text(&["ports"]);
+            let address = if ports.is_empty() {
+                address
+            } else {
+                told.address(&["server"], &["ports"]).replace('/', ",")
+            };
+            server(
+                &kind,
+                &address,
+                &told.text(&["uuid", "password"]),
+                &params,
+                name,
+            )
+        }
+        "wireguard" => {
+            let mut file = File::new(told, &["private-key"], &["ip"], &["ipv6"]);
+            file.rest(told, "amnezia-wg-option");
+            let peers = told.rows("peers");
+            for peer in if peers.is_empty() { vec![told] } else { peers } {
+                file.peer(
+                    peer,
+                    &["public-key"],
+                    &["pre-shared-key"],
+                    &peer.address(&["server"], &["port"]),
+                    &["allowed-ips"],
+                    &["persistent-keepalive"],
+                );
+            }
+            file.read(name)
+        }
+        other => Err(unknown(other)),
+    }
+}
+
+/// `None`: not one of the files we know.
+fn from_json(json: &Value) -> Option<Vec<Read>> {
+    let files: Vec<Told<'_>> = match json {
+        Value::Object(file) => vec![Told(file)],
+        // A subscription may bring a file for every server.
+        Value::Array(files) => files
+            .iter()
+            .filter_map(Value::as_object)
+            .map(Told)
+            .collect(),
+        _ => return None,
+    };
+    if !files
+        .iter()
+        .any(|file| file.has("outbounds") || file.has("endpoints"))
+    {
+        return None;
+    }
+    let mut read = Vec::new();
+    for file in files {
+        let title = file.name(&["remarks"]);
+        for entry in [file.rows("outbounds"), file.rows("endpoints")].concat() {
+            let kind = entry.text(&["protocol", "type"]);
+            if NO_SERVERS.contains(&kind.as_str()) {
+                continue;
+            }
+            read.push(if entry.has("protocol") {
+                xray_entry(entry, &kind, title.clone())
+            } else {
+                sing_box_entry(entry, &kind)
+            });
+        }
+    }
+    Some(read)
+}
+
+fn sing_box_entry(told: Told<'_>, kind: &str) -> Read {
+    let name = told.name(&["tag"]);
+    let address = told.address(&["server"], &["server_port"]);
+    let (login, password) = (told.text(&["username"]), told.text(&["password"]));
+    let user = (login.as_str(), password.as_str());
+    let is_covered = told.is("tls.enabled");
+    match kind {
+        "http" if is_covered => {
+            let protocol = HTTPS(told.text(&["tls.server_name"]), told.is("tls.insecure"));
+            plain(&protocol, &address, user, name)
+        }
+        "http" => plain(&Protocol::Http, &address, user, name),
+        "socks" => {
+            let protocol = match told.text(&["version"]).as_str() {
+                "4" | "4a" => Protocol::Socks4,
+                _ => Protocol::Socks5,
+            };
+            plain(&protocol, &address, user, name)
+        }
+        "shadowsocks" if !told.text(&["plugin"]).is_empty() => Err(LineProblem::Plugin),
+        "shadowsocks" => shadowsocks(&told.text(&["method"]), &address, &password, name),
+        "vless" | "vmess" | "trojan" | "hysteria2" => {
+            let mut params = told.params(&[
+                ("sni", &["tls.server_name"]),
+                ("fp", &["tls.utls.fingerprint"]),
+                ("alpn", &["tls.alpn"]),
+                ("insecure", &["tls.insecure"]),
+                ("flow", &["flow"]),
+                ("encryption", &["security"]),
+                ("aid", &["alter_id"]),
+                ("pbk", &["tls.reality.public_key"]),
+                ("sid", &["tls.reality.short_id"]),
+                ("type", &["transport.type"]),
+                ("path", &["transport.path"]),
+                ("host", &["transport.headers.Host", "transport.host"]),
+                ("serviceName", &["transport.service_name"]),
+                ("obfs", &["obfs.type"]),
+                ("obfs-password", &["obfs.password"]),
+                ("up", &["up_mbps"]),
+                ("down", &["down_mbps"]),
+            ]);
+            if told.is("tls.reality.enabled") {
+                params.put("security", "reality");
+            } else {
+                params.put("security", if is_covered { "tls" } else { "none" });
+            }
+            let address = if told.has("server_ports") {
+                let ports = told.text(&["server_ports"]).replace(':', "-");
+                format!("{}{ports}", told.address(&["server"], &[]))
+            } else {
+                address
+            };
+            server(
+                kind,
+                &address,
+                &told.text(&["uuid", "password"]),
+                &params,
+                name,
+            )
+        }
+        "wireguard" => {
+            let own = &["address", "local_address"];
+            let mut file = File::new(told, &["private_key"], own, &[]);
+            let peers = told.rows("peers");
+            for peer in if peers.is_empty() { vec![told] } else { peers } {
+                file.peer(
+                    peer,
+                    &["public_key", "peer_public_key"],
+                    &["pre_shared_key"],
+                    &if peer.has("port") {
+                        peer.address(&["address"], &["port"])
+                    } else {
+                        peer.address(&["server"], &["server_port"])
+                    },
+                    &["allowed_ips"],
+                    &["persistent_keepalive_interval"],
+                );
+            }
+            file.read(name)
+        }
+        other => Err(unknown(other)),
+    }
+}
+
+/// `title`: the name of the whole file. The entries are called `proxy` as a rule.
+fn xray_entry(told: Told<'_>, kind: &str, title: Option<String>) -> Read {
+    let name = title.or_else(|| told.name(&["tag"]).filter(|tag| tag != "proxy"));
+    let address = told.address(
+        &[
+            "settings.vnext.0.address",
+            "settings.servers.0.address",
+            "settings.address",
+        ],
+        &[
+            "settings.vnext.0.port",
+            "settings.servers.0.port",
+            "settings.port",
+        ],
+    );
+    let password = told.text(&["settings.servers.0.password", "settings.password"]);
+    match kind {
+        "http" | "socks" => {
+            let login = told.text(&["settings.servers.0.users.0.user", "settings.user"]);
+            let password = told.text(&["settings.servers.0.users.0.pass", "settings.pass"]);
+            let protocol = match kind {
+                "http" => Protocol::Http,
+                _ => Protocol::Socks5,
+            };
+            plain(&protocol, &address, (&login, &password), name)
+        }
+        "shadowsocks" => {
+            let method = told.text(&["settings.servers.0.method", "settings.method"]);
+            shadowsocks(&method, &address, &password, name)
+        }
+        "vless" | "vmess" | "trojan" => {
+            let user = |key: &str| {
+                let old = format!("settings.vnext.0.users.0.{key}");
+                told.text(&[&old, &format!("settings.{key}")])
+            };
+            let mut params = told.params(&[
+                ("type", &["streamSettings.network"]),
+                ("security", &["streamSettings.security"]),
+                (
+                    "sni",
+                    &[
+                        "streamSettings.realitySettings.serverName",
+                        "streamSettings.tlsSettings.serverName",
+                    ],
+                ),
+                (
+                    "fp",
+                    &[
+                        "streamSettings.realitySettings.fingerprint",
+                        "streamSettings.tlsSettings.fingerprint",
+                    ],
+                ),
+                ("alpn", &["streamSettings.tlsSettings.alpn"]),
+                ("insecure", &["streamSettings.tlsSettings.allowInsecure"]),
+                ("pcs", &["streamSettings.tlsSettings.pinnedPeerCertSha256"]),
+                (
+                    "pbk",
+                    &[
+                        "streamSettings.realitySettings.publicKey",
+                        "streamSettings.realitySettings.password",
+                    ],
+                ),
+                ("sid", &["streamSettings.realitySettings.shortId"]),
+                ("spx", &["streamSettings.realitySettings.spiderX"]),
+                (
+                    "path",
+                    &[
+                        "streamSettings.wsSettings.path",
+                        "streamSettings.xhttpSettings.path",
+                        "streamSettings.httpupgradeSettings.path",
+                    ],
+                ),
+                (
+                    "host",
+                    &[
+                        "streamSettings.wsSettings.host",
+                        "streamSettings.wsSettings.headers.Host",
+                        "streamSettings.xhttpSettings.host",
+                        "streamSettings.httpupgradeSettings.host",
+                    ],
+                ),
+                ("mode", &["streamSettings.xhttpSettings.mode"]),
+                ("serviceName", &["streamSettings.grpcSettings.serviceName"]),
+                ("authority", &["streamSettings.grpcSettings.authority"]),
+                ("aid", &["settings.vnext.0.users.0.alterId"]),
+            ]);
+            params.put("flow", user("flow"));
+            params.put(
+                "encryption",
+                user(if kind == "vmess" {
+                    "security"
+                } else {
+                    "encryption"
+                }),
+            );
+            if told.is("streamSettings.grpcSettings.multiMode") {
+                params.put("mode", "multi");
+            }
+            if let Some(extra) = told.value("streamSettings.xhttpSettings.extra") {
+                params.put("extra", extra.to_string());
+            }
+            let id = user("id");
+            let secret = if id.is_empty() { &password } else { &id };
+            server(kind, &address, secret, &params, name)
+        }
+        other => Err(unknown(other)),
+    }
+}
+
+/// A file of `WireGuard` put together out of the same things told in another way.
+struct File(String);
+
+impl File {
+    fn new(told: Told<'_>, key: &[&str], own: &[&str], own_six: &[&str]) -> Self {
+        let mut file = Self("[Interface]\n".to_owned());
+        file.put("PrivateKey", &told.text(key));
+        for own in [own, own_six] {
+            file.put("Address", &told.text(own));
+        }
+        file.put("DNS", &told.text(&["dns"]));
+        file.put("MTU", &told.text(&["mtu"]));
+        file
+    }
+
+    /// Nothing that is told can begin a line of its own.
+    fn put(&mut self, key: &str, value: &str) {
+        if !value.is_empty() && !value.contains(char::is_control) {
+            self.0.extend([key, " = ", value, "\n"]);
+        }
+    }
+
+    fn rest(&mut self, told: Told<'_>, path: &str) {
+        for key in MASK {
+            self.put(key, &told.text(&[&format!("{path}.{key}")]));
+        }
+    }
+
+    fn peer(
+        &mut self,
+        told: Told<'_>,
+        key: &[&str],
+        shared: &[&str],
+        endpoint: &str,
+        allowed: &[&str],
+        keepalive: &[&str],
+    ) {
+        self.0.push_str("[Peer]\n");
+        self.put("PublicKey", &told.text(key));
+        self.put("PresharedKey", &told.text(shared));
+        self.put("Endpoint", endpoint);
+        let allowed = told.text(allowed);
+        // Without them the whole internet is meant.
+        let everything = "0.0.0.0/0, ::/0";
+        self.put(
+            "AllowedIPs",
+            if allowed.is_empty() {
+                everything
+            } else {
+                &allowed
+            },
+        );
+        self.put("PersistentKeepalive", &told.text(keepalive));
+    }
+
+    fn read(&self, name: Option<String>) -> Read {
+        tunnel(&self.0, name)
+    }
+}
+
+fn tunnel(file: &str, name: Option<String>) -> Read {
+    let Conf { tunnel, keys } =
+        parse_conf(file).map_err(|reason| LineProblem::Tunnel { reason })?;
+    Ok(Listed {
+        name,
+        way: Way::Tunnel(tunnel),
+        password: keys,
+    })
+}
+
+/// A key of `AmneziaVPN`, without `vpn://`: JSON packed by Qt, in base64.
+pub(super) fn amnezia(key: &str) -> Read {
+    let bytes = URL_SAFE_NO_PAD.decode(key.trim().trim_end_matches('='));
+    let bytes = bytes.map_err(|_| LineProblem::Form)?;
+    let mut json = Vec::new();
+    // Qt puts the length before what `zlib` has made. Older keys are not packed.
+    if bytes.starts_with(b"{") {
+        json = bytes;
+    } else {
+        let packed = bytes.get(4..).ok_or(LineProblem::Form)?;
+        let mut unpacked = ZlibDecoder::new(packed).take(LARGEST_KEY);
+        unpacked
+            .read_to_end(&mut json)
+            .map_err(|_| LineProblem::Form)?;
+    }
+    let told: Map<String, Value> = serde_json::from_slice(&json).map_err(|_| LineProblem::Form)?;
+    let told = Told(&told);
+    let name = told.name(&["description"]);
+    let mut other = None;
+    for container in told.rows("containers") {
+        for kind in ["awg", "wireguard", "xray"] {
+            let settings = container.text(&[&format!("{kind}.last_config")]);
+            let Ok(settings) = serde_json::from_str::<Value>(&settings) else {
+                continue;
+            };
+            if kind == "xray" {
+                let mut servers = from_json(&settings).unwrap_or_default().into_iter();
+                return servers
+                    .next()
+                    .unwrap_or(Err(LineProblem::Form))
+                    .map(|listed| Listed { name, ..listed });
+            }
+            let file = settings["config"].as_str().unwrap_or_default();
+            let file = file
+                .replace("$PRIMARY_DNS", &told.text(&["dns1"]))
+                .replace("$SECONDARY_DNS", &told.text(&["dns2"]));
+            return tunnel(&file, name);
+        }
+        other = container.name(&["container"]).or(other);
+    }
+    // The key of a server with another protocol, or of a service that asks for more.
+    Err(unknown(&other.unwrap_or_else(|| "vpn://".to_owned())))
+}
+
+#[cfg(test)]
+#[allow(clippy::panic, reason = "a broken helper must fail its test")]
+mod tests {
+    use std::io::Write as _;
+
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+    use serde_json::json;
+
+    use super::*;
+    use crate::route::xray::{Carrier, Cover, Speech};
+
+    const ID: &str = "0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f";
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    const PBK: &str = "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0";
+
+    fn lines(text: &str) -> Vec<Line> {
+        let lines = parse_config(text, &Protocol::Unknown).unwrap();
+        lines.into_iter().map(|(_, line)| line).collect()
+    }
+
+    /// `name, address, kind`, or what is wrong.
+    fn told(line: &Line) -> String {
+        let listed = match line {
+            Line::Other(listed) => listed,
+            Line::Bad(problem) => return format!("{problem:?}"),
+            other => panic!("{other:?}"),
+        };
+        let name = listed.name.as_deref().unwrap_or("-");
+        match &listed.way {
+            Way::Proxy(proxy) => format!("{name}, {}, {:?}", proxy.address(), proxy.protocol),
+            Way::Xray(server) => {
+                let speech = match server.speech {
+                    Speech::Vless { vision, .. } => format!("vless {vision}"),
+                    Speech::Vmess { .. } => "vmess".to_owned(),
+                    Speech::Trojan => "trojan".to_owned(),
+                    Speech::Hysteria2 { ref ports, .. } => format!("hysteria2 {ports:?}"),
+                };
+                let cover = match server.cover {
+                    Cover::None => "open",
+                    Cover::Tls { .. } => "tls",
+                    Cover::Reality { .. } => "reality",
+                };
+                format!("{name}, {}, {speech} {cover}", server.address())
+            }
+            Way::Tunnel(tunnel) => {
+                let (peer, mask) = (&tunnel.peers[0], tunnel.mask.is_some());
+                format!("{name}, {}:{}, tunnel {mask}", peer.host, peer.port)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_file_of_clash_is_read() {
+        let text = format!(
+            r#"
+port: 7890
+proxies:
+  - name: "nl-reality"
+    type: vless
+    server: 198.51.100.7
+    port: 443
+    uuid: {ID}
+    network: tcp
+    tls: true
+    flow: xtls-rprx-vision
+    servername: www.example.com
+    client-fingerprint: chrome
+    reality-opts: {{ public-key: {PBK}, short-id: 6ba85179e30d4fc2 }}
+  - {{ name: ws, type: vmess, server: h.example, port: 80, uuid: {ID}, alterId: 0, cipher: auto,
+      network: ws, ws-opts: {{ path: /a, headers: {{ Host: b.example }} }} }}
+  - {{ name: hop, type: hysteria2, server: hy.example, ports: 443/20000-30000, password: a,
+      obfs: salamander, obfs-password: b, sni: c.example, up: "50 Mbps" }}
+  - {{ name: ss, type: ss, server: 1.2.3.4, port: 8388, cipher: aes-256-gcm, password: 12345 }}
+  - {{ name: s5, type: socks5, server: "2001:db8::1", port: 1080, username: a, password: b }}
+  - name: "awg-1"
+    type: wireguard
+    server: wg.example.com
+    port: 51820
+    ip: 10.8.1.2
+    private-key: {KEY}
+    public-key: {KEY}
+    allowed-ips: ['0.0.0.0/0']
+    amnezia-wg-option: {{ jc: 4, jmin: 40, jmax: 70, s1: 52, s2: 94, h1: 1234567891,
+      h2: 1234567892, h3: 1234567893, h4: 1234567894 }}
+  - {{ name: t, type: tuic, server: h.example, port: 1 }}
+  - {{ name: p, type: ss, server: h.example, port: 1, cipher: aes-256-gcm, password: a, plugin: obfs }}
+rules:
+  - MATCH,DIRECT
+"#
+        );
+        let lines = lines(&text);
+        let told: Vec<_> = lines.iter().map(told).collect();
+        assert_eq!(
+            told,
+            [
+                "nl-reality, 198.51.100.7:443, vless true reality",
+                "ws, h.example:80, vmess open",
+                r#"hop, hy.example:443, hysteria2 Some("443,20000-30000") tls"#,
+                "ss, 1.2.3.4:8388, Shadowsocks { cipher: Aes256Gcm }",
+                "s5, [2001:db8::1]:1080, Socks5",
+                "awg-1, wg.example.com:51820, tunnel true",
+                r#"Scheme { scheme: "tuic" }"#,
+                "Plugin",
+            ]
+        );
+        assert!(matches!(
+            &lines[1],
+            Line::Other(Listed { way: Way::Xray(server), .. })
+                if matches!(&server.carrier, Carrier::Ws(web) if web.host == "b.example")
+        ));
+    }
+
+    #[test]
+    fn a_file_of_sing_box_is_read() {
+        let text = json!({
+            "outbounds": [
+                { "type": "selector", "tag": "all" },
+                { "type": "shadowsocks", "tag": "ss", "server": "198.51.100.5", "server_port": 8388,
+                  "method": "2022-blake3-aes-128-gcm", "password": "AAECAwQFBgcICQoLDA0ODw==" },
+                { "type": "hysteria2", "tag": "hy2", "server": "hy.example.com",
+                  "server_ports": ["20000:30000"], "password": "a",
+                  "obfs": { "type": "salamander", "password": "b" },
+                  "tls": { "enabled": true, "server_name": "hy.example.com" } },
+                { "type": "vless", "tag": "v", "server": "h.example", "server_port": 443, "uuid": ID,
+                  "tls": { "enabled": true, "reality": { "enabled": true, "public_key": PBK } },
+                  "transport": { "type": "grpc", "service_name": "s" } },
+                { "type": "trojan", "tag": "t", "server": "h.example", "server_port": 443,
+                  "password": "a", "tls": { "enabled": true, "insecure": true } },
+                { "type": "direct", "tag": "direct" }
+            ],
+            "endpoints": [{ "type": "wireguard", "tag": "wg", "address": ["10.66.0.2/32"],
+                "private_key": KEY, "peers": [{ "address": "wg.example.com", "port": 51820,
+                "public_key": KEY, "allowed_ips": ["0.0.0.0/0"] }] }]
+        });
+        let told: Vec<_> = lines(&text.to_string()).iter().map(told).collect();
+        assert_eq!(
+            told,
+            [
+                "ss, 198.51.100.5:8388, Shadowsocks { cipher: Blake3Aes128Gcm }",
+                r#"hy2, hy.example.com:20000, hysteria2 Some("20000-30000") tls"#,
+                "v, h.example:443, vless false reality",
+                "Server { reason: Insecure }",
+                "wg, wg.example.com:51820, tunnel false",
+            ]
+        );
+    }
+
+    fn xray_file() -> Value {
+        json!({ "remarks": "Riga", "outbounds": [
+            { "tag": "proxy", "protocol": "vless", "settings": { "vnext": [{
+                "address": "198.51.100.7", "port": 443,
+                "users": [{ "id": ID, "flow": "xtls-rprx-vision", "encryption": "none" }]
+              }] },
+              "streamSettings": { "network": "tcp", "security": "reality", "realitySettings": {
+                "serverName": "www.example.com", "publicKey": PBK, "shortId": "6ba8" } } },
+            { "tag": "direct", "protocol": "freedom" }
+        ] })
+    }
+
+    #[test]
+    fn a_file_of_xray_is_read() {
+        let one = "Riga, 198.51.100.7:443, vless true reality";
+        assert_eq!(told(&lines(&xray_file().to_string())[0]), one);
+        let many = json!([xray_file(), xray_file()]).to_string();
+        assert_eq!(
+            lines(&many).iter().map(told).collect::<Vec<_>>(),
+            [one, one]
+        );
+    }
+
+    /// As Qt does it: the length and then `zlib`.
+    fn key_of_amnezia(json: &Value) -> String {
+        let text = json.to_string();
+        let mut packed = u32::try_from(text.len()).unwrap().to_be_bytes().to_vec();
+        let mut encoder = ZlibEncoder::new(&mut packed, Compression::default());
+        encoder.write_all(text.as_bytes()).unwrap();
+        encoder.finish().unwrap();
+        format!("vpn://{}", URL_SAFE_NO_PAD.encode(packed))
+    }
+
+    #[test]
+    fn a_key_of_amnezia_is_read() {
+        let file = format!(
+            "[Interface]\nAddress = 10.8.1.2/32\nDNS = $PRIMARY_DNS, $SECONDARY_DNS\n\
+             PrivateKey = {KEY}\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 52\nS2 = 94\nH1 = 11\n\
+             H2 = 12\nH3 = 13\nH4 = 14\n[Peer]\nPublicKey = {KEY}\n\
+             AllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = 198.51.100.9:41234\n"
+        );
+        let key = |container: Value| {
+            key_of_amnezia(
+                &json!({ "description": "Home", "dns1": "1.1.1.1", "dns2": "1.0.0.1",
+                "defaultContainer": "amnezia-awg", "containers": [container] }),
+            )
+        };
+        let read = |key: String| told(&crate::route::parse_line(&key, &Protocol::Unknown));
+        let awg = json!({ "container": "amnezia-awg",
+            "awg": { "last_config": json!({ "config": file }).to_string() } });
+        assert_eq!(read(key(awg)), "Home, 198.51.100.9:41234, tunnel true");
+        let xray = json!({ "container": "amnezia-xray",
+            "xray": { "last_config": xray_file().to_string() } });
+        assert_eq!(
+            read(key(xray)),
+            "Home, 198.51.100.7:443, vless true reality"
+        );
+        let other = json!({ "container": "amnezia-openvpn", "openvpn": { "last_config": "{}" } });
+        assert_eq!(read(key(other)), r#"Scheme { scheme: "amnezia-openvpn" }"#);
+        assert_eq!(read("vpn://rubbish".to_owned()), "Form");
+    }
+
+    #[test]
+    fn a_list_may_hide_in_base64() {
+        let list = format!("vless://{ID}@h.example:443#a\ntrojan://b@h.example:443#b\n");
+        let hidden = base64::engine::general_purpose::STANDARD.encode(list);
+        let folded = hidden
+            .as_bytes()
+            .chunks(40)
+            .map(|line| std::str::from_utf8(line).unwrap());
+        let told: Vec<_> = lines(&folded.collect::<Vec<_>>().join("\r\n"))
+            .iter()
+            .map(told)
+            .collect();
+        assert_eq!(
+            told,
+            [
+                "a, h.example:443, vless false open",
+                "b, h.example:443, trojan tls"
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_no_file_is_a_list_or_nothing() {
+        for text in [
+            "1.2.3.4:80\n5.6.7.8:90",
+            "vless://a@h.example:443",
+            "<html><body>403</body></html>",
+            "{\"error\": \"not found\"}",
+            "{ broken",
+            "",
+        ] {
+            assert_eq!(parse_config(text, &Protocol::Unknown), None, "{text}");
+        }
+        assert_eq!(
+            parse_config("proxies: []", &Protocol::Unknown),
+            Some(Vec::new())
+        );
+    }
+
+    /// Nine lines that would unfold into a billion values.
+    #[test]
+    fn a_file_that_unfolds_for_ever_is_refused() {
+        let mut text = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n".to_owned();
+        for number in 1..10 {
+            let last = format!("*a{}", number - 1);
+            let line = format!("a{number}: &a{number} [{}]\n", vec![last; 10].join(", "));
+            text += &line;
+        }
+        text += "proxies:\n  - { name: a, type: *a9 }\n";
+        let since = std::time::Instant::now();
+        assert_eq!(parse_config(&text, &Protocol::Unknown), None);
+        assert!(since.elapsed().as_secs() < 5, "{:?}", since.elapsed());
+    }
+
+    #[test]
+    fn a_value_cannot_begin_a_line_of_its_own() {
+        let text = json!({ "endpoints": [{ "type": "wireguard", "private_key": KEY,
+            "address": ["10.0.0.2/32"], "dns": "1.1.1.1\nPrivateKey = x", "peers": [{
+            "address": "h.example", "port": 1, "public_key": KEY }] }] });
+        assert_eq!(
+            told(&lines(&text.to_string())[0]),
+            "-, h.example:1, tunnel false"
+        );
+    }
+}

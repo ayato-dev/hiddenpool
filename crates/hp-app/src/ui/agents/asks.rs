@@ -17,7 +17,7 @@ use hp_ui::components::banner::Banner;
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::dialog;
 use hp_ui::components::form::{FormRow, Value};
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{journal, words};
 use crate::ui::core_link::send;
@@ -91,6 +91,7 @@ fn question(ask: &Ask, more: usize, cx: &App) -> Banner {
         Box::new(move |_, cx| answer(id, true, Remember::No, cx)),
     );
     Banner::new("agent-ask", text)
+        .calm(Icon::Robot)
         .child(cell(details, cx))
         .child(cell(no, cx))
         .child(cell(yes, cx))
@@ -106,7 +107,9 @@ fn handed_over(id: ProfileId, reason: &str, cx: &App) -> Banner {
         ActionLook::Quiet,
         move |_, cx| take(id, false, cx),
     );
-    Banner::new("profile-handed-over", text).child(cell(back, cx))
+    Banner::new("profile-handed-over", text)
+        .calm(Icon::Robot)
+        .child(cell(back, cx))
 }
 
 /// The person takes a profile from agents or gives it back.
@@ -186,7 +189,7 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
                         .px(metrics::CELL)
                         .pb(px(20.))
                         .text_role(TextRole::Name)
-                        .child(words::asks_about(&ask, cx)),
+                        .child(words::wants(&ask, cx)),
                 )
                 .child(
                     div()

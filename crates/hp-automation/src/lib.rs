@@ -31,6 +31,7 @@ use wire::Wire;
 
 /// How long a browser that works may think about something small.
 const ANSWERS_IN: Duration = Duration::from_secs(20);
+const MAKES_A_TAB_IN: Duration = Duration::from_secs(5);
 /// Browsers tell much only to pages of `https`. Names in `.invalid` belong to nobody.
 const EMPTY: &str = "https://page.invalid/";
 /// `<!doctype html><title></title><body></body>`
@@ -137,6 +138,15 @@ impl Driver {
     #[must_use]
     pub fn tab(&self, id: TabId) -> Option<Arc<Tab>> {
         self.tabs().into_iter().find(|tab| tab.id() == id)
+    }
+
+    /// The first tab. A browser that has just opened may still be making it, and one that has
+    /// lost all of its tabs gets a new one.
+    pub async fn first_tab(&self) -> Result<Arc<Tab>, DriveError> {
+        match self.tabs.first(MAKES_A_TAB_IN).await {
+            Some(tab) => Ok(tab),
+            None => self.open().await,
+        }
     }
 
     /// Opens a new tab with nothing in it.

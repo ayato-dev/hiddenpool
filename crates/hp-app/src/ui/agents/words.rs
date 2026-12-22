@@ -43,13 +43,19 @@ pub fn asks_title(ask: &Ask, cx: &App) -> SharedString {
     i18n::text_with("agents.asks", "name", ask.agent.as_str(), cx)
 }
 
-/// What it wants: "Move profiles to the bin: Shop 1".
+/// "Move profiles to the bin".
+pub fn wants(ask: &Ask, cx: &App) -> SharedString {
+    match ask.command.as_str() {
+        // It is asked about only when there is no proxy.
+        "profile_launch" => does("profile_launch_direct", cx),
+        "profile_update" => does("profile_update_direct", cx),
+        command => does(command, cx),
+    }
+}
+
+/// And with what: "Move profiles to the bin: Shop 1".
 pub fn asks_about(ask: &Ask, cx: &App) -> SharedString {
-    let does = if ask.command == "profile_launch" {
-        does("profile_launch_direct", cx)
-    } else {
-        does(&ask.command, cx)
-    };
+    let does = wants(ask, cx);
     let about = [
         profiles(&ask.profile_ids, cx),
         ask.site.clone().map(Into::into),
@@ -97,7 +103,7 @@ mod tests {
             let names = CommandName::ALL.iter().filter(|name| name.need().is_some());
             for name in names
                 .map(|name| name.as_str())
-                .chain(["profile_launch_direct"])
+                .chain(["profile_launch_direct", "profile_update_direct"])
             {
                 let words = does(name, cx);
                 assert!(!words.contains("agents.does"), "{words}");

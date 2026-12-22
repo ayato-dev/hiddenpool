@@ -7,7 +7,7 @@ use hp_domain::agent::AgentLevel;
 use hp_domain::command::agents::AgentCreate;
 use hp_domain::profile::AgentName;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::connect;
 use super::programs::Program;
@@ -30,7 +30,7 @@ impl Render for Add {
                 .h(metrics::FORM_ROW)
                 .border_b_1()
                 .border_color(line)
-                .child(action.icon(Icon::Robot))
+                .child(action)
         });
         div()
             .flex()

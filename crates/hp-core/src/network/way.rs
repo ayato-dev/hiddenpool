@@ -86,6 +86,8 @@ pub(super) struct Way {
     missed: u32,
     /// The process works with a route that has been changed since.
     is_old: bool,
+    /// Where Xray or Tor listens for the process. Pages must not notice it.
+    inner_port: Option<u16>,
     /// For the straight way: the proxy of Windows the process was started with.
     system_proxy: Option<Proxy>,
     next_beat: Instant,
@@ -114,6 +116,7 @@ impl Way {
             falls: VecDeque::new(),
             missed: 0,
             is_old: false,
+            inner_port: None,
             system_proxy: None,
             next_beat: Instant::now() + BEAT,
             idle_since: Instant::now(),
@@ -257,8 +260,8 @@ impl Way {
                         .retain(|worker| worker.route_id != record.route_id);
                     state.workers.push(record);
                 });
-                let found = match new.begin().await {
-                    Ok(found) => found,
+                let started = match new.begin().await {
+                    Ok(started) => started,
                     Err(not_begun) => {
                         new.shut_down().await;
                         self.forget();
@@ -271,7 +274,12 @@ impl Way {
                         });
                     }
                 };
-                self.shared.routes.note_kinds(self.route_id, found).await;
+                self.inner_port = started.inner_port;
+                lock(&self.shared.ports).extend(started.inner_port);
+                self.shared
+                    .routes
+                    .note_kinds(self.route_id, started.found)
+                    .await;
                 link = Some((new, told));
             }
             self.link = link;
@@ -400,7 +408,10 @@ impl Way {
         self.forget();
     }
 
-    fn forget(&self) {
+    fn forget(&mut self) {
+        if let Some(port) = self.inner_port.take() {
+            self.free(port);
+        }
         let route = self.route_id;
         let state = &self.shared.state;
         state.change(|state| state.workers.retain(|worker| worker.route_id != route));

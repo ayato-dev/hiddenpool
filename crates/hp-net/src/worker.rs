@@ -250,7 +250,8 @@ impl Worker {
             let _ = self.route.set(Arc::new(route));
             *way = None;
         }
-        to_value(&RouteStarted { found })
+        let inner_port = self.route.get().and_then(|route| route.inner_port());
+        to_value(&RouteStarted { found, inner_port })
     }
 
     fn program(&self) -> Result<&Path, RpcError> {

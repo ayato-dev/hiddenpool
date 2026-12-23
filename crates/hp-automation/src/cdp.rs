@@ -49,6 +49,8 @@ fn dress(wire: &Wire, session: &str, phone: PhoneView, stands_still: bool, addre
         "screenHeight": phone.screen.height,
         "deviceScaleFactor": f64::from(phone.density) / 10_000.,
         "scale": f64::from(phone.zoom) / 100.,
+        // Otherwise only a piece as large as the page would be shown of the enlarged one.
+        "dontSetVisibleSize": true,
         "mobile": true,
         "screenOrientation": { "type": "portraitPrimary", "angle": 0 },
     });
@@ -88,6 +90,8 @@ pub struct Page {
     session: String,
     target: String,
     children: Mutex<Vec<Child>>,
+    /// Its pages know only fingers, and lie enlarged in the window.
+    phone: Option<PhoneView>,
 }
 
 impl Page {
@@ -238,7 +242,36 @@ impl Page {
         self.ask("Fetch.fulfillRequest", answer).await.map(|_| ())
     }
 
+    /// Where a point of the page lies in the window, which knows nothing of what enlarges it.
+    fn in_window(&self, at: Point) -> (f64, f64) {
+        let zoom = self.phone.map_or(1., |phone| f64::from(phone.zoom) / 100.);
+        (at.x * zoom, at.y * zoom)
+    }
+
+    /// What the mouse does, done with a finger. A finger that touches nothing does nothing.
+    async fn finger(&self, mouse: &Mouse) -> Result<(), DriveError> {
+        let kind = match mouse.what {
+            Move::Along if mouse.held == 0 => return Ok(()),
+            Move::Along => "touchMove",
+            Move::Down => "touchStart",
+            Move::Up => "touchEnd",
+        };
+        let points = if mouse.what == Move::Up {
+            json!([])
+        } else {
+            let (x, y) = self.in_window(mouse.at);
+            json!([{ "x": x, "y": y }])
+        };
+        let event = json!({ "type": kind, "touchPoints": points });
+        self.ask("Input.dispatchTouchEvent", event)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn mouse(&self, mouse: Mouse) -> Result<(), DriveError> {
+        if self.phone.is_some() {
+            return self.finger(&mouse).await;
+        }
         let name = |button| match button {
             MouseButton::Left => "left",
             MouseButton::Middle => "middle",
@@ -264,10 +297,11 @@ impl Page {
     }
 
     pub async fn wheel(&self, at: Point, right: f64, down: f64) -> Result<(), DriveError> {
+        let (x, y) = self.in_window(at);
         let event = json!({
             "type": "mouseWheel",
-            "x": at.x,
-            "y": at.y,
+            "x": x,
+            "y": y,
             "deltaX": right,
             "deltaY": down,
         });
@@ -405,6 +439,7 @@ pub async fn follow(
                     session: session.clone(),
                     target: target.clone(),
                     children: Mutex::default(),
+                    phone,
                 }));
                 let tab = tabs.make(target, Arc::clone(&link));
                 tab.note(|state| state.address = address);

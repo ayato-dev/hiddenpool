@@ -131,10 +131,12 @@ async fn fill(core: &Core) -> anyhow::Result<Value> {
         let group = ask("group_create", json!({ "name": group, "color": color })).await?;
         let picture = shape.map(|shape| json!({ "shape": shape, "color": color }));
         let engine = if ix == 0 { "camoucat" } else { "aliasmode" };
+        let device = ["mac", "android", "windows"][ix];
         let created = ask(
             "profile_create",
             json!({
-                "name": name, "count": count, "engine": engine, "group_id": group["id"],
+                "name": name, "count": count, "engine": engine, "device": device,
+                "group_id": group["id"],
                 "stage_id": stages[ix]["id"], "tags": ["прогрев", "2026"], "pinned": ix == 2,
                 "picture": picture, "note": "Вход по паролю, код приходит на почту.",
                 "route_ids": if ix == 2 { &routes[..0] } else { &routes[1..6] },

@@ -15,16 +15,26 @@ struct Card {
     maker: &'static str,
     name: &'static str,
     id: u16,
+    /// The fewest and the most cores of the processors it is sold with.
+    cores: (u16, u16),
     /// Such a computer has a battery and a camera.
     is_laptop: bool,
 }
 
-const fn card(maker: &'static str, name: &'static str, id: u16, is_laptop: bool) -> Card {
+const fn desktop(maker: &'static str, name: &'static str, id: u16, cores: (u16, u16)) -> Card {
     Card {
         maker,
         name,
         id,
-        is_laptop,
+        cores,
+        is_laptop: false,
+    }
+}
+
+const fn laptop(maker: &'static str, name: &'static str, id: u16, cores: (u16, u16)) -> Card {
+    Card {
+        is_laptop: true,
+        ..desktop(maker, name, id, cores)
     }
 }
 
@@ -33,42 +43,62 @@ const AMD: &str = "AMD";
 const INTEL: &str = "Intel";
 
 const CARDS: [Card; 36] = [
-    card(NVIDIA, "NVIDIA GeForce GTX 1050 Ti", 0x1C82, false),
-    card(NVIDIA, "NVIDIA GeForce GTX 1060 6GB", 0x1C03, false),
-    card(NVIDIA, "NVIDIA GeForce GTX 1650", 0x1F82, false),
-    card(NVIDIA, "NVIDIA GeForce GTX 1660 SUPER", 0x21C4, false),
-    card(NVIDIA, "NVIDIA GeForce GTX 1660 Ti", 0x2182, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 2060", 0x1F08, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 2070 SUPER", 0x1E84, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 3050", 0x2507, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 3060", 0x2504, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 3060 Ti", 0x2489, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 3070", 0x2488, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 4060", 0x2882, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 4060 Ti", 0x2803, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 4070", 0x2786, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 4070 SUPER", 0x2783, false),
-    card(NVIDIA, "NVIDIA GeForce RTX 3050 Laptop GPU", 0x25A2, true),
-    card(NVIDIA, "NVIDIA GeForce RTX 3060 Laptop GPU", 0x2520, true),
-    card(NVIDIA, "NVIDIA GeForce RTX 4050 Laptop GPU", 0x28A1, true),
-    card(NVIDIA, "NVIDIA GeForce RTX 4060 Laptop GPU", 0x28E0, true),
-    card(AMD, "Radeon RX 580 Series", 0x67DF, false),
-    card(AMD, "AMD Radeon RX 6600", 0x73FF, false),
-    card(AMD, "AMD Radeon RX 6700 XT", 0x73DF, false),
-    card(AMD, "AMD Radeon RX 7600", 0x7480, false),
-    card(AMD, "AMD Radeon RX 7800 XT", 0x747E, false),
-    card(AMD, "AMD Radeon(TM) Graphics", 0x1638, true),
-    card(AMD, "AMD Radeon(TM) Graphics", 0x164C, true),
-    card(INTEL, "Intel(R) HD Graphics 520", 0x1916, true),
-    card(INTEL, "Intel(R) HD Graphics 620", 0x5916, true),
-    card(INTEL, "Intel(R) UHD Graphics 620", 0x5917, true),
-    card(INTEL, "Intel(R) UHD Graphics 630", 0x3E92, false),
-    card(INTEL, "Intel(R) UHD Graphics 630", 0x9BC5, false),
-    card(INTEL, "Intel(R) UHD Graphics 730", 0x4682, false),
-    card(INTEL, "Intel(R) UHD Graphics 770", 0x4680, false),
-    card(INTEL, "Intel(R) Iris(R) Xe Graphics", 0x9A49, true),
-    card(INTEL, "Intel(R) Iris(R) Xe Graphics", 0x46A6, true),
-    card(INTEL, "Intel(R) Iris(R) Xe Graphics", 0xA7A0, true),
+    desktop(NVIDIA, "NVIDIA GeForce GTX 1050 Ti", 0x1C82, (4, 12)),
+    desktop(NVIDIA, "NVIDIA GeForce GTX 1060 6GB", 0x1C03, (4, 12)),
+    desktop(NVIDIA, "NVIDIA GeForce GTX 1650", 0x1F82, (6, 16)),
+    desktop(NVIDIA, "NVIDIA GeForce GTX 1660 SUPER", 0x21C4, (6, 16)),
+    desktop(NVIDIA, "NVIDIA GeForce GTX 1660 Ti", 0x2182, (6, 16)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 2060", 0x1F08, (6, 16)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 2070 SUPER", 0x1E84, (6, 16)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 3050", 0x2507, (6, 20)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 3060", 0x2504, (6, 20)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 3060 Ti", 0x2489, (6, 20)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 3070", 0x2488, (6, 20)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 4060", 0x2882, (12, 32)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 4060 Ti", 0x2803, (12, 32)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 4070", 0x2786, (12, 32)),
+    desktop(NVIDIA, "NVIDIA GeForce RTX 4070 SUPER", 0x2783, (12, 32)),
+    laptop(
+        NVIDIA,
+        "NVIDIA GeForce RTX 3050 Laptop GPU",
+        0x25A2,
+        (8, 16),
+    ),
+    laptop(
+        NVIDIA,
+        "NVIDIA GeForce RTX 3060 Laptop GPU",
+        0x2520,
+        (8, 16),
+    ),
+    laptop(
+        NVIDIA,
+        "NVIDIA GeForce RTX 4050 Laptop GPU",
+        0x28A1,
+        (8, 16),
+    ),
+    laptop(
+        NVIDIA,
+        "NVIDIA GeForce RTX 4060 Laptop GPU",
+        0x28E0,
+        (8, 16),
+    ),
+    desktop(AMD, "Radeon RX 580 Series", 0x67DF, (4, 12)),
+    desktop(AMD, "AMD Radeon RX 6600", 0x73FF, (6, 16)),
+    desktop(AMD, "AMD Radeon RX 6700 XT", 0x73DF, (6, 16)),
+    desktop(AMD, "AMD Radeon RX 7600", 0x7480, (12, 24)),
+    desktop(AMD, "AMD Radeon RX 7800 XT", 0x747E, (12, 24)),
+    laptop(AMD, "AMD Radeon(TM) Graphics", 0x1638, (8, 16)),
+    laptop(AMD, "AMD Radeon(TM) Graphics", 0x164C, (8, 16)),
+    laptop(INTEL, "Intel(R) HD Graphics 520", 0x1916, (4, 4)),
+    laptop(INTEL, "Intel(R) HD Graphics 620", 0x5916, (4, 4)),
+    laptop(INTEL, "Intel(R) UHD Graphics 620", 0x5917, (8, 8)),
+    desktop(INTEL, "Intel(R) UHD Graphics 630", 0x3E92, (4, 12)),
+    desktop(INTEL, "Intel(R) UHD Graphics 630", 0x9BC5, (4, 12)),
+    desktop(INTEL, "Intel(R) UHD Graphics 730", 0x4682, (8, 12)),
+    desktop(INTEL, "Intel(R) UHD Graphics 770", 0x4680, (12, 24)),
+    laptop(INTEL, "Intel(R) Iris(R) Xe Graphics", 0x9A49, (8, 16)),
+    laptop(INTEL, "Intel(R) Iris(R) Xe Graphics", 0x46A6, (8, 16)),
+    laptop(INTEL, "Intel(R) Iris(R) Xe Graphics", 0xA7A0, (8, 16)),
 ];
 
 /// Of `CARDS`, those with the driver most people with Linux and Chrome have.
@@ -105,6 +135,15 @@ const MACS: [Mac; 12] = [
     ("Apple M3 Pro", 12, 16, (1728, 1117)),
     ("Apple M4", 10, 16, (1470, 956)),
     ("Apple M4", 10, 16, (1512, 982)),
+];
+
+/// In CSS pixels; larger ones stand on desks.
+const LAPTOP_SCREENS: [(u32, u32); 5] = [
+    (1366, 768),
+    (1536, 864),
+    (1600, 900),
+    (1920, 1080),
+    (1920, 1200),
 ];
 
 const WINDOWS_VERSIONS: [&str; 2] = ["11", "10"];
@@ -400,8 +439,10 @@ pub fn systems(kind: DeviceKind, model: &str) -> Vec<String> {
     versions.iter().map(|version| (*version).into()).collect()
 }
 
-pub fn densities(kind: DeviceKind) -> Vec<u16> {
+pub fn densities(kind: DeviceKind, engine: &EngineId) -> Vec<u16> {
     match kind {
+        // Its styles would go on telling the real one.
+        _ if *engine != EngineId::ALIASMODE => Vec::new(),
         // The model decides.
         DeviceKind::This | DeviceKind::Android => Vec::new(),
         DeviceKind::Windows | DeviceKind::Linux => vec![10_000, 12_500, 15_000, 17_500, 20_000],
@@ -409,7 +450,10 @@ pub fn densities(kind: DeviceKind) -> Vec<u16> {
     }
 }
 
-pub fn screens(kind: DeviceKind, monitor: Option<Monitor>) -> Vec<ScreenSize> {
+/// `engine`: only Chrome can show the dense screen of a Mac; in Firefox it stands beside an
+/// ordinary monitor.
+pub fn screens(kind: DeviceKind, engine: &EngineId, monitor: Option<Monitor>) -> Vec<ScreenSize> {
+    let is_chrome = *engine == EngineId::ALIASMODE;
     let fits = |screen: &ScreenSize| {
         monitor
             .map(Monitor::css_size)
@@ -418,7 +462,7 @@ pub fn screens(kind: DeviceKind, monitor: Option<Monitor>) -> Vec<ScreenSize> {
     let mut screens: Vec<ScreenSize> = match kind {
         // It has to fit nothing: the window of a phone is smaller than any monitor.
         DeviceKind::Android => PHONES.iter().map(|phone| size(phone.screen)).collect(),
-        DeviceKind::Mac => MACS.iter().map(|mac| size(mac.3)).filter(fits).collect(),
+        DeviceKind::Mac if is_chrome => MACS.iter().map(|mac| size(mac.3)).filter(fits).collect(),
         _ => SCREENS.into_iter().map(size).filter(fits).collect(),
     };
     screens.sort_unstable_by_key(|screen| (screen.width, screen.height));
@@ -471,58 +515,86 @@ pub fn draw(
     }
     let is_chrome = *engine == EngineId::ALIASMODE;
     let monitor = computer.monitor;
-    let mut screens = screens(kind, monitor);
+    let mut screens = screens(kind, engine, monitor);
     if screens.is_empty() {
-        screens = screens_of_any(kind);
+        screens = screens_of_any(kind, engine);
     }
+    let real_density = monitor.map_or(100, |monitor| monitor.scale_percent) * 100;
+    let real_density = u16::try_from(real_density).unwrap_or(10_000);
     let systems = systems(kind, "");
     let version = systems.get(draw.below(systems.len())).cloned();
+    // Nobody knows it: what most computers have.
+    let real_memory = computer.memory_gb.unwrap_or(16);
     let (gpu, cores, memory, screen, density, is_laptop) = if kind == DeviceKind::Mac {
         // A chip, its cores and its screen belong together.
-        let fitting = |mac: &&Mac| mac.1 <= computer.cores && screens.contains(&size(mac.3));
+        let memory: Vec<u16> = fitting_memory(real_memory).collect();
+        let fitting = |mac: &&Mac| {
+            let has_screen = !is_chrome || screens.contains(&size(mac.3));
+            mac.1 <= computer.cores && memory.contains(&mac.2) && has_screen
+        };
         let fitting: Vec<&Mac> = MACS.iter().filter(fitting).collect();
         let mac = fitting.get(draw.below(fitting.len()));
         let mac = mac.copied().or(MACS.first())?;
         let gpu = mac_gpu(mac.0, is_chrome);
-        (gpu, mac.1, mac.2, size(mac.3), 20_000, true)
-    } else {
-        let (gpu, is_laptop) = if is_chrome {
-            let cards: Vec<&Card> = match kind {
-                DeviceKind::Linux => linux_cards().collect(),
-                _ => CARDS.iter().collect(),
-            };
-            let card = cards.get(draw.below(cards.len()))?;
-            let gpu = match kind {
-                DeviceKind::Linux => linux_gpu(card),
-                _ => windows_gpu(card),
-            };
-            (gpu, card.is_laptop)
+        if is_chrome {
+            (gpu, mac.1, Some(mac.2), size(mac.3), 20_000, true)
         } else {
-            let gpus = gpus(kind, engine);
-            let gpu = gpus.get(draw.below(gpus.len()))?.clone();
-            (gpu, draw.below(2) == 0)
+            let large = screens.iter().filter(|screen| screen.width >= 1600);
+            let large: Vec<&ScreenSize> = large.collect();
+            let screen = large.get(draw.below(large.len())).copied();
+            let screen = *screen.or(screens.last())?;
+            (gpu, mac.1, Some(mac.2), screen, real_density, false)
+        }
+    } else {
+        let cards: Vec<&Card> = match kind {
+            DeviceKind::Linux if is_chrome => linux_cards().collect(),
+            _ => CARDS.iter().collect(),
         };
-        let wide: Vec<&ScreenSize> = screens
-            .iter()
-            .filter(|screen| screen.width >= 1366)
-            .collect();
-        let screen = wide.get(draw.below(wide.len())).copied();
+        // An old card beside a new processor would look made up.
+        let can_be = |card: &&&Card| card.cores.0 <= computer.cores;
+        let known: Vec<&&Card> = cards.iter().filter(can_be).collect();
+        let card = known.get(draw.below(known.len())).copied();
+        let card = card.or(cards.first())?;
+        let gpu = if kind == DeviceKind::Linux && is_chrome {
+            linux_gpu(card)
+        } else {
+            windows_gpu(card)
+        };
+        let gpu = fitting_gpu(&gpu, kind, engine)?;
+        let likely = |screen: &&ScreenSize| {
+            if card.is_laptop {
+                LAPTOP_SCREENS.contains(&(screen.width, screen.height))
+            } else {
+                screen.width >= 1600
+            }
+        };
+        let some: Vec<&ScreenSize> = screens.iter().filter(likely).collect();
+        let screen = some.get(draw.below(some.len())).copied();
         let screen = *screen.or(screens.last())?;
         let density = match (screen.width, screen.height) {
+            _ if !is_chrome => real_density,
             (1536, 864) | (2048, 1152) => 12_500,
             _ => 10_000,
         };
-        let cores: Vec<u16> = COMMON_CORES
-            .into_iter()
-            .filter(|cores| *cores <= computer.cores)
-            .collect();
-        let cores = cores.get(draw.below(cores.len())).copied();
-        let memory: Vec<u16> = fitting_memory(computer.memory_gb.unwrap_or(16))
-            .filter(|memory| *memory >= 4)
-            .collect();
-        let memory = memory.get(draw.below(memory.len())).copied();
+        let sold = COMMON_CORES.into_iter().filter(|cores| {
+            (card.cores.0..=card.cores.1).contains(cores) && *cores <= computer.cores
+        });
+        let sold: Vec<u16> = sold.collect();
+        let cores = sold.get(draw.below(sold.len())).copied();
         let cores = cores.unwrap_or(computer.cores);
-        (gpu, cores, memory.unwrap_or(4), screen, density, is_laptop)
+        let least = if cores > 4 { 8 } else { 4 };
+        let memory: Vec<u16> = fitting_memory(real_memory).collect();
+        let enough: Vec<u16> = memory
+            .iter()
+            .copied()
+            .filter(|size| *size >= least)
+            .collect();
+        let memory = enough
+            .get(draw.below(enough.len()))
+            .or(memory.last())
+            .copied();
+        let is_laptop = card.is_laptop;
+        (gpu, cores, memory, screen, density, is_laptop)
     };
     let version = version.unwrap_or_default();
     let inputs = if is_laptop {
@@ -545,13 +617,13 @@ pub fn draw(
         os: Os { family, version },
         screen,
         cores,
-        memory,
+        memory: memory.unwrap_or(4),
     })
 }
 
 /// For a monitor smaller than any of them: the smallest ones.
-fn screens_of_any(kind: DeviceKind) -> Vec<ScreenSize> {
-    let mut all = screens(kind, None);
+fn screens_of_any(kind: DeviceKind, engine: &EngineId) -> Vec<ScreenSize> {
+    let mut all = screens(kind, engine, None);
     all.truncate(1);
     all
 }
@@ -576,6 +648,12 @@ mod tests {
         assert_eq!(codes.len(), PHONES.len());
         let ids: BTreeSet<u16> = CARDS.iter().map(|card| card.id).collect();
         assert_eq!(ids.len(), CARDS.len());
+        for card in &CARDS {
+            let some = COMMON_CORES
+                .iter()
+                .any(|cores| (card.cores.0..=card.cores.1).contains(cores));
+            assert!(some, "{}", card.name);
+        }
     }
 
     #[test]

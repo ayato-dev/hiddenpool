@@ -29,7 +29,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::metrics;
 
 use super::create::{Create, Created};
-use super::details::Details;
+use super::details::{Details, Page};
 use super::opening::{self, Press};
 use super::rows::{Names, Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
@@ -48,11 +48,22 @@ use crate::ui::{Ui, i18n, window};
 /// The search waits this long for the next letter.
 const TYPING: Duration = Duration::from_millis(120);
 
+/// Where the window of a profile opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Door {
+    Front,
+    /// With the name ready to be written over.
+    Name,
+    Fingerprint,
+}
+
 /// Something to do with profiles.
 #[derive(Debug, Clone)]
 pub enum Work {
     Open,
     Rename,
+    /// Everything about its fingerprint.
+    Fingerprint,
     /// A copy on this engine.
     Copy(EngineId),
     Press(Press),
@@ -199,6 +210,22 @@ impl ProfilesScreen {
         self.open_tab(Tab::Group(id), cx);
     }
 
+    /// The fingerprint of the first profile that passes for such a device.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_fingerprint(
+        &mut self,
+        device: hp_domain::identity::DeviceKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ProfileId> {
+        let id = (0..self.rows.len())
+            .filter_map(|ix| self.rows.get(ix))
+            .find(|card| card.device == device)?
+            .id;
+        self.show_details(id, Door::Fingerprint, window, cx);
+        Some(id)
+    }
+
     /// Nothing is here yet, so there is nothing to look for either.
     fn is_new(&self, cx: &App) -> bool {
         let lists = self.lists(cx);
@@ -314,16 +341,18 @@ impl ProfilesScreen {
     fn show_details(
         &mut self,
         id: ProfileId,
-        rename: bool,
+        door: Door,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let menu = entries::profiles(&cx.entity(), vec![id]);
         let close = closer(cx);
         let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
-        if rename {
-            details.update(cx, |details, cx| details.rename(window, cx));
-        }
+        details.update(cx, |details, cx| match door {
+            Door::Front => {}
+            Door::Name => details.rename(window, cx),
+            Door::Fingerprint => details.turn_to(Page::Fingerprint, cx),
+        });
         self.opened = Some(Opened::Details(details));
         self.selection.put_cursor(id);
         cx.notify();
@@ -400,8 +429,9 @@ impl ProfilesScreen {
             return;
         };
         match work {
-            Work::Open => self.show_details(first, false, window, cx),
-            Work::Rename => self.show_details(first, true, window, cx),
+            Work::Open => self.show_details(first, Door::Front, window, cx),
+            Work::Rename => self.show_details(first, Door::Name, window, cx),
+            Work::Fingerprint => self.show_details(first, Door::Fingerprint, window, cx),
             Work::Copy(engine) => self.copy(first, engine, cx),
             Work::Pin(pinned) => self.change(
                 ids,
@@ -479,7 +509,7 @@ impl ProfilesScreen {
         send(request, cx, move |copy, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 this.awaited = Some(copy.id);
-                this.show_details(copy.id, true, window, cx);
+                this.show_details(copy.id, Door::Name, window, cx);
             });
         });
     }
@@ -525,7 +555,7 @@ impl ProfilesScreen {
         } else if self.tab == Tab::Bin {
             self.selection.put_cursor(id);
         } else {
-            self.show_details(id, false, window, cx);
+            self.show_details(id, Door::Front, window, cx);
         }
         cx.notify();
     }
@@ -555,7 +585,7 @@ impl ProfilesScreen {
                 if let Some(id) = self.selection.cursor()
                     && self.tab != Tab::Bin
                 {
-                    self.show_details(id, false, window, cx);
+                    self.show_details(id, Door::Front, window, cx);
                     cx.stop_propagation();
                 }
                 return;

@@ -9,8 +9,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Div, ElementId, Entity, Focusable as _, IntoElement, ParentElement,
-    RenderOnce, SharedString, Styled as _, Window, div, point, px,
+    AnyElement, App, BoxShadow, Div, ElementId, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement, RenderOnce, SharedString, Styled as _, Window, div, point, px,
 };
 
 use super::Callback;
@@ -199,6 +199,7 @@ impl RenderOnce for FieldButton {
             t.bg.field
         };
         let ground = shade(&self.id, "ground", ground, window, cx);
+        let selector = self.id.to_string();
         let on_press = self.on_press;
         hover
             .track(Button::new(self.id).track_focus(&focus))
@@ -217,6 +218,8 @@ impl RenderOnce for FieldButton {
             .children(self.picture)
             .child(
                 div()
+                    // How a test finds what to press; nothing outside the tests.
+                    .debug_selector(move || selector)
                     .flex_1()
                     .min_w_0()
                     .truncate()

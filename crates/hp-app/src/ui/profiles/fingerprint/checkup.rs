@@ -9,28 +9,37 @@ use hp_domain::identity::{Aspect, Finding, Outcome, SelfCheck};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::{opening, send};
+use super::super::{opening, send};
 use crate::ui::{format, i18n};
 
+/// The button and what has been found, for a test.
+#[cfg(all(test, feature = "test-support"))]
 pub fn checkup(id: ProfileId, output: &FingerprintOutput, cx: &App) -> Vec<AnyElement> {
+    let mut parts = vec![button(id, output, cx).into_any_element()];
+    parts.extend(findings(output, cx));
+    parts
+}
+
+pub fn button(id: ProfileId, output: &FingerprintOutput, cx: &App) -> Action {
     let is_running = output.checking == Some(Checking::Running);
     let label = if is_running { "running" } else { "check" };
     let press = Action::new(
         "fingerprint-check",
         i18n::text(&key(label), cx),
-        ActionLook::Quiet,
+        ActionLook::Main,
         move |_, cx| send(FingerprintCheck { profile_id: id }, cx, |_, _, _| {}),
     );
-    let button = div().flex().child(press.icon(Icon::Eye).wide());
-    let mut parts = vec![button.into_any_element()];
+    press.icon(Icon::Eye).wide()
+}
+
+pub fn findings(output: &FingerprintOutput, cx: &App) -> Vec<AnyElement> {
     match (&output.checking, &output.checked) {
         (Some(Checking::Failed { problem }), _) => {
-            parts.push(line(opening::explain(problem, cx), Mark::Bad, cx));
+            vec![line(opening::explain(problem, cx), Mark::Bad, cx)]
         }
-        (None, Some(check)) => parts.extend(told(check, cx)),
-        _ => {}
+        (None, Some(check)) => told(check, cx),
+        _ => Vec::new(),
     }
-    parts
 }
 
 fn key(name: &str) -> String {
@@ -74,6 +83,8 @@ fn name(aspect: Aspect, cx: &App) -> SharedString {
         Aspect::Worker => "worker",
         Aspect::Calls => "calls",
         Aspect::Driven => "driven",
+        Aspect::Gpu => "gpu",
+        Aspect::Touch => "touch",
     };
     i18n::text(&key(&format!("name.{name}")), cx)
 }

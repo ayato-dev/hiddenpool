@@ -6,12 +6,8 @@ use hp_domain::identity::{Device, DeviceKind, Gpu, Identity, Machine, OsFamily, 
 use hp_domain::profile::EngineId;
 use serde_json::{Map, Value, json};
 
-use super::super::{Launch, TASK_BAR};
+use crate::launch::Launch;
 
-/// The menu bar of a Mac with a notch, in CSS pixels.
-const MENU_BAR: u32 = 38;
-/// The bar at the top of a desktop with Ubuntu.
-const TOP_BAR: u32 = 32;
 const GIBIBYTE: u64 = 1 << 30;
 
 /// The voices every Chrome fetches from Google.
@@ -144,7 +140,7 @@ pub fn describe(launch: &Launch<'_>) -> Value {
             json!({ "accept_languages": languages, "timezone": geo.time_zone }),
         );
     }
-    if let Some(screen) = screen(identity) {
+    if let Some(screen) = screen(launch) {
         tell("screen", screen);
     }
     if let Some(device) = &identity.device {
@@ -155,14 +151,10 @@ pub fn describe(launch: &Launch<'_>) -> Value {
     Value::Object(machine)
 }
 
-fn screen(identity: &Identity) -> Option<Value> {
+fn screen(launch: &Launch<'_>) -> Option<Value> {
+    let identity = launch.identity;
     let size = identity.screen?;
-    let (top, below) = match identity.kind() {
-        DeviceKind::This | DeviceKind::Windows => (0, TASK_BAR),
-        DeviceKind::Mac => (MENU_BAR, 0),
-        DeviceKind::Linux => (TOP_BAR, 0),
-        DeviceKind::Android => (0, 0),
-    };
+    let (top, below) = launch.bars();
     let mut screen = json!({
         "width": size.width,
         "height": size.height,

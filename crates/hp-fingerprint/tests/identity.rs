@@ -201,7 +201,8 @@ fn a_device_is_whole_and_the_browser_can_show_it() {
                     assert_eq!((kind, identity.noise), (DeviceKind::This, false));
                     continue;
                 };
-                assert!(identity.noise && device.gpu.is_sane());
+                assert_eq!(identity.noise, *engine == EngineId::ALIASMODE);
+                assert!(device.gpu.is_sane());
                 assert_eq!(Some(identity.os.family), kind.family());
                 let agent = user_agent(None, &identity.os, engine, "159.0");
                 assert_eq!(device_of_agent(&agent, engine), Ok(identity.os.family));

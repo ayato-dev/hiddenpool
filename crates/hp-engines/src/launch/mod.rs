@@ -35,6 +35,12 @@ pub struct Network {
 
 /// The task bar of Windows, in CSS pixels.
 const TASK_BAR: u32 = 48;
+/// The menu bar of a Mac, in CSS pixels, and of those with a notch in the screen.
+const MENU_BAR: u32 = 25;
+const NOTCH_BAR: u32 = 38;
+const NOTCHED: [(u32, u32); 4] = [(1470, 956), (1512, 982), (1710, 1112), (1728, 1117)];
+/// The bar at the top of a desktop with Ubuntu.
+const TOP_BAR: u32 = 32;
 /// What Android and its Chrome keep of the screen for themselves, in CSS pixels.
 const PHONE_BARS: u32 = 132;
 /// The narrowest page a window of Chromium can have, and what is around it.
@@ -102,7 +108,23 @@ impl Launch<'_> {
     /// The screen, when it is not simply the monitor.
     fn other_screen(&self) -> Option<ScreenSize> {
         let wanted = self.identity.screen?;
-        (Some(wanted) != self.monitor).then_some(wanted)
+        let is_other = Some(wanted) != self.monitor || self.identity.device.is_some();
+        is_other.then_some(wanted)
+    }
+
+    /// What the system keeps of the screen at its top and at its bottom, in CSS pixels.
+    fn bars(&self) -> (u32, u32) {
+        match self.identity.kind() {
+            DeviceKind::This | DeviceKind::Windows => (0, TASK_BAR),
+            DeviceKind::Mac => {
+                let screen = self.identity.screen;
+                let size = screen.map(|screen| (screen.width, screen.height));
+                let has_notch = size.is_some_and(|size| NOTCHED.contains(&size));
+                (if has_notch { NOTCH_BAR } else { MENU_BAR }, 0)
+            }
+            DeviceKind::Linux => (TOP_BAR, 0),
+            DeviceKind::Android => (0, 0),
+        }
     }
 
     /// How the pages of a phone lie in their window. They have to be put there through the
@@ -154,11 +176,12 @@ impl Launch<'_> {
             });
         }
         let screen = self.other_screen();
+        let (top, below) = self.bars();
         let whole = screen.map(|screen| WindowSize {
             width: screen.width,
-            height: screen.height.saturating_sub(TASK_BAR),
+            height: screen.height.saturating_sub(top + below),
             x: 0,
-            y: 0,
+            y: i32::try_from(top).unwrap_or_default(),
         });
         match (self.options.window, whole) {
             (Some(own), Some(whole)) if own.width > whole.width || own.height > whole.height => {

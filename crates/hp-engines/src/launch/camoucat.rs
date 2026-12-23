@@ -10,7 +10,7 @@ use hp_domain::profile::{EngineId, Startup};
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Map, Value, json};
 
-use super::{Launch, TASK_BAR, files, is_unwanted};
+use super::{Launch, files, is_unwanted};
 
 /// The longest piece the browser reads, in units of UTF-16.
 const PIECE: usize = 2047;
@@ -18,10 +18,6 @@ const PIECE: usize = 2047;
 const BLOCK: u8 = 2;
 /// The browser asks the person.
 const ASK: u8 = 0;
-/// The menu bar of a Mac with a notch, in CSS pixels.
-const MENU_BAR: u32 = 38;
-/// The bar at the top of a desktop with Ubuntu.
-const TOP_BAR: u32 = 32;
 /// How exact a laptop without satellites is, in metres.
 const ABOUT: f64 = 1200.;
 
@@ -83,11 +79,7 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
         None => {}
     }
     if let Some(screen) = launch.other_screen() {
-        let (top, below) = match launch.identity.kind() {
-            DeviceKind::Mac => (MENU_BAR, 0),
-            DeviceKind::Linux => (TOP_BAR, 0),
-            _ => (0, TASK_BAR),
-        };
+        let (top, below) = launch.bars();
         set("screen.width", json!(screen.width));
         set("screen.height", json!(screen.height));
         set("screen.availWidth", json!(screen.width));
@@ -155,10 +147,6 @@ fn of_device(device: &Device) -> Vec<(&'static str, Value)> {
         ("webGl:renderer", json!(device.gpu.renderer)),
         ("screen.colorDepth", json!(depth)),
         ("screen.pixelDepth", json!(depth)),
-        (
-            "window.devicePixelRatio",
-            json!(f64::from(device.density) / 10_000.),
-        ),
         ("mediaDevices:enabled", json!(true)),
         ("mediaDevices:micros", json!(device.microphones)),
         ("mediaDevices:webcams", json!(device.cameras)),
@@ -205,14 +193,6 @@ fn voices(kind: DeviceKind) -> Value {
 fn prefs(identity: &Identity, may_ask: bool) -> Map<String, Value> {
     let geo = identity.geo.as_ref();
     let mut prefs = Map::new();
-    if identity.noise {
-        // The protection of Firefox itself: steady while the browser is open. The other way,
-        // which Camoucat has of its own, gives something else each time a page looks.
-        prefs.insert(
-            "privacy.baselineFingerprintingProtection.overrides".to_owned(),
-            json!("+CanvasRandomization,+EfficientCanvasRandomization"),
-        );
-    }
     let answer = if may_ask { ASK } else { BLOCK };
     prefs.insert("permissions.default.geo".to_owned(), json!(answer));
     if let Some(main) = geo.and_then(|geo| geo.languages.first()) {

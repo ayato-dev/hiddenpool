@@ -193,7 +193,7 @@ fn fit(
             edit.microphones = Some(count);
         });
     }
-    if let Some(noise) = told.noise {
+    if let Some(noise) = told.noise.filter(|_| engine == EngineId::ALIASMODE) {
         trial.edit.noise = Some(noise);
     }
     fit_place(&mut trial, told.language, told.region, told.time_zone);
@@ -475,7 +475,7 @@ mod tests {
             },
             "screen": { "width": 1600, "height": 900, "devicePixelRatio": 1.25 },
             "videoCard": { "vendor": flat["webGl:vendor"], "renderer": flat["webGl:renderer"] },
-            "timezone": { "id": "x" }, "timezoneId": "Asia/Tokyo",
+            "timezone": { "id": "Asia/Tokyo" },
             "geolocation": { "latitude": 35.68, "longitude": 139.69 },
         }});
         for text in [
@@ -492,10 +492,11 @@ mod tests {
             let size = identity.screen.unwrap();
             assert_eq!((size.width, size.height), (1600, 900));
             // This computer has only twelve.
-            let Machine::AliasMode { cores, memory, .. } = identity.machine else {
-                panic!("another engine");
+            let hardware = match identity.machine {
+                Machine::AliasMode { cores, memory, .. } => (cores, memory),
+                Machine::Camoucat { .. } => (None, None),
             };
-            assert_eq!((cores, memory), (Some(12), Some(8)));
+            assert_eq!(hardware, (Some(12), Some(8)));
             let geo = identity.geo.unwrap();
             assert_eq!(geo.languages[0], "ja-JP");
             assert_eq!(geo.time_zone, "Asia/Tokyo");

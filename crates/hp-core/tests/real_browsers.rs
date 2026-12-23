@@ -303,7 +303,7 @@ const FORM: &str = r#"<!doctype html><title>Shop</title><label>Name <input></lab
   + ' ' + event.isTrusted + ' ' + navigator.webdriver))">Buy</button>"#;
 
 /// An agent opens a profile, works on a page through its proxy, and the person takes over.
-async fn works_for_an_agent(engine: &str) {
+async fn works_for_an_agent(engine: &str, device: &str) {
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
     let core = core_with_real_browsers(Path::new(&browsers)).await;
     put_base(core.dir.path(), &[BERLIN]);
@@ -329,7 +329,8 @@ async fn works_for_an_agent(engine: &str) {
             Err(error) => Err(error),
         }
     };
-    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route] });
+    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route],
+        "device": device });
     let made = call("profile_create", profile).await.unwrap();
     let id = made["profiles"][0]["id"].clone();
     let since = Instant::now();
@@ -399,13 +400,138 @@ async fn works_for_an_agent(engine: &str) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn aliasmode_works_for_an_agent() {
-    works_for_an_agent("aliasmode").await;
+    works_for_an_agent("aliasmode", "this").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn a_phone_works_for_an_agent() {
+    works_for_an_agent("aliasmode", "android").await;
+}
+
+/// What the very first script of a page finds.
+const LOOKS: &str = r"<!doctype html><meta name=viewport content='width=device-width'><script>
+fetch('/tell?' + encodeURIComponent(['looks', innerWidth <= 412, screen.orientation.type,
+  navigator.maxTouchPoints, 'ontouchstart' in window, matchMedia('(pointer: coarse)').matches,
+  navigator.userAgentData?.mobile ?? 'http'].join(' ')));
+</script>Hello";
+
+/// A person opens a phone. Its pages must not see the window of a computer even for a moment.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn a_phone_is_a_phone_from_the_first_moment() {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let site = server(LOOKS.to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("one.test", site.address);
+    outside.names("two.test", site.address);
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let pages = ["http://one.test/", "http://two.test/"];
+    let profile = json!({ "name": "Phone", "engine": "aliasmode", "device": "android",
+        "route_ids": [route], "launch": { "startup": { "pages": pages } } });
+    let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    for time in 1..=2 {
+        let launch = json!({ "profile_ids": [id], "wait_s": 60 });
+        let opened = ask(&core, "profile_launch", launch).await;
+        assert_eq!(opened[0]["state"], "running", "{opened}");
+        let since = Instant::now();
+        while site.told().lines().count() < 2 * time {
+            assert!(since.elapsed() < PATIENCE, "{:?}", site.told());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // Agents may not touch what a person has opened for themselves.
+        let look = ui_env("page_snapshot", json!({ "profile_id": id }));
+        let refused = core.dispatch(look).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::ProfileNotManaged);
+        ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
+        let since = Instant::now();
+        while state(&core).await.is_some() {
+            assert!(since.elapsed() < PATIENCE, "it does not close");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let told = site.told();
+    eprintln!("{told}");
+    assert_eq!(told.lines().count(), 4);
+    let phone = "looks true portrait-primary 5 true true http";
+    let told = told.replace("%2C", ",");
+    assert!(told.lines().all(|line| line == phone), "{told}");
+}
+
+/// Tells what a page draws, by which sites find that two profiles are one person.
+const DRAWS: &str = r"<!doctype html><script>
+const canvas = document.createElement('canvas');
+const pen = canvas.getContext('2d');
+pen.fillStyle = '#f60'; pen.fillRect(10, 5, 80, 30);
+pen.fillStyle = '#069'; pen.font = '16px Arial'; pen.fillText('Cwm fjordbank', 4, 40);
+const code = new TextEncoder().encode(canvas.toDataURL());
+let sum = 7;
+for (const byte of code) sum = (sum * 31 + byte) >>> 0;
+fetch('/tell?' + ['draws', sum].join('%20'));
+</script>Hello";
+
+/// Opens a profile `times` times and tells what its page has drawn at each of them.
+async fn drawn(engine: &str, device: &str, is_fresh: bool, times: usize) -> Vec<String> {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let site = server(DRAWS.to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("one.test", site.address);
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let launch = json!({ "startup": { "pages": ["http://one.test/"] },
+        "new_fingerprint": is_fresh });
+    let profile = json!({ "name": "Draws", "engine": engine, "device": device,
+        "route_ids": [route], "launch": launch });
+    let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    for time in 1..=times {
+        let launch = json!({ "profile_ids": [id], "wait_s": 90 });
+        let opened = ask(&core, "profile_launch", launch).await;
+        assert_eq!(opened[0]["state"], "running", "{opened}");
+        let since = Instant::now();
+        while site.told().lines().count() < time {
+            assert!(since.elapsed() < PATIENCE, "{:?}", site.told());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
+        let since = Instant::now();
+        while state(&core).await.is_some() {
+            assert!(since.elapsed() < PATIENCE, "it does not close");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let told = site.told();
+    eprintln!("{engine} {device}, new each time: {is_fresh}: {told:?}");
+    told.lines().map(str::to_owned).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_draws_as_the_fingerprint_says() {
+    for device in ["this", "windows", "android"] {
+        let fresh = drawn("aliasmode", device, true, 2).await;
+        assert_ne!(fresh[0], fresh[1], "{device}");
+        let steady = drawn("aliasmode", device, false, 2).await;
+        assert_eq!(steady[0], steady[1], "{device}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_draws_differently_at_every_start() {
+    // As any Firefox does by itself.
+    let drawn = drawn("camoucat", "windows", false, 2).await;
+    assert_ne!(drawn[0], drawn[1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn camoucat_works_for_an_agent() {
-    works_for_an_agent("camoucat").await;
+    works_for_an_agent("camoucat", "this").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

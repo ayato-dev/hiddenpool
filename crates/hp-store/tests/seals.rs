@@ -44,6 +44,9 @@ fn identity(time_zone: &str) -> Identity {
             cores: 8,
             fonts: vec!["Arial".to_owned()],
         },
+        device: None,
+        user_agent: None,
+        noise: false,
     }
 }
 

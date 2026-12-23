@@ -71,7 +71,8 @@ pub(crate) fn become_device(
     };
     take_drawn(identity, drawn);
     // Nobody has the graphics card it tells of, so its pictures may differ from all others too.
-    identity.noise = true;
+    // Firefox does that by itself.
+    identity.noise = *engine == EngineId::ALIASMODE;
 }
 
 pub(crate) fn take_drawn(identity: &mut Identity, drawn: devices::Drawn) {

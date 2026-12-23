@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "sequence": 1,
+  "sequence": 2,
   "components": [
     {
       "id": "aliasmode",
@@ -21,6 +21,16 @@
           "executable_sha256": "e0a1b141108654a41fc4d03d1f6f95c92f16af954e5d8f16bec73a9aba24afcb",
           "unpacked_size": 527085109,
           "entries": 479
+        },
+        "macos-arm64": {
+          "url": "https://github.com/aliasmode/aliasmode-chromium/releases/download/v159.0.8154.34-aliasmode.1/aliasmode-chromium-159.0.8154.34-macos-arm64.zip",
+          "size": 167691557,
+          "sha256": "03e4fb374a39159ed83cfc8248cec119ad94cc5669d3f33a3e99aa5f1da2f04c",
+          "archive_root": "aliasmode-chromium-159.0.8154.34-macos-arm64",
+          "executable": "Chromium.app/Contents/MacOS/Chromium",
+          "executable_sha256": "cefb8981ec7f4bb55ba94434251f7986d39e448e80a59a407953843690a5aefa",
+          "unpacked_size": 374075322,
+          "entries": 683
         }
       }
     },
@@ -42,6 +52,15 @@
           "executable": "camoufox.exe",
           "unpacked_size": 2599412883,
           "entries": 2378
+        },
+        "macos-arm64": {
+          "url": "https://github.com/daijro/camoufox/releases/download/v159.0-beta.43/camoufox-159.0-beta.43-mac.arm64.zip",
+          "size": 1303552990,
+          "sha256": "7a9e73d261912566ba29170fdaf9d8d98be6b15e228727b3f72ad7a69ef89bdc",
+          "archive_root": "",
+          "executable": "Camoufox.app/Contents/MacOS/camoufox",
+          "unpacked_size": 2541581242,
+          "entries": 2408
         }
       }
     }

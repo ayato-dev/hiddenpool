@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "sequence": 2,
+  "sequence": 3,
   "components": [
     {
       "id": "xray",
@@ -21,6 +21,16 @@
           "executable_sha256": "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185",
           "unpacked_size": 46038876,
           "entries": 10
+        },
+        "macos-arm64": {
+          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip",
+          "size": 15319055,
+          "sha256": "233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26",
+          "archive_root": "",
+          "executable": "xray",
+          "executable_sha256": "1b2d5ebe3a4c332203db24b81a052c6d6688a7f80705090f031b7416013ee1b2",
+          "unpacked_size": 43491326,
+          "entries": 5
         }
       }
     },
@@ -43,6 +53,16 @@
           "executable_sha256": "67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43",
           "unpacked_size": 78455157,
           "entries": 19
+        },
+        "macos-arm64": {
+          "url": "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/tor-expert-bundle-macos-aarch64-16.0.4.tar.gz",
+          "size": 19130658,
+          "sha256": "cad68d130daeaa24a10a6dd3c42174f5c20cbc0a91e84a9e0a88422fafebf0c8",
+          "archive_root": "tor",
+          "executable": "tor",
+          "executable_sha256": "980c40538b7fcb3f1ae7e491d018044f477226763f95a43476e947097259dc4b",
+          "unpacked_size": 63044495,
+          "entries": 18
         }
       }
     }

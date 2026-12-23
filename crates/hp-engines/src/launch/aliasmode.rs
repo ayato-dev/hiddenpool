@@ -153,6 +153,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     add(format!(
         "--host-resolver-rules=MAP * {NAMELESS} , EXCLUDE 127.0.0.1"
     ));
+    #[cfg(target_os = "macos")]
+    add(crate::cookie_key::QUIET.to_owned());
     // Otherwise a bar in every window says that such a flag is dangerous. Pages do not see it.
     add("--test-type".to_owned());
     if let Some(exit) = network.exit {
@@ -281,7 +283,10 @@ mod tests {
         assert_eq!(
             args(&LaunchOptions::default()),
             [
-                r"--user-data-dir=C:\p\browser",
+                &format!(
+                    "--user-data-dir={}",
+                    std::path::Path::new(r"C:\p").join("browser").display()
+                ),
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--fingerprint=07070707070707070707070707070707",
@@ -294,6 +299,8 @@ mod tests {
                 "--proxy-server=socks5://127.0.0.1:40123",
                 "--proxy-bypass-list=<-loopback>",
                 "--host-resolver-rules=MAP * 192.0.2.1 , EXCLUDE 127.0.0.1",
+                #[cfg(target_os = "macos")]
+                "--use-mock-keychain",
                 "--test-type",
                 "--aliasmode-window-label=Shop 1 \u{2014} ",
             ]

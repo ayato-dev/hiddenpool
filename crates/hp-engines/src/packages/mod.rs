@@ -15,14 +15,22 @@ use std::time::{Duration, Instant, SystemTime};
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::EngineId;
+use hp_platform::process::is_run_from;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::index::{EngineIndex, IndexEntry, IndexFile};
 use crate::way_out::{Line, NoLine, WayOut};
 use receipt::Receipt;
-use unpack::Contents;
+use unpack::{Contents, Unpacked};
 
+/// The folder of the browsers. With such an ending a Mac does not offer the programs inside when
+/// somebody looks for a browser of their own.
+pub const ENGINES: &str = if cfg!(target_os = "macos") {
+    "engines.noindex"
+} else {
+    "engines"
+};
 /// Downloads at the same time: more would only share the line.
 const DOWNLOADS: usize = 2;
 /// Kept free on the disk after unpacking.
@@ -325,6 +333,7 @@ impl Packages {
                 size: std::fs::metadata(program)?.len(),
                 sha256: hash,
             }],
+            links: std::collections::BTreeMap::new(),
         }
         .write(&folder)
         .map_err(failed)
@@ -404,8 +413,7 @@ impl Packages {
         }
         let folder = self.folder(&key);
         let trash = self.beside(&key, "trash");
-        // Moving is all or nothing, and it fails while a program runs from the folder.
-        let moved = tokio::fs::rename(&folder, &trash).await;
+        let moved = move_away(&folder, &trash).await;
         match moved {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => return Err(not_installed(&key)),
@@ -515,7 +523,7 @@ impl Packages {
         // A damaged installation makes room for the new one.
         if folder.exists() {
             let trash = self.beside(key, "trash");
-            tokio::fs::rename(&folder, &trash).await?;
+            move_away(&folder, &trash).await?;
             tokio::task::spawn_blocking(move || delete_folder(&trash));
         }
         let mut attempt = 0;
@@ -641,6 +649,18 @@ impl Packages {
     }
 }
 
+/// All or nothing. Fails while a program runs from the folder.
+async fn move_away(folder: &Path, trash: &Path) -> std::io::Result<()> {
+    if cfg!(target_os = "macos") {
+        let own = folder.to_path_buf();
+        let is_run = tokio::task::spawn_blocking(move || is_run_from(&own)).await?;
+        if is_run {
+            return Err(ErrorKind::ResourceBusy.into());
+        }
+    }
+    tokio::fs::rename(folder, trash).await
+}
+
 /// Unpacks the archive, looks at the program and writes the receipt.
 fn put_together(
     entry: &IndexEntry,
@@ -656,7 +676,7 @@ fn put_together(
         entries: file.entries,
         bytes: file.unpacked_size,
     };
-    let files = unpack::unpack(archive, staging, expected, stop, on_progress)?;
+    let Unpacked { files, links } = unpack::unpack(archive, staging, expected, stop, on_progress)?;
     let executable = Path::new(&file.archive_root).join(&file.executable);
     let name = executable.to_string_lossy().replace('\\', "/");
     let unpacked = files.iter().find(|file| file.path == name);
@@ -679,6 +699,7 @@ fn put_together(
         source_url: entry.source_url.clone(),
         executable: name,
         files,
+        links,
     }
     .write(staging)
 }

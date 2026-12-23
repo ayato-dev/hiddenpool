@@ -15,7 +15,9 @@ fn main() {
     println!("cargo:rustc-env=HP_COMMIT={short}");
     let epoch = std::env::var("SOURCE_DATE_EPOCH").unwrap_or_default();
     println!("cargo:rustc-env=HP_BUILD_EPOCH={epoch}");
-    describe_to_windows();
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|system| system == "windows") {
+        describe_to_windows();
+    }
 }
 
 fn describe_to_windows() {

@@ -15,7 +15,7 @@ env:
 
 # Third-party actions are pinned by full commit SHA (08 §11.6).
 jobs:
-  build:
+  windows:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -45,12 +45,36 @@ jobs:
         run: ./installer/test.ps1 -Setup (Get-Item dist/*-setup.exe).FullName
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: dist
+          name: windows
+          path: dist
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: nextest@0.9.152
+      - run: cargo nextest run --workspace --locked --all-features --profile ci
+      - name: Build
+        run: |
+          export HP_GIT_SHA="$GITHUB_SHA" SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          cargo build --release --locked -p hp-app --bin hiddenpool
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          cargo about generate --workspace --fail -o target/licenses.txt about.hbs
+      - name: Pack
+        run: installer/package.sh --build target/release --out dist --repo "$GITHUB_REPOSITORY" --licenses target/licenses.txt
+      - name: Install, start and remove
+        run: installer/test.sh dist/*.dmg
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: macos
           path: dist
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [windows, macos]
     runs-on: ubuntu-24.04
     # A person lets it go on; the key is there only for this job.
     environment: release
@@ -60,8 +84,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: dist
-          path: dist
+          path: built
+      - name: One list of both systems
+        run: |
+          mkdir dist
+          mv built/*/HiddenPool-* dist/
+          cat built/*/SHA256SUMS.txt > dist/SHA256SUMS.txt
+          jq -s '.[0] * .[1]' built/{windows,macos}/update-manifest.json > dist/update-manifest.json
       - name: Sign
         env:
           KEY: ${{ secrets.MINISIGN_KEY }}

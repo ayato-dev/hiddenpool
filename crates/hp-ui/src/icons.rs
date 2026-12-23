@@ -45,6 +45,7 @@ icons! {
     Download = "download";
     Eye = "eye";
     EyeClosed = "eye-off";
+    Fingerprint = "fingerprint-pattern";
     Flag = "flag";
     Folder = "folder-open";
     Funnel = "sliders-horizontal";
@@ -57,18 +58,22 @@ icons! {
     Key = "key-round";
     Keyboard = "keyboard";
     Language = "languages";
+    Laptop = "laptop";
     License = "scale";
     Link = "link";
     Lock = "lock";
     LockOpen = "lock-open";
     Maximize = "square";
     Minimize = "minus";
+    Monitor = "monitor";
     Moon = "moon";
     More = "ellipsis";
     Next = "chevron-right";
     Order = "arrow-down-up";
     Palette = "palette";
+    Paste = "clipboard-paste";
     Pencil = "pencil";
+    Phone = "smartphone";
     Pin = "pin";
     Play = "play";
     Plus = "plus";
@@ -84,6 +89,7 @@ icons! {
     Stop = "square";
     Sun = "sun";
     Tag = "tag";
+    Terminal = "square-terminal";
     Undo = "undo-2";
     Up = "chevron-up";
     Users = "users";
@@ -98,21 +104,25 @@ gpui_kit::assets::icon_assets!(
         ArrowDownUp,
         ChevronLeft,
         ChevronRight,
+        ClipboardPaste,
         Compass,
         Cookie,
         DoorOpen,
         Download,
         ExternalLink,
         FileDown,
+        FingerprintPattern,
         Flag,
         Hash,
         Hourglass,
         KeyRound,
         Keyboard,
         Languages,
+        Laptop,
         Link,
         Lock,
         LockOpen,
+        Monitor,
         Pencil,
         Pin,
         Puzzle,
@@ -121,6 +131,8 @@ gpui_kit::assets::icon_assets!(
         Scale,
         ScrollText,
         SlidersHorizontal,
+        Smartphone,
+        SquareTerminal,
         Tag,
         Trash,
         Users,

@@ -9,7 +9,9 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hp_domain::identity::{Geolocation, Identity, Machine, ScreenSize, WebRtc};
+use hp_domain::identity::{
+    DeviceKind, Geolocation, Identity, Machine, PhoneView, ScreenSize, WebRtc,
+};
 use hp_domain::profile::{LaunchOptions, Startup, WindowSize};
 use hp_domain::route::Point;
 use hp_platform::process::SpawnSpec;
@@ -33,6 +35,18 @@ pub struct Network {
 
 /// The task bar of Windows, in CSS pixels.
 const TASK_BAR: u32 = 48;
+/// The menu bar of a Mac, in CSS pixels, and of those with a notch in the screen.
+const MENU_BAR: u32 = 25;
+const NOTCH_BAR: u32 = 38;
+const NOTCHED: [(u32, u32); 4] = [(1470, 956), (1512, 982), (1710, 1112), (1728, 1117)];
+/// The bar at the top of a desktop with Ubuntu.
+const TOP_BAR: u32 = 32;
+/// What Android and its Chrome keep of the screen for themselves, in CSS pixels.
+const PHONE_BARS: u32 = 132;
+/// The narrowest page a window of Chromium can have, and what is around it.
+const NARROWEST: u32 = 500;
+const WINDOW_SIDES: u32 = 16;
+const WINDOW_BARS: u32 = 96;
 
 /// Who works with a browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +71,8 @@ impl Hands {
 #[derive(Debug, Clone, Copy)]
 pub struct Launch<'a> {
     pub executable: &'a Path,
+    /// Of the browser itself: `159.0.8154.34`.
+    pub version: &'a str,
     /// The folder of the profile; everything the browser keeps goes below it.
     pub folder: &'a Path,
     pub identity: &'a Identity,
@@ -92,17 +108,80 @@ impl Launch<'_> {
     /// The screen, when it is not simply the monitor.
     fn other_screen(&self) -> Option<ScreenSize> {
         let wanted = self.identity.screen?;
-        (Some(wanted) != self.monitor).then_some(wanted)
+        let is_other = Some(wanted) != self.monitor || self.identity.device.is_some();
+        is_other.then_some(wanted)
+    }
+
+    /// What the system keeps of the screen at its top and at its bottom, in CSS pixels.
+    fn bars(&self) -> (u32, u32) {
+        match self.identity.kind() {
+            DeviceKind::This | DeviceKind::Windows => (0, TASK_BAR),
+            DeviceKind::Mac => {
+                let screen = self.identity.screen;
+                let size = screen.map(|screen| (screen.width, screen.height));
+                let has_notch = size.is_some_and(|size| NOTCHED.contains(&size));
+                (if has_notch { NOTCH_BAR } else { MENU_BAR }, 0)
+            }
+            DeviceKind::Linux => (TOP_BAR, 0),
+            DeviceKind::Android => (0, 0),
+        }
+    }
+
+    /// How the pages of a phone lie in their window. They have to be put there through the
+    /// channel, and so have the first of them: before that a page would see a computer.
+    #[must_use]
+    pub fn phone(&self) -> Option<PhoneView> {
+        let device = self.identity.device.as_ref()?;
+        let screen = self.identity.screen?;
+        if device.kind != DeviceKind::Android {
+            return None;
+        }
+        let page = ScreenSize {
+            width: screen.width,
+            height: screen.height.saturating_sub(PHONE_BARS),
+        };
+        let height = self.monitor.map_or(1080, |monitor| monitor.height);
+        let room = height.saturating_sub(TASK_BAR + WINDOW_BARS);
+        // As large as the window allows: the letters of a phone are small.
+        let zoom = (NARROWEST * 100 / page.width.max(1)).min(room * 100 / page.height.max(1));
+        Some(PhoneView {
+            page,
+            screen,
+            density: device.density,
+            zoom: u16::try_from(zoom.max(50)).unwrap_or(100),
+        })
+    }
+
+    /// Whether the browser listens to a channel. A phone needs one for its screen.
+    #[must_use]
+    pub fn has_channel(&self) -> bool {
+        self.hands.has_channel() || self.phone().is_some()
+    }
+
+    /// The pages to open through the channel.
+    #[must_use]
+    pub fn pages_of_phone(&self) -> Vec<String> {
+        self.pages().map(str::to_owned).collect()
     }
 
     /// A window that would not fit the screen of the fingerprint would give it away.
     fn window(&self) -> Option<WindowSize> {
+        if let Some(phone) = self.phone() {
+            let place = self.options.window;
+            return Some(WindowSize {
+                width: NARROWEST + WINDOW_SIDES,
+                height: phone.page.height * u32::from(phone.zoom) / 100 + WINDOW_BARS,
+                x: place.map_or(0, |place| place.x),
+                y: place.map_or(0, |place| place.y),
+            });
+        }
         let screen = self.other_screen();
+        let (top, below) = self.bars();
         let whole = screen.map(|screen| WindowSize {
             width: screen.width,
-            height: screen.height.saturating_sub(TASK_BAR),
+            height: screen.height.saturating_sub(top + below),
             x: 0,
-            y: 0,
+            y: i32::try_from(top).unwrap_or_default(),
         });
         match (self.options.window, whole) {
             (Some(own), Some(whole)) if own.width > whole.width || own.height > whole.height => {
@@ -120,9 +199,11 @@ impl Launch<'_> {
 
     /// What a site hears when it asks where the person is. `None`: it is refused.
     fn point(&self) -> Option<Point> {
-        let geo = self.identity.geo.as_ref()?;
-        let may_ask = geo.geolocation == Geolocation::Exit;
-        self.network.point.filter(|_| may_ask)
+        match self.identity.geo.as_ref()?.geolocation {
+            Geolocation::Blocked => None,
+            Geolocation::Exit => self.network.point,
+            Geolocation::At(point) => Some(point),
+        }
     }
 
     /// Writes the files of the browser and tells how to start it. The browser must not run.
@@ -131,7 +212,7 @@ impl Launch<'_> {
         std::fs::create_dir_all(self.data())?;
         std::fs::create_dir_all(self.downloads())?;
         match &self.identity.machine {
-            Machine::AliasMode { cores, memory } => aliasmode::prepare(self, *cores, *memory),
+            Machine::AliasMode { cores, memory, .. } => aliasmode::prepare(self, *cores, *memory),
             Machine::Camoucat { cores, fonts } => camoucat::prepare(self, *cores, fonts),
         }
     }
@@ -204,6 +285,9 @@ mod tests {
             has_own_place: false,
             webrtc: WebRtc::Auto,
             machine,
+            device: None,
+            user_agent: None,
+            noise: false,
         }
     }
 
@@ -221,6 +305,7 @@ mod tests {
             network: &NETWORK,
             monitor: identity.screen,
             executable: Path::new(r"C:\e\browser.exe"),
+            version: "159.0.8154.34",
             folder: Path::new(r"C:\p"),
             identity,
             options,

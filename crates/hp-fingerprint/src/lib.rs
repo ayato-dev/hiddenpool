@@ -2,19 +2,24 @@
 //!
 //! A profile shows the real computer wherever the truth is safest: the graphics card, the
 //! screen and the system. What differs from profile to profile is drawn from the seed, and what
-//! would give the person away, such as rare fonts, is left out.
+//! would give the person away, such as rare fonts, is left out. A profile that passes for
+//! another device gets all of it from [`devices`].
 
+mod devices;
 mod draw;
 mod edit;
 mod fonts;
 mod geo;
 mod languages;
 mod place;
+mod read;
 #[cfg(feature = "test-support")]
 pub mod sample;
 mod selfcheck;
 
-use hp_domain::identity::{Computer, Geo, Geolocation, Identity, IdentitySeed, Machine, WebRtc};
+use hp_domain::identity::{
+    Computer, DeviceKind, Geo, Geolocation, Identity, IdentitySeed, Machine, WebRtc,
+};
 use hp_domain::profile::EngineId;
 
 pub use draw::Draw;
@@ -23,6 +28,7 @@ pub use fonts::stock_fonts;
 pub use geo::{GeoBase, GeoError};
 pub use languages::languages;
 pub use place::{agreed, around, fitted, main_language, question};
+pub use read::read;
 pub use selfcheck::{compare, probe};
 
 /// Changes when the same seed begins to give another identity.
@@ -34,6 +40,59 @@ const COMMON_CORES: [u16; 8] = [4, 6, 8, 12, 16, 20, 24, 32];
 /// The identity of a new profile on `computer`. The same seed gives the same identity.
 #[must_use]
 pub fn generate(
+    engine: &EngineId,
+    kind: DeviceKind,
+    computer: &Computer,
+    seed: IdentitySeed,
+    now_ms: i64,
+) -> Identity {
+    let mut identity = of_this_computer(engine, computer, seed, now_ms);
+    become_device(&mut identity, engine, kind, computer);
+    identity
+}
+
+/// Turns the identity into another device; where it is and what the person has chosen for its
+/// calls stays.
+pub(crate) fn become_device(
+    identity: &mut Identity,
+    engine: &EngineId,
+    kind: DeviceKind,
+    computer: &Computer,
+) {
+    let seed = identity.seed;
+    let drawn = devices::draw(kind, engine, computer, &mut Draw::new(&seed, "device"));
+    identity.user_agent = None;
+    let Some(drawn) = drawn else {
+        let own = of_this_computer(engine, computer, seed, identity.created_at);
+        identity.device = None;
+        identity.noise = false;
+        (identity.os, identity.screen, identity.machine) = (own.os, own.screen, own.machine);
+        return;
+    };
+    take_drawn(identity, drawn);
+    // Nobody has the graphics card it tells of, so its pictures may differ from all others too.
+    // Firefox does that by itself.
+    identity.noise = *engine == EngineId::ALIASMODE;
+}
+
+pub(crate) fn take_drawn(identity: &mut Identity, drawn: devices::Drawn) {
+    identity.machine = match identity.machine {
+        Machine::Camoucat { .. } => Machine::Camoucat {
+            cores: drawn.cores,
+            fonts: drawn.fonts,
+        },
+        Machine::AliasMode { .. } => Machine::AliasMode {
+            cores: Some(drawn.cores),
+            memory: Some(drawn.memory),
+            fonts: drawn.fonts,
+        },
+    };
+    identity.device = Some(drawn.device);
+    identity.os = drawn.os;
+    identity.screen = Some(drawn.screen);
+}
+
+fn of_this_computer(
     engine: &EngineId,
     computer: &Computer,
     seed: IdentitySeed,
@@ -66,6 +125,9 @@ pub fn generate(
         has_own_place: false,
         webrtc: WebRtc::default(),
         machine,
+        device: None,
+        user_agent: None,
+        noise: false,
     }
 }
 

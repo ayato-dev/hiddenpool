@@ -28,7 +28,8 @@ const SELECT: &str = "SELECT id, name, group_id, stage_id, pinned, note, engine,
       JOIN tag ON tag.id = profile_tag.tag_id WHERE profile_tag.profile_id = profile.id \
       ORDER BY tag.name_key)), extensions, sealed, \
      (SELECT archive_bytes FROM profile_seal WHERE profile_id = profile.id), \
-     (SELECT sealed_at FROM profile_seal WHERE profile_id = profile.id), picture \
+     (SELECT sealed_at FROM profile_seal WHERE profile_id = profile.id), picture, \
+     (SELECT payload ->> '$.device.kind' FROM identity WHERE profile_id = profile.id) \
      FROM profile";
 
 fn bad_row(reason: impl Display) -> StoreError {
@@ -77,6 +78,12 @@ fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
             .transpose()?,
         engine: row.get::<_, String>(6)?.try_into().map_err(bad_row)?,
         engine_version: row.get(7)?,
+        // Missing: this computer.
+        device: row
+            .get::<_, Option<String>>(24)?
+            .map(|kind| from_text(TABLE, kind))
+            .transpose()?
+            .unwrap_or_default(),
         route_id: row.get::<_, String>(8)?.parse().map_err(bad_row)?,
         kind: from_text(TABLE, row.get(9)?)?,
         launch_mode: from_text(TABLE, row.get(10)?)?,
@@ -123,6 +130,7 @@ fn reveal(conn: &Connection, keys: &Keyring, open: ProfileCard) -> Result<Profil
             is_locked: false,
             ..seal
         }),
+        device: hidden.identity.kind(),
         ..hidden.card
     };
     // Its stage may have been deleted while nobody could know of it.
@@ -563,6 +571,7 @@ impl ProfilesRepo {
                         picture: request.picture,
                         engine: request.engine.clone(),
                         engine_version: engine_version.clone(),
+                        device: request.device,
                         route_id,
                         extensions: request.extensions.clone(),
                         kind: request.kind,

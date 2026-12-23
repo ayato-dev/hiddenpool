@@ -417,6 +417,11 @@ impl Tab {
         went.unwrap_or_else(|_| Err(DriveError::Silent(address.to_owned())))
     }
 
+    /// Sends the tab to a page and does not look at what comes of it.
+    pub async fn set_out(&self, address: &str) -> Result<(), DriveError> {
+        self.link.go(address).await.map(|_| ())
+    }
+
     /// `false`: there is nothing in that direction.
     pub async fn travel(
         &self,

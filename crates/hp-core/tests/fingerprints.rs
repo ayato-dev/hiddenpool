@@ -100,3 +100,97 @@ async fn a_fingerprint_is_changed_by_hand_and_by_another_computer() {
     assert_eq!(shown["history"][0]["reason"], "computer");
     ask(&core, "profile_stop", stop).await;
 }
+
+async fn core_with_a_browser() -> TestCore {
+    let core = test_core().await;
+    let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+    let engines = core.dir.path().join("engines");
+    Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
+    core.computer_is_at(Ipv4Addr::new(198, 51, 100, 200)).await;
+    core
+}
+
+async fn launched(core: &TestCore, id: &Value) {
+    let launch = json!({ "profile_ids": [id], "allow_direct": true });
+    let opened = state(core, launch).await;
+    assert_eq!(opened["state"], "running", "{opened}");
+    ask(core, "profile_stop", json!({ "profile_ids": [id] })).await;
+    while ask(core, "session_list", json!({})).await != json!([]) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_can_be_another_device_at_every_start() {
+    let core = core_with_a_browser().await;
+    let profile = json!({ "name": "Many", "engine": "aliasmode", "device": "windows",
+        "launch": { "new_fingerprint": true } });
+    let card = ask(&core, "profile_create", profile).await["profiles"][0].take();
+    assert_eq!(card["device"], "windows");
+    let id = card["id"].clone();
+    let get = json!({ "profile_id": id });
+    let mut seeds = Vec::new();
+    for _ in 0..3 {
+        launched(&core, &id).await;
+        let shown = ask(&core, "fingerprint_get", get.clone()).await;
+        assert_eq!(shown["identity"]["device"]["kind"], "windows");
+        seeds.push(shown["identity"]["seed"].clone());
+    }
+    seeds.dedup();
+    assert_eq!(seeds.len(), 3);
+
+    // This computer looks different too, as far as it can.
+    let patch = json!({ "launch": { "new_fingerprint": true } });
+    let profile = json!({ "name": "Own", "engine": "aliasmode" });
+    let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    ask(
+        &core,
+        "profile_update",
+        json!({ "profile_id": id, "patch": patch }),
+    )
+    .await;
+    launched(&core, &id).await;
+    let shown = ask(&core, "fingerprint_get", json!({ "profile_id": id })).await;
+    assert_eq!(shown["identity"]["noise"], true);
+    assert!(shown["identity"]["device"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fingerprint_brought_from_elsewhere_is_read_and_applied() {
+    let core = test_core().await;
+    let profile = json!({ "name": "Shop", "engine": "aliasmode" });
+    let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let agent = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) \
+                 Chrome/150.0.0.0 Mobile Safari/537.36";
+    let read = json!({ "profile_id": id, "text": agent });
+    let found = ask(&core, "fingerprint_read", read).await;
+    assert_eq!(
+        found,
+        json!({ "edit": { "device": "android" }, "left_out": [] })
+    );
+    let mut edit = found["edit"].clone();
+    edit["profile_id"] = id.clone();
+    let shown = ask(&core, "fingerprint_update", edit).await;
+    assert!(shown["user_agent"].as_str().unwrap().contains("Mobile"));
+    let card = ask(&core, "profile_get", json!({ "profile_id": id })).await;
+    assert_eq!(card["device"], "android");
+
+    // A copy is another phone, not a computer and not a twin.
+    let copy = json!({ "profile_id": id, "name": "Copy" });
+    let copy = ask(&core, "profile_clone", copy).await;
+    assert_eq!(copy["device"], "android");
+    let of_copy = ask(
+        &core,
+        "fingerprint_get",
+        json!({ "profile_id": copy["id"] }),
+    )
+    .await;
+    assert_ne!(of_copy["identity"]["seed"], shown["identity"]["seed"]);
+
+    let phone = json!({ "profile_id": id, "text": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7)" });
+    let refused = core.dispatch(ui_env("fingerprint_read", phone)).await;
+    assert!(format!("{refused:?}").contains("fingerprint_iphone"));
+    let fox = json!({ "name": "Fox", "engine": "camoucat", "device": "android" });
+    let refused = core.dispatch(ui_env("profile_create", fox)).await;
+    assert!(format!("{refused:?}").contains("fingerprint_device"));
+}

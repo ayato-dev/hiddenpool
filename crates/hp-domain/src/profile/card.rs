@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{GroupName, LaunchMode, LaunchOptions, Note, Picture, ProfileName, StageName, Tag};
 use crate::extension::Chosen;
 use crate::id::{GroupId, ProfileId, RouteId, StageId};
+use crate::identity::DeviceKind;
 
 pub const MAX_TAGS: usize = 20;
 pub const MAX_STAGES: usize = 20;
@@ -151,6 +152,9 @@ pub struct ProfileCard {
     pub picture: Option<Picture>,
     pub engine: EngineId,
     pub engine_version: String,
+    /// Which device sites see, out of its fingerprint.
+    #[serde(default)]
+    pub device: DeviceKind,
     pub route_id: RouteId,
     #[serde(default)]
     pub extensions: Chosen,
@@ -187,6 +191,12 @@ impl ProfileCard {
         self.seal.is_some_and(|seal| seal.is_locked)
     }
 
+    /// Whether sites see another device at every start.
+    #[must_use]
+    pub fn has_new_fingerprint_each_time(&self) -> bool {
+        self.kind == ProfileKind::Disposable || self.launch.new_fingerprint
+    }
+
     /// The card as somebody without the password sees it.
     #[must_use]
     pub fn concealed(&self) -> Self {
@@ -218,6 +228,7 @@ impl ProfileCard {
             picture: None,
             engine: EngineId::ALIASMODE,
             engine_version: String::new(),
+            device: DeviceKind::This,
             route_id: RouteId::DIRECT,
             extensions: Chosen::default(),
             kind: ProfileKind::Persistent,

@@ -8,6 +8,7 @@ use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
+use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{EngineId, ProfileCard, Tag};
 use hp_domain::query::edit::{filter, has_filter, toggle_filter};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
@@ -17,7 +18,7 @@ use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::screen::ProfilesScreen;
 use super::store::Lists;
-use super::{browser, engine_logo, engine_name, entries, label_color};
+use super::{browser_of, device, engine_logo, engine_name, entries, label_color};
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::{Ui, format, i18n};
 
@@ -84,6 +85,10 @@ fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
                     .logo(engine_logo(engine))
             })
             .collect();
+        let devices = DeviceKind::ALL.map(|kind| {
+            let name = device::name(kind, cx);
+            entry(name, filter("device", device::key(kind))).icon(device::icon(kind))
+        });
         let ready = |entries: Vec<MenuEntry>| -> Entries { Rc::new(move |_| entries.clone()) };
         let settings = settings(cx);
         let (order, dense) = (settings.order, settings.dense);
@@ -109,6 +114,8 @@ fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
             all.push(MenuEntry::menu(text("profiles.tags"), ready(tags)).icon(Icon::Tag));
         }
         all.push(MenuEntry::menu(text("profiles.browser"), ready(browsers)).icon(Icon::Compass));
+        let devices = MenuEntry::menu(text("device.title"), ready(devices.into()));
+        all.push(devices.icon(Icon::Phone));
         all.push(MenuEntry::separator());
         all.extend(saved(&screen, &query, settings, cx));
         all
@@ -194,7 +201,7 @@ impl Column {
 
     fn width(self) -> Pixels {
         match self {
-            Self::Browser => px(124.),
+            Self::Browser => px(136.),
             Self::Stage | Self::Launched => px(140.),
             Self::Group => px(150.),
             Self::Tags => px(170.),
@@ -231,7 +238,7 @@ impl Column {
         };
         let text = |text: SharedString| div().truncate().child(text).into_any_element();
         let content = match self {
-            Self::Browser => (!card.is_locked()).then(|| browser(&card.engine).into_any_element()),
+            Self::Browser => (!card.is_locked()).then(|| browser_of(card, cx).into_any_element()),
             Self::Group => {
                 let group = card.group_id.and_then(|id| lists.group(id));
                 group.map(|group| label(group.name.to_string(), group.color))

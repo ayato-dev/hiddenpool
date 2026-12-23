@@ -121,7 +121,7 @@ HiddenPool/
 | `windows`, `windows-sys` | только `hp-platform` |
 | `gpui`, `gpui_platform`, gpui-kit | `hp-ui`, `hp-app` |
 | `tray-icon`, `rfd`, `rust-i18n`, `anyhow`, `clap` | `hp-app` (у `hp-ui` свой `rust-i18n`, если это потребуется gpui-kit) |
-| `rusqlite` | `hp-store` |
+| `rusqlite` | `hp-store`; `hp-engines` перешифровывает им куки AliasMode |
 | `rmcp` | `hp-mcp` |
 | `sysinfo` | `hp-platform` |
 | `argon2`, `aes-gcm`, `aead-stream`, `hkdf`, `secrecy`, `tar`, `unicode-normalization`, `zxcvbn` | `hp-crypto` (секреты и экспорт 08 вызывают его, а не эти крейты, 09 §14.2) |

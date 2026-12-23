@@ -166,7 +166,7 @@ const EXTERNAL_RULES: [(&str, &[&str]); 26] = [
     ("rust-i18n", &["hp-app"]),
     ("anyhow", &["hp-app"]),
     ("clap", &["hp-app"]),
-    ("rusqlite", &["hp-store"]),
+    ("rusqlite", &["hp-store", "hp-engines"]),
     ("rmcp", &["hp-mcp"]),
     ("sysinfo", &["hp-platform"]),
     ("argon2", &["hp-crypto"]),

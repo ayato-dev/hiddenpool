@@ -12,9 +12,9 @@ mod way_out;
 
 pub use cookie_key::{bind_cookie_key, cookie_key};
 pub use geo_files::{GEO_SOURCE, GeoFiles, GeoPaths};
-pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile, TOOLS};
+pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile, PLATFORM, TOOLS};
 pub use launch::{Hands, Launch, Network, refusal};
 pub use made_again::is_made_again;
-pub use packages::{Packages, PackagesError};
+pub use packages::{ENGINES, Packages, PackagesError};
 pub use page::{Loaded, Page, load};
 pub use way_out::{Line, NoLine, Opening, WayOut};

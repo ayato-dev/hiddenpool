@@ -10,8 +10,12 @@ const SCHEMA: u32 = 1;
 const EMBEDDED: &str = include_str!("../../../index/engine-index.json");
 /// The programs of others that ways need, in the same form. What only a browser has is empty.
 pub const TOOLS: &str = include_str!("../../../index/tools-index.json");
-/// The key of the files for this computer.
-const PLATFORM: &str = "windows-x64";
+/// The key of the files for this computer, here and in the list of our own versions.
+pub const PLATFORM: &str = if cfg!(target_os = "macos") {
+    "macos-arm64"
+} else {
+    "windows-x64"
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {

@@ -1,10 +1,12 @@
 //! Unpacking an archive nobody has to trust (02 §5.8). Blocking work.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek as _, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
+use hp_platform::files::make_executable;
 use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 use zip::ZipArchive;
@@ -23,6 +25,14 @@ pub struct Contents {
     pub bytes: u64,
 }
 
+/// What was inside.
+#[derive(Debug, Default)]
+pub struct Unpacked {
+    pub files: Vec<InstalledFile>,
+    /// Only on a Mac, see [`Receipt::links`](super::receipt::Receipt::links).
+    pub links: BTreeMap<String, String>,
+}
+
 /// Unpacks into the empty folder `into` and lists the files.
 pub fn unpack(
     archive: &Path,
@@ -30,13 +40,13 @@ pub fn unpack(
     expected: Contents,
     stop: &CancellationToken,
     on_progress: impl Fn(u64),
-) -> Result<Vec<InstalledFile>, Failure> {
-    let mut unpacked = Unpacked {
+) -> Result<Unpacked, Failure> {
+    let mut place = Place {
         // The long form of the path: without it Windows stops at 260 characters.
         into: fs::canonicalize(into)?,
         most: expected.bytes,
         done: 0,
-        files: Vec::new(),
+        unpacked: Unpacked::default(),
         buffer: vec![0; BUFFER],
     };
     let mut start = [0; 2];
@@ -52,14 +62,16 @@ pub fn unpack(
                 return Err(Failure::Stopped);
             }
             let mut entry = entry?;
-            let kind = entry.header().entry_type();
-            if !kind.is_file() && !kind.is_dir() {
-                return Err(Failure::UnsafeArchive("a link"));
-            }
+            let header = entry.header();
+            let kind = match header.entry_type() {
+                kind if kind.is_dir() => Kind::Folder,
+                kind if kind.is_file() => Kind::file(header.mode().ok()),
+                _ => return Err(Failure::UnsafeArchive("a link")),
+            };
             count += 1;
             let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
-            unpacked.put(&name, kind.is_dir(), &mut entry)?;
-            on_progress(unpacked.done);
+            place.put(&name, kind, &mut entry)?;
+            on_progress(place.done);
         }
         if count != expected.entries {
             return Err(Failure::UnsafeArchive("the number of entries"));
@@ -74,32 +86,60 @@ pub fn unpack(
                 return Err(Failure::Stopped);
             }
             let mut entry = archive.by_index(ix)?;
-            if entry.is_symlink() {
-                return Err(Failure::UnsafeArchive("a link"));
-            }
+            let kind = if entry.is_symlink() {
+                Kind::Link
+            } else if entry.is_dir() {
+                Kind::Folder
+            } else {
+                Kind::file(entry.unix_mode())
+            };
             let name = entry.name()?.into_owned();
-            unpacked.put(&name, entry.is_dir(), &mut entry)?;
-            on_progress(unpacked.done);
+            place.put(&name, kind, &mut entry)?;
+            on_progress(place.done);
         }
     }
-    Ok(unpacked.files)
+    place.tie()?;
+    Ok(place.unpacked)
 }
 
-struct Unpacked {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Folder,
+    File,
+    /// A file the system may run.
+    Program,
+    Link,
+}
+
+impl Kind {
+    /// `mode`: the permissions, where the archive has them.
+    fn file(mode: Option<u32>) -> Self {
+        if mode.is_some_and(|mode| mode & 0o111 != 0) {
+            Self::Program
+        } else {
+            Self::File
+        }
+    }
+}
+
+struct Place {
     into: PathBuf,
     /// Bytes there may be.
     most: u64,
     done: u64,
-    files: Vec<InstalledFile>,
+    unpacked: Unpacked,
     buffer: Vec<u8>,
 }
 
-impl Unpacked {
-    fn put(&mut self, name: &str, is_dir: bool, entry: &mut impl Read) -> Result<(), Failure> {
+impl Place {
+    fn put(&mut self, name: &str, kind: Kind, entry: &mut impl Read) -> Result<(), Failure> {
         let name = safe_name(name).ok_or(Failure::UnsafeArchive("a name"))?;
         let path = self.into.join(&name);
-        if is_dir {
-            return Ok(fs::create_dir_all(&path)?);
+        let name = name.to_string_lossy().replace('\\', "/");
+        match kind {
+            Kind::Folder => return Ok(fs::create_dir_all(&path)?),
+            Kind::Link => return self.note_link(name, entry),
+            Kind::File | Kind::Program => {}
         }
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
@@ -124,11 +164,49 @@ impl Unpacked {
             hash.update(&self.buffer[..read]);
             file.write_all(&self.buffer[..read])?;
         }
-        self.files.push(InstalledFile {
-            path: name.to_string_lossy().replace('\\', "/"),
+        drop(file);
+        if kind == Kind::Program {
+            make_executable(&path)?;
+        }
+        self.unpacked.files.push(InstalledFile {
+            path: name,
             size,
             sha256: hex(&hash.finalize()),
         });
+        Ok(())
+    }
+
+    /// Links are made after everything else: nothing is written through them.
+    fn note_link(&mut self, name: String, entry: &mut impl Read) -> Result<(), Failure> {
+        const LONGEST: u64 = 1024;
+        let mut target = String::new();
+        let read = entry.take(LONGEST).read_to_string(&mut target);
+        if cfg!(windows) || read.is_err() || self.unpacked.links.contains_key(&name) {
+            return Err(Failure::UnsafeArchive("a link"));
+        }
+        self.unpacked.links.insert(name, target);
+        Ok(())
+    }
+
+    /// Makes the links and looks where each of them really leads.
+    fn tie(&self) -> Result<(), Failure> {
+        #[cfg(target_os = "macos")]
+        {
+            let links = &self.unpacked.links;
+            for (name, target) in links {
+                let link = self.into.join(name);
+                if let Some(folder) = link.parent() {
+                    fs::create_dir_all(folder)?;
+                }
+                std::os::unix::fs::symlink(target, link)?;
+            }
+            for name in links.keys() {
+                let end = fs::canonicalize(self.into.join(name));
+                if !end.is_ok_and(|end| end.starts_with(&self.into)) {
+                    return Err(Failure::UnsafeArchive("a link"));
+                }
+            }
+        }
         Ok(())
     }
 }

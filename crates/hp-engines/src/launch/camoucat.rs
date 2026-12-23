@@ -471,7 +471,12 @@ mod tests {
         ] {
             assert!(user.contains(line), "no {line}");
         }
-        assert!(user.contains("профиль 1\\\\downloads\");\n"), "{user}");
+        let end = if cfg!(windows) {
+            r#"профиль 1\\downloads");"#
+        } else {
+            r#"профиль 1/downloads");"#
+        };
+        assert!(user.contains(end), "{user}");
         assert!(folder.join("downloads").is_dir());
         // Without its flag the browser would not open the page.
         assert!(

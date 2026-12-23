@@ -1,6 +1,7 @@
 //! What an installed version consists of, written next to it (02 §5.4). The receipt is the
 //! proof of an installation: a folder without one is not a version.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -35,6 +36,10 @@ pub struct Receipt {
     /// The program, from the folder of the version.
     pub executable: String,
     pub files: Vec<InstalledFile>,
+    /// Links to other files of the version, as programs for a Mac have them: where each is and
+    /// what it says.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, String>,
 }
 
 impl Receipt {
@@ -62,6 +67,12 @@ impl Receipt {
             let same_size = fs::metadata(&path).is_ok_and(|found| found.len() == file.size);
             if !same_size || unpack::hash_of(&path, stop)? != file.sha256 {
                 tracing::warn!(file = file.path, "a file of a browser is not what it was");
+                return Err(Failure::Damaged);
+            }
+        }
+        for (link, target) in &self.links {
+            if fs::read_link(folder.join(link)).ok().as_deref() != Some(Path::new(target)) {
+                tracing::warn!(link, "a link of a browser is not what it was");
                 return Err(Failure::Damaged);
             }
         }

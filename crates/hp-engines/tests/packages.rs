@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::EngineId;
-use hp_engines::{EngineIndex, Line, Opening, Packages, PackagesError, WayOut};
+use hp_engines::{ENGINES, EngineIndex, Line, Opening, Packages, PackagesError, WayOut};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
@@ -185,7 +185,7 @@ fn index(url: &str, size: usize, claims: &Claims) -> EngineIndex {
     let document = json!({ "schema": 1, "components": [{
         "id": "camoucat", "name": "Camoucat", "based_on": "Firefox", "version": VERSION,
         "browser_version": "1", "recommended": true, "license": "MPL-2.0",
-        "source_url": "https://example.invalid", "platforms": { "windows-x64": {
+        "source_url": "https://example.invalid", "platforms": { hp_engines::PLATFORM: {
             "url": url, "size": size, "sha256": claims.sha256, "archive_root": "app",
             "executable": "browser.exe", "executable_sha256": claims.executable_sha256,
             "unpacked_size": claims.unpacked_size, "entries": claims.entries,
@@ -200,7 +200,7 @@ fn shop_in(dir: TempDir, index: EngineIndex) -> Shop {
     let way = Arc::new(Straight::default());
     let packages = Packages::new(
         index,
-        dir.path().join("engines"),
+        dir.path().join(ENGINES),
         dir.path().join("downloads"),
         way.clone(),
         move || {
@@ -221,7 +221,7 @@ impl Shop {
     }
 
     fn folder(&self) -> PathBuf {
-        self.dir.path().join("engines/camoucat").join(VERSION)
+        self.dir.path().join(ENGINES).join("camoucat").join(VERSION)
     }
 
     fn part(&self) -> PathBuf {
@@ -442,7 +442,7 @@ async fn an_archive_that_lies_about_itself_installs_nothing() {
         assert_eq!(state, failed, "{ix}");
         assert!(!shop.folder().exists(), "{ix}");
         assert!(!shop.dir.path().join("evil.txt").exists(), "{ix}");
-        let engines = std::fs::read_dir(shop.dir.path().join("engines/camoucat"));
+        let engines = std::fs::read_dir(shop.dir.path().join(ENGINES).join("camoucat"));
         assert_eq!(engines.map_or(0, Iterator::count), 0, "{ix}");
     }
 }
@@ -474,6 +474,103 @@ async fn changed_files_are_noticed_and_can_be_installed_again() {
     assert_eq!(std::fs::read(&damaged).unwrap(), b"hello");
 }
 
+/// Programs for a Mac have links inside, and files the system may run.
+#[cfg(target_os = "macos")]
+mod mac {
+    use hp_platform::process::{SpawnSpec, spawn};
+
+    use super::*;
+
+    /// `links`: where each is, and what it says.
+    fn bundle(links: &[(&str, &str)]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mode = |mode| SimpleFileOptions::default().unix_permissions(mode);
+        // The first: nothing may be written through it.
+        for (name, target) in links {
+            zip.add_symlink(*name, *target, mode(0o755)).unwrap();
+        }
+        zip.start_file("app/browser.exe", mode(0o755)).unwrap();
+        zip.write_all(b"#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+        zip.start_file("app/versions/1/data", mode(0o644)).unwrap();
+        zip.write_all(b"hello").unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[tokio::test]
+    async fn links_and_permissions_stay_as_they_are() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let links = [("app/data", "now/data"), ("app/now", "versions/1")];
+        let (shop, _server) = open(bundle(&links), vec![]).await;
+        assert_eq!(shop.install().await, EngineState::Installed);
+        let app = shop.folder().join("app");
+        assert_eq!(std::fs::read(app.join("data")).unwrap(), b"hello");
+        assert_eq!(
+            std::fs::read_link(app.join("now")).unwrap(),
+            PathBuf::from("versions/1")
+        );
+        let mode = |name| app.join(name).metadata().unwrap().permissions().mode() & 0o111;
+        assert_eq!((mode("browser.exe"), mode("versions/1/data")), (0o111, 0));
+
+        shop.packages.check(&ENGINE, VERSION).unwrap();
+        let state = shop.until(|state| !state.is_busy()).await;
+        assert_eq!(state, EngineState::Installed);
+        std::fs::remove_file(app.join("now")).unwrap();
+        std::os::unix::fs::symlink("versions/2", app.join("now")).unwrap();
+        shop.packages.check(&ENGINE, VERSION).unwrap();
+        let state = shop.until(|state| !state.is_busy()).await;
+        assert_eq!(state, EngineState::Failed(InstallProblem::Damaged));
+    }
+
+    #[tokio::test]
+    async fn links_that_lead_out_or_nowhere_install_nothing() {
+        for links in [
+            &[("app/out", "/etc")][..],
+            &[("app/out", "../../..")],
+            &[("app/nowhere", "nothing")],
+            &[("app/round", "round")],
+            // Each of them looks harmless.
+            &[
+                ("app/versions/1/up", "../.."),
+                ("app/versions/1/out", "up/../../.."),
+            ],
+            // The files after it would get out.
+            &[("app/versions", "/tmp")],
+        ] {
+            let (shop, _server) = open(bundle(links), vec![]).await;
+            let state = shop.install().await;
+            assert!(
+                matches!(state, EngineState::Failed(_)),
+                "{links:?}: {state:?}"
+            );
+            assert!(!shop.folder().exists(), "{links:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_runs_stays() {
+        let (shop, _server) = open(bundle(&[]), vec![]).await;
+        shop.install().await;
+        let program = shop.folder().join("app/browser.exe");
+        std::fs::copy("/bin/sleep", &program).unwrap();
+        let sleep = SpawnSpec {
+            program,
+            args: vec!["30".into()],
+            env: Vec::new(),
+        };
+        let running = spawn(sleep, false).await.unwrap();
+        let refused = shop.packages.remove(&ENGINE, VERSION).await;
+        assert!(
+            matches!(refused, Err(PackagesError::InUse { .. })),
+            "{refused:?}"
+        );
+        running.job.terminate().unwrap();
+        running.process.exited().await.unwrap();
+        shop.packages.remove(&ENGINE, VERSION).await.unwrap();
+        assert!(!shop.folder().exists());
+    }
+}
+
 #[tokio::test]
 async fn a_version_that_left_the_list_is_still_there() {
     let (shop, _server) = open(good_archive(), vec![]).await;
@@ -495,7 +592,7 @@ async fn a_version_that_left_the_list_is_still_there() {
 async fn the_rest_of_an_interrupted_installation_is_swept_away() {
     let (shop, _server) = open(good_archive(), vec![]).await;
     shop.install().await;
-    let staging = shop.dir.path().join("engines/camoucat/.staging-1.0");
+    let staging = shop.dir.path().join(ENGINES).join("camoucat/.staging-1.0");
     std::fs::create_dir_all(staging.join("app")).unwrap();
     std::fs::create_dir_all(shop.dir.path().join("downloads")).unwrap();
     std::fs::write(shop.part(), b"half").unwrap();
@@ -528,7 +625,7 @@ fn a_list_that_cannot_be_trusted_is_refused() {
         let mut document = json!({ "schema": 1, "components": [{
             "id": "camoucat", "name": "Camoucat", "based_on": "Firefox", "version": VERSION,
             "browser_version": "1", "recommended": true, "license": "MPL-2.0",
-            "source_url": "https://example.invalid", "platforms": { "windows-x64": {
+            "source_url": "https://example.invalid", "platforms": { hp_engines::PLATFORM: {
                 "url": "https://example.invalid/a.zip", "size": 1, "sha256": claims.sha256,
                 "archive_root": "", "executable": "browser.exe", "unpacked_size": 1, "entries": 1,
             } },
@@ -542,7 +639,7 @@ fn a_list_that_cannot_be_trusted_is_refused() {
         &|document| document["components"][0]["version"] = json!("../1"),
         &|document| document["components"][0]["version"] = json!(".trash-1"),
         &|document| {
-            document["components"][0]["platforms"]["windows-x64"]["sha256"] = json!("ABC");
+            document["components"][0]["platforms"][hp_engines::PLATFORM]["sha256"] = json!("ABC");
         },
         &|document| {
             let twice = document["components"][0].clone();
@@ -555,7 +652,7 @@ fn a_list_that_cannot_be_trusted_is_refused() {
     // Another computer's files are not an error, they are just not for this one.
     let foreign = entry(&|document| {
         let platforms = &mut document["components"][0]["platforms"];
-        *platforms = json!({ "linux-x64": platforms["windows-x64"] });
+        *platforms = json!({ "linux-x64": platforms[hp_engines::PLATFORM] });
     });
     assert_eq!(foreign.unwrap().entries().len(), 0);
 }

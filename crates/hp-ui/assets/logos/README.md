@@ -12,3 +12,7 @@ which program is meant.
 | `openai.svg` | OpenAI | the public files of PostHog (MIT) |
 | `claude.svg` | Anthropic | the extension Claude Code for VS Code |
 | `vscode.svg` | Microsoft | `vscode-icons` (MIT) |
+| `windows.svg` | Microsoft | Devicon, `windows11-original` (MIT) |
+| `apple.svg` | Apple | Devicon, `apple-original` (MIT) |
+| `android.svg` | Google | Devicon, `android-original` (MIT) |
+| `linux.svg` | Larry Ewing | Devicon, `linux-original` (MIT) |

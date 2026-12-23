@@ -403,11 +403,11 @@ impl Details {
     ) -> impl IntoElement + use<> {
         let this = cx.entity();
         let shown = self.fingerprint.read(cx).summary(card, cx);
-        let sign = Glyph::new(device::icon(card.device), metrics::ICON);
+        let sign = device::sign(card.device, metrics::ICON);
         FieldButton::new("profile-fingerprint", shown, move |_, cx| {
             this.update(cx, |this, cx| this.turn_to(Page::Fingerprint, cx));
         })
-        .picture(Some(sign.into_any_element()))
+        .picture(Some(sign))
     }
 
     /// The heading of the page about the fingerprint, with the way back.

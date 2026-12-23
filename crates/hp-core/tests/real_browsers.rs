@@ -650,7 +650,8 @@ fn counter(folder: &Path, engine: &str, version: &str) {
     } else {
         manifest["manifest_version"] = json!(3);
     }
-    let script = "(async () => { const { storage, runtime } = globalThis.browser ?? chrome;
+    let script = "(async () => { document.documentElement.dataset.met = '';
+        const { storage, runtime } = globalThis.browser ?? chrome;
         const { met = 0 } = await storage.local.get('met');
         await storage.local.set({ met: met + 1 });
         const told = { met: met + 1, version: runtime.getManifest().version, id: runtime.id };
@@ -665,7 +666,11 @@ async fn keeps_an_extension(engine: &str) {
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
     let core = core_with_real_browsers(Path::new(&browsers)).await;
     put_base(core.dir.path(), &[BERLIN]);
-    let site = server("<!doctype html><title>Site</title>".to_owned()).await;
+    // Without windows Chromium may open its first page before the extensions are there.
+    let page = "<!doctype html><title>Site</title><script>
+        setTimeout(() => 'met' in document.documentElement.dataset || location.reload(), 1000);
+    </script>";
+    let site = server(page.to_owned()).await;
     let outside = Outside::default();
     outside.exits_at(BERLIN.ip).await;
     outside.names("site.test", site.address);

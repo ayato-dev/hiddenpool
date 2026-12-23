@@ -333,6 +333,9 @@ impl Page {
         if let Some(typed) = typed {
             event["text"] = json!(typed);
         }
+        if let Some(command) = command(key, modifiers).filter(|_| is_down) {
+            event["commands"] = json!([command]);
+        }
         self.ask("Input.dispatchKeyEvent", event).await.map(|_| ())
     }
 
@@ -572,4 +575,20 @@ fn hear(method: &str, params: &Value, page: &Page, state: &mut State) {
         "Page.javascriptDialogClosed" => state.dialog = None,
         _ => {}
     }
+}
+
+/// On a Mac the menu of the browser does what these keys ask for, and it does not hear ours.
+fn command(key: &Key, held: crate::link::Modifiers) -> Option<&'static str> {
+    if !cfg!(target_os = "macos") || !held.meta {
+        return None;
+    }
+    Some(match (key.code.as_str(), held.shift) {
+        ("KeyA", false) => "selectAll",
+        ("KeyC", false) => "copy",
+        ("KeyV", false) => "paste",
+        ("KeyX", false) => "cut",
+        ("KeyZ", false) => "undo",
+        ("KeyZ", true) => "redo",
+        _ => return None,
+    })
 }

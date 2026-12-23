@@ -1,4 +1,4 @@
-//! What the window shows: the bar with the sections and the page of the open one (07 §2.1).
+//! What the window shows: the menu with the sections and the page of the open one (07 §2.1).
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
@@ -10,10 +10,11 @@ use hp_domain::command::system::SystemReport;
 use hp_domain::settings::Theme;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
-use hp_ui::components::cell_list::{CellList, ListItem, ListLook};
+use hp_ui::components::line_button::LineButton;
+use hp_ui::components::places::{Place, Places, PlacesLook};
 use hp_ui::components::toast::{self, ToastAnnouncer, ToastKind};
 use hp_ui::components::window_bar::{CaptionNames, WindowButtons, drags_window};
-use hp_ui::{Beast, BeastPicture, TextRole, TextStyled as _, ThemeMode, metrics, theme, tokens};
+use hp_ui::{Icon, Mark, TextRole, TextStyled as _, ThemeMode, metrics, motion, theme, tokens};
 
 use super::actions::{
     CopyReport, FocusSearch, LockProfiles, NextRegion, OpenAgents, OpenEngines, OpenExtensions,
@@ -31,10 +32,8 @@ use super::sounds::{self, Sound};
 use super::{Ui, appearance, i18n, palette, shortcuts, transfer, updates, window};
 
 pub struct Shell {
-    /// Belongs to the cell of the open section.
-    bar: FocusHandle,
-    /// Belongs to the list of the bar without the open section, so that `Tab` can reach it.
-    rest_of_bar: FocusHandle,
+    /// Belongs to the line of the open section.
+    menu: FocusHandle,
     page: FocusHandle,
     settings: Entity<SettingsScreen>,
     profiles: Entity<ProfilesScreen>,
@@ -55,7 +54,7 @@ impl Shell {
             cx.observe_in(&section, window, |this, _, window, cx| {
                 name_window(window, cx);
                 // The page that had the keyboard is gone; its keys belong to the new one.
-                if !this.bar.is_focused(window) && !this.rest_of_bar.is_focused(window) {
+                if !this.menu.is_focused(window) {
                     window.focus(&this.home(cx), cx);
                 }
                 cx.notify();
@@ -77,8 +76,7 @@ impl Shell {
         cx.defer_in(window, |_, window, cx| tell_about_crash(window, cx));
         // Keys go to what has the focus: without any, no shortcut would work.
         let shell = Self {
-            bar: cx.focus_handle(),
-            rest_of_bar: cx.focus_handle(),
+            menu: cx.focus_handle(),
             page: cx.focus_handle(),
             settings: cx.new(|cx| SettingsScreen::new(window, cx)),
             profiles: cx.new(|cx| ProfilesScreen::new(window, cx)),
@@ -124,10 +122,10 @@ impl Shell {
         }
     }
 
-    /// `F6`: from the bar to the page and back.
+    /// `F6`: from the menu to the page and back.
     fn next_region(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page.contains_focused(window, cx) {
-            window.focus(&self.bar, cx);
+            window.focus(&self.menu, cx);
         } else {
             window.focus(&self.page, cx);
             window.focus_next(cx);
@@ -156,62 +154,70 @@ impl Shell {
         }
     }
 
-    fn sections(&self, sections: &'static [Section], id: &'static str, cx: &App) -> CellList {
-        let open = *Ui::global(cx).section.read(cx);
-        let current = sections.iter().position(|&section| section == open);
-        let focus = if current.is_some() {
-            &self.bar
-        } else {
-            &self.rest_of_bar
-        };
-        CellList::new(
-            id,
-            i18n::text("section.region", cx),
-            ListLook::Bar,
-            focus,
-            |ix, _, cx| open_section(sections[ix], cx),
-        )
-        .items(sections.iter().map(|&section| ListItem {
-            label: i18n::text(section.name_key(), cx),
-            icon: section.icon(),
-            keys: keys_of(section),
-            ..ListItem::default()
-        }))
-        .current(current)
-    }
-
-    fn bar(&self, cx: &App) -> impl IntoElement {
+    /// The same on every page: the mark, the sections and, at the bottom, the theme.
+    fn menu(&self, cx: &App) -> impl IntoElement {
         let t = tokens(cx);
-        let (pages, settings) = Section::ALL.split_at(Section::ALL.len() - 1);
+        let ui = Ui::global(cx);
+        let current = *ui.section.read(cx);
+        let working = ui.profiles.read(cx).lists().open_count();
+        let working = (working > 0).then(|| i18n::number(working, cx).into());
+        let sections = Places::new(
+            "sections",
+            i18n::text("section.region", cx),
+            PlacesLook::Menu,
+            &self.menu,
+            |ix, _, cx| open_section(Section::ALL[ix], cx),
+        )
+        .items(Section::ALL.map(|section| Place {
+            label: i18n::text(section.name_key(), cx),
+            sign: Some(section.sign()),
+            keys: keys_of(section),
+            // How many profiles are open now.
+            count: working.clone().filter(|_| section == Section::Profiles),
+            ..Place::default()
+        }))
+        .current(Section::ALL.iter().position(|&section| section == current));
+        let (icon, other_theme) = match theme::mode(cx) {
+            ThemeMode::Light => (Icon::Moon, "section.dark"),
+            ThemeMode::Dark => (Icon::Sun, "section.light"),
+        };
+        let other_theme = i18n::text(other_theme, cx);
         div()
             .flex()
+            .flex_col()
             .flex_none()
-            .h(metrics::SECTION_BAR)
-            .bg(t.bg.bar)
-            .border_b_1()
-            .border_color(t.line.cell)
+            .w(metrics::MENU)
+            .p(px(12.))
+            .rounded(metrics::RADIUS_ISLAND)
+            .bg(t.bg.island)
             .child(
                 drags_window(div())
                     .flex()
-                    .flex_none()
                     .items_center()
-                    .gap(px(10.))
-                    .px(metrics::CELL_SMALL)
-                    .border_r_1()
-                    .border_color(t.line.cell)
-                    .text_role(TextRole::Name)
-                    .text_color(t.text.primary)
-                    .child(BeastPicture::new(Beast::MARK, metrics::BEAST_SMALL, true))
-                    .child("HiddenPool"),
+                    .gap(px(12.))
+                    .px(px(8.))
+                    .pt(px(6.))
+                    .pb(px(20.))
+                    .child(Mark::new(px(30.)))
+                    .child(div().text_role(TextRole::Heading).child("HiddenPool")),
             )
-            .child(self.sections(pages, "sections", cx))
+            .child(sections)
             .child(drags_window(div()).flex_1())
-            .child(
-                div()
-                    .border_l_1()
-                    .border_color(t.line.cell)
-                    .child(self.sections(settings, "settings-section", cx)),
-            )
+            .child(LineButton::new(
+                "switch-theme",
+                icon,
+                other_theme,
+                |_, cx| switch_theme(cx),
+            ))
+    }
+
+    /// The strip the window is dragged by, and its three buttons.
+    fn caption(cx: &App) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_none()
+            .h(metrics::CAPTION)
+            .child(drags_window(div()).flex_1())
             .child(WindowButtons::new(CaptionNames {
                 minimize: i18n::text("window.minimize", cx),
                 maximize: i18n::text("window.maximize", cx),
@@ -233,13 +239,24 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
+        let section = *Ui::global(cx).section.read(cx);
+        let page = div()
+            .track_focus(&self.page)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(self.page(cx));
+        // Every page comes in anew.
+        let page = motion::arrive(page, section.name_key(), window, cx);
         div()
             .size_full()
             .flex()
-            .flex_col()
-            .bg(t.bg.page)
+            .gap(metrics::GAP)
+            .p(metrics::GAP)
+            .bg(t.bg.ground)
             .text_role(TextRole::Body)
             .text_color(t.text.primary)
             .on_action(|_: &OpenProfiles, _, cx| open_section(Section::Profiles, cx))
@@ -264,19 +281,22 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.focus_search(window, cx);
             }))
-            .child(self.bar(cx))
-            .children(banners(cx))
-            .children(asks::bars(cx))
-            .children(transfer::bar(cx))
-            .children(updates::bar(cx))
+            .child(self.menu(cx))
             .child(
                 div()
-                    .track_focus(&self.page)
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_h_0()
-                    .child(self.page(cx)),
+                    .min_w_0()
+                    .gap(metrics::GAP)
+                    // The buttons of the window stand in its very corner.
+                    .mt(-metrics::GAP)
+                    .child(Self::caption(cx))
+                    .children(banners(cx))
+                    .children(asks::bars(cx))
+                    .children(transfer::bar(cx))
+                    .children(updates::bar(cx))
+                    .child(page),
             )
             .child(ToastAnnouncer)
     }
@@ -331,20 +351,18 @@ fn understood(
     cx: &App,
     forget: impl Fn(&mut super::StartupNotes) + 'static,
 ) -> impl IntoElement {
-    div()
-        .border_l_1()
-        .border_color(tokens(cx).line.cell)
-        .child(Action::new(
-            id,
-            i18n::text("notice.ok", cx),
-            ActionLook::Quiet,
-            move |_, cx| {
-                Ui::global(cx).notes.clone().update(cx, |notes, cx| {
-                    forget(notes);
-                    cx.notify();
-                });
-            },
-        ))
+    Action::new(
+        id,
+        i18n::text("notice.ok", cx),
+        ActionLook::Raised,
+        move |_, cx| {
+            Ui::global(cx).notes.clone().update(cx, |notes, cx| {
+                forget(notes);
+                cx.notify();
+            });
+        },
+    )
+    .small()
 }
 
 /// Says once that the program crashed last time.

@@ -7,7 +7,7 @@
 //! moves older toasts when one arrives, and they would be read again.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 
 use super::Callback;
-use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -91,10 +91,13 @@ pub fn show(
         ToastKind::Info => speeches.polite.say(&text),
         ToastKind::Error => speeches.urgent.say(&text),
     }
+    let t = tokens(cx);
     let toast = Notification::new()
         .autohide(kind == ToastKind::Info)
-        .p(px(16.))
-        .border_color(tokens(cx).text.primary)
+        .p(px(18.))
+        .rounded(metrics::RADIUS_ISLAND)
+        .bg(t.accent.fill)
+        .text_color(t.accent.on)
         .content(move |_, _, cx| {
             let t = tokens(cx);
             div()
@@ -102,27 +105,31 @@ pub fn show(
                 .items_start()
                 .gap(px(12.))
                 .when(kind == ToastKind::Error, |this| {
-                    this.child(
-                        div()
-                            .text_color(t.signal.fg)
-                            .child(PixelIcon::new(Icon::Alert, metrics::ICON)),
-                    )
+                    this.child(Glyph::new(Icon::Alert, metrics::ICON))
                 })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_role(TextRole::Body)
-                        .text_color(t.text.primary)
+                        .text_role(TextRole::BodyStrong)
+                        .text_color(t.accent.on)
                         .child(text.clone()),
                 )
                 .into_any_element()
         })
         .when_some(action, |toast, (label, run)| {
-            toast.action(move |_, _, _| {
+            toast.action(move |_, _, cx| {
                 let run = run.clone();
+                let on = tokens(cx).accent.on;
+                let look = ButtonCustomVariant::new(cx)
+                    .color(on.opacity(0.14))
+                    .foreground(on)
+                    .hover(on.opacity(0.24))
+                    .active(on.opacity(0.3));
                 Button::new("toast-action")
-                    .ghost()
+                    .custom(look)
+                    .h(metrics::CONTROL_SMALL)
+                    .px(px(16.))
                     .label(label.clone())
                     .on_click(move |_, window, cx| run(window, cx))
             })

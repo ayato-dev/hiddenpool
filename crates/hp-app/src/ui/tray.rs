@@ -2,7 +2,7 @@
 //! events arrive in callbacks of the library and are handled as ordinary work of GPUI.
 
 use gpui_kit::{App, Global};
-use hp_ui::Beast;
+use hp_ui::Mark;
 use tokio::sync::mpsc;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -80,11 +80,7 @@ fn build(cx: &App) -> Result<Tray, Box<dyn std::error::Error>> {
         // The left button opens the window, the menu is on the right one.
         .with_menu_on_left_click(false)
         .with_tooltip("HiddenPool")
-        .with_icon(Icon::from_rgba(
-            Beast::MARK.rgba(PICTURE),
-            PICTURE,
-            PICTURE,
-        )?)
+        .with_icon(Icon::from_rgba(Mark::rgba(PICTURE), PICTURE, PICTURE)?)
         .build()?;
     Ok(Tray {
         _icon: icon,

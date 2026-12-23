@@ -19,13 +19,13 @@ use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog;
 use hp_ui::components::form::{FormRow, TextArea};
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics};
 
 use super::core_link::send;
 use super::profiles::entries::lists;
 use super::sounds::{self, Sound};
 use super::transfer::{file_name, show_file, usual_folder};
-use super::{Ui, i18n, window};
+use super::{Ui, card, i18n, window};
 
 /// What to do with the cookies of a profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +113,7 @@ fn ask(id: ProfileId, window: &mut Window, cx: &mut App) {
     let name = name.unwrap_or_default();
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text_with("cookies.title", "name", &name, cx);
-        dialog::titled(dialog, title, metrics::DIALOG, cx).child(load.clone())
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(load.clone())
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     text.update(cx, |text, cx| text.focus(window, cx));
@@ -229,7 +229,6 @@ fn tell(done: &CookieImportOutput, window: &mut Window, cx: &mut App) {
 
 impl Render for Load {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let (label, look) = match (self.is_busy, self.found) {
             (true, _) => (i18n::text("cookies.loading", cx), ActionLook::Quiet),
             (false, 0) => (i18n::text("cookies.load", cx), ActionLook::Quiet),
@@ -248,6 +247,13 @@ impl Render for Load {
             },
         )
         .icon(Icon::Folder);
+        let load = Action::new("cookies-load", label, look, move |window, cx| {
+            loading.update(cx, |this, cx| {
+                if this.found > 0 {
+                    this.load(Source::Pasted, window, cx);
+                }
+            });
+        });
         let name = i18n::text("cookies.paste", cx);
         div()
             .id("cookies")
@@ -256,54 +262,23 @@ impl Render for Load {
                     this.load(Source::File(Path::to_path_buf(path)), window, cx);
                 }
             }))
-            .border_t_1()
-            .border_color(t.line.cell)
+            .flex()
+            .flex_col()
+            .gap(px(12.))
             .child(
                 FormRow::new(name.clone())
                     .stacked()
                     .problem(self.problem.clone())
                     .child(TextArea::new(&self.text, name)),
             )
+            .child(div().flex().child(file.wide()))
+            .child(div().mx(px(-14.)).child(self.replace_row(cx)))
+            .child(card::words(i18n::text("cookies.hint", cx), cx).text_role(TextRole::Small))
             .child(
-                div()
-                    .h(metrics::FORM_ROW)
-                    .border_b_1()
-                    .border_color(t.line.cell)
-                    .child(file),
-            )
-            .child(self.replace_row(cx))
-            .child(
-                div()
-                    .px(metrics::CELL)
-                    .pb(px(16.))
-                    .text_role(TextRole::Small)
-                    .text_color(t.text.secondary)
-                    .child(i18n::text("cookies.hint", cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .h(metrics::PAGE_BAR)
-                    .border_t_1()
-                    .border_color(t.line.cell)
-                    .child(div().flex_1().child(Action::new(
-                        "cookies-cancel",
-                        i18n::text("confirm.cancel", cx),
-                        ActionLook::Quiet,
-                        Window::close_dialog,
-                    )))
-                    .child(div().flex_1().child(Action::new(
-                        "cookies-load",
-                        label,
-                        look,
-                        move |window, cx| {
-                            loading.update(cx, |this, cx| {
-                                if this.found > 0 {
-                                    this.load(Source::Pasted, window, cx);
-                                }
-                            });
-                        },
-                    ))),
+                dialog::foot()
+                    .pt(px(8.))
+                    .child(card::cancel("cookies-cancel", cx))
+                    .child(load.wide()),
             )
     }
 }
@@ -321,6 +296,6 @@ pub fn pretend(id: ProfileId, window: &mut Window, cx: &mut App) {
     });
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text_with("cookies.title", "name", "Shop 1", cx);
-        dialog::titled(dialog, title, metrics::DIALOG, cx).child(load.clone())
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(load.clone())
     });
 }

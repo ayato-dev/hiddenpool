@@ -25,6 +25,7 @@ fn card() -> ProfileCard {
         pinned: true,
         tags: vec![Tag::new("ads").unwrap(), Tag::new("warm up").unwrap()],
         note: Note::new("Ещё не прогрет").unwrap(),
+        picture: None,
         engine: EngineId::ALIASMODE,
         engine_version: "159.0.8154.34-aliasmode.1".to_owned(),
         route_id: hp_domain::RouteId::DIRECT,

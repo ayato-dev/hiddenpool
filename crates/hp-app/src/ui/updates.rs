@@ -1,15 +1,13 @@
 //! Newer versions of the program (07 §8.2): a bar over every page when there is one, and a row
 //! in the settings.
 
-use gpui_kit::{
-    AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, div,
-};
+use gpui_kit::{AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString};
 use hp_domain::command::upkeep::{UpdateCancel, UpdateCheck, UpdateInstall, UpdateStatus};
 use hp_domain::update::{Release, UpdateProblem, UpdateState};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::setting_row::{Note, SettingRow};
-use hp_ui::{Icon, tokens};
+use hp_ui::{Icon, Tone};
 
 use super::core_link::{CoreLink, Turns, send};
 use super::settings_controls::button;
@@ -95,14 +93,10 @@ fn explain(problem: UpdateProblem, cx: &App) -> SharedString {
 /// Tells about a newer version for as long as something is to be decided or waited for.
 pub fn bar(cx: &App) -> Option<Banner> {
     let press = |id: &'static str, key: &str, run: fn(&mut App)| {
-        let action = Action::new(id, i18n::text(key, cx), ActionLook::Quiet, move |_, cx| {
+        Action::new(id, i18n::text(key, cx), ActionLook::Quiet, move |_, cx| {
             run(cx);
-        });
-        div()
-            .flex_none()
-            .border_l_1()
-            .border_color(tokens(cx).line.cell)
-            .child(action)
+        })
+        .small()
     };
     let banner = |text| Banner::new("update", text).calm(Icon::Up);
     Some(match state(cx) {
@@ -152,7 +146,7 @@ fn show_notes(cx: &mut App) {
 /// The version of the program in the settings, and whether it is the newest.
 pub fn row(title: SharedString, cx: &App) -> AnyElement {
     let version = Ui::global(cx).env.full_version();
-    let row = SettingRow::new(Icon::Info, title);
+    let row = SettingRow::new(Icon::Info, Tone::Lilac, title);
     let told = |text: SharedString| Note::Data(format!("{version}\n{text}").into());
     let check = || {
         button("check-updates", "updates.check", cx, |_, cx| {

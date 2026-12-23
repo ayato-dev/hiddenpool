@@ -6,10 +6,12 @@ use crate::theme::{MONO_FONT, UI_FONT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextRole {
-    /// The one line of an empty page.
-    Display,
-    /// The heading of a dialog.
+    /// The name of a page, and the one line of an empty one.
+    Title,
+    /// The heading of a window.
     Panel,
+    /// The heading of an island.
+    Heading,
     /// Names of things: profiles, settings, the program.
     Name,
     Body,
@@ -27,8 +29,9 @@ pub trait TextStyled: Styled + Sized {
     #[must_use]
     fn text_role(self, role: TextRole) -> Self {
         let (font, size, line, weight) = match role {
-            TextRole::Display => (UI_FONT, 52., 56., FontWeight::BOLD),
-            TextRole::Panel => (UI_FONT, 24., 28., FontWeight::BOLD),
+            TextRole::Title => (UI_FONT, 28., 32., FontWeight::BOLD),
+            TextRole::Panel => (UI_FONT, 23., 28., FontWeight::BOLD),
+            TextRole::Heading => (UI_FONT, 19., 24., FontWeight::BOLD),
             TextRole::Name => (UI_FONT, 16., 20., FontWeight::SEMIBOLD),
             TextRole::Body => (UI_FONT, 15., 22., FontWeight::MEDIUM),
             TextRole::BodyStrong => (UI_FONT, 15., 22., FontWeight::BOLD),

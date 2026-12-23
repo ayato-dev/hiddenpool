@@ -324,12 +324,12 @@ fn the_program_ends_even_if_the_core_refuses_to_shut_down(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn f6_leads_to_the_bar_and_arrows_walk_its_cells(cx: &mut TestAppContext) {
+fn f6_leads_to_the_menu_and_arrows_walk_it(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.press("f6");
-    stage.press("right");
+    stage.press("down");
     stage.press("enter");
-    // A cell opens when the key comes up again, like a button of Windows.
+    // A section opens when the key comes up again, like a button of Windows.
     stage.window.simulate_event(KeyUpEvent {
         keystroke: Keystroke::parse("enter").unwrap(),
     });

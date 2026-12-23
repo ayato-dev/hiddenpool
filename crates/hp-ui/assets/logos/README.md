@@ -1,0 +1,14 @@
+# Logos
+
+Ready files. The drawings are never changed; only the size of the canvas is taken out of the SVG files,
+so that the program can ask for its own. The names and the logos belong to their owners; here they only tell people
+which program is meant.
+
+| File | Whose | Where the file is from |
+|---|---|---|
+| `chrome.svg` | Google | `browser-logos` as PostHog ships it (MIT) |
+| `firefox.svg` | Mozilla | `browser-logos` as PostHog ships it (MIT) |
+| `cursor.png` | Anysphere | the program Cursor itself |
+| `openai.svg` | OpenAI | the public files of PostHog (MIT) |
+| `claude.svg` | Anthropic | the extension Claude Code for VS Code |
+| `vscode.svg` | Microsoft | `vscode-icons` (MIT) |

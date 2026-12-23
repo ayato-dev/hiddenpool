@@ -1,4 +1,4 @@
-//! One setting: a row from edge to edge with an icon, a name and the control (07 §8.1).
+//! One setting: its sign, its name and the control (07 §8.1).
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -6,7 +6,8 @@ use gpui_kit::{
     div, px, relative,
 };
 
-use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use super::tile::Tile;
+use crate::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 
 /// The second line of a setting. Most settings have none: their name says it all.
 #[derive(Debug, Clone)]
@@ -21,7 +22,7 @@ pub enum Note {
 
 #[derive(IntoElement)]
 pub struct SettingRow {
-    icon: Icon,
+    sign: AnyElement,
     title: SharedString,
     note: Option<Note>,
     /// How far something that takes time is, from 0 to 1.
@@ -30,9 +31,14 @@ pub struct SettingRow {
 }
 
 impl SettingRow {
-    pub fn new(icon: Icon, title: impl Into<SharedString>) -> Self {
+    pub fn new(icon: Icon, tone: Tone, title: impl Into<SharedString>) -> Self {
+        Self::with_sign(Tile::new(icon, tone), title)
+    }
+
+    /// With a picture of its own in the place of the tile.
+    pub fn with_sign(sign: impl IntoElement, title: impl Into<SharedString>) -> Self {
         Self {
-            icon,
+            sign: sign.into_any_element(),
             title: title.into(),
             note: None,
             progress: None,
@@ -53,7 +59,7 @@ impl SettingRow {
     }
 }
 
-/// Children are the control on the right. They stretch to the height of the row.
+/// Children are the control on the right.
 impl ParentElement for SettingRow {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.control.extend(elements);
@@ -69,47 +75,44 @@ impl RenderOnce for SettingRow {
             Note::Problem(text) => (text, t.signal.fg, TextRole::Small),
         });
         div()
-            .relative()
             .flex()
+            .flex_none()
             .min_h(metrics::ROW)
-            .border_b_1()
-            .border_color(t.line.cell)
+            .items_center()
+            .gap(px(16.))
+            .px(px(14.))
+            .py(px(12.))
             .text_color(t.text.primary)
+            .child(self.sign)
             .child(
                 div()
-                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .items_center()
-                    .gap(px(18.))
-                    .px(metrics::CELL)
-                    .py(px(10.))
-                    .child(PixelIcon::new(self.icon, metrics::ICON))
-                    .child(
+                    .child(div().text_role(TextRole::Name).child(self.title))
+                    .when_some(note, |this, (text, color, role)| {
+                        this.child(
+                            div()
+                                .mt(px(2.))
+                                .text_role(role)
+                                .text_color(color)
+                                .child(text),
+                        )
+                    })
+                    .children(self.progress.map(|progress| {
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_role(TextRole::Name).child(self.title))
-                            .when_some(note, |this, (text, color, role)| {
-                                this.child(
-                                    div()
-                                        .mt(px(2.))
-                                        .text_role(role)
-                                        .text_color(color)
-                                        .child(text),
-                                )
-                            }),
-                    ),
+                            .mt(px(10.))
+                            .h(metrics::PROGRESS)
+                            .rounded(metrics::PROGRESS / 2.)
+                            .bg(t.bg.hover)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(progress))
+                                    .rounded(metrics::PROGRESS / 2.)
+                                    .bg(t.accent.fill),
+                            )
+                    })),
             )
             .children(self.control)
-            .children(self.progress.map(|progress| {
-                div()
-                    .absolute()
-                    .left_0()
-                    .bottom_0()
-                    .h(metrics::PROGRESS)
-                    .w(relative(progress))
-                    .bg(t.accent.fill)
-            }))
     }
 }

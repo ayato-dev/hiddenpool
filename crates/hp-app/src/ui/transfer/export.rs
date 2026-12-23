@@ -17,12 +17,12 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::dialog;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::metrics;
 
 use super::{Kind, file_name, run, show_file, usual_folder};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::entries;
-use crate::ui::{Ui, i18n, window};
+use crate::ui::{Ui, card, i18n, window};
 
 struct Export {
     ids: Vec<ProfileId>,
@@ -43,7 +43,7 @@ pub fn ask(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
     let fields = export.read(cx).fields.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text_counted("transfer.export.title", count, cx);
-        dialog::titled(dialog, title, metrics::DIALOG, cx).child(export.clone())
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(export.clone())
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     fields.update(cx, |fields, cx| fields.focus(0, window, cx));
@@ -188,18 +188,9 @@ fn begin(ids: Vec<ProfileId>, path: &Path, password: Password, cx: &mut App) {
 
 impl Render for Export {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let lists = entries::lists(cx);
         let is_open = |id: &&ProfileId| lists.session(**id).is_some_and(SessionState::is_active);
         let open = self.ids.iter().filter(is_open).count();
-        let line = |text: SharedString, color| {
-            div()
-                .px(metrics::CELL)
-                .py(px(16.))
-                .text_role(TextRole::Body)
-                .text_color(color)
-                .child(text)
-        };
         let about = if self.is_whole {
             "transfer.export.whole_about"
         } else {
@@ -213,38 +204,29 @@ impl Render for Export {
             "transfer.export.go_on"
         };
         let this = cx.entity();
+        let label = i18n::text(label, cx);
+        let go_on = Action::new(
+            "export-go-on",
+            label,
+            ActionLook::Main,
+            move |window, cx| {
+                this.update(cx, |this, cx| this.go_on(window, cx));
+            },
+        );
         div()
-            .child(
-                div()
-                    .flex()
-                    .h(metrics::FORM_ROW)
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(t.line.cell)
-                    .child(self.choices(cx)),
-            )
-            .child(line(i18n::text(about, cx), t.text.secondary))
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(div().flex().child(self.choices(cx)))
+            .child(card::words(i18n::text(about, cx), cx))
             .children(self.is_whole.then(|| self.fields.clone()))
-            .children(warning.map(|text| line(text, t.signal.fg)))
-            .children(self.problem.clone().map(|text| line(text, t.signal.fg)))
+            .children(warning.map(|text| card::trouble(text, cx)))
+            .children(self.problem.clone().map(|text| card::trouble(text, cx)))
             .child(
-                div()
-                    .flex()
-                    .h(metrics::PAGE_BAR)
-                    .border_t_1()
-                    .border_color(t.line.cell)
-                    .child(div().flex_1().child(Action::new(
-                        "export-cancel",
-                        i18n::text("confirm.cancel", cx),
-                        ActionLook::Quiet,
-                        Window::close_dialog,
-                    )))
-                    .child(div().flex_1().child(Action::new(
-                        "export-go-on",
-                        i18n::text(label, cx),
-                        ActionLook::Main,
-                        move |window, cx| this.update(cx, |this, cx| this.go_on(window, cx)),
-                    ))),
+                dialog::foot()
+                    .pt(px(8.))
+                    .child(card::cancel("export-cancel", cx))
+                    .child(go_on.wide()),
             )
     }
 }

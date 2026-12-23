@@ -20,11 +20,11 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{TextRole, TextStyled as _, metrics};
 
 use super::{entries, gate, send};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
-use crate::ui::{Ui, i18n, window};
+use crate::ui::{Ui, card, i18n, window};
 
 /// What to do with the passwords of profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +151,7 @@ fn open(purpose: Purpose, ids: Vec<ProfileId>, window: &mut Window, cx: &mut App
     let shown = form.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = shown.read(cx).title(cx);
-        dialog::titled(dialog, title, metrics::DIALOG, cx).child(shown.clone())
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(shown.clone())
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     fields.update(cx, |fields, cx| fields.focus(0, window, cx));
@@ -344,7 +344,6 @@ impl Form {
 
 impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let this = cx.entity();
         let key = self.purpose.key();
         let about = (key != "unlock").then(|| i18n::text(&format!("password.{key}.about"), cx));
@@ -354,37 +353,27 @@ impl Render for Form {
         } else {
             i18n::text(&format!("password.{key}.yes"), cx)
         };
-        let line = |text: SharedString, color| {
-            div()
-                .px(metrics::CELL)
-                .py(px(14.))
-                .text_role(TextRole::Body)
-                .text_color(color)
-                .child(text)
-        };
+        let yes = Action::new(
+            "password-yes",
+            label,
+            ActionLook::Main,
+            move |window, cx| {
+                this.update(cx, |this, cx| this.submit(window, cx));
+            },
+        );
         div()
-            .children(about.map(|text| line(text, t.text.secondary).pt(px(0.)).pb(px(20.))))
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .children(about.map(|text| card::words(text, cx)))
             .child(self.fields.clone())
-            .children(understand)
-            .children(self.problem.clone().map(|text| line(text, t.signal.fg)))
+            .children(understand.map(|row| div().mx(px(-14.)).child(row)))
+            .children(self.problem.clone().map(|text| card::trouble(text, cx)))
             .child(
-                div()
-                    .flex()
-                    .h(metrics::PAGE_BAR)
-                    .border_t_1()
-                    .border_color(t.line.cell)
-                    .child(div().flex_1().child(Action::new(
-                        "password-cancel",
-                        i18n::text("confirm.cancel", cx),
-                        ActionLook::Quiet,
-                        Window::close_dialog,
-                    )))
-                    .child(div().flex_1().child(Action::new(
-                        "password-yes",
-                        label,
-                        ActionLook::Main,
-                        move |window, cx| this.update(cx, |this, cx| this.submit(window, cx)),
-                    ))),
+                dialog::foot()
+                    .pt(px(8.))
+                    .child(card::cancel("password-cancel", cx))
+                    .child(yes.wide()),
             )
     }
 }

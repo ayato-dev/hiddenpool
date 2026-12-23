@@ -1,17 +1,20 @@
-//! What agents have done: the lines of the journal and the panel of one of them.
+//! What agents have done: the lines of the journal and the window about one of them.
+
+use std::rc::Rc;
 
 use gpui_kit::{
-    App, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, Context, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window, div, px,
 };
 use hp_domain::agent::JournalEntry;
 use hp_domain::command::agents::AgentJournal;
-use hp_ui::components::form::{FormRow, Value};
+use hp_ui::components::Callback;
+use hp_ui::components::form::FormRow;
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::words;
 use crate::ui::core_link::Turns;
-use crate::ui::{Ui, format, i18n};
+use crate::ui::{Ui, card, format, i18n};
 
 /// As many are read at once.
 const PAGE: u32 = 100;
@@ -103,14 +106,17 @@ pub fn about(entry: &JournalEntry, cx: &App) -> SharedString {
 }
 
 /// One entry in full.
-pub struct Entry(pub JournalEntry);
+pub struct Entry {
+    pub entry: JournalEntry,
+    pub close: Callback,
+}
 
 impl Render for Entry {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let entry = &self.0;
+        let entry = &self.entry;
         let row = |key: &str, value: Option<SharedString>| {
-            value.map(|value| FormRow::new(i18n::text(key, cx)).child(Value::new(value)))
+            value.map(|value| FormRow::told(i18n::text(key, cx), value))
         };
         let outcome = words::failure(entry, cx);
         let outcome = outcome.unwrap_or_else(|| words::success(entry, cx));
@@ -124,28 +130,30 @@ impl Render for Entry {
             row("agents.site", entry.site.clone().map(Into::into)),
             row("agents.took", (entry.took_ms >= 1000).then_some(took)),
         ];
+        let params = readable(&entry.params);
+        let params = (!params.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .p(px(16.))
+                .rounded(metrics::RADIUS)
+                .bg(t.bg.field)
+                .text_role(TextRole::Mono)
+                .text_color(t.text.secondary)
+                .child(SharedString::from(params))
+        });
+        let title = card::title(words::does(&entry.command, cx));
         div()
-            .id("agent-entry")
-            .size_full()
-            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(card::head(title, Rc::clone(&self.close), cx))
             .child(
-                div()
-                    .px(metrics::CELL)
-                    .py(px(22.))
-                    .border_b_1()
-                    .border_color(t.line.cell)
-                    .text_role(TextRole::Panel)
-                    .child(words::does(&entry.command, cx)),
+                card::body("agent-entry")
+                    .children(rows.into_iter().flatten())
+                    .children(params),
             )
-            .children(rows.into_iter().flatten())
-            .child(
-                div()
-                    .px(metrics::CELL)
-                    .py(px(16.))
-                    .text_role(TextRole::Mono)
-                    .text_color(t.text.secondary)
-                    .child(SharedString::from(readable(&entry.params))),
-            )
+            .child(div().flex_none().h(px(22.)))
     }
 }
 

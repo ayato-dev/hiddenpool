@@ -24,7 +24,7 @@ use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 use super::{Kind, run};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::engine_name;
-use crate::ui::{Ui, i18n, window};
+use crate::ui::{Ui, card, i18n, window};
 
 enum State {
     /// The file is being read. With a password that takes a second or two.
@@ -86,7 +86,7 @@ fn show(import: &Entity<Import>, window: &mut Window, cx: &mut App) {
     let import = import.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text("transfer.import.title", cx);
-        dialog::titled(dialog, title, metrics::DIALOG, cx).child(import.clone())
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(import.clone())
     });
 }
 
@@ -221,7 +221,7 @@ impl Import {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_role(TextRole::Body)
+                .text_role(TextRole::Name)
                 .child(name),
         )
         .child(
@@ -252,22 +252,11 @@ impl Import {
     }
 
     fn content(&self, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
-        let line = |text: SharedString| {
-            div()
-                .px(metrics::CELL)
-                .py(px(14.))
-                .border_t_1()
-                .border_color(t.line.cell)
-                .text_role(TextRole::Body)
-                .text_color(t.text.secondary)
-                .child(text)
-        };
         match &self.state {
-            State::Reading => line(i18n::text("transfer.import.reading", cx)).into_any_element(),
-            State::Useless(problem) => line(problem.clone())
-                .text_color(t.signal.fg)
-                .into_any_element(),
+            State::Reading => {
+                card::words(i18n::text("transfer.import.reading", cx), cx).into_any_element()
+            }
+            State::Useless(problem) => card::trouble(problem.clone(), cx).into_any_element(),
             State::Locked => self.fields.clone().into_any_element(),
             State::Known(contents) => {
                 let profiles = contents.profiles.iter().enumerate();
@@ -275,17 +264,20 @@ impl Import {
                     .map(|(ix, profile)| self.profile(ix, profile, cx))
                     .collect();
                 let besides = Self::besides(contents, cx);
+                let besides = besides.into_iter().map(|text| card::words(text, cx));
                 div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
                     .child(
                         div()
                             .id("file-profiles")
-                            .max_h(px(320.))
+                            .max_h(px(340.))
+                            .mx(px(-10.))
                             .overflow_y_scroll()
-                            .border_t_1()
-                            .border_color(t.line.cell)
                             .children(rows),
                     )
-                    .children(besides.into_iter().map(line))
+                    .children(besides)
                     .into_any_element()
             }
         }
@@ -319,32 +311,18 @@ impl Import {
 
 impl Render for Import {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let problem = self.problem.clone().map(|text| {
-            div()
-                .px(metrics::CELL)
-                .py(px(14.))
-                .text_role(TextRole::Body)
-                .text_color(t.signal.fg)
-                .child(text)
-        });
-        div().child(self.content(cx)).children(problem).child(
-            div()
-                .flex()
-                .h(metrics::PAGE_BAR)
-                .border_t_1()
-                .border_color(t.line.cell)
-                .child(div().flex_1().child(Action::new(
-                    "import-cancel",
-                    i18n::text("confirm.cancel", cx),
-                    ActionLook::Quiet,
-                    Window::close_dialog,
-                )))
-                .children(
-                    self.main_action(cx)
-                        .map(|action| div().flex_1().child(action)),
-                ),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(self.content(cx))
+            .children(self.problem.clone().map(|text| card::trouble(text, cx)))
+            .child(
+                dialog::foot()
+                    .pt(px(8.))
+                    .child(card::cancel("import-cancel", cx))
+                    .children(self.main_action(cx).map(Action::wide)),
+            )
     }
 }
 

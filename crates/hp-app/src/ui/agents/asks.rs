@@ -16,7 +16,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::dialog;
-use hp_ui::components::form::{FormRow, Value};
+use hp_ui::components::form::FormRow;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{journal, words};
@@ -50,14 +50,6 @@ pub fn bars(cx: &App) -> Vec<Banner> {
     bars
 }
 
-fn cell(action: Action, cx: &App) -> impl IntoElement {
-    div()
-        .flex_none()
-        .border_l_1()
-        .border_color(tokens(cx).line.cell)
-        .child(action)
-}
-
 type Press = Box<dyn Fn(&mut Window, &mut App)>;
 
 fn question(ask: &Ask, more: usize, cx: &App) -> Banner {
@@ -72,27 +64,31 @@ fn question(ask: &Ask, more: usize, cx: &App) -> Banner {
         text = format!("{text} ({more})");
     }
     let button =
-        |id, key: &str, run: Press| Action::new(id, i18n::text(key, cx), ActionLook::Quiet, run);
+        |id, key: &str, look, run: Press| Action::new(id, i18n::text(key, cx), look, run).small();
+    let quiet = ActionLook::Quiet;
     let details = button(
         "ask-details",
         "agents.details",
+        quiet,
         Box::new(move |window, cx| show(shown.clone(), window, cx)),
     );
     let no = button(
         "ask-no",
         "agents.no",
+        quiet,
         Box::new(move |_, cx| answer(id, false, Remember::No, cx)),
     );
     let yes = button(
         "ask-yes",
         "agents.yes",
+        ActionLook::Main,
         Box::new(move |_, cx| answer(id, true, Remember::No, cx)),
     );
     Banner::new("agent-ask", text)
         .calm(Icon::Robot)
-        .child(cell(details, cx))
-        .child(cell(no, cx))
-        .child(cell(yes, cx))
+        .child(details)
+        .child(no)
+        .child(yes)
 }
 
 fn handed_over(id: ProfileId, reason: &str, cx: &App) -> Banner {
@@ -107,7 +103,7 @@ fn handed_over(id: ProfileId, reason: &str, cx: &App) -> Banner {
     );
     Banner::new("profile-handed-over", text)
         .calm(Icon::Robot)
-        .child(cell(back, cx))
+        .child(back.small())
 }
 
 /// The person takes a profile from agents or gives it back.
@@ -134,7 +130,7 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let t = tokens(cx);
         let row = |key: &str, value: Option<SharedString>| {
-            value.map(|value| FormRow::new(i18n::text(key, cx)).child(Value::new(value)))
+            value.map(|value| FormRow::told(i18n::text(key, cx), value))
         };
         let rows = [
             row("section.profiles", words::profiles(&ask.profile_ids, cx)),
@@ -150,61 +146,40 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
                 .id("ask-params")
                 .max_h(px(220.))
                 .overflow_y_scroll()
-                .px(metrics::CELL)
-                .py(px(14.))
-                .border_t_1()
-                .border_color(t.line.cell)
+                .p(px(16.))
+                .rounded(metrics::RADIUS)
+                .bg(t.bg.field)
                 .text_role(TextRole::Mono)
                 .child(SharedString::from(params))
         });
         let id = ask.id;
         let answers = [
-            ("ask-details-no", "agents.no", false),
-            ("ask-details-yes", "agents.yes", true),
+            ("ask-details-no", "agents.no", ActionLook::Quiet, false),
+            ("ask-details-yes", "agents.yes", ActionLook::Main, true),
         ];
-        let answers = answers.map(|(button, key, is_allowed)| {
+        let answers = answers.map(|(button, key, look, is_allowed)| {
             let remember = remember.clone();
-            let action = Action::new(
-                button,
-                i18n::text(key, cx),
-                ActionLook::Quiet,
-                move |window, cx| {
-                    window.close_dialog(cx);
-                    let remember = *remember.read(cx);
-                    answer(id, is_allowed, remember, cx);
-                },
-            );
-            div()
-                .flex_1()
-                .border_l_1()
-                .border_color(t.line.cell)
-                .child(action)
+            Action::new(button, i18n::text(key, cx), look, move |window, cx| {
+                window.close_dialog(cx);
+                let remember = *remember.read(cx);
+                answer(id, is_allowed, remember, cx);
+            })
+            .wide()
         });
-        dialog::titled(dialog, words::asks_title(&ask, cx), px(620.), cx).child(
+        dialog::titled(dialog, words::asks_title(&ask, cx), metrics::WINDOW, cx).child(
             div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
                 .child(
                     div()
-                        .px(metrics::CELL)
-                        .pb(px(20.))
                         .text_role(TextRole::Name)
                         .child(words::wants(&ask, cx)),
                 )
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(t.line.cell)
-                        .children(rows.into_iter().flatten()),
-                )
+                .child(div().children(rows.into_iter().flatten()))
                 .children(params)
                 .children(ask.can_remember.then(|| how_long(&ask, &remember, cx)))
-                .child(
-                    div()
-                        .flex()
-                        .h(metrics::PAGE_BAR)
-                        .border_t_1()
-                        .border_color(t.line.cell)
-                        .children(answers),
-                ),
+                .child(dialog::foot().pt(px(8.)).children(answers)),
         )
     });
 }
@@ -231,9 +206,6 @@ fn how_long(ask: &Ask, remember: &Entity<Remember>, cx: &App) -> AnyElement {
     let name = i18n::text("agents.how_long", cx);
     div()
         .flex()
-        .h(metrics::FORM_ROW)
-        .border_t_1()
-        .border_color(tokens(cx).line.cell)
         .child(Choices::new("ask-remember", name, choices.into_iter().map(choice)).wide())
         .into_any_element()
 }

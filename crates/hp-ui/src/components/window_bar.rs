@@ -9,10 +9,10 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::{
     App, Div, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea,
-    WindowOptions, div,
+    WindowOptions, div, px,
 };
 
-use crate::{Icon, PixelIcon, metrics, tokens};
+use crate::{Glyph, Icon, metrics, tokens};
 
 /// Options for a window that draws [`WindowButtons`].
 #[must_use]
@@ -60,6 +60,8 @@ impl RenderOnce for WindowButtons {
             .flex()
             .flex_none()
             .h_full()
+            .items_center()
+            .gap(px(2.))
             .child(caption_button(
                 Icon::Minimize,
                 names.minimize,
@@ -102,9 +104,10 @@ fn caption_button(
         .items_center()
         .justify_center()
         .w(metrics::CAPTION_BUTTON)
-        .h_full()
-        .text_color(t.text.primary)
+        .h(px(30.))
+        .rounded(metrics::RADIUS_SMALL)
+        .text_color(t.text.secondary)
         .hover(move |style| style.bg(hover))
         .window_control_area(area)
-        .child(PixelIcon::new(icon, metrics::ICON_SMALL))
+        .child(Glyph::new(icon, metrics::ICON_SMALL))
 }

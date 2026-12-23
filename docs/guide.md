@@ -4,14 +4,18 @@
 
 ## The first profile
 
-1. Open **Browsers** and download AliasMode or Camoucat. AliasMode is made from Chromium and takes
-   about 200 MB. Camoucat is made from Firefox and takes 1.3 GB. One of them is enough to begin.
+1. Open **Browsers** and download Chrome or Firefox. Chrome is good for almost everybody and takes
+   about 200 MB, Firefox takes 1.3 GB. One of them is enough to begin. These are not the usual Chrome
+   and Firefox but AliasMode and Camoucat, made from them: sites see a usual browser on another computer.
 2. Open **Proxies** and paste what your provider has given you: `address:port:login:password`, a link,
    a file of a VPN or the address of a subscription. The program finds out what it is.
 3. On **Profiles** press **New profile**, choose the browser and the proxy and press **Create**.
 4. Press **Open** in the row of the profile.
 
 Without a proxy a profile opens as well, but sites see your real address, so the program asks first.
+
+Every profile has a picture of its own, to be known at a glance. Press it in the window of the profile
+to choose another drawing and colour.
 
 ## The fingerprint
 
@@ -40,8 +44,8 @@ When you leave the computer, press `Ctrl+Shift+L`: every profile with a password
 Close the profiles first: the data of an open browser cannot be taken, and such a profile is saved
 without its sign-ins.
 
-On the other computer press the folder above the list of profiles, or `Ctrl+O`, or drop the file onto
-the window. A profile that is there already does not come a second time: two profiles with one
+On the other computer press **More** next to **New profile**, then **Add profiles from a file**, or
+`Ctrl+O`, or drop the file onto the window. A profile that is there already does not come a second time: two profiles with one
 fingerprint would tie your accounts together.
 
 ## Cookies
@@ -64,7 +68,7 @@ What an agent may do:
   page.
 - **All**: it asks only about what cannot be undone, and about cookies.
 
-An agent never sees passwords of profiles and proxies. **Take over** in the panel of a profile stops an
+An agent never sees passwords of profiles and proxies. **Take over** in the window of a profile stops an
 agent at once, **Stop the agents** stops all of them.
 
 ## The command line
@@ -89,7 +93,7 @@ browsers. A copy comes back in the settings: **Storage**, **Bring back what was*
 damaged, the program offers the latest copy as it starts.
 
 The passwords of proxies are encrypted with a key that Windows keeps. When the folder is simply copied
-to another computer, neither these passwords nor the cookies of AliasMode open there. Use a file with
+to another computer, neither these passwords nor the cookies of profiles with Chrome open there. Use a file with
 profiles for that.
 
 ## Updates

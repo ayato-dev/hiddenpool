@@ -1,5 +1,7 @@
-//! The panel that adds an extension: a link from a store is pasted here, or a file or a folder
+//! The window that adds an extension: a link from a store is pasted here, or a file or a folder
 //! is chosen (07 §5.1).
+
+use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -8,11 +10,12 @@ use gpui_kit::{
 };
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::ExtensionAdd;
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::TextField;
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, metrics};
 
-use crate::ui::{Ui, i18n, window};
+use crate::ui::{Ui, card, i18n, window};
 
 /// The extension is in the library.
 pub struct Added(pub ExtensionId);
@@ -20,6 +23,7 @@ pub struct Added(pub ExtensionId);
 impl EventEmitter<Added> for Add {}
 
 pub struct Add {
+    close: Callback,
     source: Entity<InputState>,
     is_busy: bool,
     problem: Option<SharedString>,
@@ -27,11 +31,12 @@ pub struct Add {
 }
 
 impl Add {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(close: Callback, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let source = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://chromewebstore.google.com/detail/")
         });
         Self {
+            close,
             _changes: cx.subscribe(&source, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     this.problem = None;
@@ -67,7 +72,7 @@ impl Add {
         let added = Ui::global(cx).core.call(ExtensionAdd { source });
         cx.spawn(async move |this, cx| {
             let added = added.await;
-            // The panel lives as long as the window.
+            // It lives as long as the page.
             let _ = this.update(cx, |this, cx| {
                 this.is_busy = false;
                 match added {
@@ -108,7 +113,6 @@ impl Add {
 
 impl Render for Add {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let this = cx.entity();
         let is_empty = self.source.read(cx).value().trim().is_empty();
         let choose = |id: &'static str, label: &str, folders: bool| {
@@ -127,74 +131,35 @@ impl Render for Add {
         let add = Action::new("add-it", i18n::text(label, cx), look, move |_, cx| {
             adding.update(cx, Self::add);
         });
-        let text = |text: SharedString, color| {
-            div()
-                .px(metrics::CELL)
-                .py(px(16.))
-                .border_b_1()
-                .border_color(t.line.cell)
-                .text_role(TextRole::Body)
-                .text_color(color)
-                .child(text)
-        };
-        let row = || {
-            div()
-                .flex_none()
-                .h(metrics::FORM_ROW)
-                .border_b_1()
-                .border_color(t.line.cell)
-        };
+        let title = card::title(i18n::text("extensions.add", cx));
+        let file = choose("choose-package", "extensions.choose_file", false).icon(Icon::Journal);
+        let folder = choose("choose-folder", "extensions.choose_folder", true).icon(Icon::Folder);
+        let link = i18n::text("extensions.link", cx);
         div()
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .child(card::head(title, Rc::clone(&self.close), cx))
             .child(
-                div()
-                    .px(metrics::CELL)
-                    .py(px(20.))
-                    .border_b_1()
-                    .border_color(t.line.cell)
-                    .text_role(TextRole::Panel)
-                    .child(i18n::text("extensions.add", cx)),
-            )
-            .child(text(
-                i18n::text("extensions.add_hint", cx),
-                t.text.secondary,
-            ))
-            .child(row().px(px(12.)).child(TextField::new(
-                &self.source,
-                i18n::text("extensions.link", cx),
-            )))
-            .children(
-                self.problem
-                    .clone()
-                    .map(|problem| text(problem, t.signal.fg)),
-            )
-            .child(
-                row()
-                    .flex()
+                card::body("add-extension-fields")
+                    .child(card::words(i18n::text("extensions.add_hint", cx), cx).pb(px(8.)))
                     .child(
-                        div().flex_1().child(
-                            choose("choose-package", "extensions.choose_file", false)
-                                .icon(Icon::Journal),
-                        ),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .child(TextField::new(&self.source, link)),
                     )
-                    .child(div().w(px(1.)).bg(t.line.cell))
+                    .children(self.problem.clone().map(|text| card::alert(text, cx)))
                     .child(
-                        div().flex_1().child(
-                            choose("choose-folder", "extensions.choose_folder", true)
-                                .icon(Icon::Folder),
-                        ),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(metrics::GAP)
+                            .child(file.wide())
+                            .child(folder.wide()),
                     ),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .h(metrics::PAGE_BAR)
-                    .border_t_1()
-                    .border_color(t.line.cell)
-                    .child(add),
-            )
+            .child(card::foot().child(add.wide()))
     }
 }

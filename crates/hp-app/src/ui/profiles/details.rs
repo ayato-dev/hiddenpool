@@ -1,12 +1,11 @@
-//! The panel about one profile (07 §3.9). Every field is saved when the person leaves it.
+//! The window about one profile (07 §3.9). Every field is saved when the person leaves it.
 
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
@@ -14,22 +13,25 @@ use hp_domain::error::CommandError;
 use hp_domain::profile::{LaunchMode, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag};
 use hp_domain::session::{Hold, SessionState};
 use hp_domain::text::TextProblem;
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
-use hp_ui::components::form::{FormRow, TextArea, TextField, Value};
-use hp_ui::components::menu::{MenuCell, MenuEntry};
-use hp_ui::components::swatch;
-use hp_ui::{Beast, BeastPicture, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::dot;
+use hp_ui::components::fold::Fold;
+use hp_ui::components::form::{FieldButton, FormRow, Problem, TextArea, TextField};
+use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
+use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, tokens};
 
 use super::entries::is;
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
-use super::{browser, entries, explain_text, gate, label_color, password};
+use super::{browser, entries, explain_text, gate, label_color, password, picture};
 use crate::ui::agents::asks;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
-use crate::ui::{Ui, format, i18n, window};
+use crate::ui::section::Section;
+use crate::ui::{Ui, card, format, i18n, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -45,13 +47,24 @@ pub struct Details {
     tags: Entity<InputState>,
     note: Entity<TextareaState>,
     fingerprint: Entity<Fingerprint>,
+    /// What is seldom looked at is in sight too.
+    more: bool,
+    /// The same as under the right button in the list.
+    menu: Entries,
+    close: Callback,
     /// Why a field was not saved.
     problem: Option<(Field, SharedString)>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Details {
-    pub fn new(id: ProfileId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        id: ProfileId,
+        menu: Entries,
+        close: Callback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let store = Ui::global(cx).profiles.clone();
         let name = cx.new(|cx| InputState::new(window, cx));
         let tags = cx.new(|cx| {
@@ -87,6 +100,9 @@ impl Details {
             tags,
             note,
             fingerprint: cx.new(|cx| Fingerprint::new(id, cx)),
+            more: *Ui::global(cx).fingerprint_open.read(cx),
+            menu,
+            close,
             problem: None,
             _subscriptions: subscriptions,
         };
@@ -96,6 +112,12 @@ impl Details {
 
     pub fn id(&self) -> ProfileId {
         self.id
+    }
+
+    /// What the window is called.
+    pub fn name(&self, cx: &App) -> SharedString {
+        self.card(cx)
+            .map_or_else(SharedString::default, |card| card.name.to_string().into())
     }
 
     pub fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -193,7 +215,7 @@ impl Details {
         }
     }
 
-    /// The panel goes away together with the field the person was typing in, before the field
+    /// The window goes away together with the field the person was typing in, before the field
     /// learns that it has been left. What is not valid has nobody to correct it any more.
     fn save_the_rest(&mut self, cx: &mut App) {
         let Some(card) = self.card(cx) else {
@@ -222,7 +244,7 @@ impl Details {
         });
         cx.spawn_in(window, async move |this, cx| {
             let refused: Option<CommandError> = answer.await.err();
-            // The panel may be closed by now; what was refused is then simply not saved.
+            // The window may be closed by now; what was refused is then simply not saved.
             let _ = this.update(cx, |this, cx| {
                 this.problem = refused.map(|error| (field, window::explain(&error, cx)));
                 cx.notify();
@@ -242,28 +264,28 @@ impl Details {
         );
     }
 
-    /// The one big thing to do with a profile.
-    fn press_bar(&self, session: Option<&SessionState>, cx: &App) -> impl IntoElement {
+    /// What is seldom done with the profile, and the one big thing.
+    fn foot(&self, session: Option<&SessionState>, cx: &App) -> impl IntoElement + use<> {
         let id = self.id;
         let button = opening::button(session);
         let look = match button.press {
             Press::Open | Press::Decide | Press::GetBrowser | Press::Seal => ActionLook::Main,
             Press::Close | Press::End | Press::Wait => ActionLook::Quiet,
         };
-        div()
-            .flex_none()
-            .h(metrics::PAGE_BAR)
-            .border_t_1()
-            .border_color(tokens(cx).line.cell)
-            .child(
-                Action::new(
-                    "profile-press",
-                    i18n::text(button.label, cx),
-                    look,
-                    move |_, cx| opening::press(button.press, vec![id], cx),
-                )
-                .icon(button.icon),
-            )
+        let press = Action::new(
+            "profile-press",
+            i18n::text(button.label, cx),
+            look,
+            move |_, cx| opening::press(button.press, vec![id], cx),
+        );
+        card::foot()
+            .child(MenuButton::icon(
+                "profile-more",
+                i18n::text("card.more", cx),
+                Icon::More,
+                Rc::clone(&self.menu),
+            ))
+            .child(press.icon(button.icon).wide())
     }
 
     fn problem_of(&self, field: Field) -> Option<SharedString> {
@@ -273,48 +295,60 @@ impl Details {
             .map(|(_, text)| text.clone())
     }
 
-    fn head(&self, card: &ProfileCard, cx: &App) -> impl IntoElement {
+    /// The picture and the name, both of which can be changed right here.
+    fn head(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = tokens(cx);
         let session = self.store.read(cx).lists().session(self.id);
-        let awake = matches!(session, Some(SessionState::Running { .. }));
+        let works = matches!(session, Some(SessionState::Running { .. }));
         let last_launch = match card.last_launch_at {
             _ if card.is_locked() => i18n::text("password.locked", cx),
-            Some(at) => format::moment(at, cx),
+            Some(at) => i18n::text_with("profiles.launched", "at", &format::moment(at, cx), cx),
             None => i18n::text("profiles.never_launched", cx),
+        };
+        let portrait = Portrait::new(super::picture(card, cx), metrics::PICTURE_LARGE).works(works);
+        let portrait = if card.is_locked() {
+            portrait.into_any_element()
+        } else {
+            let (this, present) = (cx.entity(), card.picture);
+            let seed = SharedString::from(self.id.to_string());
+            picture::button(portrait, cx, move |window, cx| {
+                let this = this.clone();
+                let choose = move |chosen, _: &mut Window, cx: &mut App| {
+                    let patch = ProfilePatch {
+                        picture: Some(chosen),
+                        ..ProfilePatch::default()
+                    };
+                    this.update(cx, |this, cx| this.change(patch, cx));
+                };
+                picture::open(seed.clone(), present, choose, window, cx);
+            })
+            .into_any_element()
         };
         div()
             .flex()
-            .flex_none()
             .items_center()
-            .gap(px(4.))
-            .h(px(125.))
-            .px(px(22.))
-            .border_b_1()
-            .border_color(t.line.cell)
-            .child(BeastPicture::new(
-                Beast::from_id(&self.id.to_string()),
-                metrics::BEAST_LARGE,
-                awake,
-            ))
+            .gap(px(16.))
+            .child(portrait)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().h(px(40.)).child(
+                    .child(div().flex().child(
                         TextField::new(&self.name, i18n::text("profiles.name", cx)).heading(),
                     ))
                     .child(
                         div()
-                            .px(px(12.))
+                            .px(px(14.))
+                            .pt(px(6.))
                             .truncate()
                             .text_role(TextRole::Small)
-                            .text_color(t.text.secondary)
+                            .text_color(t.text.tertiary)
                             .child(last_launch),
                     ),
             )
     }
 
-    fn group_cell(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
+    fn group_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let group = card
             .group_id
@@ -324,7 +358,7 @@ impl Details {
             None => i18n::text("groups.none", cx),
         };
         let color = group.map(|group| label_color(group.color, cx));
-        MenuCell::new(
+        MenuButton::new(
             "profile-group",
             i18n::text_with("profiles.group_is", "name", &name, cx),
             chosen(name, color),
@@ -339,24 +373,24 @@ impl Details {
     }
 
     /// The proxy of the profile. A press opens the list of all.
-    fn proxy_cell(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
+    fn proxy_field(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
         let (id, current) = (card.id, card.route_id);
-        proxies::cell("profile-proxy", current, cx, move |window, cx| {
+        proxies::field("profile-proxy", current, cx, move |window, cx| {
             pick::open(Some(current), gate::give(vec![id]), window, cx);
         })
     }
 
     /// The extensions of the profile. A press opens the list to tick them.
-    fn extensions_cell(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
+    fn extensions_field(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
         let id = card.id;
         let chosen = extensions::summary(&card.engine, &card.extensions, cx);
-        proxies::cell_with("profile-extensions", chosen, None, cx, move |window, cx| {
+        FieldButton::new("profile-extensions", chosen, move |window, cx| {
             extensions::for_profiles(vec![id], window, cx);
         })
     }
 
     /// Whether the profile has a password, and what can be done about it.
-    fn password_cell(card: &ProfileCard, cx: &App) -> AnyElement {
+    fn password_field(card: &ProfileCard, cx: &App) -> AnyElement {
         let id = card.id;
         let run = move |work: password::Work| {
             move |window: &mut Window, cx: &mut App| password::run(work, vec![id], window, cx)
@@ -364,13 +398,12 @@ impl Details {
         if card.seal.is_none() {
             let none = i18n::text("password.none", cx);
             let give = run(password::Work::Give);
-            return proxies::cell_with("profile-password", none, None, cx, give).into_any_element();
+            return FieldButton::new("profile-password", none, give).into_any_element();
         }
         if card.is_locked() {
             let ask = i18n::text("password.enter", cx);
             let unlock = run(password::Work::Unlock);
-            return proxies::cell_with("profile-password", ask, None, cx, unlock)
-                .into_any_element();
+            return FieldButton::new("profile-password", ask, unlock).into_any_element();
         }
         let has = i18n::text("password.has", cx);
         let entries = move |cx: &App| {
@@ -383,7 +416,7 @@ impl Details {
             ]
         };
         let name = i18n::text("password.password", cx);
-        MenuCell::new(
+        MenuButton::new(
             "profile-password",
             name,
             chosen(has, None),
@@ -410,30 +443,32 @@ impl Details {
             ActionLook::Quiet,
             move |_, cx| asks::take(id, !is_taken, cx),
         );
+        let (ground, icon) = Section::Agents.sign().1.quiet(t);
         Some(
             div()
                 .flex()
                 .flex_none()
-                .h(metrics::FORM_ROW)
-                .border_b_1()
-                .border_color(t.line.cell)
+                .items_center()
+                .gap(px(12.))
+                .py(px(8.))
+                .pl(px(16.))
+                .pr(px(8.))
+                .rounded(metrics::RADIUS_ROW)
+                .bg(ground)
                 .child(
                     div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .px(metrics::CELL)
-                        .text_role(TextRole::Body)
-                        .child(div().truncate().child(text)),
+                        .text_color(icon)
+                        .child(Glyph::new(Icon::Robot, metrics::ICON)),
                 )
                 .child(
                     div()
-                        .flex_none()
-                        .border_l_1()
-                        .border_color(t.line.cell)
-                        .child(button),
-                ),
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_role(TextRole::Body)
+                        .child(text),
+                )
+                .child(button.small()),
         )
     }
 
@@ -472,11 +507,10 @@ impl Details {
             i18n::file_size(network.up, cx),
         );
         let text = i18n::locale(cx).fill("proxies.traffic_of", &[("down", &*down), ("up", &*up)]);
-        let row = FormRow::new(i18n::text("proxies.traffic", cx));
-        Some(row.child(Value::new(SharedString::from(text))))
+        Some(FormRow::told(i18n::text("proxies.traffic", cx), text))
     }
 
-    fn stage_cell(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
+    fn stage_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let stage = card
             .stage_id
@@ -486,7 +520,7 @@ impl Details {
             None => i18n::text("stages.none", cx),
         };
         let color = stage.map(|stage| label_color(stage.color, cx));
-        MenuCell::new(
+        MenuButton::new(
             "profile-stage",
             i18n::text_with("profiles.stage_is", "name", &name, cx),
             chosen(name, color),
@@ -501,7 +535,7 @@ impl Details {
     }
 }
 
-/// The value a [`MenuCell`] shows.
+/// The value a [`MenuButton`] shows.
 pub fn chosen(name: SharedString, color: Option<gpui_kit::Hsla>) -> impl IntoElement {
     div()
         .flex()
@@ -509,7 +543,7 @@ pub fn chosen(name: SharedString, color: Option<gpui_kit::Hsla>) -> impl IntoEle
         .items_center()
         .gap(px(10.))
         .text_role(TextRole::Body)
-        .children(color.map(swatch))
+        .children(color.map(dot))
         .child(div().truncate().child(name))
 }
 
@@ -537,97 +571,109 @@ pub(super) fn parse_tags(text: &str, cx: &App) -> Result<Vec<Tag>, SharedString>
     Ok(tags)
 }
 
+impl Details {
+    /// What people look at and change every day.
+    fn usual(&self, card: &ProfileCard, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let text = |key: &str, cx: &App| i18n::text(key, cx);
+        let row = |key: &str, field: AnyElement, cx: &App| {
+            FormRow::new(text(key, cx)).child(field).into_any_element()
+        };
+        let stage = self.stage_field(card, cx).into_any_element();
+        let group = self.group_field(card, cx).into_any_element();
+        let tags = text("profiles.tags", cx);
+        let browser = div().px(px(14.)).child(browser(&card.engine));
+        vec![
+            row("profiles.browser", browser.into_any_element(), cx),
+            row(
+                "proxies.one",
+                Self::proxy_field(card, cx).into_any_element(),
+                cx,
+            ),
+            row("profiles.group", group, cx),
+            row("profiles.stage", stage, cx),
+            FormRow::new(tags.clone())
+                .problem(self.problem_of(Field::Tags))
+                .child(TextField::new(&self.tags, tags))
+                .into_any_element(),
+            FormRow::new(text("profiles.note", cx))
+                .problem(self.problem_of(Field::Note))
+                .child(TextArea::new(&self.note, text("profiles.note", cx)))
+                .into_any_element(),
+        ]
+    }
+
+    /// What is seldom looked at.
+    fn rest(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let extensions = FormRow::new(i18n::text("section.extensions", cx))
+            .child(Self::extensions_field(card, cx));
+        let created = i18n::text("profiles.created", cx);
+        let created = FormRow::told(created, format::moment(card.created_at, cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(extensions)
+            .children(Self::password_row(card, cx))
+            .children(Self::lets_in(card, cx))
+            .children(self.traffic(cx))
+            .child(created)
+            .child(self.fingerprint.clone())
+    }
+
+    fn password_row(card: &ProfileCard, cx: &App) -> Option<FormRow> {
+        (card.kind == ProfileKind::Persistent).then(|| {
+            FormRow::new(i18n::text("password.password", cx)).child(Self::password_field(card, cx))
+        })
+    }
+}
+
 impl Render for Details {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The profile may have gone to the bin while its panel was open.
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The profile may have gone to the bin while its window was open.
         let Some(card) = self.card(cx).cloned() else {
             return div().into_any_element();
         };
         let session = self.store.read(cx).lists().session(self.id).cloned();
         let network = self.store.read(cx).lists().network(self.id).cloned();
         let trouble = opening::trouble(session.as_ref(), network.as_ref(), cx);
-        let fields = div()
-            .id("profile-details")
+        let trouble = trouble.map(|trouble| card::alert(trouble, cx));
+        let refused = self.problem_of(Field::Name).map(Problem::new);
+        let head = card::head(self.head(&card, cx), self.close.clone(), cx);
+        let body = card::body("profile-details")
+            .children(trouble)
+            .children(refused)
+            .children(self.hold(cx));
+        let body = if card.is_locked() {
+            // Of a locked profile there is nothing else to show.
+            body.child(
+                FormRow::new(i18n::text("profiles.group", cx)).child(self.group_field(&card, cx)),
+            )
+            .children(Self::password_row(&card, cx))
+        } else {
+            let this = cx.entity();
+            let more = i18n::text("card.more_settings", cx);
+            let fold = Fold::new("profile-rest", more, "", self.more, move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.more = !this.more;
+                    cx.notify();
+                });
+            });
+            let rest = self.more.then(|| {
+                let rest = div().flex_none().child(self.rest(&card, cx));
+                motion::arrive(rest, "profile-rest-fields", window, cx)
+            });
+            body.children(self.usual(&card, cx))
+                .child(fold)
+                .children(rest)
+        };
+        div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .child(self.head(&card, cx))
-            .children(trouble.map(|trouble| {
-                div()
-                    .px(metrics::CELL)
-                    .py(px(12.))
-                    .border_b_1()
-                    .border_color(tokens(cx).line.cell)
-                    .text_role(TextRole::Body)
-                    .text_color(tokens(cx).signal.fg)
-                    .child(trouble)
-            }))
-            .children(self.hold(cx))
-            .children(self.problem_of(Field::Name).map(|problem| {
-                div()
-                    .px(metrics::CELL)
-                    .py(px(12.))
-                    .border_b_1()
-                    .border_color(tokens(cx).line.cell)
-                    .text_role(TextRole::Small)
-                    .text_color(tokens(cx).signal.fg)
-                    .child(problem)
-            }))
-            .child(
-                FormRow::new(i18n::text("profiles.group", cx)).child(self.group_cell(&card, cx)),
-            );
-        let password = (card.kind == ProfileKind::Persistent).then(|| {
-            FormRow::new(i18n::text("password.password", cx)).child(Self::password_cell(&card, cx))
-        });
-        if card.is_locked() {
-            // Of a locked profile there is nothing else to show.
-            return panel(
-                fields.children(password),
-                self.press_bar(session.as_ref(), cx),
-            );
-        }
-        let fields = fields
-            .child(FormRow::new(i18n::text("profiles.stage", cx)).child(self.stage_cell(&card, cx)))
-            .child(
-                FormRow::new(i18n::text("profiles.tags", cx))
-                    .problem(self.problem_of(Field::Tags))
-                    .child(TextField::new(&self.tags, i18n::text("profiles.tags", cx))),
-            )
-            .child(
-                FormRow::new(i18n::text("profiles.browser", cx))
-                    .child(Value::new(browser(&card, cx))),
-            )
-            .child(FormRow::new(i18n::text("proxies.one", cx)).child(Self::proxy_cell(&card, cx)))
-            .children(self.traffic(cx))
-            .child(
-                FormRow::new(i18n::text("section.extensions", cx))
-                    .child(Self::extensions_cell(&card, cx)),
-            )
-            .children(Self::lets_in(&card, cx))
-            .child(self.fingerprint.clone())
-            .child(
-                FormRow::new(i18n::text("profiles.created", cx))
-                    .child(Value::new(format::moment(card.created_at, cx))),
-            )
-            .child(
-                FormRow::new(i18n::text("profiles.note", cx))
-                    .stacked()
-                    .problem(self.problem_of(Field::Note))
-                    .child(TextArea::new(&self.note, i18n::text("profiles.note", cx))),
-            );
-        panel(fields, self.press_bar(session.as_ref(), cx))
+            .child(head)
+            .child(body)
+            .child(self.foot(session.as_ref(), cx))
+            .into_any_element()
     }
-}
-
-/// What can be scrolled, and the big button that always stays.
-fn panel(fields: impl IntoElement, button: impl IntoElement) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .size_full()
-        .child(fields)
-        .child(button)
-        .into_any_element()
 }

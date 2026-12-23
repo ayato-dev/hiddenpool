@@ -31,7 +31,10 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory $folder | Out-Null
 Copy-Item (Join-Path $Build 'hiddenpool.exe'), (Join-Path $Build 'hiddenpool-console.exe') $folder
 Copy-Item (Join-Path $root 'LICENSE-MIT'), (Join-Path $root 'LICENSE-APACHE'), (Join-Path $root 'NOTICE') $folder
-Copy-Item $Licenses (Join-Path $folder 'THIRD_PARTY_LICENSES.txt')
+# The libraries, then what is not a library: the typeface and the icons.
+$assets = Join-Path $root 'crates/hp-ui/assets'
+$texts = @($Licenses, "$assets/fonts/OFL.txt", "$assets/icons/LICENSE-LUCIDE.txt") | ForEach-Object { Get-Content $_ -Raw }
+Set-Content (Join-Path $folder 'THIRD_PARTY_LICENSES.txt') ($texts -join "`n$('=' * 80)`n") -NoNewline
 
 $setup = Join-Path $Out "$name-setup.exe"
 & $MakeNsis -V2 "-DVERSION=$version" "-DSOURCE=$folder" "-DOUTPUT=$setup" "-DPRODUCT=$Product" (Join-Path $PSScriptRoot 'hiddenpool.nsi')

@@ -14,8 +14,8 @@ disk.
 
 ## What it does
 
-- **Two browsers.** AliasMode is made from Chromium, Camoucat from Firefox. HiddenPool downloads
-  them from their authors and checks the files.
+- **Two browsers: Chrome and Firefox.** To be exact, AliasMode and Camoucat, which are made from
+  them. HiddenPool downloads them from their authors and checks the files.
 - **A fingerprint for every profile**, fitted to your computer and to the place its proxy is in.
   You can look at it, change it and check it in a real browser.
 - **A way online for every profile.** HTTP, HTTPS, SOCKS4, SOCKS5 and Shadowsocks proxies, chains

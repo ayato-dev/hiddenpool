@@ -1,17 +1,11 @@
-//! How a cell answers the pointer and the keyboard (07 §16.11, §16.12).
+//! How things answer the pointer and the keyboard (07 §16.11, §16.12).
 
-use std::time::Duration;
-
-use gpui_kit::base::{Transition, transition};
 use gpui_kit::{
-    App, Div, ElementId, Entity, FocusHandle, StatefulInteractiveElement, Styled as _, Window, div,
-    px, relative,
+    App, Div, ElementId, Entity, FocusHandle, Pixels, StatefulInteractiveElement, Styled as _,
+    Window, div, px,
 };
 
 use crate::tokens;
-
-const COVER_IN: Duration = Duration::from_millis(120);
-const COVER_STEPS: f32 = 6.;
 
 /// Whether the pointer rests on an element, remembered between frames.
 pub(super) struct Hover(Entity<bool>);
@@ -37,26 +31,6 @@ impl Hover {
     }
 }
 
-/// A layer that covers its cell from the left in a few steps while `on`, and leaves at once.
-pub(super) fn cover(id: &ElementId, on: bool, window: &mut Window, cx: &mut App) -> Div {
-    let policy = Transition::new(if on { COVER_IN } else { Duration::ZERO })
-        .ease(|progress| (progress * COVER_STEPS).ceil() / COVER_STEPS);
-    let share = transition(
-        (id.clone(), "cover"),
-        if on { 1.0_f32 } else { 0. },
-        policy,
-        window,
-        cx,
-    );
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left_0()
-        .w(relative(share))
-        .bg(tokens(cx).accent.fill)
-}
-
 /// The focus handle an element keeps between frames.
 pub(super) fn focus_of(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
     window
@@ -65,14 +39,22 @@ pub(super) fn focus_of(id: &ElementId, window: &mut Window, cx: &mut App) -> Foc
         .clone()
 }
 
-/// The frame of a focused cell. It lies inside the cell because its neighbours leave no room
-/// outside, and shows only when the person works with the keyboard.
-pub(super) fn focus_frame(focus: &FocusHandle, window: &Window, cx: &App) -> Option<Div> {
-    (focus.is_focused(window) && window.last_input_was_keyboard()).then(|| {
-        div()
-            .absolute()
-            .inset_0()
-            .border(px(2.))
-            .border_color(tokens(cx).line.focus)
-    })
+/// The ring round a focused element. It shows only when the person works with the keyboard.
+pub(super) fn focus_ring(
+    focus: &FocusHandle,
+    radius: Pixels,
+    window: &Window,
+    cx: &App,
+) -> Option<Div> {
+    (focus.is_focused(window) && window.last_input_was_keyboard()).then(|| ring(radius, cx))
+}
+
+/// The ring itself.
+pub(super) fn ring(radius: Pixels, cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(radius)
+        .border(px(2.))
+        .border_color(tokens(cx).line.focus)
 }

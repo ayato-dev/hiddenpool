@@ -1,11 +1,14 @@
 //! Programs people have agents in, and what each of them wants to be told. The ways of others
 //! change: when one does, its recipe is here.
 
-use gpui_kit::{App, SharedString};
+use gpui_kit::{AnyElement, App, IntoElement as _, Pixels, SharedString};
 use hp_domain::command::agents::AgentListOutput;
+use hp_ui::components::tile::Tile;
+use hp_ui::{Logo, LogoPicture};
 use serde_json::json;
 
 use crate::ui::i18n;
+use crate::ui::section::Section;
 
 const KEY_ENV: &str = crate::mcp::KEY_ENV;
 
@@ -48,6 +51,21 @@ impl Program {
             Self::Codex => "Codex".into(),
             Self::Other => i18n::text("agents.other", cx),
         }
+    }
+
+    /// The logo of the program; a robot for those nobody knows.
+    pub fn picture(self, size: Pixels) -> AnyElement {
+        let logo = match self {
+            Self::ClaudeCode | Self::ClaudeDesktop => Logo::Claude,
+            Self::Cursor => Logo::Cursor,
+            Self::VsCode => Logo::VsCode,
+            Self::Codex => Logo::OpenAi,
+            Self::Other => {
+                let (icon, tone) = Section::Agents.sign();
+                return Tile::new(icon, tone).size(size).into_any_element();
+            }
+        };
+        LogoPicture::new(logo, size).plate().into_any_element()
     }
 
     /// Agents are called after their program, unless the person has renamed them.

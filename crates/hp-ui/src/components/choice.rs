@@ -5,17 +5,20 @@ use std::rc::Rc;
 use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Axis, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, Axis, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 
 use super::Callback;
-use super::feedback::{Hover, focus_frame, focus_of};
+use super::feedback::{Hover, focus_of, focus_ring};
+use crate::motion::shade;
 use crate::{TextRole, TextStyled as _, metrics, tokens};
 
 /// One answer.
 pub struct Choice {
     label: SharedString,
+    note: Option<SharedString>,
     picture: Option<AnyElement>,
     chosen: bool,
     on_choose: Callback,
@@ -29,55 +32,64 @@ impl Choice {
     ) -> Self {
         Self {
             label: label.into(),
+            note: None,
             picture: None,
             chosen,
             on_choose: Rc::new(on_choose),
         }
     }
 
+    /// Makes a card of the answer. All answers of a question have a picture or none has.
     #[must_use]
     pub fn picture(mut self, picture: impl IntoElement) -> Self {
         self.picture = Some(picture.into_any_element());
         self
     }
 
-    fn render(self, id: ElementId, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    /// A few more words on the card, under the answer.
+    #[must_use]
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    fn render(self, id: ElementId, window: &mut Window, cx: &mut App) -> AnyElement {
         let t = tokens(cx);
         let hover = Hover::of(&id, window, cx);
         let focus = focus_of(&id, window, cx);
-        let frame = focus_frame(&focus, window, cx);
-        let chosen = self.chosen;
+        let (chosen, lit) = (self.chosen, hover.is_on(cx));
+        let is_card = self.picture.is_some();
+        let radius = if is_card {
+            metrics::RADIUS_ROW
+        } else {
+            px(12.)
+        };
+        let ring = focus_ring(&focus, radius, window, cx);
+        let ground = match (is_card, chosen, lit) {
+            (true, _, true) => t.bg.hover,
+            (true, ..) => t.bg.field,
+            (false, true, _) => t.bg.chosen,
+            (false, false, _) => t.bg.chosen.opacity(0.),
+        };
+        let ground = shade(&id, "ground", ground, window, cx);
+        // The frame of the chosen card grows out of the card itself.
+        let frame = t.accent.fill.opacity(if chosen { 1. } else { 0. });
+        let frame = shade(&id, "frame", frame, window, cx);
         let on_choose = self.on_choose;
         let selector = id.to_string();
+        let ink = if chosen || lit || is_card {
+            t.text.primary
+        } else {
+            t.text.tertiary
+        };
         let words = div()
             // How a test finds what to press; nothing outside the tests.
             .debug_selector(move || selector)
-            .flex()
-            .flex_1()
-            .items_center()
-            .justify_between()
-            .gap(px(14.))
-            .px(metrics::CELL_SMALL)
+            .text_role(TextRole::Body)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ink)
             .whitespace_nowrap()
-            .map(|this| {
-                if chosen {
-                    this.bg(t.bg.inverse)
-                        .text_role(TextRole::BodyStrong)
-                        .text_color(t.text.on_inverse)
-                } else {
-                    this.text_role(TextRole::Body)
-                        .text_color(t.text.primary)
-                        .when(hover.is_on(cx), |this| this.bg(t.bg.hover))
-                }
-            })
-            .child(self.label.clone())
-            // The mark keeps its place, so the words do not move when the answer changes.
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(12.))
-                    .when(chosen, |this| this.bg(t.accent.fill)),
-            );
+            .child(self.label.clone());
         let radio = Radio::new(id)
             .checked(chosen)
             .accessibility_label(self.label)
@@ -85,23 +97,38 @@ impl Choice {
             .on_change(move |_, _, window, cx| on_choose(window, cx))
             .relative()
             .flex()
-            .flex_col()
             .flex_1()
-            .border_l_1()
-            .border_color(t.line.cell)
-            .when_some(self.picture, |this, picture| {
-                this.min_w_0().child(
+            .rounded(radius)
+            .bg(ground);
+        let radio = match self.picture {
+            Some(picture) => radio
+                .min_w_0()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(16.))
+                .child(picture)
+                .child(div().child(words).children(self.note.map(|note| {
                     div()
-                        .h(px(104.))
-                        .overflow_hidden()
-                        .border_b_1()
-                        .border_color(t.line.cell)
-                        .child(picture),
-                )
-            })
-            .child(words)
-            .children(frame);
-        hover.track(radio)
+                        .text_role(TextRole::Small)
+                        .text_color(t.text.tertiary)
+                        .child(note)
+                })))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(radius)
+                        .border(px(3.))
+                        .border_color(frame),
+                ),
+            None => radio
+                .h_full()
+                .items_center()
+                .justify_center()
+                .px(px(16.))
+                .child(words),
+        };
+        hover.track(radio.children(ring)).into_any_element()
     }
 }
 
@@ -140,19 +167,31 @@ impl Choices {
 impl RenderOnce for Choices {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
+        let cards = self.answers.iter().any(|answer| answer.picture.is_some());
         let answers: Vec<AnyElement> = self
             .answers
             .into_iter()
             .enumerate()
             .map(|(ix, choice)| {
                 let id = ElementId::NamedInteger(id.clone(), ix as u64);
-                choice.render(id, window, cx).into_any_element()
+                choice.render(id, window, cx)
             })
             .collect();
         RadioGroup::new((ElementId::from(id), "group"))
             .axis(Axis::Horizontal)
             .aria_label(self.name)
             .flex()
+            .map(|this| {
+                if cards {
+                    this.gap(metrics::GAP)
+                } else {
+                    this.h(metrics::CONTROL)
+                        .p(px(4.))
+                        .gap(px(3.))
+                        .rounded(metrics::RADIUS_ROW)
+                        .bg(tokens(cx).bg.hover)
+                }
+            })
             .when(self.wide, |this| this.flex_1().min_w_0())
             .children(answers)
     }

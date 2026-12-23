@@ -6,7 +6,8 @@ mod tokens;
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Global};
 
-pub use tokens::{Accent, Labels, Lines, Signal, Surfaces, Texts, Tokens};
+pub(crate) use tokens::blend;
+pub use tokens::{Accent, Labels, Lines, Signal, Surfaces, Texts, Tokens, Tone};
 
 pub(crate) const UI_FONT: &str = "Onest";
 pub(crate) const MONO_FONT: &str = "Cascadia Mono";

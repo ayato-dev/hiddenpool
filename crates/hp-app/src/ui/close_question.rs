@@ -1,11 +1,11 @@
-//! The question at the first closing of the window (07 §8.2): two big cells with a beast that
-//! looks and a beast that sleeps. The answer is remembered; `Esc` keeps the window open.
+//! The question at the first closing of the window (07 §8.2): the program goes on next to the
+//! clock, or it ends. The answer is remembered; `Esc` keeps the window open.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div, px};
+use gpui_kit::{App, ParentElement as _, Styled as _, Window, div, px};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog;
-use hp_ui::{Beast, BeastPicture, metrics, tokens};
+use hp_ui::{Mark, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{Ui, i18n};
 
@@ -14,52 +14,48 @@ pub fn ask(window: &mut Window, cx: &mut App) {
         return;
     }
     window.open_dialog(cx, |dialog, _, cx| {
-        dialog::titled(dialog, i18n::text("closing.title", cx), metrics::DIALOG, cx).child(
-            div()
-                .flex()
-                .border_t_1()
-                .border_color(tokens(cx).line.cell)
-                .child(answer(true, cx))
-                .child(div().w(px(1.)).bg(tokens(cx).line.cell))
-                .child(answer(false, cx)),
-        )
+        let title = i18n::text("closing.title", cx);
+        dialog::titled(dialog, title, metrics::WINDOW, cx)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(metrics::WINDOW_SPACE)
+                    .child(Mark::new(px(80.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_role(TextRole::Body)
+                            .text_color(tokens(cx).text.secondary)
+                            .child(i18n::text("closing.about", cx)),
+                    ),
+            )
+            .child(
+                dialog::foot()
+                    .child(answer(false, cx))
+                    .child(answer(true, cx)),
+            )
     });
 }
 
-fn answer(keep_working: bool, cx: &App) -> impl IntoElement {
+fn answer(keep_working: bool, cx: &App) -> Action {
     let (id, look, key) = if keep_working {
         ("closing-keep", ActionLook::Main, "closing.keep")
     } else {
         ("closing-quit", ActionLook::Quiet, "closing.quit")
     };
-    div()
-        .flex_1()
-        .child(
-            div()
-                .flex()
-                .justify_center()
-                .py(px(28.))
-                .child(BeastPicture::new(
-                    Beast::MARK,
-                    metrics::BEAST_LARGE,
-                    keep_working,
-                )),
-        )
-        .child(div().h(metrics::PAGE_BAR).child(Action::new(
-            id,
-            i18n::text(key, cx),
-            look,
-            move |window, cx| {
-                let settings = Ui::global(cx).settings.clone();
-                settings.update(cx, |settings, cx| {
-                    settings.set_keep_working(Some(keep_working), cx);
-                });
-                window.close_dialog(cx);
-                if keep_working {
-                    window.remove_window();
-                } else {
-                    super::quit(cx);
-                }
-            },
-        )))
+    Action::new(id, i18n::text(key, cx), look, move |window, cx| {
+        let settings = Ui::global(cx).settings.clone();
+        settings.update(cx, |settings, cx| {
+            settings.set_keep_working(Some(keep_working), cx);
+        });
+        window.close_dialog(cx);
+        if keep_working {
+            window.remove_window();
+        } else {
+            super::quit(cx);
+        }
+    })
+    .wide()
 }

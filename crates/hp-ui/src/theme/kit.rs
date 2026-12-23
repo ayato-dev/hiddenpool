@@ -19,9 +19,9 @@ pub(super) fn project(t: &Tokens, theme: &mut Theme) {
     theme.mono_font_family = MONO_FONT.into();
     theme.font_size = px(15.);
     theme.mono_font_size = px(14.);
-    theme.radius = px(0.);
-    theme.radius_lg = px(0.);
-    theme.shadow = false;
+    theme.radius = px(12.);
+    theme.radius_lg = metrics::RADIUS_WINDOW;
+    theme.shadow = true;
     theme.focus_ring = true;
 
     let toasts = &mut theme.notification;
@@ -32,39 +32,41 @@ pub(super) fn project(t: &Tokens, theme: &mut Theme) {
     toasts.margins.bottom = px(24.);
 
     let c = &mut theme.colors;
-    c.background = t.bg.page;
+    c.background = t.bg.island;
     c.foreground = t.text.primary;
-    c.border = t.line.cell;
-    c.input = t.line.control;
+    // Blocks differ by their tone, so nothing has an outline.
+    c.border = Hsla::transparent_black();
+    c.window_border = Hsla::transparent_black();
+    c.input = Hsla::transparent_black();
     c.ring = t.line.focus;
     c.caret = t.text.primary;
-    c.selection = t.accent.fill.opacity(0.45);
-    c.muted = t.bg.hover;
+    c.selection = t.line.focus.opacity(0.28);
+    c.muted = t.bg.field;
     c.muted_foreground = t.text.tertiary;
 
     c.primary = t.accent.fill;
-    c.primary_hover = t.accent.fill;
-    c.primary_active = t.accent.pressed;
+    c.primary_hover = t.accent.hover;
+    c.primary_active = t.accent.hover;
     c.primary_foreground = t.accent.on;
-    c.secondary = t.bg.cell;
+    c.secondary = t.bg.field;
     c.secondary_hover = t.bg.hover;
     c.secondary_active = t.bg.pressed;
     c.secondary_foreground = t.text.primary;
-    c.accent = t.accent.fill;
-    c.accent_foreground = t.accent.on;
+    // What the pointer or the keyboard is on in a menu.
+    c.accent = t.bg.hover;
+    c.accent_foreground = t.text.primary;
     c.danger = t.signal.fg;
-    c.danger_foreground = t.bg.page;
+    c.danger_foreground = t.bg.island;
 
-    c.popover = t.bg.cell;
+    c.popover = t.bg.pop();
     c.popover_foreground = t.text.primary;
     c.overlay = t.bg.scrim;
-    c.window_border = t.line.cell;
 
-    c.list = t.bg.cell;
+    c.list = t.bg.island;
     c.list_hover = t.bg.hover;
-    c.list_active = t.accent.fill;
+    c.list_active = t.bg.hover;
     c.list_active_border = Hsla::transparent_black();
 
-    c.scrollbar_thumb = t.line.control.opacity(0.5);
+    c.scrollbar_thumb = t.line.control.opacity(0.45);
     c.scrollbar_thumb_hover = t.line.control;
 }

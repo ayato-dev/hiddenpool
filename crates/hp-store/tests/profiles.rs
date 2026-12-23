@@ -10,7 +10,8 @@ use hp_domain::identity::{
     Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, WebRtc,
 };
 use hp_domain::profile::{
-    EngineId, GroupName, LabelColor, Note, ProfileCard, ProfileKind, ProfileName, StageName, Tag,
+    EngineId, GroupName, LabelColor, Note, Picture, ProfileCard, ProfileKind, ProfileName, Shape,
+    StageName, Tag,
 };
 use hp_domain::{ErrorCode, GroupId, HasErrorCode as _, ProfileId, SystemClock};
 use hp_store::{Store, StoreError};
@@ -35,6 +36,7 @@ fn request(name: &str, count: u32) -> ProfileCreate {
         pinned: false,
         tags: Vec::new(),
         note: Note::default(),
+        picture: None,
         kind: ProfileKind::Persistent,
         launch_mode: hp_domain::profile::LaunchMode::Normal,
         launch: hp_domain::profile::LaunchOptions::default(),
@@ -217,6 +219,33 @@ async fn an_update_changes_only_what_it_names() {
     .await
     .unwrap_err();
     assert_eq!(refused.reason(), Some("too_many_tags"));
+}
+
+#[tokio::test]
+async fn a_picture_is_chosen_changed_and_taken_back() {
+    let (_dir, store) = new_store().await;
+    let picture = |shape, color| Some(Picture { shape, color });
+    let request = ProfileCreate {
+        picture: picture(Shape::Mail, LabelColor::Blue),
+        ..request("A", 1)
+    };
+    let made = create(&store, request).await.remove(0);
+    assert_eq!(made, store.profiles().get(made.id).await.unwrap());
+    for chosen in [picture(Shape::Hare, LabelColor::Red), None] {
+        let update = ProfileUpdate {
+            profile_id: made.id,
+            patch: ProfilePatch {
+                picture: Some(chosen),
+                ..ProfilePatch::default()
+            },
+        };
+        assert_eq!(
+            store.profiles().update(update).await.unwrap().picture,
+            chosen
+        );
+        let read = store.profiles().get(made.id).await.unwrap();
+        assert_eq!(read.picture, chosen);
+    }
 }
 
 #[tokio::test]

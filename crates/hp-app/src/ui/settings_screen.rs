@@ -1,25 +1,25 @@
-//! The settings (07 §8): sections in a column on the left, rows from edge to edge on the
-//! right. Every change applies at once.
+//! The settings (07 §8): tabs, and rows with the sign of what they are about. Every change
+//! applies at once.
 
 use std::path::Path;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div,
+    Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::command::app::{AppAutostartGet, AppAutostartSet, AutostartView};
 use hp_domain::command::system::{FolderKind, FolderUsage, StorageUsage};
 use hp_domain::command::{Command, Request};
 use hp_domain::error::CommandError;
 use hp_domain::settings::LogLevel;
-use hp_ui::components::cell_list::{CellList, ListItem, ListLook};
+use hp_ui::components::places::{Place, Places, PlacesLook};
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::setting_row::{Note, SettingRow};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 
+use super::page_head::page_head;
 use super::section::Section;
 use super::settings_controls::{
     bin_days, button, change, closings, direct_policies, download_route, folder_row, languages,
@@ -278,11 +278,11 @@ impl SettingsScreen {
         let title = i18n::text(row.title_key(), cx);
         Some(match row {
             Row::Theme => theme_row(title, problem(Setting::Theme, cx), cx),
-            Row::Language => SettingRow::new(Icon::Language, title.clone())
+            Row::Language => SettingRow::new(Icon::Language, Tone::Sky, title.clone())
                 .note(problem(Setting::Language, cx))
                 .child(languages(title, cx))
                 .into_any_element(),
-            Row::Sounds => SettingRow::new(Icon::Sound, title.clone())
+            Row::Sounds => SettingRow::new(Icon::Sound, Tone::Rose, title.clone())
                 .note(problem(Setting::Sounds, cx))
                 .child(switch(
                     "sounds",
@@ -300,12 +300,12 @@ impl SettingsScreen {
             Row::Closing => {
                 let no_tray = (!tray::is_there(cx))
                     .then(|| Note::Problem(i18n::text("settings.closing.no_tray", cx)));
-                SettingRow::new(Icon::Door, title.clone())
+                SettingRow::new(Icon::Door, Tone::Peach, title.clone())
                     .note(problem(Setting::Closing, cx).or(no_tray))
                     .child(closings(title, cx))
                     .into_any_element()
             }
-            Row::Shortcuts => SettingRow::new(Icon::Keyboard, title)
+            Row::Shortcuts => SettingRow::new(Icon::Keyboard, Tone::Lilac, title)
                 .child(button(
                     "shortcuts",
                     "settings.shortcuts.show",
@@ -313,7 +313,7 @@ impl SettingsScreen {
                     shortcuts::show,
                 ))
                 .into_any_element(),
-            Row::Direct => SettingRow::new(Icon::Door, title.clone())
+            Row::Direct => SettingRow::new(Icon::Door, Tone::Lilac, title.clone())
                 .note(problem(Setting::Direct, cx))
                 .child(direct_policies(title, cx))
                 .into_any_element(),
@@ -321,7 +321,7 @@ impl SettingsScreen {
                 let is_proxied = SettingsStore::db(cx).network_app_route.is_some();
                 let hint =
                     is_proxied.then(|| Note::Plain(i18n::text("settings.downloads.hint", cx)));
-                SettingRow::new(Icon::Download, title)
+                SettingRow::new(Icon::Download, Tone::Sky, title)
                     .note(problem(Setting::Downloads, cx).or(hint))
                     .child(download_route(cx))
                     .into_any_element()
@@ -329,7 +329,7 @@ impl SettingsScreen {
             Row::Places => places_row(title, cx),
             Row::Copies => {
                 let hint = Note::Plain(i18n::text("settings.copies.hint", cx));
-                SettingRow::new(Icon::Copy, title.clone())
+                SettingRow::new(Icon::Copy, Tone::Teal, title.clone())
                     .note(problem(Setting::Copies, cx).or(Some(hint)))
                     .child(switch(
                         "daily-copies",
@@ -339,7 +339,7 @@ impl SettingsScreen {
                     ))
                     .into_any_element()
             }
-            Row::Restore => SettingRow::new(Icon::Undo, title)
+            Row::Restore => SettingRow::new(Icon::Undo, Tone::Lilac, title)
                 .child(button(
                     "restore-copy",
                     "settings.restore.choose",
@@ -347,7 +347,7 @@ impl SettingsScreen {
                     copies::choose,
                 ))
                 .into_any_element(),
-            Row::Bin => SettingRow::new(Icon::Bin, title.clone())
+            Row::Bin => SettingRow::new(Icon::Bin, Tone::Rose, title.clone())
                 .note(problem(Setting::Bin, cx))
                 .child(bin_days(title, cx))
                 .into_any_element(),
@@ -355,7 +355,7 @@ impl SettingsScreen {
             Row::VerboseLog => {
                 let hint = Note::Plain(i18n::text("settings.verbose_log.hint", cx));
                 let level = SettingsStore::read(cx).log.level;
-                SettingRow::new(Icon::Journal, title.clone())
+                SettingRow::new(Icon::Journal, Tone::Sand, title.clone())
                     .note(problem(Setting::VerboseLog, cx).or(Some(hint)))
                     .child(switch(
                         "verbose-log",
@@ -366,7 +366,7 @@ impl SettingsScreen {
                     .into_any_element()
             }
             Row::Logs => folder_row(title, &Ui::global(cx).env.roots.logs(), None, cx),
-            Row::Report => SettingRow::new(Icon::Copy, title)
+            Row::Report => SettingRow::new(Icon::Copy, Tone::Sky, title)
                 .child(button(
                     "copy-report",
                     "settings.report.copy",
@@ -379,7 +379,7 @@ impl SettingsScreen {
                 if !updates::is_possible(cx) {
                     return None;
                 }
-                SettingRow::new(Icon::Up, title.clone())
+                SettingRow::new(Icon::Up, Tone::Mint, title.clone())
                     .note(problem(Setting::Updates, cx))
                     .child(switch(
                         "update-checks",
@@ -390,14 +390,14 @@ impl SettingsScreen {
                     .into_any_element()
             }
             Row::License => license_row(title, cx),
-            Row::Programs => SettingRow::new(Icon::Download, title)
+            Row::Programs => SettingRow::new(Icon::Download, Tone::Sky, title)
                 .note(Some(Note::Data(
                     "AliasMode (GPL-3.0), Camoucat (MPL-2.0), Xray (MPL-2.0), Tor (BSD-3-Clause), \
                      lyrebird (BSD-2-Clause)"
                         .into(),
                 )))
                 .into_any_element(),
-            Row::Data => SettingRow::new(Icon::Globe, title)
+            Row::Data => SettingRow::new(Icon::Globe, Tone::Mint, title)
                 .note(Some(Note::Data(
                     "IP Geolocation by DB-IP (CC BY 4.0), © OpenStreetMap contributors (ODbL)"
                         .into(),
@@ -415,7 +415,7 @@ impl SettingsScreen {
             .map(|error| Note::Problem(window::explain(error, cx)));
         let this = cx.entity();
         Some(
-            SettingRow::new(Icon::Windows, title.clone())
+            SettingRow::new(Icon::Windows, Tone::Sky, title.clone())
                 .note(refusal)
                 .child(switch("autostart", title, view.enabled, move |on, cx| {
                     this.update(cx, |_, cx| {
@@ -428,12 +428,16 @@ impl SettingsScreen {
 
     fn folder_rows(&self, cx: &App) -> AnyElement {
         let Some(folders) = &self.folders else {
-            return SettingRow::new(Icon::Folder, i18n::text("settings.folder.data", cx))
-                .note(Some(Note::Plain(i18n::text(
-                    "settings.folder.counting",
-                    cx,
-                ))))
-                .into_any_element();
+            return SettingRow::new(
+                Icon::Folder,
+                Tone::Peach,
+                i18n::text("settings.folder.data", cx),
+            )
+            .note(Some(Note::Plain(i18n::text(
+                "settings.folder.counting",
+                cx,
+            ))))
+            .into_any_element();
         };
         let rows = folders.iter().map(|folder| {
             let title = match folder.kind {
@@ -463,64 +467,55 @@ impl Render for SettingsScreen {
             .collect();
         let nothing = searching && rows.is_empty();
         let search = self.search.clone();
-        let parts = CellList::new(
+        let parts = Places::new(
             "settings-parts",
             i18n::text("settings.sections", cx),
-            ListLook::Column,
+            PlacesLook::Tabs,
             &self.list,
             move |ix, window, cx| {
                 show_part(Part::ALL[ix], cx);
                 search.update(cx, |search, cx| search.set_value("", window, cx));
             },
         )
-        .items(Part::ALL.iter().map(|part| ListItem {
+        .items(Part::ALL.iter().map(|part| Place {
             label: i18n::text(part.name_key(), cx),
-            ..ListItem::default()
+            ..Place::default()
         }))
         .current((!searching).then(|| part_index(*Ui::global(cx).settings_part.read(cx))));
+        let name = i18n::text("settings.search", cx);
+        let search = div()
+            .flex()
+            .flex_none()
+            .w(px(250.))
+            .child(SearchField::new(&self.search, name));
+        let content = if nothing {
+            div()
+                .p(px(18.))
+                .text_role(TextRole::Heading)
+                .child(i18n::text("settings.nothing_found", cx))
+        } else {
+            div().children(rows)
+        };
+        let about = Some(i18n::text("settings.about_page", cx));
         div()
             .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .flex_none()
-                    .w(metrics::SIDE_LIST)
-                    .border_r_1()
-                    .border_color(t.line.cell)
-                    .child(
-                        div()
-                            .h(metrics::PAGE_BAR)
-                            .border_b_1()
-                            .border_color(t.line.cell)
-                            .child(SearchField::new(
-                                &self.search,
-                                i18n::text("settings.search", cx),
-                            )),
-                    )
-                    .child(parts),
-            )
+            .gap(metrics::GAP)
+            .child(page_head(Section::Settings, about, cx).child(search))
+            .child(div().flex().flex_none().child(parts))
             .child(
                 div()
                     .id("settings-rows")
                     .flex_1()
-                    .min_w_0()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .child(
-                        div()
-                            .max_w(metrics::SETTINGS_WIDTH)
-                            .min_h_full()
-                            .border_r_1()
-                            .border_color(t.line.cell)
-                            .children(rows)
-                            .when(nothing, |this| {
-                                this.child(
-                                    div()
-                                        .p(metrics::CELL)
-                                        .text_role(TextRole::Panel)
-                                        .child(i18n::text("settings.nothing_found", cx)),
-                                )
-                            }),
+                        content
+                            .p(metrics::ISLAND_SPACE)
+                            .rounded(metrics::RADIUS_ISLAND)
+                            .bg(t.bg.island),
                     ),
             )
     }
@@ -538,7 +533,7 @@ fn license_row(title: SharedString, cx: &App) -> AnyElement {
             cx.open_with_system(&file);
         })
     });
-    SettingRow::new(Icon::License, title)
+    SettingRow::new(Icon::License, Tone::Peach, title)
         .note(Some(Note::Data("MIT OR Apache-2.0".into())))
         .children(others)
         .into_any_element()

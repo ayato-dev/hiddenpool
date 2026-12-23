@@ -4,7 +4,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{GroupName, LaunchMode, LaunchOptions, Note, ProfileName, StageName, Tag};
+use super::{GroupName, LaunchMode, LaunchOptions, Note, Picture, ProfileName, StageName, Tag};
 use crate::extension::Chosen;
 use crate::id::{GroupId, ProfileId, RouteId, StageId};
 
@@ -147,6 +147,8 @@ pub struct ProfileCard {
     /// In the order of the alphabet, at most [`MAX_TAGS`].
     pub tags: Vec<Tag>,
     pub note: Note,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
     pub engine: EngineId,
     pub engine_version: String,
     pub route_id: RouteId,
@@ -213,6 +215,7 @@ impl ProfileCard {
             pinned: false,
             tags: Vec::new(),
             note: Note::default(),
+            picture: None,
             engine: EngineId::ALIASMODE,
             engine_version: String::new(),
             route_id: RouteId::DIRECT,

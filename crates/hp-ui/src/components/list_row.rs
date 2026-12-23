@@ -1,9 +1,8 @@
-//! A row of a list from edge to edge (07 §3.6): a picture, a name with a line below it, a few
-//! cells and, at the end, the one thing people do with it most.
+//! A row of a list (07 §3.6): a picture, a name with a line below it, a few values and, at the
+//! end, the one thing people do with it most.
 
 use std::rc::Rc;
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement,
     RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
@@ -12,8 +11,9 @@ use gpui_kit::{
 
 use super::Callback;
 use super::check::CheckBox;
-use super::feedback::{Hover, cover};
-use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use super::feedback::{Hover, ring};
+use crate::motion::shade;
+use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -27,7 +27,7 @@ pub struct RowState {
     pub checked: bool,
     /// Something in the list is checked, so every row shows its box.
     pub choosing: bool,
-    /// The panel beside the list is about this row.
+    /// The open window is about this row.
     pub open: bool,
     /// The keyboard is here.
     pub under_cursor: bool,
@@ -114,7 +114,7 @@ impl ListRow {
         self
     }
 
-    /// The cell at the end. It lights up as soon as the pointer is over the row.
+    /// The button at the end. It lights up as soon as the pointer is over the row.
     #[must_use]
     pub fn end(
         mut self,
@@ -149,7 +149,7 @@ impl ListRow {
             .w(if self.dense {
                 metrics::ROW_HEAD_DENSE
             } else {
-                px(76.)
+                metrics::ROW_HEAD
             })
             .items_center()
             .justify_center()
@@ -169,42 +169,43 @@ impl ListRow {
 
     fn tail(end: End, id: &ElementId, lit: bool, window: &mut Window, cx: &mut App) -> AnyElement {
         let t = tokens(cx);
-        let layer = cover(id, lit, window, cx);
+        let (ground, ink) = if lit {
+            (t.accent.fill, t.accent.on)
+        } else {
+            (t.bg.field, t.text.primary)
+        };
+        let ground = shade(id, "ground", ground, window, cx);
+        let ink = shade(id, "ink", ink, window, cx);
         let run = end.run;
         div()
             .id(id.clone())
             .role(Role::Button)
             .aria_label(end.label.clone())
-            .relative()
+            .flex()
             .flex_none()
-            .h_full()
-            .w(metrics::ROW_ACTION)
-            .border_l_1()
-            .border_color(t.line.cell)
+            .h(metrics::CONTROL_SMALL)
+            .w(metrics::ROW_ACTION - px(12.))
+            .mr(px(12.))
+            .items_center()
+            .justify_center()
+            .gap(px(9.))
+            .rounded(px(12.))
+            .bg(ground)
+            .whitespace_nowrap()
+            .text_role(TextRole::BodyStrong)
+            .text_color(ink)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 run(window, cx);
             })
-            .child(layer)
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(10.))
-                    .whitespace_nowrap()
-                    .text_role(TextRole::BodyStrong)
-                    .text_color(if lit { t.accent.on } else { t.text.primary })
-                    .child(PixelIcon::new(end.icon, metrics::ICON_SMALL))
-                    .child(end.label),
-            )
+            .active(|style| style.opacity(0.75))
+            .child(Glyph::new(end.icon, metrics::ICON_SMALL))
+            .child(end.label)
             .into_any_element()
     }
 }
 
-/// Children are the cells between the name and the end.
+/// Children are the values between the name and the end.
 impl ParentElement for ListRow {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.cells.extend(elements);
@@ -239,6 +240,13 @@ impl RenderOnce for ListRow {
             (true, false) => (None, None),
             (false, _) => (None, Some(detail.mt(px(2.)))),
         };
+        let ground = if over || state.open || state.checked {
+            t.bg.field
+        } else {
+            t.bg.field.opacity(0.)
+        };
+        let ground = shade(&id, "ground", ground, window, cx);
+        let ring = state.under_cursor.then(|| ring(metrics::RADIUS_ROW, cx));
         let on_click = self.on_click;
         let row = div()
             .id(id)
@@ -254,17 +262,15 @@ impl RenderOnce for ListRow {
                 metrics::ROW
             })
             .items_center()
-            .border_b_1()
-            .border_color(t.line.cell)
-            .when(over || state.open || state.checked, |this| {
-                this.bg(t.bg.hover)
-            })
+            .rounded(metrics::RADIUS_ROW)
+            .bg(ground)
             .on_click(move |event, window, cx| on_click(event, window, cx))
             .child(head)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .pr(px(16.))
                     .child(
                         div()
                             .flex()
@@ -280,15 +286,7 @@ impl RenderOnce for ListRow {
             )
             .children(self.cells)
             .children(tail)
-            .when(state.under_cursor, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border(px(2.))
-                        .border_color(t.line.focus),
-                )
-            });
+            .children(ring);
         hover.track(row)
     }
 }

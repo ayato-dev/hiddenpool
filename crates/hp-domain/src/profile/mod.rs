@@ -5,6 +5,7 @@ mod card;
 mod launch;
 mod names;
 mod numbering;
+mod picture;
 
 pub use card::{
     EngineId, EngineIdError, Group, LabelColor, MAX_STAGES, MAX_TAGS, ProfileCard, ProfileKind,
@@ -16,3 +17,4 @@ pub use launch::{
 };
 pub use names::{AgentName, GroupName, Note, ProfileName, RouteName, StageName, Tag};
 pub use numbering::numbered_names;
+pub use picture::{Picture, Shape};

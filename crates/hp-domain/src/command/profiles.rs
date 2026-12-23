@@ -7,7 +7,7 @@ use super::{CommandMeta, Request};
 use crate::extension::Chosen;
 use crate::id::{GroupId, ProfileId, RouteId, StageId};
 use crate::profile::{
-    EngineId, Group, GroupName, LabelColor, LaunchMode, LaunchOptions, Note, ProfileCard,
+    EngineId, Group, GroupName, LabelColor, LaunchMode, LaunchOptions, Note, Picture, ProfileCard,
     ProfileKind, ProfileName, Stage, StageName, Tag,
 };
 
@@ -90,6 +90,9 @@ pub struct ProfileCreate {
     pub tags: Vec<Tag>,
     #[serde(default)]
     pub note: Note,
+    /// Without it the program draws a beast from the id.
+    #[serde(default)]
+    pub picture: Option<Picture>,
     #[serde(default)]
     pub kind: ProfileKind,
     #[serde(default)]
@@ -133,6 +136,9 @@ pub struct ProfilePatch {
     pub tags: Option<Vec<Tag>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<Note>,
+    /// `null`: the beast the program draws from the id.
+    #[serde(deserialize_with = "given", skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Option<Picture>>,
     /// Only from disposable to persistent (04 §10.5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<ProfileKind>,
@@ -146,7 +152,7 @@ pub struct ProfilePatch {
     pub route_id: Option<RouteId>,
 }
 
-/// Changes one profile: its name, group, stage, tags, note, proxy and how it opens. An open profile
+/// Changes one profile: its name, picture, group, stage, tags, note, proxy and how it opens. An open profile
 /// gets some of it at its next start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileUpdate {

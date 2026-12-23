@@ -1,16 +1,17 @@
-//! The panel that adds proxies: whatever a provider has given is pasted here, one proxy a
+//! The window that adds proxies: whatever a provider has given is pasted here, one proxy a
 //! line (07 §4.5). It lives as long as the page, so what was pasted is still there when the
-//! panel opens again.
+//! window opens again.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task,
+    Window, div, px,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteCreate, RouteImport};
@@ -20,13 +21,15 @@ use hp_domain::profile::RouteName;
 use hp_domain::route::tor::Tor;
 use hp_domain::route::{ConfProblem, Password, Protocol, Way, is_conf};
 use hp_domain::subscription::address_of;
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormRow, TextArea};
-use hp_ui::components::menu::MenuCell;
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::menu::MenuButton;
+use hp_ui::{Icon, metrics};
 
 use super::{entries, words};
+use crate::ui::card;
 use crate::ui::core_link::send;
 use crate::ui::profiles::chosen;
 use crate::ui::{Ui, i18n, window};
@@ -54,7 +57,7 @@ fn read_text(path: &Path) -> Option<String> {
     fits.then(|| String::from_utf8(bytes).ok()).flatten()
 }
 
-/// What has come of the panel.
+/// What has come of the window.
 pub enum Added {
     Proxies(Vec<RouteId>),
     Subscription,
@@ -63,6 +66,7 @@ pub enum Added {
 }
 
 pub struct Add {
+    close: Callback,
     text: Entity<TextareaState>,
     /// The kind of the lines that do not name one.
     protocol: Protocol,
@@ -78,7 +82,7 @@ pub struct Add {
 impl EventEmitter<Added> for Add {}
 
 impl Add {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(close: Callback, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(8, 16)
@@ -90,6 +94,7 @@ impl Add {
                     this.read_soon(cx);
                 }
             })],
+            close,
             text,
             protocol: Protocol::Unknown,
             unclear: None,
@@ -100,7 +105,7 @@ impl Add {
         }
     }
 
-    /// Call when the panel is shown.
+    /// Call when the window is shown.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.text.update(cx, |text, cx| text.focus(window, cx));
     }
@@ -346,7 +351,7 @@ impl Add {
             },
         );
         let title = i18n::text_with("proxies.kind_is", "name", &name, cx);
-        MenuCell::new("new-proxy-kind", title, chosen(name, None), entries)
+        MenuButton::new("new-proxy-kind", title, chosen(name, None), entries)
     }
 
     /// `1.1.1.1:80:2.2.2.2:90` may be read in two ways, and only the person knows in which.
@@ -375,30 +380,13 @@ impl Add {
         let choices = Choices::new("unclear-lines", name.clone(), answers).wide();
         Some(
             div()
-                .child(self.line(name, false, cx))
-                .child(
-                    div()
-                        .flex()
-                        .h(metrics::FORM_ROW)
-                        .border_b_1()
-                        .border_color(tokens(cx).line.cell)
-                        .child(choices),
-                )
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(card::words(name, cx))
+                .child(div().flex().child(choices))
                 .into_any_element(),
         )
-    }
-
-    #[allow(clippy::unused_self, reason = "one of the lines of this panel")]
-    fn line(&self, text: SharedString, wrong: bool, cx: &App) -> impl IntoElement + use<> {
-        let t = tokens(cx);
-        div()
-            .px(metrics::CELL)
-            .py(px(12.))
-            .border_b_1()
-            .border_color(t.line.cell)
-            .text_role(TextRole::Body)
-            .text_color(if wrong { t.signal.fg } else { t.text.secondary })
-            .child(text)
     }
 
     /// What will not be added, and why.
@@ -412,13 +400,13 @@ impl Add {
         });
         if known > 0 {
             let text = i18n::text_counted("proxies.already_here", known, cx);
-            lines.push(self.line(text, false, cx).into_any_element());
+            lines.push(card::words(text, cx).into_any_element());
         }
         let file = self.lines.iter().find_map(|line| match &line.result {
             LineResult::BadFile(problem) => Some(words::file_problem(problem, cx)),
             _ => None,
         });
-        lines.extend(file.map(|text| self.line(text, true, cx).into_any_element()));
+        lines.extend(file.map(|text| card::trouble(text, cx).into_any_element()));
         let bad = self.lines.iter().filter_map(|line| match &line.result {
             LineResult::Bad(problem) => Some((line.line, problem)),
             _ => None,
@@ -427,13 +415,13 @@ impl Add {
         for (number, problem) in bad.iter().take(SHOWN_PROBLEMS) {
             let (number, problem) = (number.to_string(), words::line_problem(problem, cx));
             let values = [("number", &*number), ("problem", &*problem)];
-            let text = i18n::locale(cx).fill("proxies.line.at", &values).into();
-            lines.push(self.line(text, true, cx).into_any_element());
+            let text = i18n::locale(cx).fill("proxies.line.at", &values);
+            lines.push(card::trouble(text, cx).into_any_element());
         }
         if bad.len() > SHOWN_PROBLEMS {
             let more = bad.len() - SHOWN_PROBLEMS;
             let text = i18n::text_counted("proxies.line.more", more, cx);
-            lines.push(self.line(text, true, cx).into_any_element());
+            lines.push(card::trouble(text, cx).into_any_element());
         }
         lines
     }
@@ -441,7 +429,6 @@ impl Add {
 
 impl Render for Add {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let this = cx.entity();
         let count = self.new_ones();
         let subscription = self.subscription(cx);
@@ -480,45 +467,41 @@ impl Render for Add {
         )
         .icon(Icon::Plus);
         let about = subscription.map(|url| {
-            let mut told = vec![self.line(i18n::text("proxies.subs.is", cx), false, cx)];
+            let mut told = vec![card::note(i18n::text("proxies.subs.is", cx), cx)];
             if url.scheme() == "http" {
-                told.push(self.line(i18n::text("proxies.subs.open", cx), true, cx));
+                told.push(card::alert(i18n::text("proxies.subs.open", cx), cx));
             }
-            div().children(told)
+            div().flex().flex_col().gap(px(8.)).children(told)
+        });
+        let paste = i18n::text("proxies.paste", cx);
+        let add = Action::new("add-pasted", press, look, move |window, cx| {
+            this.update(cx, |this, cx| this.add(window, cx));
         });
         div()
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .child(card::head(
+                card::title(i18n::text("proxies.new", cx)),
+                Rc::clone(&self.close),
+                cx,
+            ))
             .child(
-                div()
-                    .id("new-proxies-fields")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
+                card::body("new-proxies-fields")
                     .child(
-                        div()
-                            .px(metrics::CELL)
-                            .py(px(20.))
-                            .border_b_1()
-                            .border_color(t.line.cell)
-                            .text_role(TextRole::Panel)
-                            .child(i18n::text("proxies.new", cx)),
-                    )
-                    .child(
-                        FormRow::new(i18n::text("proxies.paste", cx))
+                        FormRow::new(paste.clone())
                             .stacked()
                             .problem(self.problem.clone())
-                            .child(TextArea::new(&self.text, i18n::text("proxies.paste", cx))),
+                            .child(TextArea::new(&self.text, paste)),
                     )
                     .child(
                         div()
-                            .h(metrics::FORM_ROW)
-                            .border_b_1()
-                            .border_color(t.line.cell)
                             .flex()
-                            .child(files)
-                            .child(div().border_l_1().border_color(t.line.cell).child(tor)),
+                            .flex_none()
+                            .gap(metrics::GAP)
+                            .child(files.wide())
+                            .child(tor.wide()),
                     )
                     .children(about)
                     .children((!is_subscription).then(|| {
@@ -527,15 +510,6 @@ impl Render for Add {
                     .children(question)
                     .children(self.left_out(cx)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .h(metrics::PAGE_BAR)
-                    .border_t_1()
-                    .border_color(t.line.cell)
-                    .child(Action::new("add-pasted", press, look, move |window, cx| {
-                        this.update(cx, |this, cx| this.add(window, cx));
-                    })),
-            )
+            .child(card::foot().child(add.wide()))
     }
 }

@@ -1,21 +1,18 @@
-//! A square switch (07 §16.9). Its slider jumps in steps, like everything drawn in pixels.
+//! A switch (07 §16.9). Its slider travels, so one sees what has changed.
 
-use std::time::Duration;
-
-use gpui_kit::base::{Switch as BaseSwitch, Transition, transition};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::base::Switch as BaseSwitch;
 use gpui_kit::{
     App, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
     div, px,
 };
 
-use super::feedback::{focus_frame, focus_of};
+use super::feedback::{focus_of, focus_ring};
+use crate::motion::{shade, travel};
 use crate::tokens;
 
-const JUMP: Duration = Duration::from_millis(90);
-const STEPS: f32 = 3.;
-/// How far the slider travels: the track without the slider and the space around it.
-const TRAVEL: f32 = 46. - 16. - 8.;
+const WIDTH: f32 = 50.;
+const SLIDER: f32 = 22.;
+const SPACE: f32 = 4.;
 
 type OnChange = Box<dyn Fn(bool, &mut Window, &mut App)>;
 
@@ -49,14 +46,14 @@ impl RenderOnce for Switch {
         let t = tokens(cx);
         let on = self.on;
         let focus = focus_of(&self.id, window, cx);
-        let at = transition(
-            (self.id.clone(), "slider"),
-            if on { TRAVEL } else { 0. },
-            Transition::new(JUMP).ease(|progress| (progress * STEPS).ceil() / STEPS),
-            window,
-            cx,
-        );
-        let frame = focus_frame(&focus, window, cx).map(|frame| frame.inset(px(-4.)));
+        let end = if on { WIDTH - SLIDER - 2. * SPACE } else { 0. };
+        let at = travel(&self.id, "slider", end, window, cx);
+        let track = if on { t.accent.fill } else { t.bg.pressed };
+        let track = shade(&self.id, "track", track, window, cx);
+        let slider = if on { t.accent.on } else { t.line.control };
+        let slider = shade(&self.id, "knob", slider, window, cx);
+        let radius = px(SLIDER / 2. + SPACE);
+        let ring = focus_ring(&focus, radius + px(4.), window, cx).map(|ring| ring.inset(px(-4.)));
         let on_change = self.on_change;
         BaseSwitch::new(self.id)
             .checked(on)
@@ -65,23 +62,19 @@ impl RenderOnce for Switch {
             .on_change(move |next, _, window, cx| on_change(next, window, cx))
             .relative()
             .flex_none()
-            .w(px(46.))
-            .h(px(24.))
-            .map(|this| {
-                if on {
-                    this.bg(t.bg.inverse)
-                } else {
-                    this.border(px(2.)).border_color(t.line.control)
-                }
-            })
+            .w(px(WIDTH))
+            .h(px(SLIDER + 2. * SPACE))
+            .rounded(radius)
+            .bg(track)
             .child(
                 div()
                     .absolute()
-                    .top(px(if on { 4. } else { 2. }))
-                    .left(px(if on { 4. } else { 2. } + at))
-                    .size(px(16.))
-                    .bg(if on { t.accent.fill } else { t.line.control }),
+                    .top(px(SPACE))
+                    .left(px(SPACE + at))
+                    .size(px(SLIDER))
+                    .rounded(px(SLIDER / 2.))
+                    .bg(slider),
             )
-            .children(frame)
+            .children(ring)
     }
 }

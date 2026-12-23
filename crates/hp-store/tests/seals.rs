@@ -53,7 +53,8 @@ async fn open(folder: &Path) -> Store {
 
 async fn create(store: &Store) -> ProfileCard {
     let new = json!({ "name": "Shop", "count": 1, "engine": "aliasmode",
-        "note": "secret-note", "tags": ["secret-tag"], "pinned": true });
+        "note": "secret-note", "tags": ["secret-tag"], "pinned": true,
+        "picture": { "shape": "megaphone", "color": "red" } });
     let new: ProfileCreate = serde_json::from_value(new).unwrap();
     let version = "159.0".to_owned();
     let made = store.profiles();
@@ -109,7 +110,10 @@ async fn nothing_but_the_name_is_left_in_the_open() {
     let store = open(dir.path()).await;
     let card = create(&store).await;
     let zone = |text: &[u8]| text.windows(11).any(|part| part == b"Secret/Zone");
-    let words = |text: &[u8]| text.windows(10).any(|part| part == b"secret-not");
+    let words = |text: &[u8]| {
+        let is_told = |part: &[u8]| part == b"secret-not" || part == b"\"megaphone";
+        text.windows(10).any(is_told)
+    };
     let password = seal(&store, card.id).await;
 
     // Whoever knows the password sees the same profile as before.

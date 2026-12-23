@@ -1,5 +1,4 @@
 //! Profiles behind a program next to the network process.
-#![cfg(windows)]
 #![allow(
     clippy::unwrap_used,
     clippy::panic,

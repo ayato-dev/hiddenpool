@@ -194,14 +194,21 @@ async fn a_dead_proxy_means_no_network() {
     assert_eq!(outside.asked(), Vec::<String>::new());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_silent_proxy_does_not_hold_a_browser_for_ever() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let server = listener.local_addr().unwrap();
     let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
     let entrance = entrance(&route);
-    let waited = tokio::time::timeout(Duration::from_secs(25), browse(&entrance, SITE, 80)).await;
-    assert_eq!(waited.unwrap().unwrap_err(), 6);
+    let silent = async {
+        let taken = listener.accept().await.unwrap();
+        // The clock jumps ahead whenever there is nothing to do.
+        tokio::time::pause();
+        (taken, tokio::time::Instant::now())
+    };
+    let (answer, (_taken, since)) = tokio::join!(browse(&entrance, SITE, 80), silent);
+    assert_eq!(answer.unwrap_err(), 6);
+    assert!(since.elapsed() < Duration::from_secs(25));
 }
 
 #[tokio::test]

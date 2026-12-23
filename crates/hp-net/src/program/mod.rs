@@ -14,12 +14,12 @@ use hp_domain::Secret;
 use hp_domain::host::Host;
 use hp_domain::route::{Hop, NetProblem, Protocol, Proxy};
 use hp_platform::net::listen_on_loopback;
+use hp_platform::pipe::ServerEnd;
 use hp_platform::process::{
     Job, Process, SpawnError, SpawnSpec, environment_without, spawn_with_input,
 };
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::net::TcpStream;
-use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout};
 use uuid::Uuid;
@@ -34,7 +34,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(50);
 const PORTS: usize = 3;
 const LINE: u64 = 4096;
 /// All that a program needs of our environment. The proxies written there are not for it.
-const ENVIRONMENT: [&str; 3] = ["SYSTEMROOT", "TEMP", "TMP"];
+const ENVIRONMENT: [&str; 4] = ["SYSTEMROOT", "TEMP", "TMP", "TMPDIR"];
 
 /// Where the program is to listen, and what it is to ask for.
 #[derive(Debug, Clone)]
@@ -180,7 +180,7 @@ impl Door {
 
 /// A program whose words nobody reads stops at the first one that does not fit. They tell what
 /// sites are visited, so only a log for finding mistakes has them.
-async fn listen_to(output: NamedPipeServer, words: Option<&str>, said: watch::Sender<bool>) {
+async fn listen_to(output: ServerEnd, words: Option<&str>, said: watch::Sender<bool>) {
     let mut output = BufReader::new(output);
     let mut line = Vec::new();
     // On Windows a pipe whose writers are gone ends with an error.

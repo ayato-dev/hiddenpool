@@ -1,6 +1,5 @@
 //! Every kind of server with the real Xray at both ends, and the real Tor. `HIDDENPOOL_XRAY`
 //! and `HIDDENPOOL_TOR` are the ways to the programs. Only Tor leaves this computer.
-#![cfg(windows)]
 #![allow(
     clippy::unwrap_used,
     clippy::panic,

@@ -13,6 +13,8 @@ use common::{TestCore, test_core, ui_env};
 use hp_domain::command::{Caller, Command, CommandBus as _, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
+use hp_domain::route::xray::{Browser, Carrier, Cover, Server, Speech};
+use hp_domain::route::{Way, parse_conf};
 use serde_json::{Value, json};
 
 async fn ask(core: &TestCore, name: &str, params: Value) -> Result<Value, CommandError> {
@@ -141,6 +143,46 @@ async fn a_long_list_is_read_quickly() {
     .await;
     let refused = refused.unwrap_err();
     assert_eq!(refused.message.args["reason"], "too_many_lines");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vpn_is_made_of_its_parts() {
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let core = test_core().await;
+    let conf = format!(
+        "[Interface]\nPrivateKey = {KEY}\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = {KEY}\n\
+         Endpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0\n"
+    );
+    let tunnel = parse_conf(&conf).unwrap();
+    let server = Server {
+        speech: Speech::Trojan,
+        host: "203.0.113.5".parse().unwrap(),
+        port: 443.try_into().unwrap(),
+        carrier: Carrier::Raw,
+        cover: Cover::Tls {
+            name: "a.example".into(),
+            browser: Browser::default(),
+            alpn: Vec::new(),
+            ech: String::new(),
+            pin: String::new(),
+        },
+    };
+    let make = async |way: &Way, password: &str| {
+        let mut params = serde_json::to_value(way).unwrap();
+        params["password"] = password.into();
+        ask(&core, "route_create", params).await
+    };
+    let keys = tunnel.keys;
+    let (tunnel, server) = (Way::Tunnel(tunnel.tunnel), Way::Xray(Box::new(server)));
+    make(&tunnel, keys.expose()).await.unwrap();
+    make(&server, "secret").await.unwrap();
+    // Without their keys they lead nowhere.
+    for way in [&tunnel, &server] {
+        let refused = make(way, "").await.unwrap_err();
+        assert_eq!(refused.message.args["reason"], "vpn_key");
+    }
+    // The third is the direct way, which is always there.
+    assert_eq!(routes(&core).await.len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

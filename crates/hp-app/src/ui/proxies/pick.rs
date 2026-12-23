@@ -1,5 +1,5 @@
-//! Chooses a proxy for profiles (07 §3.16): from the saved ones, or a new one pasted into the
-//! same field.
+//! Chooses a proxy for profiles (07 §3.16): from the saved ones, or a new one, pasted into the
+//! same field or added by its fields.
 
 use std::rc::Rc;
 
@@ -12,9 +12,11 @@ use gpui_kit::{
 use hp_domain::RouteId;
 use hp_domain::command::routes::{LineResult, RouteCheck, RouteImport};
 use hp_domain::route::{Line, Password, Protocol, Way, parse_list};
+use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog;
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
+use super::add::{self, Added};
 use super::screen::picture;
 use super::words;
 use crate::ui::core_link::send;
@@ -40,7 +42,8 @@ pub fn open(
         let text = state.read(cx).query(cx);
         let pasted = pasted(&text);
         let nothing = i18n::text("proxies.pick.nothing", cx);
-        let (confirmed, on_pick) = (pasted.clone(), Rc::clone(&on_pick));
+        let (confirmed, for_new) = (pasted.clone(), Rc::clone(&on_pick));
+        let on_pick = Rc::clone(&on_pick);
         let mut command = Command::new(&state)
             .large()
             .bordered(false)
@@ -81,11 +84,41 @@ pub fn open(
                 });
             command = command.group(CommandGroup::new().items([item]));
         }
+        let add = i18n::text("proxies.add", cx);
+        let add = Action::new("pick-add", add, ActionLook::Quiet, move |window, cx| {
+            window.close_dialog(cx);
+            let on_pick = Rc::clone(&for_new);
+            // One window cannot open while the other is still there.
+            window.defer(cx, move |window, cx| add_new(current, on_pick, window, cx));
+        });
         dialog::framed(dialog, metrics::WINDOW, cx)
             .child(command.group(CommandGroup::new().items(saved(current, cx))))
+            .child(dialog::foot().child(add.icon(Icon::Plus).wide()))
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     query.update(cx, |query, cx| query.focus(window, cx));
+}
+
+/// The window for new ones over the one that asks for a proxy. What was added is chosen.
+fn add_new(current: Option<RouteId>, on_pick: OnPick, window: &mut Window, cx: &mut App) {
+    let take = move |added: &Added, window: &mut Window, cx: &mut App| {
+        let on_pick = Rc::clone(&on_pick);
+        match added {
+            Added::Proxies(new) => {
+                let route_ids = new.clone();
+                send(RouteCheck { route_ids }, cx, |_, _, _| {});
+                on_pick(new.clone(), window, cx);
+            }
+            // It has many servers, and only the person knows which one is meant.
+            Added::Subscription => window.defer(cx, move |window, cx| {
+                let on_pick = move |ids, window: &mut Window, cx: &mut App| {
+                    on_pick(ids, window, cx);
+                };
+                open(current, on_pick, window, cx);
+            }),
+        }
+    };
+    add::open(take, window, cx);
 }
 
 /// "Without a proxy" and every saved one, in the order of the page.

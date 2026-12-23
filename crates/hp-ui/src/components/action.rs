@@ -6,7 +6,7 @@ use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    SharedString, Styled as _, Window, div, px,
 };
 
 use super::Callback;
@@ -81,13 +81,13 @@ impl RenderOnce for Action {
         let t = tokens(cx);
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
-        let (rest, lit, text) = match self.look {
-            ActionLook::Main => (t.accent.fill, t.accent.hover, t.accent.on),
-            ActionLook::Quiet => (t.bg.field, t.bg.hover, t.text.primary),
-            ActionLook::Raised => (t.bg.island, t.bg.field, t.text.primary),
+        let (grounds, text) = match self.look {
+            ActionLook::Main => (t.accent.grounds(), t.accent.on),
+            ActionLook::Quiet => ([t.bg.field, t.bg.hover, t.bg.pressed], t.text.primary),
+            ActionLook::Raised => ([t.bg.island, t.bg.field, t.bg.hover], t.text.primary),
         };
-        let target = if hover.is_on(cx) { lit } else { rest };
-        let background = shade(&self.id, "ground", target, window, cx);
+        let background = hover.choose(grounds, cx);
+        let background = shade(&self.id, "ground", background, window, cx);
         let (height, side, radius) = if self.small {
             (metrics::CONTROL_SMALL, px(14.), px(12.))
         } else {
@@ -111,7 +111,6 @@ impl RenderOnce for Action {
                     this.flex_none()
                 }
             })
-            .active(|style| style.opacity(0.75))
             .child(
                 div()
                     // How a test finds what to press; nothing outside the tests.

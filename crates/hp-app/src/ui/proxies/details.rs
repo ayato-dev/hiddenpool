@@ -39,6 +39,7 @@ use crate::ui::{Ui, i18n, window};
 enum Field {
     Name,
     Address,
+    Port,
     Login,
     Password,
     Bridges,
@@ -49,6 +50,7 @@ pub struct Details {
     store: Entity<ProxiesStore>,
     name: Entity<InputState>,
     address: Entity<InputState>,
+    port: Entity<InputState>,
     login: Entity<InputState>,
     password: Entity<InputState>,
     bridges: Entity<TextareaState>,
@@ -73,7 +75,8 @@ impl Details {
         let store = Ui::global(cx).proxies.clone();
         let plain =
             |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx));
-        let (name, address, login) = (plain(window, cx), plain(window, cx), plain(window, cx));
+        let (name, address) = (plain(window, cx), plain(window, cx));
+        let (port, login) = (plain(window, cx), plain(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let bridges = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10));
         let mut subscriptions =
@@ -85,6 +88,7 @@ impl Details {
         for (field, input) in [
             (Field::Name, &name),
             (Field::Address, &address),
+            (Field::Port, &port),
             (Field::Login, &login),
             (Field::Password, &password),
         ] {
@@ -112,6 +116,7 @@ impl Details {
             store,
             name,
             address,
+            port,
             login,
             password,
             bridges,
@@ -136,8 +141,12 @@ impl Details {
     /// Shows what the core has, except in a field the person is typing in.
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.card(cx) else { return };
-        let (address, login) = match &card.way {
-            Way::Proxy(proxy) => (proxy.address(), proxy.login.clone()),
+        let (address, port, login) = match &card.way {
+            Way::Proxy(proxy) => (
+                proxy.host.to_string(),
+                proxy.port.to_string(),
+                proxy.login.clone(),
+            ),
             _ => Default::default(),
         };
         let kept = match card.password {
@@ -150,6 +159,7 @@ impl Details {
         for (input, text) in [
             (&self.name, name),
             (&self.address, address),
+            (&self.port, port),
             (&self.login, login),
         ] {
             input.update(cx, |input, cx| {
@@ -216,19 +226,35 @@ impl Details {
             }
             (Field::Address, Some(proxy)) => {
                 let text = self.address.read(cx).value();
-                // The reader of lists knows every way to write an address.
-                let new = match parse_line(text.trim(), &Protocol::Unknown) {
-                    Line::Proxy(listed) => listed.proxy,
-                    Line::Unclear { address_first, .. } => address_first.proxy,
-                    Line::Bad(problem) => return Err(words::line_problem(&problem, cx)),
-                    // A proxy does not become a VPN: that is something new to add.
-                    Line::Other(_) => {
-                        return Err(words::line_problem(&LineProblem::Form, cx));
-                    }
+                let text = text.trim();
+                let (host, port) = match (text.parse(), parse_line(text, &Protocol::Unknown)) {
+                    (Ok(host), _) => (host, proxy.port),
+                    // An address may be pasted together with its port.
+                    (
+                        _,
+                        Line::Proxy(listed)
+                        | Line::Unclear {
+                            address_first: listed,
+                            ..
+                        },
+                    ) => (listed.proxy.host, listed.proxy.port),
+                    (_, Line::Bad(problem)) => return Err(words::line_problem(&problem, cx)),
+                    _ => return Err(words::line_problem(&LineProblem::Form, cx)),
                 };
                 let new = Proxy {
-                    host: new.host,
-                    port: new.port,
+                    host,
+                    port,
+                    ..proxy.clone()
+                };
+                edit.way = (new != *proxy).then_some(Way::Proxy(new));
+            }
+            (Field::Port, Some(proxy)) => {
+                let text = self.port.read(cx).value().trim().to_owned();
+                let port = text
+                    .parse()
+                    .map_err(|_| words::line_problem(&LineProblem::Port { text }, cx))?;
+                let new = Proxy {
+                    port,
                     ..proxy.clone()
                 };
                 edit.way = (new != *proxy).then_some(Way::Proxy(new));
@@ -280,7 +306,14 @@ impl Details {
     /// learns that it has been left.
     fn save_the_rest(&mut self, cx: &mut App) {
         let Some(card) = self.card(cx) else { return };
-        let edits: Vec<RouteUpdate> = [Field::Name, Field::Address, Field::Login, Field::Password]
+        let fields = [
+            Field::Name,
+            Field::Address,
+            Field::Port,
+            Field::Login,
+            Field::Password,
+        ];
+        let edits: Vec<RouteUpdate> = fields
             .into_iter()
             .filter_map(|field| self.edit(field, card, cx).ok().flatten())
             .collect();
@@ -399,6 +432,7 @@ impl Details {
         };
         let mut rows = vec![
             field("proxies.address", Field::Address, &self.address, cx),
+            field("proxies.slot.port", Field::Port, &self.port, cx),
             FormRow::new(i18n::text("proxies.kind", cx))
                 .child(kinds)
                 .into_any_element(),

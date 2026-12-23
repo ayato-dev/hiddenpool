@@ -109,11 +109,6 @@ impl ProxiesScreen {
                         this.show_subscriptions(cx);
                         return;
                     }
-                    Added::Tor(id) => {
-                        this.awaited = Some(*id);
-                        this.show_details(*id, window, cx);
-                        return;
-                    }
                 };
                 this.awaited = new.first().copied();
                 this.close_card(window, cx);
@@ -212,7 +207,14 @@ impl ProxiesScreen {
     pub fn pretend_paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.show_add(window, cx);
         self.add
-            .update(cx, |add, cx| add.pretend_paste(text, window, cx));
+            .update(cx, |add, cx| add.take_text(text, window, cx));
+    }
+
+    /// The window for new ones, to be filled with something for a picture or a test.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_add(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Add> {
+        self.show_add(window, cx);
+        self.add.clone()
     }
 
     pub fn take_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {

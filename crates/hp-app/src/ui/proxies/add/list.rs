@@ -1,10 +1,7 @@
-//! The window that adds proxies: whatever a provider has given is pasted here, one proxy a
-//! line (07 §4.5). It lives as long as the page, so what was pasted is still there when the
-//! window opens again.
+//! Many proxies at once: whatever a provider has given is pasted here, one proxy a line, or
+//! comes as files.
 
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -13,60 +10,35 @@ use gpui_kit::{
     ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task,
     Window, div, px,
 };
-use hp_domain::RouteId;
-use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteCreate, RouteImport};
+use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteImport};
 use hp_domain::command::subscriptions::SubscriptionAdd;
 use hp_domain::error::CommandError;
 use hp_domain::profile::RouteName;
-use hp_domain::route::tor::Tor;
-use hp_domain::route::{ConfProblem, Password, Protocol, Way, is_conf};
+use hp_domain::route::{ConfProblem, Password, Protocol, is_conf};
 use hp_domain::subscription::address_of;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormRow, TextArea};
 use hp_ui::components::menu::MenuButton;
 use hp_ui::{Icon, metrics};
 
-use super::{entries, words};
-use crate::ui::card;
-use crate::ui::core_link::send;
+use super::{Added, read_text};
 use crate::ui::profiles::chosen;
-use crate::ui::{Ui, i18n, window};
+use crate::ui::proxies::{entries, words};
+use crate::ui::{Ui, card, i18n, window};
 use url::Url;
 
 /// The list is read this long after the last letter.
 const TYPING: Duration = Duration::from_millis(150);
 /// Bad lines shown one by one; the rest are only counted.
 const SHOWN_PROBLEMS: usize = 6;
-/// Ten thousand proxies take less.
-const LARGEST_FILE: u64 = 4 << 20;
-
 enum FileProblem {
     Unreadable,
     Bad(ConfProblem),
     Refused(CommandError),
 }
 
-/// `None`: too large for a list, not a text or not to be read.
-fn read_text(path: &Path) -> Option<String> {
-    let mut bytes = Vec::new();
-    let file = std::fs::File::open(path).ok()?;
-    file.take(LARGEST_FILE + 1).read_to_end(&mut bytes).ok()?;
-    let fits = u64::try_from(bytes.len()).is_ok_and(|length| length <= LARGEST_FILE);
-    fits.then(|| String::from_utf8(bytes).ok()).flatten()
-}
-
-/// What has come of the window.
-pub enum Added {
-    Proxies(Vec<RouteId>),
-    Subscription,
-    /// A way through Tor, to be set up as the person likes.
-    Tor(RouteId),
-}
-
-pub struct Add {
-    close: Callback,
+pub struct List {
     text: Entity<TextareaState>,
     /// The kind of the lines that do not name one.
     protocol: Protocol,
@@ -79,10 +51,10 @@ pub struct Add {
     _subscriptions: [Subscription; 1],
 }
 
-impl EventEmitter<Added> for Add {}
+impl EventEmitter<Added> for List {}
 
-impl Add {
-    pub fn new(close: Callback, window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl List {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(8, 16)
@@ -94,7 +66,6 @@ impl Add {
                     this.read_soon(cx);
                 }
             })],
-            close,
             text,
             protocol: Protocol::Unknown,
             unclear: None,
@@ -105,13 +76,11 @@ impl Add {
         }
     }
 
-    /// Call when the window is shown.
-    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.text.update(cx, |text, cx| text.focus(window, cx));
     }
 
-    #[cfg(feature = "test-support")]
-    pub fn pretend_paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn take_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = text.to_owned();
         self.text
             .update(cx, |field, cx| field.set_value(text, window, cx));
@@ -269,18 +238,6 @@ impl Add {
         cx.notify();
     }
 
-    fn add_tor(cx: &mut Context<Self>) {
-        let request = RouteCreate {
-            name: None,
-            way: Way::Tor(Tor::default()),
-            password: Password::default(),
-        };
-        let this = cx.weak_entity();
-        send(request, cx, move |card, _, cx| {
-            let _ = this.update(cx, |_, cx| cx.emit(Added::Tor(card.id)));
-        });
-    }
-
     fn count(&self, wanted: impl Fn(&LineResult) -> bool) -> usize {
         self.lines
             .iter()
@@ -427,7 +384,7 @@ impl Add {
     }
 }
 
-impl Render for Add {
+impl Render for List {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let count = self.new_ones();
@@ -458,14 +415,6 @@ impl Render for Add {
             },
         )
         .icon(Icon::Folder);
-        let making = cx.entity();
-        let tor = Action::new(
-            "add-tor",
-            i18n::text("proxies.tor.add", cx),
-            ActionLook::Quiet,
-            move |_, cx| making.update(cx, |_, cx| Self::add_tor(cx)),
-        )
-        .icon(Icon::Plus);
         let about = subscription.map(|url| {
             let mut told = vec![card::note(i18n::text("proxies.subs.is", cx), cx)];
             if url.scheme() == "http" {
@@ -482,11 +431,6 @@ impl Render for Add {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(card::head(
-                card::title(i18n::text("proxies.new", cx)),
-                Rc::clone(&self.close),
-                cx,
-            ))
             .child(
                 card::body("new-proxies-fields")
                     .child(
@@ -500,8 +444,7 @@ impl Render for Add {
                             .flex()
                             .flex_none()
                             .gap(metrics::GAP)
-                            .child(files.wide())
-                            .child(tor.wide()),
+                            .child(files.wide()),
                     )
                     .children(about)
                     .children((!is_subscription).then(|| {

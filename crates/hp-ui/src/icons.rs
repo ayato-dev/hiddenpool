@@ -58,7 +58,6 @@ icons! {
     Key = "key-round";
     Keyboard = "keyboard";
     Language = "languages";
-    Laptop = "laptop";
     License = "scale";
     Link = "link";
     Lock = "lock";
@@ -89,7 +88,6 @@ icons! {
     Stop = "square";
     Sun = "sun";
     Tag = "tag";
-    Terminal = "square-terminal";
     Undo = "undo-2";
     Up = "chevron-up";
     Users = "users";
@@ -118,7 +116,6 @@ gpui_kit::assets::icon_assets!(
         KeyRound,
         Keyboard,
         Languages,
-        Laptop,
         Link,
         Lock,
         LockOpen,
@@ -132,7 +129,6 @@ gpui_kit::assets::icon_assets!(
         ScrollText,
         SlidersHorizontal,
         Smartphone,
-        SquareTerminal,
         Tag,
         Trash,
         Users,

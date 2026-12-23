@@ -12,8 +12,8 @@ The first version.
 - A profile shows sites this computer, another one with Windows, a Mac, Linux or a phone with
   Android. Its values can be changed, pasted from other programs, or drawn anew at every start.
 - Proxies: HTTP, HTTPS, SOCKS4, SOCKS5 and Shadowsocks, one after another if need be. VPN:
-  WireGuard, AmneziaWG, VLESS, VMess, Trojan and Hysteria 2, from links, files and subscriptions.
-  Tor.
+  WireGuard, AmneziaWG, VLESS, VMess, Trojan and Hysteria 2, by their fields or from links,
+  files and subscriptions. Tor.
 - Every profile goes online through a process of its own, and nothing gets past it.
 - Extensions from the Chrome Web Store, addons.mozilla.org, files and folders, kept up to date.
 - Profiles under a password, encrypted on the disk while they are closed.

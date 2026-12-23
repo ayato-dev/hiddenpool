@@ -1,52 +1,73 @@
-//! Sizes (07 §16.9). Cells stand edge to edge, so sizes are heights of bars and rows rather
-//! than spaces around things.
+//! Sizes (07 §16.9). One place, so that everything a person presses is equally easy to hit.
 
 use gpui_kit::{Pixels, px};
 
-/// The bar with the sections of the program.
-pub const SECTION_BAR: Pixels = px(52.);
-pub const CAPTION_BUTTON: Pixels = px(46.);
-/// The bar of a page, its main action, a line of a list of sections.
-pub const PAGE_BAR: Pixels = px(60.);
-pub const ROW: Pixels = px(66.);
-pub const SIDE_LIST: Pixels = px(230.);
-/// A row of one line, the names of its columns, and the place of its picture.
-pub const ROW_DENSE: Pixels = px(44.);
-pub const ROW_HEADER: Pixels = px(36.);
-pub const ROW_HEAD_DENSE: Pixels = px(60.);
-/// The panel at the right edge of a page, and the least the page keeps beside it.
-pub const SIDE_PANEL: Pixels = px(396.);
-pub const BESIDE_PANEL: Pixels = px(600.);
-/// A line of a form in a panel.
-pub const FORM_ROW: Pixels = px(52.);
-/// The width of the names in a form, so that the values line up.
-pub const FORM_NAME: Pixels = px(128.);
-/// The cell at the end of a row that does something with it.
-pub const ROW_ACTION: Pixels = px(156.);
-pub const SETTINGS_WIDTH: Pixels = px(800.);
-pub const DIALOG: Pixels = px(520.);
-pub const PALETTE: Pixels = px(640.);
-pub const TOAST: Pixels = px(380.);
+/// Around the window and between the islands.
+pub const GAP: Pixels = px(10.);
 
-/// Space inside a cell, on the left and on the right.
-pub const CELL: Pixels = px(24.);
-pub const CELL_SMALL: Pixels = px(18.);
+/// Corners, from the largest thing to the smallest.
+pub const RADIUS_WINDOW: Pixels = px(26.);
+pub const RADIUS_ISLAND: Pixels = px(22.);
+pub const RADIUS_ROW: Pixels = px(16.);
+pub const RADIUS: Pixels = px(14.);
+pub const RADIUS_SMALL: Pixels = px(10.);
+
+/// The menu with the sections of the program, and one of its lines.
+pub const MENU: Pixels = px(232.);
+pub const MENU_ROW: Pixels = px(52.);
+/// The strip the window is dragged by.
+pub const CAPTION: Pixels = px(38.);
+pub const CAPTION_BUTTON: Pixels = px(44.);
+
+/// A button or a field, and a small one.
+pub const CONTROL: Pixels = px(48.);
+pub const CONTROL_SMALL: Pixels = px(40.);
+
+/// A row of a list, and one of a single line.
+pub const ROW: Pixels = px(72.);
+pub const ROW_DENSE: Pixels = px(52.);
+/// The names of the columns above the rows.
+pub const ROW_HEADER: Pixels = px(36.);
+/// The place of the picture of a row.
+pub const ROW_HEAD: Pixels = px(76.);
+pub const ROW_HEAD_DENSE: Pixels = px(60.);
+/// The button at the end of a row.
+pub const ROW_ACTION: Pixels = px(148.);
+
+/// Space inside an island and inside a window.
+pub const ISLAND_SPACE: Pixels = px(8.);
+pub const WINDOW_SPACE: Pixels = px(26.);
+
+/// Windows in the middle of the screen.
+pub const WINDOW: Pixels = px(600.);
+pub const WINDOW_WIDE: Pixels = px(760.);
+pub const TOAST: Pixels = px(400.);
+
+/// The names in a form, so that the values line up, and the values themselves.
+pub const FORM_NAME: Pixels = px(140.);
+pub const FORM_VALUE: Pixels = px(600. - 2. * 26. - 140.);
+
+/// Tiles with icons: in the menu and in rows, in settings, at the head of a page.
+pub const TILE_SMALL: Pixels = px(36.);
+pub const TILE: Pixels = px(44.);
+pub const TILE_LARGE: Pixels = px(52.);
+
+pub const ICON_SMALL: Pixels = px(16.);
+pub const ICON: Pixels = px(20.);
+
+/// The logo of a browser: in a row, and where one is chosen.
+pub const LOGO: Pixels = px(24.);
+pub const LOGO_LARGE: Pixels = px(48.);
 
 /// The line that shows how far something is.
-pub const PROGRESS: Pixels = px(4.);
-
-/// Pixel icons keep their pixels square at multiples of twelve.
-pub const ICON_SMALL: Pixels = px(12.);
-pub const ICON: Pixels = px(24.);
+pub const PROGRESS: Pixels = px(6.);
 
 /// Flags keep their pixels square at multiples of eight.
 pub const FLAG_SMALL: Pixels = px(16.);
-pub const FLAG_ROW: Pixels = px(32.);
+pub const FLAG_ROW: Pixels = px(24.);
 pub const FLAG_LARGE: Pixels = px(48.);
 
-/// Beasts keep their pixels square at multiples of ten.
-pub const BEAST_SMALL: Pixels = px(30.);
-pub const BEAST: Pixels = px(50.);
-/// In a row of a list.
-pub const BEAST_ROW: Pixels = px(40.);
-pub const BEAST_LARGE: Pixels = px(80.);
+/// The picture of a profile: its tile, and the pixels in it, square at multiples of ten.
+pub const PICTURE_SMALL: Pixels = px(36.);
+pub const PICTURE: Pixels = px(50.);
+pub const PICTURE_LARGE: Pixels = px(88.);

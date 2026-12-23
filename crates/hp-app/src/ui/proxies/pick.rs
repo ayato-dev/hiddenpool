@@ -3,8 +3,8 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, IntoElement, ParentElement as _, SharedString, Styled as _,
     Window, div, px,
@@ -13,7 +13,7 @@ use hp_domain::RouteId;
 use hp_domain::command::routes::{LineResult, RouteCheck, RouteImport};
 use hp_domain::route::{Line, Password, Protocol, Way, parse_list};
 use hp_ui::components::dialog;
-use hp_ui::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::screen::picture;
 use super::words;
@@ -42,7 +42,9 @@ pub fn open(
         let nothing = i18n::text("proxies.pick.nothing", cx);
         let (confirmed, on_pick) = (pasted.clone(), Rc::clone(&on_pick));
         let mut command = Command::new(&state)
+            .large()
             .bordered(false)
+            .bg(tokens(cx).bg.island)
             .placeholder(i18n::text("proxies.pick.placeholder", cx))
             .aria_label(i18n::text("proxies.pick.name", cx))
             .max_h(px(480.))
@@ -72,14 +74,14 @@ pub fn open(
                 .label(label)
                 .child(move |_, _| {
                     row(
-                        PixelIcon::new(Icon::Plus, metrics::ICON_SMALL),
+                        Glyph::new(Icon::Plus, metrics::ICON_SMALL),
                         shown.clone(),
                         None,
                     )
                 });
             command = command.group(CommandGroup::new().items([item]));
         }
-        dialog::framed(dialog, metrics::PALETTE, cx)
+        dialog::framed(dialog, metrics::WINDOW, cx)
             .child(command.group(CommandGroup::new().items(saved(current, cx))))
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
@@ -92,9 +94,9 @@ fn saved(current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
     let shown = none.clone();
     let is_current = current == Some(RouteId::DIRECT);
     let direct = CommandItem::new().label(none).child(move |_, _| {
-        let mark = is_current.then(|| PixelIcon::new(Icon::Check, metrics::ICON_SMALL));
+        let mark = is_current.then(|| Glyph::new(Icon::Check, metrics::ICON_SMALL));
         row(
-            PixelIcon::new(Icon::Door, metrics::ICON),
+            Glyph::new(Icon::Door, metrics::ICON),
             shown.clone(),
             mark.map(IntoElement::into_any_element),
         )
@@ -110,11 +112,11 @@ fn saved(current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
             .child(move |_, cx| {
                 let trouble = card.last_check.as_ref().is_some_and(|last| !last.works());
                 let note = if is_current {
-                    PixelIcon::new(Icon::Check, metrics::ICON_SMALL).into_any_element()
+                    Glyph::new(Icon::Check, metrics::ICON_SMALL).into_any_element()
                 } else if trouble {
                     div()
                         .text_color(tokens(cx).signal.fg)
-                        .child(PixelIcon::new(Icon::Alert, metrics::ICON_SMALL))
+                        .child(Glyph::new(Icon::Alert, metrics::ICON_SMALL))
                         .into_any_element()
                 } else {
                     let kind = words::kind(&card, cx);
@@ -124,7 +126,7 @@ fn saved(current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
                         .into_any_element()
                 };
                 row(
-                    picture(&card, metrics::FLAG_SMALL, cx),
+                    picture(&card, metrics::FLAG_SMALL),
                     shown.clone(),
                     Some(note),
                 )
@@ -137,7 +139,7 @@ fn row(head: impl IntoElement, name: SharedString, note: Option<AnyElement>) -> 
     div()
         .flex()
         .w_full()
-        .h(px(38.))
+        .h(px(44.))
         .items_center()
         .gap(px(12.))
         .px(px(10.))

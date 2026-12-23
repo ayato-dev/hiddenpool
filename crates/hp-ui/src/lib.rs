@@ -1,22 +1,25 @@
-//! The look of HiddenPool: design tokens, the theme, pixel pictures and components on top of
+//! The look of HiddenPool: design tokens, the theme, pictures and components on top of
 //! gpui-kit (07 §16, §19). Knows nothing about profiles, routes or settings.
 #![cfg(windows)]
 
-mod beast;
 pub mod components;
 mod flags;
 mod fonts;
 mod icons;
+mod logo;
 pub mod metrics;
+pub mod motion;
+mod picture;
 mod pixels;
 mod text;
 pub mod theme;
 
-pub use beast::{Beast, BeastPicture};
 pub use flags::Flag;
-pub use icons::{Icon, PixelIcon};
+pub use icons::{Glyph, Icon, Icons};
+pub use logo::{Logo, LogoPicture};
+pub use picture::{Figure, Mark, Picture, Portrait};
 pub use text::{TextRole, TextStyled};
-pub use theme::{ThemeMode, Tokens, tokens};
+pub use theme::{ThemeMode, Tokens, Tone, tokens};
 
 use gpui_kit::App;
 

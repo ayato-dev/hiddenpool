@@ -1,27 +1,31 @@
-//! The panel of one agent: how much it may do, and what it need not ask about any more.
+//! The window about one agent: how much it may do, and what it need not ask about any more.
+
+use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    px, relative,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, AgentLevel, Allowed};
 use hp_domain::command::agents::{AgentDelete, AgentRenew, AgentUpdate};
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::FormRow;
-use hp_ui::components::icon_cell::IconCell;
-use hp_ui::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::icon_button::IconButton;
+use hp_ui::{Icon, TextRole, TextStyled as _, tokens};
 
+use super::programs::Program;
 use super::store::{AgentsStore, Changed};
 use super::{connect, words};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::{Ui, format, i18n};
+use crate::ui::{Ui, card, format, i18n};
 
 pub struct Details {
     pub id: AgentId,
+    close: Callback,
     store: Entity<AgentsStore>,
     _changes: Subscription,
 }
@@ -35,10 +39,11 @@ pub fn last_seen(card: &AgentCard, cx: &App) -> SharedString {
 }
 
 impl Details {
-    pub fn new(id: AgentId, cx: &mut Context<Self>) -> Self {
+    pub fn new(id: AgentId, close: Callback, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).agents.clone();
         Self {
             id,
+            close,
             _changes: cx.subscribe(&store, |_, _, _: &Changed, cx| cx.notify()),
             store,
         }
@@ -48,40 +53,25 @@ impl Details {
         let t = tokens(cx);
         div()
             .flex()
-            .flex_none()
             .items_center()
             .gap(px(16.))
-            .h(px(125.))
-            .px(metrics::CELL)
-            .border_b_1()
-            .border_color(t.line.cell)
-            .child(
-                div()
-                    .text_color(t.text.tertiary)
-                    .child(PixelIcon::new(Icon::Robot, metrics::FLAG_LARGE)),
-            )
+            .child(Program::of(card.name.as_str()).picture(px(56.)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_role(TextRole::Panel)
-                            .line_clamp(2)
-                            .child(card.name.to_string()),
-                    )
+                    .child(card::title(card.name.to_string()).line_clamp(2))
                     .child(
                         div()
                             .pt(px(4.))
-                            .text_role(TextRole::Body)
-                            .text_color(t.text.secondary)
+                            .text_role(TextRole::Small)
+                            .text_color(t.text.tertiary)
                             .child(last_seen(card, cx)),
                     ),
             )
     }
 
     fn level(card: &AgentCard, cx: &App) -> impl IntoElement {
-        let t = tokens(cx);
         let id = card.id;
         let choice = |level: AgentLevel| {
             let label = words::level(level, cx);
@@ -98,24 +88,13 @@ impl Details {
         let name = i18n::text("agents.may", cx);
         let about = format!("agents.level_about.{}", card.level.as_str());
         div()
-            .border_b_1()
-            .border_color(t.line.cell)
+            .flex_none()
             .child(
                 div()
                     .flex()
-                    .h(metrics::FORM_ROW)
-                    .border_b_1()
-                    .border_color(t.line.cell)
                     .child(Choices::new("agent-level", name, AgentLevel::ALL.map(choice)).wide()),
             )
-            .child(
-                div()
-                    .px(metrics::CELL)
-                    .py(px(16.))
-                    .text_role(TextRole::Body)
-                    .text_color(t.text.secondary)
-                    .child(i18n::text(&about, cx)),
-            )
+            .child(card::words(i18n::text(&about, cx), cx).py(px(14.)))
     }
 
     /// The words "yes, for always" the person can take back.
@@ -147,15 +126,17 @@ impl Details {
             div()
                 .flex()
                 .items_center()
-                .h(px(40.))
-                .pl(px(12.))
+                .h(px(48.))
                 .child(div().flex_1().min_w_0().truncate().child(text))
-                .child(IconCell::new(
-                    ("agent-ask-again", ix),
-                    Icon::Close,
-                    i18n::text("agents.ask_again", cx),
-                    take_back,
-                ))
+                .child(
+                    IconButton::new(
+                        ("agent-ask-again", ix),
+                        Icon::Close,
+                        i18n::text("agents.ask_again", cx),
+                        take_back,
+                    )
+                    .small(),
+                )
         };
         let lines = card.allowed.iter().enumerate().map(line);
         let lines = div().text_role(TextRole::Body).children(lines);
@@ -164,7 +145,6 @@ impl Details {
     }
 
     fn buttons(card: &AgentCard, cx: &App) -> impl IntoElement {
-        let line = tokens(cx).line.cell;
         let id = card.id;
         let renew = Action::new(
             "agent-renew",
@@ -191,16 +171,9 @@ impl Details {
             ActionLook::Quiet,
             move |window, cx| ask_to_delete(id, window, cx),
         );
-        let cell = |action| {
-            div()
-                .flex_basis(relative(0.5))
-                .h(metrics::FORM_ROW)
-                .border_b_1()
-                .border_r_1()
-                .border_color(line)
-                .child(action)
-        };
-        div().flex().child(cell(renew)).child(cell(delete))
+        card::foot()
+            .child(renew.wide())
+            .child(delete.icon(Icon::Bin).wide())
     }
 }
 
@@ -221,17 +194,25 @@ pub fn ask_to_delete(id: AgentId, window: &mut Window, cx: &mut App) {
 
 impl Render for Details {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // It may have been shown out while its panel was open.
+        // It may have been shown out while its window was open.
         let Some(card) = self.store.read(cx).agent(self.id).cloned() else {
             return div().into_any_element();
         };
         div()
-            .id("agent-details")
-            .size_full()
-            .overflow_y_scroll()
-            .child(Self::head(&card, cx))
-            .child(Self::level(&card, cx))
-            .children(Self::allowed(&card, cx))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(card::head(
+                Self::head(&card, cx),
+                Rc::clone(&self.close),
+                cx,
+            ))
+            .child(
+                card::body("agent-details")
+                    .child(Self::level(&card, cx))
+                    .children(Self::allowed(&card, cx)),
+            )
             .child(Self::buttons(&card, cx))
             .into_any_element()
     }

@@ -1,7 +1,7 @@
 //! The list of keyboard shortcuts (07 §9).
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 use hp_ui::components::dialog;
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
@@ -18,13 +18,8 @@ pub fn show(window: &mut Window, cx: &mut App) {
             .iter()
             .filter(|shortcut| shortcut.works_in(section));
         let rows: Vec<_> = here.map(|shortcut| row(shortcut, cx)).collect();
-        dialog::titled(
-            dialog,
-            i18n::text("shortcuts.title", cx),
-            metrics::DIALOG,
-            cx,
-        )
-        .children(rows)
+        let title = i18n::text("shortcuts.title", cx);
+        dialog::titled(dialog, title, metrics::WINDOW, cx).children(rows)
     });
 }
 
@@ -34,18 +29,18 @@ fn row(shortcut: &Shortcut, cx: &App) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_between()
-        .h(gpui_kit::px(42.))
-        .px(metrics::CELL)
-        .border_t_1()
-        .border_color(t.line.cell)
+        .h(px(42.))
         .child(
             div()
                 .text_role(TextRole::Body)
-                .text_color(t.text.primary)
                 .child(i18n::text(shortcut.name, cx)),
         )
         .child(
             div()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(metrics::RADIUS_SMALL)
+                .bg(t.bg.field)
                 .text_role(TextRole::Caption)
                 .text_color(t.text.secondary)
                 .child(shortcut.label()),

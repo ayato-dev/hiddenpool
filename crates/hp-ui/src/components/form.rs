@@ -1,15 +1,22 @@
-//! Lines of a form in a side panel (07 §3.9): a name on the left, its value on the right, and
-//! under them why the value was refused.
+//! Lines of a form (07 §3.9): a name on the left, its value on the right, and under them why
+//! the value was refused. What can be changed lies on a ground of its own; what can only be
+//! read does not.
 
+use std::rc::Rc;
+
+use gpui_kit::base::Button;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, IntoElement, ParentElement, RenderOnce, SharedString, Styled as _,
-    Window, div, px,
+    AnyElement, App, BoxShadow, Div, ElementId, Entity, Focusable as _, IntoElement, ParentElement,
+    RenderOnce, SharedString, Styled as _, Window, div, point, px,
 };
 
-use crate::{TextRole, TextStyled as _, metrics, tokens};
+use super::Callback;
+use super::feedback::{Hover, focus_of, focus_ring};
+use crate::motion::shade;
+use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 #[derive(IntoElement)]
 pub struct FormRow {
@@ -17,6 +24,8 @@ pub struct FormRow {
     problem: Option<SharedString>,
     /// A name above the value: for a value that needs the whole width.
     stacked: bool,
+    /// There is nothing to press in it, so it need not be as high as a button.
+    low: bool,
     value: Vec<AnyElement>,
 }
 
@@ -26,8 +35,18 @@ impl FormRow {
             name: name.into(),
             problem: None,
             stacked: false,
+            low: false,
             value: Vec::new(),
         }
+    }
+
+    /// A row to read.
+    pub fn told(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
+        let row = Self {
+            low: true,
+            ..Self::new(name)
+        };
+        row.child(Value::new(value))
     }
 
     #[must_use]
@@ -52,41 +71,66 @@ impl ParentElement for FormRow {
 impl RenderOnce for FormRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
+        let stacked = self.stacked;
+        let height = if self.low { px(34.) } else { metrics::CONTROL };
         let name = div()
             .flex()
-            .flex_none()
             .items_center()
-            .pl(metrics::CELL)
             .text_role(TextRole::Body)
             .text_color(t.text.tertiary)
             .child(self.name);
         div()
-            .border_b_1()
-            .border_color(t.line.cell)
+            .flex_none()
             .map(|this| {
-                if self.stacked {
-                    this.child(name.pt(px(14.)))
-                        .child(div().px(px(12.)).pb(px(8.)).children(self.value))
+                if stacked {
+                    this.child(name.pb(px(8.))).children(self.value)
                 } else {
                     this.child(
                         div()
                             .flex()
-                            .h(metrics::FORM_ROW)
-                            .child(name.w(metrics::FORM_NAME))
-                            .child(div().flex().flex_1().min_w_0().children(self.value)),
+                            .child(
+                                // Beside the first line of a tall value.
+                                name.flex_none().w(metrics::FORM_NAME).h(height).pr(px(12.)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h(height)
+                                    .items_center()
+                                    .children(self.value),
+                            ),
                     )
                 }
             })
             .when_some(self.problem, |this, problem| {
                 this.child(
                     div()
-                        .px(metrics::CELL)
-                        .pb(px(12.))
-                        .text_role(TextRole::Small)
-                        .text_color(t.signal.fg)
-                        .child(problem),
+                        .pt(px(6.))
+                        .when(!stacked, |this| this.pl(metrics::FORM_NAME))
+                        .child(Problem::new(problem)),
                 )
             })
+    }
+}
+
+/// What is wrong with what was typed.
+#[derive(Debug, IntoElement)]
+pub struct Problem(SharedString);
+
+impl Problem {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self(text.into())
+    }
+}
+
+impl RenderOnce for Problem {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .text_role(TextRole::Small)
+            .text_color(tokens(cx).signal.fg)
+            .child(self.0)
     }
 }
 
@@ -106,19 +150,115 @@ impl RenderOnce for Value {
             .flex()
             .flex_1()
             .min_w_0()
-            .items_center()
-            .px(px(12.))
+            .px(px(14.))
             .text_role(TextRole::Body)
             .child(div().truncate().child(self.0))
     }
 }
 
-/// One line of text. Fills the height of its parent.
+/// A value that opens something to change it.
+#[derive(IntoElement)]
+pub struct FieldButton {
+    id: ElementId,
+    label: SharedString,
+    picture: Option<AnyElement>,
+    on_press: Callback,
+}
+
+impl FieldButton {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        on_press: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            picture: None,
+            on_press: Rc::new(on_press),
+        }
+    }
+
+    /// Before the words.
+    #[must_use]
+    pub fn picture(mut self, picture: Option<AnyElement>) -> Self {
+        self.picture = picture;
+        self
+    }
+}
+
+impl RenderOnce for FieldButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = tokens(cx);
+        let hover = Hover::of(&self.id, window, cx);
+        let focus = focus_of(&self.id, window, cx);
+        let ring = focus_ring(&focus, metrics::RADIUS, window, cx);
+        let ground = if hover.is_on(cx) {
+            t.bg.hover
+        } else {
+            t.bg.field
+        };
+        let ground = shade(&self.id, "ground", ground, window, cx);
+        let on_press = self.on_press;
+        hover
+            .track(Button::new(self.id).track_focus(&focus))
+            .accessibility_label(self.label.clone())
+            .on_click(move |_, window, cx| on_press(window, cx))
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h(metrics::CONTROL)
+            .items_center()
+            .gap(px(10.))
+            .px(px(14.))
+            .rounded(metrics::RADIUS)
+            .bg(ground)
+            .children(self.picture)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_role(TextRole::Body)
+                    .child(self.label),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.text.tertiary)
+                    .child(Glyph::new(Icon::Down, metrics::ICON_SMALL)),
+            )
+            .children(ring)
+    }
+}
+
+/// The ground of a field, with a soft glow round it while the person types there.
+fn field(focused: bool, cx: &App) -> Div {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .rounded(metrics::RADIUS)
+        .bg(t.bg.field)
+        .when(focused, |this| {
+            this.shadow(vec![BoxShadow {
+                color: t.accent.fill.opacity(0.22),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(3.),
+                inset: false,
+            }])
+        })
+}
+
+/// One line of text.
 #[derive(Debug, IntoElement)]
 pub struct TextField {
     state: Entity<InputState>,
     name: SharedString,
-    role: TextRole,
+    heading: bool,
 }
 
 impl TextField {
@@ -127,32 +267,35 @@ impl TextField {
         Self {
             state: state.clone(),
             name: name.into(),
-            role: TextRole::Body,
+            heading: false,
         }
     }
 
-    /// The heading of a panel that can be edited in its place.
+    /// The heading of a window that can be edited in its place.
     #[must_use]
     pub fn heading(mut self) -> Self {
-        self.role = TextRole::Panel;
+        self.heading = true;
         self
     }
 }
 
 impl RenderOnce for TextField {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focused = self.state.focus_handle(cx).is_focused(window);
+        field(focused, cx)
+            .h(metrics::CONTROL)
             .items_center()
+            .px(px(4.))
             .child(
                 Input::new(&self.state)
                     .large()
                     .appearance(false)
                     .aria_label(self.name)
-                    .text_role(self.role),
+                    .text_role(if self.heading {
+                        TextRole::Panel
+                    } else {
+                        TextRole::Body
+                    }),
             )
     }
 }
@@ -174,10 +317,13 @@ impl TextArea {
 }
 
 impl RenderOnce for TextArea {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        Textarea::new(&self.state)
-            .appearance(false)
-            .aria_label(self.name)
-            .text_role(TextRole::Body)
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focused = self.state.focus_handle(cx).is_focused(window);
+        field(focused, cx).p(px(6.)).child(
+            Textarea::new(&self.state)
+                .appearance(false)
+                .aria_label(self.name)
+                .text_role(TextRole::Body),
+        )
     }
 }

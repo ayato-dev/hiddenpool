@@ -1,8 +1,8 @@
-//! The icon file of the program is the beast from the code, so the two never differ.
+//! The icon file of the program is the mark from the code, so the two never differ.
 //! `UPDATE_ICON=1 cargo test -p hp-ui --test icon` draws the file anew.
 #![cfg(windows)]
 
-use hp_ui::Beast;
+use hp_ui::Mark;
 use image::ExtendedColorType::Rgba8;
 use image::codecs::ico::{IcoEncoder, IcoFrame};
 
@@ -14,10 +14,10 @@ const FILE: &str = concat!(
 const SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 
 #[test]
-fn the_icon_of_the_program_is_the_beast() {
+fn the_icon_of_the_program_is_its_mark() {
     let frames: Vec<_> = SIZES
         .iter()
-        .map(|&size| IcoFrame::as_png(&Beast::MARK.rgba(size), size, size, Rgba8).unwrap())
+        .map(|&size| IcoFrame::as_png(&Mark::rgba(size), size, size, Rgba8).unwrap())
         .collect();
     let mut drawn = Vec::new();
     IcoEncoder::new(&mut drawn).encode_images(&frames).unwrap();

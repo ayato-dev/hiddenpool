@@ -1,0 +1,333 @@
+//! Places to go: the sections of the program in the menu on the left, and tabs on a page
+//! (07 §2.2). `Tab` stops once, at the current place; arrows walk them; `Enter`, `Space` or a
+//! click opens one.
+
+use std::rc::Rc;
+
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+
+use super::feedback::{Hover, focus_of, focus_ring};
+use super::tile::Tile;
+use crate::motion::{shade, travel};
+use crate::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
+
+/// Between the lines of the menu.
+const MENU_GAP: f32 = 4.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlacesLook {
+    /// A column with a tile before each name; a mark slides to the current one.
+    Menu,
+    /// A row of tabs on the ground between the islands.
+    Tabs,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Place {
+    pub label: SharedString,
+    /// The sign of a line of the menu.
+    pub sign: Option<(Icon, Tone)>,
+    /// The shortcut for the tooltip, such as `Ctrl+2`.
+    pub keys: Option<SharedString>,
+    /// How many things are inside.
+    pub count: Option<SharedString>,
+    /// A dot of this colour before the label.
+    pub color: Option<Hsla>,
+}
+
+type OnOpen = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct Places {
+    id: SharedString,
+    name: SharedString,
+    look: PlacesLook,
+    items: Vec<Place>,
+    current: Option<usize>,
+    focus: FocusHandle,
+    scroll: Option<ScrollHandle>,
+    on_open: OnOpen,
+}
+
+impl Places {
+    /// `name` is what a screen reader calls the list. `focus` belongs to the current place, so
+    /// whoever holds it can bring the keyboard here.
+    pub fn new(
+        id: impl Into<SharedString>,
+        name: impl Into<SharedString>,
+        look: PlacesLook,
+        focus: &FocusHandle,
+        on_open: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            look,
+            items: Vec::new(),
+            current: None,
+            focus: focus.clone(),
+            scroll: None,
+            on_open: Rc::new(on_open),
+        }
+    }
+
+    #[must_use]
+    pub fn items(mut self, items: impl IntoIterator<Item = Place>) -> Self {
+        self.items = items.into_iter().collect();
+        self
+    }
+
+    /// The place that is open; `None` when it is not in this list.
+    #[must_use]
+    pub fn current(mut self, current: Option<usize>) -> Self {
+        self.current = current;
+        self
+    }
+
+    /// Lets the row shrink below the width of its tabs and scroll.
+    #[must_use]
+    pub fn scroll(mut self, handle: &ScrollHandle) -> Self {
+        self.scroll = Some(handle.clone());
+        self
+    }
+
+    /// One handle per place; the current one uses the handle of the owner.
+    fn handles(&self, window: &mut Window, cx: &mut App) -> Vec<FocusHandle> {
+        let stop = self.current.unwrap_or(0);
+        (0..self.items.len())
+            .map(|ix| {
+                let handle = if ix == stop {
+                    self.focus.clone()
+                } else {
+                    focus_of(&self.place_id(ix), window, cx)
+                };
+                handle.tab_stop(ix == stop)
+            })
+            .collect()
+    }
+
+    fn place_id(&self, ix: usize) -> ElementId {
+        ElementId::NamedInteger(self.id.clone(), ix as u64)
+    }
+
+    /// The ground that slides under the current line of the menu.
+    fn mark(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let ix = self.current.filter(|_| self.look == PlacesLook::Menu)?;
+        #[allow(clippy::cast_precision_loss, reason = "a menu has a few lines")]
+        let target = ix as f32 * (metrics::MENU_ROW / px(1.) + MENU_GAP);
+        let top = travel(&self.id.clone().into(), "mark", target, window, cx);
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(top))
+                .h(metrics::MENU_ROW)
+                .rounded(metrics::RADIUS_ROW)
+                .bg(tokens(cx).bg.field)
+                .into_any_element(),
+        )
+    }
+}
+
+/// Where a key takes the focus from place `from` of `count`.
+fn target(look: PlacesLook, key: &str, from: usize, count: usize) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let (back, forth) = match look {
+        PlacesLook::Tabs => ("left", "right"),
+        PlacesLook::Menu => ("up", "down"),
+    };
+    match key {
+        "home" => Some(0),
+        "end" => Some(last),
+        key if key == back => Some(from.saturating_sub(1)),
+        key if key == forth => Some((from + 1).min(last)),
+        _ => None,
+    }
+}
+
+impl RenderOnce for Places {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = tokens(cx);
+        let handles = self.handles(window, cx);
+        let mark = self.mark(window, cx);
+        let places: Vec<AnyElement> = self
+            .items
+            .iter()
+            .zip(&handles)
+            .enumerate()
+            .map(|(ix, (item, focus))| self.place(ix, item, focus, window, cx))
+            .collect();
+        let look = self.look;
+        let on_key = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            let Some(from) = handles.iter().position(|handle| handle.is_focused(window)) else {
+                return;
+            };
+            if let Some(to) = target(look, &event.keystroke.key, from, handles.len()) {
+                window.focus(&handles[to], cx);
+                cx.stop_propagation();
+            }
+        };
+        let list = div()
+            .id(self.id)
+            .role(Role::Navigation)
+            .aria_label(self.name)
+            .on_key_down(on_key)
+            .flex();
+        if look == PlacesLook::Menu {
+            return list
+                .relative()
+                .flex_col()
+                .gap(px(MENU_GAP))
+                .children(mark)
+                .children(places)
+                .into_any_element();
+        }
+        // The tabs scroll inside their track, so its round ends stay in place.
+        div()
+            .flex()
+            .min_w_0()
+            .h(metrics::CONTROL)
+            .p(px(4.))
+            .rounded(metrics::RADIUS_ROW)
+            .bg(t.bg.island)
+            .child(
+                list.gap(px(3.))
+                    .when_some(self.scroll, |this, handle| {
+                        this.min_w_0().overflow_x_scroll().track_scroll(&handle)
+                    })
+                    .children(places),
+            )
+            .into_any_element()
+    }
+}
+
+impl Places {
+    fn place(
+        &self,
+        ix: usize,
+        item: &Place,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let t = tokens(cx);
+        let id = self.place_id(ix);
+        let current = self.current == Some(ix);
+        let hover = Hover::of(&id, window, cx);
+        let pointed = hover.is_on(cx);
+        let ink = if current || pointed {
+            t.text.primary
+        } else {
+            t.text.tertiary
+        };
+        let ink = shade(&id, "ink", ink, window, cx);
+        let on_open = Rc::clone(&self.on_open);
+        let hint = item.keys.clone();
+        let place = div()
+            .id(id.clone())
+            .track_focus(focus)
+            .role(Role::Button)
+            .aria_label(item.label.clone())
+            .aria_selected(current)
+            .on_click(move |_, window, cx| on_open(ix, window, cx))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .text_color(ink)
+            .when_some(hint, |this, hint| {
+                this.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+            });
+        let place = if self.look == PlacesLook::Menu {
+            let swell = travel(&id, "swell", if pointed { 1.12 } else { 1. }, window, cx);
+            let count = item.count.clone().map(|count| badge(count, cx));
+            place
+                .h(metrics::MENU_ROW)
+                .gap(px(12.))
+                .pl(px(8.))
+                .pr(px(12.))
+                .rounded(metrics::RADIUS_ROW)
+                .text_role(TextRole::Name)
+                .children(item.sign.map(|(icon, tone)| {
+                    Tile::new(icon, tone)
+                        .size(metrics::TILE_SMALL)
+                        .full(current)
+                        .swell(swell)
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(item.label.clone()),
+                )
+                .children(count)
+                .children(focus_ring(focus, metrics::RADIUS_ROW, window, cx))
+        } else {
+            let ground = t.bg.hover.opacity(if current { 1. } else { 0. });
+            let ground = shade(&id, "ground", ground, window, cx);
+            place
+                .h_full()
+                .gap(px(8.))
+                .px(px(14.))
+                .rounded(px(12.))
+                .bg(ground)
+                .text_role(TextRole::Body)
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .children(item.color.map(super::dot))
+                .child(item.label.clone())
+                .children(item.count.clone().map(|count| {
+                    div()
+                        .text_role(TextRole::Caption)
+                        .text_color(t.text.tertiary)
+                        .child(count)
+                }))
+                .children(focus_ring(focus, px(12.), window, cx))
+        };
+        hover.track(place).into_any_element()
+    }
+}
+
+/// A number that wants to be noticed.
+fn badge(count: SharedString, cx: &App) -> impl IntoElement {
+    let t = tokens(cx);
+    div()
+        .flex()
+        .flex_none()
+        .h(px(24.))
+        .min_w(px(24.))
+        .px(px(7.))
+        .items_center()
+        .justify_center()
+        .rounded(px(12.))
+        .bg(t.good.bg)
+        .text_role(TextRole::Caption)
+        .font_weight(FontWeight::BOLD)
+        .text_color(t.good.fg)
+        .child(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows_follow_the_direction_of_the_list_and_stop_at_its_ends() {
+        let tabs = |key, from| target(PlacesLook::Tabs, key, from, 3);
+        assert_eq!((tabs("right", 0), tabs("right", 2)), (Some(1), Some(2)));
+        assert_eq!((tabs("left", 2), tabs("left", 0)), (Some(1), Some(0)));
+        assert_eq!((tabs("home", 2), tabs("end", 0)), (Some(0), Some(2)));
+        assert_eq!(tabs("down", 0), None);
+        assert_eq!(target(PlacesLook::Menu, "down", 0, 3), Some(1));
+        assert_eq!(target(PlacesLook::Menu, "right", 0, 3), None);
+        assert_eq!(target(PlacesLook::Menu, "down", 0, 0), None);
+    }
+}

@@ -1,62 +1,57 @@
-//! The panel that lets an agent in: the person says which program it is in, and that is all.
+//! The window that lets an agent in: the person says which program it is in, and that is all.
+
+use std::rc::Rc;
 
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+    App, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, relative,
 };
 use hp_domain::agent::AgentLevel;
 use hp_domain::command::agents::AgentCreate;
 use hp_domain::profile::AgentName;
-use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::Callback;
+use hp_ui::components::line_button::LineButton;
+use hp_ui::metrics;
 
 use super::connect;
 use super::programs::Program;
 use crate::ui::core_link::send;
-use crate::ui::{Ui, i18n};
+use crate::ui::{Ui, card, i18n};
 
-pub struct Add;
+pub struct Add {
+    pub close: Callback,
+}
 
 impl Render for Add {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let line = tokens(cx).line.cell;
         let programs = Program::ALL.into_iter().enumerate().map(|(ix, program)| {
-            let action = Action::new(
-                IDS[ix],
-                program.name(cx),
-                ActionLook::Quiet,
-                move |_, cx| let_in(program, cx),
-            );
+            let press = move |_: &mut Window, cx: &mut App| let_in(program, cx);
+            let picture = program.picture(metrics::CONTROL_SMALL);
             div()
-                .h(metrics::FORM_ROW)
-                .border_b_1()
-                .border_color(line)
-                .child(action)
+                .flex_none()
+                // Two in a line.
+                .w(relative(0.49))
+                .child(LineButton::pick(IDS[ix], picture, program.name(cx), press))
         });
+        let title = card::title(i18n::text("agents.add_title", cx));
         div()
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .child(card::head(title, Rc::clone(&self.close), cx))
             .child(
-                div()
-                    .flex_none()
-                    .px(metrics::CELL)
-                    .py(px(22.))
-                    .border_b_1()
-                    .border_color(line)
+                card::body("agent-programs")
+                    .child(card::words(i18n::text("agents.add_hint", cx), cx).pb(px(10.)))
                     .child(
                         div()
-                            .text_role(TextRole::Panel)
-                            .child(i18n::text("agents.add_title", cx)),
-                    )
-                    .child(
-                        div()
-                            .pt(px(6.))
-                            .text_role(TextRole::Body)
-                            .text_color(tokens(cx).text.secondary)
-                            .child(i18n::text("agents.add_hint", cx)),
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_y(metrics::GAP)
+                            .children(programs),
                     ),
             )
-            .children(programs)
+            .child(div().flex_none().h(px(22.)))
     }
 }
 

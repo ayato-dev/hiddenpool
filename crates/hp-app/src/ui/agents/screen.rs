@@ -1,6 +1,7 @@
 //! The page of agents: the switch for all of them, who may come in, and what they have done.
 
-use gpui_kit::prelude::FluentBuilder as _;
+use std::rc::Rc;
+
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, Render, Role, StatefulInteractiveElement as _,
@@ -10,27 +11,33 @@ use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Door, JournalEntry, PortProblem};
 use hp_domain::command::agents::AgentJournalClear;
 use hp_domain::command::settings::SettingsGeneralSet;
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::switch::Switch;
+use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 use serde_json::json;
 
 use super::add::Add;
 use super::details::{Details, ask_to_delete, last_seen};
 use super::journal::{self, Entry, Journal};
+use super::programs::Program;
 use super::store::{AgentsStore, Changed, Reading};
 use super::words;
+use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
+use crate::ui::list_page::island;
+use crate::ui::page_head::page_head;
+use crate::ui::section::Section;
 use crate::ui::selection::Step;
-use crate::ui::side_panel::side_panel;
 use crate::ui::{Ui, format, i18n, window};
 
-enum Panel {
+enum Opened {
     Add(Entity<Add>),
     Agent(Entity<Details>),
     Entry(Entity<Entry>),
@@ -49,7 +56,7 @@ pub struct AgentsScreen {
     /// The row the keyboard is at.
     cursor: usize,
     list: FocusHandle,
-    panel: Option<Panel>,
+    opened: Option<Opened>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -96,7 +103,7 @@ impl AgentsScreen {
             view: View::Agents,
             cursor: 0,
             list: cx.focus_handle().tab_stop(true),
-            panel: None,
+            opened: None,
         }
     }
 
@@ -107,17 +114,22 @@ impl AgentsScreen {
 
     pub fn show_add(&mut self, cx: &mut Context<Self>) {
         self.view = View::Agents;
-        self.panel = Some(Panel::Add(cx.new(|_| Add)));
+        self.opened = Some(Opened::Add({
+            let close = closer(cx);
+            cx.new(|_| Add { close })
+        }));
         cx.notify();
     }
 
     fn show_agent(&mut self, id: AgentId, cx: &mut Context<Self>) {
-        self.panel = Some(Panel::Agent(cx.new(|cx| Details::new(id, cx))));
+        let close = closer(cx);
+        self.opened = Some(Opened::Agent(cx.new(|cx| Details::new(id, close, cx))));
         cx.notify();
     }
 
     fn show_entry(&mut self, entry: JournalEntry, cx: &mut Context<Self>) {
-        self.panel = Some(Panel::Entry(cx.new(|_| Entry(entry))));
+        let close = closer(cx);
+        self.opened = Some(Opened::Entry(cx.new(|_| Entry { entry, close })));
         cx.notify();
     }
 
@@ -127,7 +139,7 @@ impl AgentsScreen {
         } else {
             View::Agents
         };
-        (self.panel, self.cursor) = (None, 0);
+        (self.opened, self.cursor) = (None, 0);
         if is_shown {
             self.journal.update(cx, Journal::refresh);
         }
@@ -168,7 +180,7 @@ impl AgentsScreen {
             });
         let entries: Vec<_> = entries.collect();
         self.view = View::Journal;
-        self.panel = None;
+        self.opened = None;
         self.journal.update(cx, |journal, cx| {
             journal.entries = serde_json::from_value(json!(entries)).unwrap_or_default();
             journal.is_read = true;
@@ -177,8 +189,8 @@ impl AgentsScreen {
         cx.notify();
     }
 
-    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel = None;
+    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened = None;
         window.focus(&self.list, cx);
         cx.notify();
     }
@@ -229,69 +241,49 @@ impl AgentsScreen {
         cx.notify();
     }
 
-    fn page_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
+    /// The switch for all agents, their journal and the way in for a new one.
+    fn head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let store = self.store.read(cx);
         let (is_open, is_empty) = (store.is_open(), store.list().agents.is_empty());
         let is_journal = self.view == View::Journal;
-        let cell = || div().flex_none().border_l_1().border_color(t.line.cell);
         let words = if is_open { "agents.on" } else { "agents.off" };
         let words = i18n::text(words, cx);
         let (add, journal) = (cx.entity(), cx.entity());
-        let other = if is_journal {
-            "agents.back"
-        } else {
-            "agents.journal"
-        };
-        div()
-            .flex()
-            .flex_none()
-            .h(metrics::PAGE_BAR)
-            .border_b_1()
-            .border_color(t.line.cell)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(16.))
-                    .px(metrics::CELL)
-                    .when(!is_empty, |bar| {
-                        bar.child(Switch::new(
-                            "agents-switch",
-                            words.clone(),
-                            is_open,
-                            |is_on, _, cx| switch(is_on, cx),
-                        ))
-                        .child(div().truncate().text_role(TextRole::Body).child(words))
-                    }),
+        let clear = (is_journal && self.count(cx) > 0).then(|| {
+            let label = i18n::text("agents.clear", cx);
+            Action::new("journal-clear", label, ActionLook::Raised, ask_to_clear)
+        });
+        let other = (!is_empty || is_journal).then(|| {
+            let label = if is_journal {
+                "agents.back"
+            } else {
+                "agents.journal"
+            };
+            let press = move |_: &mut Window, cx: &mut App| {
+                journal.update(cx, |this, cx| this.show_journal(!is_journal, cx));
+            };
+            Action::new(
+                "agents-journal",
+                i18n::text(label, cx),
+                ActionLook::Raised,
+                press,
             )
-            .when(is_journal && self.count(cx) > 0, |bar| {
-                bar.child(cell().child(Action::new(
-                    "journal-clear",
-                    i18n::text("agents.clear", cx),
-                    ActionLook::Quiet,
-                    ask_to_clear,
-                )))
+        });
+        let door = (!is_empty && !is_journal).then(|| {
+            Switch::new("agents-switch", words.clone(), is_open, |is_on, _, cx| {
+                switch(is_on, cx);
             })
-            .when(!is_empty || is_journal, |bar| {
-                bar.child(cell().child(Action::new(
-                    "agents-journal",
-                    i18n::text(other, cx),
-                    ActionLook::Quiet,
-                    move |_, cx| journal.update(cx, |this, cx| this.show_journal(!is_journal, cx)),
-                )))
-            })
-            .child(
-                Action::new(
-                    "add-agent",
-                    i18n::text("agents.add", cx),
-                    ActionLook::Main,
-                    move |_, cx| add.update(cx, Self::show_add),
-                )
-                .icon(Icon::Plus),
-            )
+        });
+        let label = i18n::text("agents.add", cx);
+        let add = Action::new("add-agent", label, ActionLook::Main, move |_, cx| {
+            add.update(cx, Self::show_add);
+        });
+        let about = (!is_empty).then_some(words);
+        page_head(Section::Agents, about, cx)
+            .children(door.map(|door| div().flex_none().px(px(8.)).child(door)))
+            .children(clear)
+            .children(other)
+            .children((!is_journal).then(|| add.icon(Icon::Plus)))
     }
 
     /// Why agents cannot come in, though they may.
@@ -317,7 +309,7 @@ impl AgentsScreen {
         let change = Action::new(
             "agents-port",
             i18n::text("agents.other_port", cx),
-            ActionLook::Quiet,
+            ActionLook::Raised,
             move |_, cx| {
                 let request = SettingsGeneralSet {
                     db: Some(json!({ "mcp.port": next })),
@@ -329,8 +321,7 @@ impl AgentsScreen {
                 });
             },
         );
-        let cell = div().border_l_1().border_color(tokens(cx).line.cell);
-        Some(Banner::new("agents-problem", text).child(cell.child(change)))
+        Some(Banner::new("agents-problem", text).child(change.small()))
     }
 
     fn agent_row(
@@ -341,18 +332,19 @@ impl AgentsScreen {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = card.id;
-        let open = matches!(&self.panel, Some(Panel::Agent(details)) if details.read(cx).id == id);
+        let open =
+            matches!(&self.opened, Some(Opened::Agent(details)) if details.read(cx).id == id);
         let detail = last_seen(card, cx);
         Self::row(
             ix,
             id.to_string(),
             card.name.to_string(),
-            Icon::Robot,
+            Program::of(card.name.as_str()).picture(metrics::TILE),
             RowState { open, ..state },
             cx,
         )
         .detail(detail)
-        .child(cell(words::level(card.level, cx), px(190.), cx))
+        .child(value(words::level(card.level, cx), px(190.), cx))
         .into_any_element()
     }
 
@@ -363,22 +355,22 @@ impl AgentsScreen {
         state: RowState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open =
-            matches!(&self.panel, Some(Panel::Entry(shown)) if shown.read(cx).0.id == entry.id);
+        let open = matches!(&self.opened, Some(Opened::Entry(shown)) if shown.read(cx).entry.id == entry.id);
         let failure = words::failure(entry, cx);
-        let icon = if failure.is_some() {
-            Icon::Alert
+        let (icon, tone) = if failure.is_some() {
+            (Icon::Alert, Tone::Rose)
         } else {
-            Icon::Check
+            (Icon::Check, Tone::Mint)
         };
         let about = journal::about(entry, cx);
         let failure = failure.map(|failure| format!("{about}: {failure}").into());
         let id = format!("entry-{}", entry.id);
         let does = words::does(&entry.command, cx).to_string();
-        Self::row(ix, id, does, icon, RowState { open, ..state }, cx)
+        let sign = Tile::new(icon, tone).into_any_element();
+        Self::row(ix, id, does, sign, RowState { open, ..state }, cx)
             .detail(about)
             .trouble(failure)
-            .child(cell(format::moment(entry.at, cx), px(150.), cx))
+            .child(value(format::moment(entry.at, cx), px(150.), cx))
             .into_any_element()
     }
 
@@ -386,7 +378,7 @@ impl AgentsScreen {
         ix: usize,
         id: String,
         name: String,
-        icon: Icon,
+        picture: AnyElement,
         state: RowState,
         cx: &mut Context<Self>,
     ) -> ListRow {
@@ -397,9 +389,6 @@ impl AgentsScreen {
                 this.open_row(ix, cx);
             });
         };
-        let picture = div()
-            .text_color(tokens(cx).text.tertiary)
-            .child(PixelIcon::new(icon, metrics::ICON));
         let on_picture = show.clone();
         ListRow::new(
             id,
@@ -427,16 +416,20 @@ impl AgentsScreen {
                 let store = self.store.clone();
                 let title = i18n::text("agents.failed", cx);
                 EmptyState::new(title, window::explain(error, cx))
-                    .action(i18n::text("profiles.try_again", cx), move |_, cx| {
-                        store.update(cx, AgentsStore::refresh);
-                    })
+                    .action(
+                        Icon::Undo,
+                        i18n::text("profiles.try_again", cx),
+                        move |_, cx| {
+                            store.update(cx, AgentsStore::refresh);
+                        },
+                    )
                     .into_any_element()
             }
             Reading::Done => EmptyState::new(
                 i18n::text("empty.agents", cx),
                 i18n::text("empty.agents_hint", cx),
             )
-            .action(i18n::text("agents.add", cx), move |_, cx| {
+            .action(Icon::Plus, i18n::text("agents.add", cx), move |_, cx| {
                 this.update(cx, Self::show_add);
             })
             .into_any_element(),
@@ -473,18 +466,18 @@ impl AgentsScreen {
                 ActionLook::Quiet,
                 move |_, cx| journal.update(cx, Journal::read_older),
             );
-            div().h(metrics::FORM_ROW).child(action)
+            div().flex().p(px(8.)).child(action.wide())
         });
         let content = if rows.is_empty() {
             self.nothing(cx)
         } else {
-            div()
+            let rows = div()
                 .id("agents")
                 .size_full()
                 .overflow_y_scroll()
                 .children(rows)
-                .children(more)
-                .into_any_element()
+                .children(more);
+            island(cx).child(rows).into_any_element()
         };
         div()
             .id("agent-list")
@@ -510,7 +503,7 @@ fn ask_to_clear(window: &mut Window, cx: &mut App) {
     confirm::ask(question, clear, window, cx);
 }
 
-fn cell(text: gpui_kit::SharedString, width: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
+fn value(text: gpui_kit::SharedString, width: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
     div()
         .flex_none()
         .w(width)
@@ -520,36 +513,45 @@ fn cell(text: gpui_kit::SharedString, width: gpui_kit::Pixels, cx: &App) -> impl
         .child(div().truncate().child(text))
 }
 
+/// What the cross of an open window does.
+fn closer(cx: &mut Context<AgentsScreen>) -> Callback {
+    let this = cx.weak_entity();
+    Rc::new(move |window, cx| {
+        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
+    })
+}
+
 impl Render for AgentsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity();
-        let panel = self.panel.as_ref().map(|panel| {
-            let content = match panel {
-                Panel::Add(add) => add.clone().into_any_element(),
-                Panel::Agent(details) => details.clone().into_any_element(),
-                Panel::Entry(entry) => entry.clone().into_any_element(),
+        let opened = self.opened.as_ref().map(|opened| {
+            let (id, name, content) = match opened {
+                Opened::Add(add) => (
+                    "add-agent-card",
+                    "agents.add",
+                    add.clone().into_any_element(),
+                ),
+                Opened::Agent(details) => (
+                    "agent-card",
+                    "section.agents",
+                    details.clone().into_any_element(),
+                ),
+                Opened::Entry(entry) => (
+                    "agent-entry-card",
+                    "agents.journal",
+                    entry.clone().into_any_element(),
+                ),
             };
-            let this = this.clone();
-            let close = move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.close_panel(window, cx));
-            };
-            side_panel(content, close, window, cx)
+            card(id, i18n::text(name, cx), content, closer(cx))
         });
         div()
-            .relative()
             .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.page_bar(cx))
-                    .children(self.problem(cx))
-                    .child(self.list(window, cx)),
-            )
-            .children(panel)
+            .gap(metrics::GAP)
+            .child(self.head(cx))
+            .children(self.problem(cx))
+            .child(self.list(window, cx))
+            .children(opened)
     }
 }

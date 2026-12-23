@@ -5,12 +5,12 @@
     reason = "test helpers outside #[test] functions"
 )]
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, px, size};
 use hp_domain::command::fingerprints::{
     Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
 };
 use hp_domain::command::profiles::{GroupCreate, ProfileTrash, StageCreate};
-use hp_domain::profile::{GroupName, LabelColor, StageName};
+use hp_domain::profile::{GroupName, LabelColor, Shape, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 
@@ -54,6 +54,42 @@ fn an_empty_name_is_refused_in_the_panel(cx: &mut TestAppContext) {
     page.press("backspace");
     page.press("enter");
     assert_eq!(page.names(), [""; 0]);
+}
+
+#[gpui_kit::test]
+fn an_open_window_keeps_the_keyboard_until_escape(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 2);
+    page.press("home");
+    page.press("enter");
+    let is_open = |page: &mut Page| page.window.debug_bounds("card-close").is_some();
+    // More times than there is anything to stop at.
+    for _ in 0..60 {
+        page.key("tab");
+        assert!(is_open(&mut page));
+    }
+    page.press("escape");
+    assert!(!is_open(&mut page), "the keyboard has left the window");
+    // It is back in the list.
+    page.press("down");
+    page.press("delete");
+    assert_eq!(page.names(), ["Shop 1"]);
+}
+
+#[gpui_kit::test]
+fn a_profile_gets_the_picture_that_was_pressed(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("enter");
+    page.click("picture");
+    page.click("shapes-5");
+    page.click("colors-4");
+    let picture = |page: &mut Page| page.lists().profiles[0].picture;
+    let chosen = picture(&mut page).unwrap();
+    assert_eq!((chosen.shape, chosen.color), (Shape::Mail, LabelColor::Red));
+    page.click("picture-own");
+    assert_eq!(picture(&mut page), None);
 }
 
 #[gpui_kit::test]
@@ -301,6 +337,8 @@ fn a_check_of_the_fingerprint_that_cannot_run_tells_why(cx: &mut TestAppContext)
             .clone()
             .update(cx, |open, _| *open = true);
     });
+    // High enough for the whole window of the profile.
+    page.window.simulate_resize(size(px(1280.), px(1600.)));
     page.press("home");
     page.press("enter");
     page.click("fingerprint-check");

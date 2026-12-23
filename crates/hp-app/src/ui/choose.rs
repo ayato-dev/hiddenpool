@@ -2,13 +2,13 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
 use hp_ui::components::dialog;
-use hp_ui::{Icon, PixelIcon, TextRole, TextStyled as _, metrics};
+use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::i18n;
 
@@ -45,11 +45,11 @@ pub fn open(
                 .keywords([offer.value.clone()])
                 .label(offer.label.clone())
                 .child(move |_, _| {
-                    let mark = is_current.then(|| PixelIcon::new(Icon::Check, metrics::ICON_SMALL));
+                    let mark = is_current.then(|| Glyph::new(Icon::Check, metrics::ICON_SMALL));
                     div()
                         .flex()
                         .w_full()
-                        .h(px(38.))
+                        .h(metrics::TILE)
                         .items_center()
                         .gap(px(12.))
                         .px(px(10.))
@@ -65,7 +65,9 @@ pub fn open(
                 })
         });
         let command = Command::new(&state)
+            .large()
             .bordered(false)
+            .bg(tokens(cx).bg.island)
             .placeholder(placeholder.clone())
             .aria_label(placeholder.clone())
             .max_h(px(480.))
@@ -76,7 +78,7 @@ pub fn open(
                     on_choose(offer.value.clone(), window, cx);
                 }
             });
-        dialog::framed(dialog, metrics::PALETTE, cx)
+        dialog::framed(dialog, metrics::WINDOW, cx)
             .child(command.group(CommandGroup::new().items(items)))
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.

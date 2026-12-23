@@ -11,6 +11,7 @@ pub mod opening;
 pub mod password;
 #[cfg(all(test, feature = "test-support"))]
 mod password_tests;
+mod picture;
 mod rows;
 mod screen;
 mod store;
@@ -18,11 +19,11 @@ mod store;
 mod tests;
 mod view;
 
-use gpui_kit::{App, Hsla, SharedString};
-use hp_domain::profile::{EngineId, LabelColor, ProfileCard};
+use gpui_kit::{App, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, px};
+use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Shape};
 use hp_domain::text::TextProblem;
 use hp_ui::theme::Labels;
-use hp_ui::tokens;
+use hp_ui::{Figure, Logo, LogoPicture, Picture, metrics, tokens};
 
 use super::core_link::send;
 use super::section::Section;
@@ -35,6 +36,16 @@ pub use screen::ask_to_purge;
 #[cfg(all(test, feature = "test-support"))]
 pub use store::Lists;
 pub use store::ProfilesStore;
+
+/// The choice of a picture, with one chosen.
+#[cfg(feature = "test-support")]
+pub fn pretend_picture(window: &mut gpui_kit::Window, cx: &mut App) {
+    let present = hp_domain::profile::Picture {
+        shape: Shape::Megaphone,
+        color: LabelColor::Orange,
+    };
+    picture::open("mail".into(), Some(present), |_, _, _| {}, window, cx);
+}
 
 #[cfg(feature = "test-support")]
 pub fn edit_groups(window: &mut gpui_kit::Window, cx: &mut App) {
@@ -74,24 +85,69 @@ fn label_color(color: LabelColor, cx: &App) -> Hsla {
     }
 }
 
-/// The names of engines are the same in every language.
+/// The browser an engine is, by the name everybody knows. The makers of the engines are named
+/// on the page of the browsers.
 pub fn engine_name(engine: &EngineId) -> SharedString {
     if *engine == EngineId::ALIASMODE {
-        "AliasMode".into()
+        "Chrome".into()
     } else if *engine == EngineId::CAMOUCAT {
-        "Camoucat".into()
+        "Firefox".into()
     } else {
         engine.to_string().into()
     }
 }
 
-/// `AliasMode 159`: the part of the version people know.
-fn browser(card: &ProfileCard, cx: &App) -> SharedString {
-    if card.is_locked() {
-        return i18n::text("password.locked", cx);
+pub fn engine_logo(engine: &EngineId) -> Option<Logo> {
+    if *engine == EngineId::ALIASMODE {
+        Some(Logo::Chrome)
+    } else if *engine == EngineId::CAMOUCAT {
+        Some(Logo::Firefox)
+    } else {
+        None
     }
-    let major = card.engine_version.split('.').next().unwrap_or_default();
-    format!("{} {major}", engine_name(&card.engine)).into()
+}
+
+/// The logo and the name of the browser, side by side.
+pub fn browser(engine: &EngineId) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(px(10.))
+        .children(engine_logo(engine).map(|logo| LogoPicture::new(logo, metrics::LOGO)))
+        .child(div().truncate().child(engine_name(engine)))
+}
+
+/// What the person knows the profile by: the picture they have chosen, or its beast.
+pub fn picture(card: &ProfileCard, cx: &App) -> Picture {
+    let id = card.id.to_string();
+    match card.picture {
+        Some(chosen) => Picture::chosen(figure(chosen.shape), label_color(chosen.color, cx), &id),
+        None => Picture::from_id(&id),
+    }
+}
+
+fn figure(shape: Shape) -> Figure {
+    match shape {
+        Shape::Cat => Figure::Cat,
+        Shape::Sprout => Figure::Sprout,
+        Shape::Horns => Figure::Horns,
+        Shape::Crown => Figure::Crown,
+        Shape::Hare => Figure::Hare,
+        Shape::Mail => Figure::Mail,
+        Shape::Cart => Figure::Cart,
+        Shape::Megaphone => Figure::Megaphone,
+        Shape::Coin => Figure::Coin,
+        Shape::Chat => Figure::Chat,
+        Shape::Star => Figure::Star,
+        Shape::Heart => Figure::Heart,
+        Shape::Bolt => Figure::Bolt,
+        Shape::Game => Figure::Game,
+        Shape::Music => Figure::Music,
+        Shape::Camera => Figure::Camera,
+        Shape::House => Figure::House,
+        Shape::Globe => Figure::Globe,
+    }
 }
 
 /// Opens the page of the profiles with those whose `field` of the search has exactly this name.

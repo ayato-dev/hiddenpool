@@ -1,30 +1,35 @@
-//! The panel with the subscriptions: what each has given, and what is left of the plan
+//! The window with the subscriptions: what each has given, and what is left of the plan
 //! (07 §4.6).
 
+use std::rc::Rc;
+
 use gpui_kit::{
-    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    px,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::command::subscriptions::{SubscriptionDelete, SubscriptionRefresh};
 use hp_domain::subscription::{FetchProblem, SubscriptionCard};
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::store::{Changed, ProxiesStore};
+use crate::ui::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
 use crate::ui::{Ui, format, i18n};
 
 pub struct Subscriptions {
+    close: Callback,
     store: Entity<ProxiesStore>,
     _changes: Subscription,
 }
 
 impl Subscriptions {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(close: Callback, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).proxies.clone();
         Self {
+            close,
             _changes: cx.subscribe(&store, |_, _, _: &Changed, cx| cx.notify()),
             store,
         }
@@ -69,39 +74,31 @@ impl Subscriptions {
         };
         let button = |what: &str, label: &str, press| {
             let id = SharedString::from(format!("{what}-{id}"));
-            Action::new(id, i18n::text(label, cx), ActionLook::Quiet, press)
+            Action::new(id, i18n::text(label, cx), ActionLook::Raised, press).small()
         };
         div()
-            .border_b_1()
-            .border_color(t.line.cell)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(4.))
+            .p(px(18.))
+            .rounded(metrics::RADIUS_ROW)
+            .bg(t.bg.field)
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .px(metrics::CELL)
-                    .py(px(16.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_role(TextRole::BodyStrong)
-                            .child(card.name.to_string()),
-                    )
-                    .children(lines(card, cx).into_iter().map(|text| line(text, false)))
-                    .children(card.problem.map(|found| line(problem(found, cx), true))),
+                    .truncate()
+                    .text_role(TextRole::Heading)
+                    .child(card.name.to_string()),
             )
+            .children(lines(card, cx).into_iter().map(|text| line(text, false)))
+            .children(card.problem.map(|found| line(problem(found, cx), true)))
             .child(
                 div()
                     .flex()
-                    .h(metrics::FORM_ROW)
-                    .border_t_1()
-                    .border_color(t.line.cell)
+                    .gap(metrics::GAP)
+                    .pt(px(12.))
                     .child(button("refresh", label, Box::new(refresh) as Press))
-                    .child(div().border_l_1().border_color(t.line.cell).child(button(
-                        "delete",
-                        "proxies.delete",
-                        Box::new(delete),
-                    ))),
+                    .child(button("delete", "proxies.delete", Box::new(delete))),
             )
             .into_any_element()
     }
@@ -162,25 +159,19 @@ fn problem(problem: FetchProblem, cx: &App) -> SharedString {
 
 impl Render for Subscriptions {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let store = self.store.read(cx);
         let cards = store.subscriptions().iter();
         let blocks: Vec<_> = cards
             .map(|card| Self::block(card, store.is_refreshing(card.id), cx))
             .collect();
+        let title = card::title(i18n::text("proxies.subs.title", cx));
         div()
-            .id("subscriptions")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .px(metrics::CELL)
-                    .py(px(20.))
-                    .border_b_1()
-                    .border_color(t.line.cell)
-                    .text_role(TextRole::Panel)
-                    .child(i18n::text("proxies.subs.title", cx)),
-            )
-            .children(blocks)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(card::head(title, Rc::clone(&self.close), cx))
+            .child(card::body("subscriptions").children(blocks))
+            .child(div().flex_none().h(px(22.)))
     }
 }

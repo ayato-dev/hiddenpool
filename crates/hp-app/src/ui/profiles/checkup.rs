@@ -7,13 +7,12 @@ use hp_domain::ProfileId;
 use hp_domain::command::fingerprints::{Checking, FingerprintCheck, FingerprintOutput};
 use hp_domain::identity::{Aspect, Finding, Outcome, SelfCheck};
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{opening, send};
 use crate::ui::{format, i18n};
 
 pub fn checkup(id: ProfileId, output: &FingerprintOutput, cx: &App) -> Vec<AnyElement> {
-    let t = tokens(cx);
     let is_running = output.checking == Some(Checking::Running);
     let label = if is_running { "running" } else { "check" };
     let press = Action::new(
@@ -22,11 +21,7 @@ pub fn checkup(id: ProfileId, output: &FingerprintOutput, cx: &App) -> Vec<AnyEl
         ActionLook::Quiet,
         move |_, cx| send(FingerprintCheck { profile_id: id }, cx, |_, _, _| {}),
     );
-    let button = div()
-        .h(metrics::FORM_ROW)
-        .border_b_1()
-        .border_color(t.line.cell)
-        .child(press);
+    let button = div().flex().child(press.icon(Icon::Eye).wide());
     let mut parts = vec![button.into_any_element()];
     match (&output.checking, &output.checked) {
         (Some(Checking::Failed { problem }), _) => {
@@ -109,25 +104,25 @@ enum Mark {
 
 fn line(text: SharedString, mark: Mark, cx: &App) -> AnyElement {
     let t = tokens(cx);
-    let (icon, color) = match mark {
-        Mark::Good => (Some(Icon::Check), t.text.primary),
-        Mark::Bad => (Some(Icon::Alert), t.signal.fg),
-        Mark::None => (None, t.text.tertiary),
+    let (icon, color, ground) = match mark {
+        Mark::Good => (Some(Icon::Check), t.good.fg, t.good.bg),
+        Mark::Bad => (Some(Icon::Alert), t.signal.fg, t.signal.bg),
+        Mark::None => (None, t.text.tertiary, t.bg.field),
     };
     div()
         .flex()
         .gap(px(12.))
-        .px(metrics::CELL)
+        .px(px(16.))
         .py(px(12.))
-        .border_b_1()
-        .border_color(t.line.cell)
+        .rounded(metrics::RADIUS)
+        .bg(ground)
         .text_role(TextRole::Body)
         .text_color(color)
         .children(icon.map(|icon| {
             div()
                 .flex_none()
-                .pt(px(4.))
-                .child(PixelIcon::new(icon, metrics::ICON_SMALL))
+                .pt(px(3.))
+                .child(Glyph::new(icon, metrics::ICON_SMALL))
         }))
         .child(div().flex_1().min_w_0().child(text))
         .into_any_element()

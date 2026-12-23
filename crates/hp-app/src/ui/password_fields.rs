@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use hp_domain::route::Password;
 use hp_ui::components::form::{FormRow, TextField};
-use hp_ui::components::icon_cell::IconCell;
+use hp_ui::components::icon_button::IconButton;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::i18n;
@@ -98,15 +98,11 @@ impl PasswordFields {
             (Icon::Eye, "password.show")
         };
         let this = cx.entity();
-        IconCell::new(
-            "password-eye",
-            icon,
-            i18n::text(label, cx),
-            move |window, cx| {
-                this.update(cx, |this, cx| this.show(window, cx));
-            },
-        )
-        .large()
+        let label = i18n::text(label, cx);
+        let eye = IconButton::new("password-eye", icon, label, move |window, cx| {
+            this.update(cx, |this, cx| this.show(window, cx));
+        });
+        div().ml(px(8.)).child(eye)
     }
 }
 
@@ -127,15 +123,15 @@ impl Render for PasswordFields {
         let caps = is_typing && window.capslock().on;
         let hint = caps.then(|| {
             div()
-                .px(metrics::CELL)
-                .py(px(14.))
-                .text_role(TextRole::Body)
+                .pl(metrics::FORM_NAME)
+                .text_role(TextRole::Small)
                 .text_color(t.text.secondary)
                 .child(i18n::text("password.caps_lock", cx))
         });
         div()
-            .border_t_1()
-            .border_color(t.line.cell)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
             .children(rows)
             .children(hint)
     }

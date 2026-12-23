@@ -1,33 +1,40 @@
-//! The panel that creates profiles (07 §3.10). It lives as long as the page, so what was
-//! typed is still there when the panel opens again.
+//! The window that creates profiles (07 §3.10): the browser, the name and the proxy in sight,
+//! the rest behind one button. It lives as long as the page, so what was typed is still there
+//! when the window opens again.
+
+use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div,
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
 use hp_domain::command::seals::ProfileSeal;
 use hp_domain::extension::Chosen;
 use hp_domain::profile::{
-    EngineId, LaunchMode, LaunchOptions, Note, ProfileKind, ProfileName, Tag, numbered_names,
+    EngineId, LaunchMode, LaunchOptions, Note, Picture as ChosenPicture, ProfileKind, ProfileName,
+    Tag, numbered_names,
 };
 use hp_domain::route::Password;
 use hp_domain::{GroupId, ProfileId, RouteId, StageId};
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
-use hp_ui::components::form::{FormRow, TextField};
-use hp_ui::components::menu::MenuCell;
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::fold::Fold;
+use hp_ui::components::form::{FieldButton, FormRow, TextField};
+use hp_ui::components::menu::MenuButton;
+use hp_ui::{LogoPicture, Picture, Portrait, TextRole, TextStyled as _, metrics, motion, tokens};
 
 use super::details::{chosen, parse_tags};
 use super::entries::is;
 use super::store::ProfilesStore;
-use super::{engine_name, entries, explain_text, label_color, password};
+use super::{
+    engine_logo, engine_name, entries, explain_text, figure, label_color, password, picture,
+};
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
-use crate::ui::{Ui, i18n, window};
+use crate::ui::{Ui, card, i18n, window};
 
 const ENGINES: [EngineId; 2] = [EngineId::ALIASMODE, EngineId::CAMOUCAT];
 
@@ -50,20 +57,24 @@ enum Wanted {
 pub struct Created(pub ProfileId);
 
 pub struct Create {
+    close: Callback,
     store: Entity<ProfilesStore>,
     name: Entity<InputState>,
-    /// The name the panel has suggested; the person's own is never replaced.
+    /// The name the window has suggested; the person's own is never replaced.
     suggested: String,
     count: Entity<InputState>,
     tags: Entity<InputState>,
     group: Option<GroupId>,
     stage: Wanted,
     engine: EngineId,
+    picture: Option<ChosenPicture>,
     kind: ProfileKind,
     /// One for each profile in turn; empty is without a proxy.
     proxies: Vec<RouteId>,
     extensions: Chosen,
     password: Password,
+    /// What is seldom chosen is in sight too.
+    more: bool,
     problem: Option<(Field, SharedString)>,
     /// The core is creating the profiles; a second press must not create more.
     busy: bool,
@@ -73,7 +84,7 @@ pub struct Create {
 impl EventEmitter<Created> for Create {}
 
 impl Create {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(close: Callback, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx));
         let count = cx.new(|cx| InputState::new(window, cx).default_value("1"));
         let tags = cx.new(|cx| {
@@ -93,6 +104,7 @@ impl Create {
             })
             .collect();
         Self {
+            close,
             store: Ui::global(cx).profiles.clone(),
             name,
             suggested: String::new(),
@@ -101,17 +113,19 @@ impl Create {
             group: None,
             stage: Wanted::First,
             engine: EngineId::ALIASMODE,
+            picture: None,
             kind: ProfileKind::Persistent,
             proxies: Vec::new(),
             extensions: Chosen::default(),
             password: Password::default(),
+            more: false,
             problem: None,
             busy: false,
             _subscriptions: subscriptions,
         }
     }
 
-    /// Call when the panel is shown. `group` is the open tab.
+    /// Call when the window is shown. `group` is the open tab.
     pub fn open(&mut self, group: Option<GroupId>, window: &mut Window, cx: &mut Context<Self>) {
         if group.is_some() {
             self.group = group;
@@ -177,6 +191,7 @@ impl Create {
             pinned: false,
             tags,
             note: Note::default(),
+            picture: self.picture,
             kind: self.kind,
             launch_mode: LaunchMode::Normal,
             launch: LaunchOptions::default(),
@@ -197,6 +212,8 @@ impl Create {
         let request = match self.request(cx) {
             Ok(request) => request,
             Err(problem) => {
+                // The field it is about has to be in sight.
+                self.more |= problem.0 != Field::Name;
                 self.problem = Some(problem);
                 cx.notify();
                 return;
@@ -238,6 +255,8 @@ impl Create {
 
     /// Empties the draft. The browser stays: the next profile is likely to want the same.
     fn forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.more = false;
+        self.picture = None;
         self.group = None;
         self.stage = Wanted::First;
         self.kind = ProfileKind::Persistent;
@@ -256,7 +275,7 @@ impl Create {
             .map(|(_, text)| text.clone())
     }
 
-    fn group_cell(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn group_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let group = self
             .group
@@ -266,7 +285,7 @@ impl Create {
             None => i18n::text("groups.none", cx),
         };
         let color = group.map(|group| label_color(group.color, cx));
-        MenuCell::new(
+        MenuButton::new(
             "new-group",
             i18n::text_with("profiles.group_is", "name", &name, cx),
             chosen(name, color),
@@ -279,7 +298,7 @@ impl Create {
         )
     }
 
-    fn stage_cell(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn stage_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let lists = self.store.read(cx).lists();
         let current = match self.stage {
@@ -292,7 +311,7 @@ impl Create {
             None => i18n::text("stages.none", cx),
         };
         let color = stage.map(|stage| label_color(stage.color, cx));
-        MenuCell::new(
+        MenuButton::new(
             "new-stage",
             i18n::text_with("profiles.stage_is", "name", &name, cx),
             chosen(name, color),
@@ -306,7 +325,7 @@ impl Create {
     }
 
     /// Several pasted proxies are for as many profiles.
-    fn proxy_cell(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn proxy_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity();
         let current = self.proxies.first().copied().unwrap_or(RouteId::DIRECT);
         let press = move |window: &mut Window, cx: &mut gpui_kit::App| {
@@ -318,9 +337,9 @@ impl Create {
         };
         if self.proxies.len() > 1 {
             let name = i18n::text_counted("proxies.each", self.proxies.len(), cx);
-            return proxies::cell_with("new-proxy", name, None, cx, press);
+            return FieldButton::new("new-proxy", name, press);
         }
-        proxies::cell("new-proxy", current, cx, press)
+        proxies::field("new-proxy", current, cx, press)
     }
 
     fn take_proxies(&mut self, ids: Vec<RouteId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -340,21 +359,29 @@ impl Create {
         let answers = ENGINES.map(|engine| {
             let this = this.clone();
             let chosen = engine == self.engine;
+            let logo = engine_logo(&engine);
+            let note = if engine == EngineId::ALIASMODE {
+                "profiles.about_chrome"
+            } else {
+                "profiles.about_firefox"
+            };
             Choice::new(engine_name(&engine), chosen, move |_, cx| {
                 this.update(cx, |this, cx| {
                     this.engine = engine.clone();
                     cx.notify();
                 });
             })
+            .picture(div().children(logo.map(|logo| LogoPicture::new(logo, metrics::LOGO_LARGE))))
+            .note(i18n::text(note, cx))
         });
         Choices::new("new-engine", i18n::text("profiles.browser", cx), answers).wide()
     }
 
-    fn extensions_cell(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn extensions_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (this, engine) = (cx.entity(), self.engine.clone());
         let chosen = self.extensions.clone();
         let shown = extensions::summary(&engine, &chosen, cx);
-        proxies::cell_with("new-extensions", shown, None, cx, move |window, cx| {
+        FieldButton::new("new-extensions", shown, move |window, cx| {
             let this = this.clone();
             let change = move |chosen, cx: &mut App| {
                 this.update(cx, |this, cx| {
@@ -366,7 +393,7 @@ impl Create {
         })
     }
 
-    fn password_cell(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn password_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let key = if self.password.is_empty() {
             "password.none"
@@ -374,7 +401,7 @@ impl Create {
             "password.has"
         };
         let shown = i18n::text(key, cx);
-        proxies::cell_with("new-password", shown, None, cx, move |window, cx| {
+        FieldButton::new("new-password", shown, move |window, cx| {
             let this = this.clone();
             let ready = move |password, cx: &mut App| {
                 this.update(cx, |this, cx| {
@@ -384,6 +411,35 @@ impl Create {
             };
             password::for_new(ready, window, cx);
         })
+    }
+
+    /// The picture, which opens the choice of others.
+    fn portrait(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        // The beast is drawn from the id, which is not known yet: the name stands in for it.
+        let seed = self.name.read(cx).value();
+        let shown = match self.picture {
+            Some(chosen) => {
+                let color = label_color(chosen.color, cx);
+                Picture::chosen(figure(chosen.shape), color, &seed)
+            }
+            None => Picture::from_id(&seed),
+        };
+        let present = self.picture;
+        picture::button(
+            Portrait::new(shown, metrics::PICTURE),
+            cx,
+            move |window, cx| {
+                let this = this.clone();
+                let choose = move |chosen, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        this.picture = chosen;
+                        cx.notify();
+                    });
+                };
+                picture::open(seed.clone(), present, choose, window, cx);
+            },
+        )
     }
 
     fn kinds(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -405,10 +461,47 @@ impl Create {
     }
 }
 
+impl Create {
+    /// What is seldom chosen.
+    fn rest(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let text = |key: &str, cx: &App| i18n::text(key, cx);
+        // Disposable is a word that needs one sentence.
+        let about_kind = (self.kind == ProfileKind::Disposable).then(|| {
+            div()
+                .pl(metrics::FORM_NAME)
+                .text_role(TextRole::Small)
+                .text_color(tokens(cx).text.tertiary)
+                .child(text("profiles.kind.about_disposable", cx))
+        });
+        let password = (self.kind == ProfileKind::Persistent)
+            .then(|| FormRow::new(text("password.password", cx)).child(self.password_field(cx)));
+        let (tags, count) = (text("profiles.tags", cx), text("profiles.count", cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                FormRow::new(count.clone())
+                    .problem(self.problem_of(Field::Count))
+                    .child(TextField::new(&self.count, count)),
+            )
+            .child(FormRow::new(text("profiles.group", cx)).child(self.group_field(cx)))
+            .child(FormRow::new(text("profiles.stage", cx)).child(self.stage_field(cx)))
+            .child(
+                FormRow::new(tags.clone())
+                    .problem(self.problem_of(Field::Tags))
+                    .child(TextField::new(&self.tags, tags)),
+            )
+            .child(FormRow::new(text("section.extensions", cx)).child(self.extensions_field(cx)))
+            .child(FormRow::new(text("profiles.kind.title", cx)).child(self.kinds(cx)))
+            .children(about_kind)
+            .children(password)
+    }
+}
+
 impl Render for Create {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
-        let this = cx.entity();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (this, toggled) = (cx.entity(), cx.entity());
         let count = self.wanted_count(cx).unwrap_or(1);
         let press = if count == 1 {
             i18n::text("profiles.create", cx)
@@ -416,81 +509,50 @@ impl Render for Create {
             let count = usize::try_from(count).unwrap_or(usize::MAX);
             i18n::text_counted("profiles.create_many", count, cx)
         };
-        // Disposable is a word that needs one sentence.
-        let about_kind = (self.kind == ProfileKind::Disposable)
-            .then(|| i18n::text("profiles.kind.about_disposable", cx));
+        let title = card::title(i18n::text("profiles.new", cx));
+        let name = i18n::text("profiles.name", cx);
+        let more = Fold::new(
+            "new-more",
+            i18n::text("card.more_settings", cx),
+            "",
+            self.more,
+            move |_, cx| {
+                toggled.update(cx, |this, cx| {
+                    this.more = !this.more;
+                    cx.notify();
+                });
+            },
+        );
+        let rest = self.more.then(|| {
+            let rest = div().child(self.rest(cx));
+            motion::arrive(rest, "new-rest", window, cx)
+        });
         div()
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .child(card::head(title, Rc::clone(&self.close), cx))
             .child(
-                div()
-                    .id("new-profile-fields")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
+                card::body("new-profile-fields")
+                    .child(div().flex_none().flex().pb(px(8.)).child(self.engines(cx)))
                     .child(
-                        div()
-                            .px(metrics::CELL)
-                            .py(gpui_kit::px(20.))
-                            .border_b_1()
-                            .border_color(t.line.cell)
-                            .text_role(TextRole::Panel)
-                            .child(i18n::text("profiles.new", cx)),
-                    )
-                    .child(
-                        FormRow::new(i18n::text("profiles.name", cx))
+                        FormRow::new(name.clone())
                             .problem(self.problem_of(Field::Name))
-                            .child(TextField::new(&self.name, i18n::text("profiles.name", cx))),
+                            .child(TextField::new(&self.name, name))
+                            .child(div().ml(px(10.)).child(self.portrait(cx))),
                     )
-                    .child(
-                        FormRow::new(i18n::text("profiles.group", cx)).child(self.group_cell(cx)),
-                    )
-                    .child(
-                        FormRow::new(i18n::text("profiles.stage", cx)).child(self.stage_cell(cx)),
-                    )
-                    .child(
-                        FormRow::new(i18n::text("profiles.tags", cx))
-                            .problem(self.problem_of(Field::Tags))
-                            .child(TextField::new(&self.tags, i18n::text("profiles.tags", cx))),
-                    )
-                    .child(FormRow::new(i18n::text("proxies.one", cx)).child(self.proxy_cell(cx)))
-                    .child(FormRow::new(i18n::text("profiles.browser", cx)).child(self.engines(cx)))
-                    .child(
-                        FormRow::new(i18n::text("section.extensions", cx))
-                            .child(self.extensions_cell(cx)),
-                    )
-                    .child(
-                        FormRow::new(i18n::text("profiles.kind.title", cx)).child(self.kinds(cx)),
-                    )
-                    .children(about_kind.map(|text| {
-                        div()
-                            .px(metrics::CELL)
-                            .py(gpui_kit::px(12.))
-                            .text_role(TextRole::Small)
-                            .text_color(t.text.secondary)
-                            .child(text)
-                    }))
-                    .children((self.kind == ProfileKind::Persistent).then(|| {
-                        FormRow::new(i18n::text("password.password", cx))
-                            .child(self.password_cell(cx))
-                    }))
-                    .child(
-                        FormRow::new(i18n::text("profiles.count", cx))
-                            .problem(self.problem_of(Field::Count))
-                            .child(TextField::new(
-                                &self.count,
-                                i18n::text("profiles.count", cx),
-                            )),
-                    ),
+                    .child(FormRow::new(i18n::text("proxies.one", cx)).child(self.proxy_field(cx)))
+                    .child(more)
+                    .children(rest),
             )
-            .child(div().flex_none().h(metrics::PAGE_BAR).child(Action::new(
-                "create",
-                press,
-                ActionLook::Main,
-                move |window, cx| {
-                    this.update(cx, |this, cx| this.create(window, cx));
-                },
-            )))
+            .child(
+                card::foot().child(
+                    Action::new("create", press, ActionLook::Main, move |window, cx| {
+                        this.update(cx, |this, cx| this.create(window, cx));
+                    })
+                    .wide(),
+                ),
+            )
     }
 }

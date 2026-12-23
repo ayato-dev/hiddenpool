@@ -17,10 +17,10 @@ use hp_domain::text::TextProblem;
 use hp_domain::{GroupId, StageId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog;
-use hp_ui::components::form::TextField;
-use hp_ui::components::icon_cell::IconCell;
-use hp_ui::components::menu::MenuCell;
-use hp_ui::components::swatch;
+use hp_ui::components::dot;
+use hp_ui::components::form::{Problem, TextField};
+use hp_ui::components::icon_button::IconButton;
+use hp_ui::components::menu::MenuButton;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::store::{Changed, Lists, ProfilesStore};
@@ -77,7 +77,7 @@ pub fn open(list: List, window: &mut Window, cx: &mut App) {
         List::Stages => "stages.title",
     };
     window.open_dialog(cx, move |dialog, _, cx| {
-        dialog::titled(dialog, i18n::text(title, cx), metrics::DIALOG, cx).child(labels.clone())
+        dialog::titled(dialog, i18n::text(title, cx), metrics::WINDOW, cx).child(labels.clone())
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     first_field.update(cx, |field, cx| field.focus(window, cx));
@@ -306,50 +306,53 @@ impl Labels {
         });
         let mover = |part: &str, icon: Icon, name: &str, to: Option<usize>| {
             let this = this.clone();
-            IconCell::new(key(part), icon, i18n::text(name, cx), move |_, cx| {
+            IconButton::new(key(part), icon, i18n::text(name, cx), move |_, cx| {
                 let edit = Edit {
                     order: to,
                     ..Edit::default()
                 };
                 this.update(cx, |this, cx| this.edit(id, &edit, cx));
             })
+            .small()
             .enabled(to.is_some())
         };
         let below = (ix + 1 < self.rows.len()).then_some(ix + 1);
         let (used, name) = (row.used, row.saved_name.clone());
         div()
             .flex()
-            .h(metrics::FORM_ROW)
-            .border_b_1()
-            .border_color(t.line.cell)
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
             .child(
-                MenuCell::new(
+                MenuButton::new(
                     key("color"),
                     i18n::text("form.color", cx),
-                    swatch(label_color(row.color, cx)),
+                    dot(label_color(row.color, cx)),
                     colors,
                 )
-                .size(px(60.), metrics::FORM_ROW - px(1.)),
+                .size(px(64.), metrics::CONTROL),
             )
             .child(TextField::new(&row.name, i18n::text("form.name", cx)))
             .child(
                 div()
-                    .flex()
                     .flex_none()
-                    .items_center()
-                    .px(px(10.))
-                    .text_role(TextRole::Caption)
+                    .w(px(36.))
+                    .text_center()
+                    .text_role(TextRole::Small)
                     .text_color(t.text.tertiary)
                     .child(i18n::number(used, cx)),
             )
             .child(mover("up", Icon::Up, "form.up", ix.checked_sub(1)))
             .child(mover("down", Icon::Down, "form.down", below))
-            .child(IconCell::new(
-                key("delete"),
-                Icon::Bin,
-                i18n::text("form.delete", cx),
-                move |window, cx| delete(id, &name, used, window, cx),
-            ))
+            .child(
+                IconButton::new(
+                    key("delete"),
+                    Icon::Bin,
+                    i18n::text("form.delete", cx),
+                    move |window, cx| delete(id, &name, used, window, cx),
+                )
+                .small(),
+            )
     }
 }
 
@@ -391,52 +394,37 @@ fn delete(id: Id, name: &str, used: usize, window: &mut Window, cx: &mut App) {
 
 impl Render for Labels {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let this = cx.entity();
         let rows: Vec<_> = (0..self.rows.len())
             .map(|ix| self.row_element(ix, cx).into_any_element())
             .collect();
+        let add = i18n::text("form.add", cx);
+        let add = Action::new("add-label", add, ActionLook::Main, move |window, cx| {
+            this.update(cx, |this, cx| this.add(window, cx));
+        });
         div()
-            .border_t_1()
-            .border_color(t.line.cell)
             .child(
                 div()
                     .id("labels")
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
                     .max_h(px(420.))
+                    // The glow round a field needs some room.
+                    .p(px(4.))
+                    .m(px(-4.))
                     .overflow_y_scroll()
                     .children(rows),
             )
-            .children(self.problem.clone().map(|problem| {
-                div()
-                    .px(metrics::CELL)
-                    .py(px(12.))
-                    .text_role(TextRole::Small)
-                    .text_color(t.signal.fg)
-                    .child(problem)
-            }))
+            .children(
+                self.problem
+                    .clone()
+                    .map(|problem| div().pt(px(12.)).child(Problem::new(problem))),
+            )
             .child(
-                div()
-                    .flex()
-                    .h(metrics::PAGE_BAR)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .pl(px(12.))
-                            .child(TextField::new(&self.new, i18n::text("form.name", cx))),
-                    )
-                    .child(
-                        Action::new(
-                            "add-label",
-                            i18n::text("form.add", cx),
-                            ActionLook::Main,
-                            move |window, cx| {
-                                this.update(cx, |this, cx| this.add(window, cx));
-                            },
-                        )
-                        .icon(Icon::Plus),
-                    ),
+                dialog::foot()
+                    .child(TextField::new(&self.new, i18n::text("form.name", cx)))
+                    .child(add.icon(Icon::Plus)),
             )
     }
 }

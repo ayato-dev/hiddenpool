@@ -1,7 +1,8 @@
-//! The page with the proxies: the search, the list, the bar of the chosen ones and the panel
-//! on the right.
+//! The page with the proxies: the search, the list, the bar of the chosen ones and the window
+//! about one of them.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -19,15 +20,16 @@ use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{Password, RouteCard, Way};
 use hp_domain::text::search_key;
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::empty_state::EmptyState;
-use hp_ui::components::icon_cell::IconCell;
 use hp_ui::components::list_row::{ListRow, RowState};
-use hp_ui::components::menu::{MenuCell, context_menu};
+use hp_ui::components::menu::{MenuButton, context_menu};
 use hp_ui::components::search_field::SearchField;
+use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Flag, Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Flag, Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 
 use super::add::{Add, Added};
 use super::details::Details;
@@ -37,10 +39,13 @@ use super::{entries, words};
 use crate::ui::actions::{
     CheckProxies, ChooseAll, DeleteProxies, NewProxy, PROXIES, PROXY_LIST, RenameProxy,
 };
+use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
+use crate::ui::list_page::{chosen_bar, island};
+use crate::ui::page_head::page_head;
+use crate::ui::section::Section;
 use crate::ui::selection::{Selection, Step};
-use crate::ui::side_panel::{fits_beside, side_panel};
 use crate::ui::{Ui, i18n, profiles, window};
 
 /// Whom the license of the base wants to be named wherever a place is shown.
@@ -61,7 +66,7 @@ pub enum Work {
     Delete,
 }
 
-enum Panel {
+enum Opened {
     Details(Entity<Details>),
     Add,
     Subscriptions(Entity<Subscriptions>),
@@ -76,8 +81,8 @@ pub struct ProxiesScreen {
     scroll: UniformListScrollHandle,
     /// A new proxy to bring into sight as soon as its row is there.
     awaited: Option<RouteId>,
-    panel: Option<Panel>,
-    /// Keeps what was pasted while the panel is closed.
+    opened: Option<Opened>,
+    /// Keeps what was pasted while its window is closed.
     add: Entity<Add>,
     _subscriptions: Vec<Subscription>,
 }
@@ -88,7 +93,8 @@ impl ProxiesScreen {
         let settings = Ui::global(cx).settings.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("proxies.search", cx)));
-        let add = cx.new(|cx| Add::new(window, cx));
+        let close = closer(cx);
+        let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| this.choose_rows(cx)),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
@@ -110,7 +116,7 @@ impl ProxiesScreen {
                     }
                 };
                 this.awaited = new.first().copied();
-                this.close_panel(window, cx);
+                this.close_card(window, cx);
                 // What a proxy is good for is known only after a check.
                 let request = RouteCheck {
                     route_ids: new.clone(),
@@ -136,7 +142,7 @@ impl ProxiesScreen {
             list: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             awaited: None,
-            panel: None,
+            opened: None,
             add,
             _subscriptions: subscriptions,
         };
@@ -197,7 +203,7 @@ impl ProxiesScreen {
 
     pub fn show_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.add.update(cx, |add, cx| add.open(window, cx));
-        self.panel = Some(Panel::Add);
+        self.opened = Some(Opened::Add);
         cx.notify();
     }
 
@@ -216,26 +222,31 @@ impl ProxiesScreen {
     }
 
     pub fn show_subscriptions(&mut self, cx: &mut Context<Self>) {
-        self.panel = Some(Panel::Subscriptions(cx.new(Subscriptions::new)));
+        self.opened = Some(Opened::Subscriptions({
+            let close = closer(cx);
+            cx.new(|cx| Subscriptions::new(close, cx))
+        }));
         cx.notify();
     }
 
     fn show_details(&mut self, id: RouteId, window: &mut Window, cx: &mut Context<Self>) {
-        let details = cx.new(|cx| Details::new(id, window, cx));
-        self.panel = Some(Panel::Details(details));
+        let menu = entries::proxies(&cx.entity(), vec![id]);
+        let close = closer(cx);
+        let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
+        self.opened = Some(Opened::Details(details));
         self.selection.put_cursor(id);
         cx.notify();
     }
 
-    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel = None;
+    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened = None;
         window.focus(&self.list, cx);
         cx.notify();
     }
 
     fn open_proxy(&self, cx: &App) -> Option<RouteId> {
-        match &self.panel {
-            Some(Panel::Details(details)) => Some(details.read(cx).id()),
+        match &self.opened {
+            Some(Opened::Details(details)) => Some(details.read(cx).id()),
             _ => None,
         }
     }
@@ -342,7 +353,7 @@ impl ProxiesScreen {
             let ids = ids.clone();
             let _ = this.update(cx, |this, cx| {
                 if this.open_proxy(cx).is_some_and(|open| ids.contains(&open)) {
-                    this.close_panel(window, cx);
+                    this.close_card(window, cx);
                 }
                 this.selection.clear();
             });
@@ -403,12 +414,8 @@ impl ProxiesScreen {
                 return;
             }
             "escape" => {
-                if self.selection.is_empty() {
-                    self.close_panel(window, cx);
-                } else {
-                    self.selection.clear();
-                    cx.notify();
-                }
+                self.selection.clear();
+                cx.notify();
                 cx.stop_propagation();
                 return;
             }
@@ -420,12 +427,6 @@ impl ProxiesScreen {
         let extend = event.keystroke.modifiers.shift;
         if let Some(ix) = self.selection.step(step, extend, &self.rows) {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-            // The open panel follows the keyboard.
-            if matches!(self.panel, Some(Panel::Details(_))) && !extend {
-                let list = self.list.clone();
-                self.show_details(self.rows[ix], window, cx);
-                window.focus(&list, cx);
-            }
             cx.notify();
         }
         cx.stop_propagation();
@@ -436,68 +437,54 @@ impl ProxiesScreen {
         self.run(work, ids, window, cx);
     }
 
-    fn page_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
+    /// How many proxies there are, and the button for new ones.
+    fn head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let count = self.store.read(cx).cards().len();
+        let about = (count > 0).then(|| i18n::text_counted("proxies.total", count, cx));
+        let add = i18n::text("proxies.add", cx);
+        let add = Action::new("add-proxies", add, ActionLook::Main, move |window, cx| {
+            this.update(cx, |this, cx| this.show_add(window, cx));
+        });
+        page_head(Section::Routes, about, cx).child(add.icon(Icon::Plus))
+    }
+
+    fn finder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (all, this) = (self.rows.clone(), cx.entity());
-        let cell = || div().flex_none().border_l_1().border_color(t.line.cell);
+        let subscriptions = (!self.store.read(cx).subscriptions().is_empty()).then(|| {
+            let label = i18n::text("proxies.subs.title", cx);
+            let press = move |_: &mut Window, cx: &mut App| {
+                this.update(cx, Self::show_subscriptions);
+            };
+            Action::new("subscriptions", label, ActionLook::Raised, press)
+        });
+        let check_all = (!all.is_empty()).then(|| {
+            let press = move |_: &mut Window, cx: &mut App| {
+                let route_ids = all.clone();
+                send(RouteCheck { route_ids }, cx, |_, _, _| {});
+            };
+            let label = i18n::text("proxies.check_all", cx);
+            Action::new("check-all", label, ActionLook::Raised, press).icon(Icon::Check)
+        });
+        let name = i18n::text("proxies.search", cx);
         div()
             .flex()
             .flex_none()
-            .h(metrics::PAGE_BAR)
-            .border_b_1()
-            .border_color(t.line.cell)
-            .child(div().flex().flex_1().min_w_0().child(SearchField::new(
-                &self.search,
-                i18n::text("proxies.search", cx),
-            )))
-            .when(!self.store.read(cx).subscriptions().is_empty(), |bar| {
-                let this = this.clone();
-                let label = i18n::text("proxies.subs.title", cx);
-                let press = move |_: &mut Window, cx: &mut App| {
-                    this.update(cx, Self::show_subscriptions);
-                };
-                bar.child(cell().child(Action::new(
-                    "subscriptions",
-                    label,
-                    ActionLook::Quiet,
-                    press,
-                )))
-            })
-            .when(!all.is_empty(), |bar| {
-                let press = move |_: &mut Window, cx: &mut App| {
-                    send(
-                        RouteCheck {
-                            route_ids: all.clone(),
-                        },
-                        cx,
-                        |_, _, _| {},
-                    );
-                };
-                let label = i18n::text("proxies.check_all", cx);
-                bar.child(cell().child(Action::new("check-all", label, ActionLook::Quiet, press)))
-            })
-            .child(
-                Action::new(
-                    "add-proxies",
-                    i18n::text("proxies.add", cx),
-                    ActionLook::Main,
-                    move |window, cx| this.update(cx, |this, cx| this.show_add(window, cx)),
-                )
-                .icon(Icon::Plus),
-            )
+            .gap(metrics::GAP)
+            .child(SearchField::new(&self.search, name))
+            .children(subscriptions)
+            .children(check_all)
     }
 
     /// The passwords cannot be read, or the countries cannot be told yet.
     fn notes(&self, cx: &App) -> Vec<AnyElement> {
-        let t = tokens(cx);
         let store = self.store.read(cx);
-        let cell = || div().border_l_1().border_color(t.line.cell);
         let mut notes = Vec::new();
         if !store.passwords_readable() {
             let forget = Action::new(
                 "forget-passwords",
                 i18n::text("proxies.forget", cx),
-                ActionLook::Quiet,
+                ActionLook::Raised,
                 |window, cx| {
                     let question = Question {
                         title: i18n::text("proxies.forget_title", cx),
@@ -511,7 +498,7 @@ impl ProxiesScreen {
                 },
             );
             let text = i18n::text("proxies.passwords_lost", cx);
-            let banner = Banner::new("passwords-lost", text).child(cell().child(forget));
+            let banner = Banner::new("passwords-lost", text).child(forget.small());
             notes.push(banner.into_any_element());
         }
         match store.places() {
@@ -523,7 +510,7 @@ impl ProxiesScreen {
                 let again = Action::new(
                     "places-again",
                     i18n::text("proxies.places.again", cx),
-                    ActionLook::Quiet,
+                    ActionLook::Raised,
                     |_, cx| {
                         send(
                             RouteCheck {
@@ -535,7 +522,7 @@ impl ProxiesScreen {
                     },
                 );
                 let text = i18n::text("proxies.places.failed", cx);
-                let banner = Banner::new("places-failed", text).child(cell().child(again));
+                let banner = Banner::new("places-failed", text).child(again.small());
                 notes.push(banner.into_any_element());
             }
             _ => {}
@@ -547,7 +534,7 @@ impl ProxiesScreen {
         let content = if self.rows.is_empty() {
             self.nothing(cx)
         } else {
-            self.rows(room, cx).into_any_element()
+            island(cx).child(self.rows(room, cx)).into_any_element()
         };
         div()
             .id("proxy-list")
@@ -640,7 +627,7 @@ impl ProxiesScreen {
         let row = ListRow::new(
             id.to_string(),
             card.name.to_string(),
-            picture(card, metrics::FLAG_ROW, cx),
+            picture(card, metrics::FLAG_ROW),
             state,
             move |event, window, cx| {
                 on_click.update(cx, |this, cx| this.click(id, event, window, cx));
@@ -649,7 +636,7 @@ impl ProxiesScreen {
         )
         .detail(detail)
         .trouble(trouble)
-        .child(cell(words::kind(card, cx), px(130.), cx))
+        .child(value(words::kind(card, cx), px(130.), cx))
         .when(room, |row| {
             let count = usize::try_from(card.profiles).unwrap_or(usize::MAX);
             let used = if count == 0 {
@@ -657,7 +644,7 @@ impl ProxiesScreen {
             } else {
                 i18n::text_counted("proxies.profiles", count, cx)
             };
-            row.child(cell(used, px(130.), cx))
+            row.child(value(used, px(130.), cx))
         });
         let row = if checking {
             row.end(
@@ -703,121 +690,94 @@ impl ProxiesScreen {
                 let store = self.store.clone();
                 let title = i18n::text("proxies.failed", cx);
                 return EmptyState::new(title, window::explain(error, cx))
-                    .action(i18n::text("profiles.try_again", cx), move |_, cx| {
-                        store.update(cx, ProxiesStore::refresh);
-                    })
+                    .action(
+                        Icon::Undo,
+                        i18n::text("profiles.try_again", cx),
+                        move |_, cx| {
+                            store.update(cx, ProxiesStore::refresh);
+                        },
+                    )
                     .into_any_element();
             }
             Reading::Done => {}
         }
         if !self.store.read(cx).cards().is_empty() {
             return EmptyState::new(i18n::text("profiles.not_found", cx), "")
-                .action(i18n::text("profiles.show_all", cx), move |window, cx| {
-                    this.update(cx, |this, cx| this.end_search(window, cx));
-                })
+                .action(
+                    Icon::Undo,
+                    i18n::text("profiles.show_all", cx),
+                    move |window, cx| {
+                        this.update(cx, |this, cx| this.end_search(window, cx));
+                    },
+                )
                 .into_any_element();
         }
         EmptyState::new(
             i18n::text("empty.routes", cx),
             i18n::text("empty.routes_hint", cx),
         )
-        .action(i18n::text("proxies.add", cx), move |window, cx| {
-            this.update(cx, |this, cx| this.show_add(window, cx));
-        })
+        .action(
+            Icon::Plus,
+            i18n::text("proxies.add", cx),
+            move |window, cx| {
+                this.update(cx, |this, cx| this.show_add(window, cx));
+            },
+        )
         .into_any_element()
     }
 
     /// What can be done with the chosen rows.
-    fn chosen_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn chosen_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.selection.is_empty() {
             return None;
         }
-        let t = tokens(cx);
         let this = cx.entity();
         let ids = self.selection.targets(&self.rows);
-        let cell = || div().flex_none().border_l_1().border_color(t.line.cell);
         let work = |id: &'static str, label: &str, icon: Icon, work: Work| {
             let (this, ids) = (this.clone(), ids.clone());
             let label = i18n::text(label, cx);
             let press = move |window: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| this.run(work, ids.clone(), window, cx));
             };
-            cell().child(Action::new(id, label, ActionLook::Quiet, press).icon(icon))
+            Action::new(id, label, ActionLook::Quiet, press)
+                .icon(icon)
+                .into_any_element()
         };
-        let more = MenuCell::new(
-            "chosen-proxies-more",
-            i18n::text("profiles.more", cx),
-            div()
-                .text_role(TextRole::BodyStrong)
-                .child(i18n::text("profiles.more", cx)),
-            entries::proxies(&this, ids.clone()),
-        )
-        .size(px(150.), metrics::PAGE_BAR - px(1.));
-        let clear = cx.entity();
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .h(metrics::PAGE_BAR)
-                .border_t_1()
-                .border_color(t.text.primary)
-                .bg(t.bg.cell)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .px(metrics::CELL)
-                        .bg(t.bg.inverse)
-                        .text_role(TextRole::BodyStrong)
-                        .text_color(t.text.on_inverse)
-                        .child(i18n::text_counted("profiles.chosen", ids.len(), cx)),
-                )
-                .child(div().flex_1())
-                .child(work(
-                    "chosen-check",
-                    "proxies.check",
-                    Icon::Check,
-                    Work::Check,
-                ))
-                .child(cell().child(more))
-                .child(work(
-                    "chosen-delete",
-                    "proxies.delete",
-                    Icon::Bin,
-                    Work::Delete,
-                ))
-                .child(cell().child(IconCell::new(
-                    "choose-no-proxies",
-                    Icon::Close,
-                    i18n::text("profiles.choose_none", cx),
-                    move |_, cx| {
-                        clear.update(cx, |this, cx| {
-                            this.selection.clear();
-                            cx.notify();
-                        });
-                    },
-                ))),
-        )
+        let more = i18n::text("profiles.more", cx);
+        let words = div().text_role(TextRole::BodyStrong).child(more.clone());
+        let entries = entries::proxies(&this, ids.clone());
+        let more = MenuButton::new("chosen-proxies-more", more, words, entries)
+            .size(px(136.), metrics::CONTROL);
+        let buttons = [
+            work("chosen-check", "proxies.check", Icon::Check, Work::Check),
+            more.into_any_element(),
+            work("chosen-delete", "proxies.delete", Icon::Bin, Work::Delete),
+        ];
+        let clear = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.selection.clear();
+                cx.notify();
+            });
+        };
+        Some(chosen_bar(ids.len(), buttons, clear, window, cx))
     }
 }
 
 /// The flag of the exit, or a globe while nobody knows where it is.
-pub(super) fn picture(card: &RouteCard, height: gpui_kit::Pixels, cx: &App) -> AnyElement {
+pub(super) fn picture(card: &RouteCard, height: gpui_kit::Pixels) -> AnyElement {
     let place = card
         .last_check
         .as_ref()
         .and_then(|last| last.place.as_ref());
     match place {
         Some(place) => Flag::new(place.country.clone(), height).into_any_element(),
-        None => div()
-            .text_color(tokens(cx).text.tertiary)
-            .child(PixelIcon::new(Icon::Globe, metrics::ICON))
+        None => Tile::new(Icon::Globe, Tone::Sand)
+            .size(metrics::TILE_SMALL)
             .into_any_element(),
     }
 }
 
-fn cell(text: SharedString, width: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
+fn value(text: SharedString, width: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
     div()
         .flex_none()
         .w(width)
@@ -833,10 +793,7 @@ fn places_by(cx: &App) -> impl IntoElement {
     div()
         .id("places-by")
         .flex_none()
-        .border_t_1()
-        .border_color(tokens(cx).line.cell)
-        .px(metrics::CELL)
-        .py(px(10.))
+        .px(px(14.))
         .text_role(TextRole::Small)
         .text_color(tokens(cx).text.tertiary)
         .cursor_pointer()
@@ -856,25 +813,39 @@ fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {
             .fill("proxies.places.downloading", &values)
             .into()
     };
+    let line = metrics::PROGRESS / 2.;
     div()
-        .relative()
+        .flex()
+        .flex_col()
         .flex_none()
-        .px(metrics::CELL)
-        .py(px(14.))
-        .border_b_1()
-        .border_color(t.line.cell)
+        .gap(px(10.))
+        .px(px(20.))
+        .py(px(16.))
+        .rounded(metrics::RADIUS_ISLAND)
+        .bg(t.bg.island)
         .text_role(TextRole::Body)
-        .text_color(t.text.secondary)
         .child(text)
         .child(
             div()
-                .absolute()
-                .bottom_0()
-                .left_0()
                 .h(metrics::PROGRESS)
-                .w(relative(crate::ui::format::share(done, total)))
-                .bg(t.accent.fill),
+                .rounded(line)
+                .bg(t.bg.hover)
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(crate::ui::format::share(done, total)))
+                        .rounded(line)
+                        .bg(t.accent.fill),
+                ),
         )
+}
+
+/// What the cross of an open window does.
+fn closer(cx: &mut Context<ProxiesScreen>) -> Callback {
+    let this = cx.weak_entity();
+    Rc::new(move |window, cx| {
+        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
+    })
 }
 
 fn copy_link(route_id: RouteId, with_password: bool, cx: &mut App) {
@@ -895,23 +866,38 @@ fn copy_link(route_id: RouteId, with_password: bool, cx: &mut App) {
 
 impl Render for ProxiesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = window.viewport_size().width;
-        let open = self.panel.is_some();
-        let beside = open && fits_beside(window);
-        let this = cx.entity();
-        let panel = self.panel.as_ref().map(|panel| {
-            let content = match panel {
-                Panel::Details(details) => details.clone().into_any_element(),
-                Panel::Add => self.add.clone().into_any_element(),
-                Panel::Subscriptions(all) => all.clone().into_any_element(),
+        let room = window.viewport_size().width >= px(1080.);
+        let opened = self.opened.as_ref().map(|opened| {
+            let (id, name, content) = match opened {
+                Opened::Details(details) => {
+                    let name = i18n::text("proxies.one", cx);
+                    // Another proxy is another window.
+                    let id: SharedString = format!("proxy-card-{}", details.read(cx).id()).into();
+                    (id, name, details.clone().into_any_element())
+                }
+                Opened::Add => {
+                    let name = i18n::text("proxies.new", cx);
+                    (
+                        "add-proxies-card".into(),
+                        name,
+                        self.add.clone().into_any_element(),
+                    )
+                }
+                Opened::Subscriptions(all) => {
+                    let name = i18n::text("proxies.subs.title", cx);
+                    (
+                        "subscriptions-card".into(),
+                        name,
+                        all.clone().into_any_element(),
+                    )
+                }
             };
-            let this = this.clone();
-            let close = move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.close_panel(window, cx));
-            };
-            side_panel(content, close, window, cx)
+            card(id, name, content, closer(cx))
         });
-        let knows_places = matches!(self.store.read(cx).places(), GeoBaseState::Ready { .. });
+        let store = self.store.read(cx);
+        let knows_places = matches!(store.places(), GeoBaseState::Ready { .. });
+        let has_proxies = !store.cards().is_empty();
+        let chosen = self.chosen_bar(window, cx);
         div()
             .key_context(PROXIES)
             .on_action(cx.listener(|this, _: &NewProxy, window, cx| this.show_add(window, cx)))
@@ -919,22 +905,17 @@ impl Render for ProxiesScreen {
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 this.take_files(files.paths().to_vec(), window, cx);
             }))
-            .relative()
             .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.page_bar(cx))
-                    .children(self.notes(cx))
-                    .child(self.list(!beside && width >= px(900.), cx))
-                    .children((knows_places && !self.rows.is_empty()).then(|| places_by(cx)))
-                    .children(self.chosen_bar(cx)),
-            )
-            .children(panel)
+            .gap(metrics::GAP)
+            .child(self.head(cx))
+            .children(has_proxies.then(|| self.finder(cx)))
+            .children(self.notes(cx))
+            .child(self.list(room, cx))
+            .children((knows_places && !self.rows.is_empty()).then(|| places_by(cx)))
+            .children(chosen)
+            .children(opened)
     }
 }

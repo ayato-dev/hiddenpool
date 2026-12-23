@@ -12,10 +12,11 @@ use hp_domain::geo::GeoBaseState;
 use hp_domain::settings::{DirectPolicy, Language, Theme};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
+use hp_ui::components::form::Problem;
 use hp_ui::components::setting_row::{Note, SettingRow};
 use hp_ui::components::switch::Switch;
 use hp_ui::components::theme_picture::ThemePicture;
-use hp_ui::{Icon, TextRole, TextStyled as _, ThemeMode, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, ThemeMode, Tone, tokens};
 
 use super::core_link::send;
 use super::proxies::{self, pick};
@@ -42,15 +43,24 @@ pub fn theme_row(title: SharedString, refusal: Option<Note>, cx: &App) -> AnyEle
         choice(Theme::System, "settings.theme.system", &[light, dark]),
     ];
     div()
+        .flex_none()
+        .p(px(14.))
+        .child(
+            div()
+                .pb(px(14.))
+                .text_role(TextRole::Name)
+                .child(title.clone()),
+        )
         .child(
             div()
                 .flex()
-                .h(px(157.))
-                .border_b_1()
-                .border_color(tokens(cx).line.cell)
-                .child(Choices::new("theme", title.clone(), choices).wide()),
+                .child(Choices::new("theme", title, choices).wide()),
         )
-        .children(refusal.map(|note| SettingRow::new(Icon::Palette, title).note(Some(note))))
+        .children(refusal.map(|note| match note {
+            Note::Plain(text) | Note::Data(text) | Note::Problem(text) => {
+                div().pt(px(10.)).child(Problem::new(text))
+            }
+        }))
         .into_any_element()
 }
 
@@ -120,26 +130,20 @@ pub fn bin_days(title: SharedString, cx: &App) -> Choices {
 pub fn download_route(cx: &App) -> impl IntoElement {
     let chosen = SettingsStore::db(cx).network_app_route;
     let current = chosen.unwrap_or(RouteId::DIRECT);
-    let cell = proxies::cell("download-route", current, cx, move |window, cx| {
+    let field = proxies::field("download-route", current, cx, move |window, cx| {
         let take = |routes: Vec<RouteId>, _: &mut Window, cx: &mut App| {
             let route = routes.first().copied().filter(|id| *id != RouteId::DIRECT);
             change(cx, |settings, cx| settings.set_download_route(route, cx));
         };
         pick::open(Some(current), take, window, cx);
     });
-    div()
-        .flex()
-        .flex_none()
-        .w(px(280.))
-        .border_l_1()
-        .border_color(tokens(cx).line.cell)
-        .child(cell)
+    div().flex().flex_none().w(px(260.)).child(field)
 }
 
 /// The base that tells where addresses are, and what has become of it.
 pub fn places_row(title: SharedString, cx: &App) -> AnyElement {
     let plain = |key: &str| Note::Plain(i18n::text(key, cx));
-    let row = SettingRow::new(Icon::Globe, title);
+    let row = SettingRow::new(Icon::Globe, Tone::Mint, title);
     match Ui::global(cx).proxies.read(cx).places() {
         GeoBaseState::Missing => row.note(Some(plain("settings.places.none"))),
         GeoBaseState::Downloading { total: 0, .. } => {
@@ -189,47 +193,29 @@ pub fn switch(
     on: bool,
     on_change: impl Fn(bool, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .px(metrics::CELL)
-        .child(Switch::new(id, name, on, move |on, _, cx| {
-            on_change(on, cx);
-        }))
+    Switch::new(id, name, on, move |on, _, cx| on_change(on, cx))
 }
 
-/// The cell at the right end of a row.
+/// The button at the right end of a row.
 pub fn button(
     id: impl Into<gpui_kit::ElementId>,
     label_key: &str,
     cx: &App,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .flex_none()
-        .w(px(156.))
-        .border_l_1()
-        .border_color(tokens(cx).line.cell)
-        .child(Action::new(
-            id,
-            i18n::text(label_key, cx),
-            ActionLook::Quiet,
-            on_press,
-        ))
+    let label = i18n::text(label_key, cx);
+    Action::new(id, label, ActionLook::Quiet, on_press).small()
 }
 
 pub fn folder_row(title: SharedString, path: &Path, bytes: Option<u64>, cx: &App) -> AnyElement {
     let shown = path.display().to_string();
     let id = SharedString::from(format!("open-{shown}"));
     let path = path.to_path_buf();
-    SettingRow::new(Icon::Folder, title)
+    SettingRow::new(Icon::Folder, Tone::Peach, title)
         .note(Some(Note::Data(shown.into())))
         .children(bytes.map(|bytes| {
             div()
-                .flex()
                 .flex_none()
-                .items_center()
-                .px(metrics::CELL_SMALL)
                 .text_role(TextRole::Body)
                 .text_color(tokens(cx).text.secondary)
                 .child(i18n::file_size(bytes, cx))

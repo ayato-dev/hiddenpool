@@ -1,4 +1,6 @@
-//! The page with the library: the search, the list and the panel on the right.
+//! The page with the library: the search, the list and the window about one extension.
+
+use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -11,12 +13,13 @@ use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionCheckUpdates, ExtensionUpdates};
 use hp_domain::extension::ExtensionCard;
 use hp_domain::text::search_key;
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, LogoPicture, TextRole, TextStyled as _, metrics, tokens};
 
 use super::add::{Add, Added};
 use super::choice::{self, Gift};
@@ -25,12 +28,15 @@ use super::sets::Sets;
 use super::store::{Changed, ExtensionsStore, Reading};
 use super::words;
 use crate::ui::actions::{EXTENSIONS, NewExtension};
+use crate::ui::card::card;
 use crate::ui::core_link::send;
+use crate::ui::list_page::island;
+use crate::ui::page_head::page_head;
+use crate::ui::section::Section;
 use crate::ui::selection::Step;
-use crate::ui::side_panel::{fits_beside, side_panel};
 use crate::ui::{Ui, i18n, window};
 
-enum Panel {
+enum Opened {
     Details(Entity<Details>),
     Add,
     Sets(Entity<Sets>),
@@ -43,7 +49,7 @@ pub struct ExtensionsScreen {
     /// The row the keyboard is at.
     cursor: usize,
     list: FocusHandle,
-    panel: Option<Panel>,
+    opened: Option<Opened>,
     add: Entity<Add>,
     _subscriptions: Vec<Subscription>,
 }
@@ -55,7 +61,8 @@ impl ExtensionsScreen {
         let profiles = Ui::global(cx).profiles.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("proxies.search", cx)));
-        let add = cx.new(|cx| Add::new(window, cx));
+        let close = closer(cx);
+        let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| this.choose_rows(cx)),
             cx.observe(&profiles, |_, _, cx| cx.notify()),
@@ -84,7 +91,7 @@ impl ExtensionsScreen {
             rows: Vec::new(),
             cursor: 0,
             list: cx.focus_handle().tab_stop(true),
-            panel: None,
+            opened: None,
             add,
             _subscriptions: subscriptions,
         };
@@ -123,25 +130,27 @@ impl ExtensionsScreen {
     }
 
     pub fn show_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel = Some(Panel::Add);
+        self.opened = Some(Opened::Add);
         self.add.update(cx, |add, cx| add.focus(window, cx));
         cx.notify();
     }
 
     pub fn show_sets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let sets = cx.new(|cx| Sets::new(window, cx));
+        let close = closer(cx);
+        let sets = cx.new(|cx| Sets::new(close, window, cx));
         sets.update(cx, |sets, cx| sets.focus(window, cx));
-        self.panel = Some(Panel::Sets(sets));
+        self.opened = Some(Opened::Sets(sets));
         cx.notify();
     }
 
     pub fn show_details(&mut self, id: ExtensionId, cx: &mut Context<Self>) {
-        self.panel = Some(Panel::Details(cx.new(|cx| Details::new(id, cx))));
+        let close = closer(cx);
+        self.opened = Some(Opened::Details(cx.new(|cx| Details::new(id, close, cx))));
         cx.notify();
     }
 
-    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel = None;
+    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened = None;
         window.focus(&self.list, cx);
         cx.notify();
     }
@@ -172,68 +181,39 @@ impl ExtensionsScreen {
         cx.notify();
     }
 
-    fn page_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
+    /// How many extensions there are, and the button for a new one.
+    fn head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity();
-        let store = self.store.read(cx);
-        let cell = || div().flex_none().border_l_1().border_color(t.line.cell);
-        let is_empty = store.cards().is_empty();
-        let label = if store.is_checking() {
+        let count = self.store.read(cx).cards().len();
+        let about = (count > 0).then(|| i18n::text_counted("extensions.count", count, cx));
+        let add = i18n::text("extensions.add", cx);
+        let add = Action::new("add-extension", add, ActionLook::Main, move |window, cx| {
+            this.update(cx, |this, cx| this.show_add(window, cx));
+        });
+        page_head(Section::Extensions, about, cx).child(add.icon(Icon::Plus))
+    }
+
+    fn finder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let sets = cx.entity();
+        let label = if self.store.read(cx).is_checking() {
             "extensions.checking"
         } else {
             "extensions.check"
         };
-        let sets = this.clone();
+        let look = ActionLook::Raised;
+        let title = i18n::text("extensions.sets.title", cx);
+        let sets = Action::new("extension-sets-open", title, look, move |window, cx| {
+            sets.update(cx, |this, cx| this.show_sets(window, cx));
+        });
+        let check = Action::new("extensions-check", i18n::text(label, cx), look, check_all);
+        let name = i18n::text("proxies.search", cx);
         div()
             .flex()
             .flex_none()
-            .h(metrics::PAGE_BAR)
-            .border_b_1()
-            .border_color(t.line.cell)
-            .child(div().flex().flex_1().min_w_0().child(SearchField::new(
-                &self.search,
-                i18n::text("proxies.search", cx),
-            )))
-            .when(!is_empty, |bar| {
-                bar.child(cell().child(Action::new(
-                    "extension-sets-open",
-                    i18n::text("extensions.sets.title", cx),
-                    ActionLook::Quiet,
-                    move |window, cx| sets.update(cx, |this, cx| this.show_sets(window, cx)),
-                )))
-                .child(cell().child(Action::new(
-                    "extensions-check",
-                    i18n::text(label, cx),
-                    ActionLook::Quiet,
-                    |_, cx| {
-                        send(ExtensionCheckUpdates {}, cx, |updates, window, cx| {
-                            let text = match updates {
-                                // The list marks those that wait for a word.
-                                ExtensionUpdates {
-                                    updated: 0,
-                                    waiting,
-                                } if waiting > 0 => return,
-                                ExtensionUpdates { updated: 0, .. } => {
-                                    i18n::text("extensions.all_fresh", cx)
-                                }
-                                ExtensionUpdates { updated, .. } => {
-                                    i18n::text_counted("extensions.brought", updated, cx)
-                                }
-                            };
-                            toast::show(ToastKind::Info, text, None, window, cx);
-                        });
-                    },
-                )))
-            })
-            .child(
-                Action::new(
-                    "add-extension",
-                    i18n::text("extensions.add", cx),
-                    ActionLook::Main,
-                    move |window, cx| this.update(cx, |this, cx| this.show_add(window, cx)),
-                )
-                .icon(Icon::Plus),
-            )
+            .gap(metrics::GAP)
+            .child(SearchField::new(&self.search, name))
+            .child(sets.icon(Icon::Folder))
+            .child(check.icon(Icon::Download))
     }
 
     fn row(
@@ -246,8 +226,8 @@ impl ExtensionsScreen {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (id, this) = (card.id, cx.entity());
-        let open = match &self.panel {
-            Some(Panel::Details(details)) => details.read(cx).id == id,
+        let open = match &self.opened {
+            Some(Opened::Details(details)) => details.read(cx).id == id,
             _ => false,
         };
         let state = RowState {
@@ -263,20 +243,23 @@ impl ExtensionsScreen {
             });
         };
         let (on_click, on_picture) = (show.clone(), show);
-        let browser = words::browser(card.description.family);
-        let detail = format!("{browser}, {}", card.description.version);
+        let logo = words::logo(card.description.family);
+        let detail = card.description.version.clone();
         let used = used.map(|count| words::used(count, cx));
         ListRow::new(
             id.to_string(),
             words::name(card, cx),
-            words::picture(card, metrics::ICON, cx),
+            words::picture(card, metrics::TILE),
             state,
             move |_, window, cx| on_click(window, cx),
             move |_, window, cx| on_picture(window, cx),
         )
         .detail(detail)
         .trouble(words::trouble(card, cx))
-        .when_some(used, |row, used| row.child(cell(used, cx)))
+        .when_some(logo, |row, logo| {
+            row.mark(LogoPicture::new(logo, metrics::ICON_SMALL))
+        })
+        .when_some(used, |row, used| row.child(value(used, cx)))
         .end(
             Icon::Plus,
             i18n::text("extensions.give_short", cx),
@@ -295,31 +278,43 @@ impl ExtensionsScreen {
                 let store = self.store.clone();
                 let title = i18n::text("extensions.failed", cx);
                 return EmptyState::new(title, window::explain(error, cx))
-                    .action(i18n::text("profiles.try_again", cx), move |_, cx| {
-                        store.update(cx, ExtensionsStore::refresh);
-                    })
+                    .action(
+                        Icon::Undo,
+                        i18n::text("profiles.try_again", cx),
+                        move |_, cx| {
+                            store.update(cx, ExtensionsStore::refresh);
+                        },
+                    )
                     .into_any_element();
             }
             Reading::Done => {}
         }
         if !self.store.read(cx).cards().is_empty() {
             return EmptyState::new(i18n::text("profiles.not_found", cx), "")
-                .action(i18n::text("profiles.show_all", cx), move |window, cx| {
-                    this.update(cx, |this, cx| {
-                        this.search
-                            .update(cx, |search, cx| search.set_value("", window, cx));
-                        this.choose_rows(cx);
-                    });
-                })
+                .action(
+                    Icon::Undo,
+                    i18n::text("profiles.show_all", cx),
+                    move |window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.search
+                                .update(cx, |search, cx| search.set_value("", window, cx));
+                            this.choose_rows(cx);
+                        });
+                    },
+                )
                 .into_any_element();
         }
         EmptyState::new(
             i18n::text("empty.extensions", cx),
             i18n::text("empty.extensions_hint", cx),
         )
-        .action(i18n::text("extensions.add", cx), move |window, cx| {
-            this.update(cx, |this, cx| this.show_add(window, cx));
-        })
+        .action(
+            Icon::Plus,
+            i18n::text("extensions.add", cx),
+            move |window, cx| {
+                this.update(cx, |this, cx| this.show_add(window, cx));
+            },
+        )
         .into_any_element()
     }
 
@@ -340,12 +335,12 @@ impl ExtensionsScreen {
             let rows: Vec<_> = rows
                 .map(|(ix, card)| self.row(ix, card, keyboard, used(card.id), cx))
                 .collect();
-            div()
+            let rows = div()
                 .id("extensions")
                 .size_full()
                 .overflow_y_scroll()
-                .children(rows)
-                .into_any_element()
+                .children(rows);
+            island(cx).child(rows).into_any_element()
         };
         div()
             .id("extension-list")
@@ -361,7 +356,7 @@ impl ExtensionsScreen {
     }
 }
 
-fn cell(text: SharedString, cx: &App) -> impl IntoElement {
+fn value(text: SharedString, cx: &App) -> impl IntoElement {
     div()
         .flex_none()
         .w(px(150.))
@@ -371,24 +366,57 @@ fn cell(text: SharedString, cx: &App) -> impl IntoElement {
         .child(div().truncate().child(text))
 }
 
+/// Looks for newer versions of everything and says what has come of it.
+fn check_all(_: &mut Window, cx: &mut App) {
+    send(ExtensionCheckUpdates {}, cx, |updates, window, cx| {
+        let text = match updates {
+            // The list marks those that wait for a word.
+            ExtensionUpdates {
+                updated: 0,
+                waiting,
+            } if waiting > 0 => return,
+            ExtensionUpdates { updated: 0, .. } => i18n::text("extensions.all_fresh", cx),
+            ExtensionUpdates { updated, .. } => {
+                i18n::text_counted("extensions.brought", updated, cx)
+            }
+        };
+        toast::show(ToastKind::Info, text, None, window, cx);
+    });
+}
+
+/// What the cross of an open window does.
+fn closer(cx: &mut Context<ExtensionsScreen>) -> Callback {
+    let this = cx.weak_entity();
+    Rc::new(move |window, cx| {
+        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
+    })
+}
+
 impl Render for ExtensionsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = window.viewport_size().width;
-        let open = self.panel.is_some();
-        let beside = open && fits_beside(window);
-        let this = cx.entity();
-        let panel = self.panel.as_ref().map(|panel| {
-            let content = match panel {
-                Panel::Details(details) => details.clone().into_any_element(),
-                Panel::Add => self.add.clone().into_any_element(),
-                Panel::Sets(sets) => sets.clone().into_any_element(),
+        let room = window.viewport_size().width >= px(1080.);
+        let opened = self.opened.as_ref().map(|opened| {
+            let (id, name, content) = match opened {
+                Opened::Details(details) => {
+                    let name = i18n::text("section.extensions", cx);
+                    ("extension-card", name, details.clone().into_any_element())
+                }
+                Opened::Add => {
+                    let name = i18n::text("extensions.add", cx);
+                    (
+                        "add-extension-card",
+                        name,
+                        self.add.clone().into_any_element(),
+                    )
+                }
+                Opened::Sets(sets) => {
+                    let name = i18n::text("extensions.sets.title", cx);
+                    ("extension-sets-card", name, sets.clone().into_any_element())
+                }
             };
-            let this = this.clone();
-            let close = move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.close_panel(window, cx));
-            };
-            side_panel(content, close, window, cx)
+            card(id, name, content, closer(cx))
         });
+        let has_extensions = !self.store.read(cx).cards().is_empty();
         div()
             .key_context(EXTENSIONS)
             .on_action(cx.listener(|this, _: &NewExtension, window, cx| this.show_add(window, cx)))
@@ -400,19 +428,14 @@ impl Render for ExtensionsScreen {
                     this.add.update(cx, |add, cx| add.add_from(source, cx));
                 }
             }))
-            .relative()
             .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.page_bar(cx))
-                    .child(self.list(!beside && width >= px(900.), window, cx)),
-            )
-            .children(panel)
+            .gap(metrics::GAP)
+            .child(self.head(cx))
+            .children(has_extensions.then(|| self.finder(cx)))
+            .child(self.list(room, window, cx))
+            .children(opened)
     }
 }

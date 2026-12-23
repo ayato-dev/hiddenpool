@@ -3,7 +3,6 @@
 
 use std::rc::Rc;
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div, px,
@@ -17,17 +16,17 @@ use hp_domain::profile::EngineId;
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::fold::Fold;
-use hp_ui::components::form::{FormRow, Value};
-use hp_ui::components::menu::{Entries, MenuCell, MenuEntry};
+use hp_ui::components::form::{FieldButton, FormRow};
+use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{TextRole, TextStyled as _, metrics};
 
 use super::checkup::checkup;
 use super::store::Changed;
 use super::{engine_name, entries, send};
 use crate::ui::choose::{self, Offer};
 use crate::ui::confirm::{self, Question};
-use crate::ui::proxies::{cell_with, words};
+use crate::ui::proxies::words;
 use crate::ui::{Ui, format, i18n};
 
 pub struct Fingerprint {
@@ -95,32 +94,27 @@ impl Fingerprint {
     }
 
     fn buttons(&self, output: &FingerprintOutput, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let id = self.id;
-        let half = metrics::SIDE_PANEL / 2.;
+        let new = i18n::text("profiles.fingerprint.new", cx);
+        let new = Action::new(
+            "fingerprint-new",
+            new,
+            ActionLook::Quiet,
+            move |window, cx| {
+                renew(vec![id], window, cx);
+            },
+        );
+        let back = (!output.history.is_empty()).then(|| {
+            let back = i18n::text("profiles.fingerprint.back", cx);
+            let words = div().text_role(TextRole::BodyStrong).child(back.clone());
+            MenuButton::new("fingerprint-back", back, words, self.history(output))
+                .size(px(230.), metrics::CONTROL)
+        });
         div()
             .flex()
-            .h(metrics::FORM_ROW)
-            .border_b_1()
-            .border_color(t.line.cell)
-            .child(div().flex_1().child(Action::new(
-                "fingerprint-new",
-                i18n::text("profiles.fingerprint.new", cx),
-                ActionLook::Quiet,
-                move |window, cx| renew(vec![id], window, cx),
-            )))
-            .when(!output.history.is_empty(), |this| {
-                let back = i18n::text("profiles.fingerprint.back", cx);
-                this.child(div().w(px(1.)).bg(t.line.cell)).child(
-                    MenuCell::new(
-                        "fingerprint-back",
-                        back.clone(),
-                        div().text_role(TextRole::Body).child(back),
-                        self.history(output),
-                    )
-                    .size(half, metrics::FORM_ROW - px(1.)),
-                )
-            })
+            .gap(metrics::GAP)
+            .child(new.wide())
+            .children(back)
     }
 }
 
@@ -224,6 +218,11 @@ fn row(name: SharedString, value: impl IntoElement) -> AnyElement {
     FormRow::new(name).child(value).into_any_element()
 }
 
+/// A row nobody can change.
+fn told(name: SharedString, value: SharedString) -> AnyElement {
+    FormRow::told(name, value).into_any_element()
+}
+
 /// Saves a change made by hand.
 type Save = Rc<dyn Fn(IdentityEdit, &mut Window, &mut App)>;
 
@@ -260,7 +259,7 @@ impl Fingerprint {
                     offers: Vec<(SharedString, bool, IdentityEdit)>| {
             let name = text(name, cx);
             if is_open || offers.len() < 2 {
-                return row(name, Value::new(value));
+                return told(name, value);
             }
             let save = Rc::clone(&save);
             let entries: Entries = Rc::new(move |_| {
@@ -275,7 +274,7 @@ impl Fingerprint {
             });
             row(
                 name.clone(),
-                MenuCell::new(id, name, super::chosen(value, None), entries),
+                MenuButton::new(id, name, super::chosen(value, None), entries),
             )
         };
         let as_computer = text("as_computer", cx);
@@ -291,7 +290,7 @@ impl Fingerprint {
         });
         let mut rows = vec![
             menu("fingerprint-screen", "screen", shown, screens.collect()),
-            row(text("gpu", cx), Value::new(as_computer.clone())),
+            told(text("gpu", cx), as_computer.clone()),
         ];
         rows.extend(Self::machine_rows(output, &menu, cx));
         rows.extend(place_rows(output, is_open, &save, cx));
@@ -359,7 +358,7 @@ impl Fingerprint {
                         cores(*own, cx),
                         offered(Some(*own)),
                     ),
-                    row(text("fonts", cx), Value::new(shown)),
+                    told(text("fonts", cx), shown),
                 ]
             }
             Machine::AliasMode { cores: own, memory } => {
@@ -390,7 +389,7 @@ impl Fingerprint {
                         shown(*memory, gigabytes),
                         sizes,
                     ),
-                    row(text("fonts", cx), Value::new(drawn.clone())),
+                    told(text("fonts", cx), drawn.clone()),
                 ]
             }
         }
@@ -449,7 +448,7 @@ fn place_rows(output: &FingerprintOutput, is_open: bool, save: &Save, cx: &App) 
     ] {
         let name = text(name, cx);
         if is_open {
-            rows.push(row(name, Value::new(shown)));
+            rows.push(told(name, shown));
             continue;
         }
         let (save, title) = (Rc::clone(save), name.clone());
@@ -467,7 +466,7 @@ fn place_rows(output: &FingerprintOutput, is_open: bool, save: &Save, cx: &App) 
                 cx,
             );
         };
-        rows.push(row(name, cell_with(id, shown, None, cx, press)));
+        rows.push(row(name, FieldButton::new(id, shown, press)));
     }
     if identity.has_own_place && !is_open {
         let save = Rc::clone(save);
@@ -483,15 +482,7 @@ fn place_rows(output: &FingerprintOutput, is_open: bool, save: &Save, cx: &App) 
                 save(edit, window, cx);
             },
         );
-        let t = tokens(cx);
-        rows.push(
-            div()
-                .h(metrics::FORM_ROW)
-                .border_b_1()
-                .border_color(t.line.cell)
-                .child(back)
-                .into_any_element(),
-        );
+        rows.push(div().flex().child(back.wide()).into_any_element());
     }
     rows
 }
@@ -506,12 +497,18 @@ impl Render for Fingerprint {
         };
         let details = self.shown.clone().filter(|_| is_open).map(|output| {
             div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
                 // First: a result below the edge of the window would go unnoticed.
                 .children(checkup(self.id, &output, cx))
                 .children(self.rows(&output, cx))
                 .child(self.buttons(&output, cx))
         });
         div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
             .child(Fold::new(
                 "fingerprint",
                 i18n::text("profiles.fingerprint.title", cx),

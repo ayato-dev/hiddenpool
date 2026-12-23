@@ -28,7 +28,7 @@ const SELECT: &str = "SELECT id, name, group_id, stage_id, pinned, note, engine,
       JOIN tag ON tag.id = profile_tag.tag_id WHERE profile_tag.profile_id = profile.id \
       ORDER BY tag.name_key)), extensions, sealed, \
      (SELECT archive_bytes FROM profile_seal WHERE profile_id = profile.id), \
-     (SELECT sealed_at FROM profile_seal WHERE profile_id = profile.id) \
+     (SELECT sealed_at FROM profile_seal WHERE profile_id = profile.id), picture \
      FROM profile";
 
 fn bad_row(reason: impl Display) -> StoreError {
@@ -71,6 +71,10 @@ fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
             .transpose()?,
         pinned: row.get(4)?,
         note: Note::new(&row.get::<_, String>(5)?).map_err(bad_row)?,
+        picture: row
+            .get::<_, Option<String>>(23)?
+            .map(|picture| serde_json::from_str(&picture))
+            .transpose()?,
         engine: row.get::<_, String>(6)?.try_into().map_err(bad_row)?,
         engine_version: row.get(7)?,
         route_id: row.get::<_, String>(8)?.parse().map_err(bad_row)?,
@@ -248,7 +252,8 @@ pub(super) fn write_card(
     conn.prepare_cached(
         "UPDATE profile SET name = ?2, name_key = ?3, group_id = ?4, stage_id = ?5, \
          pinned = ?6, note = ?7, kind = ?8, launch_mode = ?9, launch = ?10, launch_schema = ?11, \
-         skip_direct_prompt = ?12, updated_at = ?13, route_id = ?14, extensions = ?15 \
+         skip_direct_prompt = ?12, updated_at = ?13, route_id = ?14, extensions = ?15, \
+         picture = ?16 \
          WHERE id = ?1",
     )?
     .execute((
@@ -267,6 +272,9 @@ pub(super) fn write_card(
         now,
         card.route_id.to_string(),
         serde_json::to_string(&card.extensions)?,
+        card.picture
+            .map(|picture| serde_json::to_string(&picture))
+            .transpose()?,
     ))?;
     Ok(())
 }
@@ -323,7 +331,7 @@ pub(super) fn empty_open_columns(conn: &Connection, id: ProfileId) -> Result<(),
          engine = NULL, engine_version = NULL, route_id = NULL, kind = NULL, \
          launch_mode = NULL, skip_direct_prompt = NULL, launch = NULL, launch_schema = NULL, \
          last_launch_at = NULL, last_stop_at = NULL, last_exit = NULL, extensions = '{}', \
-         accepted_place = NULL WHERE id = ?1",
+         accepted_place = NULL, picture = NULL WHERE id = ?1",
     )?
     .execute([&id])?;
     conn.prepare_cached("DELETE FROM profile_tag WHERE profile_id = ?1")?
@@ -406,6 +414,7 @@ fn apply(card: &mut ProfileCard, patch: ProfilePatch) -> Result<(), StoreError> 
         pinned,
         tags,
         note,
+        picture,
         kind,
         launch_mode,
         launch,
@@ -418,6 +427,7 @@ fn apply(card: &mut ProfileCard, patch: ProfilePatch) -> Result<(), StoreError> 
     replace(&mut card.pinned, pinned);
     replace(&mut card.tags, tags);
     replace(&mut card.note, note);
+    replace(&mut card.picture, picture);
     replace(&mut card.kind, kind);
     replace(&mut card.launch_mode, launch_mode);
     replace(&mut card.launch, launch);
@@ -550,6 +560,7 @@ impl ProfilesRepo {
                         pinned: request.pinned,
                         tags: tags.clone(),
                         note: request.note.clone(),
+                        picture: request.picture,
                         engine: request.engine.clone(),
                         engine_version: engine_version.clone(),
                         route_id,

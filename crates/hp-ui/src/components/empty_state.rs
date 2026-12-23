@@ -1,8 +1,9 @@
-//! A page with nothing on it yet: one big line, one action, and a row of sleeping beasts that
-//! open their eyes under the pointer (07 §2.3).
+//! A page with nothing on it yet: a few sleeping beasts that open their eyes under the
+//! pointer, one line and one thing to do (07 §2.3).
 
 use std::rc::Rc;
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     SharedString, Styled as _, Window, div, px,
@@ -11,18 +12,18 @@ use gpui_kit::{
 use super::Callback;
 use super::action::{Action, ActionLook};
 use super::feedback::Hover;
-use crate::{Beast, BeastPicture, TextRole, TextStyled as _, metrics, tokens};
+use crate::motion::arrive;
+use crate::{Icon, Picture, Portrait, TextRole, TextStyled as _, metrics, tokens};
 
 /// Fills the rest of the page.
 #[derive(IntoElement)]
 pub struct EmptyState {
     title: SharedString,
     hint: SharedString,
-    action: Option<(SharedString, Callback)>,
+    action: Option<(SharedString, Icon, Callback)>,
 }
 
-/// Enough beasts to fill the widest screen; those that do not fit are cut off.
-const BEASTS: usize = 40;
+const BEASTS: usize = 3;
 
 impl EmptyState {
     pub fn new(title: impl Into<SharedString>, hint: impl Into<SharedString>) -> Self {
@@ -37,10 +38,11 @@ impl EmptyState {
     #[must_use]
     pub fn action(
         mut self,
+        icon: Icon,
         label: impl Into<SharedString>,
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.action = Some((label.into(), Rc::new(run)));
+        self.action = Some((label.into(), icon, Rc::new(run)));
         self
     }
 }
@@ -52,58 +54,51 @@ impl RenderOnce for EmptyState {
             .map(|ix| {
                 let id = ElementId::NamedInteger("sleeping-beast".into(), ix as u64);
                 let hover = Hover::of(&id, window, cx);
-                let beast = Beast::from_id(&format!("empty-{ix}"));
-                let picture = BeastPicture::new(beast, metrics::BEAST_LARGE, hover.is_on(cx));
-                hover.track(div().id(id).flex_none().child(picture))
+                let beast = Picture::from_id(&format!("empty-{ix}"));
+                let beast = Portrait::new(beast, metrics::PICTURE_LARGE).awake(hover.is_on(cx));
+                hover.track(div().id(id).flex_none().child(beast))
             })
             .collect();
-        div()
+        let content = div()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
+            .items_center()
+            .max_w(px(520.))
+            .child(div().flex().gap(px(14.)).children(beasts))
             .child(
                 div()
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(60.))
-                    .pt(px(84.))
-                    .child(
-                        div()
-                            .max_w(px(820.))
-                            .text_role(TextRole::Display)
-                            .text_color(t.text.primary)
-                            .child(self.title),
-                    )
-                    .child(
-                        div()
-                            .mt(px(18.))
-                            .text_role(TextRole::Body)
-                            .text_color(t.text.secondary)
-                            .child(self.hint),
-                    )
-                    .children(self.action.map(|(label, run)| {
-                        div()
-                            .flex()
-                            .mt(px(28.))
-                            .h(metrics::PAGE_BAR)
-                            .child(Action::new(
-                                "empty-action",
-                                label,
-                                ActionLook::Main,
-                                move |window, cx| run(window, cx),
-                            ))
-                    })),
+                    .mt(px(28.))
+                    .text_role(TextRole::Title)
+                    .text_color(t.text.primary)
+                    .text_center()
+                    .child(self.title),
             )
-            .child(
+            .when(!self.hint.is_empty(), |this| {
+                this.child(
+                    div()
+                        .mt(px(10.))
+                        .text_role(TextRole::Body)
+                        .text_color(t.text.tertiary)
+                        .text_center()
+                        .child(self.hint),
+                )
+            })
+            .children(self.action.map(|(label, icon, run)| {
+                let press = move |window: &mut Window, cx: &mut App| run(window, cx);
                 div()
                     .flex()
-                    .flex_none()
-                    .gap(px(26.))
-                    .pl(px(24.))
-                    .pb(px(6.))
-                    .overflow_hidden()
-                    .children(beasts),
-            )
+                    .mt(px(26.))
+                    .child(Action::new("empty-action", label, ActionLook::Main, press).icon(icon))
+            }));
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .p(px(30.))
+            .rounded(metrics::RADIUS_ISLAND)
+            .bg(t.bg.island)
+            .child(arrive(content, "empty-state", window, cx))
     }
 }

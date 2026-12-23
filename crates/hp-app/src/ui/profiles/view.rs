@@ -11,13 +11,13 @@ use gpui_kit::{
 use hp_domain::profile::{EngineId, ProfileCard, Tag};
 use hp_domain::query::edit::{filter, has_filter, toggle_filter};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
-use hp_ui::components::menu::{Entries, MenuCell, MenuEntry};
-use hp_ui::components::swatch;
-use hp_ui::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::dot;
+use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
+use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::screen::ProfilesScreen;
 use super::store::Lists;
-use super::{browser, engine_name, entries, label_color};
+use super::{browser, engine_logo, engine_name, entries, label_color};
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::{Ui, format, i18n};
 
@@ -42,8 +42,7 @@ fn change(cx: &mut App, change: impl FnOnce(&mut ProfileListSettings)) {
 /// The button in the bar of the page.
 pub fn button(screen: &Entity<ProfilesScreen>, query: SharedString, cx: &App) -> impl IntoElement {
     let name = i18n::text("view.title", cx);
-    MenuCell::icon("list-view", name, Icon::Funnel, menu(screen, query))
-        .size(metrics::SECTION_BAR, metrics::PAGE_BAR - px(1.))
+    MenuButton::icon("list-view", name, Icon::Funnel, menu(screen, query)).raised()
 }
 
 fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
@@ -80,7 +79,10 @@ fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
             .collect();
         let browsers: Vec<MenuEntry> = [EngineId::ALIASMODE, EngineId::CAMOUCAT]
             .iter()
-            .map(|engine| entry(engine_name(engine), filter("engine", engine.as_str())))
+            .map(|engine| {
+                entry(engine_name(engine), filter("engine", engine.as_str()))
+                    .logo(engine_logo(engine))
+            })
             .collect();
         let ready = |entries: Vec<MenuEntry>| -> Entries { Rc::new(move |_| entries.clone()) };
         let settings = settings(cx);
@@ -150,7 +152,7 @@ fn saved(
     entries
 }
 
-/// What a dense row tells besides the name.
+/// What a row tells besides the name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
     Browser,
@@ -161,23 +163,36 @@ pub enum Column {
 }
 
 impl Column {
-    /// Those that fit beside a name one can still read, in the order they stand in.
-    pub fn fitting(room: Pixels) -> impl Iterator<Item = Self> {
-        [
-            (Self::Browser, px(900.)),
-            (Self::Group, px(760.)),
-            (Self::Stage, px(0.)),
-            (Self::Tags, px(1180.)),
-            (Self::Launched, px(1040.)),
-        ]
-        .into_iter()
-        .filter(move |(_, needs)| room >= *needs)
-        .map(|(column, _)| column)
+    /// Those that fit beside a name one can still read, in the order they stand in. Rows of two
+    /// lines need more room for the name.
+    pub fn fitting(room: Pixels, dense: bool) -> impl Iterator<Item = Self> {
+        let columns = if dense {
+            [
+                (Self::Browser, px(700.)),
+                (Self::Group, px(620.)),
+                (Self::Stage, px(0.)),
+                (Self::Tags, px(1180.)),
+                (Self::Launched, px(1020.)),
+            ]
+        } else {
+            [
+                (Self::Browser, px(0.)),
+                (Self::Group, px(860.)),
+                (Self::Stage, px(700.)),
+                (Self::Tags, px(1360.)),
+                (Self::Launched, px(1140.)),
+            ]
+        };
+        columns
+            .into_iter()
+            .filter(move |(_, needs)| room >= *needs)
+            .map(|(column, _)| column)
     }
 
     fn width(self) -> Pixels {
         match self {
-            Self::Browser | Self::Stage | Self::Launched => px(140.),
+            Self::Browser => px(124.),
+            Self::Stage | Self::Launched => px(140.),
             Self::Group => px(150.),
             Self::Tags => px(170.),
         }
@@ -207,13 +222,13 @@ impl Column {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(swatch(label_color(color, cx)))
+                .child(dot(label_color(color, cx)))
                 .child(div().truncate().child(name))
                 .into_any_element()
         };
         let text = |text: SharedString| div().truncate().child(text).into_any_element();
         let content = match self {
-            Self::Browser => Some(text(browser(card, cx))),
+            Self::Browser => (!card.is_locked()).then(|| browser(&card.engine).into_any_element()),
             Self::Group => {
                 let group = card.group_id.and_then(|id| lists.group(id));
                 group.map(|group| label(group.name.to_string(), group.color))
@@ -256,7 +271,7 @@ pub fn header(room: Pixels, cx: &App) -> impl IntoElement + use<> {
                 t.text.tertiary
             })
             .child(i18n::text(key, cx))
-            .children(current.then(|| PixelIcon::new(Icon::Down, metrics::ICON_SMALL)))
+            .children(current.then(|| Glyph::new(Icon::Down, metrics::ICON_SMALL)))
             .when_some(sorts, |this, sorts| {
                 this.hover(|this| this.text_color(t.text.primary))
                     .on_click(move |_, _, cx| change(cx, |list| list.order = sorts))
@@ -267,8 +282,6 @@ pub fn header(room: Pixels, cx: &App) -> impl IntoElement + use<> {
         .flex_none()
         .h(metrics::ROW_HEADER)
         .items_center()
-        .border_b_1()
-        .border_color(t.line.cell)
         .text_role(TextRole::Small)
         .child(
             div()
@@ -277,7 +290,7 @@ pub fn header(room: Pixels, cx: &App) -> impl IntoElement + use<> {
                 .pl(metrics::ROW_HEAD_DENSE)
                 .child(title("profiles.name", Some(ListOrder::Name))),
         )
-        .children(Column::fitting(room).map(|column| {
+        .children(Column::fitting(room, true).map(|column| {
             div()
                 .flex_none()
                 .w(column.width())

@@ -7,8 +7,9 @@ use gpui_kit::{
     SharedString, Styled as _, Window, div, px,
 };
 
-use super::feedback::{Hover, focus_frame, focus_of};
-use crate::{Icon, PixelIcon, metrics, tokens};
+use super::feedback::{Hover, focus_of, focus_ring};
+use crate::motion::shade;
+use crate::{Glyph, Icon, metrics, tokens};
 
 /// Only the picture: the row around it is what one presses.
 #[derive(Debug, IntoElement)]
@@ -29,15 +30,18 @@ impl RenderOnce for CheckBox {
         div()
             .flex()
             .flex_none()
-            .size(px(20.))
+            .size(px(24.))
             .items_center()
             .justify_center()
-            .border(px(2.))
-            .border_color(t.text.primary)
-            .when(self.checked, |this| {
-                this.bg(t.accent.fill)
-                    .text_color(t.accent.on)
-                    .child(PixelIcon::new(Icon::Check, metrics::ICON_SMALL))
+            .rounded(px(8.))
+            .map(|this| {
+                if self.checked {
+                    this.bg(t.accent.fill)
+                        .text_color(t.accent.on)
+                        .child(Glyph::new(Icon::Check, metrics::ICON_SMALL))
+                } else {
+                    this.border(px(2.)).border_color(t.line.control)
+                }
             })
     }
 }
@@ -88,9 +92,13 @@ impl ParentElement for CheckRow {
 
 impl RenderOnce for CheckRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = tokens(cx);
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
-        let frame = focus_frame(&focus, window, cx);
+        let ring = focus_ring(&focus, metrics::RADIUS_ROW, window, cx);
+        let lit = self.enabled && hover.is_on(cx);
+        let ground = t.bg.field.opacity(if lit { 1. } else { 0. });
+        let ground = shade(&self.id, "ground", ground, window, cx);
         let on_change = self.on_change;
         let selector = self.id.to_string();
         let row = Checkbox::new(self.id)
@@ -101,12 +109,12 @@ impl RenderOnce for CheckRow {
             .on_change(move |state, _, window, cx| {
                 on_change(state == CheckboxState::Checked, window, cx);
             });
-        let lit = self.enabled && hover.is_on(cx);
         hover
             .track(row)
             .relative()
             .w_full()
-            .when(lit, |this| this.bg(tokens(cx).bg.hover))
+            .rounded(metrics::RADIUS_ROW)
+            .bg(ground)
             .child(
                 div()
                     // How a test finds what to press; nothing outside the tests.
@@ -115,13 +123,13 @@ impl RenderOnce for CheckRow {
                     .items_center()
                     .gap(px(14.))
                     .w_full()
-                    .min_h(px(58.))
-                    .px(metrics::CELL)
+                    .min_h(px(60.))
+                    .px(px(14.))
                     .py(px(8.))
                     .when(!self.enabled, |this| this.opacity(0.5))
                     .child(CheckBox::new(self.checked))
                     .children(self.children),
             )
-            .children(frame)
+            .children(ring)
     }
 }

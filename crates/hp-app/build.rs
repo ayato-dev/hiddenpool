@@ -1,5 +1,5 @@
 //! Tells the program which commit it was built from and when, and gives it its icon, name and
-//! version for Windows (08 §6.6). Nothing here depends on the clock, so equal sources give equal
+//! version for Windows (08 §6.7). Nothing here depends on the clock, so equal sources give equal
 //! builds.
 
 use std::path::Path;

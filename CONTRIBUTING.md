@@ -17,7 +17,7 @@
 | `hp-store` | The database |
 | `hp-crypto` | Encryption of secrets, profiles and files |
 | `hp-ipc` | The channel between the program and its helpers |
-| `hp-platform` | Windows; the only crate with `unsafe` |
+| `hp-platform` | What Windows and macOS do each in its own way; the only crate with `unsafe` |
 
 A command is a struct in `hp-domain::command`. The window, the command line and agents call the same
 one, and the comments on its fields are what agents read.

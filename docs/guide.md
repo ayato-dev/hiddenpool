@@ -7,9 +7,11 @@
 1. Open **Browsers** and download Chrome or Firefox. Chrome is good for almost everybody and takes
    about 200 MB, Firefox takes 1.3 GB. One of them is enough to begin. These are not the usual Chrome
    and Firefox but AliasMode and Camoucat, made from them: sites see a usual browser on another computer.
-2. Open **Proxies** and paste what your provider has given you: `address:port:login:password`, a link,
-   a file of a VPN or the address of a subscription. The program finds out what it is.
-3. On **Profiles** press **New profile**, choose the browser and the proxy and press **Create**.
+2. Open **Proxies**, press **Add a proxy** and fill in the fields: the address, the port, the login and
+   the password. A VPN and Tor are added there as well. A whole line, a link or a file of a VPN can be
+   pasted, and the fields fill themselves. Many proxies at once and subscriptions go to **A list**.
+3. On **Profiles** press **New profile**, choose the browser and the proxy and press **Create**. A new
+   proxy can be added right there too.
 4. Press **Open** in the row of the profile.
 
 Without a proxy a profile opens as well, but sites see your real address, so the program asks first.

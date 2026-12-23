@@ -1,7 +1,7 @@
 //! The devices a profile can pass for, as a person sees them.
 
 use gpui_kit::{AnyElement, App, IntoElement as _, Pixels, SharedString, Window, px};
-use hp_domain::identity::DeviceKind;
+use hp_domain::identity::{DeviceKind, OsFamily};
 use hp_domain::profile::EngineId;
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::{Glyph, Icon, Logo, LogoPicture};
@@ -59,7 +59,9 @@ pub fn tiles(
     choose: impl Fn(DeviceKind, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Choices {
-    let kinds = DeviceKind::ALL.into_iter().filter(|kind| kind.fits(engine));
+    let kinds = DeviceKind::ALL
+        .into_iter()
+        .filter(|kind| kind.fits(engine, OsFamily::HERE));
     let tiles = kinds.map(|kind| {
         let choose = choose.clone();
         Choice::new(name(kind, cx), kind == chosen, move |window, cx| {

@@ -1273,6 +1273,7 @@ refusals:
   fingerprint_memory: "Столько памяти у этого компьютера нет."
   fingerprint_language: "Такого языка нет."
   fingerprint_time_zone: "Такого часового пояса нет."
+  fingerprint_geolocation: "AliasMode на Mac не умеет называть другое место, поэтому сайтам он его не говорит."
   fingerprint_webrtc: "AliasMode не умеет выключать WebRTC."
   fingerprint_device: "Firefox не умеет представляться телефоном. Выберите Chrome."
   fingerprint_model: "У такого устройства этого не бывает."
@@ -1757,6 +1758,9 @@ agents:
 # What is said about the computer of the person, in other words for a Mac. The names are the same
 # as above.
 on_mac:
+  refusals:
+    fingerprint_device: "На Mac такое устройство сразу выдаёт себя. Выберите «Этот Mac» или «Mac»."
+    fingerprint_own_device: "Этот Mac показывает то, что есть. Сначала выберите другое устройство."
   device:
     name:
       this: "Этот Mac"

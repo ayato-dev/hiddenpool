@@ -1,6 +1,7 @@
 //! Real browsers behind a proxy and a VPN of this computer. Opens windows and needs installed browsers,
 //! so it runs only when asked: `HIDDENPOOL_BROWSERS=<the folder with "engines">
 //! cargo test -p hp-core --all-features --test real_browsers -- --ignored --test-threads 1`.
+//! With `HIDDENPOOL_HEADLESS=1` the browsers open no windows; the checks about windows need them.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -403,6 +404,8 @@ async fn aliasmode_works_for_an_agent() {
     works_for_an_agent("aliasmode", "this").await;
 }
 
+// On a Mac no profile passes for a phone.
+#[cfg(not(target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn a_phone_works_for_an_agent() {
@@ -410,6 +413,7 @@ async fn a_phone_works_for_an_agent() {
 }
 
 /// What the very first script of a page finds.
+#[cfg(not(target_os = "macos"))]
 const LOOKS: &str = r"<!doctype html><meta name=viewport content='width=device-width'><script>
 fetch('/tell?' + encodeURIComponent(['looks', innerWidth <= 412, screen.orientation.type,
   navigator.maxTouchPoints, 'ontouchstart' in window, matchMedia('(pointer: coarse)').matches,
@@ -417,6 +421,7 @@ fetch('/tell?' + encodeURIComponent(['looks', innerWidth <= 412, screen.orientat
 </script>Hello";
 
 /// A person opens a phone. Its pages must not see the window of a computer even for a moment.
+#[cfg(not(target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn a_phone_is_a_phone_from_the_first_moment() {
@@ -473,6 +478,18 @@ for (const byte of code) sum = (sum * 31 + byte) >>> 0;
 fetch('/tell?' + ['draws', sum].join('%20'));
 </script>Hello";
 
+/// A device that is not this computer and fits it.
+#[cfg(target_os = "macos")]
+const OTHER: &str = "mac";
+#[cfg(not(target_os = "macos"))]
+const OTHER: &str = "windows";
+
+/// A screen that is not the one of this computer and fits its monitor.
+#[cfg(target_os = "macos")]
+const SCREEN: (u32, u32) = (1440, 900);
+#[cfg(not(target_os = "macos"))]
+const SCREEN: (u32, u32) = (1920, 1080);
+
 /// Opens a profile `times` times and tells what its page has drawn at each of them.
 async fn drawn(engine: &str, device: &str, is_fresh: bool, times: usize) -> Vec<String> {
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
@@ -512,7 +529,11 @@ async fn drawn(engine: &str, device: &str, is_fresh: bool, times: usize) -> Vec<
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn aliasmode_draws_as_the_fingerprint_says() {
-    for device in ["this", "windows", "android"] {
+    #[cfg(target_os = "macos")]
+    let devices = ["this", "mac"];
+    #[cfg(not(target_os = "macos"))]
+    let devices = ["this", "windows", "android"];
+    for device in devices {
         let fresh = drawn("aliasmode", device, true, 2).await;
         assert_ne!(fresh[0], fresh[1], "{device}");
         let steady = drawn("aliasmode", device, false, 2).await;
@@ -524,7 +545,7 @@ async fn aliasmode_draws_as_the_fingerprint_says() {
 #[ignore = "opens a real browser"]
 async fn camoucat_draws_differently_at_every_start() {
     // As any Firefox does by itself.
-    let drawn = drawn("camoucat", "windows", false, 2).await;
+    let drawn = drawn("camoucat", OTHER, false, 2).await;
     assert_ne!(drawn[0], drawn[1]);
 }
 
@@ -561,18 +582,32 @@ async fn camoucat_goes_only_through_its_vpn() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn aliasmode_shows_its_fingerprint() {
+    // On a Mac it cannot name another place.
+    let place = if cfg!(target_os = "macos") {
+        "blocked"
+    } else {
+        "exit"
+    };
     let by_hand = json!({ "cores": 4, "memory": 8, "language": "fr-FR",
-        "time_zone": "Europe/Paris", "geolocation": "exit", "webrtc": "connections",
-        "screen": { "width": 1920, "height": 1080 } });
+        "time_zone": "Europe/Paris", "geolocation": place, "webrtc": "connections",
+        "screen": { "width": SCREEN.0, "height": SCREEN.1 } });
     shows_its_fingerprint("aliasmode", &[by_hand]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn aliasmode_passes_for_other_devices() {
+    #[cfg(target_os = "macos")]
+    let devices = [
+        json!({ "device": "mac" }),
+        json!({ "device": "this", "noise": true }),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let point = json!({ "at": { "latitude": 48_856_600, "longitude": 2_352_200 } });
+    #[cfg(not(target_os = "macos"))]
     let own_words = "Mozilla/5.0 (Linux; Android 15; SM-S911B) AppleWebKit/537.36 (KHTML, like \
                      Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
-    let point = json!({ "at": { "latitude": 48_856_600, "longitude": 2_352_200 } });
+    #[cfg(not(target_os = "macos"))]
     let devices = [
         json!({ "device": "windows" }),
         json!({ "device": "mac" }),
@@ -589,14 +624,19 @@ async fn aliasmode_passes_for_other_devices() {
 #[ignore = "opens a real browser"]
 async fn camoucat_shows_its_fingerprint() {
     let by_hand = json!({ "cores": 4, "language": "fr-FR", "time_zone": "Europe/Paris",
-        "geolocation": "exit", "webrtc": "off", "screen": { "width": 1920, "height": 1080 } });
+        "geolocation": "exit", "webrtc": "off",
+        "screen": { "width": SCREEN.0, "height": SCREEN.1 } });
     shows_its_fingerprint("camoucat", &[by_hand]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn camoucat_passes_for_other_devices() {
-    let devices = ["windows", "mac", "linux"].map(|device| json!({ "device": device }));
+    #[cfg(target_os = "macos")]
+    let devices = ["mac", "this"];
+    #[cfg(not(target_os = "macos"))]
+    let devices = ["windows", "mac", "linux"];
+    let devices = devices.map(|device| json!({ "device": device }));
     shows_its_fingerprint("camoucat", &devices).await;
 }
 
@@ -672,6 +712,10 @@ async fn keeps_an_extension(engine: &str) {
 
 /// What a site keeps survives the way through the archive, and nothing lies open in between.
 async fn keeps_its_data_under_a_password(engine: &str) {
+    if engine == "camoucat" {
+        // Nothing else asks it politely to close.
+        needs_windows();
+    }
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
     let core = core_with_real_browsers(Path::new(&browsers)).await;
     put_base(core.dir.path(), &[BERLIN]);
@@ -734,6 +778,54 @@ async fn keeps_its_data_under_a_password(engine: &str) {
         );
         assert!(!folder.exists());
     }
+}
+
+/// On a Mac a program goes on without windows, and its person thinks it is closed.
+async fn closes_with_its_last_window(engine: &str) {
+    needs_windows();
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let page = "<!doctype html><title>Site</title><script>
+        setInterval(async () => {
+            const answer = await fetch('/alive', { cache: 'no-store' }).then(it => it.text());
+            if (answer === 'close') window.close();
+        }, 200);
+    </script>";
+    let site = server(page.to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("site.test", site.address);
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route],
+        "launch": { "startup": { "pages": ["http://site.test/"] } } });
+    let profile = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let launch = json!({ "profile_ids": [profile], "wait_s": 60 });
+    let opened = ask(&core, "profile_launch", launch).await;
+    assert_eq!(opened[0]["state"], "running", "{opened}");
+    // It stays open as long as its window does.
+    site.until_alive(25).await;
+    assert!(matches!(
+        state(&core).await,
+        Some(SessionState::Running { .. })
+    ));
+    site.word.send_replace("close");
+    let since = Instant::now();
+    while let Some(now) = state(&core).await {
+        assert!(!matches!(now, SessionState::Failed(_)), "{now:?}");
+        assert!(since.elapsed() < PATIENCE, "it goes on: {now:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eprintln!(
+        "{engine}: closed {:?} after its last window",
+        since.elapsed()
+    );
+}
+
+/// Some things are only seen with a window.
+fn needs_windows() {
+    let is_unseen = cfg!(target_os = "macos") && std::env::var_os("HIDDENPOOL_HEADLESS").is_some();
+    assert!(!is_unseen, "run it without HIDDENPOOL_HEADLESS");
 }
 
 /// Cookies are put into a closed profile, the profile moves to another computer in a file, and
@@ -860,4 +952,16 @@ async fn aliasmode_keeps_its_data_under_a_password() {
 #[ignore = "opens a real browser"]
 async fn camoucat_keeps_its_data_under_a_password() {
     keeps_its_data_under_a_password("camoucat").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_closes_with_its_last_window() {
+    closes_with_its_last_window("aliasmode").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_closes_with_its_last_window() {
+    closes_with_its_last_window("camoucat").await;
 }

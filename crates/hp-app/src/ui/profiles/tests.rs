@@ -10,7 +10,7 @@ use hp_domain::command::fingerprints::{
     Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
 };
 use hp_domain::command::profiles::{GroupCreate, ProfileTrash, StageCreate};
-use hp_domain::identity::DeviceKind;
+use hp_domain::identity::{DeviceKind, OsFamily};
 use hp_domain::profile::{EngineId, GroupName, LabelColor, Shape, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
@@ -411,21 +411,28 @@ fn a_new_profile_passes_for_the_device_that_was_pressed(cx: &mut TestAppContext)
     let mut page = Page::new(cx);
     page.window.simulate_resize(size(px(1280.), px(1200.)));
     page.press("secondary-n");
-    // The last of five: a phone.
-    page.click("new-device-4");
+    // The last one: a phone, or on a Mac another Mac.
+    let (last, kind) = if cfg!(target_os = "macos") {
+        ("new-device-1", DeviceKind::Mac)
+    } else {
+        ("new-device-4", DeviceKind::Android)
+    };
+    page.click(last);
     page.click("create");
-    assert_eq!(page.lists().profiles[0].device, DeviceKind::Android);
+    assert_eq!(page.lists().profiles[0].device, kind);
 
-    // Firefox has no phones, and what was chosen before must not stay by mistake.
+    // What was chosen before stays only where it fits.
     page.press("escape");
     page.press("secondary-n");
     page.click("new-engine-1");
+    // Firefox has no phones.
     assert!(page.window.debug_bounds("new-device-4").is_none());
     page.click("create");
     let lists = page.lists();
     let fox = lists.profiles.iter();
     let mut fox = fox.filter(|card| card.engine == EngineId::CAMOUCAT);
-    assert_eq!(fox.next().unwrap().device, DeviceKind::This);
+    let stays = kind.nearest(&EngineId::CAMOUCAT, OsFamily::HERE);
+    assert_eq!(fox.next().unwrap().device, stays);
 }
 
 #[gpui_kit::test]
@@ -437,7 +444,11 @@ fn the_page_of_the_fingerprint_changes_the_device_and_the_habit(cx: &mut TestApp
     page.press("home");
     page.press("enter");
     page.click("profile-fingerprint");
-    page.click("fingerprint-device-2");
+    page.click(if cfg!(target_os = "macos") {
+        "fingerprint-device-1"
+    } else {
+        "fingerprint-device-2"
+    });
     let card = |page: &mut Page| page.lists().profiles[0].clone();
     assert_eq!(card(&mut page).device, DeviceKind::Mac);
     let shown = page.ask(FingerprintGet { profile_id: id });
@@ -465,11 +476,19 @@ fn a_pasted_user_agent_becomes_the_device(cx: &mut TestAppContext) {
     page.press("enter");
     page.click("profile-fingerprint");
     page.click("fingerprint-paste");
-    page.write("Mozilla/5.0 (Linux; Android 10; K) Chrome/150.0.0.0 Mobile Safari/537.36");
+    let (agent, kind) = if cfg!(target_os = "macos") {
+        let agent =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/150.0.0.0 Safari/537.36";
+        (agent, DeviceKind::Mac)
+    } else {
+        let agent = "Mozilla/5.0 (Linux; Android 10; K) Chrome/150.0.0.0 Mobile Safari/537.36";
+        (agent, DeviceKind::Android)
+    };
+    page.write(agent);
     page.settle();
     page.click("typed-save");
     assert!(!page.has_dialog());
-    assert_eq!(page.lists().profiles[0].device, DeviceKind::Android);
+    assert_eq!(page.lists().profiles[0].device, kind);
 
     // Nothing is understood, so nothing can be applied.
     page.click("fingerprint-paste");

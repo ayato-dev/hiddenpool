@@ -16,6 +16,9 @@ pub const LOOK_EVERY: Duration = Duration::from_millis(250);
 const HELPERS_LEAVE_IN: Duration = Duration::from_secs(10);
 /// The last lines before a refusal, for the log.
 const TAIL: usize = 20;
+/// On a Mac a browser goes on without windows. A person may be about to open another one.
+#[cfg(target_os = "macos")]
+const STAYS_WITHOUT_WINDOWS: Duration = Duration::from_secs(2);
 /// A page may print a line of any length.
 const LINE: u64 = 4096;
 
@@ -23,6 +26,8 @@ pub struct Browser {
     main: Process,
     /// `None` for one that was found again after a crash of HiddenPool.
     job: Option<Job>,
+    /// Tests keep theirs away from the person at the computer.
+    is_unseen: bool,
 }
 
 impl Browser {
@@ -33,12 +38,22 @@ impl Browser {
         let browser = Self {
             main: child.process,
             job: Some(child.job),
+            is_unseen: false,
         };
         (browser, told)
     }
 
     pub fn found(main: Process) -> Self {
-        Self { main, job: None }
+        Self {
+            main,
+            job: None,
+            is_unseen: false,
+        }
+    }
+
+    /// It was started without a window, so nobody has to wait for one.
+    pub fn unseen(self, is_unseen: bool) -> Self {
+        Self { is_unseen, ..self }
     }
 
     pub fn identity(&self) -> &Identity {
@@ -56,7 +71,25 @@ impl Browser {
     }
 
     pub fn has_window(&self) -> bool {
-        process::has_window(&self.processes())
+        self.is_unseen || process::has_window(&self.processes())
+    }
+
+    /// Waits until the person has closed the last window. Where a browser ends by itself then,
+    /// there is nothing to wait for.
+    pub async fn abandoned(&self) {
+        #[cfg(target_os = "macos")]
+        loop {
+            tokio::time::sleep(LOOK_EVERY).await;
+            if self.has_window() {
+                continue;
+            }
+            tokio::time::sleep(STAYS_WITHOUT_WINDOWS).await;
+            if !self.has_window() {
+                return;
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        std::future::pending().await
     }
 
     /// Keeps every window it opens out of sight. Does not end.

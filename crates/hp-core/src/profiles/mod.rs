@@ -148,9 +148,11 @@ impl ProfilesService {
             Some(version) => version.clone(),
             None => self.recommended(&request.engine)?,
         };
-        let generate = self.generator().await?;
+        let computer = self.read_computer().await?;
+        let here = computer.os.family;
+        let generate = self.generator(computer);
         let (engine, device) = (request.engine.clone(), request.device);
-        if !device.fits(&engine) {
+        if !device.fits(&engine, here) {
             return Err(EditProblem::Device.into());
         }
         let profiles = self
@@ -179,9 +181,9 @@ impl ProfilesService {
         // Another device of the same kind: two profiles with one fingerprint are easily linked.
         let (old, _) = self.store.identities().get(profile_id).await?;
         let its = engine.as_ref().unwrap_or(&source.engine);
-        let device = Some(old.kind()).filter(|device| device.fits(its));
-        let device = device.unwrap_or_default();
-        let mut identity = self.generator().await?(its, device);
+        let computer = self.read_computer().await?;
+        let device = old.kind().nearest(its, computer.os.family);
+        let mut identity = self.generator(computer)(its, device);
         identity.noise = old.noise && *its == EngineId::ALIASMODE;
         let engine = engine
             .map(|engine| Ok::<_, CoreError>((self.recommended(&engine)?, engine)))
@@ -206,21 +208,21 @@ impl ProfilesService {
         Ok(copy)
     }
 
-    /// What draws identities on this computer, each from its own seed.
     /// The language and the time zone of this computer.
     pub async fn here(&self) -> Result<Option<(String, String)>, CoreError> {
         let computer = tokio::task::spawn_blocking(self.computer).await?;
         Ok(computer.language.zip(computer.time_zone))
     }
 
-    async fn generator(
+    /// What draws identities on this `computer`, each from its own seed.
+    fn generator(
         &self,
-    ) -> Result<impl Fn(&EngineId, DeviceKind) -> Identity + Send + use<>, CoreError> {
-        let computer = tokio::task::spawn_blocking(self.computer).await?;
+        computer: Computer,
+    ) -> impl Fn(&EngineId, DeviceKind) -> Identity + Send + use<> {
         let now = self.clock.now_ms();
-        Ok(move |engine: &EngineId, kind: DeviceKind| {
+        move |engine: &EngineId, kind: DeviceKind| {
             hp_fingerprint::generate(engine, kind, &computer, IdentitySeed::random(), now)
-        })
+        }
     }
 
     pub async fn fingerprint(&self, id: ProfileId) -> Result<FingerprintOutput, CoreError> {
@@ -270,12 +272,14 @@ impl ProfilesService {
     }
 
     pub async fn regenerate(&self, ids: Vec<ProfileId>) -> Result<Changed, CoreError> {
-        let generate = self.generator().await?;
+        let computer = self.read_computer().await?;
+        let here = computer.os.family;
+        let generate = self.generator(computer);
         let mut identities = Vec::with_capacity(ids.len());
         for id in ids {
             let card = self.store.profiles().get(id).await?;
             let (old, _) = self.store.identities().get(id).await?;
-            let mut new = generate(&card.engine, old.kind());
+            let mut new = generate(&card.engine, old.kind().nearest(&card.engine, here));
             // Another device in the same place, and what the person has said stays.
             new.webrtc = old.webrtc;
             // With the pictures of this computer all of its new devices would look the same.

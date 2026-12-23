@@ -10,8 +10,8 @@ use gpui_kit::{
 };
 use hp_domain::ProfileId;
 use hp_domain::command::transfer::{FileContents, FileProfile};
-use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
-use hp_domain::profile::ProfileCard;
+use hp_domain::identity::{ComputerChange, DeviceKind, OsFamily, ScreenSize};
+use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::session::LaunchProblem;
 use hp_domain::settings::{Language, Theme};
 use hp_domain::update::{Release, UpdateState};
@@ -262,7 +262,11 @@ pub fn show(scene: Scene, cx: &mut App) {
     if matches!(scene, Scene::Problems) {
         set_notes(
             StartupNotes {
-                damaged_settings: Some(r"C:\Data\settings.toml.damaged-20261222".into()),
+                damaged_settings: Some(if cfg!(windows) {
+                    r"C:\Data\settings.toml.damaged-20261222".into()
+                } else {
+                    "/Volumes/Data/settings.toml.damaged-20261222".into()
+                }),
                 log_failed: true,
                 crashed_last_time: false,
             },
@@ -494,6 +498,7 @@ fn add_proxy(scene: Scene, window: &mut Window, cx: &mut App) {
 }
 
 fn show_fingerprint(device: DeviceKind, window: &mut Window, cx: &mut App) {
+    let device = device.nearest(&EngineId::ALIASMODE, OsFamily::HERE);
     let shell = Root::read(window, cx).view().clone().downcast::<Shell>();
     if let Ok(shell) = shell {
         let screen = shell.read(cx).profiles().clone();

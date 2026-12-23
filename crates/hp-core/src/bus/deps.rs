@@ -30,6 +30,7 @@ pub struct CoreDeps {
     pub(super) updates: UpdateSource,
     pub(super) system_proxy: fn() -> Option<String>,
     pub(super) measure_password: Measure,
+    pub(super) are_browsers_unseen: bool,
     #[cfg(feature = "test-support")]
     pub(super) hooks: super::TestHooks,
 }
@@ -65,6 +66,7 @@ impl CoreDeps {
             updates: UpdateSource::default(),
             system_proxy: hp_platform::os::system_proxy,
             measure_password: Effort::measure,
+            are_browsers_unseen: false,
             #[cfg(feature = "test-support")]
             hooks: super::TestHooks::default(),
         }

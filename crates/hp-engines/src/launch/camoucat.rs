@@ -21,6 +21,10 @@ const ASK: u8 = 0;
 /// How exact a laptop without satellites is, in metres.
 const ABOUT: f64 = 1200.;
 
+/// For a browser nobody may see: no window and no picture in the Dock.
+#[cfg(target_os = "macos")]
+pub const UNSEEN: &str = "-headless";
+
 pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<SpawnSpec> {
     let data = launch.data();
     let prefs = prefs(launch.identity, launch.point().is_some());
@@ -51,6 +55,20 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
     }
     if launch.hands.has_channel() {
         args.push("-juggler-pipe".into());
+    }
+    #[cfg(target_os = "macos")]
+    if launch.is_unseen {
+        args.push(UNSEEN.into());
+        // Without a window it does not look for the monitor and makes one up.
+        if let Some(monitor) = launch.monitor {
+            let size = [("WIDTH", monitor.width), ("HEIGHT", monitor.height)];
+            env.extend(size.map(|(side, dots)| {
+                (
+                    format!("MOZ_HEADLESS_{side}").into(),
+                    dots.to_string().into(),
+                )
+            }));
+        }
     }
     // A page without a flag of its own is lost: the browser skips whatever follows a flag it
     // does not know, and `-wait-for-browser` is only for its first process.
@@ -389,7 +407,13 @@ mod tests {
         };
         let config = Value::Object(config(&launch, 8, &[]));
         assert_eq!(config["screen.width"], 1920);
-        assert_eq!(config["screen.availHeight"], 1032);
+        // Without the bar of Windows or that of macOS.
+        let free = if cfg!(target_os = "macos") {
+            1055
+        } else {
+            1032
+        };
+        assert_eq!(config["screen.availHeight"], free);
         assert_eq!(config["geolocation:latitude"], 52.52);
         assert_eq!(
             prefs(&identity, launch.point().is_some())["permissions.default.geo"],

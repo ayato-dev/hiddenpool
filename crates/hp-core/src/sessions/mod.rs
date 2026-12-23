@@ -138,6 +138,8 @@ pub(crate) struct Parts {
     pub places: Places,
     pub state: Arc<StateFile>,
     pub events: broadcast::Sender<CoreEvent>,
+    /// Browsers work without windows: for tests.
+    pub are_unseen: bool,
 }
 
 struct Inner {
@@ -481,6 +483,7 @@ impl SessionsService {
             };
             let (child, channel) = started.map_err(|e| start_problem(id, &e))?;
             let (browser, refused) = Browser::started(child);
+            let browser = browser.unseen(parts.are_unseen);
             entrance.hold(browser.identity());
             let opens = async {
                 let opens = until_open(&browser, refused, patience, wishes);
@@ -613,6 +616,7 @@ impl SessionsService {
         let by_itself = tokio::select! {
             code = browser.exited() => Some(code.map_err(internal)?),
             () = wishes.close.cancelled() => None,
+            () = browser.abandoned() => None,
             problem = entrance.lost() => {
                 self.end(browser).await;
                 return Err(problem);

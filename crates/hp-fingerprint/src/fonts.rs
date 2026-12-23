@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use hp_domain::identity::{DeviceKind, Os, OsFamily};
+use hp_domain::identity::{Computer, DeviceKind, Os, OsFamily};
 
 /// What comes with Windows 10 and 11. Names longer than 31 letters are cut, as in the fonts.
 const WINDOWS: [&str; 103] = [
@@ -346,6 +346,29 @@ const LINUX: [&str; 26] = [
     "Ubuntu Mono",
 ];
 
+/// What newer versions of macOS have besides.
+const NEWER_MAC: [&str; 16] = [
+    "Academy Engraved LET",
+    "Arial Hebrew Scholar",
+    "GB18030 Bitmap",
+    "Grantha Sangam MN",
+    "ITF Devanagari Marathi",
+    "Kefa III",
+    "Kokonor",
+    "Krungthep",
+    "Mishafi Gold",
+    "Myanmar Sangam MN",
+    "Noto Sans Kannada",
+    "Noto Sans Oriya",
+    "Noto Serif Myanmar",
+    "PingFang MO",
+    "STIX Two Math",
+    "STIX Two Text",
+];
+
+/// These are there and work, but macOS leaves them out when it is asked for its fonts.
+const UNTOLD_BY_MAC: [&str; 3] = ["Rockwell", "STIXGeneral", "Times"];
+
 /// What a phone answers to.
 const ANDROID: [&str; 15] = [
     "Arial",
@@ -371,22 +394,27 @@ const ANDROID: [&str; 15] = [
 /// list here.
 #[must_use]
 pub fn stock_fonts(os: &Os, installed: &BTreeSet<String>) -> Vec<String> {
-    if os.family != OsFamily::Windows {
-        return Vec::new();
-    }
-    let newer: &[&str] = if os.version == "11" { &WINDOWS_11 } else { &[] };
-    let stock: BTreeSet<&str> = WINDOWS.iter().chain(newer).copied().collect();
+    let (common, newer, untold): (&[&str], &[&str], &[&str]) = match os.family {
+        OsFamily::Windows if os.version == "11" => (&WINDOWS, &WINDOWS_11, &[]),
+        OsFamily::Windows => (&WINDOWS, &[], &[]),
+        OsFamily::Macos => (&MAC, &NEWER_MAC, &UNTOLD_BY_MAC),
+        OsFamily::Linux | OsFamily::Android => return Vec::new(),
+    };
+    let stock: BTreeSet<&str> = common.iter().chain(newer).copied().collect();
+    let is_here =
+        |font: &&str| installed.is_empty() || installed.contains(*font) || untold.contains(font);
     stock
         .into_iter()
-        .filter(|font| installed.is_empty() || installed.contains(*font))
+        .filter(is_here)
         .map(String::from)
         .collect()
 }
 
-/// The fonts of a device that is not this computer. Those of another Windows must be here too:
-/// a page can draw with them and look.
+/// The fonts of a device that is not this computer. Those of another computer with the same
+/// system must be here too: a page can draw with them and look.
 #[must_use]
-pub fn device_fonts(kind: DeviceKind, version: &str, installed: &BTreeSet<String>) -> Vec<String> {
+pub fn device_fonts(kind: DeviceKind, version: &str, computer: &Computer) -> Vec<String> {
+    let installed = &computer.fonts;
     let fonts: &[&str] = match kind {
         DeviceKind::This | DeviceKind::Windows => {
             let os = Os {
@@ -395,9 +423,17 @@ pub fn device_fonts(kind: DeviceKind, version: &str, installed: &BTreeSet<String
             };
             return stock_fonts(&os, installed);
         }
+        DeviceKind::Mac if computer.os.family == OsFamily::Macos => {
+            return stock_fonts(&computer.os, installed);
+        }
         DeviceKind::Mac => &MAC,
         DeviceKind::Linux => &LINUX,
-        DeviceKind::Android => &ANDROID,
+        DeviceKind::Android => return phone_fonts(),
     };
     fonts.iter().map(|font| (*font).to_owned()).collect()
+}
+
+#[must_use]
+pub fn phone_fonts() -> Vec<String> {
+    ANDROID.map(String::from).to_vec()
 }

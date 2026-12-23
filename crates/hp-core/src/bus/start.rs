@@ -179,6 +179,7 @@ impl Core {
             network: network.clone(),
             state,
             events: events.clone(),
+            are_unseen: deps.are_browsers_unseen,
         };
         let sessions = SessionsService::new(parts);
         let transfer = TransferService::new(TransferParts {

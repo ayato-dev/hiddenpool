@@ -14,7 +14,7 @@ use hp_domain::profile::Startup;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Value, json};
 
-use super::{Hands, Launch, files, is_unwanted};
+use super::{Launch, files, is_unwanted};
 
 /// The browser refuses a site without asking.
 const BLOCK: u8 = 2;
@@ -31,6 +31,15 @@ const PHONE: [&str; 4] = [
     "--enable-features=OrientationEvent,ContactsManager",
     "--disable-features=EyeDropperAPI,WebHID",
 ];
+
+/// For a browser nobody may see. On Windows its window is beside every screen from the
+/// beginning; the last position wins.
+#[cfg(windows)]
+pub const UNSEEN: &str = "--window-position=-32000,-32000";
+/// A Mac brings windows back to the screen and shows every program in the Dock. This way there
+/// is neither, and pages find the same browser.
+#[cfg(target_os = "macos")]
+pub const UNSEEN: &str = "--headless=new";
 
 pub fn prepare(
     launch: &Launch<'_>,
@@ -194,9 +203,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         // A page behind another window would fall asleep under the hand of an agent.
         add("--disable-backgrounding-occluded-windows".to_owned());
     }
-    if launch.hands == Hands::Ours {
-        // Beside every screen from the beginning. The last position wins.
-        add("--window-position=-32000,-32000".to_owned());
+    if launch.is_unseen {
+        add(UNSEEN.to_owned());
     }
     if launch.options.startup == Startup::RestoreLast {
         add("--restore-last-session".to_owned());
@@ -256,11 +264,15 @@ mod tests {
         for wanted in [
             "--fingerprint-hardware-concurrency=8",
             "--fingerprint-device-memory=4",
+            #[cfg(not(target_os = "macos"))]
             "--fingerprint-geolocation=52.520000,-13.400000,1200",
             // The proxy carries datagrams, but the person does not want them.
             "--fingerprint-webrtc-udp=block",
             // The screen is not the monitor: the window has to fit it.
+            #[cfg(not(target_os = "macos"))]
             "--window-size=1920,1032",
+            #[cfg(target_os = "macos")]
+            "--window-size=1920,1055",
         ] {
             assert!(
                 args.iter().any(|arg| arg == wanted),
@@ -268,7 +280,12 @@ mod tests {
             );
         }
         let asks = |launch: &Launch<'_>| preferences(launch)[4].1.clone();
-        assert_eq!(asks(&launch), json!(ASK));
+        let answer = if cfg!(target_os = "macos") {
+            BLOCK
+        } else {
+            ASK
+        };
+        assert_eq!(asks(&launch), json!(answer));
         // Nobody knows where the exit is, so there is nothing to tell.
         let network = crate::launch::tests::NETWORK.clone();
         let launch = Launch {

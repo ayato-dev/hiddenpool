@@ -153,7 +153,7 @@ impl Author {
         let list = json!({
             "schema": 1, "product": "hiddenpool", "version": version,
             "released_at": "2026-12-22T12:00:00Z", "notes_url": "https://example.test/notes",
-            "artifacts": { "windows-x64": {
+            "artifacts": { hp_engines::PLATFORM: {
                 "installer": about("setup.exe"), "portable": about("portable.zip"),
             } },
         });
@@ -174,6 +174,34 @@ impl Author {
     }
 }
 
+/// A newer version as it is for this system: a program for the installer on Windows, the
+/// program itself in an archive on a Mac.
+fn package(content: &str) -> Vec<u8> {
+    if cfg!(windows) {
+        return content.as_bytes().to_vec();
+    }
+    archive("HiddenPool.app/Contents/MacOS/hiddenpool", content)
+}
+
+fn archive(name: &str, content: &str) -> Vec<u8> {
+    let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+    package.start_file(name, options).unwrap();
+    package.write_all(content.as_bytes()).unwrap();
+    package.finish().unwrap().into_inner()
+}
+
+/// What of the newer version is ready to take the place of this one.
+async fn brought(core: &TestCore) -> std::path::PathBuf {
+    match ends(core).await {
+        Some(AfterQuit::Install(installer)) if cfg!(windows) => installer,
+        Some(AfterQuit::Replace(folder)) if !cfg!(windows) => {
+            folder.join("Contents/MacOS/hiddenpool")
+        }
+        after => panic!("this follows: {after:?}"),
+    }
+}
+
 async fn until(core: &TestCore, wanted: &str) -> Value {
     for _ in 0..500 {
         let state = ask(core, "update_status", json!({})).await;
@@ -191,15 +219,15 @@ async fn a_newer_version_comes_when_the_browsers_are_closed() {
     let author = Author::new().await;
     let core = core_with_updates(author.source(), "uninstall.exe").await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
-    author.publish("0.0.1", b"installer", &author.keys);
+    author.publish("0.0.1", &package("installer"), &author.keys);
     // The present one is newer.
     assert_eq!(
         ask(&core, "update_check", json!({})).await["state"],
         "fresh"
     );
-    author.publish("99.0.0", b"installer", &author.keys);
+    author.publish("99.0.0", &package("installer"), &author.keys);
     let found = ask(&core, "update_check", json!({})).await;
     assert_eq!(
         (&found["state"], &found["release"]["version"]),
@@ -222,10 +250,14 @@ async fn a_newer_version_comes_when_the_browsers_are_closed() {
     until(&core, "waiting").await;
     assert!(!core.shutdown_signal().is_triggered());
     ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
-    let Some(AfterQuit::Install(installer)) = ends(&core).await else {
-        panic!("nothing follows")
-    };
-    assert_eq!(std::fs::read(installer).unwrap(), b"installer");
+    let program = brought(&core).await;
+    assert_eq!(std::fs::read(&program).unwrap(), b"installer");
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = program.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "nobody can start it");
+    }
     let copies = hp_store::copies(core.dir.path());
     assert_eq!(copies[0].kind.as_str(), "pre-update");
 }
@@ -234,13 +266,7 @@ async fn a_newer_version_comes_when_the_browsers_are_closed() {
 async fn a_portable_copy_gets_its_files() {
     let author = Author::new().await;
     let core = core_with_updates(author.source(), "portable.flag").await;
-    let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default();
-    package
-        .start_file("HiddenPool/hiddenpool.exe", options)
-        .unwrap();
-    package.write_all(b"new program").unwrap();
-    let package = package.finish().unwrap().into_inner();
+    let package = archive("HiddenPool/hiddenpool.exe", "new program");
     author.publish("99.0.0", &package, &author.keys);
     ask(&core, "update_check", json!({})).await;
     ask(&core, "update_install", json!({})).await;
@@ -263,18 +289,19 @@ async fn only_what_the_author_has_signed_is_taken() {
         (&json!("failed"), &json!("network"))
     );
     let stranger = KeyPair::generate_unencrypted_keypair().unwrap();
-    author.publish("99.0.0", b"installer", &stranger);
+    author.publish("99.0.0", &package("installer"), &stranger);
     assert_eq!(
         ask(&core, "update_check", json!({})).await["problem"],
         "signature"
     );
     // The list is good, and the package is another one.
-    author.publish("99.0.0", b"installer", &author.keys);
+    author.publish("99.0.0", &package("installer"), &author.keys);
     assert_eq!(
         ask(&core, "update_check", json!({})).await["state"],
         "available"
     );
     author.put("setup.exe", b"imposter!");
+    author.put("portable.zip", b"imposter!");
     ask(&core, "update_install", json!({})).await;
     let failed = until(&core, "failed").await;
     assert_eq!(

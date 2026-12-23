@@ -13,7 +13,10 @@ use hp_domain::extension::compare_versions;
 use hp_domain::subscription::FetchProblem;
 use hp_domain::update::{Release, UpdateProblem, UpdateState};
 use hp_domain::{Clock, settings::Settings};
-use hp_engines::{WayOut, load};
+use hp_engines::{PLATFORM, WayOut, load};
+use hp_platform::files::make_executable;
+#[cfg(target_os = "macos")]
+use hp_platform::{desktop::bundle_of, paths::is_writable};
 use hp_store::Store;
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
@@ -34,7 +37,6 @@ const LARGEST_PACKAGE: usize = 256 << 20;
 /// The layout of the list this program understands.
 const SCHEMA: u32 = 1;
 const LIST: &str = "update-manifest.json";
-const SYSTEM: &str = "windows-x64";
 const AGENT: &str = concat!("HiddenPool/", env!("CARGO_PKG_VERSION"));
 
 /// Where newer versions come from, and whose signature they have.
@@ -56,13 +58,16 @@ impl Default for UpdateSource {
 /// How this copy of the program has got here, and so how another one takes its place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    #[cfg(windows)]
     Installed,
-    /// A folder somebody has unpacked.
+    /// Files that lie where somebody has put them: a folder on Windows, the program itself on a
+    /// Mac, where it is a folder too.
     Portable,
 }
 
 impl Kind {
     /// `None`: it was built here, and nobody but its author replaces it.
+    #[cfg(windows)]
     fn of(exe: &Path) -> Option<Self> {
         let is_beside = |name: &str| exe.with_file_name(name).is_file();
         if is_beside("portable.flag") {
@@ -70,6 +75,14 @@ impl Kind {
         } else {
             is_beside("uninstall.exe").then_some(Self::Installed)
         }
+    }
+
+    /// `None`: it was built here, or it was started from the image it came in, where nothing
+    /// can be replaced.
+    #[cfg(target_os = "macos")]
+    fn of(exe: &Path) -> Option<Self> {
+        let program = bundle_of(exe)?;
+        is_writable(program.parent()?).then_some(Self::Portable)
     }
 }
 
@@ -96,6 +109,7 @@ struct List {
 
 #[derive(Debug, Deserialize)]
 struct Packages {
+    #[cfg(windows)]
     installer: Package,
     portable: Package,
 }
@@ -271,11 +285,12 @@ impl UpdatesService {
         if !compare_versions(&list.version, parts.env.version).is_gt() {
             return Ok(None);
         }
-        let packages = list.artifacts.get(SYSTEM);
+        let packages = list.artifacts.get(PLATFORM);
         let packages = packages.ok_or(UpdateProblem::NoPackage)?;
         let package = match self.0.kind {
-            Some(Kind::Portable) => &packages.portable,
-            _ => &packages.installer,
+            #[cfg(windows)]
+            Some(Kind::Installed) => &packages.installer,
+            _ => &packages.portable,
         };
         Ok(Some(Found {
             release: Release {
@@ -423,8 +438,8 @@ fn is_hash(expected: &str, content: &[u8]) -> bool {
     expected.eq_ignore_ascii_case(&hp_crypto::digits(&hash))
 }
 
-/// The files of a portable package without the one folder they lie in. What is signed may be
-/// trusted, and still nothing gets out of `into`.
+/// The files of a package without the one folder they lie in. What is signed may be trusted, and
+/// still nothing gets out of `into`.
 fn unpack(package: &[u8], into: &Path) -> std::io::Result<()> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package))?;
     for index in 0..archive.len() {
@@ -439,7 +454,10 @@ fn unpack(package: &[u8], into: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::io::copy(&mut file, &mut std::fs::File::create(path)?)?;
+        std::io::copy(&mut file, &mut std::fs::File::create(&path)?)?;
+        if file.unix_mode().is_some_and(|mode| mode & 0o111 != 0) {
+            make_executable(&path)?;
+        }
     }
     Ok(())
 }

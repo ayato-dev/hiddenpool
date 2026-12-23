@@ -3,12 +3,11 @@
 
 use std::time::Duration;
 
-use hp_platform::pipe::PipeServer;
+use hp_platform::pipe::{PipeServer, ServerEnd};
 use rmcp::ServiceExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -57,7 +56,7 @@ pub async fn serve<H: Host>(
     }
 }
 
-async fn speak<H: Host>(host: H, stream: NamedPipeServer, version: String) {
+async fn speak<H: Host>(host: H, stream: ServerEnd, version: String) {
     let (from, mut to) = tokio::io::split(stream);
     let mut from = BufReader::new(from);
     let mut line = Vec::new();

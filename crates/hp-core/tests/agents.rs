@@ -52,7 +52,7 @@ async fn until(
 async fn core() -> TestCore {
     let core = test_core().await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = free.local_addr().unwrap().port();

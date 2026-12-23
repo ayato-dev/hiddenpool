@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use hp_engines::refusal;
 use hp_platform::PlatformError;
+use hp_platform::pipe::ServerEnd;
 use hp_platform::process::{self, Child, Identity, Job, Process};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
-use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::oneshot;
 
 /// How often something without a signal is looked at.
@@ -108,7 +108,7 @@ impl Browser {
 }
 
 /// Reads what the browser prints to its end, so that it never waits for a reader.
-async fn listen(output: NamedPipeServer, tell: oneshot::Sender<String>) {
+async fn listen(output: ServerEnd, tell: oneshot::Sender<String>) {
     let mut output = BufReader::new(output);
     let mut tell = Some(tell);
     let mut tail = VecDeque::new();

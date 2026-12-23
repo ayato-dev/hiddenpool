@@ -56,7 +56,7 @@ async fn ask(core: &TestCore, name: &str, params: Value) -> Value {
 async fn with_profile() -> (TestCore, Value) {
     let core = test_core().await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     let new = json!({ "name": "Shop", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
     let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();

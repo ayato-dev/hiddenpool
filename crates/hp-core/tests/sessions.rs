@@ -17,7 +17,7 @@ use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::session::{LaunchProblem, Session, SessionState};
 use hp_engines::Packages;
-use hp_platform::process::Process;
+use hp_platform::process::{Process, SpawnSpec, environment_without, spawn};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -47,9 +47,15 @@ async fn core_without_network() -> TestCore {
 
 fn with_browser(core: TestCore) -> TestCore {
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     core
+}
+
+/// Where the made-up browser is.
+fn program(core: &TestCore) -> PathBuf {
+    let engines = core.dir.path().join(hp_engines::ENGINES);
+    engines.join("aliasmode/159.0/browser.exe")
 }
 
 async fn create(core: &TestCore, params: Value) -> Vec<ProfileCard> {
@@ -185,7 +191,9 @@ async fn a_profile_that_does_not_open_tells_why() {
     let vanishes = one(&core, "Vanishes").await;
     assert_eq!(failure(&core, &vanishes).await, LaunchProblem::NoWindow);
     let crashes = one(&core, "Crashes").await;
-    let crashed = LaunchProblem::Crashed { code: 0xC000_0005 };
+    // A program tells a Mac only the last byte.
+    let code = if cfg!(windows) { 0xC000_0005 } else { 5 };
+    let crashed = LaunchProblem::Crashed { code };
     assert_eq!(failure(&core, &crashes).await, crashed);
     let absent = json!({ "name": "A", "engine": "camoucat" });
     let absent = create(&core, absent).await.remove(0);
@@ -201,7 +209,7 @@ async fn a_profile_that_does_not_open_tells_why() {
 async fn a_changed_program_is_not_started() {
     let core = core_with_browser().await;
     let card = one(&core, "Shop").await;
-    let program = core.dir.path().join("engines/aliasmode/159.0/browser.exe");
+    let program = program(&core);
     let mut bytes = std::fs::read(&program).unwrap();
     bytes.push(0);
     std::fs::write(&program, bytes).unwrap();
@@ -421,20 +429,24 @@ async fn a_browser_does_not_start_before_its_network() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn data_somebody_else_works_with_are_left_alone() {
-    use std::os::windows::fs::OpenOptionsExt as _;
     let core = core_with_browser().await;
     let card = one(&core, "Shop").await;
     let folder = data(&core, &card);
     std::fs::create_dir_all(&folder).unwrap();
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .share_mode(0)
-        .open(folder.join("lockfile"))
-        .unwrap();
+    let mut arguments = std::ffi::OsString::from("--user-data-dir=");
+    arguments.push(&folder);
+    let somebody = SpawnSpec {
+        program: program(&core),
+        args: vec![arguments],
+        env: environment_without(|_| false),
+    };
+    let somebody = spawn(somebody, false).await.unwrap();
+    while !folder.join("args.txt").exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(failure(&core, &card).await, LaunchProblem::InUse);
-    drop(lock);
+    somebody.job.terminate().unwrap();
+    somebody.process.exited().await.unwrap();
     launch(&core, &card).await;
     until(&core, &card, runs).await;
     stop(&core, &card, true).await;
@@ -485,8 +497,19 @@ async fn quitting_closes_the_browsers() {
         open.iter().all(|session| !session.state.is_active()),
         "{open:?}"
     );
-    let lock = std::fs::OpenOptions::new()
-        .write(true)
-        .open(data(&core, &card).join("lockfile"));
-    assert!(lock.is_ok(), "{lock:?}");
+    assert!(is_free(&data(&core, &card)));
+}
+
+/// Whether the made-up browser that worked in this folder has ended.
+#[cfg(windows)]
+fn is_free(data: &Path) -> bool {
+    let mut lock = std::fs::OpenOptions::new();
+    lock.write(true).open(data.join("lockfile")).is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn is_free(data: &Path) -> bool {
+    let owner = std::fs::read_link(data.join("SingletonLock")).unwrap();
+    let pid = owner.to_str().unwrap().rsplit('-').next().unwrap();
+    Process::open(pid.parse().unwrap()).is_none()
 }

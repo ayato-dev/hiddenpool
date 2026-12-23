@@ -47,7 +47,7 @@ async fn run(core: &TestCore, name: &str, params: Value) -> Result<Value, String
 async fn computer() -> TestCore {
     let core = test_core().await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     core
 }
@@ -469,27 +469,19 @@ async fn a_person_can_stop_it_and_nothing_is_left() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_cookies_open_on_the_other_computer() {
     let (shop, there) = (Shop::new().await, computer().await);
-    let bound = hp_platform::bound::bind(&[7; 32]).unwrap();
-    let text = base64_of(&[b"DPAPI", &bound[..]].concat());
-    let state = json!({ "os_crypt": { "encrypted_key": text }, "other": 1 });
-    keep(
-        &shop.core,
-        &shop.id,
-        "Local State",
-        state.to_string().as_bytes(),
-    );
+    keep(&shop.core, &shop.id, "Local State", br#"{"other":1}"#);
+    let own = folder(&shop.core, &shop.id);
+    // A Mac has one key for all.
+    hp_engines::bind_cookie_key(&own, &[7; 32]).unwrap();
+    let own = hp_engines::cookie_key(&own).unwrap();
+    assert!(cfg!(not(windows)) || **own == [7; 32]);
     shop.export(PASSWORD).await;
     shop.import(&there, PASSWORD).await.unwrap();
     let key = hp_engines::cookie_key(&folder(&there, &shop.id)).unwrap();
-    assert_eq!(&**key, [7; 32]);
+    assert_eq!(key, own);
     let state = kept(&there, &shop.id, "Local State").unwrap();
     let state: Value = serde_json::from_slice(&state).unwrap();
     assert_eq!(state["other"], 1);
-}
-
-fn base64_of(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::prelude::BASE64_STANDARD.encode(bytes)
 }
 
 /// Passwords come from the window only.

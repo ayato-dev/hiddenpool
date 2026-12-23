@@ -64,7 +64,7 @@ async fn shop() -> Shop {
 
 async fn shop_in(core: TestCore) -> Shop {
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     put_base(core.dir.path(), &[CHICAGO, TOKYO, OSAKA]);
 

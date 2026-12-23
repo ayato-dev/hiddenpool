@@ -15,13 +15,12 @@ use hp_ipc::worker::{
 };
 use hp_ipc::{IpcError, RpcClient, RpcRequest};
 use hp_platform::PlatformError;
-use hp_platform::pipe::{PipeClient, pipe_name};
+use hp_platform::pipe::{ClientEnd, PipeClient, ServerEnd, pipe_name};
 use hp_platform::process::{Process, SpawnError, SpawnSpec, environment_without, spawn_with_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
-use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
@@ -67,7 +66,7 @@ pub enum NotBegun {
 #[derive(Debug)]
 pub struct Link {
     pub process: Process,
-    client: Arc<RpcClient<NamedPipeClient>>,
+    client: Arc<RpcClient<ClientEnd>>,
 }
 
 pub type Told = UnboundedReceiver<RpcRequest>;
@@ -239,7 +238,7 @@ impl Link {
 }
 
 /// A worker prints only when it falls over.
-async fn note_last_words(output: NamedPipeServer) {
+async fn note_last_words(output: ServerEnd) {
     let mut output = BufReader::new(output);
     let mut line = Vec::new();
     // On Windows a pipe whose writers are gone ends with an error.

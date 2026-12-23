@@ -42,7 +42,7 @@ async fn state(core: &TestCore, launch: Value) -> Value {
 async fn a_fingerprint_is_changed_by_hand_and_by_another_computer() {
     let core = test_core().await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     core.computer_is_at(Ipv4Addr::new(198, 51, 100, 200)).await;
     let profile = json!({ "name": "Shop", "engine": "aliasmode",
@@ -104,7 +104,7 @@ async fn a_fingerprint_is_changed_by_hand_and_by_another_computer() {
 async fn core_with_a_browser() -> TestCore {
     let core = test_core().await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     core.computer_is_at(Ipv4Addr::new(198, 51, 100, 200)).await;
     core

@@ -6,10 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use hp_platform::pipe::ServerEnd;
 use hp_platform::process::Channel;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -133,7 +133,7 @@ impl Wire {
     }
 }
 
-async fn write(mut to: NamedPipeServer, mut messages: mpsc::UnboundedReceiver<Vec<u8>>) {
+async fn write(mut to: ServerEnd, mut messages: mpsc::UnboundedReceiver<Vec<u8>>) {
     while let Some(message) = messages.recv().await {
         // The reader hears of the end as well and tells everybody.
         if to.write_all(&message).await.is_err() {
@@ -143,7 +143,7 @@ async fn write(mut to: NamedPipeServer, mut messages: mpsc::UnboundedReceiver<Ve
 }
 
 /// Ends with the browser.
-async fn read(from: NamedPipeServer, waiting: &Waiting, events: &mpsc::UnboundedSender<Event>) {
+async fn read(from: ServerEnd, waiting: &Waiting, events: &mpsc::UnboundedSender<Event>) {
     let mut from = BufReader::new(from);
     let mut message = Vec::new();
     while let Ok(1..) = (&mut from).take(LARGEST).read_until(0, &mut message).await {

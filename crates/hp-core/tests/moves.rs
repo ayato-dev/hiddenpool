@@ -53,7 +53,7 @@ fn carry_away(core: &TestCore) {
 async fn pages_wait_until_the_computer_is_back() {
     let core = test_core().await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     let new = json!({ "name": "Shop", "engine": "aliasmode" });
     let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();

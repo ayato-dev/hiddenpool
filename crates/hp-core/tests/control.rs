@@ -1,4 +1,3 @@
-#![cfg(windows)]
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -16,9 +15,8 @@ use hp_core::ControlServer;
 use hp_domain::id::RequestId;
 use hp_ipc::control::Hello;
 use hp_ipc::{IpcError, RpcClient, RpcError};
-use hp_platform::pipe::{PipeClient, pipe_name};
+use hp_platform::pipe::{ClientEnd, PipeClient, pipe_name};
 use serde_json::json;
-use tokio::net::windows::named_pipe::NamedPipeClient;
 
 const CALL: Duration = Duration::from_secs(5);
 
@@ -51,11 +49,11 @@ async fn core_with_control_server() -> Fixture {
     }
 }
 
-async fn raw_client(name: &str) -> RpcClient<NamedPipeClient> {
+async fn raw_client(name: &str) -> RpcClient<ClientEnd> {
     RpcClient::new(PipeClient::connect(name, CALL).await.unwrap())
 }
 
-async fn control_client(name: &str) -> RpcClient<NamedPipeClient> {
+async fn control_client(name: &str) -> RpcClient<ClientEnd> {
     let client = raw_client(name).await;
     let reply = client
         .call("hello", json!(Hello::current("test")), CALL)

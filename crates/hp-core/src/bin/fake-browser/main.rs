@@ -5,9 +5,7 @@
 
 mod pages;
 
-use std::fs::OpenOptions;
-use std::os::windows::fs::OpenOptionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_platform::test_support::show_until_closed;
@@ -47,6 +45,26 @@ fn net_worker() {
         ));
         std::process::exit(exit as i32);
     }
+}
+
+/// As Chromium does it: nobody else opens this file while the browser runs.
+#[cfg(windows)]
+fn hold(data: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(data.join("lockfile"))
+}
+
+/// As Chromium does it on a Mac: a link that tells who works here.
+#[cfg(target_os = "macos")]
+fn hold(data: &Path) -> std::io::Result<()> {
+    let link = data.join("SingletonLock");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(format!("mac.local-{}", std::process::id()), link)
 }
 
 /// What a page would see of a browser with these arguments.
@@ -89,14 +107,8 @@ fn main() {
     let value = |name: &str| args.iter().find_map(|arg| arg.strip_prefix(name));
     let data = PathBuf::from(value("--user-data-dir=").unwrap_or_default());
     let label = value("--aliasmode-window-label=").unwrap_or_default();
+    let _lock = hold(&data);
     let _ = std::fs::write(data.join("args.txt"), args.join("\n"));
-    // As Chromium does: nobody else opens it while the browser runs.
-    let _lock = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .share_mode(0)
-        .open(data.join("lockfile"));
     let is = |name: &str| label.starts_with(name);
     if is("Refuses") {
         eprintln!("[1:2:ERROR] apostate: the seed is not to my taste");

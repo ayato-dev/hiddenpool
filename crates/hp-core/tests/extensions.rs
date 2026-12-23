@@ -222,7 +222,7 @@ async fn sets_reach_the_browsers_and_follow_the_library() {
     let shelf = Shelf::open().await;
     let core = core_with_stores(shelf.stores()).await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join("engines");
+    let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     let work = core.dir.path().join("work");
     let add = async |name: &str| {

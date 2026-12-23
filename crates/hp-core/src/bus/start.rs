@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
-use hp_engines::{EngineIndex, GeoFiles, Packages};
-use hp_platform::instance::{current_user_sid, instance_id};
+use hp_engines::{ENGINES, EngineIndex, GeoFiles, Packages};
+use hp_platform::instance::{current_user_id, instance_id};
 use hp_store::Vault;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 
@@ -98,7 +98,7 @@ impl Core {
             deps.computer,
         );
         let state = Arc::new(StateFile::open(&deps.env.roots.data));
-        let instance = instance_id(&current_user_sid()?, &deps.env.roots.data);
+        let instance = instance_id(&current_user_id()?, &deps.env.roots.data);
         let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
         let agents = AgentsService::new(
             deps.store.clone(),
@@ -124,7 +124,7 @@ impl Core {
         let bring = |index, folder: &str, news: CoreEvent| {
             packages_in(&deps.env, index, folder, &way_out, &events, news)
         };
-        let packages = bring(deps.index.clone(), "engines", CoreEvent::EnginesChanged);
+        let packages = bring(deps.index.clone(), ENGINES, CoreEvent::EnginesChanged);
         let tools = EngineIndex::parse(&deps.tools)?;
         let tools = bring(tools, "tools", CoreEvent::RoutesChanged);
         let tools = ToolsService::new(tools);

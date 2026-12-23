@@ -34,7 +34,7 @@ impl Shop {
     async fn new() -> Self {
         let core = test_core().await;
         let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-        let engines = core.dir.path().join("engines");
+        let engines = core.dir.path().join(hp_engines::ENGINES);
         Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
         let new = json!({ "name": "Shop", "engine": "aliasmode", "note": "secret-note" });
         let card = ask(&core, "profile_create", new).await["profiles"][0].take();

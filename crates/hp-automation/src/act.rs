@@ -15,6 +15,12 @@ use crate::keys::Key;
 use crate::link::{Frame, Link, Modifiers, Mouse, Move};
 use crate::tab::{Tab, View, named};
 
+/// What a person holds for "select all".
+const SHORTCUT: Modifier = if cfg!(target_os = "macos") {
+    Modifier::Meta
+} else {
+    Modifier::Control
+};
 /// One notch of a wheel.
 const NOTCH: f64 = 100.;
 /// Further than this nobody turns a wheel.
@@ -455,12 +461,12 @@ impl Tab {
         }
         let writes = async {
             if is_cleared {
-                grip.hold(Modifier::Control, true).await?;
+                grip.hold(SHORTCUT, true).await?;
                 sleep(hand.pause(40., 90.)).await;
                 let mut all = Key::of('a');
                 all.text = None;
                 grip.tap(&all, hand).await?;
-                grip.hold(Modifier::Control, false).await?;
+                grip.hold(SHORTCUT, false).await?;
                 sleep(hand.pause(60., 150.)).await;
                 grip.tap(&Key::of('\u{8}'), hand).await?;
                 sleep(hand.pause(60., 150.)).await;
@@ -573,19 +579,24 @@ impl Tab {
                 };
                 grip.go_to(to, area.height, hand).await?;
                 if place == 1 {
-                    grip.hold(Modifier::Control, true).await?;
+                    grip.hold(SHORTCUT, true).await?;
                 }
                 grip.click(MouseButton::Left, 1, hand).await?;
             }
             if steps.len() > 1 {
-                grip.hold(Modifier::Control, false).await?;
+                grip.hold(SHORTCUT, false).await?;
             }
         } else if let Some(step) = steps.first() {
             // A click would open a menu that is no part of the page.
             self.look::<Value>(&found.frame, "focus", query).await?;
-            for name in std::iter::once("Home").chain((0..*step).map(|_| "ArrowDown")) {
-                if let Some((_, key)) = Key::chord(name) {
-                    grip.tap(&key, hand).await?;
+            if cfg!(target_os = "macos") {
+                self.choose_by_letter(&found, *step, &mut grip, hand)
+                    .await?;
+            } else {
+                for name in std::iter::once("Home").chain((0..*step).map(|_| "ArrowDown")) {
+                    if let Some((_, key)) = Key::chord(name) {
+                        grip.tap(&key, hand).await?;
+                    }
                 }
             }
         }
@@ -593,6 +604,31 @@ impl Tab {
         // Another page has nothing to tell about the list.
         let chosen = self.look(&found.frame, "chosen", query).await;
         Ok((outcome, chosen.unwrap_or_default()))
+    }
+
+    /// On a Mac an arrow opens the menu of a list. A letter goes round the options that begin
+    /// with it.
+    async fn choose_by_letter(
+        &self,
+        list: &Found,
+        step: u32,
+        grip: &mut Grip<'_>,
+        hand: &mut Hand,
+    ) -> Result<(), DriveError> {
+        #[derive(Deserialize)]
+        struct First {
+            letter: String,
+            times: u32,
+        }
+        let about = [list.query.clone(), json!(step)];
+        let first: First = self.look(&list.frame, "first_letter", &about).await?;
+        for _ in 0..first.times {
+            if self.look(&list.frame, "is_chosen", &about).await? {
+                break;
+            }
+            type_out(&first.letter, grip, hand).await?;
+        }
+        Ok(())
     }
 
     /// Tells where the page is afterwards.

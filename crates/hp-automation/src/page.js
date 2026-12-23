@@ -122,6 +122,10 @@
   const editable = (e) => field(e) || e.isContentEditable;
   const disabled = (e) => e.matches(':disabled') || e.getAttribute('aria-disabled') === 'true';
 
+  // The options of a list a person can choose.
+  const open_options = (list) =>
+    [...list.options].filter((o) => !disabled(o) && !o.parentElement.disabled && !o.hidden);
+
   const focused = () => {
     let e = document.activeElement;
     while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
@@ -325,7 +329,7 @@
     options(target, wanted) {
       const e = find(target);
       if (e?.localName !== 'select') return null;
-      const open = [...e.options].filter((o) => !disabled(o) && !o.parentElement.disabled && !o.hidden);
+      const open = open_options(e);
       const is = (option, text) => option.value === text || short(option.label) === short(text);
       return {
         is_multiple: e.multiple,
@@ -335,10 +339,23 @@
 
     option_box(target, step) {
       const e = find(target);
-      const open = [...e.options].filter((o) => !disabled(o) && !o.parentElement.disabled && !o.hidden);
+      const open = open_options(e);
       open[step].scrollIntoView({ block: 'nearest', behavior: 'instant' });
       const { x, y, width, height } = open[step].getBoundingClientRect();
       return { x, y, width, height };
+    },
+
+    // What the option begins with, and how many of the others begin so.
+    first_letter(target, step) {
+      const first = (option) => [...option.label.trim().toLowerCase()][0] ?? '';
+      const open = open_options(find(target));
+      const letter = first(open[step]);
+      return { letter, times: open.filter((option) => first(option) === letter).length };
+    },
+
+    is_chosen(target, step) {
+      const e = find(target);
+      return !!e && open_options(e)[step]?.selected === true;
     },
 
     chosen(target) {

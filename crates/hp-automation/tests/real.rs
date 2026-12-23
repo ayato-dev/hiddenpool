@@ -1,5 +1,5 @@
 //! Real browsers at the other end of a channel. `HIDDENPOOL_BROWSERS` is the folder with
-//! `engines`. Without a network; the windows stay beside the screen.
+//! the engines. Without a network; the windows stay beside the screen, and on a Mac there are none.
 #![allow(
     clippy::expect_used,
     clippy::panic,
@@ -45,6 +45,30 @@ const SCRIPT: &str = r"(async () => {
            place: (await navigator.permissions.query({ name: 'geolocation' })).state };
 })()";
 
+#[cfg(target_os = "macos")]
+mod here {
+    pub const ENGINES: &str = "engines.noindex";
+    pub const PROGRAMS: (&str, &str) = ("Chromium", "camoufox");
+    pub const ALIASMODE: [&str; 3] = [
+        "--fingerprint-platform=macos",
+        "--headless=new",
+        // Without it the browser writes into the keychain of the person.
+        "--use-mock-keychain",
+    ];
+    pub const CAMOUCAT: &[&str] = &["-headless"];
+}
+
+#[cfg(not(target_os = "macos"))]
+mod here {
+    pub const ENGINES: &str = "engines";
+    pub const PROGRAMS: (&str, &str) = ("chrome.exe", "camoufox.exe");
+    pub const ALIASMODE: [&str; 2] = [
+        "--fingerprint-platform=windows",
+        "--window-position=-32000,-32000",
+    ];
+    pub const CAMOUCAT: &[&str] = &[];
+}
+
 fn program(engine: &str, name: &str) -> PathBuf {
     fn find(folder: &Path, name: &str) -> Option<PathBuf> {
         let mut folders = Vec::new();
@@ -58,7 +82,7 @@ fn program(engine: &str, name: &str) -> PathBuf {
         folders.iter().find_map(|folder| find(folder, name))
     }
     let browsers = PathBuf::from(std::env::var_os("HIDDENPOOL_BROWSERS").unwrap());
-    find(&browsers.join("engines").join(engine), name).unwrap()
+    find(&browsers.join(here::ENGINES).join(engine), name).unwrap()
 }
 
 /// Two pages and what is in their frames, for whoever asks.
@@ -367,17 +391,17 @@ async fn started(engine: Engine) -> (Child, Driver, TempDir) {
     let folder = data.path().display().to_string();
     let (program, args, language) = match engine {
         Engine::AliasMode => {
-            let args = vec![
+            let mut args = vec![
                 format!("--user-data-dir={folder}"),
                 "--no-first-run".into(),
                 "--no-default-browser-check".into(),
                 "--fingerprint=07070707070707070707070707070707".into(),
-                "--fingerprint-platform=windows".into(),
                 "--proxy-server=socks5://127.0.0.1:9".into(),
-                "--window-position=-32000,-32000".into(),
                 "--remote-debugging-pipe".into(),
             ];
-            (program("aliasmode", "chrome.exe"), args, Language::Cdp)
+            args.extend(here::ALIASMODE.map(str::to_owned));
+            let program = program("aliasmode", here::PROGRAMS.0);
+            (program, args, Language::Cdp)
         }
         Engine::Camoucat => {
             let settings = "user_pref(\"network.proxy.type\", 1);\n\
@@ -391,10 +415,10 @@ async fn started(engine: Engine) -> (Child, Driver, TempDir) {
                 "-wait-for-browser",
                 "-juggler-pipe",
             ];
-            let args = args.into_iter().chain(["about:blank"]).map(str::to_owned);
+            let args = args.iter().chain(here::CAMOUCAT).chain(&["about:blank"]);
             (
-                program("camoucat", "camoufox.exe"),
-                args.collect(),
+                program("camoucat", here::PROGRAMS.1),
+                args.map(|arg| (*arg).to_owned()).collect(),
                 Language::Juggler,
             )
         }

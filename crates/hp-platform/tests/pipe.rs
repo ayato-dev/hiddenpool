@@ -1,4 +1,4 @@
-#![cfg(windows)]
+//! Channels between the programs of one person.
 
 use std::time::Duration;
 
@@ -72,6 +72,7 @@ async fn connect_without_server_is_pipe_not_found() {
     assert!(matches!(err, PlatformError::PipeNotFound));
 }
 
+#[cfg(windows)]
 #[test]
 fn pipe_name_format() {
     assert_eq!(

@@ -1,29 +1,18 @@
-//! Starting programs when the person signs in. Other systems get it with stage 2.
+//! Starting programs when the person signs in.
 
 use crate::PlatformError;
+use crate::sys::system::autostart as sys;
 
-/// The command line stored under `name`, if any.
-pub fn read(name: &str) -> Result<Option<String>, PlatformError> {
-    #[cfg(windows)]
-    {
-        crate::sys::windows::autostart::read(name)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = name;
-        Ok(None)
-    }
+/// Whether exactly this command, a program with its arguments, is stored under `name`.
+pub fn is_on(name: &str, command: &[String]) -> Result<bool, PlatformError> {
+    sys::is_on(name, command)
 }
 
-/// Stores `command` under `name`; `None` removes the entry.
-pub fn write(name: &str, command: Option<&str>) -> Result<(), PlatformError> {
-    #[cfg(windows)]
-    {
-        crate::sys::windows::autostart::write(name, command)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (name, command);
-        Err(PlatformError::Unsupported)
-    }
+pub fn turn_on(name: &str, command: &[String]) -> Result<(), PlatformError> {
+    sys::turn_on(name, command)
+}
+
+/// Turning off what is not there is fine.
+pub fn turn_off(name: &str) -> Result<(), PlatformError> {
+    sys::turn_off(name)
 }

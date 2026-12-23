@@ -14,6 +14,16 @@ pub enum PlatformError {
     PipeNotFound,
 }
 
+impl PlatformError {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn os(call: &'static str, error: &std::io::Error) -> Self {
+        Self::Os {
+            call,
+            message: error.to_string(),
+        }
+    }
+}
+
 impl HasErrorCode for PlatformError {
     fn code(&self) -> ErrorCode {
         ErrorCode::Internal

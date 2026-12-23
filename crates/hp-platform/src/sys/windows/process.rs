@@ -4,7 +4,6 @@
 //! two browsers started at once would hold each other's pipes. Here a child gets exactly the
 //! handles it is given, and it is born inside its job.
 
-use std::collections::HashSet;
 use std::ffi::{OsString, c_void};
 use std::fs::OpenOptions;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -14,7 +13,7 @@ use std::sync::Mutex;
 use ::windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_IMAGE_HASH,
     ERROR_PATH_NOT_FOUND, ERROR_VIRUS_DELETED, ERROR_VIRUS_INFECTED, FILETIME, HANDLE,
-    HANDLE_FLAG_INHERIT, HWND, LPARAM, WIN32_ERROR, WPARAM,
+    HANDLE_FLAG_INHERIT, WIN32_ERROR,
 };
 use ::windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -34,11 +33,7 @@ use ::windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, RegisterWaitForSingleObject, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     TerminateProcess, UnregisterWaitEx, UpdateProcThreadAttribute, WT_EXECUTEONLYONCE,
 };
-use ::windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CLOSE,
-};
-use ::windows::core::{BOOL, PCWSTR, PWSTR};
+use ::windows::core::{PCWSTR, PWSTR};
 use tokio::sync::oneshot;
 
 use super::desktop::quoted;
@@ -529,57 +524,6 @@ pub fn parents() -> Vec<(u32, u32)> {
         next = unsafe { Process32NextW(snapshot, &raw mut entry) };
     }
     all
-}
-
-/// The visible top-level windows of these processes.
-fn windows_of(pids: &HashSet<u32>) -> Vec<HWND> {
-    struct Search<'a> {
-        pids: &'a HashSet<u32>,
-        found: Vec<HWND>,
-    }
-    unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
-        // SAFETY: `EnumWindows` hands back the pointer to the search below, which outlives it.
-        let search = unsafe { &mut *(search.0 as *mut Search<'_>) };
-        let mut pid = 0;
-        // SAFETY: a window that has just gone makes both calls answer with nothing.
-        let visible = unsafe {
-            GetWindowThreadProcessId(window, Some(&raw mut pid));
-            IsWindowVisible(window).as_bool()
-        };
-        if visible && search.pids.contains(&pid) {
-            search.found.push(window);
-        }
-        true.into()
-    }
-    let mut search = Search {
-        pids,
-        found: Vec::new(),
-    };
-    // SAFETY: the callback gets the pointer only while this call runs.
-    let _ = unsafe { EnumWindows(Some(look), LPARAM((&raw mut search) as isize)) };
-    search.found
-}
-
-pub fn has_window(pids: &[u32]) -> bool {
-    !windows_of(&pids.iter().copied().collect()).is_empty()
-}
-
-/// Asks the windows of these processes to close, as the cross in their corner does.
-pub fn close_windows(pids: &[u32]) {
-    for window in windows_of(&pids.iter().copied().collect()) {
-        // SAFETY: a window that has gone meanwhile only makes the call fail.
-        let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-    }
-}
-
-/// Moves the windows of these processes beside every screen.
-pub fn put_windows_aside(pids: &[u32]) {
-    const ASIDE: i32 = -32_000;
-    let how = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-    for window in windows_of(&pids.iter().copied().collect()) {
-        // SAFETY: a window that has gone meanwhile only makes the call fail.
-        let _ = unsafe { SetWindowPos(window, None, ASIDE, ASIDE, 0, 0, how) };
-    }
 }
 
 fn size_of_u32<T>() -> u32 {

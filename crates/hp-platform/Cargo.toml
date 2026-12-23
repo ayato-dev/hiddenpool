@@ -54,6 +54,60 @@ windows = { workspace = true, features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { workspace = true }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = [
+  "NSApplication",
+  "NSEvent",
+  "NSGraphics",
+  "NSGraphicsContext",
+  "NSResponder",
+  "NSRunningApplication",
+  "NSSound",
+  "NSView",
+  "NSWindow",
+  "libc",
+] }
+objc2-core-foundation = { workspace = true, features = [
+  "CFArray",
+  "CFData",
+  "CFDate",
+  "CFDictionary",
+  "CFNumber",
+  "CFString",
+  "CFURL",
+  "CFUserNotification",
+] }
+objc2-core-graphics = { workspace = true, features = ["CGDirectDisplay", "CGWindow"] }
+objc2-core-text = { workspace = true, features = ["CTFontManager"] }
+objc2-foundation = { workspace = true, features = [
+  "NSAppleEventDescriptor",
+  "NSAppleEventManager",
+  "NSArray",
+  "NSData",
+  "NSDictionary",
+  "NSEnumerator",
+  "NSError",
+  "NSGeometry",
+  "NSLocale",
+  "NSPropertyList",
+  "NSString",
+  "NSTimeZone",
+  "NSValue",
+  "objc2-core-services",
+] }
+objc2-security = { workspace = true, features = [
+  "SecACL",
+  "SecAccess",
+  "SecBase",
+  "SecItem",
+  "SecKeychain",
+  "cssmconfig",
+] }
+system-configuration = { workspace = true }
+
 [dev-dependencies]
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "time"] }

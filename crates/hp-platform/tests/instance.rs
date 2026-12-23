@@ -46,14 +46,13 @@ fn different_users_get_different_ids() {
 #[test]
 fn current_sid_looks_like_a_sid() {
     assert!(
-        hp_platform::instance::current_user_sid()
+        hp_platform::instance::current_user_id()
             .unwrap()
             .starts_with("S-1-5-")
     );
 }
 
-#[cfg(windows)]
 #[test]
-fn wer_flag_call_succeeds() {
-    hp_platform::wer::no_heap_in_reports().unwrap();
+fn crash_reports_can_do_without_the_heap() {
+    hp_platform::dumps::no_heap_in_reports().unwrap();
 }

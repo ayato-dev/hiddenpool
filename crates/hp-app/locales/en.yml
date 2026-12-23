@@ -156,6 +156,16 @@ settings:
     title: "Data about places"
   programs:
     title: "Programs of others"
+  removal:
+    title: "Remove HiddenPool"
+    start: "Remove"
+    question: "Remove HiddenPool?"
+    text: "The program goes to the Trash. Profiles, proxies and settings stay on this Mac."
+    with_data: "Erase the profiles and settings for good as well"
+    yes: "Remove"
+    open: "Close the profiles first"
+    open_text: "Their browsers are working now. Close them and press Remove again."
+    understood: "OK"
 
 closing:
   open_one: "Close %{count}\u00a0open profile and quit?"
@@ -1312,6 +1322,7 @@ start:
   database: "Could not open the database in the folder %{path}: %{error}\nDetails are in the log: %{logs}"
   channel: "Could not open the control channel: %{error}. Another program or session uses its name."
   window: "HiddenPool could not open its window. Update the driver of the graphics card.\nDetails are in the log: %{logs}"
+  removal: "HiddenPool is not fully removed: %{error}. Drag it from Applications to the Trash yourself."
   other: "HiddenPool did not start: %{error}"
 
 cli:

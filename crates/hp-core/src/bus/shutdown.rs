@@ -43,7 +43,8 @@ impl ShutdownSignal {
         after.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn follow_with(&self, after: AfterQuit) {
+    /// Call before the end begins.
+    pub fn follow_with(&self, after: AfterQuit) {
         let mut slot = self.after.lock().unwrap_or_else(PoisonError::into_inner);
         *slot = Some(after);
     }

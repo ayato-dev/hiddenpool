@@ -1,5 +1,5 @@
-//! What comes after the program has ended (08 §7.5): it starts again, or a newer one takes its
-//! place.
+//! What comes after the program has ended (08 §7.5): it starts again, a newer one takes its
+//! place, or it leaves the computer.
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -10,12 +10,16 @@ mod place;
 
 use std::ffi::OsString;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::process::ExitCode;
 
 use anyhow::Context as _;
 use hp_core::AfterQuit;
 
 pub use self::place::tidy;
 use crate::args::Args;
+#[cfg(target_os = "macos")]
+use crate::uninstall;
 
 /// The lock of the data is free already: whoever starts now is the first.
 pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
@@ -36,6 +40,14 @@ pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
             // Whatever has come of it, the person gets a program back.
             start(&exe, args)?;
             replaced.context("the new version is not in place")
+        }
+        #[cfg(target_os = "macos")]
+        AfterQuit::Remove { with_data } => {
+            let cleaned = uninstall::clean_up(args, with_data)?;
+            anyhow::ensure!(cleaned == ExitCode::SUCCESS, "not all folders are deleted");
+            let bundle = hp_platform::desktop::bundle_of(&exe);
+            let bundle = bundle.context("the program is not an application")?;
+            hp_platform::desktop::to_trash(&bundle).context("the program is not in the bin")
         }
     }
 }

@@ -12,7 +12,7 @@ use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
     Entity, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, Window,
 };
-use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
+use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, ShutdownSignal};
 use hp_domain::SystemClock;
 use hp_domain::command::profiles::ProfileCreate;
 use hp_domain::command::{Command, Request};
@@ -36,6 +36,7 @@ pub struct Page {
     /// Runs only inside [`Self::settle`], so nothing happens behind the back of a test.
     runtime: Runtime,
     pub window: VisualTestContext,
+    pub shutdown: ShutdownSignal,
     _data: TempDir,
 }
 
@@ -88,12 +89,14 @@ impl Page {
                 headless: true,
             }
         });
+        let shutdown = start.shutdown.clone();
         cx.update(|cx| launch(start, std::rc::Rc::default(), cx));
         cx.run_until_parked();
         let window = VisualTestContext::from_window(cx.windows()[0], cx);
         let mut page = Self {
             runtime,
             window,
+            shutdown,
             _data: data,
         };
         page.settle();

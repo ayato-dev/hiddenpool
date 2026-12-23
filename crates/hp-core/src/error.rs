@@ -66,7 +66,7 @@ pub enum CoreError {
     Transfer(#[from] TransferProblem),
     #[error(transparent)]
     Pages(#[from] PagesError),
-    #[error("Windows gives no random numbers")]
+    #[error("the system gives no random numbers")]
     NoRandomness,
     #[error("the browser of a profile is open")]
     ProfileRunning,

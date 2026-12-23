@@ -79,6 +79,10 @@ pub fn run(args: &Args) -> ExitCode {
         ended = start_and_serve(args, &mut locale);
     }
     let ended = ended.and_then(|after| match after {
+        #[cfg(target_os = "macos")]
+        Some(leaves @ AfterQuit::Remove { .. }) => {
+            after::follow(leaves, args).map_err(StartError::Removal)
+        }
         Some(after) => Ok(after::follow(after, args)?),
         None => Ok(()),
     });

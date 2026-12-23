@@ -1,7 +1,7 @@
 //! What the interface needs to know about the person's Windows.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ::windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use ::windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
@@ -57,6 +57,12 @@ pub fn play_sound(wav: &'static [u8]) {
     if !played.as_bool() {
         tracing::debug!("the sound was not played");
     }
+}
+
+/// A file that comes with the program.
+#[must_use]
+pub fn beside(program: &Path, name: &str) -> PathBuf {
+    program.with_file_name(name)
 }
 
 /// Starts a program the way Explorer does: on its own, not as a child of this process. Shows

@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use objc2::AllocAnyThread as _;
 use objc2::rc::Retained;
 use objc2_app_kit::NSSound;
-use objc2_foundation::{NSData, NSLocale};
+use objc2_foundation::{NSData, NSFileManager, NSLocale, NSString, NSURL};
 
 use crate::PlatformError;
 
@@ -91,6 +91,26 @@ pub fn bundle_of(program: &Path) -> Option<PathBuf> {
     is_bundle.then(|| bundle.to_path_buf())
 }
 
+/// A file that comes with the program: in its bundle, or beside it when there is none.
+#[must_use]
+pub fn beside(program: &Path, name: &str) -> PathBuf {
+    match bundle_of(program) {
+        Some(bundle) => bundle.join("Contents").join("Resources").join(name),
+        None => program.with_file_name(name),
+    }
+}
+
+/// The person can take it back from there.
+pub fn to_trash(path: &Path) -> Result<(), PlatformError> {
+    let place = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&place, None)
+        .map_err(|error| PlatformError::Os {
+            call: "trashItemAtURL",
+            message: error.localizedDescription().to_string(),
+        })
+}
+
 /// Nothing to do: the system itself brings a program to the front when the person opens it a
 /// second time.
 pub fn hand_over_foreground() {}
@@ -112,7 +132,13 @@ mod tests {
         let program = bundle.join("Contents").join("MacOS").join("some");
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
         assert_eq!(bundle_of(&program), None);
+        assert_eq!(
+            beside(&program, "LICENSE"),
+            program.with_file_name("LICENSE")
+        );
         std::fs::write(bundle.join("Contents").join("Info.plist"), "").unwrap();
+        let license = beside(&program, "LICENSE");
+        assert_eq!(license, bundle.join("Contents/Resources/LICENSE"));
         assert_eq!(bundle_of(&program), Some(bundle));
         assert_eq!(bundle_of(Path::new("/bin/sh")), None);
     }

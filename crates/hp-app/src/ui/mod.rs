@@ -24,6 +24,8 @@ mod password_fields;
 mod placement;
 mod profiles;
 mod proxies;
+#[cfg(target_os = "macos")]
+mod removal;
 mod section;
 mod selection;
 mod settings_controls;

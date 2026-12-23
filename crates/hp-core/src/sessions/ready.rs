@@ -263,7 +263,10 @@ impl Parts {
             // Nobody tells where this computer goes online from. Its own clock knows it well
             // enough, unless there is a VPN.
             Err(problem) if is_direct => {
-                tracing::warn!(?problem, "the place of this computer is taken from Windows");
+                tracing::warn!(
+                    ?problem,
+                    "the place of this computer is taken from its own clock"
+                );
                 let here = self.profiles.here().await.map_err(internal(card.id))?;
                 let verdict = gate::judge_by_clock(card, identity, here, accepted, wish);
                 let surroundings = Surroundings {

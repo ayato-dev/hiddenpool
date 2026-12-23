@@ -122,6 +122,14 @@ impl CoreLink {
         });
     }
 
+    /// The same, and then the program goes from this computer.
+    #[cfg(target_os = "macos")]
+    pub fn remove(&self, with_data: bool) {
+        let after = hp_core::AfterQuit::Remove { with_data };
+        self.shutdown.follow_with(after);
+        self.quit();
+    }
+
     /// Waits until the core has shut down, whoever asked it to.
     pub fn stopped(&self) -> impl Future<Output = Option<()>> + use<> {
         let shutdown = self.shutdown.clone();

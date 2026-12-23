@@ -104,6 +104,8 @@ pub enum Scene {
     Palette,
     Shortcuts,
     CloseQuestion,
+    #[cfg(target_os = "macos")]
+    RemovalQuestion,
     Problems,
 }
 
@@ -186,6 +188,8 @@ impl Scene {
             Self::Palette,
             Self::Shortcuts,
             Self::CloseQuestion,
+            #[cfg(target_os = "macos")]
+            Self::RemovalQuestion,
             Self::Problems,
         ]
         .into_iter()
@@ -455,6 +459,8 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::Palette => palette::show(window, cx),
         Scene::Shortcuts => shortcuts::show(window, cx),
         Scene::CloseQuestion => close_question::ask(window, cx),
+        #[cfg(target_os = "macos")]
+        Scene::RemovalQuestion => super::removal::ask(window, cx),
     }
 }
 

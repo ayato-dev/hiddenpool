@@ -2,6 +2,9 @@
 
 [По-русски](guide.ru.md)
 
+The program is the same on Windows and on a Mac; where there is a difference, it is said. On a Mac press
+`Cmd` instead of `Ctrl`.
+
 ## The first profile
 
 1. Open **Browsers** and download Chrome or Firefox. Chrome is good for almost everybody and takes
@@ -24,7 +27,7 @@ to choose another drawing and colour.
 A profile gets its fingerprint when it is created, and the language and the time follow the country of
 the proxy. When you create a profile, choose which device sites see:
 
-- **This PC**: the real graphics card and screen of your computer. The least conspicuous look, but such
+- **This PC**, or **This Mac**: the real graphics card and screen of your computer. The least conspicuous look, but such
   profiles resemble each other. To tell them apart, set "Pictures and sound" to "Different in every
   profile".
 - **Windows**: another computer, a different one in every profile.
@@ -34,6 +37,10 @@ the proxy. When you create a profile, choose which device sites see:
 The letters on the screen are always drawn by Windows, so a strict check may notice that a Mac, a Linux
 computer or a phone is not real. There is no iPhone in the list: only Safari runs there, and sites would
 notice at once.
+
+When the program itself runs on a Mac, there are only **This Mac** and **Mac**: another one with a model,
+a screen and a picture of its own. Windows, Linux and Android do not work out there yet: the typefaces and
+the graphics card give the Mac away.
 
 Click the profile, then the row "Fingerprint". There you can:
 
@@ -53,7 +60,7 @@ Leave the fingerprint of a profile alone once you have used it: to sites it woul
 Without the password only the name and the group can be seen. Nobody can bring a forgotten one back,
 and neither can the program.
 
-When you leave the computer, press `Ctrl+Shift+L`: every profile with a password is locked.
+When you leave the computer, press `Ctrl+Shift+L`, on a Mac `Cmd+Shift+L`: every profile with a password is locked.
 
 ## Another computer
 
@@ -67,8 +74,11 @@ Close the profiles first: the data of an open browser cannot be taken, and such 
 without its sign-ins.
 
 On the other computer press **More** next to **New profile**, then **Add profiles from a file**, or
-`Ctrl+O`, or drop the file onto the window. A profile that is there already does not come a second time: two profiles with one
-fingerprint would tie your accounts together.
+`Ctrl+O`, or drop the file onto the window. A profile that is there already does not come a second time:
+two profiles with one fingerprint would tie your accounts together.
+
+Profiles move between Windows and a Mac too, with their sign-ins. At the first start the program says that
+the computer has changed and offers to fit the fingerprint: to sites it is another device then.
 
 ## Cookies
 
@@ -105,18 +115,25 @@ hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 
 Dangerous commands need `--yes`. In the old PowerShell 5 quotes inside JSON are written as `\"`.
 
+A Mac has no second file, the program itself understands the commands:
+
+```sh
+/Applications/HiddenPool.app/Contents/MacOS/hiddenpool cli profile_list
+```
+
 ## Where the data are
 
-Usually in `%LOCALAPPDATA%\HiddenPool`, and in the folder `data` beside a portable copy. Another folder
-can be named at the start: `hiddenpool --data-dir D:\HiddenPool`.
+Usually in `%LOCALAPPDATA%\HiddenPool`, in the folder `data` beside a portable copy, and on a Mac in
+`~/Library/Application Support/HiddenPool`. Another folder can be named at the start:
+`hiddenpool --data-dir D:\HiddenPool`. The settings open them: **Storage**.
 
 Once a day the program copies its database: profiles, proxies and settings, without the data of the
 browsers. A copy comes back in the settings: **Storage**, **Bring back what was**. When the database is
 damaged, the program offers the latest copy as it starts.
 
-The passwords of proxies are encrypted with a key that Windows keeps. When the folder is simply copied
-to another computer, neither these passwords nor the cookies of profiles with Chrome open there. Use a file with
-profiles for that.
+The passwords of proxies are encrypted with a key that Windows keeps, or the keychain of a Mac. When the
+folder is simply copied to another computer, neither these passwords nor the cookies of profiles with
+Chrome open there. Use a file with profiles for that.
 
 ## Updates
 
@@ -125,14 +142,20 @@ signature and installs it as soon as all browsers are closed.
 
 ## Removing it
 
-Remove HiddenPool in the settings of Windows. Your data stay on the disk unless you tick that they go
-as well. A portable copy is gone together with its folder.
+**Windows.** Remove HiddenPool in the settings of Windows. Your data stay on the disk unless you tick that
+they go as well. A portable copy is gone together with its folder.
+
+**Mac.** Press **Remove** in the settings, **About**. The program goes to the Trash. Your data stay unless
+you tick that they are erased as well. Dragging the program to the Trash works too, but then the data and
+the key to the passwords stay on the Mac.
 
 ## When something is wrong
 
 | What you see | What to do |
 |---|---|
 | Windows does not let the program start | It has no certificate yet. SmartScreen: **More info**, **Run anyway**. There is no such way around Smart App Control |
+| macOS does not let the program start | Apple has not checked it. Press **Done**, then **System Settings**, **Privacy & Security**, **Open Anyway** at the bottom |
+| HiddenPool asks to be dragged to Applications | It was opened right from the `.dmg` file. Drag it to Applications and open it there |
 | A profile does not open | Its row tells why |
 | A proxy does not answer | Press **Check** on **Proxies**: the program tells at which step it stopped |
 | Somebody asks for details | Settings, **Diagnostics**, **Details for support**. There are no passwords and no names of profiles in them |

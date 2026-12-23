@@ -8,17 +8,18 @@
 [По-русски](README.ru.md)
 
 HiddenPool opens many browsers on one computer, and to sites each of them looks like a computer of
-its own: another fingerprint, another address, other cookies. It is one native program for Windows,
-written in Rust. There is no account, no cloud and no limit on profiles. Everything stays on your
-disk.
+its own: another fingerprint, another address, other cookies. It is one native program for Windows
+and macOS, written in Rust. There is no account, no cloud and no limit on profiles. Everything stays
+on your disk.
 
 ## What it does
 
 - **Two browsers: Chrome and Firefox.** To be exact, AliasMode and Camoucat, which are made from
   them. HiddenPool downloads them from their authors and checks the files.
 - **A fingerprint for every profile**: your computer, another one with Windows, a Mac, Linux or a
-  phone with Android. Change any value, paste a fingerprint you have, check the result in a real
-  browser. If you like, every start shows another device.
+  phone with Android. When the program itself runs on a Mac, there are fewer for now: this Mac or
+  another one. Change any value, paste a fingerprint you have, check the result in a real browser.
+  If you like, every start shows another device.
 - **A way online for every profile.** HTTP, HTTPS, SOCKS4, SOCKS5 and Shadowsocks proxies, chains
   of them, WireGuard, AmneziaWG, VLESS, VMess, Trojan, Hysteria 2 and Tor. Links, files and
   subscriptions are read as they are. When the way breaks, the browser is offline: it never goes
@@ -33,6 +34,8 @@ disk.
 
 ## Install
 
+### Windows
+
 Windows 10 22H2 or newer, 64-bit. Take the installer or the portable folder from
 [Releases](../../releases). The installer asks for no administrator rights.
 
@@ -44,15 +47,28 @@ compare it with `SHA256SUMS.txt` of the release:
 Get-FileHash .\HiddenPool-0.1.0-windows-x64-setup.exe
 ```
 
+### macOS
+
+A Mac with an Apple processor (M1 or newer) and macOS 13 or newer. Take the `.dmg` file from
+[Releases](../../releases), open it and drag HiddenPool to Applications.
+
+Apple has not checked the program, so macOS does not let it in the first time. Press **Done**, open
+**System Settings**, **Privacy & Security**, and press **Open Anyway** at the bottom of the page.
+Once is enough. To compare the file with `SHA256SUMS.txt`:
+
+```sh
+shasum -a 256 ~/Downloads/HiddenPool-0.1.0-macos-arm64.dmg
+```
+
 The [guide](docs/guide.md) tells the rest: the first profile, proxies, passwords, agents, the
 command line, and how to remove everything again.
 
 ## Build
 
-Rust comes by itself through `rust-toolchain.toml`; the C++ build tools of Visual Studio and a
-Windows SDK have to be there.
+Rust comes by itself through `rust-toolchain.toml`. Windows also needs the C++ build tools of Visual
+Studio and a Windows SDK; for a Mac `xcode-select --install` is enough.
 
-```powershell
+```sh
 cargo run -p hp-app
 cargo nextest run --workspace --all-features
 ```

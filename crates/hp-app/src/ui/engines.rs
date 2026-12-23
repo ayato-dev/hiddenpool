@@ -219,14 +219,17 @@ fn installed_entries(version: &EngineVersion) -> Entries {
         vec![
             MenuEntry::item(i18n::text("engines.check", cx), move |_, cx| {
                 send(check.clone(), cx);
-            }),
+            })
+            .icon(Icon::Check),
             MenuEntry::item(i18n::text("engines.source", cx), move |_, cx| {
                 cx.open_url(&source);
-            }),
+            })
+            .icon(Icon::Site),
             MenuEntry::separator(),
             MenuEntry::item(i18n::text("engines.remove", cx), move |window, cx| {
                 ask_to_remove(&removed, window, cx);
             })
+            .icon(Icon::Bin)
             .danger()
             .enabled(version.profiles == 0),
         ]

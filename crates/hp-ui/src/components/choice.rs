@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use super::Callback;
 use super::feedback::{Hover, focus_of, focus_ring};
+use super::slide::Slide;
 use crate::motion::shade;
 use crate::{TextRole, TextStyled as _, metrics, tokens};
 
@@ -53,7 +54,8 @@ impl Choice {
         self
     }
 
-    fn render(self, id: ElementId, window: &mut Window, cx: &mut App) -> AnyElement {
+    /// `on_mark` tells that the ground of the chosen answer lies under all of them already.
+    fn render(self, id: ElementId, on_mark: bool, window: &mut Window, cx: &mut App) -> Radio {
         let t = tokens(cx);
         let hover = Hover::of(&id, window, cx);
         let focus = focus_of(&id, window, cx);
@@ -65,13 +67,13 @@ impl Choice {
             px(12.)
         };
         let ring = focus_ring(&focus, radius, window, cx);
-        let ground = match (is_card, chosen, lit) {
-            (true, _, true) => t.bg.hover,
-            (true, ..) => t.bg.field,
-            (false, true, _) => t.bg.chosen,
-            (false, false, _) => t.bg.chosen.opacity(0.),
+        let ground = if is_card {
+            let ground = if lit { t.bg.hover } else { t.bg.field };
+            shade(&id, "ground", ground, window, cx)
+        } else {
+            let is_seen = chosen && !on_mark;
+            t.bg.chosen.opacity(if is_seen { 1. } else { 0. })
         };
-        let ground = shade(&id, "ground", ground, window, cx);
         // The frame of the chosen card grows out of the card itself.
         let frame = t.accent.fill.opacity(if chosen { 1. } else { 0. });
         let frame = shade(&id, "frame", frame, window, cx);
@@ -128,7 +130,7 @@ impl Choice {
                 .px(px(16.))
                 .child(words),
         };
-        hover.track(radio.children(ring)).into_any_element()
+        hover.track(radio.children(ring))
     }
 }
 
@@ -168,13 +170,21 @@ impl RenderOnce for Choices {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
         let cards = self.answers.iter().any(|answer| answer.picture.is_some());
+        let slide = Slide::of(&ElementId::from(id.clone()), window, cx);
+        let chosen = self.answers.iter().position(|answer| answer.chosen);
+        let mark = slide.mark(chosen.filter(|_| !cards), px(4.), window, cx);
+        let mark = mark.map(|mark| mark.rounded(px(12.)).bg(tokens(cx).bg.chosen));
         let answers: Vec<AnyElement> = self
             .answers
             .into_iter()
             .enumerate()
             .map(|(ix, choice)| {
                 let id = ElementId::NamedInteger(id.clone(), ix as u64);
-                choice.render(id, window, cx)
+                let answer = choice.render(id, mark.is_some(), window, cx);
+                if cards {
+                    return answer.into_any_element();
+                }
+                answer.child(slide.spot(ix)).into_any_element()
             })
             .collect();
         RadioGroup::new((ElementId::from(id), "group"))
@@ -193,6 +203,8 @@ impl RenderOnce for Choices {
                 }
             })
             .when(self.wide, |this| this.flex_1().min_w_0())
+            .relative()
+            .children(mark)
             .children(answers)
     }
 }

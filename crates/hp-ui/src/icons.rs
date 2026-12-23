@@ -33,43 +33,57 @@ macro_rules! icons {
 
 icons! {
     Alert = "triangle-alert";
+    Back = "chevron-left";
     Bin = "trash";
     Check = "check";
     Close = "x";
     Compass = "compass";
+    Cookie = "cookie";
     Copy = "copy";
     Door = "door-open";
     Down = "chevron-down";
     Download = "download";
     Eye = "eye";
     EyeClosed = "eye-off";
+    Flag = "flag";
     Folder = "folder-open";
     Funnel = "sliders-horizontal";
     Gear = "settings";
     Globe = "globe";
     Hourglass = "hourglass";
+    Id = "hash";
     Info = "info";
     Journal = "scroll-text";
+    Key = "key-round";
     Keyboard = "keyboard";
     Language = "languages";
     License = "scale";
+    Link = "link";
     Lock = "lock";
     LockOpen = "lock-open";
     Maximize = "square";
     Minimize = "minus";
     Moon = "moon";
     More = "ellipsis";
+    Next = "chevron-right";
+    Order = "arrow-down-up";
     Palette = "palette";
+    Pencil = "pencil";
     Pin = "pin";
     Play = "play";
     Plus = "plus";
     Puzzle = "puzzle";
+    Refresh = "refresh-cw";
     Restore = "copy";
     Robot = "bot";
+    Rows = "rows-3";
+    Save = "file-down";
     Search = "search";
+    Site = "external-link";
     Sound = "volume-2";
     Stop = "square";
     Sun = "sun";
+    Tag = "tag";
     Undo = "undo-2";
     Up = "chevron-up";
     Users = "users";
@@ -81,19 +95,33 @@ gpui_kit::assets::icon_assets!(
     Extra,
     [
         AppWindow,
+        ArrowDownUp,
+        ChevronLeft,
+        ChevronRight,
         Compass,
+        Cookie,
         DoorOpen,
         Download,
+        ExternalLink,
+        FileDown,
+        Flag,
+        Hash,
         Hourglass,
+        KeyRound,
         Keyboard,
         Languages,
+        Link,
         Lock,
         LockOpen,
+        Pencil,
         Pin,
         Puzzle,
+        RefreshCw,
+        Rows3,
         Scale,
         ScrollText,
         SlidersHorizontal,
+        Tag,
         Trash,
         Users,
         Volume2,

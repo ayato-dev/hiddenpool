@@ -406,12 +406,14 @@ fn place_rows(output: &FingerprintOutput, is_open: bool, save: &Save, cx: &App) 
     let languages = output.choices.languages.iter().map(|tag| Offer {
         value: tag.clone(),
         label: language(tag, cx),
+        sign: None,
     });
     let mut languages: Vec<Offer> = languages.collect();
     languages.sort_by(|one, other| one.label.cmp(&other.label));
     let zones = output.choices.time_zones.iter().map(|zone| Offer {
         value: zone.clone(),
         label: zone.replace('_', " ").into(),
+        sign: None,
     });
     let shown = tag
         .as_deref()

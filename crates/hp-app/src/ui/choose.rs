@@ -5,10 +5,11 @@ use std::rc::Rc;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, ParentElement as _, SharedString, Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Hsla, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Window, div, px,
 };
-use hp_ui::components::dialog;
-use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::{dialog, dot};
+use hp_ui::{Glyph, Icon, Picture, Portrait, TextRole, TextStyled as _, metrics, tokens};
 
 use super::i18n;
 
@@ -18,6 +19,35 @@ pub struct Offer {
     /// What the core calls it. It is found by this as well.
     pub value: String,
     pub label: SharedString,
+    pub sign: Option<Sign>,
+}
+
+/// What stands before an offer.
+#[derive(Debug, Clone, Copy)]
+pub enum Sign {
+    Icon(Icon),
+    /// The colour of a group.
+    Color(Hsla),
+    /// The picture of a profile.
+    Portrait(Picture),
+}
+
+impl Sign {
+    fn show(self, cx: &App) -> AnyElement {
+        let sign = match self {
+            Self::Icon(icon) => Glyph::new(icon, metrics::ICON).into_any_element(),
+            Self::Color(color) => dot(color).into_any_element(),
+            Self::Portrait(picture) => Portrait::new(picture, px(32.)).into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .w(px(32.))
+            .justify_center()
+            .text_color(tokens(cx).text.tertiary)
+            .child(sign)
+            .into_any_element()
+    }
 }
 
 /// Shows the offers in their order; `current` is marked.
@@ -40,11 +70,11 @@ pub fn open(
         let (chosen_from, on_choose) = (Rc::clone(&offers), Rc::clone(&on_choose));
         let items = offers.iter().map(|offer| {
             let is_current = current.as_ref() == Some(&offer.value);
-            let shown = offer.label.clone();
+            let (shown, sign) = (offer.label.clone(), offer.sign);
             CommandItem::new()
                 .keywords([offer.value.clone()])
                 .label(offer.label.clone())
-                .child(move |_, _| {
+                .child(move |_, cx| {
                     let mark = is_current.then(|| Glyph::new(Icon::Check, metrics::ICON_SMALL));
                     div()
                         .flex()
@@ -53,6 +83,7 @@ pub fn open(
                         .items_center()
                         .gap(px(12.))
                         .px(px(10.))
+                        .children(sign.map(|sign| sign.show(cx)))
                         .child(
                             div()
                                 .flex_1()

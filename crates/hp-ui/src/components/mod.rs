@@ -23,6 +23,7 @@ pub mod middle;
 pub mod places;
 pub mod search_field;
 pub mod setting_row;
+mod slide;
 pub mod switch;
 pub mod theme_picture;
 pub mod tile;

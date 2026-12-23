@@ -4,7 +4,10 @@
 use std::path::Path;
 
 use gpui_kit::component::{Root, WindowExt as _};
-use gpui_kit::{App, Context, Keystroke, Task, Window, px, size};
+use gpui_kit::{
+    App, Context, Keystroke, MouseButton, MouseDownEvent, Pixels, PlatformInput, Point, Task,
+    Window, point, px, size,
+};
 use hp_domain::ProfileId;
 use hp_domain::command::transfer::{FileContents, FileProfile};
 use hp_domain::identity::{ComputerChange, ScreenSize};
@@ -27,6 +30,11 @@ use super::{
 pub enum Scene {
     Profiles,
     ProfilesChosen,
+    ProfileMenu,
+    ProfilesNotFound,
+    ProfilesEmpty,
+    ProxiesEmpty,
+    ExtensionsEmpty,
     ProfileDetails,
     Fingerprint,
     FingerprintChecked,
@@ -94,6 +102,11 @@ impl Scene {
         [
             Self::Profiles,
             Self::ProfilesChosen,
+            Self::ProfileMenu,
+            Self::ProfilesNotFound,
+            Self::ProfilesEmpty,
+            Self::ProxiesEmpty,
+            Self::ExtensionsEmpty,
             Self::ProfileDetails,
             Self::Fingerprint,
             Self::FingerprintChecked,
@@ -195,12 +208,14 @@ pub fn show(scene: Scene, cx: &mut App) {
         | Scene::AgentsJournal => Section::Agents,
         Scene::Engines | Scene::EnginesAtWork => Section::Engines,
         Scene::Extensions
+        | Scene::ExtensionsEmpty
         | Scene::ExtensionDetails
         | Scene::ExtensionWaits
         | Scene::ExtensionAdd
         | Scene::ExtensionSets
         | Scene::ExtensionGive => Section::Extensions,
         Scene::Proxies
+        | Scene::ProxiesEmpty
         | Scene::ProxiesChosen
         | Scene::ProxyDetails
         | Scene::ProxyChain
@@ -239,7 +254,16 @@ pub fn show(scene: Scene, cx: &mut App) {
         }
     });
     let extensions = Ui::global(cx).extensions.clone();
-    extensions.update(cx, super::extensions::ExtensionsStore::pretend);
+    if !matches!(scene, Scene::ExtensionsEmpty) {
+        extensions.update(cx, super::extensions::ExtensionsStore::pretend);
+    }
+    if matches!(scene, Scene::ProfilesEmpty) {
+        let profiles = Ui::global(cx).profiles.clone();
+        profiles.update(cx, super::profiles::ProfilesStore::pretend_nothing);
+    }
+    if matches!(scene, Scene::ProxiesEmpty) {
+        proxies.update(cx, super::proxies::ProxiesStore::pretend_nothing);
+    }
     if !matches!(scene, Scene::AgentsEmpty) {
         let has_question = matches!(scene, Scene::AgentAsks | Scene::AgentAsksMore);
         let agents = Ui::global(cx).agents.clone();
@@ -256,6 +280,9 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
     match scene {
         Scene::EnginesAtWork => super::engines::pretend(cx),
         Scene::Profiles
+        | Scene::ProfilesEmpty
+        | Scene::ProxiesEmpty
+        | Scene::ExtensionsEmpty
         | Scene::Proxies
         | Scene::Servers
         | Scene::Engines
@@ -385,6 +412,8 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             });
         }
         Scene::CopiesList => super::copies::pretend(window, cx),
+        Scene::ProfileMenu => right_click(point(px(560.), px(330.)), window, cx),
+        Scene::ProfilesNotFound => super::profiles::show_with("name", "no such", cx),
         Scene::ProfileCreate => press(&["ctrl-n"], window, cx),
         Scene::ProfilePicture => super::profiles::pretend_picture(window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
@@ -511,6 +540,15 @@ pub fn draw(cx: &mut App) {
     window::with_window(cx, |window, cx| window.draw(cx).clear(cx));
 }
 
+fn right_click(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let press = MouseDownEvent {
+        button: MouseButton::Right,
+        position,
+        ..MouseDownEvent::default()
+    };
+    window.dispatch_event(PlatformInput::MouseDown(press), cx);
+}
+
 /// Presses keys one after another, as a person would.
 fn press(keys: &[&'static str], window: &mut Window, cx: &mut App) {
     for key in keys.iter().filter_map(|key| Keystroke::parse(key).ok()) {
@@ -524,7 +562,12 @@ pub fn clear(cx: &mut App) {
     let engines = Ui::global(cx).engines.clone();
     engines.update(cx, super::engines::EnginesStore::refresh);
     let profiles = Ui::global(cx).profiles.clone();
-    profiles.update(cx, super::profiles::ProfilesStore::refresh_sessions);
+    profiles.update(cx, super::profiles::ProfilesStore::refresh);
+    let wanted = Ui::global(cx).wanted_profiles.clone();
+    wanted.update(cx, |wanted, cx| {
+        *wanted = Some(String::new());
+        cx.notify();
+    });
     let proxies = Ui::global(cx).proxies.clone();
     proxies.update(cx, super::proxies::ProxiesStore::refresh);
     let extensions = Ui::global(cx).extensions.clone();

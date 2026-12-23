@@ -62,7 +62,7 @@ pub fn explain_text(problem: TextProblem, empty: &str, cx: &App) -> SharedString
     }
 }
 
-fn label_color(color: LabelColor, cx: &App) -> Hsla {
+pub fn label_color(color: LabelColor, cx: &App) -> Hsla {
     let Labels {
         gray,
         green,

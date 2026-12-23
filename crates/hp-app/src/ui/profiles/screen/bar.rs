@@ -65,15 +65,15 @@ impl ProfilesScreen {
     /// What is seldom needed.
     fn more(cx: &App) -> impl IntoElement + use<> {
         let entries: Entries = Rc::new(|cx| {
-            let entry = |key: &str, run: fn(&mut Window, &mut App)| {
-                MenuEntry::item(i18n::text(key, cx), run)
+            let entry = |key: &str, icon: Icon, run: fn(&mut Window, &mut App)| {
+                MenuEntry::item(i18n::text(key, cx), run).icon(icon)
             };
             vec![
-                entry("transfer.open", transfer::choose_file),
-                entry("groups.edit", |window, cx| {
+                entry("transfer.open", Icon::Download, transfer::choose_file),
+                entry("groups.edit", Icon::Folder, |window, cx| {
                     labels::open(List::Groups, window, cx);
                 }),
-                entry("stages.edit", |window, cx| {
+                entry("stages.edit", Icon::Flag, |window, cx| {
                     labels::open(List::Stages, window, cx);
                 }),
             ]
@@ -204,7 +204,7 @@ impl ProfilesScreen {
             let press = move |window: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| this.end_search(window, cx));
             };
-            bar.child(search)
+            bar.child(search.without_cross())
                 .child(IconButton::new("end-search", Icon::Close, end, press).raised())
         } else if narrow {
             let press = move |window: &mut Window, cx: &mut App| {

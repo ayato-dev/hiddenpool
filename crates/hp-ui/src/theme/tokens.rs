@@ -25,7 +25,7 @@ pub struct Surfaces {
 impl Surfaces {
     /// What floats over an island, such as a menu. White already is the lightest there is; in
     /// the dark it has to be lighter than the island to be seen.
-    pub(super) fn pop(&self) -> Hsla {
+    pub(crate) fn pop(&self) -> Hsla {
         if self.island.l > 0.5 {
             self.island
         } else {

@@ -407,12 +407,14 @@ impl Details {
         }
         let has = i18n::text("password.has", cx);
         let entries = move |cx: &App| {
-            let entry = |label: &str, work| MenuEntry::item(i18n::text(label, cx), run(work));
+            let entry = |label: &str, icon, work| {
+                MenuEntry::item(i18n::text(label, cx), run(work)).icon(icon)
+            };
             vec![
-                entry("password.lock", password::Work::Lock),
-                entry("password.change.title", password::Work::Change),
+                entry("password.lock", Icon::Lock, password::Work::Lock),
+                entry("password.change.title", Icon::Key, password::Work::Change),
                 MenuEntry::separator(),
-                entry("password.take.title", password::Work::Take).danger(),
+                entry("password.take.title", Icon::LockOpen, password::Work::Take).danger(),
             ]
         };
         let name = i18n::text("password.password", cx);

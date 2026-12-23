@@ -1,192 +1,533 @@
-//! Menus: of a button that opens one and of anything under the right mouse button. gpui-kit
-//! places them, walks them with the keys and closes them.
+//! Menus: of a button that opens one and of anything under the right mouse button. The rows are
+//! as large as buttons, and a list inside a list opens in the same place instead of flying out
+//! to the side: nothing has to be caught with the pointer.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{
-    ContextMenu, ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem,
-};
+use gpui_kit::base::Button;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, Styled, Window, div, px,
+    AnyElement, App, Bounds, BoxShadow, Context, Div, ElementId, Entity, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
+    Point, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, anchored, black, canvas, deferred, div, point, px,
 };
 
-use super::feedback::Hover;
+use super::feedback::{Hover, focus_of, focus_ring};
 use super::{Callback, dot};
-use crate::motion::shade;
+use crate::motion::{arrival, shade};
 use crate::{Glyph, Icon, Logo, LogoPicture, TextRole, TextStyled as _, metrics, tokens};
 
-const MIN_WIDTH: Pixels = px(240.);
-const MAX_HEIGHT: Pixels = px(480.);
+const MIN_WIDTH: Pixels = px(260.);
+const MAX_HEIGHT: Pixels = px(620.);
+/// Between a menu and the edge of the window.
+const MARGIN: Pixels = px(8.);
+/// Between a menu and its button.
+const GAP: Pixels = px(6.);
 
-/// Makes the entries each time the menu opens, so they are never out of date.
+/// Makes the entries each time the menu is drawn, so they are never out of date.
 pub type Entries = Rc<dyn Fn(&App) -> Vec<MenuEntry>>;
 
 #[derive(Clone)]
-pub struct MenuEntry(Kind);
-
-#[derive(Clone)]
-enum Kind {
-    Separator,
-    Item(Item),
-    Menu {
-        label: SharedString,
-        entries: Entries,
-    },
-}
-
-#[derive(Clone)]
-struct Item {
+pub struct MenuEntry {
     label: SharedString,
-    color: Option<Hsla>,
-    logo: Option<Logo>,
+    sign: Option<Sign>,
     keys: Option<SharedString>,
     chosen: bool,
     danger: bool,
     enabled: bool,
-    run: Callback,
+    does: Does,
+}
+
+/// What stands before the label.
+#[derive(Clone, Copy)]
+enum Sign {
+    Icon(Icon),
+    Color(Hsla),
+    Logo(Logo),
+}
+
+#[derive(Clone)]
+enum Does {
+    Run(Callback),
+    Open(Entries),
+    /// Only keeps its neighbours apart.
+    Nothing,
 }
 
 impl MenuEntry {
-    pub fn item(
-        label: impl Into<SharedString>,
-        run: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self(Kind::Item(Item {
-            label: label.into(),
-            color: None,
-            logo: None,
+    fn new(label: SharedString, does: Does) -> Self {
+        Self {
+            label,
+            sign: None,
             keys: None,
             chosen: false,
             danger: false,
             enabled: true,
-            run: Rc::new(run),
-        }))
-    }
-
-    pub fn separator() -> Self {
-        Self(Kind::Separator)
-    }
-
-    pub fn menu(label: impl Into<SharedString>, entries: Entries) -> Self {
-        Self(Kind::Menu {
-            label: label.into(),
-            entries,
-        })
-    }
-
-    fn with(mut self, change: impl FnOnce(&mut Item)) -> Self {
-        if let Kind::Item(item) = &mut self.0 {
-            change(item);
+            does,
         }
+    }
+
+    pub fn item(
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::new(label.into(), Does::Run(Rc::new(run)))
+    }
+
+    /// Some room between the entries of one kind and of another.
+    #[must_use]
+    pub fn separator() -> Self {
+        Self::new(SharedString::default(), Does::Nothing).enabled(false)
+    }
+
+    /// Opens another list in place of this one.
+    pub fn menu(label: impl Into<SharedString>, entries: Entries) -> Self {
+        Self::new(label.into(), Does::Open(entries))
+    }
+
+    #[must_use]
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    #[must_use]
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.sign = Some(Sign::Icon(icon));
         self
     }
 
     /// A dot of this colour before the label.
     #[must_use]
-    pub fn color(self, color: Hsla) -> Self {
-        self.with(|item| item.color = Some(color))
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.sign = Some(Sign::Color(color));
+        self
     }
 
     /// The logo of a program before the label.
     #[must_use]
-    pub fn logo(self, logo: Option<Logo>) -> Self {
-        self.with(|item| item.logo = logo)
+    pub fn logo(mut self, logo: Option<Logo>) -> Self {
+        self.sign = logo.map(Sign::Logo);
+        self
     }
 
     /// The shortcut that does the same.
     #[must_use]
-    pub fn keys(self, keys: Option<SharedString>) -> Self {
-        self.with(|item| item.keys = keys)
+    pub fn keys(mut self, keys: Option<SharedString>) -> Self {
+        self.keys = keys;
+        self
     }
 
     #[must_use]
-    pub fn chosen(self, chosen: bool) -> Self {
-        self.with(|item| item.chosen = chosen)
+    pub fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = chosen;
+        self
     }
 
     /// Takes something away.
     #[must_use]
-    pub fn danger(self) -> Self {
-        self.with(|item| item.danger = true)
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
     }
 
     #[must_use]
-    pub fn enabled(self, enabled: bool) -> Self {
-        self.with(|item| item.enabled = enabled)
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 }
 
-fn fill(
-    menu: PopupMenu,
-    entries: &Entries,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    let menu = menu.min_w(MIN_WIDTH).max_h(MAX_HEIGHT).scrollable(true);
-    entries(cx)
-        .into_iter()
-        .fold(menu, |menu, entry| match entry.0 {
-            Kind::Separator => menu.separator(),
-            Kind::Item(item) => menu.item(item.into_kit()),
-            Kind::Menu { label, entries } => {
-                menu.submenu(label, window, cx, move |menu, window, cx| {
-                    fill(menu, &entries, window, cx)
-                })
+/// A menu that may be open.
+struct Menu {
+    /// Where its corner is while it is open.
+    at: Option<Point<Pixels>>,
+    /// The lists the person has gone into, by their places in the lists before them.
+    path: Vec<usize>,
+    /// The line the pointer or the keyboard is on.
+    cursor: Option<usize>,
+    focus: FocusHandle,
+    /// What had the keyboard before.
+    before: Option<FocusHandle>,
+    scroll: ScrollHandle,
+    _left: Subscription,
+}
+
+/// A line of an open menu.
+struct Line {
+    entry: MenuEntry,
+    press: Press,
+}
+
+#[derive(Clone)]
+enum Press {
+    Back,
+    Into(usize),
+    Run(Callback),
+    Nothing,
+}
+
+impl Menu {
+    fn of(id: &ElementId, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        window.use_keyed_state((id.clone(), "menu"), cx, |window, cx| {
+            let focus = cx.focus_handle();
+            // The keyboard has gone elsewhere, or the person to another program.
+            let left = cx.on_blur(&focus, window, |this: &mut Self, _, cx| {
+                this.at = None;
+                cx.notify();
+            });
+            Self {
+                at: None,
+                path: Vec::new(),
+                cursor: None,
+                focus,
+                before: None,
+                scroll: ScrollHandle::new(),
+                _left: left,
             }
         })
-}
+    }
 
-impl Item {
-    fn into_kit(self) -> PopupMenuItem {
-        let Self {
-            label,
-            color,
-            logo,
-            keys,
-            chosen,
-            danger,
-            enabled,
-            run,
-        } = self;
-        let name = label.clone();
-        PopupMenuItem::element(move |_, cx| {
-            let t = tokens(cx);
-            div()
-                .flex()
-                .w_full()
-                .h(px(38.))
-                .items_center()
-                .gap(px(10.))
-                .text_role(TextRole::Body)
-                .when(danger, |this| this.text_color(t.signal.fg))
-                .children(color.map(dot))
-                .children(logo.map(|logo| LogoPicture::new(logo, metrics::ICON)))
-                .child(div().flex_1().whitespace_nowrap().child(label.clone()))
-                .children(
-                    keys.clone()
-                        .map(|keys| div().pl(px(24.)).text_role(TextRole::Caption).child(keys)),
-                )
-        })
-        .accessibility_label(name)
-        .checked(chosen)
-        .disabled(!enabled)
-        .on_click(move |_, window, cx| run(window, cx))
+    fn open(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.at = Some(at);
+        self.path.clear();
+        self.cursor = None;
+        self.before = window.focused(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.at = None;
+        if let Some(before) = self.before.take() {
+            window.focus(&before, cx);
+        }
+        cx.notify();
+    }
+
+    /// The lines of the list the person is in.
+    fn lines(&self, entries: &Entries, cx: &App) -> Vec<Line> {
+        let mut list = entries(cx);
+        let mut name = None;
+        for &ix in &self.path {
+            let Some(MenuEntry {
+                label,
+                does: Does::Open(entries),
+                ..
+            }) = list.get(ix)
+            else {
+                break;
+            };
+            name = Some(label.clone());
+            list = Rc::clone(entries)(cx);
+        }
+        let back = name.map(|name| Line {
+            entry: MenuEntry::new(name, Does::Nothing).icon(Icon::Back),
+            press: Press::Back,
+        });
+        let lines = list.into_iter().enumerate().map(|(ix, entry)| Line {
+            press: match &entry.does {
+                Does::Run(run) if entry.enabled => Press::Run(Rc::clone(run)),
+                Does::Open(_) if entry.enabled => Press::Into(ix),
+                _ => Press::Nothing,
+            },
+            entry,
+        });
+        back.into_iter().chain(lines).collect()
     }
 }
 
-/// Opens `entries` under the right mouse button and with `Shift+F10`.
-pub fn context_menu<E>(element: E, entries: Entries) -> ContextMenu<E>
-where
-    E: InteractiveElement + ParentElement + Styled,
-{
-    element.context_menu(move |menu, window, cx| fill(menu, &entries, window, cx))
+fn press(menu: &Entity<Menu>, what: &Press, window: &mut Window, cx: &mut App) {
+    match what {
+        Press::Nothing => {}
+        Press::Back => menu.update(cx, |menu, cx| {
+            menu.path.pop();
+            menu.cursor = None;
+            cx.notify();
+        }),
+        Press::Into(ix) => menu.update(cx, |menu, cx| {
+            menu.path.push(*ix);
+            // Whoever came with the keyboard goes on with it.
+            menu.cursor = window.last_input_was_keyboard().then_some(0);
+            cx.notify();
+        }),
+        Press::Run(run) => {
+            menu.update(cx, |menu, cx| menu.close(window, cx));
+            run(window, cx);
+        }
+    }
 }
 
-/// A button that opens a menu below itself. The kit wraps it in an element that knows nothing
-/// of the parent, so the button is told its size; by default it is the value of a form row.
+/// Where a key takes the cursor among the lines that can be pressed.
+fn step(key: &str, from: Option<usize>, stops: &[usize]) -> Option<usize> {
+    let (first, last) = (*stops.first()?, *stops.last()?);
+    let from = from.filter(|from| stops.contains(from));
+    match (key, from) {
+        ("home", _) | ("down", None) => Some(first),
+        ("end", _) | ("up", None) => Some(last),
+        ("down", Some(from)) => stops.iter().copied().find(|&ix| ix > from).or(Some(first)),
+        ("up", Some(from)) => {
+            let before = stops.iter().rev().copied().find(|&ix| ix < from);
+            before.or(Some(last))
+        }
+        _ => None,
+    }
+}
+
+fn on_key(
+    menu: &Entity<Menu>,
+    presses: &[Press],
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key = event.keystroke.key.as_str();
+    let stops: Vec<usize> = (0..presses.len())
+        .filter(|&ix| !matches!(presses[ix], Press::Nothing))
+        .collect();
+    let (cursor, is_inside) = {
+        let menu = menu.read(cx);
+        (menu.cursor, !menu.path.is_empty())
+    };
+    let under = cursor.and_then(|ix| presses.get(ix));
+    match (key, under) {
+        ("escape", _) => menu.update(cx, |menu, cx| menu.close(window, cx)),
+        ("enter" | "space", Some(under)) | ("right", Some(under @ Press::Into(_))) => {
+            press(menu, under, window, cx);
+        }
+        ("left" | "backspace", _) if is_inside => press(menu, &Press::Back, window, cx),
+        _ => {
+            if let Some(to) = step(key, cursor, &stops) {
+                menu.update(cx, |menu, cx| {
+                    menu.cursor = Some(to);
+                    menu.scroll.scroll_to_item(to);
+                    cx.notify();
+                });
+            }
+        }
+    }
+    // The page under the menu does not hear the keys meant for it.
+    cx.stop_propagation();
+}
+
+/// The menu itself, above everything else, while it is open.
+fn opened(
+    id: &ElementId,
+    name: Option<SharedString>,
+    menu: &Entity<Menu>,
+    entries: &Entries,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let (at, cursor, focus, scroll, depth) = {
+        let menu = menu.read(cx);
+        let depth = menu.path.len();
+        (
+            menu.at?,
+            menu.cursor,
+            menu.focus.clone(),
+            menu.scroll.clone(),
+            depth,
+        )
+    };
+    let lines = menu.read(cx).lines(entries, cx);
+    let presses: Vec<Press> = lines.iter().map(|line| line.press.clone()).collect();
+    let has_signs = lines.iter().any(|line| line.entry.sign.is_some());
+    let rows: Vec<AnyElement> = lines
+        .into_iter()
+        .enumerate()
+        .map(|(ix, line)| row(ix, line, cursor == Some(ix), has_signs, menu, cx))
+        .collect();
+    let t = tokens(cx);
+    let screen = window.viewport_size();
+    let arrived = arrival((id.clone(), format!("menu-{depth}")), window, cx);
+    let keys = menu.clone();
+    let panel = div()
+        .id("menu")
+        .role(Role::Menu)
+        .when_some(name, gpui_kit::Stateful::aria_label)
+        .track_focus(&focus)
+        .on_key_down(move |event, window, cx| on_key(&keys, &presses, event, window, cx))
+        // A press inside is not a press beside it.
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .relative()
+        .top(px(6. * (1. - arrived)))
+        .opacity(arrived)
+        .flex()
+        .flex_col()
+        .min_w(MIN_WIDTH)
+        .max_h(MAX_HEIGHT.min(screen.height - MARGIN * 2.))
+        .p(px(8.))
+        .rounded(px(18.))
+        .bg(t.bg.pop())
+        .shadow(vec![BoxShadow {
+            color: black().opacity(0.28),
+            offset: point(px(0.), px(14.)),
+            blur_radius: px(44.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .children(rows);
+    let beside = menu.clone();
+    // Lies over the whole window, so the press that closes the menu does nothing else.
+    let ground = div()
+        .occlude()
+        .w(screen.width)
+        .h(screen.height)
+        .on_any_mouse_down(move |_, window, cx| {
+            beside.update(cx, |menu, cx| menu.close(window, cx));
+            cx.stop_propagation();
+        })
+        .child(
+            anchored()
+                .position(at)
+                .snap_to_window_with_margin(MARGIN)
+                .child(panel),
+        );
+    let over = anchored().position(point(px(0.), px(0.))).child(ground);
+    Some(deferred(over).with_priority(1).into_any_element())
+}
+
+fn row(
+    ix: usize,
+    line: Line,
+    under_cursor: bool,
+    has_signs: bool,
+    menu: &Entity<Menu>,
+    cx: &App,
+) -> AnyElement {
+    let t = tokens(cx);
+    let Line { entry, press: what } = line;
+    if entry.label.is_empty() {
+        return div().flex_none().h(px(10.)).into_any_element();
+    }
+    let ink = if entry.danger {
+        t.signal.fg
+    } else {
+        t.text.primary
+    };
+    let sign = has_signs.then(|| {
+        div()
+            .flex()
+            .flex_none()
+            .w(metrics::ICON)
+            .justify_center()
+            .text_color(if entry.danger { ink } else { t.text.tertiary })
+            .children(entry.sign.map(|sign| match sign {
+                Sign::Icon(icon) => Glyph::new(icon, metrics::ICON).into_any_element(),
+                Sign::Color(color) => dot(color).into_any_element(),
+                Sign::Logo(logo) => LogoPicture::new(logo, metrics::ICON).into_any_element(),
+            }))
+    });
+    let mark = match (&what, entry.chosen) {
+        (Press::Into(_), _) => Some(Icon::Next),
+        (_, true) => Some(Icon::Check),
+        _ => None,
+    };
+    let can_press = !matches!(what, Press::Nothing);
+    let role = if matches!(what, Press::Back) {
+        TextRole::BodyStrong
+    } else {
+        TextRole::Body
+    };
+    let (hovered, pressed) = (menu.clone(), menu.clone());
+    div()
+        .id(ix)
+        .role(Role::MenuItem)
+        .aria_label(entry.label.clone())
+        .aria_selected(entry.chosen)
+        .flex()
+        .flex_none()
+        .h(metrics::CONTROL_SMALL)
+        .items_center()
+        .gap(px(12.))
+        .px(px(12.))
+        .rounded(px(12.))
+        .text_role(role)
+        .text_color(ink)
+        .whitespace_nowrap()
+        .when(under_cursor, |this| this.bg(t.bg.hover))
+        .when(!can_press, |this| this.opacity(0.45))
+        .when(can_press, |this| {
+            this.on_hover(move |&over, window, cx| {
+                hovered.update(cx, |menu, cx| {
+                    if over {
+                        menu.cursor = Some(ix);
+                    } else if menu.cursor == Some(ix) && !window.last_input_was_keyboard() {
+                        menu.cursor = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .on_click(move |_, window, cx| press(&pressed, &what, window, cx))
+        })
+        .children(sign)
+        .child(div().flex_1().child(entry.label))
+        .children(entry.keys.map(|keys| {
+            div()
+                .pl(px(24.))
+                .text_role(TextRole::Caption)
+                .text_color(t.text.tertiary)
+                .child(keys)
+        }))
+        .children(mark.map(|icon| {
+            div()
+                .pl(px(12.))
+                .text_color(t.text.tertiary)
+                .child(Glyph::new(icon, metrics::ICON_SMALL))
+        }))
+        .into_any_element()
+}
+
+/// Remembers where an element lies in the window.
+fn place(bounds: &Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement + use<> {
+    let bounds = Rc::clone(bounds);
+    canvas(move |now, _, _| bounds.set(now), |_, (), _, _| {})
+        .absolute()
+        .size_full()
+}
+
+/// Opens `entries` under the right mouse button.
+pub fn context_menu(
+    id: impl Into<ElementId>,
+    element: impl IntoElement,
+    entries: Entries,
+) -> ContextMenu {
+    ContextMenu {
+        id: id.into(),
+        element: element.into_any_element(),
+        entries,
+    }
+}
+
+#[derive(IntoElement)]
+pub struct ContextMenu {
+    id: ElementId,
+    element: AnyElement,
+    entries: Entries,
+}
+
+impl RenderOnce for ContextMenu {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let menu = Menu::of(&self.id, window, cx);
+        let shown = opened(&self.id, None, &menu, &self.entries, window, cx);
+        div()
+            .id(self.id)
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                menu.update(cx, |menu, cx| menu.open(event.position, window, cx));
+                cx.stop_propagation();
+            })
+            .child(self.element)
+            .children(shown)
+    }
+}
+
+/// A button that opens a menu below itself. By default it is the value of a form row.
 #[derive(IntoElement)]
 pub struct MenuButton {
     id: ElementId,
@@ -233,7 +574,7 @@ impl MenuButton {
         self
     }
 
-    /// An icon that everybody knows as a menu needs no arrow and no words.
+    /// An icon that everybody knows as a menu needs no arrow, and its words are in the tooltip.
     #[must_use]
     pub fn icon(
         id: impl Into<ElementId>,
@@ -252,26 +593,31 @@ impl MenuButton {
 impl RenderOnce for MenuButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
+        let menu = Menu::of(&self.id, window, cx);
+        let name = self.name.clone();
+        let shown = opened(&self.id, Some(name), &menu, &self.entries, window, cx);
         let hover = Hover::of(&self.id, window, cx);
-        let ground = match (self.raised, hover.is_on(cx)) {
+        let focus = focus_of(&self.id, window, cx);
+        let ring = focus_ring(&focus, metrics::RADIUS, window, cx);
+        let ground = match (self.raised, hover.is_on(cx) || shown.is_some()) {
             (true, false) => t.bg.island,
             (true, true) | (false, false) => t.bg.field,
             (false, true) => t.bg.hover,
         };
         let ground = shade(&self.id, "ground", ground, window, cx);
-        let inside: ElementId = (self.id.clone(), "inside").into();
+        let bounds = window.use_keyed_state((self.id.clone(), "bounds"), cx, |_, _| Rc::default());
+        let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::clone(bounds.read(cx));
+        let place = place(&bounds);
         let selector = self.id.to_string();
-        let arrow = self.arrow.then(|| {
-            div()
-                .flex_none()
-                .ml_auto()
-                .text_color(t.text.tertiary)
-                .child(Glyph::new(Icon::Down, metrics::ICON_SMALL))
-        });
-        let content = div()
-            .id(inside)
-            // How a test finds what to press; nothing outside the tests.
-            .debug_selector(move || selector)
+        let (hint, has_words) = (self.name.clone(), self.arrow);
+        let button = Button::new(self.id)
+            .accessibility_label(self.name)
+            .track_focus(&focus)
+            .on_click(move |_, window, cx| {
+                let at = bounds.get().bottom_left() + point(px(0.), GAP);
+                menu.update(cx, |menu, cx| menu.open(at, window, cx));
+            })
+            .relative()
             .flex()
             .size_full()
             .items_center()
@@ -280,24 +626,61 @@ impl RenderOnce for MenuButton {
             .bg(ground)
             .text_color(t.text.primary)
             .map(|this| {
-                if self.arrow {
+                if has_words {
                     this.px(px(14.))
                 } else {
                     this.justify_center()
+                        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
                 }
             })
-            .child(self.content)
-            .children(arrow);
-        let entries = self.entries;
-        // The button of the kit mixes its colours with what is under them, so it stays clear.
-        Button::new(self.id)
-            .ghost()
-            .accessibility_label(self.name)
-            .h(self.height)
+            .child(content(self.content, selector))
+            .when(has_words, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .ml_auto()
+                        .text_color(t.text.tertiary)
+                        .child(Glyph::new(Icon::Down, metrics::ICON_SMALL)),
+                )
+            })
+            .children(ring);
+        div()
+            .relative()
+            .flex_none()
             .w(self.width)
-            .rounded(metrics::RADIUS)
-            .p(px(0.))
-            .child(hover.track(content))
-            .dropdown_menu(move |menu, window, cx| fill(menu, &entries, window, cx))
+            .h(self.height)
+            .child(place)
+            .child(hover.track(button))
+            .children(shown)
+    }
+}
+
+fn content(content: AnyElement, selector: String) -> Div {
+    div()
+        // How a test finds what to press; nothing outside the tests.
+        .debug_selector(move || selector)
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(px(10.))
+        .child(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows_go_round_and_pass_by_what_cannot_be_pressed() {
+        let stops = [0, 1, 3, 6];
+        assert_eq!(step("down", None, &stops), Some(0));
+        assert_eq!(step("up", None, &stops), Some(6));
+        assert_eq!(step("down", Some(1), &stops), Some(3));
+        assert_eq!(step("up", Some(3), &stops), Some(1));
+        assert_eq!(step("down", Some(6), &stops), Some(0));
+        assert_eq!(step("up", Some(0), &stops), Some(6));
+        assert_eq!(step("end", Some(0), &stops), Some(6));
+        assert_eq!(step("a", Some(0), &stops), None);
+        assert_eq!(step("down", None, &[]), None);
     }
 }

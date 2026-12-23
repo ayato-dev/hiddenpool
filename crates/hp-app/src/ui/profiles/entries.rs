@@ -6,12 +6,13 @@ use gpui_kit::{App, Entity, Window};
 use hp_domain::command::profiles::ProfileBulkUpdate;
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, ProfileKind, Tag};
 use hp_domain::{GroupId, ProfileId, StageId};
+use hp_ui::Icon;
 use hp_ui::components::menu::{Entries, MenuEntry};
 
 use super::labels::{self, List};
 use super::opening::{self, Press};
 use super::screen::{ProfilesScreen, Work};
-use super::{engine_name, label_color, password};
+use super::{engine_logo, engine_name, label_color, password};
 use crate::ui::actions;
 use crate::ui::cookies;
 use crate::ui::i18n;
@@ -42,10 +43,10 @@ pub fn groups(
             entry(group.name.to_string().into(), Some(group.id)).color(label_color(group.color, cx))
         }));
         entries.push(MenuEntry::separator());
-        entries.push(MenuEntry::item(
-            i18n::text("groups.edit", cx),
-            |window, cx| labels::open(List::Groups, window, cx),
-        ));
+        let edit = MenuEntry::item(i18n::text("groups.edit", cx), |window, cx| {
+            labels::open(List::Groups, window, cx);
+        });
+        entries.push(edit.icon(Icon::Pencil));
         entries
     })
 }
@@ -65,10 +66,10 @@ pub fn stages(
             entry(stage.name.to_string().into(), Some(stage.id)).color(label_color(stage.color, cx))
         }));
         entries.push(MenuEntry::separator());
-        entries.push(MenuEntry::item(
-            i18n::text("stages.edit", cx),
-            |window, cx| labels::open(List::Stages, window, cx),
-        ));
+        let edit = MenuEntry::item(i18n::text("stages.edit", cx), |window, cx| {
+            labels::open(List::Stages, window, cx);
+        });
+        entries.push(edit.icon(Icon::Pencil));
         entries
     })
 }
@@ -149,148 +150,204 @@ pub fn colors(
 pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries {
     let screen = screen.clone();
     Rc::new(move |cx| {
-        let work = |label: &str, work: Work| {
-            let (screen, ids) = (screen.clone(), ids.clone());
-            let keys = actions::keys_for(label);
-            MenuEntry::item(i18n::text(label, cx), move |window, cx| {
-                screen.update(cx, |screen, cx| {
-                    screen.run(work.clone(), ids.clone(), window, cx);
-                });
-            })
-            .keys(keys)
+        let menu = ProfileMenu {
+            screen: &screen,
+            ids: &ids,
+            cards: ids.iter().filter_map(|id| lists(cx).profile(*id)).collect(),
+            cx,
         };
-        let in_bin = |id: &ProfileId| lists(cx).profile(*id).is_none();
-        if ids.iter().all(in_bin) {
-            return vec![
-                work("profiles.restore", Work::Restore),
-                MenuEntry::separator(),
-                work("profiles.purge", Work::Purge).danger(),
-            ];
+        if menu.cards.is_empty() {
+            menu.in_bin()
+        } else if menu.cards.iter().any(|card| card.is_locked()) {
+            menu.locked()
+        } else {
+            menu.usual()
         }
-        let cards: Vec<&ProfileCard> = ids.iter().filter_map(|id| lists(cx).profile(*id)).collect();
-        let ask_password = |label: &str, what: password::Work| work(label, Work::Password(what));
-        if cards.iter().any(|card| card.is_locked()) {
-            let (screen, all) = (screen.clone(), ids.clone());
-            let set_group = groups(
-                everywhere(&cards, |card| card.group_id),
-                move |id, _, cx| {
-                    let change = ProfileBulkUpdate {
-                        set_group_id: Some(id),
-                        ..ProfileBulkUpdate::default()
-                    };
-                    screen.update(cx, |screen, cx| screen.change(all.clone(), change, cx));
-                },
-            );
-            return vec![
-                work("profiles.launch", Work::Press(Press::Open)),
-                ask_password("password.enter", password::Work::Unlock),
-                MenuEntry::separator(),
-                work("profiles.rename", Work::Rename),
-                MenuEntry::menu(i18n::text("profiles.to_group", cx), set_group),
-                work("transfer.save", Work::Export),
-                work("profiles.copy_id", Work::CopyId),
-                MenuEntry::separator(),
-                work("profiles.trash", Work::Trash).danger(),
-            ];
+    })
+}
+
+/// The menu of some profiles while it is made.
+struct ProfileMenu<'a> {
+    screen: &'a Entity<ProfilesScreen>,
+    ids: &'a [ProfileId],
+    /// Those of them that are not in the bin.
+    cards: Vec<&'a ProfileCard>,
+    cx: &'a App,
+}
+
+impl ProfileMenu<'_> {
+    fn work(&self, label: &str, icon: Icon, work: Work) -> MenuEntry {
+        let (screen, ids) = (self.screen.clone(), self.ids.to_vec());
+        MenuEntry::item(i18n::text(label, self.cx), move |window, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.run(work.clone(), ids.clone(), window, cx);
+            });
+        })
+        .icon(icon)
+        .keys(actions::keys_for(label))
+    }
+
+    fn password(&self, label: &str, icon: Icon, work: password::Work) -> MenuEntry {
+        self.work(label, icon, Work::Password(work))
+    }
+
+    fn trash(&self) -> MenuEntry {
+        self.work("profiles.trash", Icon::Bin, Work::Trash).danger()
+    }
+
+    /// Makes the same change to all of the profiles.
+    fn change<T: 'static>(
+        &self,
+        change: impl Fn(T) -> ProfileBulkUpdate + 'static,
+    ) -> impl Fn(T, &mut Window, &mut App) + 'static {
+        let (screen, ids) = (self.screen.clone(), self.ids.to_vec());
+        move |value, _, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.change(ids.clone(), change(value), cx);
+            });
         }
-        let set_group = {
-            let (screen, ids) = (screen.clone(), ids.clone());
-            groups(
-                everywhere(&cards, |card| card.group_id),
-                move |id, _, cx| {
-                    let change = ProfileBulkUpdate {
-                        set_group_id: Some(id),
-                        ..ProfileBulkUpdate::default()
-                    };
-                    screen.update(cx, |screen, cx| screen.change(ids.clone(), change, cx));
-                },
-            )
+    }
+
+    fn group(&self) -> MenuEntry {
+        let choose = self.change(|id| ProfileBulkUpdate {
+            set_group_id: Some(id),
+            ..ProfileBulkUpdate::default()
+        });
+        let groups = groups(everywhere(&self.cards, |card| card.group_id), choose);
+        MenuEntry::menu(i18n::text("profiles.to_group", self.cx), groups).icon(Icon::Folder)
+    }
+
+    fn stage(&self) -> MenuEntry {
+        let choose = self.change(|id| ProfileBulkUpdate {
+            set_stage_id: Some(id),
+            ..ProfileBulkUpdate::default()
+        });
+        let stages = stages(everywhere(&self.cards, |card| card.stage_id), choose);
+        MenuEntry::menu(i18n::text("profiles.to_stage", self.cx), stages).icon(Icon::Flag)
+    }
+
+    fn in_bin(&self) -> Vec<MenuEntry> {
+        vec![
+            self.work("profiles.restore", Icon::Undo, Work::Restore),
+            MenuEntry::separator(),
+            self.work("profiles.purge", Icon::Bin, Work::Purge).danger(),
+        ]
+    }
+
+    fn locked(&self) -> Vec<MenuEntry> {
+        vec![
+            self.work("profiles.launch", Icon::Play, Work::Press(Press::Open)),
+            self.password("password.enter", Icon::LockOpen, password::Work::Unlock),
+            MenuEntry::separator(),
+            self.work("profiles.rename", Icon::Pencil, Work::Rename),
+            self.group(),
+            self.work("transfer.save", Icon::Save, Work::Export),
+            self.work("profiles.copy_id", Icon::Id, Work::CopyId),
+            MenuEntry::separator(),
+            self.trash(),
+        ]
+    }
+
+    fn usual(&self) -> Vec<MenuEntry> {
+        let mut entries = if let [card] = self.cards[..] {
+            let button = opening::button(lists(self.cx).session(card.id));
+            vec![
+                self.work(button.label, button.icon, Work::Press(button.press)),
+                self.work("profiles.open", Icon::Gear, Work::Open),
+                self.work("profiles.rename", Icon::Pencil, Work::Rename),
+                self.work("profiles.copy", Icon::Copy, Work::Copy(card.engine.clone())),
+            ]
+        } else {
+            vec![
+                self.work("profiles.launch", Icon::Play, Work::Press(Press::Open)),
+                self.work("profiles.close", Icon::Stop, Work::Press(Press::Close)),
+            ]
         };
-        let set_stage = {
-            let (screen, ids) = (screen.clone(), ids.clone());
-            stages(
-                everywhere(&cards, |card| card.stage_id),
-                move |id, _, cx| {
-                    let change = ProfileBulkUpdate {
-                        set_stage_id: Some(id),
-                        ..ProfileBulkUpdate::default()
-                    };
-                    screen.update(cx, |screen, cx| screen.change(ids.clone(), change, cx));
-                },
-            )
+        let all_pinned = self.cards.iter().all(|card| card.pinned);
+        let pin = if all_pinned {
+            "profiles.unpin"
+        } else {
+            "profiles.pin"
         };
-        let all_pinned = cards.iter().all(|card| card.pinned);
+        let tags = tags(self.screen, self.ids.to_vec());
+        let password = if self.cards.iter().any(|card| card.seal.is_none()) {
+            self.password("password.give.title", Icon::Lock, password::Work::Give)
+        } else {
+            self.password("password.lock", Icon::Lock, password::Work::Lock)
+        };
+        let (screen, ids) = (self.screen.clone(), self.ids.to_vec());
+        let rare: Entries = Rc::new(move |cx| {
+            let menu = ProfileMenu {
+                screen: &screen,
+                ids: &ids,
+                cards: ids.iter().filter_map(|id| lists(cx).profile(*id)).collect(),
+                cx,
+            };
+            menu.rare()
+        });
+        entries.extend([
+            MenuEntry::separator(),
+            self.work("proxies.give", Icon::Globe, Work::GiveProxy),
+            // The keys of that name lead to the page.
+            self.work("section.extensions", Icon::Puzzle, Work::Extensions)
+                .keys(None),
+            self.group(),
+            self.stage(),
+            MenuEntry::menu(i18n::text("profiles.tags", self.cx), tags).icon(Icon::Tag),
+            self.work(pin, Icon::Pin, Work::Pin(!all_pinned)),
+            MenuEntry::separator(),
+            password,
+            MenuEntry::menu(i18n::text("card.more", self.cx), rare).icon(Icon::More),
+            MenuEntry::separator(),
+            self.trash(),
+        ]);
+        entries
+    }
+
+    /// What is seldom needed: a list of its own behind "More".
+    fn rare(&self) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
-        if let [card] = cards[..] {
-            let button = opening::button(lists(cx).session(card.id));
-            entries.push(work(button.label, Work::Press(button.press)));
-            entries.push(work("profiles.open", Work::Open));
-            entries.push(work("profiles.rename", Work::Rename));
-            entries.push(work("profiles.copy", Work::Copy(card.engine.clone())));
+        if let [card] = self.cards[..] {
             let other = if card.engine == EngineId::ALIASMODE {
                 EngineId::CAMOUCAT
             } else {
                 EngineId::ALIASMODE
             };
-            let label = i18n::text_with("profiles.copy_to", "browser", &engine_name(&other), cx);
-            let (screen, ids) = (screen.clone(), ids.clone());
-            entries.push(MenuEntry::item(label, move |window, cx| {
-                screen.update(cx, |screen, cx| {
-                    screen.run(Work::Copy(other.clone()), ids.clone(), window, cx);
-                });
-            }));
-            entries.push(MenuEntry::separator());
-        } else {
-            entries.push(work("profiles.launch", Work::Press(Press::Open)));
-            entries.push(work("profiles.close", Work::Press(Press::Close)));
-            entries.push(MenuEntry::separator());
+            let name = engine_name(&other);
+            let label = i18n::text_with("profiles.copy_to", "browser", &name, self.cx);
+            let logo = engine_logo(&other);
+            let mut copy = self
+                .work("profiles.copy", Icon::Copy, Work::Copy(other))
+                .logo(logo);
+            copy = copy.label(label).keys(None);
+            entries.push(copy);
         }
         entries.extend([
-            work("proxies.give", Work::GiveProxy),
-            work("section.extensions", Work::Extensions),
-            MenuEntry::menu(i18n::text("profiles.to_group", cx), set_group),
-            MenuEntry::menu(i18n::text("profiles.to_stage", cx), set_stage),
-            MenuEntry::menu(i18n::text("profiles.tags", cx), tags(&screen, ids.clone())),
-            work(
-                if all_pinned {
-                    "profiles.unpin"
-                } else {
-                    "profiles.pin"
-                },
-                Work::Pin(!all_pinned),
+            self.work(
+                "profiles.fingerprint.new",
+                Icon::Refresh,
+                Work::NewFingerprint,
             ),
-            work("profiles.copy_id", Work::CopyId),
-            work("profiles.fingerprint.new", Work::NewFingerprint),
+            self.work("profiles.copy_id", Icon::Id, Work::CopyId),
             MenuEntry::separator(),
         ]);
-        if cards.iter().any(|card| card.seal.is_none()) {
-            entries.push(ask_password("password.give.title", password::Work::Give));
-        } else {
-            entries.push(ask_password("password.lock", password::Work::Lock));
-            entries.push(ask_password(
-                "password.change.title",
-                password::Work::Change,
-            ));
-            entries.push(ask_password("password.take.title", password::Work::Take));
+        if self.cards.iter().all(|card| card.seal.is_some()) {
+            entries.extend([
+                self.password("password.change.title", Icon::Key, password::Work::Change),
+                self.password("password.take.title", Icon::LockOpen, password::Work::Take),
+                MenuEntry::separator(),
+            ]);
         }
-        entries.push(MenuEntry::separator());
-        if let [card] = cards[..]
+        if let [card] = self.cards[..]
             && card.kind == ProfileKind::Persistent
         {
-            entries.push(work(
-                "cookies.load_menu",
-                Work::Cookies(cookies::Work::Load),
-            ));
-            entries.push(work(
-                "cookies.save_menu",
-                Work::Cookies(cookies::Work::Save),
-            ));
+            let cookies = |label, icon, work| self.work(label, icon, Work::Cookies(work));
+            entries.extend([
+                cookies("cookies.load_menu", Icon::Cookie, cookies::Work::Load),
+                cookies("cookies.save_menu", Icon::Cookie, cookies::Work::Save),
+            ]);
         }
-        entries.extend([
-            work("transfer.save", Work::Export),
-            MenuEntry::separator(),
-            work("profiles.trash", Work::Trash).danger(),
-        ]);
+        entries.push(self.work("transfer.save", Icon::Save, Work::Export));
         entries
-    })
+    }
 }

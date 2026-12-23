@@ -62,7 +62,9 @@ impl RenderOnce for Tile {
             .size(self.size)
             .items_center()
             .justify_center()
-            .rounded(self.size * 0.32)
+            // One corner is rounder than the rest: this is how a sign differs from a button.
+            .rounded(self.size * 0.25)
+            .rounded_tr(self.size * 0.42)
             .bg(ground)
             .text_color(icon)
             .child(Glyph::new(self.icon, self.size * 0.5 * self.swell))

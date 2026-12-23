@@ -136,15 +136,16 @@ impl Details {
             let show = MenuEntry::item(text("proxies.show_profiles"), move |_, cx| {
                 profiles::show_with("ext", &name, cx);
             });
-            let mut entries = vec![show.enabled(count > 0)];
+            let mut entries = vec![show.icon(Icon::Users).enabled(count > 0)];
             entries.extend(page.clone().map(|page| {
                 MenuEntry::item(text("extensions.in_store"), move |_, cx| cx.open_url(&page))
+                    .icon(Icon::Site)
             }));
             entries.push(MenuEntry::separator());
             let delete = MenuEntry::item(text("extensions.delete"), move |window, cx| {
                 ask_to_delete(id, window, cx);
             });
-            entries.push(delete.danger());
+            entries.push(delete.icon(Icon::Bin).danger());
             entries
         })
     }

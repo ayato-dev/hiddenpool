@@ -92,22 +92,23 @@ fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
                 .chosen(kind == order)
         });
         let mut all = vec![
-            MenuEntry::menu(text("view.order"), ready(orders.to_vec())),
+            MenuEntry::menu(text("view.order"), ready(orders.to_vec())).icon(Icon::Order),
             MenuEntry::item(text("view.dense"), move |_, cx| {
                 change(cx, |list| list.dense = !dense);
             })
+            .icon(Icon::Rows)
             .chosen(dense),
             MenuEntry::separator(),
-            entry(text("view.open"), filter("state", "running")),
-            entry(text("view.failed"), filter("state", "error")),
-            entry(text("view.pinned"), filter("pinned", "yes")),
-            entry(text("password.locked"), filter("locked", "yes")),
-            MenuEntry::menu(text("profiles.stage"), ready(stages)),
+            entry(text("view.open"), filter("state", "running")).icon(Icon::Play),
+            entry(text("view.failed"), filter("state", "error")).icon(Icon::Alert),
+            entry(text("view.pinned"), filter("pinned", "yes")).icon(Icon::Pin),
+            entry(text("password.locked"), filter("locked", "yes")).icon(Icon::Lock),
+            MenuEntry::menu(text("profiles.stage"), ready(stages)).icon(Icon::Flag),
         ];
         if !tags.is_empty() {
-            all.push(MenuEntry::menu(text("profiles.tags"), ready(tags)));
+            all.push(MenuEntry::menu(text("profiles.tags"), ready(tags)).icon(Icon::Tag));
         }
-        all.push(MenuEntry::menu(text("profiles.browser"), ready(browsers)));
+        all.push(MenuEntry::menu(text("profiles.browser"), ready(browsers)).icon(Icon::Compass));
         all.push(MenuEntry::separator());
         all.extend(saved(&screen, &query, settings, cx));
         all
@@ -131,6 +132,7 @@ fn saved(
             MenuEntry::item(search.clone(), move |window, cx| {
                 screen.update(cx, |screen, cx| screen.search_for(&search, window, cx));
             })
+            .icon(Icon::Search)
             .chosen(chosen)
         })
         .collect();
@@ -147,6 +149,7 @@ fn saved(
                 }
             });
         })
+        .icon(if is_saved { Icon::Bin } else { Icon::Plus })
         .enabled(enabled),
     );
     entries

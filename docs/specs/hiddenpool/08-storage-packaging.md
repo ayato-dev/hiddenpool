@@ -67,17 +67,17 @@
 
 Папку профиля создаёт адаптер движка при первом запуске (02-engines). База не требует, чтобы папка существовала: так пакетное создание тысячи профилей не трогает диск. У зашифрованного профиля вне `sealed\` и `work*\` файлов нет (09 §4.2).
 
-### 1.2 macOS и Linux (второй этап)
+### 1.2 macOS (есть) и Linux (второй этап)
 
 | | macOS | Linux |
 |---|---|---|
 | Корень данных | `~/Library/Application Support/HiddenPool/` | `$XDG_DATA_HOME/hiddenpool/` (по умолчанию `~/.local/share/hiddenpool/`) |
 | Движки | `engines.noindex\…` внутри корня компонентов: суффикс прячет копии браузеров от Spotlight | `engines/…` |
-| Загрузки | `~/Library/Caches/HiddenPool/downloads/` | `$XDG_CACHE_HOME/hiddenpool/downloads/` |
-| Логи | `~/Library/Logs/HiddenPool/` | `$XDG_STATE_HOME/hiddenpool/logs/` |
-| Секреты | Keychain (`apple-native-keyring-store`) | Secret Service; без него режим пароля (3.4) |
+| Загрузки | `downloads/` внутри корня, как на Windows | `$XDG_CACHE_HOME/hiddenpool/downloads/` |
+| Логи | `logs/` внутри корня, как на Windows | `$XDG_STATE_HOME/hiddenpool/logs/` |
+| Секреты | Связка ключей «Вход», своя запись на каждый корень данных | Secret Service; без него режим пароля (3.4) |
 
-Как и на Windows, корень данных один. На Linux база лежит в `XDG_DATA_HOME`, а не в `XDG_CONFIG_HOME`: это данные, а не настройки (решение исполнителя спецификации). Маленький `settings.toml` для того, что нужно до открытия базы (01-architecture §13), лежит в том же корне данных.
+Как и на Windows, корень данных один: всё своё программа держит в нём, и удаление стирает одну папку. На Linux база лежит в `XDG_DATA_HOME`, а не в `XDG_CONFIG_HOME`: это данные, а не настройки (решение исполнителя спецификации). Маленький `settings.toml` для того, что нужно до открытия базы (01-architecture §13), лежит в том же корне данных.
 
 Все пути вычисляет только `hp-platform::paths`. Остальные крейты получают готовую структуру `DataRoots { data, profiles, components, mode }` и сами путей не строят. Системная папка берётся из `directories` 6.0.0 через `BaseDirs::data_local_dir()`: Local AppData на Windows, `~/Library/Application Support` на macOS, `$XDG_DATA_HOME` на Linux. `ProjectDirs` не подходит: на Windows он добавляет к пути подпапки `config` и `data`.
 
@@ -1125,10 +1125,22 @@ secrets.json.enc                                 если выбраны сек�
 - Проводник Windows переносит отметку «из интернета» (Mark of the Web) из архива на распакованные файлы, поэтому при первом запуске неподписанной сборки SmartScreen покажет предупреждение, а Windows 11 с включённым Smart App Control не даст её запустить вовсе. README объясняет, как сверить SHA-256 с `SHA256SUMS.txt` и подпись minisign (раздел 9, 11.4).
 - Запуск прямо из архива ловит проверка в 1.3.
 
-### 6.6 Сборка бинарника
+### 6.6 Поставка для macOS
+
+`installer/package.sh` делает из готовой сборки всё нужное, `installer/test.sh` ставит программу из образа, запускает, закрывает и удаляет её. Обе работают во временной папке, а у проверки там же своя домашняя папка и своя связка ключей.
+
+- `HiddenPool-<version>-macos-arm64.dmg` для людей: внутри `HiddenPool.app` и ссылка на «Программы».
+- `HiddenPool-<version>-macos-arm64.zip` для обновлений: тот же `HiddenPool.app`.
+- Только процессоры Apple. macOS 13 и новее: число стоит в `.cargo/config.toml` (`MACOSX_DEPLOYMENT_TARGET`), оттуда его берёт и `Info.plist`.
+- **Подпись без имени** (`codesign --sign -`). Без неё программа на процессорах Apple не запускается вовсе, а с ней macOS предупреждает при первом открытии. Как открыть, рассказывают README и руководство. Платная учётная запись Apple и заверение (notarization) остаются решением владельца, как и подпись на Windows (11.4).
+- `Info.plist` объясняет, зачем браузерам камера, микрофон, место, Bluetooth и локальная сеть: система спрашивает о них от имени той программы, которая открыла браузер.
+- Установка: перетащить в «Программы». Портативной версии нет.
+- Удаление: Настройки → «О программе» → «Удалить HiddenPool». Программа убирает автозапуск и свою запись в связке ключей, по галочке стирает и данные, потом кладёт себя в корзину. Пока открыты профили, она этого не делает. Кто просто перенёс программу в корзину, оставил данные на месте.
+
+### 6.7 Сборка бинарника
 
 - `.cargo/config.toml`: `[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`. Тогда не нужен Visual C++ Redistributable. CI проверяет таблицу импорта (`dumpbin /dependents`): нет `VCRUNTIME140.dll` и `api-ms-win-crt-*`. Проверить на спайке M0, что весь граф зависимостей (GPUI, ring или aws-lc) собирается так.
-- `build.rs` в `hp-app` через `embed-resource` 3.0.12 (он уже есть в дереве GPUI): иконка и VERSIONINFO (ProductName и FileDescription `HiddenPool`, FileVersion и ProductVersion из версии workspace, CompanyName `HiddenPool contributors`, LegalCopyright). Иконка `resources/hiddenpool.ico` рисуется из того же кода, что и зверёк в окне; тест `hp-ui/tests/icon.rs` следит, чтобы они совпадали. Манифест приложения (`asInvoker`, PerMonitorV2, Common Controls 6, Windows 10 и 11) вкладывает сам GPUI, второй положить нельзя; `longPathAware` в нём нет, поэтому длинные пути профилей пишутся с префиксом `\\?\` (M2). Одинаковые имя продукта и версия во всех файлах требует и SignPath.
+- `build.rs` в `hp-app` через `embed-resource` 3.0.12 (он уже есть в дереве GPUI): иконка и VERSIONINFO (ProductName и FileDescription `HiddenPool`, FileVersion и ProductVersion из версии workspace, CompanyName `HiddenPool contributors`, LegalCopyright). Иконка `resources/hiddenpool.ico` рисуется из того же кода, что и зверёк в окне; тест `hp-ui/tests/icon.rs` следит, чтобы они совпадали. Для macOS из того же рисунка сделан `resources/hiddenpool.icns`: зверёк на белой плитке, как принято у программ Apple. Манифест приложения (`asInvoker`, PerMonitorV2, Common Controls 6, Windows 10 и 11) вкладывает сам GPUI, второй положить нельзя; `longPathAware` в нём нет, поэтому длинные пути профилей пишутся с префиксом `\\?\` (M2). Одинаковые имя продукта и версия во всех файлах требует и SignPath.
 - Тот же `build.rs` вызывает `winfsp_wrs_build::build()`: `winfsp-x64.dll` подключается с отложенной загрузкой (`/DELAYLOAD`), и без установленного WinFsp приложение запускается как обычно (09 §8.2). Крейт читает папку WinFsp из реестра машины сборки, поэтому WinFsp стоит на раннерах CI (11.2). Если режим «в памяти» не вошёл в v1 (главный документ §18), этого вызова и зависимости нет.
 - Подсистема `windows` (без консольного окна). Для терминала рядом лежит консольная программа, которую установщик кладёт как `hiddenpool.com` (01-architecture §7.8). Перенаправленные stdin и stdout (мост `mcp`, воркер) работают и без консоли.
 - GPUI в release-сборке на Windows нужен `fxc.exe`: путь передаётся через `GPUI_FXC_PATH` (05-rust-gui).
@@ -1176,6 +1188,8 @@ secrets.json.enc                                 если выбраны сек�
   }
 }
 ```
+
+Для Mac в `artifacts` есть ключ `macos-arm64`, а в нём только `portable`: архив с `HiddenPool.app`. Списки двух систем собирает в один задача `publish` (11.3).
 
 Неизвестная `schema`: обновление не предлагается, в логе предупреждение. Платформы нет в `artifacts`: «Для этой системы обновления пока нет.»
 
@@ -1231,6 +1245,8 @@ secrets.json.enc                                 если выбраны сек�
 2. Текущий процесс вызывает `self_replace::self_replace(<новый exe>)` (`self-replace` 1.5.1): работающий exe заменяется новым на месте.
 3. Остальные файлы из архива (лицензии) копируются поверх.
 4. Запускается новый `hiddenpool.exe`, старый процесс завершается.
+
+**На Mac** так же обновляется единственная версия. Подпись системы стоит на всём `HiddenPool.app`, поэтому он меняется целиком: новый собирается рядом под скрытым именем, потом имена переставляются (`hp-app/src/after/macos.rs`). Не вышло на любом шаге: на месте остаётся прежняя версия.
 
 ### 7.7 Подтверждение и откат
 
@@ -1593,7 +1609,7 @@ GPL, LGPL и AGPL в списке разрешённых нет. У `arti-client
 | Xray-core | качает приложение пользователя | MPL-2.0 | при распространении: исходники изменённых файлов MPL; мы не меняем и не распространяем | лицензия из архива (`LICENSE`), ссылка на тег |
 | hysteria | качает приложение пользователя | MIT | сохранять копирайт и текст | текст лицензии и ссылка |
 | lyrebird | качает приложение пользователя: из Tor Expert Bundle или, если он не подойдёт на M0, нашу сборку из наших релизов (8.1) | BSD-2-Clause | сохранять копирайт и текст; при нашей сборке мы распространяем бинарник и обязаны положить их рядом | текст лицензии и ссылка; в нашем zip файл `LICENSE` из тега апстрима, в «О программе» пометка о нашей сборке (8.2 `provenance`) |
-| WinFsp 2.2 (драйвер и `winfsp-x64.dll`) | пользователь ставит сам с сайта WinFsp; мы не распространяем ни установщик, ни DLL; `hiddenpool.exe` линкуется с DLL с отложенной загрузкой (6.6) | GPLv3 с исключением для открытых программ (FLOSS exception) | условия исключения (09 §8.1): наша лицензия открытая; строка `WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos` и ссылка на репозиторий WinFsp в интерфейсе и во всей документации для пользователя; программа не линкуется и не распространяется вместе с закрытым ПО | строка и ссылка `https://github.com/winfsp/winfsp` в «О программе» (10.5), в настройках режима «в памяти» (09 §12.9) и в README; `NOTICE` и README предупреждают, что закрытый форк теряет исключение (10.1); привязки только MIT-крейт `winfsp_wrs`, `winfsp-rs` под GPL запрещён в `deny.toml` (10.2). Если режим «в памяти» не вошёл в v1 (главный документ §18), линковки нет, и строки об авторстве, абзаца в `NOTICE` и README тоже нет |
+| WinFsp 2.2 (драйвер и `winfsp-x64.dll`) | пользователь ставит сам с сайта WinFsp; мы не распространяем ни установщик, ни DLL; `hiddenpool.exe` линкуется с DLL с отложенной загрузкой (6.7) | GPLv3 с исключением для открытых программ (FLOSS exception) | условия исключения (09 §8.1): наша лицензия открытая; строка `WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos` и ссылка на репозиторий WinFsp в интерфейсе и во всей документации для пользователя; программа не линкуется и не распространяется вместе с закрытым ПО | строка и ссылка `https://github.com/winfsp/winfsp` в «О программе» (10.5), в настройках режима «в памяти» (09 §12.9) и в README; `NOTICE` и README предупреждают, что закрытый форк теряет исключение (10.1); привязки только MIT-крейт `winfsp_wrs`, `winfsp-rs` под GPL запрещён в `deny.toml` (10.2). Если режим «в памяти» не вошёл в v1 (главный документ §18), линковки нет, и строки об авторстве, абзаца в `NOTICE` и README тоже нет |
 | DB-IP IP to City Lite, ASN Lite | качает приложение пользователя | CC BY 4.0 | ссылка «IP Geolocation by DB-IP» там, где показаны результаты | подпись со ссылкой у результатов проверки маршрута (03-network, 07-ui) и в «О программе» |
 | Данные часовых поясов (`tzf-dist`, через `tzf-rs` 2.3.1) | встроены в наш бинарник | код MIT, данные ODbL-1.0 (из OpenStreetMap через timezone-boundary-builder) | атрибуция OpenStreetMap, уведомление об ODbL; база доступна на тех же условиях | в «О программе»: «Границы часовых поясов: © участники OpenStreetMap, ODbL 1.0» и ссылка на исходную базу; текст ODbL встроен |
 | Данные Apify fingerprint-suite | встроены | Apache-2.0 | текст лицензии, NOTICE (если есть), пометка об изменённых файлах | в `THIRD_PARTY_LICENSES`; наша предобработка данных описана в `licenses/assets.toml` как изменение |
@@ -1643,6 +1659,8 @@ GPL, LGPL и AGPL в списке разрешённых нет. У `arti-client
 
 ## 11. Релизный CI на GitHub Actions
 
+**Что есть сейчас.** Файлов два: `ci.yml` и `release.yml`. Линтер и тесты идут на `windows-2025` и `macos-15`. В `release.yml` задачи `windows` и `macos` собирают, пакуют и проверяют каждая своё, `publish` складывает их списки и суммы в один, подписывает и делает черновик релиза.
+
 ### 11.1 Workflows
 
 | Файл | Когда | Что делает |
@@ -1654,7 +1672,7 @@ GPL, LGPL и AGPL в списке разрешённых нет. У `arti-client
 | `index-watch.yml` | раз в неделю | pull request с новыми версиями апстримов (8.5) |
 | `build-lyrebird.yml` | вручную, с тегом апстрима; нужен, только если lyrebird из Tor Expert Bundle не подошёл на M0 | воспроизводимая сборка lyrebird и релиз `sidecar-lyrebird-<версия>` (8.1) |
 
-На раннерах Windows перед сборкой ставится WinFsp 2.2: `msiexec /i winfsp-2.2.<build>.msi /qn` с проверкой SHA-256 закреплённого установщика. Он нужен `winfsp_wrs_build` в `build.rs` (6.6) и тестам `hp-memfs` с набором `winfsp-tests` (09 §8.2). Установщик WinFsp живёт только на раннере и в наши артефакты не попадает. Если режим «в памяти» не вошёл в v1, шага нет.
+На раннерах Windows перед сборкой ставится WinFsp 2.2: `msiexec /i winfsp-2.2.<build>.msi /qn` с проверкой SHA-256 закреплённого установщика. Он нужен `winfsp_wrs_build` в `build.rs` (6.7) и тестам `hp-memfs` с набором `winfsp-tests` (09 §8.2). Установщик WinFsp живёт только на раннере и в наши артефакты не попадает. Если режим «в памяти» не вошёл в v1, шага нет.
 
 ### 11.2 ci.yml
 
@@ -1673,7 +1691,7 @@ GPL, LGPL и AGPL в списке разрешённых нет. У `arti-client
 
 ### 11.3 release.yml
 
-1. **build** (`windows-2025`): checkout; установка WinFsp (11.1); `cargo xtask release-check --tag $GITHUB_REF_NAME` (тег совпадает с версией workspace, в `CHANGELOG.md` есть раздел версии, `migrations.lock` дополнен, в PATCH-релизе нет новых миграций, в `hp-domain::app_id::GITHUB_REPO` нет заглушки, если тег не `-beta.N`, 7.1; `NOTICE` на месте); fmt, clippy, nextest, deny; `cargo about` и `cargo xtask licenses`; поиск `fxc.exe` в Windows SDK и `GPUI_FXC_PATH`; `cargo build --release --locked -p hp-app` с `HP_LICENSES_JSON`, `HP_GIT_SHA`, `SOURCE_DATE_EPOCH`; проверка таблицы импорта (6.6); `hiddenpool.exe --version`; артефакт `exe-unsigned`.
+1. **build** (`windows-2025`): checkout; установка WinFsp (11.1); `cargo xtask release-check --tag $GITHUB_REF_NAME` (тег совпадает с версией workspace, в `CHANGELOG.md` есть раздел версии, `migrations.lock` дополнен, в PATCH-релизе нет новых миграций, в `hp-domain::app_id::GITHUB_REPO` нет заглушки, если тег не `-beta.N`, 7.1; `NOTICE` на месте); fmt, clippy, nextest, deny; `cargo about` и `cargo xtask licenses`; поиск `fxc.exe` в Windows SDK и `GPUI_FXC_PATH`; `cargo build --release --locked -p hp-app` с `HP_LICENSES_JSON`, `HP_GIT_SHA`, `SOURCE_DATE_EPOCH`; проверка таблицы импорта (6.7); `hiddenpool.exe --version`; артефакт `exe-unsigned`.
 2. **sign-exe**: заглушка (11.4), передаёт артефакт дальше.
 3. **package** (`windows-2025`): `cargo packager --release --formats nsis` со своим шаблоном; `cargo xtask portable-zip`; тест установщика на раннере: `setup.exe /S`, проверка файлов, ярлыка, записи в `HKCU\…\Uninstall`, `hiddenpool.exe --version`, установка поверх, `uninstall.exe /S` с проверкой, что данные остались, повторная установка и `uninstall.exe /S /REMOVEDATA` с проверкой, что данных нет; запуск портативной сборки с `--version` и проверкой, что появилась папка `data\`.
 4. **sign-installer**: заглушка.

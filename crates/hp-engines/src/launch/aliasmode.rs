@@ -41,9 +41,11 @@ pub const UNSEEN: &str = "--window-position=-32000,-32000";
 #[cfg(target_os = "macos")]
 pub const UNSEEN: &str = "--headless=new";
 
-/// Whether windows come and go slowly. The system reads it, not the browser.
+/// The empty word is a no, and the system reads it, not the browser. While the screen sleeps a
+/// window never fades out to its end, and the profile would stay open after its last window.
+/// Without windows the browser would take the empty word for one more page and end.
 #[cfg(target_os = "macos")]
-const FADING: &str = "-NSAutomaticWindowAnimationsEnabled";
+const WITHOUT_FADING: [&str; 2] = ["-NSAutomaticWindowAnimationsEnabled", ""];
 
 pub fn prepare(
     launch: &Launch<'_>,
@@ -167,12 +169,12 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         "--host-resolver-rules=MAP * {NAMELESS} , EXCLUDE 127.0.0.1"
     ));
     #[cfg(target_os = "macos")]
-    {
-        add(crate::cookie_key::QUIET.to_owned());
-        // The empty word is a no. While the screen sleeps a window does not fade out to its end,
-        // and the profile would stay open after its last window.
-        add(FADING.to_owned());
-        add(String::new());
+    add(crate::cookie_key::QUIET.to_owned());
+    #[cfg(target_os = "macos")]
+    if !launch.is_unseen {
+        for arg in WITHOUT_FADING {
+            add(arg.to_owned());
+        }
     }
     // Otherwise a bar in every window says that such a flag is dangerous. Pages do not see it.
     add("--test-type".to_owned());

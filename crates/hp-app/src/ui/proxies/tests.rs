@@ -5,7 +5,7 @@ use gpui_kit::{App, TestAppContext, Window};
 use hp_domain::command::profiles::ProfileUpdate;
 use hp_domain::command::routes::RouteImport;
 use hp_domain::profile::ProfileCard;
-use hp_domain::route::{RouteCard, Way};
+use hp_domain::route::{PasswordState, Protocol, RouteCard, Way};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::DirectPolicy;
 use serde_json::json;
@@ -134,15 +134,81 @@ fn the_file_of_a_vpn_is_taken_in_the_same_place(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn tor_is_added_with_one_press_and_set_up_beside(cx: &mut TestAppContext) {
+fn a_proxy_is_added_by_its_fields(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);
     page.click("add-proxies");
-    page.click("add-tor");
+    page.write("proxy.example.com");
+    page.press("enter");
+    assert_eq!(page.proxies().len(), 0, "there is no port yet");
+    // The keyboard is already where something is missing.
+    page.write("1080");
+    page.press("tab");
+    page.write("alice");
+    page.press("tab");
+    page.write("s3cret");
+    page.press("enter");
+    assert_eq!(page.proxy_names(), ["proxy.example.com:1080"]);
+    let card = page.proxies().remove(0);
+    assert_eq!(card.password, PasswordState::Set);
+    assert!(matches!(
+        &card.way,
+        Way::Proxy(proxy) if proxy.login == "alice" && proxy.protocol == Protocol::Unknown
+    ));
+    // The next one begins with empty fields.
+    page.click("add-proxies");
+    page.click("add-proxy");
+    assert_eq!(page.proxies().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_link_falls_into_the_fields_and_a_list_goes_to_the_list(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    let paste = |page: &mut Page, text: &'static str| {
+        let shell = page.shell();
+        page.in_window(move |window, cx| {
+            let screen = shell.read(cx).proxies().clone();
+            let add = screen.update(cx, |screen, cx| screen.pretend_add(window, cx));
+            add.update(cx, |add, cx| add.pretend_line(text, window, cx));
+        });
+    };
+    paste(
+        &mut page,
+        "trojan://secret@203.0.113.5:443?sni=a.example#Work",
+    );
+    page.click("add-proxy");
+    assert_eq!(page.proxy_names(), ["Work"]);
+    assert!(matches!(&page.proxies()[0].way, Way::Xray(_)));
+    paste(&mut page, THREE);
+    page.click("add-pasted");
+    assert_eq!(page.proxy_names(), ["Oslo", "Paris", "Rome", "Work"]);
+}
+
+#[gpui_kit::test]
+fn tor_needs_no_fields(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.click("add-proxies");
+    page.click("new-proxy-what-2");
+    page.click("add-proxy");
     assert_eq!(page.proxy_names(), ["Tor"]);
-    // Its panel is open.
-    page.click("check-proxy");
     let card = &page.proxies()[0];
     assert!(matches!(&card.way, Way::Tor(tor) if tor.country.is_none()));
+}
+
+#[gpui_kit::test]
+fn a_proxy_added_from_the_choice_is_the_chosen_one(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let shop = page.profile("Shop").id;
+    page.in_window(move |window, cx| pick::open(None, gate::give(vec![shop]), window, cx));
+    page.click("pick-add");
+    assert!(page.has_dialog());
+    page.write("198.51.100.1");
+    page.press("tab");
+    page.write("1080");
+    page.press("enter");
+    assert!(!page.has_dialog());
+    let added = page.proxies()[0].id;
+    assert_eq!(page.profile("Shop").route_id, added);
 }
 
 #[gpui_kit::test]
@@ -212,6 +278,16 @@ fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut Te
     page.write("198.51.100.9:1090");
     page.press("enter");
     assert_eq!(address(&mut page), "198.51.100.9:1090");
+    page.press("tab");
+    page.press("ctrl-a");
+    page.write("1091");
+    page.press("enter");
+    assert_eq!(address(&mut page), "198.51.100.9:1091");
+    page.press("shift-tab");
+    page.press("ctrl-a");
+    page.write("proxy.example.com");
+    page.press("enter");
+    assert_eq!(address(&mut page), "proxy.example.com:1091");
 }
 
 #[gpui_kit::test]

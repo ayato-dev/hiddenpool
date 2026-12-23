@@ -8,6 +8,8 @@ use hp_domain::identity::{AgentProblem, EditProblem, ReadProblem};
 use hp_domain::query::QueryError;
 use hp_domain::route::ProxyProblem;
 use hp_domain::route::tor::TorProblem;
+use hp_domain::route::tunnel::TunnelProblem;
+use hp_domain::route::xray::ServerProblem;
 use hp_domain::settings::SettingsError;
 use hp_domain::subscription::FetchProblem;
 use hp_engines::PackagesError;
@@ -39,6 +41,10 @@ pub enum CoreError {
     Reading(#[from] ReadProblem),
     #[error(transparent)]
     Tor(#[from] TorProblem),
+    #[error(transparent)]
+    Tunnel(#[from] TunnelProblem),
+    #[error(transparent)]
+    Server(#[from] ServerProblem),
     #[error(transparent)]
     Tools(#[from] hp_engines::IndexError),
     #[error("settings file {}: {source}", path.display())]
@@ -90,6 +96,8 @@ impl HasErrorCode for CoreError {
             | Self::Subscription(_)
             | Self::Extension(_)
             | Self::Tor(_)
+            | Self::Tunnel(_)
+            | Self::Server(_)
             | Self::Fingerprint(_)
             | Self::Reading(_)
             | Self::Transfer(_)
@@ -118,6 +126,8 @@ impl HasErrorCode for CoreError {
             Self::Store(e) => e.reason(),
             Self::Invalid { reason, .. } => Some(reason),
             Self::ProgramGoesThrough => Some("program_goes_through"),
+            Self::Tunnel(TunnelProblem::Key) | Self::Server(ServerProblem::Key) => Some("vpn_key"),
+            Self::Tunnel(_) | Self::Server(_) => Some("vpn_settings"),
             Self::Fingerprint(problem) => Some(match problem {
                 EditProblem::Screen => "fingerprint_screen",
                 EditProblem::Cores => "fingerprint_cores",

@@ -29,6 +29,12 @@ pub fn field(
     FieldButton::new(id, words::name(route, cx), press).picture(flag(route, cx))
 }
 
+/// The window for a new proxy over another one, for a picture.
+#[cfg(feature = "test-support")]
+pub fn pretend_add_over(window: &mut Window, cx: &mut App) {
+    add::open(|_, _, _| {}, window, cx);
+}
+
 /// A small flag of where a route goes online from; nothing before the first check.
 pub fn flag(route: RouteId, cx: &App) -> Option<AnyElement> {
     let place = crate::ui::Ui::global(cx).proxies.read(cx).place(route)?;

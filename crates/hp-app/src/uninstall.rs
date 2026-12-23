@@ -1,5 +1,5 @@
 //! What the installer asks the program about (08 §6.3, §6.4): whether it runs, and to take its
-//! traces away before it goes.
+//! traces away before it goes. On a Mac there is no installer: the program does it itself.
 
 use std::io;
 use std::path::{Path, PathBuf};

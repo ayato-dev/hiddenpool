@@ -89,11 +89,13 @@ objc2-foundation = { workspace = true, features = [
   "NSDictionary",
   "NSEnumerator",
   "NSError",
+  "NSFileManager",
   "NSGeometry",
   "NSLocale",
   "NSPropertyList",
   "NSString",
   "NSTimeZone",
+  "NSURL",
   "NSValue",
   "objc2-core-services",
 ] }

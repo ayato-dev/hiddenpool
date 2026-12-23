@@ -8,6 +8,8 @@ use std::time::Duration;
 use gpui_kit::AsyncApp;
 use hp_core::{AppEnv, Core, load_file_settings};
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
+use hp_domain::identity::{DeviceKind, OsFamily};
+use hp_domain::profile::EngineId;
 use hp_domain::settings::{FileSettings, Language, Theme};
 use hp_domain::{ProfileId, RequestId, SystemClock};
 use hp_platform::paths::{AppMode, DataRoots};
@@ -90,7 +92,7 @@ async fn pretend_check(data: &Path, profile: Value) -> anyhow::Result<()> {
     Ok(identities.note_check(profile, identity, check).await?)
 }
 
-/// Something to look at: a few groups with profiles in them. Answers with the third of them.
+/// Something to look at: a few groups with profiles in them. Answers with the one to pretend a check for.
 async fn fill(core: &Core) -> anyhow::Result<Value> {
     let ask = async |name: &str, params: Value| -> anyhow::Result<Value> {
         let envelope = Envelope {
@@ -119,7 +121,7 @@ async fn fill(core: &Core) -> anyhow::Result<Value> {
     )
     .await?;
     let stages = ask("stage_list", json!({})).await?;
-    let mut third = Value::Null;
+    let mut checked = Value::Null;
     for (ix, (group, color, name, count, shape)) in [
         ("Реклама", "orange", "ads-us", 5, None),
         ("Магазин", "blue", "shop-de", 12, Some("cart")),
@@ -130,8 +132,9 @@ async fn fill(core: &Core) -> anyhow::Result<Value> {
     {
         let group = ask("group_create", json!({ "name": group, "color": color })).await?;
         let picture = shape.map(|shape| json!({ "shape": shape, "color": color }));
-        let engine = if ix == 0 { "camoucat" } else { "aliasmode" };
-        let device = ["mac", "android", "windows"][ix];
+        let engine = [EngineId::CAMOUCAT, EngineId::ALIASMODE, EngineId::ALIASMODE][ix].clone();
+        let device = [DeviceKind::Mac, DeviceKind::Android, DeviceKind::Windows][ix];
+        let device = device.nearest(&engine, OsFamily::HERE);
         let created = ask(
             "profile_create",
             json!({
@@ -144,7 +147,7 @@ async fn fill(core: &Core) -> anyhow::Result<Value> {
         )
         .await?;
         if ix == 2 {
-            third = created["profiles"][2]["id"].clone();
+            checked = created["profiles"][0]["id"].clone();
         }
     }
     let loose = ask(
@@ -159,7 +162,7 @@ async fn fill(core: &Core) -> anyhow::Result<Value> {
     .await?;
     let ids = [&loose, &extra].map(|answer| answer["profiles"][0]["id"].clone());
     ask("profile_trash", json!({ "profile_ids": [ids[1]] })).await?;
-    Ok(third)
+    Ok(checked)
 }
 
 /// Lets what has just changed play to its end.

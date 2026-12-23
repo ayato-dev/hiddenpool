@@ -251,7 +251,7 @@ impl RoutesService {
     /// The proxy every program of this computer is asked to use: some VPN programs work so.
     /// Without a proxy of its own a profile goes where they go.
     pub fn system_proxy(&self) -> Option<Proxy> {
-        proxy_of_windows(&(self.system_proxy)()?)
+        read_system_proxy(&(self.system_proxy)()?)
     }
 
     /// A route with its secrets.
@@ -327,7 +327,7 @@ impl RoutesService {
 }
 
 /// `127.0.0.1:7890` or `http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891`.
-fn proxy_of_windows(text: &str) -> Option<Proxy> {
+fn read_system_proxy(text: &str) -> Option<Proxy> {
     let entries = || text.split(';').map(str::trim);
     let named =
         |name: &str| entries().find_map(|entry| entry.strip_prefix(name)?.strip_prefix('='));
@@ -461,7 +461,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_proxy_of_windows_is_read_in_every_form() {
+    fn the_proxy_of_the_system_is_read_in_every_form() {
         for (text, wanted) in [
             ("127.0.0.1:7890", Some(("127.0.0.1:7890", Protocol::Http))),
             (
@@ -479,7 +479,7 @@ mod tests {
             ("", None),
             ("ftp=127.0.0.1:3", None),
         ] {
-            let read = proxy_of_windows(text).map(|proxy| (proxy.address(), proxy.protocol));
+            let read = read_system_proxy(text).map(|proxy| (proxy.address(), proxy.protocol));
             let wanted = wanted.map(|(address, protocol)| (address.to_owned(), protocol));
             assert_eq!(read, wanted, "{text}");
         }

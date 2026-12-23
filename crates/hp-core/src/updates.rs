@@ -95,6 +95,9 @@ pub enum AfterQuit {
     Install(PathBuf),
     /// The files in this folder take the places of ours.
     Replace(PathBuf),
+    /// The program leaves this computer. On Windows its uninstaller does that.
+    #[cfg(target_os = "macos")]
+    Remove { with_data: bool },
 }
 
 /// The signed list of what is to be had.

@@ -73,6 +73,8 @@ impl Part {
                 Row::License,
                 Row::Data,
                 Row::Programs,
+                #[cfg(target_os = "macos")]
+                Row::Removal,
             ],
         }
     }
@@ -103,6 +105,9 @@ enum Row {
     Data,
     /// Programs of others that come when they are needed.
     Programs,
+    /// Windows has its own page for this.
+    #[cfg(target_os = "macos")]
+    Removal,
 }
 
 impl Row {
@@ -129,6 +134,8 @@ impl Row {
             Self::License => "settings.license.title",
             Self::Data => "settings.data.title",
             Self::Programs => "settings.programs.title",
+            #[cfg(target_os = "macos")]
+            Self::Removal => "settings.removal.title",
         }
     }
 }
@@ -403,6 +410,8 @@ impl SettingsScreen {
                         .into(),
                 )))
                 .into_any_element(),
+            #[cfg(target_os = "macos")]
+            Row::Removal => return super::removal::row(title, cx),
         })
     }
 
@@ -521,13 +530,10 @@ impl Render for SettingsScreen {
     }
 }
 
-/// The license of the program, and those of everybody whose work is in it, when their file is
-/// beside the program.
+/// The license of the program, and those of everybody whose work is in it, when their file came
+/// with the program.
 fn license_row(title: SharedString, cx: &App) -> AnyElement {
-    let file = Ui::global(cx)
-        .env
-        .exe
-        .with_file_name("THIRD_PARTY_LICENSES.txt");
+    let file = hp_platform::desktop::beside(&Ui::global(cx).env.exe, "THIRD_PARTY_LICENSES.txt");
     let others = file.is_file().then(|| {
         button("licenses", "settings.license.others", cx, move |_, cx| {
             cx.open_with_system(&file);

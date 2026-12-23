@@ -45,7 +45,7 @@ use crate::seal::SealService;
 use crate::settings::SettingsService;
 use browser::{Browser, LOOK_EVERY};
 pub(crate) use cookies::{CookieWork, CookiesDone};
-use ready::Ready;
+use ready::{Prepared, Ready};
 pub(crate) use sealed::judge;
 
 /// A browser that has not closed after this long is probably asking the person something.
@@ -106,6 +106,8 @@ struct Entry {
     network: Option<Watch>,
     /// For agents, when it was opened for them.
     pages: Option<Arc<Pages>>,
+    /// Keeps the screen of a phone in every tab. Agents have nothing to do with it.
+    dresser: Option<Arc<Pages>>,
 }
 
 impl Entry {
@@ -116,6 +118,7 @@ impl Entry {
             record: None,
             network: None,
             pages: None,
+            dresser: None,
         }
     }
 }
@@ -331,7 +334,9 @@ impl SessionsService {
             // They end with their channel, and a file with the program that writes it.
             let entries = self.entries();
             let is_ours = |entry: &Entry| {
-                entry.pages.is_some() || matches!(entry.state, SessionState::Moving { .. })
+                entry.pages.is_some()
+                    || entry.dresser.is_some()
+                    || matches!(entry.state, SessionState::Moving { .. })
             };
             let ours = entries.iter().filter(|(_, entry)| is_ours(entry));
             closed.extend(ours.map(|(id, _)| *id));
@@ -425,7 +430,7 @@ impl SessionsService {
         let limits = self.inner.parts.settings.view().await.file.limits;
         let slots = || async { Semaphore::new(limits.parallel_launches as usize) };
         let slots = self.inner.slots.get_or_init(slots).await;
-        let (browser, entrance, place, pages) = {
+        let (browser, entrance, place, pages, hands) = {
             let _slot = tokio::select! {
                 slot = slots.acquire() => slot,
                 () = wishes.close.cancelled() => return Ok(()),
@@ -461,13 +466,18 @@ impl SessionsService {
             };
             let language = language(&start.identity.machine);
             let prepared = parts.prepare(start, parts.folders.path(id), &entrance, hands);
-            let (spec, patience) = prepared.await?;
+            let Prepared {
+                spec,
+                patience,
+                has_channel,
+                phone,
+            } = prepared.await?;
             parts.seals.touched(id);
-            let started = match hands {
-                Hands::Person => spawn(spec, true).await.map(|child| (child, None)),
-                _ => spawn_with_channel(spec)
-                    .await
-                    .map(|(child, channel)| (child, Some(channel))),
+            let started = if has_channel {
+                let started = spawn_with_channel(spec).await;
+                started.map(|(child, channel)| (child, Some(channel)))
+            } else {
+                spawn(spec, true).await.map(|child| (child, None))
             };
             let (child, channel) = started.map_err(|e| start_problem(id, &e))?;
             let (browser, refused) = Browser::started(child);
@@ -478,14 +488,23 @@ impl SessionsService {
                     return opens.await.map(|is_open| is_open.then_some(None));
                 };
                 // It may open its window only after it has been spoken to.
-                let speaks = tokio::spawn(Pages::connect(channel, language));
+                let (view, first_pages) = phone.unzip();
+                let speaks = tokio::spawn(Pages::connect(channel, language, view));
                 let opened = opens.await;
                 if !matches!(opened, Ok(true)) {
                     speaks.abort();
                     return opened.map(|_| None);
                 }
                 match speaks.await {
-                    Ok(Ok(pages)) => Ok(Some(Some(Arc::new(pages)))),
+                    Ok(Ok(pages)) => {
+                        let pages = Arc::new(pages);
+                        if let Some(addresses) = first_pages {
+                            let opens = Arc::clone(&pages);
+                            // A slow site must not keep the profile "opening".
+                            tokio::spawn(async move { opens.begin_with(&addresses).await });
+                        }
+                        Ok(Some(Some(pages)))
+                    }
                     silent => {
                         tracing::warn!(profile = %id, ?silent, "a browser does not listen");
                         Err(LaunchProblem::Silent)
@@ -493,7 +512,7 @@ impl SessionsService {
                 }
             };
             match opens.await {
-                Ok(Some(pages)) => (browser, entrance, place, pages),
+                Ok(Some(pages)) => (browser, entrance, place, pages, hands),
                 // Without a window there is nothing a person could lose.
                 other => {
                     browser.end();
@@ -504,7 +523,11 @@ impl SessionsService {
         };
         let since = self.inner.parts.clock.now_ms();
         if let Some(entry) = self.entries().get_mut(&id) {
-            entry.pages = pages;
+            if hands.has_channel() {
+                entry.pages = pages;
+            } else {
+                entry.dresser = pages;
+            }
             entry.state = SessionState::Running { since };
             entry.record = Some(SessionRecord {
                 profile_id: id,
@@ -540,14 +563,15 @@ impl SessionsService {
         let entrance = entrance.await?;
         let language = language(&ready.identity.machine);
         let prepared = parts.prepare(ready, folder, &entrance, Hands::Ours);
-        let (spec, _) = prepared.await?;
+        let Prepared { spec, phone, .. } = prepared.await?;
+        let view = phone.map(|(view, _)| view);
         let started = spawn_with_channel(spec).await;
         let (child, channel) = started.map_err(|error| start_problem(id, &error))?;
         let (browser, refused) = Browser::started(child);
         entrance.hold(browser.identity());
         let work = async {
             // Nobody looks at how its mouse moves.
-            let driver = Driver::connect(channel, language, [0; 32], SPEAKS_IN).await?;
+            let driver = Driver::connect(channel, language, view, [0; 32], SPEAKS_IN).await?;
             work(driver).await
         };
         let done = tokio::select! {
@@ -682,6 +706,7 @@ impl SessionsService {
                         entry.record = None;
                         entry.network = None;
                         entry.pages = None;
+                        entry.dresser = None;
                     }
                 }
             }

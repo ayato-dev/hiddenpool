@@ -254,6 +254,11 @@ impl ProfileMenu<'_> {
             vec![
                 self.work(button.label, button.icon, Work::Press(button.press)),
                 self.work("profiles.open", Icon::Gear, Work::Open),
+                self.work(
+                    "profiles.fingerprint.title",
+                    Icon::Fingerprint,
+                    Work::Fingerprint,
+                ),
                 self.work("profiles.rename", Icon::Pencil, Work::Rename),
                 self.work("profiles.copy", Icon::Copy, Work::Copy(card.engine.clone())),
             ]

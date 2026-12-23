@@ -41,7 +41,20 @@
   }));
   const location = within(2000, (async () =>
     (await navigator.permissions.query({ name: 'geolocation' })).state)());
+  const gpu = within(3000, (async () => {
+    const context = document.createElement('canvas').getContext('webgl');
+    const words = context.getExtension('WEBGL_debug_renderer_info');
+    return context.getParameter(words ? words.UNMASKED_RENDERER_WEBGL : context.RENDERER);
+  })());
   return {
+    gpu: await gpu,
+    touch: {
+      points: navigator.maxTouchPoints,
+      events: 'ontouchstart' in window,
+      // The page itself is wider on a phone unless it says that it is made for one.
+      width: outerWidth,
+      upright: matchMedia('(orientation: portrait)').matches,
+    },
     page: facts(window),
     frame: facts(frame.contentWindow),
     worker: await worker,

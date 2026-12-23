@@ -91,7 +91,7 @@ impl Shell {
         shell
     }
 
-    #[cfg(all(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn profiles(&self) -> &Entity<ProfilesScreen> {
         &self.profiles
     }

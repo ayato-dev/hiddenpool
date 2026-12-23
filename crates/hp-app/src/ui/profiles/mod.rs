@@ -1,8 +1,8 @@
 //! The section "Profiles" (07 §3).
 
-mod checkup;
 mod create;
 mod details;
+mod device;
 pub mod entries;
 mod fingerprint;
 pub mod gate;
@@ -20,10 +20,13 @@ mod tests;
 mod view;
 
 use gpui_kit::{App, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, px};
+use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Shape};
 use hp_domain::text::TextProblem;
 use hp_ui::theme::Labels;
-use hp_ui::{Figure, Logo, LogoPicture, Picture, metrics, tokens};
+use hp_ui::{
+    Figure, Glyph, Logo, LogoPicture, Picture, TextRole, TextStyled as _, metrics, tokens,
+};
 
 use super::core_link::send;
 use super::section::Section;
@@ -45,6 +48,15 @@ pub fn pretend_picture(window: &mut gpui_kit::Window, cx: &mut App) {
         color: LabelColor::Orange,
     };
     picture::open("mail".into(), Some(present), |_, _, _| {}, window, cx);
+}
+
+/// The window for a fingerprint from elsewhere, with one in it.
+#[cfg(feature = "test-support")]
+pub fn pretend_paste(window: &mut gpui_kit::Window, cx: &mut App) {
+    let id = entries::lists(cx).profiles.first().map(|card| card.id);
+    if let Some(id) = id {
+        fingerprint::pretend_paste(id, window, cx);
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -105,6 +117,33 @@ pub fn engine_logo(engine: &EngineId) -> Option<Logo> {
     } else {
         None
     }
+}
+
+/// The browser and, under it, the device it passes for.
+pub fn browser_of(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
+    let kind = card.device;
+    let device = (kind != DeviceKind::This).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .text_role(TextRole::Small)
+            .text_color(tokens(cx).text.tertiary)
+            .child(Glyph::new(device::icon(kind), px(14.)))
+            .child(div().truncate().child(device::name(kind, cx)))
+    });
+    div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(px(10.))
+        .children(engine_logo(&card.engine).map(|logo| LogoPicture::new(logo, metrics::LOGO)))
+        .child(
+            div()
+                .min_w_0()
+                .child(div().truncate().child(engine_name(&card.engine)))
+                .children(device),
+        )
 }
 
 /// The logo and the name of the browser, side by side.

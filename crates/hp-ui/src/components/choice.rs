@@ -21,6 +21,7 @@ pub struct Choice {
     label: SharedString,
     note: Option<SharedString>,
     picture: Option<AnyElement>,
+    small: bool,
     chosen: bool,
     on_choose: Callback,
 }
@@ -35,6 +36,7 @@ impl Choice {
             label: label.into(),
             note: None,
             picture: None,
+            small: false,
             chosen,
             on_choose: Rc::new(on_choose),
         }
@@ -44,6 +46,13 @@ impl Choice {
     #[must_use]
     pub fn picture(mut self, picture: impl IntoElement) -> Self {
         self.picture = Some(picture.into_any_element());
+        self
+    }
+
+    /// A card for a row of many, with its words in the middle.
+    #[must_use]
+    pub fn small(mut self) -> Self {
+        self.small = true;
         self
     }
 
@@ -106,8 +115,13 @@ impl Choice {
             Some(picture) => radio
                 .min_w_0()
                 .flex_col()
-                .gap(px(12.))
-                .p(px(16.))
+                .map(|this| {
+                    if self.small {
+                        this.items_center().gap(px(8.)).px(px(6.)).py(px(14.))
+                    } else {
+                        this.gap(px(12.)).p(px(16.))
+                    }
+                })
                 .child(picture)
                 .child(div().child(words).children(self.note.map(|note| {
                     div()

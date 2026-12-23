@@ -9,6 +9,8 @@ The first version.
 
 - Profiles with fingerprints of their own in two browsers: AliasMode (Chromium) and Camoucat
   (Firefox). Pictures, groups, stages, tags, notes, a search and a bin.
+- A profile shows sites this computer, another one with Windows, a Mac, Linux or a phone with
+  Android. Its values can be changed, pasted from other programs, or drawn anew at every start.
 - Proxies: HTTP, HTTPS, SOCKS4, SOCKS5 and Shadowsocks, one after another if need be. VPN:
   WireGuard, AmneziaWG, VLESS, VMess, Trojan and Hysteria 2, from links, files and subscriptions.
   Tor.

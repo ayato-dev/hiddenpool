@@ -58,7 +58,8 @@ fn seen(args: &[String], lies: bool) -> Value {
     let number = |name: &str| value(name).and_then(|value| value.parse::<u16>().ok());
     let languages: Vec<_> = value("locale").unwrap_or("en").split(',').collect();
     let page = json!({
-        "agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/159.0.0.0 Safari/537.36",
+        "agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
+                  Chrome/159.0.0.0 Safari/537.36",
         "platform": "Win32",
         "cores": number("hardware-concurrency").unwrap_or(8),
         "memory": number("device-memory").unwrap_or(8),

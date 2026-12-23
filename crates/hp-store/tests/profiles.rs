@@ -7,7 +7,8 @@ use hp_domain::command::profiles::{
     GroupUpdate, ProfileBulkUpdate, ProfileCreate, ProfilePatch, ProfileUpdate, StageUpdate,
 };
 use hp_domain::identity::{
-    Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, WebRtc,
+    Device, DeviceKind, Geo, Geolocation, Gpu, Identity, IdentitySeed, Machine, Os, OsFamily,
+    ReplaceReason, WebRtc,
 };
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, Note, Picture, ProfileCard, ProfileKind, ProfileName, Shape,
@@ -31,6 +32,7 @@ fn request(name: &str, count: u32) -> ProfileCreate {
         count,
         engine: EngineId::ALIASMODE,
         engine_version: None,
+        device: DeviceKind::This,
         group_id: None,
         stage_id: None,
         pinned: false,
@@ -75,6 +77,9 @@ fn identity(time_zone: &str) -> Identity {
             cores: 8,
             fonts: vec!["Arial".to_owned()],
         },
+        device: None,
+        user_agent: None,
+        noise: false,
     }
 }
 
@@ -548,6 +553,35 @@ async fn an_identity_comes_back_only_to_its_own_profile() {
         "{failed:?}"
     );
     assert_eq!(identities.get(cards[0].id).await.unwrap().0, present);
+}
+
+#[tokio::test]
+async fn a_card_tells_which_device_its_fingerprint_shows() {
+    let (_dir, store) = new_store().await;
+    let id = create(&store, request("Shop", 1)).await[0].id;
+    let device = async || store.profiles().get(id).await.unwrap().device;
+    assert_eq!(device().await, DeviceKind::This);
+    let phone = Identity {
+        device: Some(Device {
+            kind: DeviceKind::Android,
+            model: "Pixel 8".to_owned(),
+            gpu: Gpu {
+                vendor: "ARM".to_owned(),
+                renderer: "Mali-G715".to_owned(),
+            },
+            density: 26_250,
+            battery: Some(50),
+            cameras: 2,
+            microphones: 1,
+        }),
+        ..identity("UTC")
+    };
+    let identities = store.identities();
+    identities.regenerate(vec![(id, phone)]).await.unwrap();
+    assert_eq!(device().await, DeviceKind::Android);
+    let (_, history) = identities.get(id).await.unwrap();
+    identities.restore(id, history[0].id).await.unwrap();
+    assert_eq!(device().await, DeviceKind::This);
 }
 
 #[tokio::test]

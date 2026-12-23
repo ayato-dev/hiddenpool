@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::extension::Family;
-use hp_domain::identity::{Identity, Monitor, ReplaceReason, ScreenSize};
+use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason, ScreenSize};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
 use hp_domain::route::{DatagramCheck, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
@@ -190,8 +190,9 @@ impl Parts {
         wishes: &Wishes,
     ) -> Result<(Identity, Option<ScreenSize>), LaunchProblem> {
         let id = card.id;
-        if card.kind == ProfileKind::Disposable && wishes.purpose.is_seen() {
-            // Each start begins from nothing, as another computer.
+        let is_new_each_time = card.has_new_fingerprint_each_time();
+        if is_new_each_time && wishes.purpose.is_seen() {
+            // Each start is another device, and a disposable profile begins from nothing too.
             let renewed = self.profiles.regenerate(vec![id]).await;
             renewed.map_err(internal(id))?;
         }
@@ -315,7 +316,7 @@ impl Parts {
         folder: PathBuf,
         entrance: &Entrance,
         hands: Hands,
-    ) -> Result<(SpawnSpec, Duration), LaunchProblem> {
+    ) -> Result<Prepared, LaunchProblem> {
         let id = ready.card.id;
         let place = ready.surroundings.place.as_ref();
         let point = place.and_then(|place| place.point);
@@ -337,6 +338,7 @@ impl Parts {
             let nothing = LaunchOptions::default();
             let launch = Launch {
                 executable: &ready.program.executable,
+                version: &ready.program.browser_version,
                 folder: &folder,
                 identity: &ready.identity,
                 options: if hands == Hands::Ours {
@@ -354,13 +356,28 @@ impl Parts {
             if card.seal.is_some() {
                 keep_inside(&mut spec, &folder)?;
             }
-            Ok::<_, std::io::Error>((spec, launch.patience()))
+            Ok::<_, std::io::Error>(Prepared {
+                spec,
+                patience: launch.patience(),
+                has_channel: launch.has_channel(),
+                phone: launch.phone().map(|view| (view, launch.pages_of_phone())),
+            })
         });
         prepared.await.map_err(internal(id))?.map_err(|error| {
             tracing::error!(profile = %id, %error, "cannot write the files of a profile");
             LaunchProblem::Disk
         })
     }
+}
+
+/// A browser that can be started.
+pub(super) struct Prepared {
+    pub spec: SpawnSpec,
+    /// How long its window may take.
+    pub patience: Duration,
+    pub has_channel: bool,
+    /// It passes for a phone: how its pages lie, and what to open in them.
+    pub phone: Option<(PhoneView, Vec<String>)>,
 }
 
 /// What the browser throws down while it runs goes away with the rest of its open data.

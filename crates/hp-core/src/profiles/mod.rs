@@ -6,12 +6,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use hp_domain::command::fingerprints::{FingerprintOutput, FingerprintRestore, FingerprintUpdate};
+use hp_domain::command::fingerprints::{
+    FingerprintOutput, FingerprintRead, FingerprintReadOutput, FingerprintRestore,
+    FingerprintUpdate,
+};
 use hp_domain::command::profiles::{
     Changed, DataSize, MAX_CREATED, ProfileClone, ProfileCreate, ProfileList, ProfileListOutput,
     ProfileUpdate, ProfilesOutput, Purged,
 };
-use hp_domain::identity::{Computer, Geo, Identity, IdentitySeed, ReplaceReason};
+use hp_domain::identity::{
+    Computer, DeviceKind, EditProblem, Geo, Identity, IdentitySeed, ReplaceReason, user_agent,
+};
 use hp_domain::profile::{
     EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup,
 };
@@ -144,11 +149,14 @@ impl ProfilesService {
             None => self.recommended(&request.engine)?,
         };
         let generate = self.generator().await?;
-        let engine = request.engine.clone();
+        let (engine, device) = (request.engine.clone(), request.device);
+        if !device.fits(&engine) {
+            return Err(EditProblem::Device.into());
+        }
         let profiles = self
             .store
             .profiles()
-            .create(request, version, move || generate(&engine))
+            .create(request, version, move || generate(&engine, device))
             .await?;
         Ok(ProfilesOutput { profiles })
     }
@@ -168,7 +176,13 @@ impl ProfilesService {
             kind,
         } = request;
         let source = self.store.profiles().get(profile_id).await?;
-        let identity = self.generator().await?(engine.as_ref().unwrap_or(&source.engine));
+        // Another device of the same kind: two profiles with one fingerprint are easily linked.
+        let (old, _) = self.store.identities().get(profile_id).await?;
+        let its = engine.as_ref().unwrap_or(&source.engine);
+        let device = Some(old.kind()).filter(|device| device.fits(its));
+        let device = device.unwrap_or_default();
+        let mut identity = self.generator().await?(its, device);
+        identity.noise = old.noise && *its == EngineId::ALIASMODE;
         let engine = engine
             .map(|engine| Ok::<_, CoreError>((self.recommended(&engine)?, engine)))
             .transpose()?;
@@ -177,6 +191,7 @@ impl ProfilesService {
             .profiles()
             .duplicate(profile_id, identity, move |card| {
                 card.name = name;
+                card.device = device;
                 if let Some(kind) = kind {
                     card.kind = kind;
                 }
@@ -198,18 +213,23 @@ impl ProfilesService {
         Ok(computer.language.zip(computer.time_zone))
     }
 
-    async fn generator(&self) -> Result<impl Fn(&EngineId) -> Identity + Send + use<>, CoreError> {
+    async fn generator(
+        &self,
+    ) -> Result<impl Fn(&EngineId, DeviceKind) -> Identity + Send + use<>, CoreError> {
         let computer = tokio::task::spawn_blocking(self.computer).await?;
         let now = self.clock.now_ms();
-        Ok(move |engine: &EngineId| {
-            hp_fingerprint::generate(engine, &computer, IdentitySeed::random(), now)
+        Ok(move |engine: &EngineId, kind: DeviceKind| {
+            hp_fingerprint::generate(engine, kind, &computer, IdentitySeed::random(), now)
         })
     }
 
     pub async fn fingerprint(&self, id: ProfileId) -> Result<FingerprintOutput, CoreError> {
         let (identity, history) = self.store.identities().get(id).await?;
         let computer = self.read_computer().await?;
+        let card = self.store.profiles().get(id).await?;
+        let own = identity.user_agent.as_deref();
         Ok(FingerprintOutput {
+            user_agent: user_agent(own, &identity.os, &card.engine, &card.engine_version),
             checked: self.store.identities().last_check(id).await?,
             checking: None,
             choices: hp_fingerprint::choices(&identity, &computer),
@@ -238,15 +258,29 @@ impl ProfilesService {
         self.fingerprint(profile_id).await
     }
 
+    /// What a text brought from elsewhere would change.
+    pub async fn read_fingerprint(
+        &self,
+        request: FingerprintRead,
+    ) -> Result<FingerprintReadOutput, CoreError> {
+        let (identity, _) = self.store.identities().get(request.profile_id).await?;
+        let computer = self.read_computer().await?;
+        let (edit, left_out) = hp_fingerprint::read(&request.text, &identity, &computer)?;
+        Ok(FingerprintReadOutput { edit, left_out })
+    }
+
     pub async fn regenerate(&self, ids: Vec<ProfileId>) -> Result<Changed, CoreError> {
         let generate = self.generator().await?;
         let mut identities = Vec::with_capacity(ids.len());
         for id in ids {
-            let engine = self.store.profiles().get(id).await?.engine;
+            let card = self.store.profiles().get(id).await?;
             let (old, _) = self.store.identities().get(id).await?;
-            let mut new = generate(&engine);
-            // Another computer in the same place, and what the person has said stays.
+            let mut new = generate(&card.engine, old.kind());
+            // Another device in the same place, and what the person has said stays.
             new.webrtc = old.webrtc;
+            // With the pictures of this computer all of its new devices would look the same.
+            let can = card.engine == EngineId::ALIASMODE;
+            new.noise = can && (old.noise || card.has_new_fingerprint_each_time());
             new.has_own_place = old.has_own_place;
             if let Some(geo) = old.geo
                 && let Some(main) = geo.languages.first()

@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::{CommandMeta, Request};
 use crate::extension::Chosen;
 use crate::id::{GroupId, ProfileId, RouteId, StageId};
+use crate::identity::DeviceKind;
 use crate::profile::{
     EngineId, Group, GroupName, LabelColor, LaunchMode, LaunchOptions, Note, Picture, ProfileCard,
     ProfileKind, ProfileName, Stage, StageName, Tag,
@@ -74,6 +75,10 @@ pub struct ProfileCreate {
     /// Without it: the recommended version.
     #[serde(default)]
     pub engine_version: Option<String>,
+    /// Which device sites see: `this` computer, another one with `windows`, a `mac`, `linux`, or
+    /// a phone with `android` (only `aliasmode`).
+    #[serde(default)]
+    pub device: DeviceKind,
     #[serde(default)]
     pub group_id: Option<GroupId>,
     /// Missing: the first stage of the list; `null`: no stage.

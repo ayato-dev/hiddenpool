@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use hp_domain::ProfileId;
 use hp_domain::command::transfer::{FileContents, FileProfile};
-use hp_domain::identity::{ComputerChange, ScreenSize};
+use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
 use hp_domain::profile::ProfileCard;
 use hp_domain::session::LaunchProblem;
 use hp_domain::settings::{Language, Theme};
@@ -37,6 +37,8 @@ pub enum Scene {
     ExtensionsEmpty,
     ProfileDetails,
     Fingerprint,
+    FingerprintPhone,
+    FingerprintPaste,
     FingerprintChecked,
     ProfilesOpen,
     ProfilesDense,
@@ -109,6 +111,8 @@ impl Scene {
             Self::ExtensionsEmpty,
             Self::ProfileDetails,
             Self::Fingerprint,
+            Self::FingerprintPhone,
+            Self::FingerprintPaste,
             Self::FingerprintChecked,
             Self::ProfilesOpen,
             Self::ProfilesDense,
@@ -353,14 +357,10 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::ProfileDetails | Scene::ProxyDetails => {
             press(&["home", "down", "enter"], window, cx);
         }
-        Scene::Fingerprint => {
-            set_fingerprint_open(true, cx);
-            press(&["home", "down", "enter"], window, cx);
-        }
-        Scene::FingerprintChecked => {
-            set_fingerprint_open(true, cx);
-            press(&["home", "down", "down", "enter"], window, cx);
-        }
+        Scene::Fingerprint => show_fingerprint(DeviceKind::This, window, cx),
+        Scene::FingerprintPhone => show_fingerprint(DeviceKind::Android, window, cx),
+        Scene::FingerprintChecked => show_fingerprint(DeviceKind::Windows, window, cx),
+        Scene::FingerprintPaste => super::profiles::pretend_paste(window, cx),
         Scene::ComputerQuestion => {
             let size = |width, height| ScreenSize { width, height };
             let changes = vec![
@@ -433,6 +433,16 @@ fn on_proxies(
     if let Ok(shell) = shell {
         let screen = shell.read(cx).proxies().clone();
         screen.update(cx, |screen, cx| act(screen, window, cx));
+    }
+}
+
+fn show_fingerprint(device: DeviceKind, window: &mut Window, cx: &mut App) {
+    let shell = Root::read(window, cx).view().clone().downcast::<Shell>();
+    if let Ok(shell) = shell {
+        let screen = shell.read(cx).profiles().clone();
+        screen.update(cx, |screen, cx| {
+            screen.pretend_fingerprint(device, window, cx)
+        });
     }
 }
 
@@ -579,23 +589,12 @@ pub fn clear(cx: &mut App) {
     let updates = Ui::global(cx).updates.clone();
     updates.update(cx, super::updates::UpdatesStore::refresh);
     set_notes(StartupNotes::default(), cx);
-    set_fingerprint_open(false, cx);
     set_dense(false, cx);
     window::with_window(cx, |window, cx| {
         press(&["escape", "escape", "escape"], window, cx);
         window.close_all_dialogs(cx);
         window.clear_notifications(cx);
     });
-}
-
-fn set_fingerprint_open(open: bool, cx: &mut App) {
-    Ui::global(cx)
-        .fingerprint_open
-        .clone()
-        .update(cx, |shown, cx| {
-            *shown = open;
-            cx.notify();
-        });
 }
 
 fn set_dense(dense: bool, cx: &mut App) {

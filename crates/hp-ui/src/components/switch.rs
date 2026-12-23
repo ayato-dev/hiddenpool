@@ -2,8 +2,8 @@
 
 use gpui_kit::base::Switch as BaseSwitch;
 use gpui_kit::{
-    App, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
-    div, px,
+    App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, Styled as _, Window, div, px,
 };
 
 use super::feedback::{focus_of, focus_ring};
@@ -55,6 +55,7 @@ impl RenderOnce for Switch {
         let radius = px(SLIDER / 2. + SPACE);
         let ring = focus_ring(&focus, radius + px(4.), window, cx).map(|ring| ring.inset(px(-4.)));
         let on_change = self.on_change;
+        let selector = self.id.to_string();
         BaseSwitch::new(self.id)
             .checked(on)
             .accessibility_label(self.name)
@@ -68,6 +69,8 @@ impl RenderOnce for Switch {
             .bg(track)
             .child(
                 div()
+                    // How a test finds what to press; nothing outside the tests.
+                    .debug_selector(move || selector)
                     .absolute()
                     .top(px(SPACE))
                     .left(px(SPACE + at))

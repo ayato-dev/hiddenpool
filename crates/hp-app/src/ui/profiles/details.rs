@@ -19,6 +19,7 @@ use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::dot;
 use hp_ui::components::fold::Fold;
 use hp_ui::components::form::{FieldButton, FormRow, Problem, TextArea, TextField};
+use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, tokens};
 
@@ -26,7 +27,7 @@ use super::entries::is;
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
-use super::{browser, entries, explain_text, gate, label_color, password, picture};
+use super::{browser, device, entries, explain_text, gate, label_color, password, picture};
 use crate::ui::agents::asks;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
@@ -40,8 +41,16 @@ enum Field {
     Note,
 }
 
+/// The pages of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Main,
+    Fingerprint,
+}
+
 pub struct Details {
     id: ProfileId,
+    page: Page,
     store: Entity<ProfilesStore>,
     name: Entity<InputState>,
     tags: Entity<InputState>,
@@ -95,12 +104,13 @@ impl Details {
         ];
         let mut details = Self {
             id,
+            page: Page::Main,
             store,
             name,
             tags,
             note,
             fingerprint: cx.new(|cx| Fingerprint::new(id, cx)),
-            more: *Ui::global(cx).fingerprint_open.read(cx),
+            more: false,
             menu,
             close,
             problem: None,
@@ -118,6 +128,11 @@ impl Details {
     pub fn name(&self, cx: &App) -> SharedString {
         self.card(cx)
             .map_or_else(SharedString::default, |card| card.name.to_string().into())
+    }
+
+    pub fn turn_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        cx.notify();
     }
 
     pub fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,6 +395,46 @@ impl Details {
         })
     }
 
+    /// The device sites see. A press opens everything about it.
+    fn fingerprint_field(
+        &self,
+        card: &ProfileCard,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let shown = self.fingerprint.read(cx).summary(card, cx);
+        let sign = Glyph::new(device::icon(card.device), metrics::ICON);
+        FieldButton::new("profile-fingerprint", shown, move |_, cx| {
+            this.update(cx, |this, cx| this.turn_to(Page::Fingerprint, cx));
+        })
+        .picture(Some(sign.into_any_element()))
+    }
+
+    /// The heading of the page about the fingerprint, with the way back.
+    fn head_of_fingerprint(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let back = i18n::text("card.back", cx);
+        let back = IconButton::new("fingerprint-return", Icon::Back, back, move |_, cx| {
+            this.update(cx, |this, cx| this.turn_to(Page::Main, cx));
+        });
+        let name = self.name(cx);
+        let title = i18n::text("profiles.fingerprint.title", cx);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(back.small())
+            .child(
+                div().flex_1().min_w_0().child(card::title(title)).child(
+                    div()
+                        .truncate()
+                        .text_role(TextRole::Small)
+                        .text_color(tokens(cx).text.tertiary)
+                        .child(name),
+                ),
+            )
+    }
+
     /// The extensions of the profile. A press opens the list to tick them.
     fn extensions_field(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
         let id = card.id;
@@ -582,6 +637,7 @@ impl Details {
         };
         let stage = self.stage_field(card, cx).into_any_element();
         let group = self.group_field(card, cx).into_any_element();
+        let fingerprint = self.fingerprint_field(card, cx).into_any_element();
         let tags = text("profiles.tags", cx);
         let browser = div().px(px(14.)).child(browser(&card.engine));
         vec![
@@ -591,6 +647,7 @@ impl Details {
                 Self::proxy_field(card, cx).into_any_element(),
                 cx,
             ),
+            row("profiles.fingerprint.title", fingerprint, cx),
             row("profiles.group", group, cx),
             row("profiles.stage", stage, cx),
             FormRow::new(tags.clone())
@@ -619,7 +676,6 @@ impl Details {
             .children(Self::lets_in(card, cx))
             .children(self.traffic(cx))
             .child(created)
-            .child(self.fingerprint.clone())
     }
 
     fn password_row(card: &ProfileCard, cx: &App) -> Option<FormRow> {
@@ -635,6 +691,17 @@ impl Render for Details {
         let Some(card) = self.card(cx).cloned() else {
             return div().into_any_element();
         };
+        if self.page == Page::Fingerprint && !card.is_locked() {
+            let head = card::head(self.head_of_fingerprint(cx), self.close.clone(), cx);
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(head)
+                .child(self.fingerprint.clone())
+                .into_any_element();
+        }
         let session = self.store.read(cx).lists().session(self.id).cloned();
         let network = self.store.read(cx).lists().network(self.id).cloned();
         let trouble = opening::trouble(session.as_ref(), network.as_ref(), cx);

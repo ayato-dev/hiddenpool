@@ -10,7 +10,8 @@ use hp_domain::command::fingerprints::{
     Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
 };
 use hp_domain::command::profiles::{GroupCreate, ProfileTrash, StageCreate};
-use hp_domain::profile::{GroupName, LabelColor, Shape, StageName};
+use hp_domain::identity::DeviceKind;
+use hp_domain::profile::{EngineId, GroupName, LabelColor, Shape, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 
@@ -88,7 +89,9 @@ fn a_list_inside_a_menu_is_walked_with_the_keys(cx: &mut TestAppContext) {
     page.press("enter");
     page.click("profile-more");
     // The pointer may be on any of the lines by now.
-    let to_groups = ["home", "down", "down", "down", "down", "down", "down"];
+    let to_groups = [
+        "home", "down", "down", "down", "down", "down", "down", "down",
+    ];
     for key in to_groups.into_iter().chain(["right", "left"]) {
         page.key(key);
     }
@@ -359,16 +362,11 @@ fn a_check_of_the_fingerprint_that_cannot_run_tells_why(cx: &mut TestAppContext)
     let mut page = Page::new(cx);
     page.create("Shop", 1);
     let id = page.lists().profiles[0].id;
-    page.window.update(|_, cx| {
-        Ui::global(cx)
-            .fingerprint_open
-            .clone()
-            .update(cx, |open, _| *open = true);
-    });
     // High enough for the whole window of the profile.
     page.window.simulate_resize(size(px(1280.), px(1600.)));
     page.press("home");
     page.press("enter");
+    page.click("profile-fingerprint");
     page.click("fingerprint-check");
     let shown = loop {
         page.settle();
@@ -381,7 +379,7 @@ fn a_check_of_the_fingerprint_that_cannot_run_tells_why(cx: &mut TestAppContext)
     let problem = LaunchProblem::NotInstalled;
     assert_eq!(shown.checking, Some(Checking::Failed { problem }));
     page.window.update(|_, cx| {
-        let parts = super::checkup::checkup(id, &shown, cx);
+        let parts = super::fingerprint::checkup(id, &shown, cx);
         assert_eq!(parts.len(), 2, "the button and the reason");
     });
 }
@@ -394,20 +392,88 @@ fn a_place_of_the_person_can_be_given_back(cx: &mut TestAppContext) {
     let edit = serde_json::json!({ "profile_id": id, "time_zone": "Asia/Tokyo" });
     let edit: FingerprintUpdate = serde_json::from_value(edit).unwrap();
     assert!(page.ask(edit).identity.has_own_place);
-    page.window.update(|_, cx| {
-        Ui::global(cx)
-            .fingerprint_open
-            .clone()
-            .update(cx, |open, _| *open = true);
-    });
     page.press("home");
     page.press("enter");
     // Tall enough for the whole panel.
     page.window
         .simulate_resize(gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(1600.)));
     page.settle();
+    page.click("profile-fingerprint");
     page.click("fingerprint-follow");
     let shown = page.ask(FingerprintGet { profile_id: id });
     assert!(!shown.identity.has_own_place);
     assert_eq!(shown.history.len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_new_profile_passes_for_the_device_that_was_pressed(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.window.simulate_resize(size(px(1280.), px(1200.)));
+    page.press("ctrl-n");
+    // The last of five: a phone.
+    page.click("new-device-4");
+    page.click("create");
+    assert_eq!(page.lists().profiles[0].device, DeviceKind::Android);
+
+    // Firefox has no phones, and what was chosen before must not stay by mistake.
+    page.press("escape");
+    page.press("ctrl-n");
+    page.click("new-engine-1");
+    assert!(page.window.debug_bounds("new-device-4").is_none());
+    page.click("create");
+    let lists = page.lists();
+    let fox = lists.profiles.iter();
+    let mut fox = fox.filter(|card| card.engine == EngineId::CAMOUCAT);
+    assert_eq!(fox.next().unwrap().device, DeviceKind::This);
+}
+
+#[gpui_kit::test]
+fn the_page_of_the_fingerprint_changes_the_device_and_the_habit(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let id = page.lists().profiles[0].id;
+    page.window.simulate_resize(size(px(1280.), px(1800.)));
+    page.press("home");
+    page.press("enter");
+    page.click("profile-fingerprint");
+    page.click("fingerprint-device-2");
+    let card = |page: &mut Page| page.lists().profiles[0].clone();
+    assert_eq!(card(&mut page).device, DeviceKind::Mac);
+    let shown = page.ask(FingerprintGet { profile_id: id });
+    assert!(shown.user_agent.contains("Macintosh"));
+    assert_eq!(shown.history.len(), 1);
+
+    page.click("fingerprint-fresh");
+    assert!(card(&mut page).launch.new_fingerprint);
+    // Its values will not live to the next start, so there is nothing to change them with.
+    assert!(page.window.debug_bounds("fingerprint-gpu").is_none());
+    page.click("fingerprint-fresh");
+    assert!(!card(&mut page).launch.new_fingerprint);
+    assert!(page.window.debug_bounds("fingerprint-gpu").is_some());
+
+    page.click("fingerprint-return");
+    assert!(page.window.debug_bounds("profile-press").is_some());
+}
+
+#[gpui_kit::test]
+fn a_pasted_user_agent_becomes_the_device(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.window.simulate_resize(size(px(1280.), px(1800.)));
+    page.press("home");
+    page.press("enter");
+    page.click("profile-fingerprint");
+    page.click("fingerprint-paste");
+    page.write("Mozilla/5.0 (Linux; Android 10; K) Chrome/150.0.0.0 Mobile Safari/537.36");
+    page.settle();
+    page.click("typed-save");
+    assert!(!page.has_dialog());
+    assert_eq!(page.lists().profiles[0].device, DeviceKind::Android);
+
+    // Nothing is understood, so nothing can be applied.
+    page.click("fingerprint-paste");
+    page.write("hello");
+    page.settle();
+    page.click("typed-save");
+    assert!(page.has_dialog());
 }

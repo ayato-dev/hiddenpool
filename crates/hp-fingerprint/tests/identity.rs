@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hp_domain::identity::{
-    Computer, Identity, IdentitySeed, Machine, Monitor, Os, OsFamily, ScreenSize,
+    Computer, DeviceKind, Identity, IdentityEdit, IdentitySeed, Machine, Monitor, Os, OsFamily,
+    ScreenSize, device_of_agent, user_agent,
 };
 use hp_domain::profile::EngineId;
-use hp_fingerprint::{Draw, generate, languages, stock_fonts};
+use hp_fingerprint::{Draw, choices, edited, generate, languages, outgrown, stock_fonts};
 
 /// What the seed 07…07 draws for its hardware, worked out by a separate implementation of
 /// SHA-256 and `ChaCha20`.
@@ -56,8 +57,8 @@ fn a_seed_means_the_same_forever() {
     assert_eq!(drawn, GOLDEN);
     let camoucat = EngineId::CAMOUCAT;
     assert_eq!(
-        generate(&camoucat, &computer(), seed(7), 5),
-        generate(&camoucat, &computer(), seed(7), 5)
+        generate(&camoucat, DeviceKind::This, &computer(), seed(7), 5),
+        generate(&camoucat, DeviceKind::This, &computer(), seed(7), 5)
     );
 }
 
@@ -85,21 +86,41 @@ fn a_profile_never_has_more_cores_than_the_computer() {
             ..computer()
         };
         for number in 0..40 {
-            let identity = generate(&EngineId::CAMOUCAT, &computer, seed(number), 0);
+            let identity = generate(
+                &EngineId::CAMOUCAT,
+                DeviceKind::This,
+                &computer,
+                seed(number),
+                0,
+            );
             let cores = cores_of(&identity).unwrap();
             assert!(cores <= real && cores > 0, "{cores} of {real}");
         }
     }
     // Different profiles look different.
     let different: BTreeSet<_> = (0..40)
-        .map(|number| cores_of(&generate(&EngineId::CAMOUCAT, &computer(), seed(number), 0)))
+        .map(|number| {
+            cores_of(&generate(
+                &EngineId::CAMOUCAT,
+                DeviceKind::This,
+                &computer(),
+                seed(number),
+                0,
+            ))
+        })
         .collect();
     assert!(different.len() >= 4, "{different:?}");
 }
 
 #[test]
 fn an_identity_tells_the_truth_about_the_system_and_the_screen() {
-    let identity = generate(&EngineId::ALIASMODE, &computer(), seed(1), 5);
+    let identity = generate(
+        &EngineId::ALIASMODE,
+        DeviceKind::This,
+        &computer(),
+        seed(1),
+        5,
+    );
     assert_eq!(identity.os, windows("11"));
     assert_eq!(
         identity.screen,
@@ -123,7 +144,7 @@ fn what_the_computer_does_not_tell_stays_with_the_browser() {
         language: None,
         ..computer()
     };
-    let identity = generate(&EngineId::CAMOUCAT, &silent, seed(1), 0);
+    let identity = generate(&EngineId::CAMOUCAT, DeviceKind::This, &silent, seed(1), 0);
     assert_eq!(identity.screen, None);
     assert_eq!(identity.geo, None);
     // Without a list Camoucat would show fonts of other systems.
@@ -161,4 +182,112 @@ fn languages_are_those_of_an_ordinary_browser() {
     assert_eq!(languages("sr-Latn-RS", &seed(1))[..2], ["sr-RS", "sr"]);
     assert_eq!(languages("es-419", &seed(1))[..2], ["es-419", "es"]);
     assert_eq!(languages("ru", &seed(1))[0], "ru");
+}
+
+fn drawn(engine: &EngineId, kind: DeviceKind, number: u8) -> Identity {
+    generate(engine, kind, &computer(), seed(number), 0)
+}
+
+#[test]
+fn a_device_is_whole_and_the_browser_can_show_it() {
+    let engines = [EngineId::ALIASMODE, EngineId::CAMOUCAT];
+    for engine in &engines {
+        for kind in DeviceKind::ALL.into_iter().filter(|kind| kind.fits(engine)) {
+            for number in 0..60 {
+                let identity = drawn(engine, kind, number);
+                assert_eq!(identity.kind(), kind);
+                assert_eq!(identity, drawn(engine, kind, number));
+                let Some(device) = &identity.device else {
+                    assert_eq!((kind, identity.noise), (DeviceKind::This, false));
+                    continue;
+                };
+                assert_eq!(identity.noise, *engine == EngineId::ALIASMODE);
+                assert!(device.gpu.is_sane());
+                assert_eq!(Some(identity.os.family), kind.family());
+                let agent = user_agent(None, &identity.os, engine, "159.0");
+                assert_eq!(device_of_agent(&agent, engine), Ok(identity.os.family));
+                assert_eq!(outgrown(&identity, &computer()), []);
+                // Everything drawn is among what a person may choose.
+                let offered = choices(&identity, &computer());
+                assert!(
+                    offered.screens.contains(&identity.screen.unwrap()),
+                    "{identity:?}"
+                );
+                assert!(
+                    offered
+                        .gpus
+                        .iter()
+                        .any(|gpu| gpu.name() == device.gpu.name())
+                );
+                assert!(cores_of(&identity).is_some_and(|cores| cores <= 16));
+                assert_eq!(kind == DeviceKind::Android, !device.model.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn profiles_with_one_kind_of_device_differ() {
+    for kind in [DeviceKind::Windows, DeviceKind::Android, DeviceKind::Mac] {
+        let looks: BTreeSet<String> = (0..40)
+            .map(|number| {
+                let identity = drawn(&EngineId::ALIASMODE, kind, number);
+                format!(
+                    "{:?}{:?}{:?}",
+                    identity.device,
+                    identity.screen,
+                    cores_of(&identity)
+                )
+            })
+            .collect();
+        assert!(looks.len() > 30, "{kind:?}: {}", looks.len());
+    }
+}
+
+#[test]
+fn a_device_is_changed_by_hand_within_reason() {
+    let this = drawn(&EngineId::ALIASMODE, DeviceKind::This, 3);
+    let change = |identity: &Identity, edit: &str| {
+        let edit: IdentityEdit = serde_json::from_str(edit).unwrap();
+        edited(identity, &edit, &computer())
+    };
+    let phone = change(
+        &this,
+        r#"{ "device": "android", "model": "SM-S911B", "system": "15" }"#,
+    );
+    let phone = phone.unwrap();
+    let device = phone.device.as_ref().unwrap();
+    assert_eq!(
+        (device.gpu.name(), device.density),
+        ("Adreno (TM) 740", 30_000)
+    );
+    assert_eq!(phone.os.version, "15");
+    assert_eq!(phone.screen.unwrap().width, 360);
+    // The way back is the way it was: sites that know the profile notice nothing.
+    let back = change(&phone, r#"{ "device": "this" }"#).unwrap();
+    assert_eq!(back, this);
+
+    let own = "Mozilla/5.0 (Linux; Android 15; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) \
+               Chrome/140.0.0.0 Mobile Safari/537.36";
+    let named = change(&phone, &format!(r#"{{ "user_agent": "{own}" }}"#)).unwrap();
+    assert_eq!(named.user_agent.as_deref(), Some(own));
+    let usual = change(&named, r#"{ "user_agent": "" }"#).unwrap();
+    assert_eq!(usual, phone);
+
+    for (identity, edit) in [
+        (&this, r#"{ "density": 20000 }"#),
+        (&this, r#"{ "battery": 50 }"#),
+        (&this, r#"{ "model": "SM-S911B" }"#),
+        (&phone, r#"{ "system": "9" }"#),
+        (&phone, r#"{ "cameras": 9 }"#),
+        (&phone, r#"{ "memory": 0 }"#),
+        (
+            &phone,
+            r#"{ "user_agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/1.0" }"#,
+        ),
+    ] {
+        assert!(change(identity, edit).is_err(), "{edit}");
+    }
+    let fox = drawn(&EngineId::CAMOUCAT, DeviceKind::This, 3);
+    assert!(change(&fox, r#"{ "device": "android" }"#).is_err());
 }

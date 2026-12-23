@@ -28,6 +28,7 @@ fn card() -> ProfileCard {
         picture: None,
         engine: EngineId::ALIASMODE,
         engine_version: "159.0.8154.34-aliasmode.1".to_owned(),
+        device: hp_domain::identity::DeviceKind::Android,
         route_id: hp_domain::RouteId::DIRECT,
         extensions: hp_domain::extension::Chosen::default(),
         kind: ProfileKind::Persistent,
@@ -98,6 +99,8 @@ fn words_and_fields_find_the_profile() {
         "state:running",
         "state:error,running",
         "kind:persistent",
+        "device:android",
+        "устройство:mac,android",
         // While the rest is still being typed.
         "tag:",
         "shop -",
@@ -132,6 +135,7 @@ fn words_and_fields_leave_the_others_out() {
         "version:>159.0.8154.34",
         "state:stopped",
         "kind:disposable",
+        "device:this",
         "id:94f0",
         // The id begins with it, but so few characters are a number from a name.
         "019",

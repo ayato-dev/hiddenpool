@@ -4,7 +4,7 @@ use std::fmt::Display;
 
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::extension::PackageProblem;
-use hp_domain::identity::EditProblem;
+use hp_domain::identity::{AgentProblem, EditProblem, ReadProblem};
 use hp_domain::query::QueryError;
 use hp_domain::route::ProxyProblem;
 use hp_domain::route::tor::TorProblem;
@@ -35,6 +35,8 @@ pub enum CoreError {
     Extension(#[from] PackageProblem),
     #[error(transparent)]
     Fingerprint(#[from] EditProblem),
+    #[error(transparent)]
+    Reading(#[from] ReadProblem),
     #[error(transparent)]
     Tor(#[from] TorProblem),
     #[error(transparent)]
@@ -89,6 +91,7 @@ impl HasErrorCode for CoreError {
             | Self::Extension(_)
             | Self::Tor(_)
             | Self::Fingerprint(_)
+            | Self::Reading(_)
             | Self::Transfer(_)
             | Self::Packages(PackagesError::Unknown { .. }) => ErrorCode::ValidationError,
             Self::SettingsFile { source, .. }
@@ -122,6 +125,20 @@ impl HasErrorCode for CoreError {
                 EditProblem::Language => "fingerprint_language",
                 EditProblem::TimeZone => "fingerprint_time_zone",
                 EditProblem::WebRtc => "fingerprint_webrtc",
+                EditProblem::Device => "fingerprint_device",
+                EditProblem::Model | EditProblem::System => "fingerprint_model",
+                EditProblem::Gpu | EditProblem::Density | EditProblem::Inputs => {
+                    "fingerprint_own_device"
+                }
+                EditProblem::Agent(AgentProblem::Nonsense) => "fingerprint_agent",
+                EditProblem::Agent(AgentProblem::Iphone) => "fingerprint_iphone",
+                EditProblem::Agent(AgentProblem::OtherBrowser) => "fingerprint_agent_browser",
+                EditProblem::AgentDevice => "fingerprint_agent_device",
+                EditProblem::Noise => "fingerprint_noise",
+            }),
+            Self::Reading(problem) => Some(match problem {
+                ReadProblem::Nothing => "fingerprint_nothing",
+                ReadProblem::Iphone => "fingerprint_iphone",
             }),
             Self::Transfer(problem) => Some(match problem {
                 TransferProblem::NotOne => "transfer_not_one",

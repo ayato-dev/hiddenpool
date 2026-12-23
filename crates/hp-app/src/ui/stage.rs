@@ -439,7 +439,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::CopiesList => super::copies::pretend(window, cx),
         Scene::ProfilesPointed => {
             let right = window.viewport_size().width - px(90.);
-            point_at(point(right, px(330.)), window, cx);
+            point_at(point(right, px(365.)), window, cx);
         }
         Scene::MenuPointed => point_at(point(px(110.), px(215.)), window, cx),
         Scene::ProfileMenu => right_click(point(px(560.), px(330.)), window, cx),

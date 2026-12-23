@@ -4,7 +4,7 @@
 use std::net::IpAddr;
 
 use hp_domain::identity::{Geo, Identity};
-use hp_domain::profile::{ProfileCard, ProfileKind};
+use hp_domain::profile::ProfileCard;
 use hp_domain::route::{CheckReport, Exit, Place};
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch};
 use hp_fingerprint::{fitted, languages, question};
@@ -139,7 +139,7 @@ fn decide(
             .map_or_else(String::new, |geo| geo.time_zone.clone()),
     };
     // Sites have not seen a new profile yet, so it has nothing to lose.
-    let is_new = card.last_launch_at.is_none() || card.kind == ProfileKind::Disposable;
+    let is_new = card.last_launch_at.is_none() || card.has_new_fingerprint_each_time();
     match (wish, fitted) {
         (OnMismatch::AsIs, _) => Ok(Verdict::Accept(Box::new(here))),
         (OnMismatch::Fit, Some(geo)) => Ok(Verdict::Fit(geo)),

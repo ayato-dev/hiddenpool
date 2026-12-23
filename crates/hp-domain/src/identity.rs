@@ -4,6 +4,8 @@
 //! Whatever the engine shows truthfully by itself is not stored: the graphics card, the voices
 //! and the sound of this computer never pass through here.
 
+mod device;
+
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -12,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::id::HistoryId;
+use crate::route::Point;
+
+pub use device::{
+    AgentProblem, Device, DeviceKind, Gpu, Model, PhoneView, device_of_agent, user_agent,
+};
 
 /// The version of the JSON of [`Identity`].
 pub const IDENTITY_SCHEMA: u32 = 1;
@@ -62,12 +69,26 @@ pub enum OsFamily {
     Windows,
     Macos,
     Linux,
+    Android,
+}
+
+impl OsFamily {
+    /// `navigator.platform`: the same in all versions for years.
+    #[must_use]
+    pub fn platform(self) -> &'static str {
+        match self {
+            Self::Windows => "Win32",
+            Self::Macos => "MacIntel",
+            Self::Linux => "Linux x86_64",
+            Self::Android => "Linux armv81",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Os {
     pub family: OsFamily,
-    /// As people say it: `10` or `11` of Windows.
+    /// As people say it: `10` or `11` of Windows, `26.2` of a Mac. Empty when nobody tells it.
     pub version: String,
 }
 
@@ -87,6 +108,8 @@ pub enum Geolocation {
     Blocked,
     /// The browser asks the person, and tells the place the profile goes online from.
     Exit,
+    /// The browser asks the person, and tells this very place.
+    At(Point),
 }
 
 /// How sites may talk to other computers past their own server.
@@ -128,6 +151,9 @@ pub enum Machine {
         /// In gigabytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         memory: Option<u16>,
+        /// The only font families pages can find. Empty: as the engine draws them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fonts: Vec<String>,
     },
 }
 
@@ -136,6 +162,7 @@ impl Machine {
     pub const ALIASMODE: Self = Self::AliasMode {
         cores: None,
         memory: None,
+        fonts: Vec::new(),
     };
 }
 
@@ -157,6 +184,26 @@ pub struct Identity {
     #[serde(default)]
     pub webrtc: WebRtc,
     pub machine: Machine,
+    /// `None`: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<Device>,
+    /// The words of the person; the version of the browser in them is replaced by the real one.
+    /// `None`: what such a browser says by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    /// Pictures and sound that pages make come out a little different in every profile, so
+    /// that nobody finds two of them by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub noise: bool,
+}
+
+impl Identity {
+    #[must_use]
+    pub fn kind(&self) -> DeviceKind {
+        self.device
+            .as_ref()
+            .map_or(DeviceKind::This, |device| device.kind)
+    }
 }
 
 /// Changes to an identity by hand; a missing one stays as it is.
@@ -182,11 +229,66 @@ pub struct IdentityEdit {
     pub geolocation: Option<Geolocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webrtc: Option<WebRtc>,
+    /// Another device. The other changes are made to it then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceKind>,
+    /// Of a phone. Its screen, graphics card, processor and memory come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The version of the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// Not of this computer: it shows its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<Gpu>,
+    /// In ten-thousandths: 12500 is 125 %.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<u16>,
+    /// The charge in percent; 0: it has no battery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cameras: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphones: Option<u8>,
+    /// Empty: what such a browser says by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise: Option<bool>,
 }
 
-/// What an identity may be changed to on this computer.
+/// The parts of an [`IdentityEdit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EditField {
+    Device,
+    Model,
+    System,
+    UserAgent,
+    Gpu,
+    Cores,
+    Memory,
+    Screen,
+    Density,
+    Battery,
+    Cameras,
+    Microphones,
+    Language,
+    TimeZone,
+    Geolocation,
+    WebRtc,
+}
+
+/// What an identity may be changed to on this computer. What is empty cannot be chosen.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
 pub struct Choices {
+    pub devices: Vec<DeviceKind>,
+    pub models: Vec<Model>,
+    pub systems: Vec<String>,
+    pub gpus: Vec<Gpu>,
+    pub densities: Vec<u16>,
     pub screens: Vec<ScreenSize>,
     pub cores: Vec<u16>,
     /// Empty for a browser that does not tell it.
@@ -209,7 +311,35 @@ pub enum EditProblem {
     TimeZone,
     #[error("this browser cannot switch WebRTC off")]
     WebRtc,
+    #[error("this browser cannot pass for such a device")]
+    Device,
+    #[error("there is no such model")]
+    Model,
+    #[error("such a device does not have this system")]
+    System,
+    #[error("this computer shows its own graphics card: choose another device first")]
+    Gpu,
+    #[error("such a device does not have a screen like that")]
+    Density,
+    #[error("a battery has 1 to 100 percent, and a device has at most {MAX_INPUTS} cameras")]
+    Inputs,
+    #[error(transparent)]
+    Agent(#[from] AgentProblem),
+    #[error("the User-Agent tells of another device: choose that device first")]
+    AgentDevice,
 }
+
+/// Why no fingerprint could be read out of a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ReadProblem {
+    #[error("there is no fingerprint in this text")]
+    Nothing,
+    #[error("neither browser can pass for an iPhone")]
+    Iphone,
+}
+
+/// Cameras or microphones of one device.
+pub const MAX_INPUTS: u8 = 4;
 
 /// What a fingerprint promises and the computer does not have any more.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -277,6 +407,10 @@ pub enum Aspect {
     Calls,
     /// Whether the browser admits that a program drives it.
     Driven,
+    /// The graphics card.
+    Gpu,
+    /// Whether it answers to fingers as a phone does.
+    Touch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

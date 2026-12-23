@@ -182,7 +182,8 @@ async fn way(core: &TestCore, outside: &Outside, through: Through) -> (Value, im
 }
 
 /// A page sees what the fingerprint says, drawn by chance and chosen by a person.
-async fn shows_its_fingerprint(engine: &str, by_hand: Value) {
+/// Checks the fingerprint as it was drawn and after each of the changes `by_hand`.
+async fn shows_its_fingerprint(engine: &str, by_hand: &[Value]) {
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
     let core = core_with_real_browsers(Path::new(&browsers)).await;
     put_base(core.dir.path(), &[BERLIN]);
@@ -192,10 +193,11 @@ async fn shows_its_fingerprint(engine: &str, by_hand: Value) {
     let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route] });
     let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
     let id = json!({ "profile_id": id });
-    let mut edits = by_hand;
-    edits["profile_id"] = id["profile_id"].clone();
-    for edit in [None, Some(edits)] {
+    for edit in std::iter::once(None).chain(by_hand.iter().map(Some)) {
         if let Some(edit) = edit {
+            let mut edit = edit.clone();
+            edit["profile_id"] = id["profile_id"].clone();
+            eprintln!("{engine}: {edit}");
             ask(&core, "fingerprint_update", edit).await;
         }
         let since = Instant::now();
@@ -436,7 +438,25 @@ async fn aliasmode_shows_its_fingerprint() {
     let by_hand = json!({ "cores": 4, "memory": 8, "language": "fr-FR",
         "time_zone": "Europe/Paris", "geolocation": "exit", "webrtc": "connections",
         "screen": { "width": 1920, "height": 1080 } });
-    shows_its_fingerprint("aliasmode", by_hand).await;
+    shows_its_fingerprint("aliasmode", &[by_hand]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_passes_for_other_devices() {
+    let own_words = "Mozilla/5.0 (Linux; Android 15; SM-S911B) AppleWebKit/537.36 (KHTML, like \
+                     Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
+    let point = json!({ "at": { "latitude": 48_856_600, "longitude": 2_352_200 } });
+    let devices = [
+        json!({ "device": "windows" }),
+        json!({ "device": "mac" }),
+        json!({ "device": "linux" }),
+        json!({ "device": "android" }),
+        json!({ "model": "SM-S911B", "system": "15", "user_agent": own_words,
+            "geolocation": point }),
+        json!({ "device": "this", "noise": true }),
+    ];
+    shows_its_fingerprint("aliasmode", &devices).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -444,7 +464,14 @@ async fn aliasmode_shows_its_fingerprint() {
 async fn camoucat_shows_its_fingerprint() {
     let by_hand = json!({ "cores": 4, "language": "fr-FR", "time_zone": "Europe/Paris",
         "geolocation": "exit", "webrtc": "off", "screen": { "width": 1920, "height": 1080 } });
-    shows_its_fingerprint("camoucat", by_hand).await;
+    shows_its_fingerprint("camoucat", &[by_hand]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_passes_for_other_devices() {
+    let devices = ["windows", "mac", "linux"].map(|device| json!({ "device": device }));
+    shows_its_fingerprint("camoucat", &devices).await;
 }
 
 /// An extension that counts in its own storage how often it has met the page.

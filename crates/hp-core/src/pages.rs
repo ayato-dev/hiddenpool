@@ -18,6 +18,7 @@ use hp_domain::command::pages::{
 };
 use hp_domain::command::{Ack, Caller};
 use hp_domain::error::{ErrorCode, HasErrorCode};
+use hp_domain::identity::PhoneView;
 use hp_domain::page::{self, Condition, Dialog, Outcome, Snapshot, Stage, TabId, Target};
 use hp_domain::session::Hold;
 use hp_platform::process::Channel;
@@ -135,16 +136,28 @@ pub struct Pages {
 }
 
 impl Pages {
-    pub async fn connect(channel: Channel, language: Language) -> Result<Self, DriveError> {
+    /// See [`Driver::connect`].
+    pub async fn connect(
+        channel: Channel,
+        language: Language,
+        phone: Option<PhoneView>,
+    ) -> Result<Self, DriveError> {
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(|_| DriveError::Nonsense("no randomness"))?;
-        let driver = Driver::connect(channel, language, seed, SPEAKS_IN).await?;
+        let driver = Driver::connect(channel, language, phone, seed, SPEAKS_IN).await?;
         Ok(Self {
             driver,
             holder: watch::Sender::new(Holder::Nobody),
             stop: Mutex::default(),
             current: Mutex::default(),
         })
+    }
+
+    /// Opens the first pages of a browser that could not be told them at its start.
+    pub async fn begin_with(&self, addresses: &[String]) {
+        if let Err(error) = self.driver.begin_with(addresses).await {
+            tracing::warn!(%error, "not all of the first pages are open");
+        }
     }
 
     pub fn hold(&self) -> Hold {

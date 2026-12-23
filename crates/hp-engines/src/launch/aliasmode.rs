@@ -1,10 +1,15 @@
-//! `AliasMode` (02 §6): the fingerprint goes into the arguments.
+//! `AliasMode` (02 §6): the fingerprint goes into the arguments. This computer is drawn by the
+//! engine from the seed; another device is told whole, see [`machine`].
+
+mod machine;
 
 use std::ffi::OsString;
 use std::io;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use hp_domain::host::NAMELESS;
-use hp_domain::identity::OsFamily;
+use hp_domain::identity::{DeviceKind, OsFamily};
 use hp_domain::profile::Startup;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Value, json};
@@ -18,6 +23,14 @@ const ASK: u8 = 3;
 /// How exact a phone or a laptop without satellites is, in metres.
 const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
+/// What a phone has and a computer has not, and the other way round. Flags of Blink would do it
+/// too, but Chromium complains about them in a bar above the page.
+const PHONE: [&str; 4] = [
+    "--touch-events=enabled",
+    "--blink-settings=maxTouchPoints=5",
+    "--enable-features=OrientationEvent,ContactsManager",
+    "--disable-features=EyeDropperAPI,WebHID",
+];
 
 pub fn prepare(
     launch: &Launch<'_>,
@@ -66,6 +79,10 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
         "default_public_interface_only"
     };
     values.push(("webrtc.ip_handling_policy", json!(handling)));
+    if launch.identity.kind() == DeviceKind::Android {
+        // A phone hands such files to another program and says so.
+        values.push(("plugins.always_open_pdf_externally", json!(true)));
+    }
     if let Some(geo) = &launch.identity.geo {
         values.push(("intl.accept_languages", json!(geo.languages.join(","))));
     }
@@ -74,34 +91,48 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
 
 fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Vec<OsString> {
     let identity = launch.identity;
-    let platform = match identity.os.family {
-        OsFamily::Windows => "windows",
-        OsFamily::Macos => "macos",
-        OsFamily::Linux => "linux",
-    };
     let mut data = OsString::from("--user-data-dir=");
     data.push(launch.data());
     let mut args = vec![data];
     let mut add = |arg: String| args.push(arg.into());
     add("--no-first-run".to_owned());
     add("--no-default-browser-check".to_owned());
-    add(format!("--fingerprint={}", identity.seed.to_hex()));
-    add(format!("--fingerprint-platform={platform}"));
-    // The real graphics card: a page can measure it.
-    add("--fingerprint-gpu-host".to_owned());
-    if let Some(screen) = identity.screen {
-        add(format!("--fingerprint-screen-width={}", screen.width));
-        add(format!("--fingerprint-screen-height={}", screen.height));
+    if machine::is_needed(identity) {
+        let machine = STANDARD.encode(machine::describe(launch).to_string());
+        add(format!("--apostate-profile={machine}"));
+    } else {
+        add(format!("--fingerprint={}", identity.seed.to_hex()));
+        let platform = match identity.os.family {
+            OsFamily::Windows | OsFamily::Android => "windows",
+            OsFamily::Macos => "macos",
+            OsFamily::Linux => "linux",
+        };
+        add(format!("--fingerprint-platform={platform}"));
+        // The real graphics card: a page can measure it.
+        add("--fingerprint-gpu-host".to_owned());
+        if let Some(screen) = identity.screen {
+            add(format!("--fingerprint-screen-width={}", screen.width));
+            add(format!("--fingerprint-screen-height={}", screen.height));
+        }
+        if let Some(cores) = cores {
+            add(format!("--fingerprint-hardware-concurrency={cores}"));
+        }
+        if let Some(memory) = memory {
+            add(format!("--fingerprint-device-memory={memory}"));
+        }
+        if let Some(geo) = &identity.geo {
+            add(format!("--fingerprint-locale={}", geo.languages.join(",")));
+            add(format!("--fingerprint-timezone={}", geo.time_zone));
+        }
     }
-    if let Some(cores) = cores {
-        add(format!("--fingerprint-hardware-concurrency={cores}"));
+    if identity.noise {
+        // Being there is enough: any value would switch it on as well.
+        add("--fingerprint-noise".to_owned());
     }
-    if let Some(memory) = memory {
-        add(format!("--fingerprint-device-memory={memory}"));
-    }
-    if let Some(geo) = &identity.geo {
-        add(format!("--fingerprint-locale={}", geo.languages.join(",")));
-        add(format!("--fingerprint-timezone={}", geo.time_zone));
+    if identity.kind() == DeviceKind::Android {
+        for arg in PHONE {
+            add(arg.to_owned());
+        }
     }
     if let Some(point) = launch.point() {
         let (latitude, longitude) = point.degrees();
@@ -152,8 +183,10 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         args.push(folders);
     }
     let mut add = |arg: String| args.push(arg.into());
-    if launch.hands.has_channel() {
+    if launch.has_channel() {
         add("--remote-debugging-pipe".to_owned());
+    }
+    if launch.hands.has_channel() {
         // A page behind another window would fall asleep under the hand of an agent.
         add("--disable-backgrounding-occluded-windows".to_owned());
     }
@@ -164,7 +197,9 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     if launch.options.startup == Startup::RestoreLast {
         add("--restore-last-session".to_owned());
     }
-    args.extend(launch.pages().map(OsString::from));
+    if launch.phone().is_none() {
+        args.extend(launch.pages().map(OsString::from));
+    }
     args
 }
 
@@ -301,6 +336,7 @@ mod tests {
                 y: 10,
             }),
             startup: Startup::Pages(vec![StartPage::new("https://a.example/?q=1").unwrap()]),
+            ..LaunchOptions::default()
         };
         let args = args(&options);
         assert_eq!(

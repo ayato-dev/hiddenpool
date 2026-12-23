@@ -19,7 +19,8 @@ use super::extensions::{
     ExtensionSetCreate, ExtensionSetDelete, ExtensionSetUpdate, ProfileExtensions,
 };
 use super::fingerprints::{
-    FingerprintCheck, FingerprintGet, FingerprintRegenerate, FingerprintRestore, FingerprintUpdate,
+    FingerprintCheck, FingerprintGet, FingerprintRead, FingerprintRegenerate, FingerprintRestore,
+    FingerprintUpdate,
 };
 use super::pages::{
     DialogRespond, PageClick, PageDrag, PageEvaluate, PageGo, PageHover, PageNavigate,
@@ -198,6 +199,7 @@ commands! {
     ProfileLock(ProfileLock),
     FingerprintCheck(FingerprintCheck),
     FingerprintGet(FingerprintGet),
+    FingerprintRead(FingerprintRead),
     FingerprintRegenerate(FingerprintRegenerate),
     FingerprintRestore(FingerprintRestore),
     FingerprintUpdate(FingerprintUpdate),

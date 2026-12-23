@@ -1,0 +1,607 @@
+//! The devices a profile can pass for, out of the data sheets of their makers. A site compares
+//! what it is told, so everything about a device comes from one line here.
+
+use std::collections::BTreeSet;
+
+use hp_domain::identity::{Computer, Device, DeviceKind, Gpu, Model, Monitor, Os, ScreenSize};
+use hp_domain::profile::EngineId;
+
+use crate::draw::Draw;
+use crate::edit::{SCREENS, fitting_memory};
+use crate::{COMMON_CORES, fonts};
+
+/// A graphics card of a computer with Windows.
+struct Card {
+    maker: &'static str,
+    name: &'static str,
+    id: u16,
+    /// Such a computer has a battery and a camera.
+    is_laptop: bool,
+}
+
+const fn card(maker: &'static str, name: &'static str, id: u16, is_laptop: bool) -> Card {
+    Card {
+        maker,
+        name,
+        id,
+        is_laptop,
+    }
+}
+
+const NVIDIA: &str = "NVIDIA";
+const AMD: &str = "AMD";
+const INTEL: &str = "Intel";
+
+const CARDS: [Card; 36] = [
+    card(NVIDIA, "NVIDIA GeForce GTX 1050 Ti", 0x1C82, false),
+    card(NVIDIA, "NVIDIA GeForce GTX 1060 6GB", 0x1C03, false),
+    card(NVIDIA, "NVIDIA GeForce GTX 1650", 0x1F82, false),
+    card(NVIDIA, "NVIDIA GeForce GTX 1660 SUPER", 0x21C4, false),
+    card(NVIDIA, "NVIDIA GeForce GTX 1660 Ti", 0x2182, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 2060", 0x1F08, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 2070 SUPER", 0x1E84, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 3050", 0x2507, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 3060", 0x2504, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 3060 Ti", 0x2489, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 3070", 0x2488, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 4060", 0x2882, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 4060 Ti", 0x2803, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 4070", 0x2786, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 4070 SUPER", 0x2783, false),
+    card(NVIDIA, "NVIDIA GeForce RTX 3050 Laptop GPU", 0x25A2, true),
+    card(NVIDIA, "NVIDIA GeForce RTX 3060 Laptop GPU", 0x2520, true),
+    card(NVIDIA, "NVIDIA GeForce RTX 4050 Laptop GPU", 0x28A1, true),
+    card(NVIDIA, "NVIDIA GeForce RTX 4060 Laptop GPU", 0x28E0, true),
+    card(AMD, "Radeon RX 580 Series", 0x67DF, false),
+    card(AMD, "AMD Radeon RX 6600", 0x73FF, false),
+    card(AMD, "AMD Radeon RX 6700 XT", 0x73DF, false),
+    card(AMD, "AMD Radeon RX 7600", 0x7480, false),
+    card(AMD, "AMD Radeon RX 7800 XT", 0x747E, false),
+    card(AMD, "AMD Radeon(TM) Graphics", 0x1638, true),
+    card(AMD, "AMD Radeon(TM) Graphics", 0x164C, true),
+    card(INTEL, "Intel(R) HD Graphics 520", 0x1916, true),
+    card(INTEL, "Intel(R) HD Graphics 620", 0x5916, true),
+    card(INTEL, "Intel(R) UHD Graphics 620", 0x5917, true),
+    card(INTEL, "Intel(R) UHD Graphics 630", 0x3E92, false),
+    card(INTEL, "Intel(R) UHD Graphics 630", 0x9BC5, false),
+    card(INTEL, "Intel(R) UHD Graphics 730", 0x4682, false),
+    card(INTEL, "Intel(R) UHD Graphics 770", 0x4680, false),
+    card(INTEL, "Intel(R) Iris(R) Xe Graphics", 0x9A49, true),
+    card(INTEL, "Intel(R) Iris(R) Xe Graphics", 0x46A6, true),
+    card(INTEL, "Intel(R) Iris(R) Xe Graphics", 0xA7A0, true),
+];
+
+/// Of `CARDS`, those with the driver most people with Linux and Chrome have.
+fn linux_cards() -> impl Iterator<Item = &'static Card> {
+    CARDS
+        .iter()
+        .filter(|card| card.maker == NVIDIA && !card.is_laptop)
+}
+
+/// Firefox tells only a class of cards.
+const FIREFOX_WINDOWS: [(&str, &str); 3] = [
+    (NVIDIA, "NVIDIA GeForce GTX 980"),
+    (AMD, "Radeon R9 200 Series"),
+    (INTEL, "Intel(R) HD Graphics 400"),
+];
+const FIREFOX_LINUX: [(&str, &str); 3] = [
+    ("NVIDIA Corporation", "NVIDIA GeForce GTX 980/PCIe/SSE2"),
+    (AMD, "Radeon R9 200 Series"),
+    (INTEL, "Intel(R) HD Graphics 400"),
+];
+
+/// A Mac: the chip, its cores, the memory in gigabytes, the screen in CSS pixels.
+type Mac = (&'static str, u16, u16, (u32, u32));
+const MACS: [Mac; 12] = [
+    ("Apple M1", 8, 8, (1440, 900)),
+    ("Apple M1", 8, 16, (1440, 900)),
+    ("Apple M1 Pro", 10, 16, (1512, 982)),
+    ("Apple M2", 8, 8, (1470, 956)),
+    ("Apple M2", 8, 16, (1470, 956)),
+    ("Apple M2", 8, 16, (1710, 1112)),
+    ("Apple M2 Pro", 12, 16, (1512, 982)),
+    ("Apple M3", 8, 8, (1470, 956)),
+    ("Apple M3", 8, 16, (1512, 982)),
+    ("Apple M3 Pro", 12, 16, (1728, 1117)),
+    ("Apple M4", 10, 16, (1470, 956)),
+    ("Apple M4", 10, 16, (1512, 982)),
+];
+
+const WINDOWS_VERSIONS: [&str; 2] = ["11", "10"];
+const MAC_VERSIONS: [&str; 4] = ["26.2", "26.1", "15.7", "14.8"];
+
+/// A phone. `code` is what its browser tells sites.
+struct Phone {
+    name: &'static str,
+    code: &'static str,
+    screen: (u32, u32),
+    density: u16,
+    gpu: (&'static str, &'static str),
+    cores: u16,
+    /// As Chrome rounds it, never more than 8 on a phone.
+    memory: u16,
+    versions: &'static [&'static str],
+}
+
+const ARM: &str = "ARM";
+const QUALCOMM: &str = "Qualcomm";
+const PHONES: [Phone; 14] = [
+    Phone {
+        name: "Google Pixel 9",
+        code: "Pixel 9",
+        screen: (412, 924),
+        density: 26_250,
+        gpu: (ARM, "Mali-G715"),
+        cores: 8,
+        memory: 8,
+        versions: &["16", "15"],
+    },
+    Phone {
+        name: "Google Pixel 8",
+        code: "Pixel 8",
+        screen: (412, 915),
+        density: 26_250,
+        gpu: (ARM, "Mali-G715"),
+        cores: 9,
+        memory: 8,
+        versions: &["16", "15", "14"],
+    },
+    Phone {
+        name: "Google Pixel 8a",
+        code: "Pixel 8a",
+        screen: (412, 915),
+        density: 26_250,
+        gpu: (ARM, "Mali-G715"),
+        cores: 9,
+        memory: 8,
+        versions: &["16", "15", "14"],
+    },
+    Phone {
+        name: "Google Pixel 7",
+        code: "Pixel 7",
+        screen: (412, 915),
+        density: 26_250,
+        gpu: (ARM, "Mali-G710"),
+        cores: 8,
+        memory: 8,
+        versions: &["16", "15", "14"],
+    },
+    Phone {
+        name: "Google Pixel 7a",
+        code: "Pixel 7a",
+        screen: (412, 915),
+        density: 26_250,
+        gpu: (ARM, "Mali-G710"),
+        cores: 8,
+        memory: 8,
+        versions: &["16", "15", "14"],
+    },
+    Phone {
+        name: "Google Pixel 6a",
+        code: "Pixel 6a",
+        screen: (412, 915),
+        density: 26_250,
+        gpu: (ARM, "Mali-G78"),
+        cores: 8,
+        memory: 4,
+        versions: &["16", "15", "14"],
+    },
+    Phone {
+        name: "Samsung Galaxy S24 Ultra",
+        code: "SM-S928B",
+        screen: (384, 832),
+        density: 28_125,
+        gpu: (QUALCOMM, "Adreno (TM) 750"),
+        cores: 8,
+        memory: 8,
+        versions: &["16", "15", "14"],
+    },
+    Phone {
+        name: "Samsung Galaxy S23 Ultra",
+        code: "SM-S918B",
+        screen: (384, 824),
+        density: 28_125,
+        gpu: (QUALCOMM, "Adreno (TM) 740"),
+        cores: 8,
+        memory: 8,
+        versions: &["16", "15", "14"],
+    },
+    Phone {
+        name: "Samsung Galaxy S23",
+        code: "SM-S911B",
+        screen: (360, 780),
+        density: 30_000,
+        gpu: (QUALCOMM, "Adreno (TM) 740"),
+        cores: 8,
+        memory: 8,
+        versions: &["16", "15", "14"],
+    },
+    Phone {
+        name: "Samsung Galaxy S21",
+        code: "SM-G991B",
+        screen: (360, 800),
+        density: 30_000,
+        gpu: (ARM, "Mali-G78"),
+        cores: 8,
+        memory: 8,
+        versions: &["15", "14"],
+    },
+    Phone {
+        name: "Samsung Galaxy A54",
+        code: "SM-A546B",
+        screen: (384, 832),
+        density: 28_125,
+        gpu: (ARM, "Mali-G68"),
+        cores: 8,
+        memory: 8,
+        versions: &["16", "15", "14"],
+    },
+    Phone {
+        name: "Samsung Galaxy A52s",
+        code: "SM-A528B",
+        screen: (412, 915),
+        density: 26_250,
+        gpu: (QUALCOMM, "Adreno (TM) 642L"),
+        cores: 8,
+        memory: 4,
+        versions: &["14"],
+    },
+    Phone {
+        name: "Xiaomi Redmi Note 13",
+        code: "23129RAA4G",
+        screen: (393, 873),
+        density: 27_500,
+        gpu: (QUALCOMM, "Adreno (TM) 610"),
+        cores: 8,
+        memory: 8,
+        versions: &["15", "14"],
+    },
+    Phone {
+        name: "Xiaomi Redmi Note 12",
+        code: "23021RAAEG",
+        screen: (393, 873),
+        density: 27_500,
+        gpu: (QUALCOMM, "Adreno (TM) 610"),
+        cores: 8,
+        memory: 4,
+        versions: &["15", "14"],
+    },
+];
+
+/// Everything that is drawn for a device.
+pub struct Drawn {
+    pub device: Device,
+    pub os: Os,
+    pub screen: ScreenSize,
+    pub cores: u16,
+    pub memory: u16,
+    pub fonts: Vec<String>,
+}
+
+fn size((width, height): (u32, u32)) -> ScreenSize {
+    ScreenSize { width, height }
+}
+
+fn windows_gpu(card: &Card) -> Gpu {
+    Gpu {
+        vendor: format!("Google Inc. ({})", card.maker),
+        renderer: format!(
+            "ANGLE ({}, {} (0x{:08X}) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            card.maker, card.name, card.id
+        ),
+    }
+}
+
+fn linux_gpu(card: &Card) -> Gpu {
+    Gpu {
+        vendor: format!("Google Inc. ({NVIDIA})"),
+        renderer: format!(
+            "ANGLE ({NVIDIA}, Vulkan 1.4.312 ({NVIDIA} {} (0x{:08X})), {NVIDIA})",
+            card.name, card.id
+        ),
+    }
+}
+
+fn mac_gpu(chip: &str, is_chrome: bool) -> Gpu {
+    if is_chrome {
+        return Gpu {
+            vendor: "Google Inc. (Apple)".into(),
+            renderer: format!("ANGLE (Apple, ANGLE Metal Renderer: {chip}, Unspecified Version)"),
+        };
+    }
+    // Firefox calls every chip of Apple by the first.
+    Gpu {
+        vendor: "Apple".into(),
+        renderer: "Apple M1, or similar".into(),
+    }
+}
+
+fn phone_gpu(phone: &Phone) -> Gpu {
+    Gpu {
+        vendor: phone.gpu.0.into(),
+        renderer: phone.gpu.1.into(),
+    }
+}
+
+/// The graphics cards such a device may have, without repetitions.
+pub fn gpus(kind: DeviceKind, engine: &EngineId) -> Vec<Gpu> {
+    let is_chrome = *engine == EngineId::ALIASMODE;
+    let mut gpus: Vec<Gpu> = match kind {
+        DeviceKind::This => Vec::new(),
+        DeviceKind::Windows if is_chrome => CARDS.iter().map(windows_gpu).collect(),
+        DeviceKind::Windows => {
+            let gpu = |(maker, name): &(&str, &str)| Gpu {
+                vendor: format!("Google Inc. ({maker})"),
+                renderer: format!("ANGLE ({maker}, {name} Direct3D11 vs_5_0 ps_5_0), or similar"),
+            };
+            FIREFOX_WINDOWS.iter().map(gpu).collect()
+        }
+        DeviceKind::Linux if is_chrome => linux_cards().map(linux_gpu).collect(),
+        DeviceKind::Linux => {
+            let gpu = |(vendor, name): &(&str, &str)| Gpu {
+                vendor: (*vendor).into(),
+                renderer: format!("{name}, or similar"),
+            };
+            FIREFOX_LINUX.iter().map(gpu).collect()
+        }
+        DeviceKind::Mac => MACS.iter().map(|mac| mac_gpu(mac.0, is_chrome)).collect(),
+        DeviceKind::Android => PHONES.iter().map(phone_gpu).collect(),
+    };
+    let mut names = BTreeSet::new();
+    gpus.retain(|gpu| names.insert(gpu.name().to_owned()));
+    gpus
+}
+
+/// A graphics card some other program tells of, in the words of this browser. `None`: this
+/// device cannot have it.
+pub fn fitting_gpu(gpu: &Gpu, kind: DeviceKind, engine: &EngineId) -> Option<Gpu> {
+    let has = |words: &[&str]| words.iter().any(|word| gpu.renderer.contains(word));
+    let is_phones = has(&["Adreno", "Mali", "Xclipse", "PowerVR"]);
+    let is_class = has(&["or similar"]);
+    if *engine != EngineId::ALIASMODE {
+        // Firefox tells only a class of cards, so the class of this one is looked for.
+        let class = [("Apple", "Apple"), ("NVIDIA", "NVIDIA"), ("Intel", "Intel")];
+        let class = class.iter().find(|(word, _)| has(&[word]));
+        let class = class.map_or("Radeon", |(_, class)| class);
+        let known = gpus(kind, engine);
+        return known.into_iter().find(|gpu| gpu.renderer.contains(class));
+    }
+    let fits = match kind {
+        DeviceKind::This => false,
+        DeviceKind::Windows => has(&["Direct3D11"]),
+        DeviceKind::Mac => has(&["Apple"]),
+        DeviceKind::Linux => has(&["Vulkan", "OpenGL"]) && !is_phones,
+        DeviceKind::Android => is_phones,
+    };
+    (fits && !is_class && gpu.is_sane()).then(|| gpu.clone())
+}
+
+pub fn models(kind: DeviceKind) -> Vec<Model> {
+    let phones = PHONES.iter().filter(|_| kind == DeviceKind::Android);
+    phones
+        .map(|phone| Model {
+            code: phone.code.into(),
+            name: phone.name.into(),
+        })
+        .collect()
+}
+
+/// The versions of the system, the newest first. `model`: of this phone.
+pub fn systems(kind: DeviceKind, model: &str) -> Vec<String> {
+    let versions: &[&str] = match kind {
+        DeviceKind::This | DeviceKind::Linux => &[],
+        DeviceKind::Windows => &WINDOWS_VERSIONS,
+        DeviceKind::Mac => &MAC_VERSIONS,
+        DeviceKind::Android => PHONES
+            .iter()
+            .find(|phone| phone.code == model)
+            .map_or(&["16", "15", "14"], |phone| phone.versions),
+    };
+    versions.iter().map(|version| (*version).into()).collect()
+}
+
+pub fn densities(kind: DeviceKind) -> Vec<u16> {
+    match kind {
+        // The model decides.
+        DeviceKind::This | DeviceKind::Android => Vec::new(),
+        DeviceKind::Windows | DeviceKind::Linux => vec![10_000, 12_500, 15_000, 17_500, 20_000],
+        DeviceKind::Mac => vec![10_000, 20_000],
+    }
+}
+
+pub fn screens(kind: DeviceKind, monitor: Option<Monitor>) -> Vec<ScreenSize> {
+    let fits = |screen: &ScreenSize| {
+        monitor
+            .map(Monitor::css_size)
+            .is_none_or(|real| screen.width <= real.width && screen.height <= real.height)
+    };
+    let mut screens: Vec<ScreenSize> = match kind {
+        // It has to fit nothing: the window of a phone is smaller than any monitor.
+        DeviceKind::Android => PHONES.iter().map(|phone| size(phone.screen)).collect(),
+        DeviceKind::Mac => MACS.iter().map(|mac| size(mac.3)).filter(fits).collect(),
+        _ => SCREENS.into_iter().map(size).filter(fits).collect(),
+    };
+    screens.sort_unstable_by_key(|screen| (screen.width, screen.height));
+    screens.dedup();
+    screens
+}
+
+/// The phone `code` with this version of Android, or with the newest one.
+pub fn phone(code: &str, version: Option<&str>, battery: Option<u8>) -> Option<Drawn> {
+    let phone = PHONES.iter().find(|phone| phone.code == code)?;
+    let known = version.filter(|version| phone.versions.contains(version));
+    Some(Drawn {
+        device: Device {
+            kind: DeviceKind::Android,
+            model: phone.code.into(),
+            gpu: phone_gpu(phone),
+            density: phone.density,
+            battery,
+            cameras: 2,
+            microphones: 1,
+        },
+        os: Os {
+            family: hp_domain::identity::OsFamily::Android,
+            version: known.or(phone.versions.first().copied())?.into(),
+        },
+        screen: size(phone.screen),
+        cores: phone.cores,
+        memory: phone.memory,
+        fonts: fonts::device_fonts(DeviceKind::Android, "", &BTreeSet::new()),
+    })
+}
+
+/// Draws a device of the `kind`. `None`: this computer needs no drawing.
+pub fn draw(
+    kind: DeviceKind,
+    engine: &EngineId,
+    computer: &Computer,
+    draw: &mut Draw,
+) -> Option<Drawn> {
+    /// Nobody works long with an empty battery, and few pull the plug at a full one.
+    fn charge(draw: &mut Draw) -> Option<u8> {
+        u8::try_from(35 + draw.below(63)).ok()
+    }
+    let family = kind.family()?;
+    if kind == DeviceKind::Android {
+        let phone_ix = draw.below(PHONES.len());
+        let one = PHONES.get(phone_ix)?;
+        let version = one.versions.get(draw.below(one.versions.len()));
+        return phone(one.code, version.copied(), charge(draw));
+    }
+    let is_chrome = *engine == EngineId::ALIASMODE;
+    let monitor = computer.monitor;
+    let mut screens = screens(kind, monitor);
+    if screens.is_empty() {
+        screens = screens_of_any(kind);
+    }
+    let systems = systems(kind, "");
+    let version = systems.get(draw.below(systems.len())).cloned();
+    let (gpu, cores, memory, screen, density, is_laptop) = if kind == DeviceKind::Mac {
+        // A chip, its cores and its screen belong together.
+        let fitting = |mac: &&Mac| mac.1 <= computer.cores && screens.contains(&size(mac.3));
+        let fitting: Vec<&Mac> = MACS.iter().filter(fitting).collect();
+        let mac = fitting.get(draw.below(fitting.len()));
+        let mac = mac.copied().or(MACS.first())?;
+        let gpu = mac_gpu(mac.0, is_chrome);
+        (gpu, mac.1, mac.2, size(mac.3), 20_000, true)
+    } else {
+        let (gpu, is_laptop) = if is_chrome {
+            let cards: Vec<&Card> = match kind {
+                DeviceKind::Linux => linux_cards().collect(),
+                _ => CARDS.iter().collect(),
+            };
+            let card = cards.get(draw.below(cards.len()))?;
+            let gpu = match kind {
+                DeviceKind::Linux => linux_gpu(card),
+                _ => windows_gpu(card),
+            };
+            (gpu, card.is_laptop)
+        } else {
+            let gpus = gpus(kind, engine);
+            let gpu = gpus.get(draw.below(gpus.len()))?.clone();
+            (gpu, draw.below(2) == 0)
+        };
+        let wide: Vec<&ScreenSize> = screens
+            .iter()
+            .filter(|screen| screen.width >= 1366)
+            .collect();
+        let screen = wide.get(draw.below(wide.len())).copied();
+        let screen = *screen.or(screens.last())?;
+        let density = match (screen.width, screen.height) {
+            (1536, 864) | (2048, 1152) => 12_500,
+            _ => 10_000,
+        };
+        let cores: Vec<u16> = COMMON_CORES
+            .into_iter()
+            .filter(|cores| *cores <= computer.cores)
+            .collect();
+        let cores = cores.get(draw.below(cores.len())).copied();
+        let memory: Vec<u16> = fitting_memory(computer.memory_gb.unwrap_or(16))
+            .filter(|memory| *memory >= 4)
+            .collect();
+        let memory = memory.get(draw.below(memory.len())).copied();
+        let cores = cores.unwrap_or(computer.cores);
+        (gpu, cores, memory.unwrap_or(4), screen, density, is_laptop)
+    };
+    let version = version.unwrap_or_default();
+    let inputs = if is_laptop {
+        (1, 1)
+    } else {
+        // Whoever has a camera on the desk has a microphone in it.
+        [(0, 0), (0, 1), (1, 1)][draw.below(3)]
+    };
+    Some(Drawn {
+        fonts: fonts::device_fonts(kind, &version, &computer.fonts),
+        device: Device {
+            kind,
+            model: String::new(),
+            gpu,
+            density,
+            battery: is_laptop.then(|| charge(draw)).flatten(),
+            cameras: inputs.0,
+            microphones: inputs.1,
+        },
+        os: Os { family, version },
+        screen,
+        cores,
+        memory,
+    })
+}
+
+/// For a monitor smaller than any of them: the smallest ones.
+fn screens_of_any(kind: DeviceKind) -> Vec<ScreenSize> {
+    let mut all = screens(kind, None);
+    all.truncate(1);
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use hp_domain::identity::IdentitySeed;
+
+    use super::*;
+
+    #[test]
+    fn what_belongs_together_stays_together() {
+        for phone in &PHONES {
+            assert!(!phone.versions.is_empty(), "{}", phone.name);
+            assert!(
+                phone.screen.0 < 500 && phone.screen.1 > 700,
+                "{}",
+                phone.name
+            );
+        }
+        let codes: BTreeSet<&str> = PHONES.iter().map(|phone| phone.code).collect();
+        assert_eq!(codes.len(), PHONES.len());
+        let ids: BTreeSet<u16> = CARDS.iter().map(|card| card.id).collect();
+        assert_eq!(ids.len(), CARDS.len());
+    }
+
+    #[test]
+    fn a_small_computer_gets_small_devices() {
+        let computer = Computer {
+            os: Os {
+                family: hp_domain::identity::OsFamily::Windows,
+                version: "11".into(),
+            },
+            cores: 2,
+            memory_gb: Some(4),
+            monitor: Some(Monitor {
+                width: 1024,
+                height: 600,
+                scale_percent: 100,
+            }),
+            fonts: BTreeSet::new(),
+            language: None,
+            time_zone: None,
+        };
+        for number in 0..40 {
+            let mut chance = Draw::new(&IdentitySeed::from_bytes([number; 16]), "device");
+            for kind in DeviceKind::ALL {
+                let drawn = draw(kind, &EngineId::ALIASMODE, &computer, &mut chance);
+                assert_eq!(drawn.is_none(), kind == DeviceKind::This);
+            }
+        }
+    }
+}

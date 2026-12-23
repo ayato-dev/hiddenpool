@@ -3,10 +3,11 @@
 use std::net::IpAddr;
 
 use hp_domain::identity::{
-    Aspect, Finding, Geolocation, Identity, Machine, OsFamily, Outcome, WebRtc,
+    Aspect, DeviceKind, Finding, Geolocation, Identity, Machine, Outcome, WebRtc, user_agent,
 };
 use serde_json::Value;
 
+use crate::edit::engine_of;
 use crate::place::current_name;
 
 const PROBE: &str = include_str!("probe.js");
@@ -27,24 +28,41 @@ pub fn compare(
     seen: &Value,
 ) -> Vec<Finding> {
     let page = &seen["page"];
-    let major = browser.split('.').next().unwrap_or(browser);
-    let (cores, memory, name) = match identity.machine {
-        Machine::Camoucat { cores, .. } => (Some(cores), None, "Firefox"),
-        Machine::AliasMode { cores, memory } => (cores, memory, "Chrome"),
+    let (cores, memory) = match identity.machine {
+        Machine::Camoucat { cores, .. } => (Some(cores), None),
+        Machine::AliasMode { cores, memory, .. } => (cores, memory),
     };
     let mut findings = Vec::new();
     let mut note = |aspect, outcome| findings.push(Finding { aspect, outcome });
 
     let agent = page["agent"].as_str().unwrap_or_default();
-    let browser = format!("{name}/{major}.");
-    note(
-        Aspect::Browser,
-        told(agent.contains(&browser), &browser, agent),
-    );
-    if identity.os.family == OsFamily::Windows {
-        let platform = page["platform"].as_str().unwrap_or_default();
-        let is_windows = platform == "Win32" && agent.contains("Windows NT 10.0");
-        note(Aspect::System, told(is_windows, "Win32", platform));
+    let own = identity.user_agent.as_deref();
+    let wanted = user_agent(own, &identity.os, &engine_of(identity), browser);
+    note(Aspect::Browser, told(agent == wanted, &wanted, agent));
+    let platform = page["platform"].as_str().unwrap_or_default();
+    let wanted = identity.os.family.platform();
+    note(Aspect::System, told(platform == wanted, wanted, platform));
+    if let Some(device) = &identity.device {
+        let wanted = device.gpu.renderer.as_str();
+        let shown = seen["gpu"].as_str();
+        note(
+            Aspect::Gpu,
+            shown.map_or(Outcome::Unknown, |shown| {
+                told(shown == wanted, wanted, shown)
+            }),
+        );
+    }
+    if identity.kind() == DeviceKind::Android {
+        let touch = &seen["touch"];
+        // Fingers, and an upright window no wider than the screen.
+        let width = identity.screen.map_or(0, |screen| screen.width);
+        let fits = touch["width"]
+            .as_u64()
+            .is_some_and(|wide| wide <= width.into());
+        let has_fingers = touch["points"] == 5 && touch["events"] == true;
+        let is_phone = has_fingers && touch["upright"] == true && fits;
+        let wanted = format!("5, {width}");
+        note(Aspect::Touch, told(is_phone, &wanted, &touch.to_string()));
     }
     for (aspect, wanted, key) in [
         (Aspect::Cores, cores, "cores"),
@@ -79,7 +97,7 @@ pub fn compare(
         note(Aspect::TimeZone, told(is_so, &geo.time_zone, shown));
         let wanted = match geo.geolocation {
             Geolocation::Blocked => "denied",
-            Geolocation::Exit => "prompt",
+            Geolocation::Exit | Geolocation::At(_) => "prompt",
         };
         let shown = seen["location"].as_str();
         note(
@@ -156,13 +174,17 @@ fn calls(mode: WebRtc, exit: Option<IpAddr>, seen: &Value) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Computer, IdentitySeed, Os};
+    use hp_domain::identity::{Computer, Device, IdentitySeed, Os, OsFamily};
     use hp_domain::profile::EngineId;
     use serde_json::json;
 
     use super::*;
 
     fn identity() -> Identity {
+        identity_of(DeviceKind::This)
+    }
+
+    fn identity_of(kind: DeviceKind) -> Identity {
         let computer = Computer {
             os: Os {
                 family: OsFamily::Windows,
@@ -176,7 +198,7 @@ mod tests {
             time_zone: Some("Europe/Kiev".into()),
         };
         let seed = IdentitySeed::from_bytes([1; 16]);
-        crate::generate(&EngineId::CAMOUCAT, &computer, seed, 0)
+        crate::generate(&EngineId::CAMOUCAT, kind, &computer, seed, 0)
     }
 
     fn seen(identity: &Identity) -> Value {
@@ -184,7 +206,8 @@ mod tests {
             return Value::Null;
         };
         let geo = identity.geo.as_ref().unwrap();
-        let page = json!({ "agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Firefox/159.0",
+        let page = json!({ "agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) \
+                Gecko/20100101 Firefox/159.0",
             "platform": "Win32", "cores": cores, "memory": null, "languages": geo.languages,
             "zone": "Europe/Kyiv", "offset": -120 });
         json!({ "page": page, "frame": page, "worker": page, "screen": [1920, 1080],
@@ -236,5 +259,34 @@ mod tests {
         let agent = json!("Mozilla/5.0 (Windows NT 10.0) Firefox/158.0");
         let broken = break_("/page/agent", agent);
         assert_eq!(broken, [Aspect::Browser, Aspect::Frame, Aspect::Worker]);
+    }
+
+    #[test]
+    fn another_device_has_to_be_seen_as_it_is() {
+        let mut identity = identity_of(DeviceKind::Linux);
+        let device = identity.device.clone().unwrap();
+        let mut seen = seen(&identity);
+        let agent = "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0";
+        for part in ["page", "frame", "worker"] {
+            seen[part]["agent"] = json!(agent);
+            seen[part]["platform"] = json!("Linux x86_64");
+        }
+        let screen = identity.screen.unwrap();
+        seen["screen"] = json!([screen.width, screen.height]);
+        seen["gpu"] = json!(device.gpu.renderer);
+        assert_eq!(wrong(&identity, &seen), []);
+        seen["gpu"] = json!("ANGLE (NVIDIA, the card of this computer)");
+        assert_eq!(wrong(&identity, &seen), [Aspect::Gpu]);
+        // A phone is more than its name.
+        identity.device = Some(Device {
+            kind: DeviceKind::Android,
+            ..device.clone()
+        });
+        seen["gpu"] = json!(device.gpu.renderer);
+        seen["touch"] = json!({ "points": 0, "events": false, "width": 500 });
+        assert_eq!(wrong(&identity, &seen), [Aspect::Touch]);
+        seen["touch"] =
+            json!({ "points": 5, "events": true, "width": screen.width, "upright": true });
+        assert_eq!(wrong(&identity, &seen), []);
     }
 }

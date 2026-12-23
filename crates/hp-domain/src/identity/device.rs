@@ -1,0 +1,315 @@
+//! A device sites see instead of this computer, and how its browser introduces itself.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{Os, OsFamily, ScreenSize};
+use crate::profile::EngineId;
+
+/// The longest text a browser may call itself.
+const LONGEST_AGENT: usize = 400;
+const LONGEST_GPU: usize = 200;
+
+/// Which device sites see.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceKind {
+    /// This computer with its real graphics card: the least conspicuous one.
+    #[default]
+    This,
+    /// Another computer with Windows.
+    Windows,
+    Mac,
+    Linux,
+    /// A phone.
+    Android,
+}
+
+impl DeviceKind {
+    pub const ALL: [Self; 5] = [
+        Self::This,
+        Self::Windows,
+        Self::Mac,
+        Self::Linux,
+        Self::Android,
+    ];
+
+    /// Few people have Firefox on a phone, so there a phone would only stand out.
+    #[must_use]
+    pub fn fits(self, engine: &EngineId) -> bool {
+        self != Self::Android || *engine == EngineId::ALIASMODE
+    }
+
+    /// `None`: that of this computer.
+    #[must_use]
+    pub fn family(self) -> Option<OsFamily> {
+        match self {
+            Self::This => None,
+            Self::Windows => Some(OsFamily::Windows),
+            Self::Mac => Some(OsFamily::Macos),
+            Self::Linux => Some(OsFamily::Linux),
+            Self::Android => Some(OsFamily::Android),
+        }
+    }
+}
+
+/// A graphics card, in the words of `WebGL`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Gpu {
+    pub vendor: String,
+    pub renderer: String,
+}
+
+impl Gpu {
+    /// What a person calls it: `NVIDIA GeForce RTX 3060` out of the many words of the renderer.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        let renderer = self.renderer.as_str();
+        let Some(inside) = renderer.strip_prefix("ANGLE (") else {
+            return renderer.trim_end_matches(", or similar");
+        };
+        // `ANGLE (NVIDIA, Vulkan 1.4 (NVIDIA NVIDIA GeForce RTX 3060 (0x2504)), NVIDIA)`
+        let card = inside.split_once(", ").map_or(inside, |(_, card)| card);
+        let card = match card.split_once(" (") {
+            Some((api, card)) if api.starts_with("Vulkan") => card,
+            _ => card,
+        };
+        let card = card.strip_prefix("ANGLE Metal Renderer: ").unwrap_or(card);
+        let card = card
+            .strip_prefix("NVIDIA NVIDIA")
+            .map_or(card, |_| &card[7..]);
+        let end = [" (0x", " Direct3D", ", "]
+            .iter()
+            .filter_map(|mark| card.find(mark))
+            .min();
+        end.map_or(card, |end| &card[..end])
+    }
+
+    #[must_use]
+    pub fn is_sane(&self) -> bool {
+        let is_sane = |text: &str| {
+            (1..=LONGEST_GPU).contains(&text.len()) && !text.chars().any(char::is_control)
+        };
+        is_sane(&self.vendor) && is_sane(&self.renderer)
+    }
+}
+
+/// A phone people can buy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Model {
+    /// What its browser tells sites: `SM-S911B`.
+    pub code: String,
+    /// `Samsung Galaxy S23`.
+    pub name: String,
+}
+
+/// A device that is not this computer. Its processor, memory and fonts are in
+/// [`Machine`](super::Machine).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Device {
+    pub kind: DeviceKind,
+    /// The code of a [`Model`]. Empty for a computer: browsers do not tell it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    pub gpu: Gpu,
+    /// Points of the screen in one CSS pixel, in ten-thousandths: 10000, 12500, 26250.
+    pub density: u16,
+    /// The charge in percent. `None`: it has no battery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<u8>,
+    #[serde(default)]
+    pub cameras: u8,
+    #[serde(default)]
+    pub microphones: u8,
+}
+
+/// How a page lies in the window when the browser passes for a phone. Chromium has no window as
+/// narrow as that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhoneView {
+    /// What is left for the page between the bars of the phone.
+    pub page: ScreenSize,
+    pub screen: ScreenSize,
+    /// See [`Device::density`].
+    pub density: u16,
+    /// How much larger the person sees it, in percent. The page does not know.
+    pub zoom: u16,
+}
+
+/// Why a browser cannot introduce itself in these words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AgentProblem {
+    #[error("this is not a User-Agent")]
+    Nonsense,
+    /// Only Safari runs there, and neither browser can pass for it.
+    #[error("neither browser can pass for an iPhone")]
+    Iphone,
+    #[error("another browser: it would contradict everything else a site sees")]
+    OtherBrowser,
+}
+
+/// What a User-Agent tells: the device.
+pub fn device_of_agent(agent: &str, engine: &EngineId) -> Result<OsFamily, AgentProblem> {
+    let is_text = (20..=LONGEST_AGENT).contains(&agent.len())
+        && agent.chars().all(|c| c == ' ' || c.is_ascii_graphic());
+    if !is_text || !agent.starts_with("Mozilla/5.0 (") {
+        return Err(AgentProblem::Nonsense);
+    }
+    if ["iPhone", "iPad", "iPod"]
+        .iter()
+        .any(|name| agent.contains(name))
+    {
+        return Err(AgentProblem::Iphone);
+    }
+    let own = version_mark(engine);
+    let foreign = ["Edg", "OPR/", "Vivaldi/", "YaBrowser/", "SamsungBrowser/"];
+    if !agent.contains(own) || foreign.iter().any(|name| agent.contains(name)) {
+        return Err(AgentProblem::OtherBrowser);
+    }
+    // Android calls itself Linux as well.
+    let systems = [
+        ("Android", OsFamily::Android),
+        ("Windows NT", OsFamily::Windows),
+        ("Macintosh", OsFamily::Macos),
+        ("Linux", OsFamily::Linux),
+    ];
+    let system = systems.iter().find(|(name, _)| agent.contains(name));
+    system
+        .map(|(_, family)| *family)
+        .ok_or(AgentProblem::Nonsense)
+}
+
+fn version_mark(engine: &EngineId) -> &'static str {
+    if *engine == EngineId::ALIASMODE {
+        "Chrome/"
+    } else {
+        "Firefox/"
+    }
+}
+
+/// How the browser introduces itself. `version` is its real one: headers and scripts tell it
+/// too, so `own` words get it in the place of whatever version they name.
+#[must_use]
+pub fn user_agent(own: Option<&str>, os: &Os, engine: &EngineId, version: &str) -> String {
+    let major = version.split('.').next().unwrap_or(version);
+    let is_chrome = *engine == EngineId::ALIASMODE;
+    if let Some(own) = own {
+        return with_version(own, engine, major);
+    }
+    if is_chrome {
+        // The same words in every version of a system for years now.
+        let (system, phone) = match os.family {
+            OsFamily::Windows => ("Windows NT 10.0; Win64; x64", ""),
+            OsFamily::Macos => ("Macintosh; Intel Mac OS X 10_15_7", ""),
+            OsFamily::Linux => ("X11; Linux x86_64", ""),
+            OsFamily::Android => ("Linux; Android 10; K", "Mobile "),
+        };
+        return format!(
+            "Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) \
+             Chrome/{major}.0.0.0 {phone}Safari/537.36"
+        );
+    }
+    let system = match os.family {
+        OsFamily::Windows => "Windows NT 10.0; Win64; x64",
+        OsFamily::Macos => "Macintosh; Intel Mac OS X 10.15",
+        OsFamily::Linux => "X11; Linux x86_64",
+        OsFamily::Android => "Android 15; Mobile",
+    };
+    format!("Mozilla/5.0 ({system}; rv:{major}.0) Gecko/20100101 Firefox/{major}.0")
+}
+
+/// Puts the `major` version in the place of the one the words name.
+fn with_version(agent: &str, engine: &EngineId, major: &str) -> String {
+    let mut agent = agent.to_owned();
+    for mark in [version_mark(engine), "rv:"] {
+        let Some(at) = agent.find(mark).map(|at| at + mark.len()) else {
+            continue;
+        };
+        let digits = agent[at..].bytes().take_while(u8::is_ascii_digit).count();
+        agent.replace_range(at..at + digits, major);
+    }
+    agent
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gpu(renderer: &str) -> Gpu {
+        Gpu {
+            vendor: "x".into(),
+            renderer: renderer.into(),
+        }
+    }
+
+    #[test]
+    fn a_card_is_called_as_people_call_it() {
+        for (renderer, name) in [
+            (
+                "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                "NVIDIA GeForce RTX 3060",
+            ),
+            (
+                "ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E92) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                "Intel(R) UHD Graphics 630",
+            ),
+            (
+                "ANGLE (NVIDIA, NVIDIA GeForce GTX 980 Direct3D11 vs_5_0 ps_5_0), or similar",
+                "NVIDIA GeForce GTX 980",
+            ),
+            (
+                "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+                "Apple M3",
+            ),
+            (
+                "ANGLE (NVIDIA, Vulkan 1.4.312 (NVIDIA NVIDIA GeForce RTX 3060 (0x00002504)), NVIDIA)",
+                "NVIDIA GeForce RTX 3060",
+            ),
+            ("Mali-G715", "Mali-G715"),
+            ("Apple M1, or similar", "Apple M1"),
+        ] {
+            assert_eq!(gpu(renderer).name(), name);
+        }
+    }
+
+    #[test]
+    fn a_browser_introduces_itself_with_its_real_version() {
+        let phone = Os {
+            family: OsFamily::Android,
+            version: "15".into(),
+        };
+        let agent = user_agent(None, &phone, &EngineId::ALIASMODE, "159.0.8154.34");
+        assert_eq!(
+            agent,
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) \
+             Chrome/159.0.0.0 Mobile Safari/537.36"
+        );
+        assert_eq!(
+            device_of_agent(&agent, &EngineId::ALIASMODE),
+            Ok(OsFamily::Android)
+        );
+        let own = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+        assert_eq!(
+            user_agent(Some(own), &phone, &EngineId::CAMOUCAT, "159.0"),
+            "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0"
+        );
+    }
+
+    #[test]
+    fn words_that_would_give_the_browser_away_are_refused() {
+        let chrome = &EngineId::ALIASMODE;
+        let asked = |agent: &str| device_of_agent(agent, chrome).unwrap_err();
+        assert_eq!(asked("Chrome"), AgentProblem::Nonsense);
+        assert_eq!(
+            asked(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 \
+                 (KHTML, like Gecko) CriOS/159.0.0.0 Mobile/15E148 Safari/604.1"
+            ),
+            AgentProblem::Iphone
+        );
+        assert_eq!(
+            asked("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"),
+            AgentProblem::OtherBrowser
+        );
+    }
+}

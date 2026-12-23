@@ -454,6 +454,7 @@ impl Core {
                 };
                 answer(shown).await
             }
+            Command::FingerprintRead(request) => answer(profiles.read_fingerprint(request)).await,
             Command::FingerprintCheck(request) => {
                 let begun = self.inner.sessions.check_fingerprint(request.profile_id);
                 answer(begun).await

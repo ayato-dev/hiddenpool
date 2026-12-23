@@ -149,6 +149,14 @@ impl ProfilesStore {
 }
 
 impl ProfilesStore {
+    /// As it is on the first day, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_nothing(&mut self, cx: &mut Context<Self>) {
+        self.lists = Lists::default();
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     /// The first profile could not be opened because of this, for pictures and tests.
     #[cfg(feature = "test-support")]
     pub fn pretend_failed(

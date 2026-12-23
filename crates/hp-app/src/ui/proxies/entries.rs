@@ -6,6 +6,7 @@ use gpui_kit::{App, Entity, Window};
 use hp_domain::RouteId;
 use hp_domain::route::tor::Bridges;
 use hp_domain::route::{Cipher, PasswordState, Protocol, Way};
+use hp_ui::Icon;
 use hp_ui::components::menu::{Entries, MenuEntry};
 
 use super::screen::{ProxiesScreen, Work};
@@ -128,49 +129,70 @@ pub fn proxies(screen: &Entity<ProxiesScreen>, ids: Vec<RouteId>) -> Entries {
     let screen = screen.clone();
     Rc::new(move |cx| {
         let store = Ui::global(cx).proxies.read(cx);
-        let work = |label: &str, work: Work| {
+        let work = |label: &str, icon: Icon, work: Work| {
             let (screen, ids) = (screen.clone(), ids.clone());
             MenuEntry::item(i18n::text(label, cx), move |window, cx| {
                 screen.update(cx, |screen, cx| {
                     screen.run(work, ids.clone(), window, cx);
                 });
             })
+            .icon(icon)
             .keys(actions::keys_for(label))
         };
-        let mut entries = vec![work("proxies.check", Work::Check)];
+        let mut entries = vec![work("proxies.check", Icon::Check, Work::Check)];
         let card = match ids[..] {
             [id] => store.card(id),
             _ => None,
         };
         if let Some(card) = card {
-            entries.push(work("proxies.open", Work::Open));
+            entries.push(work("proxies.open", Icon::Gear, Work::Open));
             if card.profiles > 0 {
-                entries.push(work("proxies.show_profiles", Work::ShowProfiles));
+                entries.push(work(
+                    "proxies.show_profiles",
+                    Icon::Users,
+                    Work::ShowProfiles,
+                ));
             }
             if matches!(card.way, Way::Proxy(_)) {
                 entries.push(MenuEntry::separator());
-                entries.push(work("proxies.copy_link", Work::CopyLink { whole: false }));
+                entries.push(work(
+                    "proxies.copy_link",
+                    Icon::Link,
+                    Work::CopyLink { whole: false },
+                ));
                 if card.password == PasswordState::Set {
-                    entries.push(work("proxies.copy_whole", Work::CopyLink { whole: true }));
-                    entries.push(work("proxies.drop_password", Work::DropPassword));
+                    entries.push(work(
+                        "proxies.copy_whole",
+                        Icon::Key,
+                        Work::CopyLink { whole: true },
+                    ));
+                    entries.push(work(
+                        "proxies.drop_password",
+                        Icon::LockOpen,
+                        Work::DropPassword,
+                    ));
                 }
             }
             // Without its key such a link is of no use to anybody.
             if matches!(card.way, Way::Xray(_)) && card.password == PasswordState::Set {
                 entries.push(MenuEntry::separator());
-                entries.push(work("proxies.copy_whole", Work::CopyLink { whole: true }));
+                entries.push(work(
+                    "proxies.copy_whole",
+                    Icon::Key,
+                    Work::CopyLink { whole: true },
+                ));
             }
         } else {
             let is_proxy =
                 |id: &RouteId| matches!(store.card(*id).map(|card| &card.way), Some(Way::Proxy(_)));
             let fits = (2..=hp_domain::route::LONGEST_CHAIN).contains(&ids.len());
             entries.push(
-                work("proxies.make_chain", Work::MakeChain)
+                work("proxies.make_chain", Icon::Link, Work::MakeChain)
                     .enabled(fits && ids.iter().all(is_proxy)),
             );
         }
         entries.push(MenuEntry::separator());
-        entries.push(work("proxies.delete", Work::Delete).danger());
+        entries.push(work("proxies.delete", Icon::Bin, Work::Delete).danger());
         entries
     })
 }

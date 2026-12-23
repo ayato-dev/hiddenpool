@@ -17,11 +17,11 @@ use hp_ui::{Icon, Tone, metrics};
 
 use super::store::ExtensionsStore;
 use super::words;
-use crate::ui::choose::{self, Offer};
+use crate::ui::choose::{self, Offer, Sign};
 use crate::ui::core_link::send;
 use crate::ui::engines;
 use crate::ui::tick::{self, Line, Part};
-use crate::ui::{Ui, i18n};
+use crate::ui::{Ui, i18n, profiles};
 
 /// What a line of a list is about.
 #[derive(Clone, Copy)]
@@ -313,34 +313,43 @@ pub fn give(gift: Gift, window: &mut Window, cx: &mut App) {
         toast::show(ToastKind::Info, text, None, window, cx);
         return;
     }
-    let mut targets: Vec<(SharedString, Vec<ProfileId>)> = Vec::new();
+    let mut targets: Vec<(SharedString, Sign, Vec<ProfileId>)> = Vec::new();
     let counted = |name: SharedString, count: usize| -> SharedString {
         format!("{name}, {}", i18n::number(count, cx)).into()
     };
     let all: Vec<ProfileId> = able.iter().map(|card| card.id).collect();
     let everybody = i18n::text("extensions.everybody", cx);
-    targets.push((counted(everybody, all.len()), all));
+    let label = counted(everybody, all.len());
+    targets.push((label, Sign::Icon(Icon::Users), all));
     for group in lists.groups.iter() {
         let of_group = able.iter().filter(|card| card.group_id == Some(group.id));
         let of_group: Vec<ProfileId> = of_group.map(|card| card.id).collect();
         if !of_group.is_empty() {
             let name = i18n::text_with("extensions.group", "name", group.name.as_str(), cx);
-            targets.push((counted(name, of_group.len()), of_group));
+            let color = profiles::label_color(group.color, cx);
+            targets.push((counted(name, of_group.len()), Sign::Color(color), of_group));
         }
     }
     let mut single: Vec<&ProfileCard> = able;
     single.sort_by_cached_key(|card| hp_domain::text::natural_key(card.name.as_str()));
     let single = single.into_iter();
-    targets.extend(single.map(|card| (card.name.to_string().into(), vec![card.id])));
-    let offers = targets.iter().enumerate().map(|(ix, (label, _))| Offer {
-        value: ix.to_string(),
-        label: label.clone(),
-    });
+    targets.extend(single.map(|card| {
+        let portrait = Sign::Portrait(profiles::picture(card, cx));
+        (card.name.to_string().into(), portrait, vec![card.id])
+    }));
+    let offers = targets
+        .iter()
+        .enumerate()
+        .map(|(ix, (label, sign, _))| Offer {
+            value: ix.to_string(),
+            label: label.clone(),
+            sign: Some(*sign),
+        });
     let offers = offers.collect();
     let placeholder = i18n::text("extensions.for_whom", cx);
     let choose = move |value: String, _: &mut Window, cx: &mut App| {
         let ix = value.parse::<usize>().ok();
-        let Some((_, profile_ids)) = ix.and_then(|ix| targets.get(ix)) else {
+        let Some((_, _, profile_ids)) = ix.and_then(|ix| targets.get(ix)) else {
             return;
         };
         let count = profile_ids.len();

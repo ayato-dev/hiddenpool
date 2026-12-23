@@ -36,7 +36,7 @@ pub trait TextStyled: Styled + Sized {
             TextRole::Body => (UI_FONT, 15., 22., FontWeight::MEDIUM),
             TextRole::BodyStrong => (UI_FONT, 15., 22., FontWeight::BOLD),
             TextRole::Small => (UI_FONT, 14., 20., FontWeight::MEDIUM),
-            TextRole::Caption => (UI_FONT, 13., 18., FontWeight::MEDIUM),
+            TextRole::Caption => (UI_FONT, 13.5, 18., FontWeight::MEDIUM),
             TextRole::Mono => (MONO_FONT, 14., 20., FontWeight::NORMAL),
         };
         self.font_family(font)

@@ -223,13 +223,7 @@ impl ProfilesScreen {
             vec![id]
         };
         let menu = entries::profiles(&cx.entity(), ids);
-        context_menu(
-            div()
-                .id(SharedString::from(format!("menu-{id}")))
-                .child(row),
-            menu,
-        )
-        .into_any_element()
+        context_menu(SharedString::from(format!("menu-{id}")), row, menu).into_any_element()
     }
 
     /// Instead of a list without rows.

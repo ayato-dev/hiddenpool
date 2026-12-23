@@ -77,6 +77,34 @@ fn an_open_window_keeps_the_keyboard_until_escape(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_list_inside_a_menu_is_walked_with_the_keys(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let group = page.ask(GroupCreate {
+        name: GroupName::new("Ads").unwrap(),
+        color: LabelColor::Blue,
+    });
+    page.press("home");
+    page.press("enter");
+    page.click("profile-more");
+    // The pointer may be on any of the lines by now.
+    let to_groups = ["home", "down", "down", "down", "down", "down", "down"];
+    for key in to_groups.into_iter().chain(["right", "left"]) {
+        page.key(key);
+    }
+    // Out of the list again: the walk begins anew.
+    let to_ads = ["right", "home", "down", "down", "enter"];
+    for key in to_groups.into_iter().chain(to_ads) {
+        page.key(key);
+    }
+    page.settle();
+    assert_eq!(page.lists().profiles[0].group_id, Some(group.id));
+    // The menu is gone and the window has the keyboard again.
+    page.press("escape");
+    assert!(page.window.debug_bounds("card-close").is_none());
+}
+
+#[gpui_kit::test]
 fn a_profile_gets_the_picture_that_was_pressed(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     page.create("Shop", 1);

@@ -7,12 +7,13 @@ use std::rc::Rc;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
     IntoElement, KeyDownEvent, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::feedback::{Hover, focus_of, focus_ring};
+use super::slide::Slide;
 use super::tile::Tile;
 use crate::motion::{shade, travel};
 use crate::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
@@ -24,7 +25,7 @@ const MENU_GAP: f32 = 4.;
 pub enum PlacesLook {
     /// A column with a tile before each name; a mark slides to the current one.
     Menu,
-    /// A row of tabs on the ground between the islands.
+    /// A row of tabs on the ground between the islands; a mark slides here as well.
     Tabs,
 }
 
@@ -156,15 +157,32 @@ impl RenderOnce for Places {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
         let handles = self.handles(window, cx);
-        let mark = self.mark(window, cx);
+        let look = self.look;
+        let slide = Slide::of(&ElementId::from(self.id.clone()), window, cx);
+        let mark = if look == PlacesLook::Menu {
+            self.mark(window, cx)
+        } else {
+            let mark = slide.mark(self.current, px(0.), window, cx);
+            mark.map(|mark| mark.rounded(px(12.)).bg(t.bg.hover).into_any_element())
+        };
+        let is_marked = mark.is_some();
         let places: Vec<AnyElement> = self
             .items
             .iter()
             .zip(&handles)
             .enumerate()
-            .map(|(ix, (item, focus))| self.place(ix, item, focus, window, cx))
+            .map(|(ix, (item, focus))| {
+                let place = self.place(ix, item, focus, window, cx);
+                if look == PlacesLook::Menu {
+                    return place.into_any_element();
+                }
+                // Until the mark knows the way, the tab lies on a ground of its own.
+                let place = place.when(!is_marked && self.current == Some(ix), |this| {
+                    this.bg(t.bg.hover)
+                });
+                place.child(slide.spot(ix)).into_any_element()
+            })
             .collect();
-        let look = self.look;
         let on_key = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
             let Some(from) = handles.iter().position(|handle| handle.is_focused(window)) else {
                 return;
@@ -198,10 +216,12 @@ impl RenderOnce for Places {
             .rounded(metrics::RADIUS_ROW)
             .bg(t.bg.island)
             .child(
-                list.gap(px(3.))
+                list.relative()
+                    .gap(px(3.))
                     .when_some(self.scroll, |this, handle| {
                         this.min_w_0().overflow_x_scroll().track_scroll(&handle)
                     })
+                    .children(mark)
                     .children(places),
             )
             .into_any_element()
@@ -216,7 +236,7 @@ impl Places {
         focus: &FocusHandle,
         window: &mut Window,
         cx: &mut App,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let t = tokens(cx);
         let id = self.place_id(ix);
         let current = self.current == Some(ix);
@@ -271,14 +291,11 @@ impl Places {
                 .children(count)
                 .children(focus_ring(focus, metrics::RADIUS_ROW, window, cx))
         } else {
-            let ground = t.bg.hover.opacity(if current { 1. } else { 0. });
-            let ground = shade(&id, "ground", ground, window, cx);
             place
                 .h_full()
                 .gap(px(8.))
                 .px(px(14.))
                 .rounded(px(12.))
-                .bg(ground)
                 .text_role(TextRole::Body)
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
@@ -292,7 +309,7 @@ impl Places {
                 }))
                 .children(focus_ring(focus, px(12.), window, cx))
         };
-        hover.track(place).into_any_element()
+        hover.track(place)
     }
 }
 

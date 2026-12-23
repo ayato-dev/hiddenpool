@@ -3,9 +3,10 @@
 use gpui_kit::{App, SharedString, Window};
 use hp_domain::backup::Copy;
 use hp_domain::command::upkeep::{BackupList, BackupRestore};
+use hp_ui::Icon;
 use hp_ui::components::toast::{self, ToastKind};
 
-use super::choose::{self, Offer};
+use super::choose::{self, Offer, Sign};
 use super::confirm::{self, Question};
 use super::core_link::send;
 use super::{format, i18n, window};
@@ -40,6 +41,7 @@ fn show(copies: &[Copy], window: &mut Window, cx: &mut App) {
         .map(|copy| Offer {
             value: copy.name.clone(),
             label: name(copy, cx),
+            sign: Some(Sign::Icon(Icon::Undo)),
         })
         .collect();
     let shown = offers.clone();

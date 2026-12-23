@@ -191,6 +191,14 @@ impl ProxiesStore {
         sounds::play(sound, cx);
     }
 
+    /// As it is on the first day, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_nothing(&mut self, cx: &mut Context<Self>) {
+        self.cards = Vec::new();
+        cx.emit(Changed);
+        cx.notify();
+    }
+
     /// Shows VPN servers instead of the proxies, for pictures.
     #[cfg(feature = "test-support")]
     pub fn pretend_servers(&mut self, cx: &mut Context<Self>) {

@@ -15,6 +15,7 @@ use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 pub struct SearchField {
     state: Entity<InputState>,
     name: SharedString,
+    cross: bool,
 }
 
 impl SearchField {
@@ -23,7 +24,15 @@ impl SearchField {
         Self {
             state: state.clone(),
             name: name.into(),
+            cross: true,
         }
+    }
+
+    /// Without the cross that empties the field: there is one beside it already.
+    #[must_use]
+    pub fn without_cross(mut self) -> Self {
+        self.cross = false;
+        self
     }
 }
 
@@ -61,7 +70,7 @@ impl RenderOnce for SearchField {
                 Input::new(&self.state)
                     .large()
                     .appearance(false)
-                    .cleanable(true)
+                    .cleanable(self.cross)
                     .aria_label(self.name)
                     .text_role(TextRole::Body),
             )

@@ -674,10 +674,7 @@ impl ProxiesScreen {
             vec![id]
         };
         let menu = entries::proxies(&this, ids);
-        let holder = div()
-            .id(SharedString::from(format!("menu-{id}")))
-            .child(row);
-        context_menu(holder, menu).into_any_element()
+        context_menu(SharedString::from(format!("menu-{id}")), row, menu).into_any_element()
     }
 
     /// Instead of a list without rows.

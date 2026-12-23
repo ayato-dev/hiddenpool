@@ -176,6 +176,20 @@ palette:
   switch_theme: "Сменить тему"
   copy_report: "Скопировать сведения для поддержки"
 
+menu:
+  about: "О программе HiddenPool"
+  settings: "Настройки…"
+  hide: "Скрыть HiddenPool"
+  hide_others: "Скрыть остальные"
+  edit: "Правка"
+  undo: "Отменить"
+  redo: "Повторить"
+  cut: "Вырезать"
+  copy: "Скопировать"
+  paste: "Вставить"
+  select_all: "Выбрать всё"
+  window: "Окно"
+
 shortcuts:
   title: "Сочетания клавиш"
   palette: "Найти команду"
@@ -1285,6 +1299,9 @@ start:
   not_writable: "Нет доступа на запись в папку %{path}. Проверьте права или запустите HiddenPool из другой папки."
   network_drive: "Папка %{path} лежит на сетевом диске, а база там работает ненадёжно. Выберите папку на этом компьютере."
   from_archive: "Похоже, HiddenPool запущен прямо из архива. Распакуйте архив целиком в постоянную папку и запустите оттуда, иначе данные пропадут."
+  not_moved: "HiddenPool запущен не из своей папки. Перетащите его в «Программы» и откройте оттуда."
+  take_copy: "Вернуть копию"
+  leave: "Не надо"
   locked: "Не получилось занять папку %{path}: %{error}"
   hung: "HiddenPool уже запущен, но не отвечает. Завершите процесс hiddenpool.exe без аргументов в диспетчере задач и запустите снова."
   foreign_file: "Файл %{path} не является базой HiddenPool."
@@ -1736,3 +1753,34 @@ agents:
     tag_list: "Посмотреть теги"
     tag_rename: "Переименовать тег"
     tag_delete: "Удалить тег"
+
+# What is said about the computer of the person, in other words for a Mac. The names are the same
+# as above.
+on_mac:
+  device:
+    name:
+      this: "Этот Mac"
+    about:
+      mac: "Другой Mac: своя модель, свой экран, свой рисунок."
+  settings:
+    theme:
+      system: "Как в macOS"
+    language:
+      system: "Как в macOS"
+    autostart:
+      title: "Запускать вместе с Mac"
+  engines:
+    problem:
+      disk: "macOS не дала записать файлы. Проверьте место на диске."
+  profiles:
+    problem:
+      blocked: "macOS не пустила браузер. Скачайте его заново на странице «Браузеры»."
+  proxies:
+    passwords_lost: "Пароли прокси не читаются: ключ к ним остался на другом компьютере."
+    problem:
+      program_blocked: "macOS не даёт запустить Xray. Обычно мешает антивирус."
+  start:
+    hung: "HiddenPool уже запущен, но не отвечает. Завершите его в «Мониторинге системы» и запустите снова."
+    window: "HiddenPool не смог открыть окно. Перезагрузите Mac и попробуйте снова.\nПодробности в журнале: %{logs}"
+  agents:
+    port_reserved: "macOS держит порт %{port} для себя, поэтому часть агентов не сможет войти."

@@ -1,5 +1,4 @@
 //! The program for terminals (01 §7.8): what `hiddenpool cli` prints can be redirected.
-#![cfg(windows)]
 
 mod common;
 

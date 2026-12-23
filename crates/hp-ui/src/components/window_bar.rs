@@ -1,6 +1,9 @@
 //! The window without a system caption: what a person drags it by and the three caption
 //! buttons (07 §2.1).
 //!
+//! On a Mac the system draws its own three buttons in the left corner; the menu of the program
+//! leaves [`metrics::TRAFFIC_LIGHTS`] for them.
+//!
 //! GPUI answers Windows from the areas marked here: a drag area is the caption, and the buttons
 //! are the real minimize, maximize and close buttons. That is why they need no click handlers
 //! and why Windows 11 shows its layouts menu over the middle one.
@@ -11,19 +14,54 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, WindowControlArea,
     WindowOptions, div, px,
 };
+#[cfg(target_os = "macos")]
+use gpui_kit::{MouseButton, MouseDownEvent, TitlebarOptions, point};
 
 use crate::{Glyph, Icon, metrics, tokens};
 
 /// Options for a window that draws [`WindowButtons`].
+#[cfg(not(target_os = "macos"))]
 #[must_use]
 pub fn window_options() -> WindowOptions {
     TitleBar::window_options()
 }
 
+/// Options for a window whose buttons stand inside the menu of the program.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn window_options() -> WindowOptions {
+    let titlebar = TitlebarOptions {
+        traffic_light_position: Some(point(px(26.), px(24.))),
+        ..TitleBar::title_bar_options()
+    };
+    WindowOptions {
+        titlebar: Some(titlebar),
+        ..TitleBar::window_options()
+    }
+}
+
 /// Marks `area` as a place to drag the window by.
+#[cfg(not(target_os = "macos"))]
 #[must_use]
 pub fn drags_window(area: Div) -> Div {
     area.window_control_area(WindowControlArea::Drag)
+}
+
+/// Marks `area` as a place to drag the window by. A double click does what the person has
+/// chosen in the settings of the system.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn drags_window(area: Div) -> Div {
+    area.window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, cx| {
+            // It is not a click on what lies under the area.
+            cx.stop_propagation();
+            if event.click_count == 2 {
+                window.titlebar_double_click();
+            } else {
+                window.start_window_move();
+            }
+        })
 }
 
 /// What a screen reader calls the buttons.

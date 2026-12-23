@@ -1,6 +1,5 @@
 //! The icon file of the program is the mark from the code, so the two never differ.
 //! `UPDATE_ICON=1 cargo test -p hp-ui --test icon` draws the file anew.
-#![cfg(windows)]
 
 use hp_ui::Mark;
 use image::ExtendedColorType::Rgba8;

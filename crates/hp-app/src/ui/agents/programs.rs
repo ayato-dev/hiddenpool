@@ -7,10 +7,29 @@ use hp_ui::components::tile::Tile;
 use hp_ui::{Logo, LogoPicture};
 use serde_json::json;
 
+use self::files::{CLAUDE_FILE, CODEX_FILE, CURSOR_FILE, VS_CODE_FILE};
 use crate::ui::i18n;
 use crate::ui::section::Section;
 
 const KEY_ENV: &str = crate::mcp::KEY_ENV;
+
+/// Where the programs keep their settings.
+#[cfg(windows)]
+mod files {
+    pub const CLAUDE_FILE: &str = r"%APPDATA%\Claude\claude_desktop_config.json";
+    pub const CURSOR_FILE: &str = r"%USERPROFILE%\.cursor\mcp.json";
+    pub const VS_CODE_FILE: &str = r"%APPDATA%\Code\User\mcp.json";
+    pub const CODEX_FILE: &str = r"%USERPROFILE%\.codex\config.toml";
+}
+
+/// Where the programs keep their settings. Finder goes there with `Cmd+Shift+G`.
+#[cfg(target_os = "macos")]
+mod files {
+    pub const CLAUDE_FILE: &str = "~/Library/Application Support/Claude/claude_desktop_config.json";
+    pub const CURSOR_FILE: &str = "~/.cursor/mcp.json";
+    pub const VS_CODE_FILE: &str = "~/Library/Application Support/Code/User/mcp.json";
+    pub const CODEX_FILE: &str = "~/.codex/config.toml";
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
@@ -104,7 +123,7 @@ impl Program {
                 ),
             },
             Self::ClaudeDesktop => file(
-                r"%APPDATA%\Claude\claude_desktop_config.json",
+                CLAUDE_FILE,
                 pretty(json!({ "mcpServers": { "hiddenpool": {
                     "command": door.program,
                     "args": args,
@@ -112,14 +131,14 @@ impl Program {
                 } } })),
             ),
             Self::Cursor => file(
-                r"%USERPROFILE%\.cursor\mcp.json",
+                CURSOR_FILE,
                 pretty(json!({ "mcpServers": { "hiddenpool": {
                     "url": address,
                     "headers": { "Authorization": bearer },
                 } } })),
             ),
             Self::VsCode => file(
-                r"%APPDATA%\Code\User\mcp.json",
+                VS_CODE_FILE,
                 pretty(json!({ "servers": { "hiddenpool": {
                     "type": "http",
                     "url": address,
@@ -135,7 +154,7 @@ impl Program {
                     door.program,
                     args.join(", ")
                 );
-                file(r"%USERPROFILE%\.codex\config.toml", text)
+                file(CODEX_FILE, text)
             }
             Self::Other => Recipe {
                 place: "agents.recipe.other",

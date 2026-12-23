@@ -52,7 +52,9 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
         places.extend(ours(&folder, is_of_profile));
     }
     if let Some(folder) = moved(&settings.paths.components_dir) {
-        places.extend(ours(&folder, |name| matches!(name, "engines" | "tools")));
+        places.extend(ours(&folder, |name| {
+            [hp_core::ENGINES, "tools"].contains(&name)
+        }));
     }
     places.push(data);
     let mut is_clean = true;

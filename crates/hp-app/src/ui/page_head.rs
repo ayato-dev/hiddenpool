@@ -13,6 +13,10 @@ use super::section::Section;
 pub fn page_head(section: Section, about: Option<SharedString>, cx: &App) -> Div {
     let t = tokens(cx);
     let (icon, tone) = section.sign();
+    let name = div().flex_1().min_w_0().pl(px(6.));
+    // On a Mac there is no strip with buttons above the page to take the window by.
+    #[cfg(target_os = "macos")]
+    let name = hp_ui::components::window_bar::drags_window(name);
     div()
         .flex()
         .flex_none()
@@ -22,22 +26,18 @@ pub fn page_head(section: Section, about: Option<SharedString>, cx: &App) -> Div
         .pb(px(8.))
         .child(Tile::new(icon, tone).size(metrics::TILE_LARGE).full(true))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pl(px(6.))
-                .child(
-                    div()
-                        .truncate()
-                        .text_role(TextRole::Title)
-                        .child(i18n::text(section.name_key(), cx)),
-                )
-                .children(about.map(|about| {
-                    div()
-                        .truncate()
-                        .text_role(TextRole::Small)
-                        .text_color(t.text.tertiary)
-                        .child(about)
-                })),
+            name.child(
+                div()
+                    .truncate()
+                    .text_role(TextRole::Title)
+                    .child(i18n::text(section.name_key(), cx)),
+            )
+            .children(about.map(|about| {
+                div()
+                    .truncate()
+                    .text_role(TextRole::Small)
+                    .text_color(t.text.tertiary)
+                    .child(about)
+            })),
         )
 }

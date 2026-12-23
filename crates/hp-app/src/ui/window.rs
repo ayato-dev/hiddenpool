@@ -49,6 +49,8 @@ pub fn show_and(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) + 'static)
     if matches!(cx.try_global::<Presence>(), Some(Presence::Opening)) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    super::mac::come_forward(cx);
     if with_window(cx, |window, _| window.activate_window()).is_some() {
         with_window(cx, act);
         return;
@@ -150,10 +152,10 @@ enum Closing {
 }
 
 impl Closing {
-    /// Without the tray icon nothing could bring the window back, so closing always quits.
-    fn decide(keep_working: Option<bool>, tray_is_there: bool) -> Self {
+    /// When nothing could bring the window back, closing always quits.
+    fn decide(keep_working: Option<bool>, can_come_back: bool) -> Self {
         match keep_working {
-            _ if !tray_is_there => Self::Quit,
+            _ if !can_come_back => Self::Quit,
             None => Self::Ask,
             Some(true) => Self::KeepWorking,
             Some(false) => Self::Quit,
@@ -161,9 +163,26 @@ impl Closing {
     }
 }
 
+/// Whether the person can open the window again: from the icon next to the clock, or from the
+/// Dock of a Mac.
+pub fn can_come_back(cx: &App) -> bool {
+    let is_in_dock = cfg!(target_os = "macos") && !Ui::global(cx).headless;
+    is_in_dock || tray::is_there(cx)
+}
+
+/// What the button of the window does, for keys and menus.
+#[cfg(target_os = "macos")]
+pub fn close(cx: &mut App) {
+    with_window(cx, |window, cx| {
+        if should_close(window, cx) {
+            window.remove_window();
+        }
+    });
+}
+
 fn should_close(window: &mut Window, cx: &mut App) -> bool {
     let keep_working = SettingsStore::read(cx).app.close_to_tray;
-    match Closing::decide(keep_working, tray::is_there(cx)) {
+    match Closing::decide(keep_working, can_come_back(cx)) {
         Closing::Ask => {
             close_question::ask(window, cx);
             false

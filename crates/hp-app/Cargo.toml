@@ -33,6 +33,7 @@ required-features = ["test-support"]
 anyhow = { workspace = true }
 clap = { workspace = true }
 directories = { workspace = true }
+gpui-kit = { workspace = true }
 hp-core = { workspace = true }
 hp-domain = { workspace = true }
 hp-ipc = { workspace = true }
@@ -40,6 +41,7 @@ hp-mcp = { workspace = true }
 hp-net = { workspace = true }
 hp-platform = { workspace = true }
 hp-store = { workspace = true }
+hp-ui = { workspace = true }
 rust-i18n = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -49,13 +51,8 @@ tokio-util = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true }
-url = { workspace = true }
-
-# The window exists on Windows only until stage 2.
-[target.'cfg(windows)'.dependencies]
-gpui-kit = { workspace = true }
-hp-ui = { workspace = true }
 tray-icon = { workspace = true }
+url = { workspace = true }
 
 [build-dependencies]
 embed-resource = { workspace = true }

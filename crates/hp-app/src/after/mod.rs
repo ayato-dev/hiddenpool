@@ -1,0 +1,49 @@
+//! What comes after the program has ended (08 §7.5): it starts again, or a newer one takes its
+//! place.
+
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod place;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod place;
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use anyhow::Context as _;
+use hp_core::AfterQuit;
+
+pub use self::place::tidy;
+use crate::args::Args;
+
+/// The lock of the data is free already: whoever starts now is the first.
+pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    match after {
+        AfterQuit::Restart => start(&exe, args),
+        AfterQuit::Install(installer) => {
+            // Without questions, and it starts the program when it is done.
+            let mut silently: Vec<OsString> = vec!["/S".into(), "/R".into()];
+            if let Some(folder) = &args.data_dir {
+                silently.extend(["/DATA".into(), std::path::absolute(folder)?.into()]);
+            }
+            hp_platform::desktop::launch(&installer, &silently)
+                .context("the installer does not start")
+        }
+        AfterQuit::Replace(folder) => {
+            let replaced = place::replace(&folder, &exe);
+            // Whatever has come of it, the person gets a program back.
+            start(&exe, args)?;
+            replaced.context("the new version is not in place")
+        }
+    }
+}
+
+fn start(exe: &Path, args: &Args) -> anyhow::Result<()> {
+    let mut arguments: Vec<OsString> = Vec::new();
+    if let Some(folder) = &args.data_dir {
+        arguments.extend(["--data-dir".into(), folder.clone().into_os_string()]);
+    }
+    hp_platform::desktop::launch(exe, &arguments).context("the program does not start again")
+}

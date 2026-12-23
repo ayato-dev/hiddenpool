@@ -77,6 +77,7 @@ impl StartError {
             Self::Folder(StartupProblem::PortableFromTemp) => {
                 locale.text("start.from_archive").into_owned()
             }
+            Self::Folder(StartupProblem::NotMoved) => locale.text("start.not_moved").into_owned(),
             Self::Lock { data, source } => locale.fill(
                 "start.locked",
                 &[("path", &shown(data)), ("error", &source.to_string())],
@@ -189,8 +190,8 @@ mod tests {
 
     fn database(source: StoreError) -> StartError {
         StartError::Database {
-            data: r"C:\data".into(),
-            logs: r"C:\data\logs".into(),
+            data: "data".into(),
+            logs: "logs".into(),
             source: Box::new(source),
         }
     }
@@ -204,7 +205,8 @@ mod tests {
         let newer = database(newer).explain(Locale::Ru);
         assert!(newer.starts_with("База создана более новой версией HiddenPool (схема 999)"));
         let damaged = database(StoreError::Corrupted("x".into())).explain(Locale::Ru);
-        assert!(damaged.contains(r"C:\data\hiddenpool.db") && damaged.contains(r"C:\data\logs"));
+        let place = Path::new("data").join("hiddenpool.db");
+        assert!(damaged.contains(&place.display().to_string()) && damaged.contains("logs"));
     }
 
     #[test]
@@ -214,6 +216,7 @@ mod tests {
             StartupProblem::NotWritable(folder()).into(),
             StartupProblem::NetworkDrive(folder()).into(),
             StartupProblem::PortableFromTemp.into(),
+            StartupProblem::NotMoved.into(),
             StartError::Lock {
                 data: folder(),
                 source: PlatformError::PipeNotFound,

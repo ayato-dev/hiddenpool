@@ -176,6 +176,20 @@ palette:
   switch_theme: "Switch theme"
   copy_report: "Copy details for support"
 
+menu:
+  about: "About HiddenPool"
+  settings: "Settings…"
+  hide: "Hide HiddenPool"
+  hide_others: "Hide Others"
+  edit: "Edit"
+  undo: "Undo"
+  redo: "Redo"
+  cut: "Cut"
+  copy: "Copy"
+  paste: "Paste"
+  select_all: "Select All"
+  window: "Window"
+
 shortcuts:
   title: "Keyboard shortcuts"
   palette: "Find a command"
@@ -1285,6 +1299,9 @@ start:
   not_writable: "HiddenPool cannot write to the folder %{path}. Check its permissions or run HiddenPool from another folder."
   network_drive: "The folder %{path} is on a network drive, where the database is not reliable. Choose a folder on this computer."
   from_archive: "HiddenPool seems to run straight from an archive. Unpack the whole archive into a permanent folder and run it there, or the data will be lost."
+  not_moved: "HiddenPool does not run from a folder of its own. Drag it to Applications and open it from there."
+  take_copy: "Take the copy"
+  leave: "Not now"
   locked: "Could not take the folder %{path}: %{error}"
   hung: "HiddenPool is already running but does not answer. End the process hiddenpool.exe without arguments in Task Manager and start again."
   foreign_file: "The file %{path} is not a HiddenPool database."
@@ -1736,3 +1753,34 @@ agents:
     tag_list: "Look at the tags"
     tag_rename: "Rename a tag"
     tag_delete: "Delete a tag"
+
+# What is said about the computer of the person, in other words for a Mac. The names are the same
+# as above.
+on_mac:
+  device:
+    name:
+      this: "This Mac"
+    about:
+      mac: "Another Mac: its own model, screen and pictures."
+  settings:
+    theme:
+      system: "Same as macOS"
+    language:
+      system: "Same as macOS"
+    autostart:
+      title: "Start with the Mac"
+  engines:
+    problem:
+      disk: "macOS did not let the files be written. Check the free space."
+  profiles:
+    problem:
+      blocked: "macOS did not let the browser start. Download it again on the page Browsers."
+  proxies:
+    passwords_lost: "The passwords of the proxies cannot be read: their key stayed on another computer."
+    problem:
+      program_blocked: "macOS does not let Xray start. Usually it is the antivirus."
+  start:
+    hung: "HiddenPool is already running but does not answer. Quit it in Activity Monitor and start again."
+    window: "HiddenPool could not open its window. Restart the Mac and try again.\nDetails are in the log: %{logs}"
+  agents:
+    port_reserved: "macOS keeps port %{port} for itself, so some agents cannot come in."

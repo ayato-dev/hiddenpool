@@ -1,4 +1,3 @@
-#![cfg(windows)]
 #![allow(
     clippy::unwrap_used,
     clippy::panic,

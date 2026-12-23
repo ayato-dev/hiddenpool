@@ -65,7 +65,7 @@ fn a_profile_is_saved_and_comes_back(cx: &mut TestAppContext) {
         (PASSWORD, "the person chooses the place first"),
     ] {
         for _ in 0..2 {
-            page.press("ctrl-a");
+            page.press("secondary-a");
             page.write(password);
             page.press("enter");
         }

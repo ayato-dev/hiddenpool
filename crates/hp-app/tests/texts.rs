@@ -1,6 +1,5 @@
 //! The texts of the interface (07 §20): nothing is missing in one of the languages, and the
 //! rules of tone hold.
-#![cfg(windows)]
 #![allow(clippy::expect_used, reason = "test helpers outside #[test] functions")]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +32,31 @@ fn both_languages_have_the_same_keys_with_the_same_placeholders() {
             !text.trim().is_empty() && !en[key].trim().is_empty(),
             "{key}"
         );
+    }
+}
+
+/// On a Mac these stand in for the texts with the same names, so the values must be the same.
+#[test]
+fn a_mac_has_its_own_words_only_for_what_is_there() {
+    let (ru, en) = texts();
+    for texts in [&ru, &en] {
+        for (key, text) in texts {
+            let Some(stands_for) = key.strip_prefix("on_mac.") else {
+                continue;
+            };
+            assert_eq!(
+                placeholders(text),
+                placeholders(&texts[stands_for]),
+                "{key}"
+            );
+            assert!(!text.contains("Windows"), "{key}");
+        }
+        // Where another Windows is offered as a device, it is meant.
+        for (key, text) in texts.iter().filter(|(_, text)| text.contains("Windows")) {
+            let is_covered = texts.contains_key(&format!("on_mac.{key}"));
+            let is_meant = key.starts_with("on_mac.") || key.starts_with("device.");
+            assert!(is_covered || is_meant, "{key}: {text}");
+        }
     }
 }
 

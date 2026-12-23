@@ -61,7 +61,7 @@ fn a_profile_gets_a_password_only_when_the_person_knows_what_it_means(cx: &mut T
     page.press("enter");
     assert!(page.has_dialog(), "they differ");
     // From the second field back to the first one, and once more.
-    page.press("ctrl-a");
+    page.press("secondary-a");
     page.write("short");
     page.click("password-understand");
     page.click("password-yes");
@@ -87,10 +87,10 @@ fn a_profile_gets_a_password_only_when_the_person_knows_what_it_means(cx: &mut T
 fn a_locked_profile_asks_for_its_password_and_opens(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     let id = page.sealed("Shop");
-    page.press("ctrl-shift-l");
+    page.press("secondary-shift-l");
     assert!(page.card(id).is_locked());
     page.press("home");
-    page.press("ctrl-enter");
+    page.press("secondary-enter");
     assert!(page.has_dialog());
     page.write("not the password at all");
     page.press("enter");
@@ -112,7 +112,7 @@ fn a_password_is_taken_away_only_by_whoever_knows_it(cx: &mut TestAppContext) {
     page.write("not the password at all");
     page.press("enter");
     assert!(page.has_dialog() && page.card(id).seal.is_some());
-    page.press("ctrl-a");
+    page.press("secondary-a");
     page.write(PASSWORD);
     page.press("enter");
     assert!(!page.has_dialog());

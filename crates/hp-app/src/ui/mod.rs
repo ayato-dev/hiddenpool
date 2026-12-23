@@ -16,6 +16,8 @@ mod extensions;
 mod format;
 mod i18n;
 mod list_page;
+#[cfg(target_os = "macos")]
+mod mac;
 mod page_head;
 mod palette;
 mod password_fields;
@@ -144,12 +146,15 @@ pub fn run(start: Start) -> Result<(), UiError> {
 pub(crate) fn run_and(start: Start, then: impl FnOnce(&mut App) + 'static) -> Result<(), UiError> {
     let failure = Rc::new(Cell::new(None));
     let report = Rc::clone(&failure);
-    gpui_kit::application()
-        .with_assets(hp_ui::Icons)
-        .run(move |cx| {
-            launch(start, report, cx);
-            then(cx);
-        });
+    let app = gpui_kit::application().with_assets(hp_ui::Icons);
+    #[cfg(target_os = "macos")]
+    let app = mac::prepare(app, !start.headless && !start.background);
+    app.run(move |cx| {
+        launch(start, report, cx);
+        #[cfg(target_os = "macos")]
+        mac::follow_the_system(cx);
+        then(cx);
+    });
     match failure.take() {
         Some(error) => Err(error),
         None => Ok(()),
@@ -163,6 +168,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     // The program outlives its window: it goes on next to the clock.
     cx.set_quit_mode(QuitMode::Explicit);
     // Windows writes the name down for notifications, and a portable program leaves no traces.
+    // A Mac takes the name from the program itself.
     if !start.headless && start.env.roots.mode != AppMode::Portable {
         cx.set_app_identity("HiddenPool", "HiddenPool");
     }
@@ -195,6 +201,8 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     cx.set_global(ui);
     appearance::init(cx);
     actions::init(cx);
+    #[cfg(target_os = "macos")]
+    mac::init(cx);
     core_link::watch(cx);
     quit_with_the_core(cx);
     show_on_activation(start.activations, cx);
@@ -237,10 +245,23 @@ fn quit_with_the_core(cx: &mut App) {
         stopped.await;
         cx.update(|cx| {
             tray::remove(cx);
-            cx.quit();
+            end(cx);
         });
     })
     .detach();
+}
+
+#[cfg(windows)]
+fn end(cx: &mut App) {
+    cx.quit();
+}
+
+/// The way of GPUI ends the process at once, and there is work after the interface: the core
+/// saves the rest, and a newer version takes the place of this one.
+#[cfg(target_os = "macos")]
+fn end(cx: &mut App) {
+    cx.shutdown();
+    hp_platform::event_loop::end();
 }
 
 fn show_on_activation(mut activations: mpsc::UnboundedReceiver<()>, cx: &mut App) {

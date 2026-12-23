@@ -17,7 +17,7 @@ impl Locale {
         Self::resolve(language, hp_platform::desktop::ui_language().as_deref())
     }
 
-    /// `system` is the language of Windows, such as `ru-RU`. Any language we do not speak
+    /// `system` is the language of the computer, such as `ru-RU`. Any language we do not speak
     /// becomes English.
     fn resolve(language: Language, system: Option<&str>) -> Self {
         let system_is_russian = || {
@@ -43,7 +43,18 @@ impl Locale {
 
     /// The text under `key`: in this language, else in English, else the key itself.
     pub fn text(self, key: &str) -> Cow<'_, str> {
+        #[cfg(target_os = "macos")]
+        if let Some(text) = self.for_a_mac(key) {
+            return text;
+        }
         rust_i18n::t!(key, locale = self.code())
+    }
+
+    /// What is said about the computer of the person has other words for a Mac. They lie under
+    /// `on_mac`, with the same names.
+    #[cfg(target_os = "macos")]
+    fn for_a_mac(self, key: &str) -> Option<Cow<'static, str>> {
+        crate::_rust_i18n_try_translate(self.code(), format!("on_mac.{key}"))
     }
 
     /// [`Self::text`] with every `%{name}` replaced by its value.
@@ -61,7 +72,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_language_follows_the_setting_and_then_windows() {
+    fn the_language_follows_the_setting_and_then_the_system() {
         let resolve = Locale::resolve;
         assert_eq!(resolve(Language::System, Some("ru-RU")), Locale::Ru);
         assert_eq!(resolve(Language::System, Some("de-DE")), Locale::En);

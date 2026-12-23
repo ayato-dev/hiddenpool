@@ -93,7 +93,7 @@ async fn carry(args: &Args) -> anyhow::Result<Result<(), Failure>> {
 
 /// Next to the clock, so that the person can go on with whatever they are doing.
 fn start_the_program(args: &Args) -> anyhow::Result<()> {
-    let program = std::env::current_exe()?.with_file_name("hiddenpool.exe");
+    let program = std::env::current_exe()?.with_file_name(crate::PROGRAM);
     let mut arguments = vec!["--background".into()];
     if let Some(folder) = &args.data_dir {
         arguments.extend(["--data-dir".into(), folder.clone().into_os_string()]);

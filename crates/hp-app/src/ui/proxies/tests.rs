@@ -242,7 +242,7 @@ fn every_word_of_the_search_narrows_the_list(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);
     page.import(THREE);
     assert_eq!(page.proxy_names(), ["Oslo", "Paris", "Rome"]);
-    page.press("ctrl-f");
+    page.press("secondary-f");
     page.write("socks5 198.51.100");
     assert_eq!(page.proxy_names(), ["Paris", "Rome"]);
     page.write(" rom");
@@ -257,12 +257,12 @@ fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut Te
     page.press("enter");
     // The first field of the window is the name.
     page.press("tab");
-    page.press("ctrl-a");
+    page.press("secondary-a");
     page.write("Lyon");
     page.press("enter");
     assert_eq!(page.proxy_names(), ["Lyon"]);
     page.press("tab");
-    page.press("ctrl-a");
+    page.press("secondary-a");
     page.write("198.51.100.9:99999");
     page.press("enter");
     let address = |page: &mut Page| match &page.proxies()[0].way {
@@ -274,17 +274,17 @@ fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut Te
         "198.51.100.1:1080",
         "a port has five digits at most"
     );
-    page.press("ctrl-a");
+    page.press("secondary-a");
     page.write("198.51.100.9:1090");
     page.press("enter");
     assert_eq!(address(&mut page), "198.51.100.9:1090");
     page.press("tab");
-    page.press("ctrl-a");
+    page.press("secondary-a");
     page.write("1091");
     page.press("enter");
     assert_eq!(address(&mut page), "198.51.100.9:1091");
     page.press("shift-tab");
-    page.press("ctrl-a");
+    page.press("secondary-a");
     page.write("proxy.example.com");
     page.press("enter");
     assert_eq!(address(&mut page), "proxy.example.com:1091");

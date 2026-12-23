@@ -5,6 +5,7 @@
 
 pub(crate) mod download;
 mod receipt;
+mod signature;
 mod unpack;
 
 use std::collections::HashMap;
@@ -676,10 +677,11 @@ fn put_together(
         entries: file.entries,
         bytes: file.unpacked_size,
     };
-    let Unpacked { files, links } = unpack::unpack(archive, staging, expected, stop, on_progress)?;
+    let Unpacked { mut files, links } =
+        unpack::unpack(archive, staging, expected, stop, on_progress)?;
     let executable = Path::new(&file.archive_root).join(&file.executable);
     let name = executable.to_string_lossy().replace('\\', "/");
-    let unpacked = files.iter().find(|file| file.path == name);
+    let unpacked = files.iter_mut().find(|file| file.path == name);
     let unpacked = unpacked.ok_or(Failure::WrongFile)?;
     let expected = file.executable_sha256.as_ref();
     if expected.is_some_and(|expected| *expected != unpacked.sha256) {
@@ -688,6 +690,14 @@ fn put_together(
     // Read from the disk again: an antivirus may have taken it away in the meantime.
     if unpack::hash_of(&staging.join(&executable), stop)? != unpacked.sha256 {
         return Err(Failure::Damaged);
+    }
+    if cfg!(target_os = "macos") {
+        let program = staging.join(&executable);
+        let mut bytes = std::fs::read(&program)?;
+        if signature::put_right(&mut bytes) {
+            std::fs::write(&program, bytes)?;
+            unpacked.sha256 = unpack::hash_of(&program, stop)?;
+        }
     }
     Receipt {
         engine: entry.id.clone(),

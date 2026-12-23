@@ -85,6 +85,7 @@ objc2-foundation = { workspace = true, features = [
   "NSAppleEventDescriptor",
   "NSAppleEventManager",
   "NSArray",
+  "NSBundle",
   "NSData",
   "NSDictionary",
   "NSEnumerator",
@@ -96,6 +97,7 @@ objc2-foundation = { workspace = true, features = [
   "NSString",
   "NSTimeZone",
   "NSURL",
+  "NSUserDefaults",
   "NSValue",
   "objc2-core-services",
 ] }

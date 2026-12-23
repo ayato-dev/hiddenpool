@@ -38,6 +38,8 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
     if let Err(error) = hp_core::forget_autostart() {
         err(&format!("HiddenPool: {error}"));
     }
+    #[cfg(target_os = "macos")]
+    hp_platform::desktop::forget_notes();
     let Some(data) = resolve_existing_root(args)?.filter(|_| remove_data) else {
         return Ok(ExitCode::SUCCESS);
     };

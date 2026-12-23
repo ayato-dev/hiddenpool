@@ -83,6 +83,8 @@ pub struct Launch<'a> {
     /// The name of the profile.
     pub label: &'a str,
     pub hands: Hands,
+    /// Its window must not come before the eyes of the person.
+    pub is_unseen: bool,
     /// Folders of extensions, for the browsers that have to be told.
     pub extensions: &'a [PathBuf],
 }
@@ -115,8 +117,9 @@ impl Launch<'_> {
     /// What the system keeps of the screen at its top and at its bottom, in CSS pixels.
     fn bars(&self) -> (u32, u32) {
         match self.identity.kind() {
-            DeviceKind::This | DeviceKind::Windows => (0, TASK_BAR),
-            DeviceKind::Mac => {
+            DeviceKind::This if cfg!(windows) => (0, TASK_BAR),
+            DeviceKind::Windows => (0, TASK_BAR),
+            DeviceKind::This | DeviceKind::Mac => {
                 let screen = self.identity.screen;
                 let size = screen.map(|screen| (screen.width, screen.height));
                 let has_notch = size.is_some_and(|size| NOTCHED.contains(&size));
@@ -199,6 +202,10 @@ impl Launch<'_> {
 
     /// What a site hears when it asks where the person is. `None`: it is refused.
     fn point(&self) -> Option<Point> {
+        // This build of it knows nothing of places and would tell the real one.
+        if cfg!(target_os = "macos") && matches!(self.identity.machine, Machine::AliasMode { .. }) {
+            return None;
+        }
         match self.identity.geo.as_ref()?.geolocation {
             Geolocation::Blocked => None,
             Geolocation::Exit => self.network.point,
@@ -311,6 +318,7 @@ mod tests {
             options,
             label: "Shop 1",
             hands: Hands::Person,
+            is_unseen: false,
             extensions: &[],
         }
     }

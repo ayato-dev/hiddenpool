@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::command::sessions::ProfileLaunch;
-use hp_domain::identity::{ComputerChange, Os, ScreenSize};
+use hp_domain::identity::{ComputerChange, ScreenSize};
 use hp_domain::profile::ProfileCard;
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch, SessionState};
 use hp_domain::settings::DirectPolicy;
@@ -19,7 +19,7 @@ use hp_ui::components::dialog;
 use hp_ui::components::form::FormRow;
 use hp_ui::{TextRole, TextStyled as _, metrics};
 
-use super::{entries, password, send};
+use super::{entries, fingerprint, password, send};
 use crate::ui::card::{cancel, words};
 use crate::ui::confirm::{self, Question};
 use crate::ui::proxies::{self, pick};
@@ -267,7 +267,7 @@ fn change_row(change: &ComputerChange, cx: &App) -> AnyElement {
             ("screen", size(own), size(real))
         }
         ComputerChange::System { own, real } => {
-            let name = |os: &Os| format!("Windows {}", os.version);
+            let name = |os| fingerprint::system(os).to_string();
             ("system", name(own), name(real))
         }
     };

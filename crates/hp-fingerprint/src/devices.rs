@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use hp_domain::identity::{Computer, Device, DeviceKind, Gpu, Model, Monitor, Os, ScreenSize};
+use hp_domain::identity::{
+    Computer, Device, DeviceKind, Gpu, Model, Monitor, Os, OsFamily, ScreenSize,
+};
 use hp_domain::profile::EngineId;
 
 use crate::draw::Draw;
@@ -450,20 +452,34 @@ pub fn densities(kind: DeviceKind, engine: &EngineId) -> Vec<u16> {
     }
 }
 
+/// The screens of such devices that this computer can show.
+pub fn screens(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<ScreenSize> {
+    let mut screens = all_screens(kind, engine, computer);
+    let real = computer.monitor.map(Monitor::css_size);
+    // The window of a phone is smaller than any monitor.
+    if let Some(real) = real.filter(|_| kind != DeviceKind::Android) {
+        screens.retain(|screen| screen.width <= real.width && screen.height <= real.height);
+    }
+    screens
+}
+
 /// `engine`: only Chrome can show the dense screen of a Mac; in Firefox it stands beside an
 /// ordinary monitor.
-pub fn screens(kind: DeviceKind, engine: &EngineId, monitor: Option<Monitor>) -> Vec<ScreenSize> {
-    let is_chrome = *engine == EngineId::ALIASMODE;
-    let fits = |screen: &ScreenSize| {
-        monitor
-            .map(Monitor::css_size)
-            .is_none_or(|real| screen.width <= real.width && screen.height <= real.height)
+fn all_screens(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<ScreenSize> {
+    let is_dense = |monitor: Monitor| monitor.scale_percent >= 200;
+    let is_macbook = match kind {
+        DeviceKind::Mac => *engine == EngineId::ALIASMODE,
+        DeviceKind::This => {
+            computer.os.family == OsFamily::Macos && computer.monitor.is_some_and(is_dense)
+        }
+        DeviceKind::Windows | DeviceKind::Linux | DeviceKind::Android => false,
     };
-    let mut screens: Vec<ScreenSize> = match kind {
-        // It has to fit nothing: the window of a phone is smaller than any monitor.
-        DeviceKind::Android => PHONES.iter().map(|phone| size(phone.screen)).collect(),
-        DeviceKind::Mac if is_chrome => MACS.iter().map(|mac| size(mac.3)).filter(fits).collect(),
-        _ => SCREENS.into_iter().map(size).filter(fits).collect(),
+    let mut screens: Vec<ScreenSize> = if kind == DeviceKind::Android {
+        PHONES.iter().map(|phone| size(phone.screen)).collect()
+    } else if is_macbook {
+        MACS.iter().map(|mac| size(mac.3)).collect()
+    } else {
+        SCREENS.into_iter().map(size).collect()
     };
     screens.sort_unstable_by_key(|screen| (screen.width, screen.height));
     screens.dedup();
@@ -485,13 +501,13 @@ pub fn phone(code: &str, version: Option<&str>, battery: Option<u8>) -> Option<D
             microphones: 1,
         },
         os: Os {
-            family: hp_domain::identity::OsFamily::Android,
+            family: OsFamily::Android,
             version: known.or(phone.versions.first().copied())?.into(),
         },
         screen: size(phone.screen),
         cores: phone.cores,
         memory: phone.memory,
-        fonts: fonts::device_fonts(DeviceKind::Android, "", &BTreeSet::new()),
+        fonts: fonts::phone_fonts(),
     })
 }
 
@@ -514,12 +530,16 @@ pub fn draw(
         return phone(one.code, version.copied(), charge(draw));
     }
     let is_chrome = *engine == EngineId::ALIASMODE;
-    let monitor = computer.monitor;
-    let mut screens = screens(kind, engine, monitor);
+    let mut screens = screens(kind, engine, computer);
     if screens.is_empty() {
-        screens = screens_of_any(kind, engine);
+        // The monitor is smaller than any of them.
+        screens = all_screens(kind, engine, computer);
+        screens.truncate(1);
     }
-    let real_density = monitor.map_or(100, |monitor| monitor.scale_percent) * 100;
+    let real_density = computer
+        .monitor
+        .map_or(100, |monitor| monitor.scale_percent)
+        * 100;
     let real_density = u16::try_from(real_density).unwrap_or(10_000);
     let systems = systems(kind, "");
     let version = systems.get(draw.below(systems.len())).cloned();
@@ -604,7 +624,7 @@ pub fn draw(
         [(0, 0), (0, 1), (1, 1)][draw.below(3)]
     };
     Some(Drawn {
-        fonts: fonts::device_fonts(kind, &version, &computer.fonts),
+        fonts: fonts::device_fonts(kind, &version, computer),
         device: Device {
             kind,
             model: String::new(),
@@ -619,13 +639,6 @@ pub fn draw(
         cores,
         memory: memory.unwrap_or(4),
     })
-}
-
-/// For a monitor smaller than any of them: the smallest ones.
-fn screens_of_any(kind: DeviceKind, engine: &EngineId) -> Vec<ScreenSize> {
-    let mut all = screens(kind, engine, None);
-    all.truncate(1);
-    all
 }
 
 #[cfg(test)]
@@ -660,7 +673,7 @@ mod tests {
     fn a_small_computer_gets_small_devices() {
         let computer = Computer {
             os: Os {
-                family: hp_domain::identity::OsFamily::Windows,
+                family: OsFamily::Windows,
                 version: "11".into(),
             },
             cores: 2,

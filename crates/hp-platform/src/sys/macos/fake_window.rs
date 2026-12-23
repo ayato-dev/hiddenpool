@@ -80,7 +80,7 @@ pub fn show_until_closed(stubborn: bool) -> Result<(), PlatformError> {
         },
     );
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    let place = NSRect::new(NSPoint::new(FAR_AWAY, FAR_AWAY), NSSize::new(10.0, 10.0));
+    let place = NSRect::new(NSPoint::new(FAR_AWAY, FAR_AWAY), NSSize::new(400.0, 300.0));
     // SAFETY: the window is not released when it closes: it is held here.
     let window = unsafe {
         let window = NSWindow::initWithContentRect_styleMask_backing_defer(

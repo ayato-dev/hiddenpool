@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hp_domain::identity::{
-    Computer, DeviceKind, Identity, IdentityEdit, IdentitySeed, Machine, Monitor, Os, OsFamily,
-    ScreenSize, device_of_agent, user_agent,
+    Computer, ComputerChange, DeviceKind, Geolocation, Identity, IdentityEdit, IdentitySeed,
+    Machine, Monitor, Os, OsFamily, ScreenSize, device_of_agent, user_agent,
 };
 use hp_domain::profile::EngineId;
-use hp_fingerprint::{Draw, choices, edited, generate, languages, outgrown, stock_fonts};
+use hp_fingerprint::{
+    Draw, choices, edited, generate, grown_into, languages, outgrown, stock_fonts,
+};
 
 /// What the seed 07…07 draws for its hardware, worked out by a separate implementation of
 /// SHA-256 and `ChaCha20`.
@@ -35,6 +37,26 @@ fn computer() -> Computer {
             .into(),
         language: Some("de-DE".to_owned()),
         time_zone: Some("Europe/Berlin".to_owned()),
+    }
+}
+
+/// A `MacBook` with fonts of its own.
+fn mac() -> Computer {
+    Computer {
+        os: Os {
+            family: OsFamily::Macos,
+            version: "27.3.1".to_owned(),
+        },
+        cores: 15,
+        monitor: Some(Monitor {
+            width: 3472,
+            height: 2266,
+            scale_percent: 200,
+        }),
+        fonts: ["Arial", "Company Sans", "Kokonor", "Menlo"]
+            .map(String::from)
+            .into(),
+        ..computer()
     }
 }
 
@@ -166,6 +188,16 @@ fn fonts_a_person_installed_are_not_told() {
         version: String::new(),
     };
     assert_eq!(stock_fonts(&linux, installed), [""; 0]);
+    // The last of them macOS has and does not tell of.
+    let of_mac = [
+        "Arial",
+        "Kokonor",
+        "Menlo",
+        "Rockwell",
+        "STIXGeneral",
+        "Times",
+    ];
+    assert_eq!(stock_fonts(&mac().os, &mac().fonts), of_mac);
 }
 
 #[test]
@@ -191,12 +223,18 @@ fn drawn(engine: &EngineId, kind: DeviceKind, number: u8) -> Identity {
 #[test]
 fn a_device_is_whole_and_the_browser_can_show_it() {
     let engines = [EngineId::ALIASMODE, EngineId::CAMOUCAT];
-    for engine in &engines {
-        for kind in DeviceKind::ALL.into_iter().filter(|kind| kind.fits(engine)) {
+    let computers = [computer(), mac()];
+    let pairs = engines
+        .iter()
+        .flat_map(|engine| computers.iter().map(move |computer| (engine, computer)));
+    for (engine, computer) in pairs {
+        let fits = |kind: &DeviceKind| kind.fits(engine, computer.os.family);
+        for kind in DeviceKind::ALL.into_iter().filter(fits) {
             for number in 0..60 {
-                let identity = drawn(engine, kind, number);
+                let draw = || generate(engine, kind, computer, seed(number), 0);
+                let identity = draw();
                 assert_eq!(identity.kind(), kind);
-                assert_eq!(identity, drawn(engine, kind, number));
+                assert_eq!(identity, draw());
                 let Some(device) = &identity.device else {
                     assert_eq!((kind, identity.noise), (DeviceKind::This, false));
                     continue;
@@ -206,9 +244,9 @@ fn a_device_is_whole_and_the_browser_can_show_it() {
                 assert_eq!(Some(identity.os.family), kind.family());
                 let agent = user_agent(None, &identity.os, engine, "159.0");
                 assert_eq!(device_of_agent(&agent, engine), Ok(identity.os.family));
-                assert_eq!(outgrown(&identity, &computer()), []);
+                assert_eq!(outgrown(&identity, computer), []);
                 // Everything drawn is among what a person may choose.
-                let offered = choices(&identity, &computer());
+                let offered = choices(&identity, computer);
                 assert!(
                     offered.screens.contains(&identity.screen.unwrap()),
                     "{identity:?}"
@@ -290,4 +328,62 @@ fn a_device_is_changed_by_hand_within_reason() {
     }
     let fox = drawn(&EngineId::CAMOUCAT, DeviceKind::This, 3);
     assert!(change(&fox, r#"{ "device": "android" }"#).is_err());
+}
+
+#[test]
+fn a_mac_passes_only_for_macs() {
+    let computer = mac();
+    for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+        let this = generate(&engine, DeviceKind::This, &computer, seed(3), 0);
+        let offered = choices(&this, &computer);
+        assert_eq!(offered.devices, [DeviceKind::This, DeviceKind::Mac]);
+        // Nobody has seen a Mac with the screen of a cheap laptop.
+        assert!(offered.screens.iter().all(|screen| screen.width >= 1440));
+        for kind in [DeviceKind::Windows, DeviceKind::Linux, DeviceKind::Android] {
+            let edit = IdentityEdit {
+                device: Some(kind),
+                ..IdentityEdit::default()
+            };
+            assert!(edited(&this, &edit, &computer).is_err(), "{kind:?}");
+        }
+        // AliasMode has no way to tell another place, and the real one is nobody's business.
+        let edit = IdentityEdit {
+            geolocation: Some(Geolocation::Exit),
+            ..IdentityEdit::default()
+        };
+        let named = edited(&this, &edit, &computer);
+        assert_eq!(offered.geolocation, engine == EngineId::CAMOUCAT);
+        assert_eq!(named.is_ok(), offered.geolocation, "{engine:?}");
+    }
+}
+
+#[test]
+fn a_profile_from_a_computer_with_another_system_is_fitted() {
+    let (here, there) = (mac(), computer());
+    let engine = EngineId::ALIASMODE;
+    let own = |kind| generate(&engine, kind, &there, seed(3), 0);
+    for (kind, becomes) in [
+        (DeviceKind::This, DeviceKind::This),
+        (DeviceKind::Windows, DeviceKind::Mac),
+        (DeviceKind::Android, DeviceKind::Mac),
+    ] {
+        let identity = own(kind);
+        let fitted = grown_into(&identity, &here);
+        let change = ComputerChange::System {
+            own: identity.os.clone(),
+            real: fitted.os.clone(),
+        };
+        assert_eq!(outgrown(&identity, &here), [change], "{kind:?}");
+        assert_eq!(outgrown(&fitted, &here), [], "{kind:?}");
+        assert_eq!((fitted.kind(), fitted.seed), (becomes, identity.seed));
+        assert_eq!(fitted.os.family, OsFamily::Macos);
+        // Where it is stays: sites know the person from there.
+        assert_eq!(fitted.geo, identity.geo);
+    }
+    // The way back.
+    let this = generate(&engine, DeviceKind::This, &here, seed(3), 0);
+    assert_eq!(grown_into(&this, &there), own(DeviceKind::This));
+    let mut updated = here.clone();
+    updated.os.version = "27.4".to_owned();
+    assert_eq!(outgrown(&this, &updated), []);
 }

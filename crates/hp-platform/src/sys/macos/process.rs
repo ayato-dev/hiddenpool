@@ -347,6 +347,11 @@ pub fn own_channel() -> Option<(std::fs::File, std::fs::File)> {
     Some((open(3)?, open(4)?))
 }
 
+/// Who has started a process.
+pub(super) fn parent(pid: pid_t) -> Option<pid_t> {
+    pid_t::try_from(info(pid, false)?.pbi_ppid).ok()
+}
+
 /// The ids without repetitions, as the system counts them.
 pub(super) fn ids(pids: &[u32]) -> HashSet<pid_t> {
     pids.iter()

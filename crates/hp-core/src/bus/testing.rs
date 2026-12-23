@@ -98,6 +98,13 @@ impl CoreDeps {
         self
     }
 
+    /// Real browsers open no windows.
+    #[must_use]
+    pub fn with_unseen_browsers(mut self, are_unseen: bool) -> Self {
+        self.are_browsers_unseen = are_unseen;
+        self
+    }
+
     #[must_use]
     pub fn with_hooks(mut self, hooks: TestHooks) -> Self {
         self.hooks = hooks;

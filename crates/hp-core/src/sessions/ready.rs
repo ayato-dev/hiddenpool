@@ -328,6 +328,7 @@ impl Parts {
             onion: ready.onion,
             point: point.map(|point| hp_fingerprint::around(point, &ready.identity.seed)),
         };
+        let are_unseen = self.are_unseen;
         let prepared = tokio::task::spawn_blocking(move || {
             let card = &ready.card;
             if card.kind == ProfileKind::Disposable && folder.exists() {
@@ -350,6 +351,7 @@ impl Parts {
                 monitor: ready.monitor,
                 label: card.name.as_str(),
                 hands,
+                is_unseen: hands == Hands::Ours || are_unseen,
                 extensions: &extensions,
             };
             let mut spec = launch.prepare()?;

@@ -134,6 +134,7 @@ impl HasErrorCode for CoreError {
                 EditProblem::Memory => "fingerprint_memory",
                 EditProblem::Language => "fingerprint_language",
                 EditProblem::TimeZone => "fingerprint_time_zone",
+                EditProblem::Geolocation => "fingerprint_geolocation",
                 EditProblem::WebRtc => "fingerprint_webrtc",
                 EditProblem::Device => "fingerprint_device",
                 EditProblem::Model | EditProblem::System => "fingerprint_model",

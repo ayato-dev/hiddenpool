@@ -34,10 +34,32 @@ impl DeviceKind {
         Self::Android,
     ];
 
-    /// Few people have Firefox on a phone, so there a phone would only stand out.
+    /// Whether a profile of this browser can pass for the device on a computer with the system
+    /// `here`.
     #[must_use]
-    pub fn fits(self, engine: &EngineId) -> bool {
-        self != Self::Android || *engine == EngineId::ALIASMODE
+    pub fn fits(self, engine: &EngineId, here: OsFamily) -> bool {
+        match self {
+            Self::This | Self::Mac => true,
+            // Everything a browser on a Mac draws and counts tells of a processor by Apple
+            // (04 §4.4).
+            _ if here == OsFamily::Macos => false,
+            // Few people have Firefox on a phone, so there a phone would only stand out.
+            Self::Android => *engine == EngineId::ALIASMODE,
+            Self::Windows | Self::Linux => true,
+        }
+    }
+
+    /// The device itself, or the one closest to it among those that fit.
+    #[must_use]
+    pub fn nearest(self, engine: &EngineId, here: OsFamily) -> Self {
+        if self.fits(engine, here) {
+            self
+        } else if here == OsFamily::Macos {
+            // Not `This`: all such profiles would look the same.
+            Self::Mac
+        } else {
+            Self::This
+        }
     }
 
     /// `None`: that of this computer.

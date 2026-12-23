@@ -185,6 +185,7 @@ pub async fn core_with_real_browsers(components: &Path) -> TestCore {
         index: EngineIndex::embedded().unwrap(),
         // A real browser sees the real monitor.
         computer: hp_platform::os::computer,
+        are_browsers_unseen: std::env::var_os("HIDDENPOOL_HEADLESS").is_some(),
         ..Around::default()
     };
     start(dir, env, around).await
@@ -200,6 +201,7 @@ struct Around {
     computer: fn() -> Computer,
     system_proxy: fn() -> Option<String>,
     keychain: Arc<MemoryKeychain>,
+    are_browsers_unseen: bool,
 }
 
 impl Default for Around {
@@ -219,6 +221,7 @@ impl Default for Around {
             computer,
             system_proxy: || None,
             keychain: Arc::default(),
+            are_browsers_unseen: false,
         }
     }
 }
@@ -252,6 +255,7 @@ async fn start(dir: TempDir, env: AppEnv, around: Around) -> TestCore {
     .with_updates(around.updates)
     .alone()
     .with_system_proxy(around.system_proxy)
+    .with_unseen_browsers(around.are_browsers_unseen)
     .with_hooks(around.hooks);
     let core = Core::start(deps).unwrap();
     TestCore {

@@ -73,6 +73,13 @@ pub enum OsFamily {
 }
 
 impl OsFamily {
+    /// That of the computer the program runs on.
+    pub const HERE: Self = if cfg!(target_os = "macos") {
+        Self::Macos
+    } else {
+        Self::Windows
+    };
+
     /// `navigator.platform`: the same in all versions for years.
     #[must_use]
     pub fn platform(self) -> &'static str {
@@ -296,6 +303,8 @@ pub struct Choices {
     pub memory: Vec<u16>,
     pub languages: Vec<String>,
     pub time_zones: Vec<String>,
+    /// A site that asks where the person is may be told another place.
+    pub geolocation: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -310,6 +319,8 @@ pub enum EditProblem {
     Language,
     #[error("there is no such time zone")]
     TimeZone,
+    #[error("this browser would tell sites the real place: it may only refuse them")]
+    Geolocation,
     #[error("this browser cannot switch WebRTC off")]
     WebRtc,
     #[error("this browser cannot pass for such a device")]

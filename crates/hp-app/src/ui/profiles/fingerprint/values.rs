@@ -443,7 +443,7 @@ impl Values<'_> {
         let geo = self.output.identity.geo.as_ref();
         let own = geo.map_or_default(|geo| geo.geolocation);
         let shown = words::geolocation(own, cx);
-        if self.is_open {
+        if self.is_open || !self.output.choices.geolocation {
             return self.told("geolocation", shown);
         }
         let (save, id) = (Rc::clone(&self.save), self.id);

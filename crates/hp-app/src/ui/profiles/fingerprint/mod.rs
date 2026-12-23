@@ -34,6 +34,7 @@ use crate::ui::confirm::{self, Question};
 use crate::ui::{Ui, card, format, i18n};
 use typed::Purpose;
 use values::{Save, Values};
+pub use words::system;
 use words::text;
 
 #[cfg(all(test, feature = "test-support"))]

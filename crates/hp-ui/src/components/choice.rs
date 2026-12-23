@@ -6,8 +6,8 @@ use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Axis, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, px,
 };
 
 use super::Callback;
@@ -63,8 +63,7 @@ impl Choice {
         self
     }
 
-    /// `on_mark` tells that the ground of the chosen answer lies under all of them already.
-    fn render(self, id: ElementId, on_mark: bool, window: &mut Window, cx: &mut App) -> Radio {
+    fn render(self, id: ElementId, row: Row, window: &mut Window, cx: &mut App) -> Radio {
         let t = tokens(cx);
         let hover = Hover::of(&id, window, cx);
         let focus = focus_of(&id, window, cx);
@@ -77,11 +76,14 @@ impl Choice {
         };
         let ring = focus_ring(&focus, radius, window, cx);
         let ground = if is_card {
-            let ground = if lit { t.bg.hover } else { t.bg.field };
+            let ground = hover.choose([t.bg.field, t.bg.hover, t.bg.pressed], cx);
             shade(&id, "ground", ground, window, cx)
+        } else if chosen {
+            t.bg.chosen.opacity(if row.has_mark { 0. } else { 1. })
         } else {
-            let is_seen = chosen && !on_mark;
-            t.bg.chosen.opacity(if is_seen { 1. } else { 0. })
+            // A shadow of the ground the answer would get.
+            let grounds = [0., 0.4, 0.7].map(|share| t.bg.chosen.opacity(share));
+            shade(&id, "ground", hover.choose(grounds, cx), window, cx)
         };
         // The frame of the chosen card grows out of the card itself.
         let frame = t.accent.fill.opacity(if chosen { 1. } else { 0. });
@@ -93,6 +95,7 @@ impl Choice {
         } else {
             t.text.tertiary
         };
+        let ink = shade(&id, "ink", ink, window, cx);
         let words = div()
             // How a test finds what to press; nothing outside the tests.
             .debug_selector(move || selector)
@@ -141,11 +144,20 @@ impl Choice {
                 .h_full()
                 .items_center()
                 .justify_center()
-                .px(px(16.))
+                .px(row.side)
                 .child(words),
         };
         hover.track(radio.children(ring))
     }
+}
+
+/// What an answer has to know of the row it stands in.
+#[derive(Clone, Copy)]
+struct Row {
+    /// The ground of the chosen answer lies under all of them already.
+    has_mark: bool,
+    /// Room on both sides of the words.
+    side: Pixels,
 }
 
 /// The answers to one question. Arrow keys walk them, `Tab` stops once.
@@ -155,6 +167,7 @@ pub struct Choices {
     name: SharedString,
     answers: Vec<Choice>,
     wide: bool,
+    tight: bool,
 }
 
 impl Choices {
@@ -169,7 +182,15 @@ impl Choices {
             name: name.into(),
             answers: answers.into_iter().collect(),
             wide: false,
+            tight: false,
         }
+    }
+
+    /// Less room round the words: for many answers in one row.
+    #[must_use]
+    pub fn tight(mut self) -> Self {
+        self.tight = true;
+        self
     }
 
     /// Shares the whole width of the row between the answers.
@@ -188,13 +209,17 @@ impl RenderOnce for Choices {
         let chosen = self.answers.iter().position(|answer| answer.chosen);
         let mark = slide.mark(chosen.filter(|_| !cards), px(4.), window, cx);
         let mark = mark.map(|mark| mark.rounded(px(12.)).bg(tokens(cx).bg.chosen));
+        let row = Row {
+            has_mark: mark.is_some(),
+            side: if self.tight { px(6.) } else { px(16.) },
+        };
         let answers: Vec<AnyElement> = self
             .answers
             .into_iter()
             .enumerate()
             .map(|(ix, choice)| {
                 let id = ElementId::NamedInteger(id.clone(), ix as u64);
-                let answer = choice.render(id, mark.is_some(), window, cx);
+                let answer = choice.render(id, row, window, cx);
                 if cards {
                     return answer.into_any_element();
                 }

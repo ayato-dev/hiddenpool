@@ -53,7 +53,15 @@ pub struct Lines {
 pub struct Accent {
     pub fill: Hsla,
     pub hover: Hsla,
+    pub pressed: Hsla,
     pub on: Hsla,
+}
+
+impl Accent {
+    /// Left alone, under the pointer and pressed.
+    pub(crate) fn grounds(&self) -> [Hsla; 3] {
+        [self.fill, self.hover, self.pressed]
+    }
 }
 
 /// A meaning: its words and the ground under them.
@@ -203,6 +211,7 @@ pub(super) static LIGHT: LazyLock<Tokens> = LazyLock::new(|| Tokens {
     accent: Accent {
         fill: hex(0x12_1212),
         hover: hex(0x33_3333),
+        pressed: hex(0x4C_4C4C),
         on: hex(0xFF_FFFF),
     },
     signal: Signal {
@@ -239,6 +248,7 @@ pub(super) static DARK: LazyLock<Tokens> = LazyLock::new(|| Tokens {
     accent: Accent {
         fill: hex(0xF5_F5F5),
         hover: hex(0xD9_D9D9),
+        pressed: hex(0xBB_BBBB),
         on: hex(0x12_1212),
     },
     signal: Signal {

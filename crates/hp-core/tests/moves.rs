@@ -10,7 +10,7 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{TestCore, test_core, ui_env};
+use common::{HOME, TestCore, test_core, ui_env};
 use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
@@ -64,12 +64,7 @@ async fn pages_wait_until_the_computer_is_back() {
     }
     assert_eq!(trouble(&core).await, Value::Null);
 
-    // The VPN has begun anew and leads to the same place.
-    carry_away(&core);
-    until(&core, json!("moved")).await;
-    until(&core, Value::Null).await;
-
-    // It has broken off, and sites would see somebody else.
+    // The VPN of the computer has broken off, and sites would see somebody else.
     core.computer_is_at([203, 0, 113, 9].into()).await;
     carry_away(&core);
     until(&core, json!("moved")).await;
@@ -77,4 +72,8 @@ async fn pages_wait_until_the_computer_is_back() {
     assert_eq!(trouble(&core).await, "moved");
     let sessions = ask(&core, "session_list", json!({})).await;
     assert_eq!(sessions[0]["state"], "running", "the browser stays open");
+
+    // It has begun anew and leads to the same place.
+    core.computer_is_at(HOME.ip).await;
+    until(&core, Value::Null).await;
 }

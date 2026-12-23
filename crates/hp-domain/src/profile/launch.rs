@@ -22,6 +22,9 @@ pub struct LaunchOptions {
     /// `None`: the window follows the fingerprint (02 §9.1).
     pub window: Option<WindowSize>,
     pub startup: Startup,
+    /// Every start shows another device of the same kind. What sites have saved stays.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub new_fingerprint: bool,
 }
 
 /// In CSS pixels.

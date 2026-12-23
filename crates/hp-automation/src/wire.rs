@@ -79,6 +79,29 @@ impl Wire {
         self.gone.cancelled().await;
     }
 
+    fn send(
+        &self,
+        id: u64,
+        session: Option<&str>,
+        method: &str,
+        params: &Value,
+    ) -> Result<(), DriveError> {
+        let mut message = json!({ "id": id, "method": method, "params": params });
+        if let Some(session) = session {
+            message["sessionId"] = json!(session);
+        }
+        let mut bytes = message.to_string().into_bytes();
+        bytes.push(0);
+        self.to.send(bytes).map_err(|_| DriveError::Gone)
+    }
+
+    /// Says it and does not wait for an answer: a page that stands still gives none.
+    pub fn tell(&self, session: &str, method: &str, params: &Value) {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        // Whoever follows the browser hears of its end by itself.
+        let _ = self.send(id, Some(session), method, params);
+    }
+
     pub async fn call(
         &self,
         session: Option<&str>,
@@ -87,15 +110,9 @@ impl Wire {
         patience: Duration,
     ) -> Result<Value, DriveError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let mut message = json!({ "id": id, "method": method, "params": params });
-        if let Some(session) = session {
-            message["sessionId"] = json!(session);
-        }
         let (reply, answer) = oneshot::channel();
         lock(&self.waiting).insert(id, reply);
-        let mut bytes = message.to_string().into_bytes();
-        bytes.push(0);
-        self.to.send(bytes).map_err(|_| DriveError::Gone)?;
+        self.send(id, session, method, &params)?;
         let answered = tokio::select! {
             biased;
             answered = timeout(patience, answer) => answered,

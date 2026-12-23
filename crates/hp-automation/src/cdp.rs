@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use hp_domain::identity::PhoneView;
 use hp_domain::page::{MouseButton, Point, Stage, Travel};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -17,12 +18,52 @@ use crate::{ANSWERS_IN, DriveError, EMPTY, EMPTY_BODY, text};
 /// Seen by nobody but us.
 const WORLD: &str = "hp";
 
-pub async fn greet(wire: &Wire, patience: Duration) -> Result<(), DriveError> {
+pub async fn greet(wire: &Wire, is_phone: bool, patience: Duration) -> Result<(), DriveError> {
     let greeted = wire.call(None, "Browser.getVersion", json!({}), patience);
     greeted.await?;
+    if is_phone {
+        // Every new tab stands still until it has got the screen of the phone.
+        let pages_only = json!([{ "type": "page" }, { "exclude": true }]);
+        let attach = json!({
+            "autoAttach": true,
+            "waitForDebuggerOnStart": true,
+            "flatten": true,
+            "filter": pages_only,
+        });
+        let attaches = wire.call(None, "Target.setAutoAttach", attach, ANSWERS_IN);
+        attaches.await?;
+    }
     let discover = json!({ "discover": true });
     let discovers = wire.call(None, "Target.setDiscoverTargets", discover, ANSWERS_IN);
     discovers.await.map(|_| ())
+}
+
+/// Gives a tab the screen of a phone and lets it go on. Nothing here waits for an answer: a tab
+/// that stands still answers only after it has been let go, and then its page would have seen
+/// the window of a computer for a moment.
+fn dress(wire: &Wire, session: &str, phone: PhoneView, stands_still: bool, address: &str) {
+    let metrics = json!({
+        "width": phone.page.width,
+        "height": phone.page.height,
+        "screenWidth": phone.screen.width,
+        "screenHeight": phone.screen.height,
+        "deviceScaleFactor": f64::from(phone.density) / 10_000.,
+        "scale": f64::from(phone.zoom) / 100.,
+        "mobile": true,
+        "screenOrientation": { "type": "portraitPrimary", "angle": 0 },
+    });
+    wire.tell(session, "Emulation.setDeviceMetricsOverride", &metrics);
+    let fingers = json!({ "enabled": true, "maxTouchPoints": 5 });
+    wire.tell(session, "Emulation.setTouchEmulationEnabled", &fingers);
+    // The mouse is the finger of whoever sits in front of it.
+    let finger = json!({ "enabled": true, "configuration": "mobile" });
+    wire.tell(session, "Emulation.setEmitTouchEventsForMouse", &finger);
+    if stands_still {
+        wire.tell(session, "Runtime.runIfWaitingForDebugger", &json!({}));
+    } else if address.starts_with("http") {
+        // It was there before us, from the last time: it has to look again.
+        wire.tell(session, "Page.reload", &json!({}));
+    }
 }
 
 /// The target of the new tab.
@@ -325,13 +366,21 @@ fn collect(tree: &Value, session: &str, around: Option<usize>, frames: &mut Vec<
 }
 
 /// Keeps the list of tabs and what is known of each. Ends with the browser.
-pub async fn follow(wire: Arc<Wire>, mut events: mpsc::UnboundedReceiver<Event>, tabs: Arc<Tabs>) {
+pub async fn follow(
+    wire: Arc<Wire>,
+    mut events: mpsc::UnboundedReceiver<Event>,
+    tabs: Arc<Tabs>,
+    phone: Option<PhoneView>,
+) {
     let mut open: HashMap<String, (Arc<Tab>, Arc<Link>)> = HashMap::new();
     while let Some(event) = events.recv().await {
         let params = &event.params;
         let word = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         match (event.method.as_str(), event.session.as_deref()) {
-            ("Target.targetCreated", None) if params["targetInfo"]["type"] == "page" => {
+            // A phone is told of its tabs by itself, see `greet`.
+            ("Target.targetCreated", None)
+                if params["targetInfo"]["type"] == "page" && phone.is_none() =>
+            {
                 let attach =
                     json!({ "targetId": params["targetInfo"]["targetId"], "flatten": true });
                 let wire = Arc::clone(&wire);
@@ -346,6 +395,11 @@ pub async fn follow(wire: Arc<Wire>, mut events: mpsc::UnboundedReceiver<Event>,
             ("Target.attachedToTarget", None) => {
                 let session = word(&params["sessionId"]);
                 let target = word(&params["targetInfo"]["targetId"]);
+                let address = word(&params["targetInfo"]["url"]);
+                if let Some(phone) = phone {
+                    let stands_still = params["waitingForDebugger"] == true;
+                    dress(&wire, &session, phone, stands_still, &address);
+                }
                 let link = Arc::new(Link::Cdp(Page {
                     wire: Arc::clone(&wire),
                     session: session.clone(),
@@ -353,7 +407,6 @@ pub async fn follow(wire: Arc<Wire>, mut events: mpsc::UnboundedReceiver<Event>,
                     children: Mutex::default(),
                 }));
                 let tab = tabs.make(target, Arc::clone(&link));
-                let address = word(&params["targetInfo"]["url"]);
                 tab.note(|state| state.address = address);
                 open.insert(session, (Arc::clone(&tab), Arc::clone(&link)));
                 tokio::spawn(settle_in(tab, link, Arc::clone(&tabs)));

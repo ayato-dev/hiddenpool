@@ -5,14 +5,15 @@
 use std::sync::LazyLock;
 
 use hp_domain::identity::{
-    Choices, Computer, ComputerChange, EditProblem, Geo, Geolocation, Identity, IdentityEdit,
-    Machine, Os, OsFamily, ScreenSize, WebRtc,
+    Choices, Computer, ComputerChange, DeviceKind, EditProblem, Geo, Geolocation, Identity,
+    IdentityEdit, MAX_INPUTS, Machine, Os, OsFamily, ScreenSize, WebRtc, device_of_agent,
 };
+use hp_domain::profile::EngineId;
 use icu_locale::LanguageIdentifier;
 use tzf_rs::DefaultFinder;
 
 use crate::place::current_name;
-use crate::{COMMON_CORES, languages, stock_fonts};
+use crate::{COMMON_CORES, devices, fonts, languages, stock_fonts};
 
 /// Every time zone there is, in the order of the alphabet.
 static TIME_ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -33,7 +34,7 @@ pub(crate) fn is_time_zone(name: &str) -> bool {
 }
 
 /// Screens people have, in CSS pixels, the largest last.
-const SCREENS: [(u32, u32); 14] = [
+pub(crate) const SCREENS: [(u32, u32); 14] = [
     (1280, 720),
     (1280, 800),
     (1366, 768),
@@ -64,34 +65,55 @@ const LANGUAGES: [&str; 62] = [
 
 /// A page can fill the memory to see how much there is, and a computer of 16 GB has a little
 /// less than that.
-fn fitting_memory(real: u16) -> impl Iterator<Item = u16> {
+pub(crate) fn fitting_memory(real: u16) -> impl Iterator<Item = u16> {
     MEMORY.into_iter().filter(move |memory| *memory < real)
+}
+
+/// The browser the identity belongs to.
+pub(crate) fn engine_of(identity: &Identity) -> EngineId {
+    match identity.machine {
+        Machine::Camoucat { .. } => EngineId::CAMOUCAT,
+        Machine::AliasMode { .. } => EngineId::ALIASMODE,
+    }
 }
 
 /// What the fingerprint may be changed to on this computer.
 #[must_use]
 pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
-    let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
-    let fits = |screen: &ScreenSize| {
-        monitor.is_none_or(|real| screen.width <= real.width && screen.height <= real.height)
+    let (kind, engine) = (identity.kind(), engine_of(identity));
+    let mut screens = devices::screens(kind, computer.monitor);
+    if kind == DeviceKind::This {
+        let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
+        screens.extend(monitor.filter(|real| !screens.contains(real)));
+    }
+    let model = identity.device.as_ref().map(|device| device.model.as_str());
+    let of_phone = |values: &[u16]| values.iter().copied().collect::<Vec<u16>>();
+    let cores = if kind == DeviceKind::Android {
+        of_phone(&[8, 9])
+    } else {
+        let real = COMMON_CORES.into_iter();
+        real.filter(|cores| *cores <= computer.cores).collect()
     };
-    let known = SCREENS.map(|(width, height)| ScreenSize { width, height });
-    let mut screens: Vec<ScreenSize> = known.into_iter().filter(fits).collect();
-    screens.extend(monitor.filter(|real| !screens.contains(real)));
-    let cores = COMMON_CORES
-        .into_iter()
-        .filter(|cores| *cores <= computer.cores);
     let memory = match identity.machine {
         // Firefox does not tell it.
         Machine::Camoucat { .. } => Vec::new(),
+        Machine::AliasMode { .. } if kind == DeviceKind::Android => of_phone(&[2, 4, 8]),
         Machine::AliasMode { .. } => {
             let real = computer.memory_gb.unwrap_or_default();
             fitting_memory(real).collect()
         }
     };
     Choices {
+        devices: DeviceKind::ALL
+            .into_iter()
+            .filter(|kind| kind.fits(&engine))
+            .collect(),
+        models: devices::models(kind),
+        systems: devices::systems(kind, model.unwrap_or_default()),
+        gpus: devices::gpus(kind, &engine),
+        densities: devices::densities(kind),
         screens,
-        cores: cores.collect(),
+        cores,
         memory,
         languages: LANGUAGES.map(str::to_owned).to_vec(),
         time_zones: TIME_ZONES.clone(),
@@ -104,10 +126,21 @@ pub fn edited(
     edit: &IdentityEdit,
     computer: &Computer,
 ) -> Result<Identity, EditProblem> {
-    let choices = choices(identity, computer);
     let mut new = identity.clone();
+    let engine = engine_of(identity);
+    if let Some(kind) = edit.device {
+        if !kind.fits(&engine) {
+            return Err(EditProblem::Device);
+        }
+        // The same device again is no change; another one of its kind takes another seed.
+        if kind != identity.kind() {
+            crate::become_device(&mut new, &engine, kind, computer);
+        }
+    }
+    edit_device(&mut new, edit, computer)?;
+    let choices = choices(&new, computer);
     if let Some(screen) = edit.screen {
-        if !choices.screens.contains(&screen) {
+        if !choices.screens.contains(&screen) && !is_likely(screen, new.kind(), computer) {
             return Err(EditProblem::Screen);
         }
         new.screen = Some(screen);
@@ -116,18 +149,27 @@ pub fn edited(
         if wanted != 0 && !choices.cores.contains(&wanted) {
             return Err(EditProblem::Cores);
         }
+        // It has something that would draw them instead only as this computer.
+        let is_told = new.device.is_some();
         match &mut new.machine {
             Machine::Camoucat { cores, .. } if wanted != 0 => *cores = wanted,
-            // It has nothing that would draw them instead.
-            Machine::Camoucat { .. } => return Err(EditProblem::Cores),
-            Machine::AliasMode { cores, .. } => *cores = (wanted != 0).then_some(wanted),
+            Machine::AliasMode { cores, .. } if wanted != 0 || !is_told => {
+                *cores = (wanted != 0).then_some(wanted);
+            }
+            _ => return Err(EditProblem::Cores),
         }
     }
     if let Some(wanted) = edit.memory {
+        let is_told = new.device.is_some();
         let Machine::AliasMode { memory, .. } = &mut new.machine else {
             return Err(EditProblem::Memory);
         };
-        if wanted != 0 && !choices.memory.contains(&wanted) {
+        let is_known = if wanted == 0 {
+            !is_told
+        } else {
+            choices.memory.contains(&wanted)
+        };
+        if !is_known {
             return Err(EditProblem::Memory);
         }
         *memory = (wanted != 0).then_some(wanted);
@@ -138,8 +180,101 @@ pub fn edited(
         }
         new.webrtc = webrtc;
     }
+    if let Some(noise) = edit.noise {
+        new.noise = noise;
+    }
+    if let Some(agent) = edit.user_agent.as_deref().map(str::trim) {
+        if agent.is_empty() {
+            new.user_agent = None;
+        } else {
+            if device_of_agent(agent, &engine)? != new.os.family {
+                return Err(EditProblem::AgentDevice);
+            }
+            new.user_agent = Some(agent.to_owned());
+        }
+    }
     edit_place(&mut new, edit, &choices, computer)?;
     Ok(new)
+}
+
+/// What only a device that is not this computer has.
+fn edit_device(
+    new: &mut Identity,
+    edit: &IdentityEdit,
+    computer: &Computer,
+) -> Result<(), EditProblem> {
+    if let Some(code) = &edit.model {
+        let device = new.device.as_ref().ok_or(EditProblem::Model)?;
+        let version = Some(new.os.version.as_str());
+        let phone = (device.kind == DeviceKind::Android)
+            .then(|| devices::phone(code, version, device.battery))
+            .flatten();
+        crate::take_drawn(new, phone.ok_or(EditProblem::Model)?);
+    }
+    if let Some(version) = &edit.system {
+        let device = new.device.as_ref().ok_or(EditProblem::System)?;
+        if !devices::systems(device.kind, &device.model).contains(version) {
+            return Err(EditProblem::System);
+        }
+        new.os.version.clone_from(version);
+        if device.kind == DeviceKind::Windows {
+            // Another version of Windows comes with other fonts.
+            let (Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. }) =
+                &mut new.machine;
+            *fonts = fonts::device_fonts(device.kind, version, &computer.fonts);
+        }
+    }
+    let Some(device) = &mut new.device else {
+        // This computer shows its own.
+        let has_inputs = [edit.battery, edit.cameras, edit.microphones];
+        return match edit {
+            IdentityEdit { gpu: Some(_), .. } => Err(EditProblem::Gpu),
+            IdentityEdit {
+                density: Some(_), ..
+            } => Err(EditProblem::Density),
+            _ if has_inputs.iter().any(Option::is_some) => Err(EditProblem::Inputs),
+            _ => Ok(()),
+        };
+    };
+    if let Some(gpu) = &edit.gpu {
+        if !gpu.is_sane() {
+            return Err(EditProblem::Gpu);
+        }
+        device.gpu.clone_from(gpu);
+    }
+    if let Some(density) = edit.density {
+        if !(10_000..=40_000).contains(&density) {
+            return Err(EditProblem::Density);
+        }
+        device.density = density;
+    }
+    for (count, own) in [
+        (edit.cameras, &mut device.cameras),
+        (edit.microphones, &mut device.microphones),
+    ] {
+        *own = match count {
+            Some(count) if count > MAX_INPUTS => return Err(EditProblem::Inputs),
+            count => count.unwrap_or(*own),
+        };
+    }
+    if let Some(charge) = edit.battery {
+        if charge > 100 {
+            return Err(EditProblem::Inputs);
+        }
+        device.battery = (charge != 0).then_some(charge);
+    }
+    Ok(())
+}
+
+/// A screen that is not in the list may still be somebody's.
+fn is_likely(screen: ScreenSize, kind: DeviceKind, computer: &Computer) -> bool {
+    if kind == DeviceKind::Android {
+        return (320..=480).contains(&screen.width) && (560..=1100).contains(&screen.height);
+    }
+    let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
+    let fits =
+        monitor.is_none_or(|real| screen.width <= real.width && screen.height <= real.height);
+    fits && (1024..=7680).contains(&screen.width) && (600..=4320).contains(&screen.height)
 }
 
 fn edit_place(
@@ -194,6 +329,10 @@ fn edit_place(
 #[must_use]
 pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange> {
     let mut changes = Vec::new();
+    // A phone has little in common with a computer anyway.
+    if identity.kind() == DeviceKind::Android {
+        return changes;
+    }
     let cores = match identity.machine {
         Machine::Camoucat { cores, .. } => Some(cores),
         Machine::AliasMode { cores, .. } => cores,
@@ -220,7 +359,8 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
         changes.push(ComputerChange::Screen { own, real });
     }
     let is_known = |os: &Os| os.family == OsFamily::Windows && !os.version.is_empty();
-    if identity.os != computer.os && is_known(&computer.os) {
+    let is_this = identity.device.is_none();
+    if is_this && identity.os != computer.os && is_known(&computer.os) {
         changes.push(ComputerChange::System {
             own: identity.os.clone(),
             real: computer.os.clone(),
@@ -288,7 +428,8 @@ mod tests {
     }
 
     fn identity(engine: &EngineId, computer: &Computer) -> Identity {
-        crate::generate(engine, computer, IdentitySeed::from_bytes([7; 16]), 0)
+        let seed = IdentitySeed::from_bytes([7; 16]);
+        crate::generate(engine, DeviceKind::This, computer, seed, 0)
     }
 
     #[test]
@@ -315,6 +456,7 @@ mod tests {
         let machine = Machine::AliasMode {
             cores: Some(8),
             memory: Some(4),
+            fonts: Vec::new(),
         };
         assert_eq!((new.machine, new.screen), (machine, edit.screen));
         assert_eq!((new.seed, new.geo), (alias.seed, alias.geo.clone()));

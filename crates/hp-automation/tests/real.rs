@@ -406,7 +406,7 @@ async fn started(engine: Engine) -> (Child, Driver, TempDir) {
         env: environment_without(|name| name.starts_with("MOZ_") || name.starts_with("PW_")),
     };
     let (child, channel) = spawn_with_channel(spec).await.unwrap();
-    let driver = Driver::connect(channel, language, [7; 32], PATIENCE);
+    let driver = Driver::connect(channel, language, None, [7; 32], PATIENCE);
     let driver = driver.await.unwrap();
     println!("{engine:?} speaks after {:?}", since.elapsed());
     (child, driver, data)

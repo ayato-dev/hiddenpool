@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::io;
 use std::net::IpAddr;
 
-use hp_domain::identity::{Geo, WebRtc};
-use hp_domain::profile::Startup;
+use hp_domain::identity::{Device, DeviceKind, Identity, OsFamily, WebRtc, user_agent};
+use hp_domain::profile::{EngineId, Startup};
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Map, Value, json};
 
@@ -18,12 +18,16 @@ const PIECE: usize = 2047;
 const BLOCK: u8 = 2;
 /// The browser asks the person.
 const ASK: u8 = 0;
+/// The menu bar of a Mac with a notch, in CSS pixels.
+const MENU_BAR: u32 = 38;
+/// The bar at the top of a desktop with Ubuntu.
+const TOP_BAR: u32 = 32;
 /// How exact a laptop without satellites is, in metres.
 const ABOUT: f64 = 1200.;
 
 pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<SpawnSpec> {
     let data = launch.data();
-    let prefs = prefs(launch.identity.geo.as_ref(), launch.point().is_some());
+    let prefs = prefs(launch.identity, launch.point().is_some());
     // What the browser has saved would win over what it is given.
     let names: Vec<&str> = prefs.keys().map(String::as_str).collect();
     files::drop_prefs(&data.join("prefs.js"), &names)?;
@@ -79,11 +83,27 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
         None => {}
     }
     if let Some(screen) = launch.other_screen() {
-        let free = screen.height.saturating_sub(TASK_BAR);
+        let (top, below) = match launch.identity.kind() {
+            DeviceKind::Mac => (MENU_BAR, 0),
+            DeviceKind::Linux => (TOP_BAR, 0),
+            _ => (0, TASK_BAR),
+        };
         set("screen.width", json!(screen.width));
         set("screen.height", json!(screen.height));
         set("screen.availWidth", json!(screen.width));
+        set("screen.availTop", json!(top));
+        let free = screen.height.saturating_sub(top + below);
         set("screen.availHeight", json!(free));
+    }
+    if let Some(device) = &launch.identity.device {
+        for (key, value) in of_device(device) {
+            set(key, value);
+        }
+    }
+    if launch.identity.device.is_some() || launch.identity.user_agent.is_some() {
+        for (key, value) in introduction(launch) {
+            set(key, value);
+        }
     }
     if let Some(point) = launch.point() {
         let (latitude, longitude) = point.degrees();
@@ -104,9 +124,95 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
     config
 }
 
+/// How the browser introduces itself, to scripts and in the headers.
+fn introduction(launch: &Launch<'_>) -> [(&'static str, Value); 5] {
+    let identity = launch.identity;
+    let own = identity.user_agent.as_deref();
+    let agent = user_agent(own, &identity.os, &EngineId::CAMOUCAT, launch.version);
+    let (version, system) = match identity.os.family {
+        OsFamily::Windows => ("5.0 (Windows)", "Windows NT 10.0; Win64; x64"),
+        OsFamily::Macos => ("5.0 (Macintosh)", "Intel Mac OS X 10.15"),
+        OsFamily::Linux | OsFamily::Android => ("5.0 (X11)", "Linux x86_64"),
+    };
+    [
+        ("navigator.userAgent", json!(agent)),
+        ("headers.User-Agent", json!(agent)),
+        ("navigator.appVersion", json!(version)),
+        ("navigator.oscpu", json!(system)),
+        ("navigator.platform", json!(identity.os.family.platform())),
+    ]
+}
+
+/// What a device that is not this computer has. Firefox does not tell of batteries.
+fn of_device(device: &Device) -> Vec<(&'static str, Value)> {
+    let depth = if device.kind == DeviceKind::Mac {
+        30
+    } else {
+        24
+    };
+    let mut told = vec![
+        ("webGl:vendor", json!(device.gpu.vendor)),
+        ("webGl:renderer", json!(device.gpu.renderer)),
+        ("screen.colorDepth", json!(depth)),
+        ("screen.pixelDepth", json!(depth)),
+        (
+            "window.devicePixelRatio",
+            json!(f64::from(device.density) / 10_000.),
+        ),
+        ("mediaDevices:enabled", json!(true)),
+        ("mediaDevices:micros", json!(device.microphones)),
+        ("mediaDevices:webcams", json!(device.cameras)),
+        ("mediaDevices:speakers", json!(1)),
+        // The voices of this computer would tell its system.
+        ("voices:blockIfNotDefined", json!(true)),
+        ("voices", voices(device.kind)),
+    ];
+    if device.kind == DeviceKind::Mac {
+        told.push(("cpu:arch", json!("arm")));
+    }
+    told
+}
+
+fn voices(kind: DeviceKind) -> Value {
+    const WINDOWS: [(&str, &str); 2] = [
+        ("Microsoft David - English (United States)", "en-US"),
+        ("Microsoft Zira - English (United States)", "en-US"),
+    ];
+    const MAC: [(&str, &str); 4] = [
+        ("Samantha", "en-US"),
+        ("Daniel", "en-GB"),
+        ("Anna", "de-DE"),
+        ("Thomas", "fr-FR"),
+    ];
+    let voices: &[(&str, &str)] = match kind {
+        DeviceKind::Mac => &MAC,
+        DeviceKind::Linux => &[],
+        _ => &WINDOWS,
+    };
+    let voices = voices.iter().enumerate().map(|(ix, (name, lang))| {
+        json!({
+            "name": name,
+            "lang": lang,
+            "voiceUri": name,
+            "isDefault": ix == 0,
+            "isLocalService": true,
+        })
+    });
+    voices.collect()
+}
+
 /// Preferences that belong to the fingerprint. They are not saved in the profile.
-fn prefs(geo: Option<&Geo>, may_ask: bool) -> Map<String, Value> {
+fn prefs(identity: &Identity, may_ask: bool) -> Map<String, Value> {
+    let geo = identity.geo.as_ref();
     let mut prefs = Map::new();
+    if identity.noise {
+        // The protection of Firefox itself: steady while the browser is open. The other way,
+        // which Camoucat has of its own, gives something else each time a page looks.
+        prefs.insert(
+            "privacy.baselineFingerprintingProtection.overrides".to_owned(),
+            json!("+CanvasRandomization,+EfficientCanvasRandomization"),
+        );
+    }
     let answer = if may_ask { ASK } else { BLOCK };
     prefs.insert("permissions.default.geo".to_owned(), json!(answer));
     if let Some(main) = geo.and_then(|geo| geo.languages.first()) {
@@ -269,7 +375,7 @@ mod tests {
             })
         );
         assert_eq!(
-            Value::Object(prefs(identity.geo.as_ref(), false)),
+            Value::Object(prefs(&identity, false)),
             json!({
                 "permissions.default.geo": 2,
                 "intl.locale.requested": "de-DE",
@@ -306,7 +412,7 @@ mod tests {
         assert_eq!(config["screen.availHeight"], 1032);
         assert_eq!(config["geolocation:latitude"], 52.52);
         assert_eq!(
-            prefs(None, launch.point().is_some())["permissions.default.geo"],
+            prefs(&identity, launch.point().is_some())["permissions.default.geo"],
             ASK
         );
         let user = user_js(&launch);
@@ -353,6 +459,7 @@ mod tests {
         let options = LaunchOptions {
             window: None,
             startup: Startup::Pages(vec![StartPage::new("https://a.example").unwrap()]),
+            ..LaunchOptions::default()
         };
         let launch = Launch {
             folder: &folder,

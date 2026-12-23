@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::profiles::Changed;
 use super::{Ack, CommandMeta, Request};
 use crate::id::{HistoryId, ProfileId};
-use crate::identity::{Choices, Identity, IdentityEdit, ReplacedIdentity, SelfCheck};
+use crate::identity::{Choices, EditField, Identity, IdentityEdit, ReplacedIdentity, SelfCheck};
 use crate::session::LaunchProblem;
 
 /// The fingerprint of a profile: what computer sites see, its history and the last check.
@@ -18,6 +18,9 @@ pub struct FingerprintGet {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FingerprintOutput {
     pub identity: Identity,
+    /// How the browser introduces itself to sites.
+    #[serde(default)]
+    pub user_agent: String,
     /// The latest first.
     pub history: Vec<ReplacedIdentity>,
     /// What it may be changed to on this computer.
@@ -100,4 +103,26 @@ request!(
     "fingerprint_restore",
     CommandMeta::immediate(false),
     FingerprintOutput
+);
+
+/// Reads a fingerprint out of a text and changes nothing: what `fingerprint_get` gives, the JSON of
+/// another program, or a User-Agent. Pass the `edit` to `fingerprint_update` to apply it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FingerprintRead {
+    pub profile_id: ProfileId,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FingerprintReadOutput {
+    pub edit: IdentityEdit,
+    /// What the text says but this browser or this computer cannot show.
+    pub left_out: Vec<EditField>,
+}
+
+request!(
+    FingerprintRead,
+    "fingerprint_read",
+    CommandMeta::immediate(true),
+    FingerprintReadOutput
 );

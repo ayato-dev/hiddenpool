@@ -16,6 +16,7 @@ mod wire;
 use std::sync::Arc;
 use std::time::Duration;
 
+use hp_domain::identity::PhoneView;
 use hp_domain::page::{Dialog, ElementId, Named, TabId};
 use hp_platform::process::Channel;
 use rand_chacha::ChaCha8Rng;
@@ -103,10 +104,12 @@ impl Drop for Driver {
 }
 
 impl Driver {
-    /// Waits until the browser answers. The `seed` makes its hand another one every time.
+    /// Waits until the browser answers. The `seed` makes its hand another one every time. Every
+    /// tab gets the screen of the `phone`; only Chromium can do it.
     pub async fn connect(
         channel: Channel,
         language: Language,
+        phone: Option<PhoneView>,
         seed: [u8; 32],
         patience: Duration,
     ) -> Result<Self, DriveError> {
@@ -114,7 +117,7 @@ impl Driver {
         let tabs = Arc::new(Tabs::new(Hand::new(ChaCha8Rng::from_seed(seed))));
         let (speaks, list) = (Arc::clone(&wire), Arc::clone(&tabs));
         let follower = match language {
-            Language::Cdp => tokio::spawn(cdp::follow(speaks, events, list)),
+            Language::Cdp => tokio::spawn(cdp::follow(speaks, events, list, phone)),
             Language::Juggler => tokio::spawn(juggler::follow(speaks, events, list)),
         };
         let driver = Self {
@@ -124,7 +127,7 @@ impl Driver {
             follower,
         };
         match language {
-            Language::Cdp => cdp::greet(&driver.wire, patience).await?,
+            Language::Cdp => cdp::greet(&driver.wire, phone.is_some(), patience).await?,
             Language::Juggler => juggler::greet(&driver.wire, patience).await?,
         }
         Ok(driver)
@@ -158,6 +161,19 @@ impl Driver {
         };
         let tab = self.tabs.with_target(&target).await;
         tab.ok_or_else(|| DriveError::Silent("a new tab".to_owned()))
+    }
+
+    /// Opens the pages, the first of them in the tab that is there.
+    pub async fn begin_with(&self, addresses: &[String]) -> Result<(), DriveError> {
+        for (ix, address) in addresses.iter().enumerate() {
+            let tab = if ix == 0 {
+                self.first_tab().await?
+            } else {
+                self.open().await?
+            };
+            tab.set_out(address).await?;
+        }
+        Ok(())
     }
 
     /// Waits until the browser does not listen any more.

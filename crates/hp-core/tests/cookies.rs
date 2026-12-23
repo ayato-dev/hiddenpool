@@ -27,7 +27,7 @@ impl Shop {
     async fn new(kind: &str) -> Self {
         let core = test_core().await;
         let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-        let engines = core.dir.path().join("engines");
+        let engines = core.dir.path().join(hp_engines::ENGINES);
         Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
         // Without a proxy: no site is visited, so nobody is asked about that.
         let new = json!({

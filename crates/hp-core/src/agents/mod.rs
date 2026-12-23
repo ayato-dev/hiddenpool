@@ -4,7 +4,7 @@
 mod asks;
 mod words;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use base64::Engine as _;
@@ -35,8 +35,6 @@ use asks::{Asks, Told};
 
 const KEY_BYTES: usize = 32;
 const HINT: usize = 4;
-/// The program for the standard streams: the other one is without a console.
-const CONSOLE: &str = "hiddenpool-console.exe";
 const MOST_AGENTS: usize = 50;
 
 struct Inner {
@@ -55,6 +53,16 @@ struct Inner {
     open: tokio::sync::Mutex<Option<(hp_mcp::Door, u16)>>,
 }
 
+/// The program for the standard streams. On Windows the other one is without a console.
+fn for_streams(exe: &Path) -> PathBuf {
+    let console = exe.with_file_name("hiddenpool-console.exe");
+    if cfg!(windows) && console.exists() {
+        console
+    } else {
+        exe.to_path_buf()
+    }
+}
+
 /// A cheap handle; clones share one state.
 #[derive(Clone)]
 pub struct AgentsService {
@@ -69,13 +77,7 @@ impl AgentsService {
         env: &AppEnv,
         instance: &str,
     ) -> Self {
-        let folder = env.exe.parent().unwrap_or(Path::new(""));
-        let console = folder.join(CONSOLE);
-        let program = if console.exists() {
-            console
-        } else {
-            env.exe.clone()
-        };
+        let program = for_streams(&env.exe);
         let is_elsewhere = env.roots.mode == AppMode::CustomDir;
         Self {
             inner: Arc::new(Inner {

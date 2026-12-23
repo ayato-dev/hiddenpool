@@ -1,6 +1,5 @@
 //! Real browsers at the other end of a channel. `HIDDENPOOL_BROWSERS` is the folder with
 //! `engines`. Without a network; the windows stay beside the screen.
-#![cfg(windows)]
 #![allow(
     clippy::expect_used,
     clippy::panic,

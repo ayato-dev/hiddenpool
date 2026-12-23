@@ -456,6 +456,7 @@ mod tests {
     }
 
     /// The key of the cookies belongs to one computer; the archive can go to another.
+    #[cfg(windows)]
     #[test]
     fn the_key_of_the_cookies_comes_back_on_another_computer() {
         let desk = Desk::new();

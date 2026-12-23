@@ -120,11 +120,19 @@ pub async fn core_with_places(source: &str) -> TestCore {
     start_anew(around).await
 }
 
-/// A program with the file `mark` beside it, which gets newer versions from there.
+/// A program with the file `mark` beside it, which gets newer versions from there. On a Mac the
+/// folder is the mark.
 pub async fn core_with_updates(updates: UpdateSource, mark: &str) -> TestCore {
     let dir = tempfile::tempdir().unwrap();
-    let place = dir.path().join("program");
-    std::fs::create_dir(&place).unwrap();
+    let place = dir.path().join(if cfg!(target_os = "macos") {
+        "HiddenPool.app/Contents/MacOS"
+    } else {
+        "program"
+    });
+    std::fs::create_dir_all(&place).unwrap();
+    if cfg!(target_os = "macos") {
+        std::fs::write(place.with_file_name("Info.plist"), "").unwrap();
+    }
     let mut env = portable_env(dir.path());
     let exe = place.join("program.exe");
     std::fs::copy(&env.exe, &exe).unwrap();

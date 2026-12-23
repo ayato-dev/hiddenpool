@@ -1,5 +1,5 @@
 //! What the core has to know about the running program, and what follows from it: starting
-//! with Windows, the text for bug reports and the space the data takes.
+//! with the system, the text for bug reports and the space the data takes.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -12,12 +12,12 @@ use hp_domain::command::system::{FolderKind, FolderUsage};
 use hp_platform::PlatformError;
 use hp_platform::paths::{AppMode, DataRoots};
 
-/// The name of our entry among the programs that start with Windows.
+/// The name of our entry among the programs that start with the system.
 const AUTOSTART_NAME: &str = "HiddenPool";
 
-/// The program is leaving this computer: Windows must not look for it any more.
+/// The program is leaving this computer: the system must not look for it any more.
 pub fn forget_autostart() -> Result<(), PlatformError> {
-    hp_platform::autostart::write(AUTOSTART_NAME, None)
+    hp_platform::autostart::turn_off(AUTOSTART_NAME)
 }
 
 #[derive(Debug, Clone)]
@@ -47,18 +47,19 @@ impl AppEnv {
         .join(", ")
     }
 
-    /// The command Windows runs at sign-in; `None` in portable mode, which leaves no traces in
-    /// the system (08 §1.4).
-    fn autostart_command(&self) -> Option<String> {
-        let exe = self.exe.display();
+    /// The command the system runs at sign-in; `None` in portable mode, which leaves no traces
+    /// in the system (08 §1.4).
+    fn autostart_command(&self) -> Option<Vec<String>> {
+        let mut command = vec![self.exe.display().to_string(), "--background".to_owned()];
         match self.roots.mode {
-            AppMode::Installed => Some(format!("\"{exe}\" --background")),
-            AppMode::CustomDir => Some(format!(
-                "\"{exe}\" --background --data-dir \"{}\"",
-                self.roots.data.display()
-            )),
-            AppMode::Portable => None,
+            AppMode::Installed => {}
+            AppMode::CustomDir => {
+                let folder = self.roots.data.display().to_string();
+                command.extend(["--data-dir".to_owned(), folder]);
+            }
+            AppMode::Portable => return None,
         }
+        Some(command)
     }
 
     pub(crate) fn autostart(&self) -> Result<AutostartView, PlatformError> {
@@ -71,14 +72,17 @@ impl AppEnv {
         Ok(AutostartView {
             available: true,
             // An entry with another path belongs to another copy of the program.
-            enabled: hp_platform::autostart::read(AUTOSTART_NAME)?.as_ref() == Some(&command),
+            enabled: hp_platform::autostart::is_on(AUTOSTART_NAME, &command)?,
         })
     }
 
     pub(crate) fn set_autostart(&self, enabled: bool) -> Result<AutostartView, PlatformError> {
         if let Some(command) = self.autostart_command() {
-            let command = enabled.then_some(command.as_str());
-            hp_platform::autostart::write(AUTOSTART_NAME, command)?;
+            if enabled {
+                hp_platform::autostart::turn_on(AUTOSTART_NAME, &command)?;
+            } else {
+                hp_platform::autostart::turn_off(AUTOSTART_NAME)?;
+            }
         }
         self.autostart()
     }
@@ -142,9 +146,10 @@ fn or_none(text: &str) -> String {
 }
 
 fn without_user_name(path: &Path) -> String {
+    const HOME: &str = if cfg!(windows) { "%USERPROFILE%" } else { "~" };
     match std::env::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf))
     {
-        Some(rest) => Path::new("%USERPROFILE%").join(rest).display().to_string(),
+        Some(rest) => Path::new(HOME).join(rest).display().to_string(),
         None => path.display().to_string(),
     }
 }

@@ -32,7 +32,7 @@ pub use bus::TestHooks;
 pub use bus::{Core, CoreDeps, ShutdownSignal, quit};
 pub use control_server::{ActivateHandler, ControlServer};
 pub use error::CoreError;
-pub use hp_engines::EngineIndex;
+pub use hp_engines::{ENGINES, EngineIndex};
 pub use operations::{OperationRegistry, WaitError};
 pub use profiles::ReadComputer;
 pub use request_cache::{CacheKey, RequestCache};

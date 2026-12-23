@@ -3,7 +3,6 @@
 
 use std::ffi::OsStr;
 use std::fmt::Display;
-use std::fs::OpenOptions;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,7 +16,8 @@ use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_engines::{Hands, Launch, Network, PackagesError};
 use hp_extensions::{Installed, foreign_with_proxy, install};
-use hp_platform::process::SpawnSpec;
+use hp_platform::held::is_held;
+use hp_platform::process::{Process, SpawnSpec};
 use hp_store::StoreError;
 use uuid::Uuid;
 
@@ -137,7 +137,7 @@ impl Parts {
                 PackagesError::NotInstalled { .. } => LaunchProblem::NotInstalled,
                 _ => LaunchProblem::Damaged,
             })?;
-            if has_data && is_taken(&folder) {
+            if has_data && is_taken(&folder, &executable) {
                 return Err(LaunchProblem::InUse);
             }
             let inside = packages.browser_version(&engine, &version);
@@ -384,7 +384,8 @@ pub(super) struct Prepared {
 fn keep_inside(spec: &mut SpawnSpec, folder: &Path) -> std::io::Result<()> {
     let place = folder.join("tmp");
     std::fs::create_dir_all(&place)?;
-    let names = ["TMP", "TEMP"];
+    // The first two on Windows, the last one on a Mac.
+    let names = ["TMP", "TEMP", "TMPDIR"];
     let is_ours = |name: &OsStr| names.iter().any(|ours| name.eq_ignore_ascii_case(ours));
     spec.env.retain(|(name, _)| !is_ours(name));
     let ours = names.map(|name| (name.into(), place.clone().into()));
@@ -394,13 +395,22 @@ fn keep_inside(spec: &mut SpawnSpec, folder: &Path) -> std::io::Result<()> {
 
 /// Whether a browser we do not follow works with the data of the profile. It would take our
 /// command line for its own or ask the person a question.
-fn is_taken(folder: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    /// `ERROR_SHARING_VIOLATION`.
-    const SHARING: i32 = 32;
-    ["lockfile", "parent.lock"].iter().any(|name| {
-        let lock = folder.join("browser").join(name);
-        let opened = OpenOptions::new().read(true).share_mode(0).open(lock);
-        opened.is_err_and(|e| e.raw_os_error() == Some(SHARING))
-    })
+fn is_taken(folder: &Path, executable: &Path) -> bool {
+    let folder = folder.join("browser");
+    // Chromium and Firefox on Windows, Firefox on a Mac.
+    let files = ["lockfile", "parent.lock", ".parentlock"];
+    files.iter().any(|name| is_held(&folder.join(name))) || has_singleton(&folder, executable)
+}
+
+/// On a Mac Chromium leaves a link there instead: to nowhere, but with its process in the name,
+/// as `computer-123`. One that has crashed leaves it as well, and the number may have gone to
+/// another program since.
+fn has_singleton(folder: &Path, executable: &Path) -> bool {
+    let Ok(link) = std::fs::read_link(folder.join("SingletonLock")) else {
+        return false;
+    };
+    let link = link.to_string_lossy();
+    let process = link.rsplit_once('-').and_then(|(_, pid)| pid.parse().ok());
+    let process = process.and_then(Process::open);
+    process.is_some_and(|other| other.identity().program.file_name() == executable.file_name())
 }

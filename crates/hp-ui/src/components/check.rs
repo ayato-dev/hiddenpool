@@ -96,8 +96,12 @@ impl RenderOnce for CheckRow {
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
         let ring = focus_ring(&focus, metrics::RADIUS_ROW, window, cx);
-        let lit = self.enabled && hover.is_on(cx);
-        let ground = t.bg.field.opacity(if lit { 1. } else { 0. });
+        let grounds = [t.bg.field.opacity(0.), t.bg.field, t.bg.hover];
+        let ground = if self.enabled {
+            hover.choose(grounds, cx)
+        } else {
+            grounds[0]
+        };
         let ground = shade(&self.id, "ground", ground, window, cx);
         let on_change = self.on_change;
         let selector = self.id.to_string();

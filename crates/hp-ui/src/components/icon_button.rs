@@ -81,18 +81,23 @@ impl RenderOnce for IconButton {
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
         let lit = self.enabled && hover.is_on(cx);
-        let (rest, over) = if self.raised {
-            (t.bg.island, t.bg.field)
+        let grounds = if self.raised {
+            [t.bg.island, t.bg.field, t.bg.hover]
         } else {
-            (t.bg.field, t.bg.hover)
+            [t.bg.field, t.bg.hover, t.bg.pressed]
         };
-        let ground = shade(
-            &self.id,
-            "ground",
-            if lit { over } else { rest },
-            window,
-            cx,
-        );
+        let ground = if self.enabled {
+            hover.choose(grounds, cx)
+        } else {
+            grounds[0]
+        };
+        let ground = shade(&self.id, "ground", ground, window, cx);
+        let ink = if lit {
+            t.text.primary
+        } else {
+            t.text.secondary
+        };
+        let ink = shade(&self.id, "ink", ink, window, cx);
         let (side, radius) = if self.small {
             (metrics::CONTROL_SMALL, px(12.))
         } else {
@@ -115,13 +120,8 @@ impl RenderOnce for IconButton {
             .justify_center()
             .rounded(radius)
             .bg(ground)
-            .text_color(if lit {
-                t.text.primary
-            } else {
-                t.text.secondary
-            })
+            .text_color(ink)
             .when(!self.enabled, |this| this.opacity(0.4))
-            .active(|style| style.opacity(0.75))
             .child(
                 div()
                     // How a test finds what to press; nothing outside the tests.

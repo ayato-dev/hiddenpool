@@ -167,17 +167,29 @@ impl ListRow {
             .into_any_element()
     }
 
-    fn tail(end: End, id: &ElementId, lit: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    /// `is_near`: the pointer is somewhere in the row.
+    fn tail(
+        end: End,
+        id: &ElementId,
+        is_near: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let t = tokens(cx);
-        let (ground, ink) = if lit {
-            (t.accent.fill, t.accent.on)
+        let hover = Hover::of(id, window, cx);
+        let [_, over, pressed] = t.accent.grounds();
+        // On the ground of a row under the pointer the button has to stay seen.
+        let rest = if is_near { t.bg.pressed } else { t.bg.field };
+        let ground = hover.choose([rest, over, pressed], cx);
+        let ink = if hover.is_on(cx) {
+            t.accent.on
         } else {
-            (t.bg.field, t.text.primary)
+            t.text.primary
         };
         let ground = shade(id, "ground", ground, window, cx);
         let ink = shade(id, "ink", ink, window, cx);
         let run = end.run;
-        div()
+        let tail = div()
             .id(id.clone())
             .role(Role::Button)
             .aria_label(end.label.clone())
@@ -198,10 +210,9 @@ impl ListRow {
                 cx.stop_propagation();
                 run(window, cx);
             })
-            .active(|style| style.opacity(0.75))
             .child(Glyph::new(end.icon, metrics::ICON_SMALL))
-            .child(end.label)
-            .into_any_element()
+            .child(end.label);
+        hover.track(tail).into_any_element()
     }
 }
 

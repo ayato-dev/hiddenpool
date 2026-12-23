@@ -40,7 +40,7 @@ pub struct TestCore {
 }
 
 /// Where the computer of the tests goes online from.
-const HOME: Entry = Entry {
+pub const HOME: Entry = Entry {
     ip: Ipv4Addr::new(198, 51, 100, 200),
     country: "DE",
     city: "Berlin",

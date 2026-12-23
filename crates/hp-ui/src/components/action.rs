@@ -1,4 +1,4 @@
-//! Cells that do something when pressed (07 §2.1): the buttons of HiddenPool.
+//! The buttons of HiddenPool (07 §19): words, and an icon before them.
 
 use std::rc::Rc;
 
@@ -10,24 +10,29 @@ use gpui_kit::{
 };
 
 use super::Callback;
-use super::feedback::{Hover, cover, focus_frame, focus_of};
-use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use super::feedback::{Hover, focus_of, focus_ring};
+use crate::motion::shade;
+use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionLook {
-    /// The one thing to press on a page or in a dialog: yellow all the time.
+    /// The one thing to press on a page or in a window.
     Main,
-    /// Looks like the page and turns yellow under the pointer.
+    /// Everything else, on an island.
     Quiet,
+    /// Everything else, on the ground between the islands.
+    Raised,
 }
 
-/// Fills the height of its parent. Give the parent a height, not the action.
+/// As wide as its words, unless it is told to fill its parent.
 #[derive(IntoElement)]
 pub struct Action {
     id: ElementId,
     label: SharedString,
     icon: Option<Icon>,
     look: ActionLook,
+    small: bool,
+    wide: bool,
     on_press: Callback,
 }
 
@@ -43,6 +48,8 @@ impl Action {
             label: label.into(),
             icon: None,
             look,
+            small: false,
+            wide: false,
             on_press: Rc::new(on_press),
         }
     }
@@ -53,6 +60,20 @@ impl Action {
         self.icon = Some(icon);
         self
     }
+
+    /// For a button among other things in a row.
+    #[must_use]
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+
+    /// Takes all the width its parent has left.
+    #[must_use]
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
+        self
+    }
 }
 
 impl RenderOnce for Action {
@@ -60,14 +81,19 @@ impl RenderOnce for Action {
         let t = tokens(cx);
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
-        let covered = hover.is_on(cx) && self.look == ActionLook::Quiet;
-        let (background, text) = match self.look {
-            ActionLook::Main => (Some(t.accent.fill), t.accent.on),
-            ActionLook::Quiet if covered => (None, t.accent.on),
-            ActionLook::Quiet => (None, t.text.primary),
+        let (rest, lit, text) = match self.look {
+            ActionLook::Main => (t.accent.fill, t.accent.hover, t.accent.on),
+            ActionLook::Quiet => (t.bg.field, t.bg.hover, t.text.primary),
+            ActionLook::Raised => (t.bg.island, t.bg.field, t.text.primary),
         };
-        let layer = cover(&self.id, covered, window, cx);
-        let frame = focus_frame(&focus, window, cx);
+        let target = if hover.is_on(cx) { lit } else { rest };
+        let background = shade(&self.id, "ground", target, window, cx);
+        let (height, side, radius) = if self.small {
+            (metrics::CONTROL_SMALL, px(14.), px(12.))
+        } else {
+            (metrics::CONTROL, px(20.), metrics::RADIUS)
+        };
+        let ring = focus_ring(&focus, radius, window, cx);
         let on_press = self.on_press;
         let name = self.id.to_string();
         hover
@@ -75,31 +101,33 @@ impl RenderOnce for Action {
             .accessibility_label(self.label.clone())
             .on_click(move |_, window, cx| on_press(window, cx))
             .relative()
-            .h_full()
-            .when_some(background, gpui_kit::Styled::bg)
-            .child(layer)
+            .h(height)
+            .rounded(radius)
+            .bg(background)
+            .map(|this| {
+                if self.wide {
+                    this.flex_1().min_w_0()
+                } else {
+                    this.flex_none()
+                }
+            })
+            .active(|style| style.opacity(0.75))
             .child(
                 div()
                     // How a test finds what to press; nothing outside the tests.
                     .debug_selector(move || name)
-                    .relative()
                     .size_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(px(12.))
-                    .px(metrics::CELL)
+                    .gap(px(9.))
+                    .px(side)
                     .whitespace_nowrap()
                     .text_role(TextRole::BodyStrong)
                     .text_color(text)
-                    .children(
-                        self.icon
-                            .map(|icon| PixelIcon::new(icon, metrics::ICON_SMALL)),
-                    )
+                    .children(self.icon.map(|icon| Glyph::new(icon, px(18.))))
                     .child(self.label),
             )
-            .children(frame)
-            // The words give way under the finger by one pixel.
-            .active(|style| style.pt(px(2.)))
+            .children(ring)
     }
 }

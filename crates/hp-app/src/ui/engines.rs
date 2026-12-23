@@ -12,15 +12,19 @@ use hp_domain::command::{Command, Request};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::EngineId;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::icon_cell::IconCell;
-use hp_ui::components::menu::{Entries, MenuCell, MenuEntry};
+use hp_ui::components::icon_button::IconButton;
+use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::setting_row::{Note, SettingRow};
+use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, LogoPicture, Tone, metrics, tokens};
 
 use super::confirm::{self, Question};
 use super::core_link::{self, CoreLink, Turns};
 use super::format::share;
+use super::page_head::page_head;
+use super::profiles::{engine_logo, engine_name};
+use super::section::Section;
 use super::{Ui, i18n};
 
 /// The versions as the core has them. Lives as long as the program.
@@ -130,7 +134,12 @@ fn name(version: &EngineVersion) -> SharedString {
         .split('.')
         .next()
         .unwrap_or_default();
-    format!("{} {major}", version.name).into()
+    let name = match engine_logo(&version.engine) {
+        // The name everybody knows; who has built it is in the second line.
+        Some(_) => engine_name(&version.engine),
+        None => version.name.clone().into(),
+    };
+    format!("{name} {major}").into()
 }
 
 /// Sends a request; the page follows by itself.
@@ -262,7 +271,8 @@ fn note(version: &EngineVersion, cx: &App) -> Note {
     };
     Note::Plain(match version.state {
         EngineState::Available => {
-            i18n::text_with("engines.based_on", "browser", &version.based_on, cx)
+            let values = [("name", &*version.name), ("browser", &*version.based_on)];
+            i18n::locale(cx).fill("engines.based_on", &values).into()
         }
         EngineState::Queued => i18n::text("engines.queued", cx),
         EngineState::Downloading { done } => of_total("engines.downloading", done),
@@ -272,7 +282,11 @@ fn note(version: &EngineVersion, cx: &App) -> Note {
         EngineState::Installed => {
             let profiles = i18n::text_counted("engines.profiles", version.profiles, cx);
             let size = i18n::file_size(version.installed_size, cx);
-            let values = [("profiles", &*profiles), ("size", &*size)];
+            let values = [
+                ("name", &*version.name),
+                ("profiles", &*profiles),
+                ("size", &*size),
+            ];
             i18n::locale(cx).fill("engines.installed", &values).into()
         }
         EngineState::Failed(problem) => return Note::Problem(explain(problem, cx)),
@@ -289,7 +303,7 @@ pub fn progress(version: &EngineVersion) -> Option<f32> {
     }
 }
 
-/// The cells at the end of a row, the main one first.
+/// The buttons at the end of a row, the main one first.
 fn controls(version: &EngineVersion, only_choice: bool, cx: &App) -> Vec<AnyElement> {
     let id = |what: &str| SharedString::from(format!("{what}-{}", version.version));
     let look = if only_choice {
@@ -310,7 +324,7 @@ fn controls(version: &EngineVersion, only_choice: bool, cx: &App) -> Vec<AnyElem
             version: version.version.clone(),
         };
         let name = i18n::text("engines.cancel", cx);
-        IconCell::new(id("cancel"), Icon::Close, name, move |_, cx| {
+        IconButton::new(id("cancel"), Icon::Close, name, move |_, cx| {
             send(request.clone(), cx);
         })
         .into_any_element()
@@ -342,8 +356,7 @@ fn controls(version: &EngineVersion, only_choice: bool, cx: &App) -> Vec<AnyElem
         EngineState::Installed => {
             let name = i18n::text("engines.more", cx);
             vec![
-                MenuCell::icon(id("more"), name, Icon::More, installed_entries(version))
-                    .size(metrics::SECTION_BAR, metrics::ROW)
+                MenuButton::icon(id("more"), name, Icon::More, installed_entries(version))
                     .into_any_element(),
             ]
         }
@@ -360,33 +373,42 @@ impl Render for EnginesScreen {
                 .iter()
                 .all(|version| version.state == EngineState::Available);
         let rows = versions.iter().enumerate().map(|(ix, version)| {
-            let cells = controls(version, nothing_yet && ix == 0, cx);
-            SettingRow::new(Icon::Globe, name(version))
+            let logo = engine_logo(&version.engine)
+                .map(|logo| LogoPicture::new(logo, metrics::TILE).into_any_element());
+            let sign =
+                logo.unwrap_or_else(|| Tile::new(Icon::Globe, Tone::Mint).into_any_element());
+            SettingRow::with_sign(sign, name(version))
                 .note(Some(note(version, cx)))
                 .progress(progress(version))
-                .children(cells.into_iter().map(|cell| {
-                    div()
-                        .flex()
-                        .flex_none()
-                        .border_l_1()
-                        .border_color(t.line.cell)
-                        .child(cell)
-                }))
+                .children(controls(version, nothing_yet && ix == 0, cx))
         });
+        let about = if nothing_yet {
+            "engines.none"
+        } else {
+            "engines.about_page"
+        };
+        let about = Some(i18n::text(about, cx));
         div()
-            .id("engines")
-            .size_full()
-            .overflow_y_scroll()
-            .children(nothing_yet.then(|| {
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(metrics::GAP)
+            .child(page_head(Section::Engines, about, cx))
+            .child(
                 div()
-                    .px(metrics::CELL)
-                    .py(metrics::CELL)
-                    .border_b_1()
-                    .border_color(t.line.cell)
-                    .text_role(TextRole::Panel)
-                    .child(i18n::text("engines.none", cx))
-            }))
-            .children(rows)
+                    .id("engines")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .p(metrics::ISLAND_SPACE)
+                            .rounded(metrics::RADIUS_ISLAND)
+                            .bg(t.bg.island)
+                            .children(rows),
+                    ),
+            )
     }
 }
 

@@ -14,7 +14,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::programs::Program;
-use crate::ui::{Ui, i18n};
+use crate::ui::{Ui, card, i18n};
 
 pub fn show(new: &NewKey, window: &mut Window, cx: &mut App) {
     let name = new.agent.name.to_string();
@@ -24,13 +24,6 @@ pub fn show(new: &NewKey, window: &mut Window, cx: &mut App) {
         let t = tokens(cx);
         let title = i18n::text_with("agents.connect", "name", &name, cx);
         let place = i18n::text_with(recipe.place, "file", recipe.file.unwrap_or_default(), cx);
-        let line = |text: SharedString| {
-            div()
-                .px(metrics::CELL)
-                .text_role(TextRole::Body)
-                .text_color(t.text.secondary)
-                .child(text)
-        };
         let copied = Rc::clone(&recipe);
         let copy = Action::new(
             "recipe-copy",
@@ -48,31 +41,29 @@ pub fn show(new: &NewKey, window: &mut Window, cx: &mut App) {
             ActionLook::Quiet,
             gpui_kit::Window::close_dialog,
         );
-        dialog::titled(dialog, title, px(680.), cx).child(
+        dialog::titled(dialog, title, metrics::WINDOW_WIDE, cx).child(
             div()
-                .child(line(place))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(card::words(place, cx))
                 .child(
                     div()
                         .id("recipe")
-                        .mx(metrics::CELL)
-                        .my(px(16.))
                         .max_h(px(260.))
                         .overflow_y_scroll()
-                        .p(px(16.))
-                        .border_1()
-                        .border_color(t.line.cell)
+                        .p(px(18.))
+                        .rounded(metrics::RADIUS_ROW)
+                        .bg(t.bg.field)
                         .text_role(TextRole::Mono)
                         .child(SharedString::from(recipe.text.clone())),
                 )
-                .child(line(i18n::text("agents.once", cx)).pb(px(24.)))
+                .child(card::words(i18n::text("agents.once", cx), cx))
                 .child(
-                    div()
-                        .flex()
-                        .h(metrics::PAGE_BAR)
-                        .border_t_1()
-                        .border_color(t.line.cell)
-                        .child(div().flex_1().child(done))
-                        .child(div().flex_1().child(copy.icon(Icon::Copy))),
+                    dialog::foot()
+                        .pt(px(8.))
+                        .child(done)
+                        .child(copy.icon(Icon::Copy).wide()),
                 ),
         )
     });

@@ -52,7 +52,7 @@ fn a_person_adds_an_extension_and_gives_it_to_a_profile(cx: &mut TestAppContext)
     page.click("add-extension");
     page.write(&folder(root.path(), "Notes", false));
     page.press("enter");
-    // Its panel is open, and the yellow button gives it away.
+    // Its window is open, and the main button gives it away.
     page.click("extension-give");
     assert!(page.has_dialog());
     page.write("Shop");
@@ -63,9 +63,11 @@ fn a_person_adds_an_extension_and_gives_it_to_a_profile(cx: &mut TestAppContext)
     assert_eq!(all.len(), 1);
     assert_eq!(chosen(&mut page)[0].added, [all[0].id]);
 
-    // The panel leads to the profiles that have it, and only to them.
+    // Its menu leads to the profiles that have it, and only to them.
     page.create("Other", 1);
-    page.click("extension-profiles");
+    page.click("extension-more");
+    page.press("down");
+    page.press("enter");
     assert_eq!(page.shown(), ["Shop"]);
 }
 

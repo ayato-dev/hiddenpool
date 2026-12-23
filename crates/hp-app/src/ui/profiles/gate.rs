@@ -3,8 +3,8 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, px,
+    AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _, Styled as _, Window,
+    div, px,
 };
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::command::sessions::ProfileLaunch;
@@ -16,12 +16,13 @@ use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog;
-use hp_ui::components::form::{FormRow, Value};
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::form::FormRow;
+use hp_ui::{TextRole, TextStyled as _, metrics};
 
 use super::{entries, password, send};
+use crate::ui::card::{cancel, words};
 use crate::ui::confirm::{self, Question};
-use crate::ui::proxies::{pick, words};
+use crate::ui::proxies::{self, pick};
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::{i18n, window};
 
@@ -69,41 +70,14 @@ fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bo
     send(request, cx, |_, _, _| {});
 }
 
-/// The answers at the bottom of a question, edge to edge.
-fn answers(answers: Vec<AnyElement>, cx: &App) -> impl IntoElement {
-    let t = tokens(cx);
-    let mut row = div()
-        .flex()
-        .h(metrics::PAGE_BAR)
-        .border_t_1()
-        .border_color(t.line.cell);
-    for (ix, answer) in answers.into_iter().enumerate() {
-        if ix > 0 {
-            row = row.child(div().w(px(1.)).bg(t.line.cell));
-        }
-        row = row.child(div().flex_1().child(answer));
-    }
-    row
+/// The answers at the bottom of a question. The best one is the last.
+fn answers(answers: Vec<Action>) -> impl IntoElement {
+    dialog::foot().children(answers.into_iter().map(Action::wide))
 }
 
-fn text(text: SharedString, cx: &App) -> impl IntoElement {
-    div()
-        .px(metrics::CELL)
-        .pb(px(22.))
-        .text_role(TextRole::Body)
-        .text_color(tokens(cx).text.secondary)
-        .child(text)
-}
-
-fn cancel(cx: &App) -> AnyElement {
-    let label = i18n::text("confirm.cancel", cx);
-    Action::new(
-        "gate-cancel",
-        label,
-        ActionLook::Quiet,
-        Window::close_dialog,
-    )
-    .into_any_element()
+/// The rows of what has changed, one below the other.
+fn rows(rows: Vec<AnyElement>) -> impl IntoElement {
+    div().flex().flex_col().pt(px(6.)).children(rows)
 }
 
 fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
@@ -113,19 +87,14 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
         let choose = {
             let bare = bare.clone();
             let label = i18n::text("gate.direct.choose", cx);
-            Action::new(
-                "gate-choose",
-                label,
-                ActionLook::Quiet,
-                move |window, cx| {
-                    window.close_dialog(cx);
-                    let bare = bare.clone();
-                    // The next dialog cannot open while this one is still there.
-                    window.defer(cx, move |window, cx| {
-                        pick::open(None, give(bare), window, cx);
-                    });
-                },
-            )
+            Action::new("gate-choose", label, ActionLook::Main, move |window, cx| {
+                window.close_dialog(cx);
+                let bare = bare.clone();
+                // The next dialog cannot open while this one is still there.
+                window.defer(cx, move |window, cx| {
+                    pick::open(None, give(bare), window, cx);
+                });
+            })
         };
         let yes = {
             let (all, bare, never_again) = (all.clone(), bare.clone(), never_again.clone());
@@ -162,19 +131,10 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
             change,
         )
         .child(div().text_role(TextRole::Body).child(label));
-        dialog::titled(dialog, title, metrics::DIALOG, cx).child(
-            div()
-                .child(text(i18n::text("gate.direct.text", cx), cx))
-                .child(remember)
-                .child(answers(
-                    vec![
-                        cancel(cx),
-                        choose.into_any_element(),
-                        yes.into_any_element(),
-                    ],
-                    cx,
-                )),
-        )
+        dialog::titled(dialog, title, metrics::WINDOW, cx)
+            .child(words(i18n::text("gate.direct.text", cx), cx))
+            .child(div().mx(px(-14.)).child(remember))
+            .child(answers(vec![cancel("gate-cancel", cx), yes, choose]))
     });
 }
 
@@ -269,7 +229,7 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
             [id] => changes_of(entries::lists(cx).session(id)).cloned(),
             _ => None,
         };
-        let rows: Vec<_> = changes
+        let changed: Vec<_> = changes
             .iter()
             .flatten()
             .map(|change| change_row(change, cx))
@@ -291,17 +251,10 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
             },
         );
         let title = i18n::text("gate.computer.title", cx);
-        dialog::titled(dialog, title, px(600.), cx).child(
-            div()
-                .child(text(i18n::text("gate.computer.text", cx), cx))
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(tokens(cx).line.cell)
-                        .children(rows),
-                )
-                .child(answers(vec![cancel(cx), fit.into_any_element()], cx)),
-        )
+        dialog::titled(dialog, title, metrics::WINDOW, cx)
+            .child(words(i18n::text("gate.computer.text", cx), cx))
+            .child(rows(changed))
+            .child(answers(vec![cancel("gate-cancel", cx), fit]))
     });
 }
 
@@ -321,9 +274,7 @@ fn change_row(change: &ComputerChange, cx: &App) -> AnyElement {
     let values = [("own", &*own), ("wanted", &*wanted)];
     let text = i18n::locale(cx).fill("gate.place.change", &values);
     let name = i18n::text(&format!("profiles.fingerprint.{key}"), cx);
-    FormRow::new(name)
-        .child(Value::new(SharedString::from(text)))
-        .into_any_element()
+    FormRow::told(name, text).into_any_element()
 }
 
 /// Asks what to do with profiles whose fingerprint tells of another place.
@@ -349,22 +300,21 @@ pub fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
                 } else {
                     "gate.place.text"
                 };
-                i18n::text_with(text, "place", &words::place(place, cx), cx)
+                i18n::text_with(text, "place", &proxies::words::place(place, cx), cx)
             }
             None if single.is_some() => i18n::text("gate.place.text_direct", cx),
             None => i18n::text("gate.place.text_many", cx),
         };
-        let rows = single.map_or_default(|(question, _)| differences(question, cx));
+        let differs = single.map_or_default(|(question, _)| differences(question, cx));
         let answer = |id: &'static str, key: &str, look, wish: OnMismatch| {
             let ids = ids.clone();
             Action::new(id, i18n::text(key, cx), look, move |window, cx| {
                 window.close_dialog(cx);
                 go(ids.clone(), wish, true, cx);
             })
-            .into_any_element()
         };
         let buttons = vec![
-            cancel(cx),
+            cancel("gate-cancel", cx),
             answer(
                 "gate-as-is",
                 "gate.place.as_is",
@@ -378,17 +328,10 @@ pub fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
                 OnMismatch::Fit,
             ),
         ];
-        dialog::titled(dialog, title, px(600.), cx).child(
-            div()
-                .child(text(about, cx))
-                .child(
-                    div()
-                        .border_t_1()
-                        .border_color(tokens(cx).line.cell)
-                        .children(rows),
-                )
-                .child(answers(buttons, cx)),
-        )
+        dialog::titled(dialog, title, metrics::WINDOW, cx)
+            .child(words(about, cx))
+            .child(rows(differs))
+            .child(answers(buttons))
     });
 }
 
@@ -398,11 +341,7 @@ fn differences(question: &GeoQuestion, cx: &App) -> Vec<AnyElement> {
         let own = own.clone().unwrap_or_else(|| "?".to_owned());
         let values = [("own", &*own), ("wanted", &**wanted)];
         let text = i18n::locale(cx).fill("gate.place.change", &values);
-        Some(
-            FormRow::new(i18n::text(key, cx))
-                .child(Value::new(SharedString::from(text)))
-                .into_any_element(),
-        )
+        Some(FormRow::told(i18n::text(key, cx), text).into_any_element())
     };
     let rows = [
         row("profiles.fingerprint.time_zone", &question.time_zone),

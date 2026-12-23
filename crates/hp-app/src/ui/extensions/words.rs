@@ -1,13 +1,12 @@
 //! What extensions are called and what they may do, in words.
 
-use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div, img,
-};
+use gpui_kit::{AnyElement, App, IntoElement as _, Pixels, SharedString, Styled as _, img};
 use hp_domain::extension::{
     ALL_SITES, ExtensionCard, Family, Misfit, Origin, PackageProblem, Rights,
 };
 use hp_domain::profile::EngineId;
-use hp_ui::{Icon, PixelIcon, tokens};
+use hp_ui::components::tile::Tile;
+use hp_ui::{Icon, Logo, Tone};
 
 use crate::ui::{i18n, profiles};
 
@@ -29,12 +28,20 @@ pub fn used(count: usize, cx: &App) -> SharedString {
     }
 }
 
-/// The browser the extension is for. People know its name, not its family.
-pub fn browser(family: Family) -> SharedString {
-    profiles::engine_name(&match family {
+fn engine(family: Family) -> EngineId {
+    match family {
         Family::Chromium => EngineId::ALIASMODE,
         Family::Firefox => EngineId::CAMOUCAT,
-    })
+    }
+}
+
+/// The browser the extension is for. People know its name, not its family.
+pub fn browser(family: Family) -> SharedString {
+    profiles::engine_name(&engine(family))
+}
+
+pub fn logo(family: Family) -> Option<Logo> {
+    profiles::engine_logo(&engine(family))
 }
 
 pub fn origin(card: &ExtensionCard, cx: &App) -> SharedString {
@@ -61,28 +68,23 @@ pub fn page(card: &ExtensionCard) -> Option<String> {
 }
 
 /// The picture its author has drawn, or ours.
-pub fn picture(card: &ExtensionCard, size: Pixels, cx: &App) -> AnyElement {
-    let ours = move |color| {
-        div()
-            .flex()
+pub fn picture(card: &ExtensionCard, size: Pixels) -> AnyElement {
+    let ours = move || {
+        Tile::new(Icon::Puzzle, Tone::Rose)
             .size(size)
-            .items_center()
-            .justify_center()
-            .text_color(color)
-            .child(PixelIcon::new(Icon::Puzzle, size))
             .into_any_element()
     };
-    let color = tokens(cx).text.tertiary;
     match &card.icon {
         Some(file) => {
             use gpui_kit::StyledImage as _;
             img(std::path::PathBuf::from(file))
                 .size(size)
                 .flex_none()
-                .with_fallback(move || ours(color))
+                .rounded(size * 0.25)
+                .with_fallback(ours)
                 .into_any_element()
         }
-        None => ours(color),
+        None => ours(),
     }
 }
 
@@ -154,7 +156,7 @@ pub fn trouble(card: &ExtensionCard, cx: &App) -> Option<SharedString> {
     Some(i18n::text(&format!("extensions.{key}"), cx))
 }
 
-/// The same problem in full, for the panel. A waiting version has a question of its own there.
+/// The same problem in full, for the window. A waiting version has a question of its own there.
 pub fn trouble_in_full(card: &ExtensionCard, cx: &App) -> Option<SharedString> {
     if card.waiting.is_some() {
         return None;

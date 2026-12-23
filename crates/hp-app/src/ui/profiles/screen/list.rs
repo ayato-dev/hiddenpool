@@ -2,29 +2,30 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px, uniform_list,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    uniform_list,
 };
 use hp_domain::RouteId;
 use hp_domain::profile::ProfileCard;
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::empty_state::EmptyState;
-use hp_ui::components::icon_cell::IconCell;
 use hp_ui::components::list_row::{ListRow, RowState};
-use hp_ui::components::menu::{MenuCell, context_menu};
-use hp_ui::{Beast, BeastPicture, Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::menu::{MenuButton, context_menu};
+use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{ProfilesScreen, Work};
 use crate::ui::actions::{
     ChooseAll, CopyProfile, CopyProfileId, LaunchProfile, PROFILE_LIST, PinProfile, RenameProfile,
     TrashProfile,
 };
+use crate::ui::list_page::{chosen_bar, island};
 use crate::ui::profiles::opening::{self, Press};
 use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::store::{ProfilesStore, Reading};
 use crate::ui::profiles::view::{self, Column};
-use crate::ui::profiles::{browser, entries};
+use crate::ui::profiles::{self, entries};
 use crate::ui::{i18n, proxies, window};
 
 /// The list and what stands in its place.
@@ -32,17 +33,19 @@ impl ProfilesScreen {
     /// The keys work here even while there are no rows.
     pub(super) fn list(
         &self,
-        beside: bool,
         room: Pixels,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let header =
             (view::settings(cx).dense && !self.rows.is_empty()).then(|| view::header(room, cx));
-        let content = if self.rows.is_empty() {
+        let is_empty = self.rows.is_empty();
+        let content = if is_empty {
             self.nothing(cx)
         } else {
-            self.rows(beside, room, cx).into_any_element()
+            self.rows(room, cx).into_any_element()
         };
+        let chosen = self.chosen_bar(window, cx);
         div()
             .id("profile-list")
             .track_focus(&self.list)
@@ -82,11 +85,19 @@ impl ProfilesScreen {
             .min_h_0()
             .flex()
             .flex_col()
-            .children(header)
-            .child(content)
+            .gap(metrics::GAP)
+            .child(if is_empty {
+                content
+            } else {
+                island(cx)
+                    .children(header)
+                    .child(content)
+                    .into_any_element()
+            })
+            .children(chosen)
     }
 
-    fn rows(&self, beside: bool, room: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    fn rows(&self, room: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         uniform_list(
             "profiles",
             self.rows.len(),
@@ -103,7 +114,7 @@ impl ProfilesScreen {
                             open: open == Some(card.id),
                             under_cursor: keyboard && this.selection.cursor() == Some(card.id),
                         };
-                        this.row(&card, state, beside, room, cx)
+                        this.row(&card, state, room, cx)
                     })
                     .collect::<Vec<_>>()
             }),
@@ -116,7 +127,6 @@ impl ProfilesScreen {
         &self,
         card: &ProfileCard,
         state: RowState,
-        beside: bool,
         room: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -127,29 +137,31 @@ impl ProfilesScreen {
         let id_text = id.to_string();
         let session = lists.session(id);
         let dense = view::settings(cx).dense;
-        // The beast of an open profile has its eyes open.
-        let awake = matches!(session, Some(SessionState::Running { .. }));
-        let beast = BeastPicture::new(
-            Beast::from_id(&id_text),
-            if dense {
-                metrics::BEAST_SMALL
-            } else {
-                metrics::BEAST_ROW
-            },
-            awake,
-        );
+        let works = matches!(session, Some(SessionState::Running { .. }));
+        let size = if dense {
+            metrics::PICTURE_SMALL
+        } else {
+            metrics::PICTURE
+        };
+        let portrait = Portrait::new(profiles::picture(card, cx), size).works(works);
         let button = opening::button(session);
         // A flag in the list means a proxy.
         let proxy_flag = Some(card.route_id).filter(|route| *route != RouteId::DIRECT);
         let proxy_flag = proxy_flag.and_then(|route| proxies::flag(route, cx));
         let detail = opening::waits_for(session, cx)
             .or_else(|| opening::held_by(lists.holds.get(&id), cx))
-            .unwrap_or_else(|| browser(card, cx));
+            .unwrap_or_else(|| {
+                if card.is_locked() {
+                    i18n::text("password.locked", cx)
+                } else {
+                    proxies::words::name(card.route_id, cx)
+                }
+            });
         let (on_click, on_check) = (this.clone(), this.clone());
         let row = ListRow::new(
             id_text,
             card.name.to_string(),
-            beast,
+            portrait,
             state,
             move |event, window, cx| {
                 on_click.update(cx, |this, cx| this.click(id, event, window, cx));
@@ -169,27 +181,25 @@ impl ProfilesScreen {
             row.mark(
                 div()
                     .text_color(t.text.tertiary)
-                    .child(PixelIcon::new(icon, metrics::ICON_SMALL)),
+                    .child(Glyph::new(icon, metrics::ICON_SMALL)),
             )
         })
         .when(card.pinned, |row| {
             row.mark(
                 div()
                     .text_color(t.text.tertiary)
-                    .child(PixelIcon::new(Icon::Pin, metrics::ICON_SMALL)),
+                    .child(Glyph::new(Icon::Pin, metrics::ICON_SMALL)),
             )
         });
-        let columns: Vec<Column> = if dense {
-            Column::fitting(room).collect()
-        } else if beside || matches!(self.tab, Tab::Group(_)) {
-            vec![Column::Stage]
-        } else {
-            vec![Column::Group, Column::Stage]
+        // In the tab of a group every row would say the same.
+        let is_told = |column: &Column| {
+            dense || *column != Column::Group || !matches!(self.tab, Tab::Group(_))
         };
+        let columns = Column::fitting(room, dense).filter(is_told);
         let row = row.children(
             columns
-                .into_iter()
-                .map(|column| column.cell(card, lists, cx)),
+                .map(|column| column.cell(card, lists, cx))
+                .collect::<Vec<_>>(),
         );
         let row = if self.tab == Tab::Bin {
             row.end(
@@ -234,161 +244,103 @@ impl ProfilesScreen {
                     i18n::text("profiles.failed", cx),
                     window::explain(error, cx),
                 )
-                .action(i18n::text("profiles.try_again", cx), move |_, cx| {
-                    store.update(cx, ProfilesStore::refresh);
-                })
+                .action(
+                    Icon::Undo,
+                    i18n::text("profiles.try_again", cx),
+                    move |_, cx| {
+                        store.update(cx, ProfilesStore::refresh);
+                    },
+                )
                 .into_any_element();
             }
             Reading::Done => {}
         }
         if !self.query.is_empty() {
             return EmptyState::new(i18n::text("profiles.not_found", cx), "")
-                .action(i18n::text("profiles.show_all", cx), move |window, cx| {
-                    this.update(cx, |this, cx| this.end_search(window, cx));
-                })
+                .action(
+                    Icon::Undo,
+                    i18n::text("profiles.show_all", cx),
+                    move |window, cx| {
+                        this.update(cx, |this, cx| this.end_search(window, cx));
+                    },
+                )
                 .into_any_element();
         }
         if self.tab == Tab::Bin {
             return EmptyState::new(i18n::text("profiles.bin_empty", cx), "").into_any_element();
         }
-        let title = if self.tab == Tab::All {
-            "empty.profiles"
+        let (title, hint) = if self.tab == Tab::All {
+            ("empty.profiles", i18n::text("empty.profiles_hint", cx))
         } else {
-            "profiles.group_empty"
+            ("profiles.group_empty", SharedString::default())
         };
-        EmptyState::new(i18n::text(title, cx), "")
-            .action(i18n::text("profiles.new", cx), move |window, cx| {
+        let new = i18n::text("profiles.new", cx);
+        EmptyState::new(i18n::text(title, cx), hint)
+            .action(Icon::Plus, new, move |window, cx| {
                 this.update(cx, |this, cx| this.show_create(window, cx));
             })
             .into_any_element()
     }
 
     /// What can be done with the chosen rows.
-    pub(super) fn chosen_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn chosen_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.selection.is_empty() {
             return None;
         }
-        let t = tokens(cx);
         let this = cx.entity();
         let ids = self.selection.targets(&self.ids());
-        let in_bin = self.tab == Tab::Bin;
         let lists = self.lists(cx);
         let all_open = ids
             .iter()
             .all(|id| lists.session(*id).is_some_and(SessionState::is_active));
         let work = |id: &'static str, label: &str, icon: Icon, work: Work| {
             let (this, ids) = (this.clone(), ids.clone());
-            div()
-                .flex_none()
-                .border_l_1()
-                .border_color(t.line.cell)
-                .child(
-                    Action::new(
-                        id,
-                        i18n::text(label, cx),
-                        ActionLook::Quiet,
-                        move |window, cx| {
-                            this.update(cx, |this, cx| {
-                                this.run(work.clone(), ids.clone(), window, cx);
-                            });
-                        },
-                    )
-                    .icon(icon),
-                )
+            let run = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    this.run(work.clone(), ids.clone(), window, cx);
+                });
+            };
+            Action::new(id, i18n::text(label, cx), ActionLook::Quiet, run).icon(icon)
         };
-        let more = MenuCell::new(
-            "chosen-more",
-            i18n::text("profiles.more", cx),
-            div()
-                .text_role(TextRole::BodyStrong)
-                .child(i18n::text("profiles.more", cx)),
-            entries::profiles(&this, ids.clone()),
-        )
-        .size(px(150.), metrics::PAGE_BAR - px(1.));
-        let clear = cx.entity();
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .h(metrics::PAGE_BAR)
-                .border_t_1()
-                .border_color(t.text.primary)
-                .bg(t.bg.cell)
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .px(metrics::CELL)
-                        .bg(t.bg.inverse)
-                        .text_role(TextRole::BodyStrong)
-                        .text_color(t.text.on_inverse)
-                        .child(i18n::text_counted("profiles.chosen", ids.len(), cx)),
+        let buttons: Vec<AnyElement> = if self.tab == Tab::Bin {
+            vec![
+                work(
+                    "chosen-restore",
+                    "profiles.restore",
+                    Icon::Undo,
+                    Work::Restore,
                 )
-                .child(div().flex_1())
-                .map(|bar| {
-                    if in_bin {
-                        bar.child(work(
-                            "chosen-restore",
-                            "profiles.restore",
-                            Icon::Undo,
-                            Work::Restore,
-                        ))
-                        .child(work(
-                            "chosen-purge",
-                            "profiles.purge",
-                            Icon::Bin,
-                            Work::Purge,
-                        ))
-                    } else {
-                        bar.child(work(
-                            "chosen-press",
-                            if all_open {
-                                "profiles.close"
-                            } else {
-                                "profiles.launch"
-                            },
-                            if all_open { Icon::Stop } else { Icon::Play },
-                            Work::Press(if all_open { Press::Close } else { Press::Open }),
-                        ))
-                        .child(work(
-                            "chosen-proxy",
-                            "proxies.one",
-                            Icon::Globe,
-                            Work::GiveProxy,
-                        ))
-                        .child(
-                            div()
-                                .flex_none()
-                                .border_l_1()
-                                .border_color(t.line.cell)
-                                .child(more),
-                        )
-                        .child(work(
-                            "chosen-trash",
-                            "profiles.trash",
-                            Icon::Bin,
-                            Work::Trash,
-                        ))
-                    }
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .border_l_1()
-                        .border_color(t.line.cell)
-                        .child(IconCell::new(
-                            "choose-none",
-                            Icon::Close,
-                            i18n::text("profiles.choose_none", cx),
-                            move |_, cx| {
-                                clear.update(cx, |this, cx| {
-                                    this.selection.clear();
-                                    cx.notify();
-                                });
-                            },
-                        )),
-                ),
-        )
+                .into_any_element(),
+                work("chosen-purge", "profiles.purge", Icon::Bin, Work::Purge).into_any_element(),
+            ]
+        } else {
+            let (label, icon, press) = if all_open {
+                ("profiles.close", Icon::Stop, Press::Close)
+            } else {
+                ("profiles.launch", Icon::Play, Press::Open)
+            };
+            let more = i18n::text("profiles.more", cx);
+            let words = div().text_role(TextRole::BodyStrong).child(more.clone());
+            let entries = entries::profiles(&this, ids.clone());
+            // On a narrow page it is among the changes.
+            let proxy = (window.viewport_size().width >= px(1060.)).then(|| {
+                work("chosen-proxy", "proxies.one", Icon::Globe, Work::GiveProxy).into_any_element()
+            });
+            let press = work("chosen-press", label, icon, Work::Press(press)).into_any_element();
+            let rest = [
+                MenuButton::new("chosen-more", more, words, entries)
+                    .size(px(136.), metrics::CONTROL)
+                    .into_any_element(),
+                work("chosen-trash", "profiles.trash", Icon::Bin, Work::Trash).into_any_element(),
+            ];
+            std::iter::once(press).chain(proxy).chain(rest).collect()
+        };
+        let clear = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.selection.clear();
+                cx.notify();
+            });
+        };
+        Some(chosen_bar(ids.len(), buttons, clear, window, cx))
     }
 }

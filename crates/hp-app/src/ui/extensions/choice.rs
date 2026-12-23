@@ -4,15 +4,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::{App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div};
+use gpui_kit::{App, IntoElement as _, SharedString, Window};
 use hp_domain::command::extensions::{ExtensionSetUpdate, ProfileExtensions};
 use hp_domain::command::profiles::ProfileRevert;
 use hp_domain::extension::{Chosen, ExtensionCard, ExtensionSet, Family, Misfit};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::{ExtensionId, ExtensionSetId, ProfileId};
 use hp_ui::components::Callback;
+use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, PixelIcon, metrics, tokens};
+use hp_ui::{Icon, Tone, metrics};
 
 use super::store::ExtensionsStore;
 use super::words;
@@ -46,7 +47,7 @@ fn line(card: &ExtensionCard, is_on: bool, cx: &App) -> Line {
         id: card.id.to_string().into(),
         label: words::name(card, cx),
         detail: Some(words::browser(card.description.family)),
-        picture: words::picture(card, metrics::ICON, cx),
+        picture: words::picture(card, metrics::TILE_SMALL),
         is_on,
         is_enabled: true,
     }
@@ -107,9 +108,8 @@ fn parts(
                 count => i18n::text_counted("extensions.count", count, cx),
             }
         }),
-        picture: div()
-            .text_color(tokens(cx).text.tertiary)
-            .child(PixelIcon::new(Icon::Folder, metrics::ICON))
+        picture: Tile::new(Icon::Folder, Tone::Peach)
+            .size(metrics::TILE_SMALL)
             .into_any_element(),
         is_on: is_set_on(set.id),
         is_enabled: true,

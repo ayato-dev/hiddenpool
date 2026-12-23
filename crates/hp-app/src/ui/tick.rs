@@ -46,14 +46,18 @@ pub fn open(
     let on_tick: Rc<OnTick> = Rc::new(on_tick);
     window.open_dialog(cx, move |dialog, _, cx| {
         let t = tokens(cx);
-        let mut list = div().id("ticks").max_h(px(440.)).overflow_y_scroll();
+        let mut list = div()
+            .id("ticks")
+            .max_h(px(440.))
+            .mx(px(-8.))
+            .overflow_y_scroll();
         for part in parts(cx) {
             list = list.children(part.title.map(|title| {
                 div()
-                    .px(metrics::CELL)
-                    .pt(px(18.))
-                    .pb(px(8.))
-                    .text_role(TextRole::BodyStrong)
+                    .px(px(14.))
+                    .pt(px(14.))
+                    .pb(px(6.))
+                    .text_role(TextRole::Small)
                     .text_color(t.text.tertiary)
                     .child(title)
             }));
@@ -67,19 +71,9 @@ pub fn open(
             ActionLook::Main,
             Window::close_dialog,
         );
-        dialog::titled(dialog, title.clone(), metrics::DIALOG, cx).child(
-            div()
-                .border_t_1()
-                .border_color(t.line.cell)
-                .child(list)
-                .child(
-                    div()
-                        .h(metrics::PAGE_BAR)
-                        .border_t_1()
-                        .border_color(t.line.cell)
-                        .child(done),
-                ),
-        )
+        dialog::titled(dialog, title.clone(), metrics::WINDOW, cx)
+            .child(list)
+            .child(dialog::foot().child(done.wide()))
     });
 }
 
@@ -101,7 +95,7 @@ fn row(line: Line, on_tick: Rc<OnTick>, cx: &App) -> impl IntoElement {
         .child(
             div()
                 .truncate()
-                .text_role(TextRole::Body)
+                .text_role(TextRole::Name)
                 .child(line.label.clone()),
         )
         .children(line.detail.map(|detail| {
@@ -111,10 +105,8 @@ fn row(line: Line, on_tick: Rc<OnTick>, cx: &App) -> impl IntoElement {
                 .text_color(t.text.tertiary)
                 .child(detail)
         }));
-    div().border_b_1().border_color(t.line.cell).child(
-        CheckRow::new(name, line.label, line.is_on, change)
-            .enabled(line.is_enabled)
-            .child(line.picture)
-            .child(words),
-    )
+    CheckRow::new(name, line.label, line.is_on, change)
+        .enabled(line.is_enabled)
+        .child(line.picture)
+        .child(words)
 }

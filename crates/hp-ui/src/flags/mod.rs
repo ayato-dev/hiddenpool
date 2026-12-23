@@ -1,4 +1,4 @@
-//! Flags of countries in pixels, in the manner of our icons and beasts (07 §16.13).
+//! Flags of countries in pixels, in the manner of the pictures of profiles (07 §16.5).
 
 mod table;
 
@@ -62,7 +62,7 @@ impl RenderOnce for Flag {
             .w(width)
             .h(self.height)
             .border_1()
-            .border_color(t.line.cell);
+            .border_color(t.bg.pressed);
         match place {
             Ok(place) => {
                 let (_, stripes, picture) = FLAGS[place];

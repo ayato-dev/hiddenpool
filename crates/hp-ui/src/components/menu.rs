@@ -1,4 +1,4 @@
-//! Menus: of a cell that opens one and of anything under the right mouse button. gpui-kit
+//! Menus: of a button that opens one and of anything under the right mouse button. gpui-kit
 //! places them, walks them with the keys and closes them.
 
 use std::rc::Rc;
@@ -13,11 +13,13 @@ use gpui_kit::{
     Pixels, RenderOnce, SharedString, Styled, Window, div, px,
 };
 
-use super::{Callback, swatch};
-use crate::{Icon, PixelIcon, TextRole, TextStyled as _, metrics, tokens};
+use super::feedback::Hover;
+use super::{Callback, dot};
+use crate::motion::shade;
+use crate::{Glyph, Icon, Logo, LogoPicture, TextRole, TextStyled as _, metrics, tokens};
 
-const MIN_WIDTH: Pixels = px(220.);
-const MAX_HEIGHT: Pixels = px(420.);
+const MIN_WIDTH: Pixels = px(240.);
+const MAX_HEIGHT: Pixels = px(480.);
 
 /// Makes the entries each time the menu opens, so they are never out of date.
 pub type Entries = Rc<dyn Fn(&App) -> Vec<MenuEntry>>;
@@ -39,6 +41,7 @@ enum Kind {
 struct Item {
     label: SharedString,
     color: Option<Hsla>,
+    logo: Option<Logo>,
     keys: Option<SharedString>,
     chosen: bool,
     danger: bool,
@@ -54,6 +57,7 @@ impl MenuEntry {
         Self(Kind::Item(Item {
             label: label.into(),
             color: None,
+            logo: None,
             keys: None,
             chosen: false,
             danger: false,
@@ -80,10 +84,16 @@ impl MenuEntry {
         self
     }
 
-    /// A square of this colour before the label.
+    /// A dot of this colour before the label.
     #[must_use]
     pub fn color(self, color: Hsla) -> Self {
         self.with(|item| item.color = Some(color))
+    }
+
+    /// The logo of a program before the label.
+    #[must_use]
+    pub fn logo(self, logo: Option<Logo>) -> Self {
+        self.with(|item| item.logo = logo)
     }
 
     /// The shortcut that does the same.
@@ -134,6 +144,7 @@ impl Item {
         let Self {
             label,
             color,
+            logo,
             keys,
             chosen,
             danger,
@@ -146,12 +157,13 @@ impl Item {
             div()
                 .flex()
                 .w_full()
-                .h(px(32.))
+                .h(px(38.))
                 .items_center()
                 .gap(px(10.))
                 .text_role(TextRole::Body)
                 .when(danger, |this| this.text_color(t.signal.fg))
-                .children(color.map(swatch))
+                .children(color.map(dot))
+                .children(logo.map(|logo| LogoPicture::new(logo, metrics::ICON)))
                 .child(div().flex_1().whitespace_nowrap().child(label.clone()))
                 .children(
                     keys.clone()
@@ -173,21 +185,22 @@ where
     element.context_menu(move |menu, window, cx| fill(menu, &entries, window, cx))
 }
 
-/// A cell that opens a menu below itself. The kit wraps it in an element that knows nothing of
-/// the parent, so the cell is told its size; by default it is the value of a form row.
+/// A button that opens a menu below itself. The kit wraps it in an element that knows nothing
+/// of the parent, so the button is told its size; by default it is the value of a form row.
 #[derive(IntoElement)]
-pub struct MenuCell {
+pub struct MenuButton {
     id: ElementId,
     name: SharedString,
     content: AnyElement,
     arrow: bool,
+    raised: bool,
     width: Pixels,
     height: Pixels,
     entries: Entries,
 }
 
-impl MenuCell {
-    /// `name` is what a screen reader says; `content` is what the cell shows.
+impl MenuButton {
+    /// `name` is what a screen reader says; `content` is what the button shows.
     pub fn new(
         id: impl Into<ElementId>,
         name: impl Into<SharedString>,
@@ -199,8 +212,9 @@ impl MenuCell {
             name: name.into(),
             content: content.into_any_element(),
             arrow: true,
-            width: metrics::SIDE_PANEL - metrics::FORM_NAME - px(1.),
-            height: metrics::FORM_ROW - px(1.),
+            raised: false,
+            width: metrics::FORM_VALUE,
+            height: metrics::CONTROL,
             entries,
         }
     }
@@ -212,7 +226,14 @@ impl MenuCell {
         self
     }
 
-    /// An icon that everybody knows as a menu needs no arrow.
+    /// On the ground between the islands.
+    #[must_use]
+    pub fn raised(mut self) -> Self {
+        self.raised = true;
+        self
+    }
+
+    /// An icon that everybody knows as a menu needs no arrow and no words.
     #[must_use]
     pub fn icon(
         id: impl Into<ElementId>,
@@ -222,38 +243,61 @@ impl MenuCell {
     ) -> Self {
         Self {
             arrow: false,
-            ..Self::new(id, name, PixelIcon::new(icon, metrics::ICON_SMALL), entries)
+            width: metrics::CONTROL,
+            ..Self::new(id, name, Glyph::new(icon, metrics::ICON), entries)
         }
     }
 }
 
-impl RenderOnce for MenuCell {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+impl RenderOnce for MenuButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
+        let hover = Hover::of(&self.id, window, cx);
+        let ground = match (self.raised, hover.is_on(cx)) {
+            (true, false) => t.bg.island,
+            (true, true) | (false, false) => t.bg.field,
+            (false, true) => t.bg.hover,
+        };
+        let ground = shade(&self.id, "ground", ground, window, cx);
+        let inside: ElementId = (self.id.clone(), "inside").into();
+        let selector = self.id.to_string();
+        let arrow = self.arrow.then(|| {
+            div()
+                .flex_none()
+                .ml_auto()
+                .text_color(t.text.tertiary)
+                .child(Glyph::new(Icon::Down, metrics::ICON_SMALL))
+        });
+        let content = div()
+            .id(inside)
+            // How a test finds what to press; nothing outside the tests.
+            .debug_selector(move || selector)
+            .flex()
+            .size_full()
+            .items_center()
+            .gap(px(10.))
+            .rounded(metrics::RADIUS)
+            .bg(ground)
+            .text_color(t.text.primary)
+            .map(|this| {
+                if self.arrow {
+                    this.px(px(14.))
+                } else {
+                    this.justify_center()
+                }
+            })
+            .child(self.content)
+            .children(arrow);
         let entries = self.entries;
+        // The button of the kit mixes its colours with what is under them, so it stays clear.
         Button::new(self.id)
             .ghost()
             .accessibility_label(self.name)
             .h(self.height)
             .w(self.width)
-            .px(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .size_full()
-                    .items_center()
-                    .gap(px(10.))
-                    .when(!self.arrow, Styled::justify_center)
-                    .child(self.content)
-                    .when(self.arrow, |this| {
-                        this.child(
-                            div()
-                                .ml_auto()
-                                .text_color(t.text.tertiary)
-                                .child(PixelIcon::new(Icon::Down, metrics::ICON_SMALL)),
-                        )
-                    }),
-            )
+            .rounded(metrics::RADIUS)
+            .p(px(0.))
+            .child(hover.track(content))
             .dropdown_menu(move |menu, window, cx| fill(menu, &entries, window, cx))
     }
 }

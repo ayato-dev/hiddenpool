@@ -9,13 +9,13 @@ mod tests;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window};
 use hp_domain::command::{Command, Request};
+use hp_ui::Icon;
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, tokens};
 use tokio_util::sync::CancellationToken;
 
 use super::sounds::{self, Sound};
@@ -93,13 +93,9 @@ pub fn bar(cx: &App) -> Option<Banner> {
         move |_, _| stop.cancel(),
     );
     Some(
-        Banner::new("transfer", text).calm(Icon::Hourglass).child(
-            div()
-                .flex_none()
-                .border_l_1()
-                .border_color(tokens(cx).line.cell)
-                .child(stop),
-        ),
+        Banner::new("transfer", text)
+            .calm(Icon::Hourglass)
+            .child(stop.small()),
     )
 }
 

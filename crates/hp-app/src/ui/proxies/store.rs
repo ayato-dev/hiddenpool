@@ -280,7 +280,7 @@ fn servers() -> Vec<RouteCard> {
             serde_json::from_str::<Way>(r#"{"kind":"tor","country":"DE","bridges":"own"}"#).ok(),
         ),
     ];
-    // The same ones every time: the panel remembers what it is about.
+    // The same ones every time: the window remembers what it is about.
     let id = |number: usize| {
         format!("00000000-0000-4000-8000-00000000000{number}")
             .parse()

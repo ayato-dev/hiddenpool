@@ -2,7 +2,7 @@
 #![cfg(windows)]
 
 use gpui_kit::{Hsla, Rgba};
-use hp_ui::ThemeMode;
+use hp_ui::{ThemeMode, Tone};
 
 const TEXT: f32 = 4.5;
 const EDGE: f32 = 3.0;
@@ -35,9 +35,9 @@ fn texts_and_edges_stand_out_on_every_surface() {
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         let t = mode.tokens();
         let surfaces = [
-            ("bar", t.bg.bar),
-            ("page", t.bg.page),
-            ("cell", t.bg.cell),
+            ("ground", t.bg.ground),
+            ("island", t.bg.island),
+            ("field", t.bg.field),
             ("hover", t.bg.hover),
         ];
         let inks = [
@@ -56,9 +56,11 @@ fn texts_and_edges_stand_out_on_every_surface() {
         }
         for (name, color, background) in [
             ("on accent", t.accent.on, t.accent.fill),
-            ("on pressed accent", t.accent.on, t.accent.pressed),
-            ("on inverse", t.text.on_inverse, t.bg.inverse),
-            ("on signal", t.text.primary, t.signal.bg),
+            ("on accent under the pointer", t.accent.on, t.accent.hover),
+            ("signal on its ground", t.signal.fg, t.signal.bg),
+            ("words on signal", t.text.primary, t.signal.bg),
+            ("good on its ground", t.good.fg, t.good.bg),
+            ("chosen answer", t.text.primary, t.bg.chosen),
         ] {
             let found = contrast(color, background);
             assert!(found >= TEXT, "{mode:?}: {name} is {found:.2}");
@@ -70,8 +72,20 @@ fn texts_and_edges_stand_out_on_every_surface() {
 fn no_text_is_pure_black() {
     for mode in [ThemeMode::Light, ThemeMode::Dark] {
         let t = mode.tokens();
-        for color in [t.text.primary, t.bg.page, t.bg.inverse, t.accent.on] {
+        for color in [t.text.primary, t.bg.island, t.accent.fill, t.accent.on] {
             assert!(luminance(color) > 0.);
+        }
+    }
+}
+
+#[test]
+fn the_icon_of_every_tile_can_be_made_out() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        for tone in Tone::ALL {
+            for (ground, icon) in [tone.quiet(mode.tokens()), tone.full()] {
+                let found = contrast(icon, ground);
+                assert!(found >= EDGE, "{mode:?}: {tone:?} is {found:.2}");
+            }
         }
     }
 }

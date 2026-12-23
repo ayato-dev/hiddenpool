@@ -189,7 +189,7 @@ fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut Te
     page.import("socks5://198.51.100.1:1080#Paris");
     page.press("home");
     page.press("enter");
-    // The first field of the panel is the name.
+    // The first field of the window is the name.
     page.press("tab");
     page.press("ctrl-a");
     page.write("Lyon");

@@ -4,6 +4,7 @@
 mod actions;
 mod agents;
 mod appearance;
+mod card;
 mod choose;
 mod close_question;
 mod confirm;
@@ -14,6 +15,8 @@ mod engines;
 mod extensions;
 mod format;
 mod i18n;
+mod list_page;
+mod page_head;
 mod palette;
 mod password_fields;
 mod placement;
@@ -26,7 +29,6 @@ mod settings_screen;
 mod settings_store;
 mod shell;
 mod shortcuts;
-mod side_panel;
 mod sounds;
 #[cfg(feature = "test-support")]
 pub(crate) mod stage;
@@ -145,7 +147,7 @@ pub(crate) fn run_and(start: Start, then: impl FnOnce(&mut App) + 'static) -> Re
     let failure = Rc::new(Cell::new(None));
     let report = Rc::clone(&failure);
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(hp_ui::Icons)
         .run(move |cx| {
             launch(start, report, cx);
             then(cx);

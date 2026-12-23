@@ -1,5 +1,5 @@
 //! The page with the profiles: tabs of groups, the search, the list, the bar of the chosen
-//! ones and the panel on the right.
+//! ones and the window about one of them.
 
 mod bar;
 mod list;
@@ -36,12 +36,12 @@ use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::view;
 use super::{entries, fingerprint, gate, password, send};
 use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
+use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::cookies;
 use crate::ui::extensions;
 use crate::ui::proxies::pick;
 use crate::ui::selection::{Selection, Step};
-use crate::ui::side_panel::{fits_beside, side_panel};
 use crate::ui::transfer;
 use crate::ui::{Ui, i18n, window};
 
@@ -75,7 +75,8 @@ enum Undo {
     Restore(Vec<ProfileId>),
 }
 
-enum Panel {
+/// What is open over the page.
+enum Opened {
     Details(Entity<Details>),
     Create,
 }
@@ -99,8 +100,8 @@ pub struct ProfilesScreen {
     scroll: UniformListScrollHandle,
     /// A new profile to bring into sight as soon as its row is there.
     awaited: Option<ProfileId>,
-    panel: Option<Panel>,
-    /// Keeps what was typed while the panel is closed.
+    opened: Option<Opened>,
+    /// Keeps what was typed while its window is closed.
     create: Entity<Create>,
     undo: Option<Undo>,
     _subscriptions: Vec<Subscription>,
@@ -115,7 +116,8 @@ impl ProfilesScreen {
         let extensions = Ui::global(cx).extensions.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("profiles.search", cx)));
-        let create = cx.new(|cx| Create::new(window, cx));
+        let close = closer(cx);
+        let create = cx.new(|cx| Create::new(close, window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| this.choose_rows(cx)),
             cx.subscribe_in(&store, window, |_, _, asked: &Asked, window, cx| {
@@ -141,9 +143,10 @@ impl ProfilesScreen {
             }),
             cx.subscribe_in(&create, window, |this, _, event: &Created, window, cx| {
                 this.awaited = Some(event.0);
-                this.show_details(event.0, false, window, cx);
                 // Ready for the next `Ctrl+N` or for a start with the keyboard.
-                window.focus(&this.list, cx);
+                this.close_card(window, cx);
+                this.selection.put_cursor(event.0);
+                tell_about_new(event.0, window, cx);
             }),
             cx.observe_in(&settings, window, |this, _, window, cx| {
                 // The language may have changed, and the field keeps its own copy of the text.
@@ -174,7 +177,7 @@ impl ProfilesScreen {
             list: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             awaited: None,
-            panel: None,
+            opened: None,
             create,
             undo: None,
             _subscriptions: subscriptions,
@@ -194,6 +197,12 @@ impl ProfilesScreen {
     #[cfg(all(test, feature = "test-support"))]
     pub fn open_group(&mut self, id: hp_domain::GroupId, _: &mut Window, cx: &mut Context<Self>) {
         self.open_tab(Tab::Group(id), cx);
+    }
+
+    /// Nothing is here yet, so there is nothing to look for either.
+    fn is_new(&self, cx: &App) -> bool {
+        let lists = self.lists(cx);
+        lists.profiles.is_empty() && lists.groups.is_empty() && lists.bin.is_empty()
     }
 
     /// Where the keyboard is at home on this page.
@@ -298,7 +307,7 @@ impl ProfilesScreen {
         };
         self.create
             .update(cx, |create, cx| create.open(group, window, cx));
-        self.panel = Some(Panel::Create);
+        self.opened = Some(Opened::Create);
         cx.notify();
     }
 
@@ -309,25 +318,27 @@ impl ProfilesScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let details = cx.new(|cx| Details::new(id, window, cx));
+        let menu = entries::profiles(&cx.entity(), vec![id]);
+        let close = closer(cx);
+        let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
         if rename {
             details.update(cx, |details, cx| details.rename(window, cx));
         }
-        self.panel = Some(Panel::Details(details));
+        self.opened = Some(Opened::Details(details));
         self.selection.put_cursor(id);
         cx.notify();
     }
 
-    pub fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel = None;
+    pub fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened = None;
         window.focus(&self.list, cx);
         cx.notify();
     }
 
-    /// The profile the panel is about.
+    /// The profile the open window is about.
     fn open_profile(&self, cx: &App) -> Option<ProfileId> {
-        match &self.panel {
-            Some(Panel::Details(details)) => Some(details.read(cx).id()),
+        match &self.opened {
+            Some(Opened::Details(details)) => Some(details.read(cx).id()),
             _ => None,
         }
     }
@@ -478,7 +489,7 @@ impl ProfilesScreen {
             .open_profile(cx)
             .is_some_and(|open| ids.contains(&open))
         {
-            self.close_panel(window, cx);
+            self.close_card(window, cx);
         }
         self.selection.clear();
         let this = cx.weak_entity();
@@ -550,12 +561,8 @@ impl ProfilesScreen {
                 return;
             }
             "escape" => {
-                if self.selection.is_empty() {
-                    self.close_panel(window, cx);
-                } else {
-                    self.selection.clear();
-                    cx.notify();
-                }
+                self.selection.clear();
+                cx.notify();
                 cx.stop_propagation();
                 return;
             }
@@ -567,12 +574,6 @@ impl ProfilesScreen {
         let extend = event.keystroke.modifiers.shift;
         if let Some(ix) = self.selection.step(step, extend, &ids) {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-            // The open panel follows the keyboard.
-            if matches!(self.panel, Some(Panel::Details(_))) && !extend {
-                let list = self.list.clone();
-                self.show_details(ids[ix], false, window, cx);
-                window.focus(&list, cx);
-            }
             cx.notify();
         }
         cx.stop_propagation();
@@ -676,25 +677,27 @@ fn tell_about_kept(purged: Purged, _: &mut Window, cx: &mut App) {
 impl Render for ProfilesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
-        let open = self.panel.is_some();
-        let beside = open && fits_beside(window);
-        let room = if beside {
-            width - metrics::SIDE_PANEL
-        } else {
-            width
-        };
-        let this = cx.entity();
-        let panel = self.panel.as_ref().map(|panel| {
-            let content = match panel {
-                Panel::Details(details) => details.clone().into_any_element(),
-                Panel::Create => self.create.clone().into_any_element(),
+        let room = width - metrics::MENU - metrics::GAP * 3. - metrics::ISLAND_SPACE * 2.;
+        let opened = self.opened.as_ref().map(|opened| {
+            let (id, name, content) = match opened {
+                Opened::Details(details) => {
+                    let shown = details.read(cx);
+                    // Another profile is another window.
+                    let id: SharedString = format!("profile-card-{}", shown.id()).into();
+                    (id, shown.name(cx), details.clone().into_any_element())
+                }
+                Opened::Create => {
+                    let name = i18n::text("profiles.new", cx);
+                    (
+                        "new-profile-card".into(),
+                        name,
+                        self.create.clone().into_any_element(),
+                    )
+                }
             };
-            let this = this.clone();
-            let close = move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.close_panel(window, cx));
-            };
-            side_panel(content, close, window, cx)
+            card(id, name, content, closer(cx))
         });
+        let list = self.list(room, window, cx);
         div()
             .key_context(PROFILES)
             .on_action(cx.listener(|this, _: &NewProfile, window, cx| {
@@ -708,21 +711,31 @@ impl Render for ProfilesScreen {
                     transfer::open_file(path.clone(), window, cx);
                 }
             })
-            .relative()
             .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.page_bar(beside || width < px(1100.), cx))
-                    .children(self.query_line(cx))
-                    .child(self.list(beside, room, cx))
-                    .children(self.chosen_bar(cx)),
-            )
-            .children(panel)
+            .gap(metrics::GAP)
+            .child(self.head(cx))
+            .children((!self.is_new(cx)).then(|| self.finder(width < px(1140.), cx)))
+            .children(self.query_line(cx))
+            .child(list)
+            .children(opened)
     }
+}
+
+/// What the cross of an open window does.
+fn closer(cx: &mut Context<ProfilesScreen>) -> Callback {
+    let this = cx.weak_entity();
+    Rc::new(move |window, cx| {
+        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
+    })
+}
+
+/// Says that the profile is there and offers the next step.
+fn tell_about_new(id: ProfileId, window: &mut Window, cx: &mut App) {
+    let open: Callback = Rc::new(move |_, cx| opening::press(Press::Open, vec![id], cx));
+    let open = (i18n::text("profiles.launch", cx), open);
+    let text = i18n::text("profiles.made", cx);
+    toast::show(ToastKind::Info, text, Some(open), window, cx);
 }

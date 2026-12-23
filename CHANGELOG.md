@@ -8,7 +8,7 @@ The format is that of [Keep a Changelog](https://keepachangelog.com), the versio
 The first version.
 
 - Profiles with fingerprints of their own in two browsers: AliasMode (Chromium) and Camoucat
-  (Firefox). Groups, stages, tags, notes, a search and a bin.
+  (Firefox). Pictures, groups, stages, tags, notes, a search and a bin.
 - Proxies: HTTP, HTTPS, SOCKS4, SOCKS5 and Shadowsocks, one after another if need be. VPN:
   WireGuard, AmneziaWG, VLESS, VMess, Trojan and Hysteria 2, from links, files and subscriptions.
   Tor.

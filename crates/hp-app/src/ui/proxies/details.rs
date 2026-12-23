@@ -1,10 +1,11 @@
-//! The panel about one proxy (07 §4.3, §4.4). Every field is saved when the person leaves it.
+//! The window about one proxy (07 §4.3, §4.4). Every field is saved when the person leaves it.
+
+use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{RouteCheck, RouteUpdate};
@@ -16,17 +17,19 @@ use hp_domain::route::{
     CheckReport, Line, LineProblem, Password, PasswordState, Protocol, Proxy, RouteCard, Way,
     parse_line,
 };
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormRow, TextArea, TextField, Value};
-use hp_ui::components::icon_cell::IconCell;
-use hp_ui::components::menu::MenuCell;
+use hp_ui::components::icon_button::IconButton;
+use hp_ui::components::menu::{Entries, MenuButton};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::entries::{self, PROTOCOLS, same_kind};
 use super::screen::picture;
 use super::store::{Changed, ProxiesStore};
 use super::words;
+use crate::ui::card;
 use crate::ui::core_link::send;
 use crate::ui::format;
 use crate::ui::profiles::{chosen, explain_text};
@@ -51,13 +54,22 @@ pub struct Details {
     bridges: Entity<TextareaState>,
     /// The person is about to give bridges of their own.
     has_own_bridges: bool,
+    /// The same as under the right button in the list.
+    menu: Entries,
+    close: Callback,
     /// Why a field was not saved.
     problem: Option<(Field, SharedString)>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Details {
-    pub fn new(id: RouteId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        id: RouteId,
+        menu: Entries,
+        close: Callback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let store = Ui::global(cx).proxies.clone();
         let plain =
             |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx));
@@ -104,6 +116,8 @@ impl Details {
             password,
             bridges,
             has_own_bridges: false,
+            menu,
+            close,
             problem: None,
             _subscriptions: subscriptions,
         };
@@ -262,7 +276,7 @@ impl Details {
         }
     }
 
-    /// The panel goes away together with the field the person was typing in, before the field
+    /// The window goes away together with the field the person was typing in, before the field
     /// learns that it has been left.
     fn save_the_rest(&mut self, cx: &mut App) {
         let Some(card) = self.card(cx) else { return };
@@ -279,7 +293,7 @@ impl Details {
         let answer = Ui::global(cx).core.call(edit);
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
-            // The panel may be closed by now; what was refused is then simply not saved.
+            // The window may be closed by now; what was refused is then simply not saved.
             let _ = this.update_in(cx, |this, window, cx| {
                 if answer.is_ok() && field == Field::Password {
                     // It is kept now, and nobody needs to see how long it is.
@@ -324,29 +338,25 @@ impl Details {
         let name = i18n::text("profiles.name", cx);
         div()
             .flex()
-            .flex_none()
             .items_center()
-            .gap(px(8.))
-            .h(px(125.))
-            .px(metrics::CELL)
-            .border_b_1()
-            .border_color(t.line.cell)
-            .child(picture(card, metrics::FLAG_LARGE, cx))
+            .gap(px(16.))
+            .child(picture(card, metrics::FLAG_LARGE))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(
                         div()
-                            .h(px(40.))
+                            .flex()
                             .child(TextField::new(&self.name, name).heading()),
                     )
                     .child(
                         div()
-                            .px(px(12.))
+                            .px(px(14.))
+                            .pt(px(6.))
                             .truncate()
                             .text_role(TextRole::Small)
-                            .text_color(t.text.secondary)
+                            .text_color(t.text.tertiary)
                             .child(state),
                     ),
             )
@@ -374,7 +384,7 @@ impl Details {
                 this.update(cx, |this, cx| this.change_way(way, window, cx));
             }
         };
-        let kinds = MenuCell::new(
+        let kinds = MenuButton::new(
             "proxy-kind",
             i18n::text_with("proxies.kind_is", "name", &kind, cx),
             chosen(kind, None),
@@ -403,13 +413,13 @@ impl Details {
                 this.update(cx, |this, cx| this.change_way(way, window, cx));
             });
             let name = i18n::text("proxies.cipher", cx);
-            let cell = MenuCell::new(
+            let button = MenuButton::new(
                 "proxy-cipher",
                 name.clone(),
                 chosen(cipher.name().into(), None),
                 ciphers,
             );
-            rows.push(FormRow::new(name).child(cell).into_any_element());
+            rows.push(FormRow::new(name).child(button).into_any_element());
         } else {
             rows.push(field("proxies.login", Field::Login, &self.login, cx));
         }
@@ -454,7 +464,6 @@ impl Details {
 
     /// The proxies of a chain in the order the traffic goes.
     fn chain_rows(hops: &[RouteId], cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = tokens(cx);
         let this = cx.entity();
         let row = |ix: usize, id: RouteId| {
             let mut swapped = hops.to_vec();
@@ -464,7 +473,7 @@ impl Details {
             }
             let this = this.clone();
             let number = i18n::text_with("proxies.hop", "number", &(ix + 1).to_string(), cx);
-            let earlier = IconCell::new(
+            let earlier = IconButton::new(
                 SharedString::from(format!("hop-up-{ix}")),
                 Icon::Up,
                 i18n::text("proxies.hop_up", cx),
@@ -475,16 +484,11 @@ impl Details {
                     this.update(cx, |this, cx| this.change_way(way, window, cx));
                 },
             )
+            .small()
             .enabled(up);
             FormRow::new(number)
                 .child(Value::new(words::name(id, cx)))
-                .child(
-                    div()
-                        .flex_none()
-                        .border_l_1()
-                        .border_color(t.line.cell)
-                        .child(earlier),
-                )
+                .child(earlier)
                 .into_any_element()
         };
         hops.iter()
@@ -540,8 +544,8 @@ impl Details {
         };
         let menu = |id: &'static str, key: &str, value: SharedString, entries| {
             let name = i18n::text(key, cx);
-            let cell = MenuCell::new(id, name.clone(), chosen(value, None), entries);
-            FormRow::new(name).child(cell).into_any_element()
+            let button = MenuButton::new(id, name.clone(), chosen(value, None), entries);
+            FormRow::new(name).child(button).into_any_element()
         };
         let mut rows = vec![
             menu(
@@ -585,11 +589,7 @@ impl Details {
     fn exit_rows(report: &CheckReport, cx: &App) -> Vec<AnyElement> {
         let row = |key: &str, value: Option<SharedString>| {
             let value = value?;
-            Some(
-                FormRow::new(i18n::text(key, cx))
-                    .child(Value::new(value))
-                    .into_any_element(),
-            )
+            Some(FormRow::told(i18n::text(key, cx), value).into_any_element())
         };
         let place = report.place.as_ref();
         let latency = report
@@ -619,18 +619,15 @@ impl Details {
 
 /// A row nobody can change.
 fn told(key: &str, value: String, cx: &App) -> AnyElement {
-    FormRow::new(i18n::text(key, cx))
-        .child(Value::new(SharedString::from(value)))
-        .into_any_element()
+    FormRow::told(i18n::text(key, cx), value).into_any_element()
 }
 
 impl Render for Details {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The proxy may have been deleted while its panel was open.
+        // The proxy may have been deleted while its window was open.
         let Some(card) = self.card(cx).cloned() else {
             return div().into_any_element();
         };
-        let t = tokens(cx);
         let checking = self.store.read(cx).is_checking(self.id);
         let trouble = card.last_check.as_ref().filter(|_| !checking);
         let trouble = trouble.and_then(|last| words::trouble(last, &card.way, cx));
@@ -647,17 +644,9 @@ impl Render for Details {
             let name = all.find(|known| known.id == id)?.name.to_string();
             Some(told("proxies.subs.one", name, cx))
         });
-        let note_in = |text: SharedString, color| {
-            div()
-                .px(metrics::CELL)
-                .py(px(12.))
-                .border_b_1()
-                .border_color(t.line.cell)
-                .text_role(TextRole::Body)
-                .text_color(color)
-                .child(text)
-        };
-        let note = |text| note_in(text, t.signal.fg);
+        let alerts = [trouble, gone, self.problem_of(Field::Name)];
+        let alerts = alerts.into_iter().flatten();
+        let alerts: Vec<_> = alerts.map(|text| card::alert(text, cx)).collect();
         let rows = match &card.way {
             Way::Proxy(proxy) => self.proxy_rows(proxy, cx),
             Way::Chain { hops } => Self::chain_rows(hops, cx),
@@ -671,57 +660,36 @@ impl Render for Details {
             .as_ref()
             .map(|last| Self::exit_rows(last, cx));
         let id = self.id;
-        let label = if checking {
-            "proxies.checking"
+        let (label, look) = if checking {
+            ("proxies.checking", ActionLook::Quiet)
         } else {
-            "proxies.check"
+            ("proxies.check", ActionLook::Main)
         };
+        let check = Action::new("check-proxy", i18n::text(label, cx), look, move |_, cx| {
+            let route_ids = vec![id];
+            send(RouteCheck { route_ids }, cx, |_, _, _| {});
+        });
+        let more = MenuButton::icon(
+            "proxy-more",
+            i18n::text("card.more", cx),
+            Icon::More,
+            Rc::clone(&self.menu),
+        );
         div()
             .flex()
             .flex_col()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .child(card::head(self.head(&card, cx), Rc::clone(&self.close), cx))
             .child(
-                div()
-                    .id("proxy-details")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(self.head(&card, cx))
-                    .children(coming.map(|text| note_in(text, t.text.secondary)))
-                    .children(trouble.map(note))
-                    .children(gone.map(note))
-                    .children(self.problem_of(Field::Name).map(note))
+                card::body("proxy-details")
+                    .children(coming.map(|text| card::note(text, cx)))
+                    .children(alerts)
+                    .children(exit.into_iter().flatten())
                     .children(rows)
-                    .children(from)
-                    .children(exit.into_iter().flatten()),
+                    .children(from),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .h(metrics::PAGE_BAR)
-                    .border_t_1()
-                    .border_color(t.line.cell)
-                    .child(Action::new(
-                        "check-proxy",
-                        i18n::text(label, cx),
-                        if checking {
-                            ActionLook::Quiet
-                        } else {
-                            ActionLook::Main
-                        },
-                        move |_, cx| {
-                            send(
-                                RouteCheck {
-                                    route_ids: vec![id],
-                                },
-                                cx,
-                                |_, _, _| {},
-                            );
-                        },
-                    )),
-            )
+            .child(card::foot().child(more).child(check.wide()))
             .into_any_element()
     }
 }

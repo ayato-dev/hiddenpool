@@ -19,12 +19,11 @@ use crate::ui::stage::{self, Scene};
 use crate::ui::{self, Start, StartupNotes};
 
 /// Enough frames for the core to answer and for every animation to end.
-const FRAMES: u8 = 6;
+const FRAMES: u8 = 7;
 const FRAME: Duration = Duration::from_millis(60);
 
-/// Writes one PNG for each scene, theme and language into `folder`; only the scenes with
-/// `wanted` in their names. `data` is an empty folder
-/// for the core.
+/// Writes one PNG for each scene, theme and language into `folder`; only those with `wanted` in
+/// their names, such as `profiles-light-ru`. `data` is an empty folder for the core.
 pub fn take(folder: &Path, data: &Path, size: (u16, u16), wanted: &str) -> anyhow::Result<()> {
     let wanted = wanted.to_owned();
     std::fs::create_dir_all(folder)?;
@@ -121,22 +120,23 @@ async fn fill(core: &Core) -> anyhow::Result<Value> {
     .await?;
     let stages = ask("stage_list", json!({})).await?;
     let mut third = Value::Null;
-    for (ix, (group, color, name, count)) in [
-        ("Реклама", "orange", "ads-us", 5),
-        ("Магазин", "blue", "shop-de", 12),
-        ("Почта", "green", "mail", 3),
+    for (ix, (group, color, name, count, shape)) in [
+        ("Реклама", "orange", "ads-us", 5, None),
+        ("Магазин", "blue", "shop-de", 12, Some("cart")),
+        ("Почта", "green", "mail", 3, Some("mail")),
     ]
     .into_iter()
     .enumerate()
     {
         let group = ask("group_create", json!({ "name": group, "color": color })).await?;
-        let engine = if ix == 1 { "camoucat" } else { "aliasmode" };
+        let picture = shape.map(|shape| json!({ "shape": shape, "color": color }));
+        let engine = if ix == 0 { "camoucat" } else { "aliasmode" };
         let created = ask(
             "profile_create",
             json!({
                 "name": name, "count": count, "engine": engine, "group_id": group["id"],
                 "stage_id": stages[ix]["id"], "tags": ["прогрев", "2026"], "pinned": ix == 2,
-                "note": "Вход по паролю, код приходит на почту.",
+                "picture": picture, "note": "Вход по паролю, код приходит на почту.",
                 "route_ids": if ix == 2 { &routes[..0] } else { &routes[1..6] },
             }),
         )
@@ -180,13 +180,16 @@ async fn shoot_all(
     for (theme, theme_name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
         for (language, language_name) in [(Language::Ru, "ru"), (Language::En, "en")] {
             cx.update(|cx| stage::choose(theme, language, cx));
-            for scene in Scene::all().filter(|scene| scene.name().contains(wanted)) {
+            // The lists come from the core; keys pressed before that find no rows.
+            settle(cx).await;
+            for scene in Scene::all() {
+                let name = format!("{}-{theme_name}-{language_name}", scene.name());
+                if !name.contains(wanted) {
+                    continue;
+                }
                 cx.update(|cx| stage::show(scene, cx));
                 settle(cx).await;
-                let scene = scene.name();
-                let path = folder.join(format!(
-                    "{scene}-{theme_name}-{language_name}-{width}x{height}.png"
-                ));
+                let path = folder.join(format!("{name}-{width}x{height}.png"));
                 cx.update(|cx| stage::save_picture(&path, cx))?;
                 cx.update(stage::clear);
                 settle(cx).await;

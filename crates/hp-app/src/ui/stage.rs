@@ -33,6 +33,7 @@ pub enum Scene {
     ProfilesOpen,
     ProfilesDense,
     ProfileCreate,
+    ProfilePicture,
     Groups,
     Proxies,
     ProxiesChosen,
@@ -99,6 +100,7 @@ impl Scene {
             Self::ProfilesOpen,
             Self::ProfilesDense,
             Self::ProfileCreate,
+            Self::ProfilePicture,
             Self::Groups,
             Self::Proxies,
             Self::ProxiesChosen,
@@ -384,6 +386,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         }
         Scene::CopiesList => super::copies::pretend(window, cx),
         Scene::ProfileCreate => press(&["ctrl-n"], window, cx),
+        Scene::ProfilePicture => super::profiles::pretend_picture(window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
         Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
         Scene::Palette => palette::show(window, cx),

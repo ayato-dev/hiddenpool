@@ -17,7 +17,11 @@ const COMES_IN: Duration = Duration::from_secs(120);
 /// Volunteers have to be found first.
 const COMES_IN_BY_BRIDGES: Duration = Duration::from_secs(240);
 /// From the folder of the program, where it works: this setting cannot have a space.
-const TRANSPORTS: &str = r"pluggable_transports\lyrebird.exe";
+const TRANSPORTS: &str = if cfg!(windows) {
+    r"pluggable_transports\lyrebird.exe"
+} else {
+    "pluggable_transports/lyrebird"
+};
 
 /// `folder`: where Tor keeps what it knows of the network, one for each route. `None`: a
 /// bridge or a folder cannot be told to the program.
@@ -34,8 +38,8 @@ pub fn start(tor: &Tor, lines: &str, folder: &Path, program: &Path, door: &Door)
          ClientOnly 1\n\
          AvoidDiskWrites 1\n\
          Log notice stdout\n\
-         GeoIPFile ..\\data\\geoip\n\
-         GeoIPv6File ..\\data\\geoip6\n",
+         GeoIPFile ../data/geoip\n\
+         GeoIPv6File ../data/geoip6\n",
         door.port
     );
     if let Some(country) = &tor.country {

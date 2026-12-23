@@ -1,5 +1,4 @@
 //! The network process as the application sees it.
-#![cfg(windows)]
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
 use std::time::Duration;
@@ -13,10 +12,9 @@ use hp_ipc::worker::{
 };
 use hp_ipc::{IpcError, RpcClient, RpcError, RpcRequest};
 use hp_net::worker::{self, WorkerExit};
-use hp_platform::pipe::{PipeClient, pipe_name};
+use hp_platform::pipe::{ClientEnd, PipeClient, pipe_name};
 use hp_platform::process::{SpawnSpec, spawn};
 use serde_json::{Value, json};
-use tokio::net::windows::named_pipe::NamedPipeClient;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -47,8 +45,24 @@ fn start(hops: Vec<hp_domain::route::Hop>) -> (String, JoinHandle<WorkerExit>) {
     (pipe, tokio::spawn(worker::run(init)))
 }
 
+/// A program that lives for a minute.
+fn minute() -> SpawnSpec {
+    let (program, args): (_, &[&str]) = if cfg!(windows) {
+        let system = std::env::var("SystemRoot").unwrap();
+        let ping = format!(r"{system}\System32\ping.exe");
+        (ping, &["-n", "60", "127.0.0.1"])
+    } else {
+        ("/bin/sleep".to_owned(), &["60"])
+    };
+    SpawnSpec {
+        program: program.into(),
+        args: args.iter().map(Into::into).collect(),
+        env: std::env::vars_os().collect(),
+    }
+}
+
 struct App {
-    client: RpcClient<NamedPipeClient>,
+    client: RpcClient<ClientEnd>,
     told: UnboundedReceiver<RpcRequest>,
 }
 
@@ -221,13 +235,7 @@ async fn without_the_application_it_ends_when_nobody_needs_it() {
     let (held, forgotten) = (Uuid::new_v4(), Uuid::new_v4());
     let held_port = app.open(held, 0, &[]).await.unwrap();
     let forgotten_port = app.open(forgotten, 0, &[held_port]).await.unwrap();
-    let system = std::env::var("SystemRoot").unwrap();
-    let ping = SpawnSpec {
-        program: format!(r"{system}\System32\ping.exe").into(),
-        args: ["-n", "60", "127.0.0.1"].map(Into::into).into(),
-        env: std::env::vars_os().collect(),
-    };
-    let browser = spawn(ping, false).await.unwrap();
+    let browser = spawn(minute(), false).await.unwrap();
     let identity = browser.process.identity();
     let params = json!({ "listener_id": held, "pid": identity.pid, "created": identity.created });
     app.call(LISTENER_ATTACH_HOLDER, params).await.unwrap();

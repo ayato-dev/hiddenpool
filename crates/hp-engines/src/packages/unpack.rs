@@ -98,6 +98,7 @@ pub fn unpack(
             on_progress(place.done);
         }
     }
+    #[cfg(target_os = "macos")]
     place.tie()?;
     Ok(place.unpacked)
 }
@@ -189,22 +190,20 @@ impl Place {
     }
 
     /// Makes the links and looks where each of them really leads.
+    #[cfg(target_os = "macos")]
     fn tie(&self) -> Result<(), Failure> {
-        #[cfg(target_os = "macos")]
-        {
-            let links = &self.unpacked.links;
-            for (name, target) in links {
-                let link = self.into.join(name);
-                if let Some(folder) = link.parent() {
-                    fs::create_dir_all(folder)?;
-                }
-                std::os::unix::fs::symlink(target, link)?;
+        let links = &self.unpacked.links;
+        for (name, target) in links {
+            let link = self.into.join(name);
+            if let Some(folder) = link.parent() {
+                fs::create_dir_all(folder)?;
             }
-            for name in links.keys() {
-                let end = fs::canonicalize(self.into.join(name));
-                if !end.is_ok_and(|end| end.starts_with(&self.into)) {
-                    return Err(Failure::UnsafeArchive("a link"));
-                }
+            std::os::unix::fs::symlink(target, link)?;
+        }
+        for name in links.keys() {
+            let end = fs::canonicalize(self.into.join(name));
+            if !end.is_ok_and(|end| end.starts_with(&self.into)) {
+                return Err(Failure::UnsafeArchive("a link"));
             }
         }
         Ok(())

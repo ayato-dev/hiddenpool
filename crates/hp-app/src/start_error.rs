@@ -37,6 +37,7 @@ pub enum StartError {
     Channel(Box<CoreError>),
     #[error("the interface failed: {source}")]
     Window { logs: PathBuf, source: UiError },
+    #[cfg(target_os = "macos")]
     #[error("the program has not left this computer: {0:#}")]
     Removal(anyhow::Error),
     /// The cause is all there is to say.
@@ -112,6 +113,7 @@ impl StartError {
                 locale.fill("start.channel", &[("error", &source.to_string())])
             }
             Self::Window { logs, .. } => locale.fill("start.window", &[("logs", &shown(logs))]),
+            #[cfg(target_os = "macos")]
             Self::Removal(cause) => {
                 locale.fill("start.removal", &[("error", &format!("{cause:#}"))])
             }

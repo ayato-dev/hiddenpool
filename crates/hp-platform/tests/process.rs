@@ -5,11 +5,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use hp_platform::paths::canonical_root;
 use hp_platform::process::{
     Child, Identity, Process, SpawnError, SpawnSpec, environment_without, is_run_from, spawn,
-    spawn_with_channel, spawn_with_input, tree,
+    spawn_with_input, tree,
 };
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncReadExt as _;
 
 /// The shell of the system with a line for it.
 fn shell(line: &str) -> SpawnSpec {
@@ -132,6 +133,9 @@ async fn a_program_reads_what_it_is_told_and_works_in_its_own_folder() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn a_program_is_spoken_to_through_its_files_3_and_4() {
+    use hp_platform::process::spawn_with_channel;
+    use tokio::io::AsyncWriteExt as _;
+
     let (child, mut channel) = spawn_with_channel(shell("read -r line <&3; echo \"<$line>\" >&4"))
         .await
         .unwrap();
@@ -246,7 +250,9 @@ async fn a_program_ends_with_us_even_when_we_are_killed() {
 #[tokio::test]
 async fn a_folder_a_program_runs_from_is_told_apart() {
     let folder = tempfile::tempdir().unwrap();
-    let program = folder.path().join(LONG);
+    // Windows may have a short name for it.
+    let place = canonical_root(folder.path(), false).unwrap();
+    let program = place.join(LONG);
     std::fs::copy(system(LONG), &program).unwrap();
     assert!(!is_run_from(folder.path()));
     let copy = SpawnSpec {

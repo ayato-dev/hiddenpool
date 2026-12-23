@@ -9,6 +9,7 @@ use hp_domain::Secret;
 use serde::{Deserialize, Serialize};
 
 use crate::PlatformError;
+use crate::paths::canonical_root;
 use crate::pipe::ServerEnd;
 use crate::sys::system::{browsers, process as sys, start};
 
@@ -121,7 +122,8 @@ pub fn tree(root: &Identity) -> Vec<Process> {
 /// Mac does.
 #[must_use]
 pub fn is_run_from(folder: &Path) -> bool {
-    let Ok(folder) = folder.canonicalize() else {
+    // As the system spells the programs of its processes.
+    let Ok(folder) = canonical_root(folder, false) else {
         return false;
     };
     let running = sys::parents().into_iter();

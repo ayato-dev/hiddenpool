@@ -1,0 +1,90 @@
+//! Files a program keeps for itself for as long as it runs.
+#![cfg_attr(
+    target_os = "macos",
+    allow(
+        unsafe_code,
+        reason = "the standard library does not ask about such locks"
+    )
+)]
+
+use std::fs::File;
+use std::path::Path;
+
+/// Whether another program holds the file.
+#[cfg(windows)]
+#[must_use]
+pub fn is_held(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    /// `ERROR_SHARING_VIOLATION`.
+    const SHARING: i32 = 32;
+    let opened = File::options().read(true).share_mode(0).open(path);
+    opened.is_err_and(|e| e.raw_os_error() == Some(SHARING))
+}
+
+/// Whether another program holds the file.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn is_held(path: &Path) -> bool {
+    use std::os::fd::AsRawFd as _;
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut lock = libc::flock {
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+        l_type: libc::F_WRLCK,
+        // Of the whole file.
+        l_whence: 0,
+    };
+    // SAFETY: the file is open, and the structure is writable and belongs to this question.
+    let asked = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut lock) };
+    asked == 0 && lock.l_type != libc::F_UNLCK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_nobody_holds_is_free() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("lock");
+        assert!(!is_held(&path));
+        let ours = File::create(&path).unwrap();
+        // A lock of our own is not that of another program; Windows does not make the
+        // difference.
+        assert_eq!(is_held(&path), cfg!(windows));
+        drop(ours);
+        assert!(!is_held(&path));
+    }
+
+    /// Perl is a part of every Mac and can hold a file as Firefox does.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_file_of_another_program_is_held() {
+        use crate::process::{SpawnSpec, spawn};
+        use tokio::io::AsyncReadExt as _;
+
+        const HOLDS: &str = "use Fcntl; open(my $f, '+<', $ARGV[0]) or die; \
+             my $lock = pack('q q l s s', 0, 0, 0, F_WRLCK, 0); \
+             fcntl($f, F_SETLK, $lock) or die; \
+             syswrite(STDOUT, 'held'); sleep 30;";
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("lock");
+        File::create(&path).unwrap();
+        let spec = SpawnSpec {
+            program: "/usr/bin/perl".into(),
+            args: vec!["-e".into(), HOLDS.into(), path.clone().into()],
+            env: Vec::new(),
+        };
+        let mut other = spawn(spec, false).await.unwrap();
+        let mut word = [0; 4];
+        other.output.read_exact(&mut word).await.unwrap();
+        assert_eq!(&word, b"held");
+        assert!(is_held(&path));
+        other.job.terminate().unwrap();
+        other.process.exited().await.unwrap();
+        assert!(!is_held(&path));
+    }
+}

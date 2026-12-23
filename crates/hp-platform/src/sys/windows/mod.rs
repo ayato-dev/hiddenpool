@@ -2,6 +2,7 @@
 #![allow(unsafe_code, reason = "FFI to the OS")]
 
 pub mod autostart;
+pub mod browsers;
 pub mod clock;
 pub mod computer;
 pub mod credentials;
@@ -9,8 +10,10 @@ pub mod desktop;
 pub(crate) mod dpapi;
 #[cfg(feature = "test-support")]
 pub mod fake_window;
+pub mod pipe;
 pub mod process;
 mod registry;
+pub mod start;
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -58,6 +61,12 @@ fn wide_os(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(Some(0)).collect()
 }
 
+/// Windows runs a program from wherever it is.
+#[must_use]
+pub fn is_not_moved(_folder: &Path) -> bool {
+    false
+}
+
 /// Whether the path is on a network drive. Paths without a drive letter report `false`; UNC
 /// paths are recognised by the caller.
 #[must_use]
@@ -86,7 +95,7 @@ impl Drop for Handle {
 }
 
 /// The user SID of the current process as `S-1-5-…`.
-pub fn current_user_sid() -> Result<String, PlatformError> {
+pub fn current_user_id() -> Result<String, PlatformError> {
     let mut token = HANDLE::default();
     // SAFETY: the pseudo handle from `GetCurrentProcess` needs no closing and `token` is a
     // valid out pointer.
@@ -229,7 +238,7 @@ pub(crate) fn kernel_object_sddl(
     result
 }
 
-pub mod wer {
+pub mod dumps {
     //! Windows Error Reporting settings (01 §11.3).
 
     use ::windows::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags};
@@ -266,8 +275,8 @@ pub mod msgbox {
         show(title, text, STYLE);
     }
 
-    /// Whether the person says yes.
-    pub fn ask(title: &str, text: &str) -> bool {
+    /// Whether the person says yes. Windows has words of its own for the buttons.
+    pub fn ask(title: &str, text: &str, _words: [&str; 2]) -> bool {
         show(title, text, QUESTION) == IDYES
     }
 
@@ -359,12 +368,12 @@ mod tests {
 
     #[test]
     fn sid_is_converted_and_freed() {
-        assert!(current_user_sid().is_ok_and(|s| s.starts_with("S-1-5-")));
+        assert!(current_user_id().is_ok_and(|s| s.starts_with("S-1-5-")));
     }
 
     #[test]
     fn security_descriptor_round_trips() {
-        let sid = current_user_sid().unwrap();
+        let sid = current_user_id().unwrap();
         let sd = SecurityDescriptor::from_sddl(&format!("O:{sid}D:P(A;;GA;;;{sid})")).unwrap();
         let attributes = sd.attributes();
         assert!(!attributes.lpSecurityDescriptor.is_null());

@@ -3,25 +3,24 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::io::Write as _;
-use std::os::windows::io::OwnedHandle;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hp_domain::Secret;
 use serde::{Deserialize, Serialize};
-use tokio::net::windows::named_pipe::NamedPipeServer;
 
 use crate::PlatformError;
-use crate::pipe::PipeServer;
-use crate::sys::windows::process as sys;
+use crate::pipe::ServerEnd;
+use crate::sys::system::{browsers, process as sys, start};
 
-pub use sys::{Job, Process, has_window};
+pub use browsers::{close_windows, has_window, put_windows_aside};
+pub use sys::{Job, Process};
 
 /// Names a process for good: an id alone is given to another process later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     pub pid: u32,
-    /// Steps of 100 ns since 1601.
+    /// When it was created, as the system counts: on Windows in steps of 100 ns since 1601, on a
+    /// Mac in microseconds since 1970.
     pub created: u64,
     pub program: PathBuf,
 }
@@ -30,7 +29,8 @@ impl Identity {
     /// The process, if it still runs.
     #[must_use]
     pub fn find(&self) -> Option<Process> {
-        Process::open(self.pid).filter(|process| process.identity() == self)
+        // The program may be another one by now: a process can go on as one. Its beginning stays.
+        Process::open(self.pid).filter(|process| process.identity().created == self.created)
     }
 }
 
@@ -46,8 +46,8 @@ pub struct SpawnSpec {
 pub enum SpawnError {
     #[error("the program is not there")]
     NotFound,
-    /// Smart App Control, a policy or an antivirus.
-    #[error("Windows does not let the program start")]
+    /// Smart App Control, a policy, an antivirus or a file that is not a program.
+    #[error("the system does not let the program start")]
     Blocked,
     #[error(transparent)]
     Other(#[from] PlatformError),
@@ -59,33 +59,20 @@ pub struct Child {
     pub process: Process,
     pub job: Job,
     /// What the program prints, both of its outputs together.
-    pub output: NamedPipeServer,
+    pub output: ServerEnd,
 }
 
 /// What a browser is spoken to with: it reads commands from its file 3 and writes answers to
 /// its file 4, as the libraries of C count them.
 #[derive(Debug)]
 pub struct Channel {
-    pub to: NamedPipeServer,
-    pub from: NamedPipeServer,
+    pub to: ServerEnd,
+    pub from: ServerEnd,
 }
 
 /// Starts a program that is spoken to through a [`Channel`]. It ends together with this one.
 pub async fn spawn_with_channel(spec: SpawnSpec) -> Result<(Child, Channel), SpawnError> {
-    let name = |end: &str| {
-        let id = uuid::Uuid::new_v4().simple();
-        format!(r"\\.\pipe\hiddenpool-{end}-{id}")
-    };
-    let names = [name("to"), name("from")];
-    let mut to = PipeServer::bind(&names[0])?;
-    let mut from = PipeServer::bind(&names[1])?;
-    let child = start(spec, false, Secret::new(Vec::new()), Some(names)).await?;
-    // The child has opened its ends already, so this does not wait.
-    let channel = Channel {
-        to: to.accept().await?,
-        from: from.accept().await?,
-    };
-    Ok((child, channel))
+    start::start_with_channel(spec).await
 }
 
 /// `outlives_us`: the program goes on when this one ends or crashes. Needs a tokio runtime.
@@ -100,44 +87,7 @@ pub async fn spawn_with_input(
     outlives_us: bool,
     input: Secret<Vec<u8>>,
 ) -> Result<Child, SpawnError> {
-    start(spec, outlives_us, input, None).await
-}
-
-async fn start(
-    spec: SpawnSpec,
-    outlives_us: bool,
-    input: Secret<Vec<u8>>,
-    channel: Option<[String; 2]>,
-) -> Result<Child, SpawnError> {
-    let name = format!(
-        r"\\.\pipe\hiddenpool-output-{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    let mut server = PipeServer::bind(&name)?;
-    let job = Job::new(!outlives_us)?;
-    let starting = tokio::task::spawn_blocking(move || {
-        let (reader, mut writer) = std::io::pipe().map_err(PlatformError::from)?;
-        let reader = OwnedHandle::from(reader);
-        let process = sys::spawn(&spec, &job, &reader, &name, channel.as_ref())?;
-        // From now on a write ends when the program does.
-        drop(reader);
-        // A program that does not want its input is not a failure.
-        if let Err(e) = writer.write_all(input.expose()) {
-            tracing::debug!(error = %e, "a program did not read its input");
-        }
-        Ok::<_, SpawnError>((process, job))
-    });
-    let (process, job) = starting.await.map_err(|e| PlatformError::Os {
-        call: "spawn",
-        message: e.to_string(),
-    })??;
-    // The child has opened its end already, so this does not wait.
-    let output = server.accept().await?;
-    Ok(Child {
-        process,
-        job,
-        output,
-    })
+    start::start(spec, outlives_us, input).await
 }
 
 /// The process and everything it has started, for one that was found again after a crash of
@@ -167,14 +117,16 @@ pub fn tree(root: &Identity) -> Vec<Process> {
     tree
 }
 
-/// Asks the windows of these processes to close.
-pub fn close_windows(pids: &[u32]) {
-    sys::close_windows(pids);
-}
-
-/// Moves the windows of these processes beside every screen: nobody works in them.
-pub fn put_windows_aside(pids: &[u32]) {
-    sys::put_windows_aside(pids);
+/// Whether a program from this folder runs. Windows does not let such a folder be moved, and a
+/// Mac does.
+#[must_use]
+pub fn is_run_from(folder: &Path) -> bool {
+    let Ok(folder) = folder.canonicalize() else {
+        return false;
+    };
+    let running = sys::parents().into_iter();
+    let mut running = running.filter_map(|(pid, _)| Process::open(pid));
+    running.any(|process| process.identity().program.starts_with(&folder))
 }
 
 /// The environment of this process without the variables `unwanted` tells about.

@@ -122,6 +122,10 @@ pub enum StartupProblem {
     NetworkDrive(PathBuf),
     #[error("a portable copy runs from the temporary folder")]
     PortableFromTemp,
+    /// On a Mac: straight from the image it was downloaded in, or from the hidden place the
+    /// system runs a downloaded program from until the person has moved it.
+    #[error("the program has not been moved to a folder of its own")]
+    NotMoved,
 }
 
 /// Checks that must pass before the database is opened.
@@ -132,6 +136,9 @@ pub fn startup_checks(
 ) -> Result<(), StartupProblem> {
     if roots.mode == AppMode::Portable && starts_with_ignore_case(exe_dir, temp_dir) {
         return Err(StartupProblem::PortableFromTemp);
+    }
+    if crate::sys::system::is_not_moved(exe_dir) {
+        return Err(StartupProblem::NotMoved);
     }
     if is_remote(&roots.data) {
         return Err(StartupProblem::NetworkDrive(roots.data.clone()));
@@ -148,7 +155,9 @@ fn starts_with_ignore_case(path: &Path, base: &Path) -> bool {
     lower(path).starts_with(lower(base))
 }
 
-fn is_writable(dir: &Path) -> bool {
+/// Whether files can be put there. Creates the folder.
+#[must_use]
+pub fn is_writable(dir: &Path) -> bool {
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
@@ -160,17 +169,7 @@ fn is_writable(dir: &Path) -> bool {
 }
 
 fn is_remote(path: &Path) -> bool {
-    if is_unc(path) {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        crate::sys::windows::drive_is_remote(path)
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    is_unc(path) || crate::sys::system::drive_is_remote(path)
 }
 
 /// `\\server\share` paths; `\\?\C:\` and `\\.\` device prefixes are local.

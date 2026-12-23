@@ -30,16 +30,22 @@ impl InstanceLock {
     }
 }
 
-/// First 16 hex characters of SHA-256 over `<SID>|<data root, lower case>`.
+/// First 16 hex characters of SHA-256 over `<user>|<data root, lower case>`.
 #[must_use]
-pub fn instance_id(sid: &str, data_root: &Path) -> String {
+pub fn instance_id(user: &str, data_root: &Path) -> String {
     let path = data_root.to_string_lossy().to_lowercase();
-    let digest = Sha256::digest(format!("{sid}|{path}").as_bytes());
+    short_hash(&format!("{user}|{path}"))
+}
+
+pub(crate) fn short_hash(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
     let mut head = [0u8; 8];
     head.copy_from_slice(&digest[..8]);
     format!("{:016x}", u64::from_be_bytes(head))
 }
 
-/// The SID of the current user; the second input of [`instance_id`].
-#[cfg(windows)]
-pub use crate::sys::windows::current_user_sid;
+/// Who this program works for: a SID on Windows, a number on a Mac. The first input of
+/// [`instance_id`].
+pub fn current_user_id() -> Result<String, PlatformError> {
+    crate::sys::system::current_user_id()
+}

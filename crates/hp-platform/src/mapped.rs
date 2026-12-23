@@ -4,13 +4,13 @@
     reason = "the content of a mapping is only as constant as its file"
 )]
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
 use std::path::Path;
 
 use memmap2::Mmap;
 
-/// Nobody can write to the file or remove it while it is mapped.
+/// Its bytes stay the same for as long as this lives, whatever happens to the file.
 #[derive(Debug)]
 pub struct MappedFile {
     map: Mmap,
@@ -19,20 +19,34 @@ pub struct MappedFile {
 
 impl MappedFile {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt as _;
-            /// `FILE_SHARE_READ`: others may only read it.
-            const SHARE_READ: u32 = 1;
-            options.share_mode(SHARE_READ);
-        }
-        let file = options.open(path)?;
-        // SAFETY: the file is open without the right for others to write, for as long as the
-        // map lives, so its bytes do not change under us.
+        let file = constant(path)?;
+        // SAFETY: nobody can write to the file while it is open here, so its bytes do not
+        // change under us.
         let map = unsafe { Mmap::map(&file) }?;
         Ok(Self { map, _file: file })
+    }
+}
+
+/// The file itself, which nobody else can write to or remove until it is closed.
+#[cfg(windows)]
+fn constant(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    /// `FILE_SHARE_READ`: others may only read it.
+    const SHARE_READ: u32 = 1;
+    File::options().read(true).share_mode(SHARE_READ).open(path)
+}
+
+/// A Mac has no such locks. This is a copy without a name, so nobody else can open it. On the
+/// disks of a Mac a copy takes neither time nor room until one of the two is changed.
+#[cfg(target_os = "macos")]
+fn constant(path: &Path) -> io::Result<File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}", uuid::Uuid::new_v4().simple()));
+    let copy = std::path::PathBuf::from(name);
+    let opened = std::fs::copy(path, &copy).and_then(|_| File::open(&copy));
+    match std::fs::remove_file(&copy) {
+        Err(error) if opened.is_ok() => Err(error),
+        _ => opened,
     }
 }
 
@@ -47,16 +61,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_mapped_file_cannot_be_changed() {
+    fn a_mapped_file_does_not_change() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("base");
         std::fs::write(&path, b"bytes").unwrap();
         let mapped = MappedFile::open(&path).unwrap();
         assert_eq!(mapped.as_ref(), b"bytes");
-        assert!(std::fs::write(&path, b"other").is_err());
-        assert!(std::fs::remove_file(&path).is_err());
+        // Windows refuses both; on a Mac they do not reach the mapping.
+        let changed = std::fs::write(&path, b"other").and_then(|()| std::fs::remove_file(&path));
+        assert_eq!(changed.is_err(), cfg!(windows));
+        assert_eq!(mapped.as_ref(), b"bytes");
         drop(mapped);
-        std::fs::remove_file(&path).unwrap();
+        if cfg!(windows) {
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         assert!(MappedFile::open(&path).is_err());
     }
 }

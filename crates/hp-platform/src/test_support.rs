@@ -11,10 +11,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-pub use crate::sys::windows::fake_window::show_until_closed;
-#[cfg(windows)]
-pub use crate::sys::windows::process::own_channel;
+pub use crate::sys::system::fake_window::show_until_closed;
+pub use crate::sys::system::process::own_channel;
 
 const POLL: Duration = Duration::from_millis(20);
 
@@ -129,19 +127,27 @@ impl Drop for Spawned {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    const CMD: &str = "cmd.exe";
+    const SHELL: (&str, &str) = if cfg!(windows) {
+        ("cmd.exe", "/C")
+    } else {
+        ("/bin/sh", "-c")
+    };
     /// Runs for half a minute. Started without a shell: killing a shell would leave it behind.
-    const LONG: (&str, &[&str]) = ("ping.exe", &["-n", "30", "127.0.0.1"]);
+    const LONG: (&str, &[&str]) = if cfg!(windows) {
+        ("ping.exe", &["-n", "30", "127.0.0.1"])
+    } else {
+        ("/bin/sleep", &["30"])
+    };
 
     #[test]
     fn run_returns_exit_code_and_output() {
         let out = run(
-            Path::new(CMD),
-            &["/C", "echo hello & exit 3"],
+            Path::new(SHELL.0),
+            &[SHELL.1, "echo hello & exit 3"],
             &[],
             Duration::from_secs(10),
         )
@@ -175,7 +181,7 @@ impl MemoryKeychain {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// As after a new installation of Windows.
+    /// As after a new installation of the system.
     pub fn forget(&self) {
         self.entries().clear();
     }

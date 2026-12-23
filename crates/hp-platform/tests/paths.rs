@@ -66,20 +66,18 @@ fn portable_flag_puts_data_next_to_exe() {
 
 #[test]
 fn default_is_local_app_data_with_cyrillic_user() {
-    let i = inputs().with_local_app_data("C:\\Users\\Иван Петров\\AppData\\Local");
+    let folder = "C:\\Users\\Иван Петров\\AppData\\Local";
+    let i = inputs().with_local_app_data(folder);
     assert_eq!(
         resolve_data_root(&i),
-        (
-            PathBuf::from("C:\\Users\\Иван Петров\\AppData\\Local\\HiddenPool"),
-            AppMode::Installed
-        )
+        (Path::new(folder).join("HiddenPool"), AppMode::Installed)
     );
 }
 
 #[test]
 fn empty_paths_keys_stay_inside_data_root() {
     let r = DataRoots::from("C:\\d".into(), AppMode::Installed, &FileSettings::default());
-    assert_eq!(r.profiles, PathBuf::from("C:\\d\\profiles"));
+    assert_eq!(r.profiles, Path::new("C:\\d").join("profiles"));
     assert_eq!(r.components, PathBuf::from("C:\\d"));
 }
 

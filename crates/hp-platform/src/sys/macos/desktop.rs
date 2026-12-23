@@ -8,7 +8,9 @@ use std::process::{Command, Stdio};
 use objc2::AllocAnyThread as _;
 use objc2::rc::Retained;
 use objc2_app_kit::NSSound;
-use objc2_foundation::{NSData, NSFileManager, NSLocale, NSString, NSURL};
+use objc2_foundation::{
+    NSBundle, NSData, NSFileManager, NSLocale, NSString, NSURL, NSUserDefaults,
+};
 
 use crate::PlatformError;
 
@@ -109,6 +111,14 @@ pub fn to_trash(path: &Path) -> Result<(), PlatformError> {
             call: "trashItemAtURL",
             message: error.localizedDescription().to_string(),
         })
+}
+
+/// Erases what the system has noted for this program in `~/Library/Preferences`. Nothing of the
+/// person is there.
+pub fn forget_notes() {
+    if let Some(name) = NSBundle::mainBundle().bundleIdentifier() {
+        NSUserDefaults::standardUserDefaults().removePersistentDomainForName(&name);
+    }
 }
 
 /// Nothing to do: the system itself brings a program to the front when the person opens it a

@@ -16,8 +16,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
-# Third-party actions are pinned by full commit SHA (08 §11.6). Only Windows: macOS and Linux come
-# with stage 2.
+# Third-party actions are pinned by full commit SHA (08 §11.6). Linux comes later.
 jobs:
   fmt:
     runs-on: windows-2025
@@ -26,7 +25,11 @@ jobs:
       - run: cargo fmt --all --check
 
   clippy:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - run: cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
@@ -34,7 +37,11 @@ jobs:
       - run: cargo clippy --workspace --locked -- -D warnings
 
   test:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- installer/package.sh puts the version and the name in. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>HiddenPool</string>
+	<key>CFBundleDisplayName</key>
+	<string>HiddenPool</string>
+	<key>CFBundleExecutable</key>
+	<string>hiddenpool</string>
+	<key>CFBundleIdentifier</key>
+	<string>@IDENTIFIER@</string>
+	<key>CFBundleIconFile</key>
+	<string>hiddenpool</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>ru</string>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>@SYSTEM@</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>HiddenPool contributors. MIT OR Apache-2.0</string>
+	<!-- What a site may ask for in a browser. macOS asks about it in the name of the program the
+	     browser was opened from. -->
+	<key>NSCameraUsageDescription</key>
+	<string>A site in one of your profiles wants to use the camera.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A site in one of your profiles wants to use the microphone.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>A site in one of your profiles wants to know where you are.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A site in one of your profiles wants to use Bluetooth.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Needed only if your proxy or a site is in your home network.</string>
+</dict>
+</plist>

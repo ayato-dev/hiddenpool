@@ -41,6 +41,10 @@ pub const UNSEEN: &str = "--window-position=-32000,-32000";
 #[cfg(target_os = "macos")]
 pub const UNSEEN: &str = "--headless=new";
 
+/// Whether windows come and go slowly. The system reads it, not the browser.
+#[cfg(target_os = "macos")]
+const FADING: &str = "-NSAutomaticWindowAnimationsEnabled";
+
 pub fn prepare(
     launch: &Launch<'_>,
     cores: Option<u16>,
@@ -163,7 +167,13 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         "--host-resolver-rules=MAP * {NAMELESS} , EXCLUDE 127.0.0.1"
     ));
     #[cfg(target_os = "macos")]
-    add(crate::cookie_key::QUIET.to_owned());
+    {
+        add(crate::cookie_key::QUIET.to_owned());
+        // The empty word is a no. While the screen sleeps a window does not fade out to its end,
+        // and the profile would stay open after its last window.
+        add(FADING.to_owned());
+        add(String::new());
+    }
     // Otherwise a bar in every window says that such a flag is dangerous. Pages do not see it.
     add("--test-type".to_owned());
     if let Some(exit) = network.exit {
@@ -318,6 +328,10 @@ mod tests {
                 "--host-resolver-rules=MAP * 192.0.2.1 , EXCLUDE 127.0.0.1",
                 #[cfg(target_os = "macos")]
                 "--use-mock-keychain",
+                #[cfg(target_os = "macos")]
+                "-NSAutomaticWindowAnimationsEnabled",
+                #[cfg(target_os = "macos")]
+                "",
                 "--test-type",
                 "--aliasmode-window-label=Shop 1 \u{2014} ",
             ]

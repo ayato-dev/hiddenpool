@@ -153,6 +153,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     add(format!(
         "--host-resolver-rules=MAP * {NAMELESS} , EXCLUDE 127.0.0.1"
     ));
+    // Otherwise a bar in every window says that such a flag is dangerous. Pages do not see it.
+    add("--test-type".to_owned());
     if let Some(exit) = network.exit {
         add(format!("--fingerprint-webrtc-ip={exit}"));
     }
@@ -292,6 +294,7 @@ mod tests {
                 "--proxy-server=socks5://127.0.0.1:40123",
                 "--proxy-bypass-list=<-loopback>",
                 "--host-resolver-rules=MAP * 192.0.2.1 , EXCLUDE 127.0.0.1",
+                "--test-type",
                 "--aliasmode-window-label=Shop 1 \u{2014} ",
             ]
         );

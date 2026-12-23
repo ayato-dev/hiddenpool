@@ -599,10 +599,16 @@ impl RenderOnce for MenuButton {
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
         let ring = focus_ring(&focus, metrics::RADIUS, window, cx);
-        let ground = match (self.raised, hover.is_on(cx) || shown.is_some()) {
-            (true, false) => t.bg.island,
-            (true, true) | (false, false) => t.bg.field,
-            (false, true) => t.bg.hover,
+        let grounds = if self.raised {
+            [t.bg.island, t.bg.field, t.bg.hover]
+        } else {
+            [t.bg.field, t.bg.hover, t.bg.pressed]
+        };
+        // While its menu is open, the button is held.
+        let ground = if shown.is_some() {
+            grounds[2]
+        } else {
+            hover.choose(grounds, cx)
         };
         let ground = shade(&self.id, "ground", ground, window, cx);
         let bounds = window.use_keyed_state((self.id.clone(), "bounds"), cx, |_, _| Rc::default());

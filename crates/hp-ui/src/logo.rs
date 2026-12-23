@@ -10,6 +10,8 @@ use gpui_kit::{
     Window, div, img, px, white,
 };
 
+use crate::tokens;
+
 macro_rules! logos {
     ($($name:ident = $file:literal;)+) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,18 +33,26 @@ macro_rules! logos {
 }
 
 logos! {
+    Android = "android.svg";
+    Apple = "apple.svg";
     Chrome = "chrome.svg";
     Claude = "claude.svg";
     Cursor = "cursor.png";
     Firefox = "firefox.svg";
+    Linux = "linux.svg";
     OpenAi = "openai.svg";
     VsCode = "vscode.svg";
+    Windows = "windows.svg";
 }
 
 /// Logos by the pixels on their sides.
 type Drawn = Mutex<HashMap<(Logo, u32), Arc<Image>>>;
 
 impl Logo {
+    fn is_black(self) -> bool {
+        matches!(self, Self::Apple | Self::OpenAi)
+    }
+
     /// The logo for `side` pixels on each side. The drawings say nothing of a size, only of
     /// their proportions, and GPUI draws one as large as its file wants it to be. What is not a
     /// drawing but pixels already is scaled on the screen.
@@ -83,8 +93,8 @@ impl LogoPicture {
         }
     }
 
-    /// On a white plate of `size`, for logos that are black themselves and would be lost in the
-    /// dark theme.
+    /// On a white plate of `size`, as logos of all kinds beside each other look best. A black one
+    /// gets it in the dark theme by itself: it would be lost there.
     #[must_use]
     pub fn plate(mut self) -> Self {
         self.has_plate = true;
@@ -93,7 +103,8 @@ impl LogoPicture {
 }
 
 impl RenderOnce for LogoPicture {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let is_lost = self.logo.is_black() && tokens(cx).is_dark();
         let scale = window.scale_factor();
         let logo = |size: Pixels| {
             // As many pixels as there are on the screen, so that nothing is blurred.
@@ -105,7 +116,7 @@ impl RenderOnce for LogoPicture {
             let side = (size / px(1.) * scale).ceil().max(1.) as u32;
             img(self.logo.image(side)).flex_none().size(size)
         };
-        if !self.has_plate {
+        if !self.has_plate && !is_lost {
             return logo(self.size).into_any_element();
         }
         div()

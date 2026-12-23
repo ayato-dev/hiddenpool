@@ -6,8 +6,7 @@ use std::rc::Rc;
 use gpui_kit::base::Button;
 use gpui_kit::{
     AnyElement, App, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, div, px,
+    ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px,
 };
 
 use super::Callback;
@@ -75,16 +74,14 @@ impl RenderOnce for LineButton {
         let lit = hover.is_on(cx);
         let (sign, ground, ink, height, side) = match self.sign {
             Sign::Icon(icon) => {
-                let (ground, ink) = if lit {
-                    (t.bg.field, t.text.primary)
-                } else {
-                    (t.bg.field.opacity(0.), t.text.tertiary)
-                };
+                let grounds = [t.bg.field.opacity(0.), t.bg.field, t.bg.hover];
+                let ground = hover.choose(grounds, cx);
+                let ink = if lit { t.text.primary } else { t.text.tertiary };
                 let icon = Glyph::new(icon, metrics::ICON).into_any_element();
                 (icon, ground, ink, metrics::TILE, px(16.))
             }
             Sign::Picture(picture) => {
-                let ground = if lit { t.bg.hover } else { t.bg.field };
+                let ground = hover.choose([t.bg.field, t.bg.hover, t.bg.pressed], cx);
                 (picture, ground, t.text.primary, px(64.), px(12.))
             }
         };
@@ -101,7 +98,6 @@ impl RenderOnce for LineButton {
             .h(height)
             .rounded(metrics::RADIUS)
             .bg(ground)
-            .active(|style| style.opacity(0.75))
             .child(
                 div()
                     // How a test finds what to press; nothing outside the tests.

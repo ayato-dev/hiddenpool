@@ -48,11 +48,7 @@ impl RenderOnce for Fold {
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
         let ring = focus_ring(&focus, metrics::RADIUS, window, cx);
-        let ground = if hover.is_on(cx) {
-            t.bg.hover
-        } else {
-            t.bg.field
-        };
+        let ground = hover.choose([t.bg.field, t.bg.hover, t.bg.pressed], cx);
         let ground = shade(&self.id, "ground", ground, window, cx);
         let on_toggle = self.on_toggle;
         let icon = if self.open { Icon::Up } else { Icon::Down };

@@ -15,6 +15,7 @@ use gpui_kit::{
 
 use super::Callback;
 use super::feedback::{Hover, focus_of, focus_ring};
+use super::icon_button::IconButton;
 use crate::motion::shade;
 use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -193,11 +194,7 @@ impl RenderOnce for FieldButton {
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
         let ring = focus_ring(&focus, metrics::RADIUS, window, cx);
-        let ground = if hover.is_on(cx) {
-            t.bg.hover
-        } else {
-            t.bg.field
-        };
+        let ground = hover.choose([t.bg.field, t.bg.hover, t.bg.pressed], cx);
         let ground = shade(&self.id, "ground", ground, window, cx);
         let selector = self.id.to_string();
         let on_press = self.on_press;
@@ -256,12 +253,17 @@ fn field(focused: bool, cx: &App) -> Div {
         })
 }
 
+/// Gets what is pasted before the field does. `true`: there is nothing left for the field.
+type OnPaste = Rc<dyn Fn(&str, &mut Window, &mut App) -> bool>;
+
 /// One line of text.
-#[derive(Debug, IntoElement)]
+#[derive(IntoElement)]
 pub struct TextField {
     state: Entity<InputState>,
     name: SharedString,
     heading: bool,
+    eye: Option<[SharedString; 2]>,
+    on_paste: Option<OnPaste>,
 }
 
 impl TextField {
@@ -271,7 +273,26 @@ impl TextField {
             state: state.clone(),
             name: name.into(),
             heading: false,
+            eye: None,
+            on_paste: None,
         }
+    }
+
+    /// An eye at the end shows what is written, and hides it again: these are its two names.
+    /// The state has to be masked by itself.
+    #[must_use]
+    pub fn secret(mut self, names: [SharedString; 2]) -> Self {
+        self.eye = Some(names);
+        self
+    }
+
+    #[must_use]
+    pub fn on_paste(
+        mut self,
+        take: impl Fn(&str, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_paste = Some(Rc::new(take));
+        self
     }
 
     /// The heading of a window that can be edited in its place.
@@ -285,6 +306,20 @@ impl TextField {
 impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.state.focus_handle(cx).is_focused(window);
+        let eye = self.eye.map(|[show, hide]| {
+            let state = self.state.clone();
+            let is_masked = state.read(cx).presentation().is_masked();
+            let (icon, name) = if is_masked {
+                (Icon::Eye, show)
+            } else {
+                (Icon::EyeClosed, hide)
+            };
+            let id = ("eye", state.entity_id());
+            let press = move |window: &mut Window, cx: &mut App| {
+                state.update(cx, |state, cx| state.set_masked(!is_masked, window, cx));
+            };
+            IconButton::new(id, icon, name, press).small().last()
+        });
         field(focused, cx)
             .h(metrics::CONTROL)
             .items_center()
@@ -294,12 +329,18 @@ impl RenderOnce for TextField {
                     .large()
                     .appearance(false)
                     .aria_label(self.name)
+                    .when_some(self.on_paste, |this, take| {
+                        this.on_paste(move |item, window, cx| {
+                            item.text().is_some_and(|text| take(&text, window, cx))
+                        })
+                    })
                     .text_role(if self.heading {
                         TextRole::Panel
                     } else {
                         TextRole::Body
                     }),
             )
+            .children(eye)
     }
 }
 

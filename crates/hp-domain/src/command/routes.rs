@@ -50,7 +50,7 @@ pub struct RouteGet {
 
 request!(RouteGet, "route_get", READ, RouteCard);
 
-/// Adds a proxy or a chain of saved ones.
+/// Adds a proxy, a VPN, Tor or a chain of saved ones. The password of a VPN is all its keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteCreate {
     /// Without it a proxy is called after its address.

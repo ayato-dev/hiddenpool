@@ -248,6 +248,14 @@ impl Places {
             t.text.tertiary
         };
         let ink = shade(&id, "ink", ink, window, cx);
+        // Half of the ground the place would get; the current one lies on it already.
+        let whole = match self.look {
+            PlacesLook::Menu => t.bg.field,
+            PlacesLook::Tabs => t.bg.hover,
+        };
+        let share = if current { 0. } else { 1. };
+        let grounds = [0., 0.5, 0.9].map(|part| whole.opacity(part * share));
+        let ground = shade(&id, "ground", hover.choose(grounds, cx), window, cx);
         let on_open = Rc::clone(&self.on_open);
         let hint = item.keys.clone();
         let place = div()
@@ -261,12 +269,12 @@ impl Places {
             .flex()
             .flex_none()
             .items_center()
+            .bg(ground)
             .text_color(ink)
             .when_some(hint, |this, hint| {
                 this.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
             });
         let place = if self.look == PlacesLook::Menu {
-            let swell = travel(&id, "swell", if pointed { 1.12 } else { 1. }, window, cx);
             let count = item.count.clone().map(|count| badge(count, cx));
             place
                 .h(metrics::MENU_ROW)
@@ -279,7 +287,6 @@ impl Places {
                     Tile::new(icon, tone)
                         .size(metrics::TILE_SMALL)
                         .full(current)
-                        .swell(swell)
                 }))
                 .child(
                     div()

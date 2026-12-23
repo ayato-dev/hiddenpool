@@ -11,6 +11,8 @@ use hp_domain::engine::EngineVersion;
 use hp_domain::event::CoreEvent;
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
+use hp_domain::route::tunnel::TunnelKeys;
+use hp_domain::route::xray::ServerKeys;
 use hp_domain::route::{
     Conf, FullWay, Hop, Line, Listed, PasswordState, Protocol, Proxy, RouteCard, Way, is_conf,
     link, parse_conf, parse_config, parse_line, parse_list,
@@ -75,7 +77,15 @@ impl RoutesService {
     }
 
     pub async fn create(&self, request: RouteCreate) -> Result<RouteCard, CoreError> {
-        check(&request.way, request.password.expose())?;
+        let password = request.password.expose();
+        match &request.way {
+            Way::Tunnel(tunnel) => {
+                tunnel.check()?;
+                TunnelKeys::read(password, tunnel.peers.len())?;
+            }
+            Way::Xray(server) => server.check(&ServerKeys::read(password))?,
+            way => check(way, password)?,
+        }
         let key = self.key(!request.password.is_empty()).await?;
         let route = NewRoute {
             name: request.name,
@@ -340,7 +350,7 @@ fn check(way: &Way, password: &str) -> Result<(), CoreError> {
         Way::Tor(tor) => Ok(tor.check(password)?),
         // Whether the proxies of a chain exist is a question to the database.
         Way::Chain { .. } => Ok(()),
-        // They are taken from a file or a link as a whole.
+        // Their settings and keys fit only each other, so a part of them is never changed.
         Way::Tunnel(_) | Way::Xray(_) => Err(CoreError::Invalid {
             field: "way",
             reason: "way_as_a_whole",

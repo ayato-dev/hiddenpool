@@ -5,8 +5,8 @@ use std::path::Path;
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    App, Context, Keystroke, MouseButton, MouseDownEvent, Pixels, PlatformInput, Point, Task,
-    Window, point, px, size,
+    App, Context, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, PlatformInput,
+    Point, Task, Window, point, px, size,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::transfer::{FileContents, FileProfile};
@@ -30,6 +30,8 @@ use super::{
 pub enum Scene {
     Profiles,
     ProfilesChosen,
+    ProfilesPointed,
+    MenuPointed,
     ProfileMenu,
     ProfilesNotFound,
     ProfilesEmpty,
@@ -50,6 +52,13 @@ pub enum Scene {
     ProxyDetails,
     ProxyChain,
     ProxyAdd,
+    ProxyFields,
+    ProxyFilled,
+    ProxyRefused,
+    ProxyAddOver,
+    VpnFields,
+    VpnServer,
+    TorAdd,
     ProxyPick,
     Servers,
     ServerDetails,
@@ -104,6 +113,8 @@ impl Scene {
         [
             Self::Profiles,
             Self::ProfilesChosen,
+            Self::ProfilesPointed,
+            Self::MenuPointed,
             Self::ProfileMenu,
             Self::ProfilesNotFound,
             Self::ProfilesEmpty,
@@ -124,6 +135,13 @@ impl Scene {
             Self::ProxyDetails,
             Self::ProxyChain,
             Self::ProxyAdd,
+            Self::ProxyFields,
+            Self::ProxyFilled,
+            Self::ProxyRefused,
+            Self::ProxyAddOver,
+            Self::VpnFields,
+            Self::VpnServer,
+            Self::TorAdd,
             Self::ProxyPick,
             Self::Servers,
             Self::ServerDetails,
@@ -224,6 +242,12 @@ pub fn show(scene: Scene, cx: &mut App) {
         | Scene::ProxyDetails
         | Scene::ProxyChain
         | Scene::ProxyAdd
+        | Scene::ProxyFields
+        | Scene::ProxyFilled
+        | Scene::ProxyRefused
+        | Scene::VpnFields
+        | Scene::VpnServer
+        | Scene::TorAdd
         | Scene::Servers
         | Scene::ServerDetails
         | Scene::TorDetails
@@ -299,13 +323,14 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::ProxyChain | Scene::TorDetails | Scene::ExtensionDetails => {
             press(&["end", "enter"], window, cx);
         }
-        Scene::ProxyAdd => {
-            let pasted = "198.51.100.40:1080:alice:s3cret\n203.0.113.9:80:192.0.2.7:90\n\
-                socks5://alice:s3cret@198.51.100.41:1080\nне прокси\n198.51.100.42:99999\n";
-            on_proxies(window, cx, |screen, window, cx| {
-                screen.pretend_paste(pasted, window, cx);
-            });
-        }
+        Scene::ProxyFields
+        | Scene::ProxyFilled
+        | Scene::ProxyRefused
+        | Scene::ProxyAddOver
+        | Scene::VpnFields
+        | Scene::VpnServer
+        | Scene::TorAdd
+        | Scene::ProxyAdd => add_proxy(scene, window, cx),
         Scene::AgentAdd | Scene::AgentConnect | Scene::AgentsJournal => {
             agents(scene, window, cx);
         }
@@ -412,6 +437,11 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             });
         }
         Scene::CopiesList => super::copies::pretend(window, cx),
+        Scene::ProfilesPointed => {
+            let right = window.viewport_size().width - px(90.);
+            point_at(point(right, px(365.)), window, cx);
+        }
+        Scene::MenuPointed => point_at(point(px(110.), px(215.)), window, cx),
         Scene::ProfileMenu => right_click(point(px(560.), px(330.)), window, cx),
         Scene::ProfilesNotFound => super::profiles::show_with("name", "no such", cx),
         Scene::ProfileCreate => press(&["ctrl-n"], window, cx),
@@ -434,6 +464,33 @@ fn on_proxies(
         let screen = shell.read(cx).proxies().clone();
         screen.update(cx, |screen, cx| act(screen, window, cx));
     }
+}
+
+/// The window for new proxies, filled in one way or another.
+fn add_proxy(scene: Scene, window: &mut Window, cx: &mut App) {
+    if matches!(scene, Scene::ProxyAddOver) {
+        press(&["ctrl-n"], window, cx);
+        super::proxies::pretend_add_over(window, cx);
+        return;
+    }
+    on_proxies(window, cx, |screen, window, cx| {
+        let add = screen.pretend_add(window, cx);
+        add.update(cx, |add, cx| match scene {
+            Scene::ProxyFilled => {
+                add.pretend_line("proxy.example.com:1080:alice:s3cret", window, cx);
+            }
+            Scene::ProxyRefused => add.pretend_line("proxy", window, cx),
+            Scene::VpnFields => add.pretend_kind("AmneziaWG", window, cx),
+            Scene::VpnServer => add.pretend_kind("VLESS", window, cx),
+            Scene::TorAdd => add.pretend_kind("Tor", window, cx),
+            Scene::ProxyAdd => {
+                let pasted = "198.51.100.40:1080:alice:s3cret\n203.0.113.9:80:192.0.2.7:90\n\
+                    socks5://alice:s3cret@198.51.100.41:1080\nне прокси\n198.51.100.42:99999\n";
+                add.take_text(pasted, window, cx);
+            }
+            _ => add.pretend_kind("SOCKS5", window, cx),
+        });
+    });
 }
 
 fn show_fingerprint(device: DeviceKind, window: &mut Window, cx: &mut App) {
@@ -548,6 +605,14 @@ fn ask_about(problem: LaunchProblem, window: &mut Window, cx: &mut App) {
 /// Draws a frame. Nobody asks a hidden window for one, and animations start with the first.
 pub fn draw(cx: &mut App) {
     window::with_window(cx, |window, cx| window.draw(cx).clear(cx));
+}
+
+fn point_at(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let moved = MouseMoveEvent {
+        position,
+        ..MouseMoveEvent::default()
+    };
+    window.dispatch_event(PlatformInput::MouseMove(moved), cx);
 }
 
 fn right_click(position: Point<Pixels>, window: &mut Window, cx: &mut App) {

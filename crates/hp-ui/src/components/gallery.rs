@@ -44,7 +44,7 @@ impl Exhibit {
         let hover = Hover::of(&id, window, cx);
         let focus = focus_of(&id, window, cx);
         let ring = focus_ring(&focus, radius, window, cx);
-        let ground = t.bg.field.opacity(if hover.is_on(cx) { 1. } else { 0. });
+        let ground = hover.choose([t.bg.field.opacity(0.), t.bg.field, t.bg.hover], cx);
         let ground = shade(&id, "ground", ground, window, cx);
         let frame = t.accent.fill.opacity(if self.chosen { 1. } else { 0. });
         let frame = shade(&id, "frame", frame, window, cx);

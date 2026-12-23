@@ -182,7 +182,7 @@ impl ProfilesService {
         let device = Some(old.kind()).filter(|device| device.fits(its));
         let device = device.unwrap_or_default();
         let mut identity = self.generator().await?(its, device);
-        identity.noise = old.noise;
+        identity.noise = old.noise && *its == EngineId::ALIASMODE;
         let engine = engine
             .map(|engine| Ok::<_, CoreError>((self.recommended(&engine)?, engine)))
             .transpose()?;
@@ -279,7 +279,8 @@ impl ProfilesService {
             // Another device in the same place, and what the person has said stays.
             new.webrtc = old.webrtc;
             // With the pictures of this computer all of its new devices would look the same.
-            new.noise = old.noise || card.has_new_fingerprint_each_time();
+            let can = card.engine == EngineId::ALIASMODE;
+            new.noise = can && (old.noise || card.has_new_fingerprint_each_time());
             new.has_own_place = old.has_own_place;
             if let Some(geo) = old.geo
                 && let Some(main) = geo.languages.first()

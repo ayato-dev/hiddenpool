@@ -12,6 +12,7 @@ use gpui_kit::{
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
 use hp_domain::command::seals::ProfileSeal;
 use hp_domain::extension::Chosen;
+use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{
     EngineId, LaunchMode, LaunchOptions, Note, Picture as ChosenPicture, ProfileKind, ProfileName,
     Tag, numbered_names,
@@ -30,7 +31,7 @@ use super::details::{chosen, parse_tags};
 use super::entries::is;
 use super::store::ProfilesStore;
 use super::{
-    engine_logo, engine_name, entries, explain_text, figure, label_color, password, picture,
+    device, engine_logo, engine_name, entries, explain_text, figure, label_color, password, picture,
 };
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
@@ -67,6 +68,9 @@ pub struct Create {
     group: Option<GroupId>,
     stage: Wanted,
     engine: EngineId,
+    device: DeviceKind,
+    /// Every start shows another device.
+    is_fresh: bool,
     picture: Option<ChosenPicture>,
     kind: ProfileKind,
     /// One for each profile in turn; empty is without a proxy.
@@ -113,6 +117,8 @@ impl Create {
             group: None,
             stage: Wanted::First,
             engine: EngineId::ALIASMODE,
+            device: DeviceKind::This,
+            is_fresh: false,
             picture: None,
             kind: ProfileKind::Persistent,
             proxies: Vec::new(),
@@ -182,6 +188,7 @@ impl Create {
             count,
             engine: self.engine.clone(),
             engine_version: None,
+            device: self.device,
             group_id: self.group.filter(|id| lists.group(*id).is_some()),
             stage_id: match self.stage {
                 Wanted::Chosen(Some(id)) if lists.stage(id).is_some() => Some(Some(id)),
@@ -194,7 +201,10 @@ impl Create {
             picture: self.picture,
             kind: self.kind,
             launch_mode: LaunchMode::Normal,
-            launch: LaunchOptions::default(),
+            launch: LaunchOptions {
+                new_fingerprint: self.is_fresh && self.kind == ProfileKind::Persistent,
+                ..LaunchOptions::default()
+            },
             extensions: self.extensions.clone(),
             route_ids: {
                 // A proxy may have been deleted since it was chosen.
@@ -253,9 +263,11 @@ impl Create {
         .detach();
     }
 
-    /// Empties the draft. The browser stays: the next profile is likely to want the same.
+    /// Empties the draft. The browser and the device stay: the next profile is likely to want
+    /// the same.
     fn forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.more = false;
+        self.is_fresh = false;
         self.picture = None;
         self.group = None;
         self.stage = Wanted::First;
@@ -368,6 +380,9 @@ impl Create {
             Choice::new(engine_name(&engine), chosen, move |_, cx| {
                 this.update(cx, |this, cx| {
                     this.engine = engine.clone();
+                    if !this.device.fits(&engine) {
+                        this.device = DeviceKind::This;
+                    }
                     cx.notify();
                 });
             })
@@ -375,6 +390,43 @@ impl Create {
             .note(i18n::text(note, cx))
         });
         Choices::new("new-engine", i18n::text("profiles.browser", cx), answers).wide()
+    }
+
+    fn devices(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let choose = move |kind, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.device = kind;
+                cx.notify();
+            });
+        };
+        let tiles = device::tiles("new-device", &self.engine, self.device, choose, cx);
+        let about = card::words(device::about(self.device, cx), cx);
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(px(8.))
+            .pb(px(8.))
+            .child(div().flex().child(tiles))
+            .child(about.text_role(TextRole::Small))
+    }
+
+    /// Whether the fingerprint stays or is another one at every start.
+    fn freshness(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let answers = [(false, "stays"), (true, "changes")].map(|(is_fresh, label)| {
+            let this = this.clone();
+            let label = i18n::text(&format!("profiles.fingerprint.{label}"), cx);
+            Choice::new(label, is_fresh == self.is_fresh, move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.is_fresh = is_fresh;
+                    cx.notify();
+                });
+            })
+        });
+        let name = i18n::text("profiles.fingerprint.title", cx);
+        Choices::new("new-fresh", name, answers).wide()
     }
 
     fn extensions_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -475,6 +527,10 @@ impl Create {
         });
         let password = (self.kind == ProfileKind::Persistent)
             .then(|| FormRow::new(text("password.password", cx)).child(self.password_field(cx)));
+        // A disposable profile has a new one each time anyway.
+        let fresh = (self.kind == ProfileKind::Persistent).then(|| {
+            FormRow::new(text("profiles.fingerprint.title", cx)).child(self.freshness(cx))
+        });
         let (tags, count) = (text("profiles.tags", cx), text("profiles.count", cx));
         div()
             .flex()
@@ -495,6 +551,7 @@ impl Create {
             .child(FormRow::new(text("section.extensions", cx)).child(self.extensions_field(cx)))
             .child(FormRow::new(text("profiles.kind.title", cx)).child(self.kinds(cx)))
             .children(about_kind)
+            .children(fresh)
             .children(password)
     }
 }
@@ -535,7 +592,8 @@ impl Render for Create {
             .child(card::head(title, Rc::clone(&self.close), cx))
             .child(
                 card::body("new-profile-fields")
-                    .child(div().flex_none().flex().pb(px(8.)).child(self.engines(cx)))
+                    .child(div().flex_none().flex().pb(px(2.)).child(self.engines(cx)))
+                    .child(self.devices(cx))
                     .child(
                         FormRow::new(name.clone())
                             .problem(self.problem_of(Field::Name))

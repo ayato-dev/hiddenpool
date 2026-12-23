@@ -134,6 +134,7 @@ impl HasErrorCode for CoreError {
                 EditProblem::Agent(AgentProblem::Iphone) => "fingerprint_iphone",
                 EditProblem::Agent(AgentProblem::OtherBrowser) => "fingerprint_agent_browser",
                 EditProblem::AgentDevice => "fingerprint_agent_device",
+                EditProblem::Noise => "fingerprint_noise",
             }),
             Self::Reading(problem) => Some(match problem {
                 ReadProblem::Nothing => "fingerprint_nothing",

@@ -34,6 +34,7 @@ enum Test {
     Pinned(Vec<bool>),
     Locked(Vec<bool>),
     Kind(Vec<crate::profile::ProfileKind>),
+    Device(Vec<crate::identity::DeviceKind>),
     Date(DateField, Vec<DateTest>),
 }
 
@@ -193,6 +194,7 @@ impl Test {
             Self::Pinned(wanted) => wanted.contains(&card.pinned),
             Self::Locked(wanted) => wanted.contains(&card.is_locked()),
             Self::Kind(kinds) => kinds.contains(&card.kind),
+            Self::Device(kinds) => kinds.contains(&card.device),
             Self::Date(field, tests) => {
                 let moment = match field {
                     DateField::Created => Some(card.created_at),

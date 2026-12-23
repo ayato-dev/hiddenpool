@@ -122,8 +122,6 @@ struct Ui {
     section: Entity<Section>,
     /// The part of the settings on screen, for the same reason.
     settings_part: Entity<Part>,
-    /// The panel of a profile shows the values of its fingerprint.
-    fingerprint_open: Entity<bool>,
     env: AppEnv,
     notes: Entity<StartupNotes>,
     headless: bool,
@@ -190,7 +188,6 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         wanted_profiles: cx.new(|_| None),
         section: cx.new(|_| Section::Profiles),
         settings_part: cx.new(|_| Part::Look),
-        fingerprint_open: cx.new(|_| false),
         env: start.env,
         notes: cx.new(|_| start.notes),
         headless: start.headless,

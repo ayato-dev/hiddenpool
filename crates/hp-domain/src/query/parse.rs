@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use super::date::{DateTest, split_comparison};
 use super::{DateField, QueryError, QueryErrorKind, Term, Test, TextField, TextTest, VersionTest};
+use crate::identity::DeviceKind;
 use crate::profile::{ProfileKind, RunState};
 use crate::text::search_key;
 
@@ -22,6 +23,7 @@ pub(super) enum FieldKind {
     Pinned,
     Locked,
     Kind,
+    Device,
     Date(DateField),
 }
 
@@ -31,6 +33,7 @@ impl FieldKind {
             Self::State => &["running", "stopped", "starting", "error"],
             Self::Pinned | Self::Locked => &["yes", "no"],
             Self::Kind => &["persistent", "disposable"],
+            Self::Device => &["this", "windows", "mac", "linux", "android"],
             Self::Text(_) | Self::Version | Self::Date(_) => &[],
         }
     }
@@ -51,6 +54,7 @@ pub(super) const FIELDS: &[Field] = &[
     other("version", &["версия"], FieldKind::Version),
     other("state", &["состояние"], FieldKind::State),
     other("kind", &[], FieldKind::Kind),
+    other("device", &["устройство"], FieldKind::Device),
     other("created", &["создан"], FieldKind::Date(DateField::Created)),
     other(
         "launched",
@@ -182,6 +186,7 @@ fn term(word: &Word) -> Result<Term, QueryError> {
         FieldKind::Pinned => Test::Pinned(chosen(field, &values, yes_or_no).map_err(fail)?),
         FieldKind::Locked => Test::Locked(chosen(field, &values, yes_or_no).map_err(fail)?),
         FieldKind::Kind => Test::Kind(chosen(field, &values, kind).map_err(fail)?),
+        FieldKind::Device => Test::Device(chosen(field, &values, device).map_err(fail)?),
         FieldKind::Date(date) => Test::Date(
             date,
             values
@@ -256,6 +261,12 @@ fn kind(value: &str) -> Option<ProfileKind> {
         "disposable" => Some(ProfileKind::Disposable),
         _ => None,
     }
+}
+
+fn device(value: &str) -> Option<DeviceKind> {
+    let names = FieldKind::Device.values();
+    let ix = names.iter().position(|name| *name == value)?;
+    DeviceKind::ALL.get(ix).copied()
 }
 
 /// The field a person most likely meant: at most two letters away.

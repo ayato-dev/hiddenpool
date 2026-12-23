@@ -81,15 +81,14 @@ pub(crate) fn engine_of(identity: &Identity) -> EngineId {
 #[must_use]
 pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
     let (kind, engine) = (identity.kind(), engine_of(identity));
-    let mut screens = devices::screens(kind, computer.monitor);
+    let mut screens = devices::screens(kind, &engine, computer.monitor);
     if kind == DeviceKind::This {
         let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
         screens.extend(monitor.filter(|real| !screens.contains(real)));
     }
     let model = identity.device.as_ref().map(|device| device.model.as_str());
-    let of_phone = |values: &[u16]| values.iter().copied().collect::<Vec<u16>>();
     let cores = if kind == DeviceKind::Android {
-        of_phone(&[8, 9])
+        vec![8, 9]
     } else {
         let real = COMMON_CORES.into_iter();
         real.filter(|cores| *cores <= computer.cores).collect()
@@ -97,7 +96,7 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
     let memory = match identity.machine {
         // Firefox does not tell it.
         Machine::Camoucat { .. } => Vec::new(),
-        Machine::AliasMode { .. } if kind == DeviceKind::Android => of_phone(&[2, 4, 8]),
+        Machine::AliasMode { .. } if kind == DeviceKind::Android => vec![2, 4, 8],
         Machine::AliasMode { .. } => {
             let real = computer.memory_gb.unwrap_or_default();
             fitting_memory(real).collect()
@@ -111,7 +110,7 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         models: devices::models(kind),
         systems: devices::systems(kind, model.unwrap_or_default()),
         gpus: devices::gpus(kind, &engine),
-        densities: devices::densities(kind),
+        densities: devices::densities(kind, &engine),
         screens,
         cores,
         memory,
@@ -181,6 +180,10 @@ pub fn edited(
         new.webrtc = webrtc;
     }
     if let Some(noise) = edit.noise {
+        // Firefox draws differently at every start by itself.
+        if matches!(new.machine, Machine::Camoucat { .. }) {
+            return Err(EditProblem::Noise);
+        }
         new.noise = noise;
     }
     if let Some(agent) = edit.user_agent.as_deref().map(str::trim) {
@@ -243,7 +246,8 @@ fn edit_device(
         device.gpu.clone_from(gpu);
     }
     if let Some(density) = edit.density {
-        if !(10_000..=40_000).contains(&density) {
+        let is_told = matches!(new.machine, Machine::AliasMode { .. });
+        if !is_told || !(10_000..=40_000).contains(&density) {
             return Err(EditProblem::Density);
         }
         device.density = density;
@@ -388,7 +392,12 @@ pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
                     *memory = fitting_memory(real).last();
                 }
             }
-            ComputerChange::Screen { real, .. } => new.screen = Some(real),
+            ComputerChange::Screen { real, .. } => {
+                let kind = identity.kind();
+                let others = devices::screens(kind, &engine_of(identity), computer.monitor);
+                let other = others.last().copied().filter(|_| kind != DeviceKind::This);
+                new.screen = Some(other.unwrap_or(real));
+            }
             ComputerChange::System { real, .. } => {
                 // Another version of Windows comes with other fonts.
                 if let Machine::Camoucat { fonts, .. } = &mut new.machine {

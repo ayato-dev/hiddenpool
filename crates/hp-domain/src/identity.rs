@@ -192,7 +192,8 @@ pub struct Identity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
     /// Pictures and sound that pages make come out a little different in every profile, so
-    /// that nobody finds two of them by it.
+    /// that nobody finds two of them by it. Only `AliasMode`: Firefox draws differently at every
+    /// start by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub noise: bool,
 }
@@ -327,6 +328,8 @@ pub enum EditProblem {
     Agent(#[from] AgentProblem),
     #[error("the User-Agent tells of another device: choose that device first")]
     AgentDevice,
+    #[error("this browser draws differently at every start by itself")]
+    Noise,
 }
 
 /// Why no fingerprint could be read out of a text.

@@ -19,11 +19,31 @@ to choose another drawing and colour.
 
 ## The fingerprint
 
-It is made together with the profile. The language and the time follow the country of the proxy. Press
-a profile to see what it shows to sites, and to change that. **Check** opens this browser aside and
-compares it with what sites really see.
+A profile gets its fingerprint when it is created, and the language and the time follow the country of
+the proxy. When you create a profile, choose which device sites see:
 
-Leave the fingerprint of a profile alone once you have used it: to sites it would be another computer.
+- **This PC**: the real graphics card and screen of your computer. The least conspicuous look, but such
+  profiles resemble each other. To tell them apart, set "Pictures and sound" to "Different in every
+  profile".
+- **Windows**: another computer, a different one in every profile.
+- **Mac** and **Linux**: the same with another system.
+- **Android**: a phone with a narrow screen, and the mouse is a finger. Only Chrome can do it.
+
+The letters on the screen are always drawn by Windows, so a strict check may notice that a Mac, a Linux
+computer or a phone is not real. There is no iPhone in the list: only Safari runs there, and sites would
+notice at once.
+
+Click the profile, then the row "Fingerprint". There you can:
+
+- change the device and any value: the User-Agent, the graphics card, the processor, the memory, the
+  screen, the battery, the language, the time, a place on the map;
+- paste a fingerprint: from another program, one copied here, or only a User-Agent;
+- switch "New at every start" on: sites see another device each time, and you stay signed in;
+- bring one of the last five back.
+
+"Check what sites see" opens this browser aside and compares what sites really see.
+
+Leave the fingerprint of a profile alone once you have used it: to sites it would be another device.
 
 ## A password
 

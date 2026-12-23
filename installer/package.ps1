@@ -31,9 +31,9 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory $folder | Out-Null
 Copy-Item (Join-Path $Build 'hiddenpool.exe'), (Join-Path $Build 'hiddenpool-console.exe') $folder
 Copy-Item (Join-Path $root 'LICENSE-MIT'), (Join-Path $root 'LICENSE-APACHE'), (Join-Path $root 'NOTICE') $folder
-# The libraries, then what is not a library: the typeface and the icons.
+# The libraries, then what is not a library: the typeface, the icons and the logos of systems.
 $assets = Join-Path $root 'crates/hp-ui/assets'
-$texts = @($Licenses, "$assets/fonts/OFL.txt", "$assets/icons/LICENSE-LUCIDE.txt") | ForEach-Object { Get-Content $_ -Raw }
+$texts = @($Licenses, "$assets/fonts/OFL.txt", "$assets/icons/LICENSE-LUCIDE.txt", "$assets/logos/LICENSE-DEVICON.txt") | ForEach-Object { Get-Content $_ -Raw }
 Set-Content (Join-Path $folder 'THIRD_PARTY_LICENSES.txt') ($texts -join "`n$('=' * 80)`n") -NoNewline
 
 $setup = Join-Path $Out "$name-setup.exe"

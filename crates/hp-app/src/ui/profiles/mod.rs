@@ -24,9 +24,7 @@ use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Shape};
 use hp_domain::text::TextProblem;
 use hp_ui::theme::Labels;
-use hp_ui::{
-    Figure, Glyph, Logo, LogoPicture, Picture, TextRole, TextStyled as _, metrics, tokens,
-};
+use hp_ui::{Figure, Logo, LogoPicture, Picture, TextRole, TextStyled as _, metrics, tokens};
 
 use super::core_link::send;
 use super::section::Section;
@@ -129,7 +127,7 @@ pub fn browser_of(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
             .gap(px(5.))
             .text_role(TextRole::Small)
             .text_color(tokens(cx).text.tertiary)
-            .child(Glyph::new(device::icon(kind), px(14.)))
+            .child(device::sign(kind, px(14.)))
             .child(div().truncate().child(device::name(kind, cx)))
     });
     div()

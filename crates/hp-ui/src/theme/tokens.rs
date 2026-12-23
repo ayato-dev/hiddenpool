@@ -98,6 +98,12 @@ pub struct Tokens {
     is_dark: bool,
 }
 
+impl Tokens {
+    pub(crate) fn is_dark(&self) -> bool {
+        self.is_dark
+    }
+}
+
 /// The colour a section of the program is known by, the same in both themes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {

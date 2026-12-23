@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use hp_platform::PlatformError;
-use hp_platform::instance::{current_user_sid, instance_id};
+use hp_platform::instance::{current_user_id, instance_id};
 use hp_platform::paths::{AppMode, RootInputs, canonical_root, resolve_data_root};
 use hp_platform::pipe::pipe_name;
 
@@ -44,7 +44,7 @@ fn chosen_root(args: &Args) -> anyhow::Result<(PathBuf, AppMode)> {
 
 /// Tells two folders with data from each other, and two people of one computer.
 pub fn instance_of(data_root: &Path) -> Result<String, PlatformError> {
-    Ok(instance_id(&current_user_sid()?, data_root))
+    Ok(instance_id(&current_user_id()?, data_root))
 }
 
 /// `\\.\pipe\hiddenpool-<inst>-ctl` of the instance that owns `data_root`.

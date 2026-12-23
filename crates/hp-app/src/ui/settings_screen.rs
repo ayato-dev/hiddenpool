@@ -27,7 +27,7 @@ use super::settings_controls::{
 };
 use super::settings_store::{Setting, SettingsStore};
 use super::sounds::{self, Sound};
-use super::{Ui, copies, i18n, shell, shortcuts, tray, updates, window};
+use super::{Ui, copies, i18n, shell, shortcuts, updates, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
@@ -298,7 +298,7 @@ impl SettingsScreen {
                 .into_any_element(),
             Row::Autostart => return self.autostart_row(title, cx),
             Row::Closing => {
-                let no_tray = (!tray::is_there(cx))
+                let no_tray = (!window::can_come_back(cx))
                     .then(|| Note::Problem(i18n::text("settings.closing.no_tray", cx)));
                 SettingRow::new(Icon::Door, Tone::Peach, title.clone())
                     .note(problem(Setting::Closing, cx).or(no_tray))

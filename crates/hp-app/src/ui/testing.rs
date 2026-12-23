@@ -117,8 +117,9 @@ impl Page {
     /// Sends the key the way Windows does. The helper of GPUI would also type the character of
     /// `Enter` and `Tab` into the field, which Windows never does.
     pub fn key(&mut self, key: &'static str) {
+        let os = self.window.update(|_, cx| cx.platform_info().os);
         self.window.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse(key).unwrap(),
+            keystroke: Keystroke::parse_with_os(key, os).unwrap(),
             is_held: false,
             prefer_character_input: false,
         });

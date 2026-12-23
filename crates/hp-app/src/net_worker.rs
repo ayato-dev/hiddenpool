@@ -13,7 +13,7 @@ const THREADS: usize = 2;
 
 pub fn run() -> ExitCode {
     // First of all: passwords are about to appear in the memory.
-    let wer = hp_platform::wer::no_heap_in_reports();
+    let wer = hp_platform::dumps::no_heap_in_reports();
     let init = match worker::read_init(std::io::stdin()) {
         Ok(init) => init,
         Err(error) => {

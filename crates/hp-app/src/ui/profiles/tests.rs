@@ -17,22 +17,23 @@ use hp_domain::settings::{ListOrder, ProfileListSettings};
 
 use super::{labels, opening};
 use crate::ui::Ui;
+use crate::ui::actions::DELETE;
 use crate::ui::section::Section;
 use crate::ui::testing::Page;
 
 #[gpui_kit::test]
 fn a_profile_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
-    page.press("ctrl-n");
+    page.press("secondary-n");
     // The suggested name is selected: typing replaces it.
     page.write("Shop");
     page.press("enter");
     assert_eq!(page.names(), ["Shop"]);
 
     // Untouched, the suggestion is the name.
-    page.press("ctrl-n");
+    page.press("secondary-n");
     page.press("enter");
-    page.press("ctrl-n");
+    page.press("secondary-n");
     page.press("enter");
     assert_eq!(page.names(), ["Shop", "Профиль 1", "Профиль 2"]);
 }
@@ -40,7 +41,7 @@ fn a_profile_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_second_press_does_not_make_a_second_profile(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
-    page.press("ctrl-n");
+    page.press("secondary-n");
     page.write("Shop");
     // Both arrive before the core has answered.
     page.key("enter");
@@ -51,7 +52,7 @@ fn a_second_press_does_not_make_a_second_profile(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_empty_name_is_refused_in_the_panel(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
-    page.press("ctrl-n");
+    page.press("secondary-n");
     page.press("backspace");
     page.press("enter");
     assert_eq!(page.names(), [""; 0]);
@@ -73,7 +74,7 @@ fn an_open_window_keeps_the_keyboard_until_escape(cx: &mut TestAppContext) {
     assert!(!is_open(&mut page), "the keyboard has left the window");
     // It is back in the list.
     page.press("down");
-    page.press("delete");
+    page.press(DELETE);
     assert_eq!(page.names(), ["Shop 1"]);
 }
 
@@ -132,7 +133,7 @@ fn the_list_is_searched_and_sorted_the_way_people_count(cx: &mut TestAppContext)
     assert_eq!(shown[..3], ["Ads", "Shop 1", "Shop 2"]);
     assert_eq!(shown[11], "Shop 11");
 
-    page.press("ctrl-f");
+    page.press("secondary-f");
     page.write("shop 1");
     assert_eq!(page.shown(), ["Shop 1", "Shop 10", "Shop 11"]);
     // A field that does not exist keeps the last result on screen.
@@ -148,10 +149,10 @@ fn chosen_profiles_go_to_the_bin_and_come_back(cx: &mut TestAppContext) {
     page.press("space");
     page.press("down");
     page.press("space");
-    page.press("delete");
+    page.press(DELETE);
     assert_eq!(page.names(), ["Shop 3"]);
     assert_eq!(page.lists().bin.len(), 2);
-    page.press("ctrl-z");
+    page.press("secondary-z");
     assert_eq!(page.names(), ["Shop 1", "Shop 2", "Shop 3"]);
 }
 
@@ -160,9 +161,9 @@ fn a_pin_puts_the_profile_on_top(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     page.create("Shop", 3);
     page.press("end");
-    page.press("ctrl-p");
+    page.press("secondary-p");
     assert_eq!(page.shown(), ["Shop 3", "Shop 1", "Shop 2"]);
-    page.press("ctrl-p");
+    page.press("secondary-p");
     assert_eq!(page.shown(), ["Shop 1", "Shop 2", "Shop 3"]);
 }
 
@@ -206,7 +207,7 @@ fn a_copy_has_a_name_of_its_own(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     page.create("Shop", 1);
     page.press("home");
-    page.press("ctrl-d");
+    page.press("secondary-d");
     assert_eq!(page.names(), ["Shop", "Shop копия"]);
 }
 
@@ -258,7 +259,7 @@ fn a_group_deleted_meanwhile_does_not_stop_the_creation(cx: &mut TestAppContext)
         screen.update(cx, |screen, cx| screen.open_group(group.id, window, cx));
     });
     page.settle();
-    page.press("ctrl-n");
+    page.press("secondary-n");
     page.ask(hp_domain::command::profiles::GroupDelete { group_id: group.id });
     page.press("enter");
     let lists = page.lists();
@@ -303,7 +304,7 @@ fn a_profile_without_a_browser_says_so_and_leads_to_the_browsers(cx: &mut TestAp
     page.create("Shop", 1);
     let id = page.lists().profiles[0].id;
     page.press("home");
-    page.press("ctrl-enter");
+    page.press("secondary-enter");
     // It has no proxy either, and that is the first question.
     page.click("gate-direct");
     let missing = SessionState::Failed(LaunchProblem::NotInstalled);
@@ -409,7 +410,7 @@ fn a_place_of_the_person_can_be_given_back(cx: &mut TestAppContext) {
 fn a_new_profile_passes_for_the_device_that_was_pressed(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     page.window.simulate_resize(size(px(1280.), px(1200.)));
-    page.press("ctrl-n");
+    page.press("secondary-n");
     // The last of five: a phone.
     page.click("new-device-4");
     page.click("create");
@@ -417,7 +418,7 @@ fn a_new_profile_passes_for_the_device_that_was_pressed(cx: &mut TestAppContext)
 
     // Firefox has no phones, and what was chosen before must not stay by mistake.
     page.press("escape");
-    page.press("ctrl-n");
+    page.press("secondary-n");
     page.click("new-engine-1");
     assert!(page.window.debug_bounds("new-device-4").is_none());
     page.click("create");

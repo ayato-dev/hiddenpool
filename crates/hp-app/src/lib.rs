@@ -1,5 +1,4 @@
 //! The HiddenPool application: command line, start order, window and tray.
-#![cfg(windows)]
 
 mod after;
 mod app;
@@ -27,6 +26,12 @@ use crate::args::{Args, CliArgs, Command};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
+/// The file of the window program; the one for terminals is beside it.
+#[cfg(windows)]
+const PROGRAM: &str = "hiddenpool.exe";
+#[cfg(target_os = "macos")]
+const PROGRAM: &str = "hiddenpool";
+
 /// The window program.
 pub fn run() -> ExitCode {
     with_args(|args| match &args.command {
@@ -49,7 +54,7 @@ pub fn run_in_console() -> ExitCode {
             Some(Command::Mcp) => return mcp::run(args),
             _ => {}
         }
-        let program = std::env::current_exe()?.with_file_name("hiddenpool.exe");
+        let program = std::env::current_exe()?.with_file_name(PROGRAM);
         let arguments: Vec<_> = std::env::args_os().skip(1).collect();
         hp_platform::desktop::launch(&program, &arguments)
             .with_context(|| format!("cannot start {}", program.display()))?;

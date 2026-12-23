@@ -1,4 +1,3 @@
-#![cfg(windows)]
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -7,6 +6,7 @@
 
 mod common;
 
+use std::path::MAIN_SEPARATOR;
 use std::time::{Duration, Instant};
 
 use common::{run_hiddenpool, says, start_hiddenpool_background};
@@ -191,9 +191,9 @@ fn every_spelling_of_the_data_folder_reaches_the_same_instance() {
     let plain = app.data_dir().to_owned();
     let relative = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
     let spellings = [
-        format!("{plain}\\"),
-        plain.replace('\\', "/"),
-        format!("{plain}\\."),
+        format!("{plain}{MAIN_SEPARATOR}"),
+        plain.replace(MAIN_SEPARATOR, "/"),
+        format!("{plain}{MAIN_SEPARATOR}."),
         relative,
     ];
     for spelling in &spellings {
@@ -261,13 +261,13 @@ fn foreign_database_is_refused_in_plain_words_and_left_untouched() {
 
 #[test]
 fn a_taken_control_pipe_name_exits_with_11() {
-    use hp_platform::instance::{current_user_sid, instance_id};
+    use hp_platform::instance::{current_user_id, instance_id};
     use hp_platform::paths::canonical_root;
     use hp_platform::pipe::{PipeServer, pipe_name};
 
     let dir = tempfile::tempdir().unwrap();
     let root = canonical_root(dir.path(), true).unwrap();
-    let name = pipe_name(&instance_id(&current_user_sid().unwrap(), &root), "ctl");
+    let name = pipe_name(&instance_id(&current_user_id().unwrap(), &root), "ctl");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

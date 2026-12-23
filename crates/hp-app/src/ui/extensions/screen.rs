@@ -27,7 +27,7 @@ use super::details::{Details, ask_to_delete, uses};
 use super::sets::Sets;
 use super::store::{Changed, ExtensionsStore, Reading};
 use super::words;
-use crate::ui::actions::{EXTENSIONS, NewExtension};
+use crate::ui::actions::{EXTENSIONS, NewExtension, is_delete};
 use crate::ui::card::card;
 use crate::ui::core_link::send;
 use crate::ui::list_page::island;
@@ -163,7 +163,7 @@ impl ExtensionsScreen {
                     self.show_details(id, cx);
                 }
             }
-            "delete" => {
+            key if is_delete(key) => {
                 if let Some(id) = chosen {
                     ask_to_delete(id, window, cx);
                 }

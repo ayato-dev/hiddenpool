@@ -17,6 +17,8 @@ pub const MENU: Pixels = px(232.);
 pub const MENU_ROW: Pixels = px(52.);
 /// The strip the window is dragged by.
 pub const CAPTION: Pixels = px(38.);
+/// Above the name of the program on a Mac: the buttons of the window stand there.
+pub const TRAFFIC_LIGHTS: Pixels = px(36.);
 pub const CAPTION_BUTTON: Pixels = px(44.);
 
 /// A button or a field, and a small one.

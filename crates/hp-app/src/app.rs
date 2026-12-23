@@ -33,7 +33,7 @@ use crate::locale::Locale;
 use crate::logging::LevelControl;
 use crate::output::err;
 use crate::paths::{control_pipe_name, resolve_root};
-use crate::start_error::StartError;
+use crate::start_error::{Remedy, StartError};
 use crate::ui::{self, Start, StartupNotes};
 use crate::{after, crash, logging};
 
@@ -58,6 +58,11 @@ fn report(error: &StartError, locale: Locale) -> ExitCode {
     ExitCode::from(error.exit_code())
 }
 
+fn wants_back(copy: &Remedy, locale: Locale) -> bool {
+    let [yes, no] = ["start.take_copy", "start.leave"].map(|key| locale.text(key));
+    hp_platform::msgbox::ask("HiddenPool", &copy.offer(locale), [&yes, &no])
+}
+
 fn is_headless() -> bool {
     std::env::var_os(HEADLESS_ENV).is_some()
 }
@@ -68,7 +73,7 @@ pub fn run(args: &Args) -> ExitCode {
     if let Err(error) = &ended
         && !is_headless()
         && let Some(copy) = error.remedy()
-        && hp_platform::msgbox::ask("HiddenPool", &copy.offer(locale))
+        && wants_back(&copy, locale)
         && copy.take()
     {
         ended = start_and_serve(args, &mut locale);
@@ -88,7 +93,7 @@ pub fn run(args: &Args) -> ExitCode {
 fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>, StartError> {
     let (data, mode) = resolve_root(args)?;
     // Step 1a: first of all, before keys and secrets exist in memory.
-    let wer = hp_platform::wer::no_heap_in_reports();
+    let wer = hp_platform::dumps::no_heap_in_reports();
 
     // Step 2.
     let roots = DataRoots::from(data.clone(), mode, &FileSettings::default());
@@ -142,7 +147,7 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
         crashed_last_time: crash::take_news(&roots.crash_reports()),
     };
     crash::prune(&roots.crash_reports(), crash::KEPT_REPORTS);
-    after::tidy(&exe_dir);
+    after::tidy(&exe);
 
     // Step 6.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -290,7 +295,7 @@ fn show(
         control,
         activations,
     } = running;
-    runtime.spawn(quit_on_ctrl_c(core.clone()));
+    runtime.spawn(quit_on_signal(core.clone()));
     let logs = env.roots.logs();
     let shown = ui::run(Start {
         runtime: runtime.handle().clone(),
@@ -321,13 +326,30 @@ async fn follow_log_level(core: Core, level: LevelControl) {
     }
 }
 
-async fn quit_on_ctrl_c(core: Core) {
-    if let Err(e) = tokio::signal::ctrl_c().await {
-        tracing::warn!(error = %e, "cannot listen for Ctrl+C");
+async fn quit_on_signal(core: Core) {
+    if let Err(e) = signal().await {
+        tracing::warn!(error = %e, "cannot listen for signals to quit");
         return;
     }
-    tracing::info!("Ctrl+C received, quitting");
+    tracing::info!("a signal to quit received");
     hp_core::quit(&core, core.shutdown_signal(), Caller::System).await;
+}
+
+/// Ctrl+C in a terminal.
+#[cfg(windows)]
+async fn signal() -> std::io::Result<()> {
+    tokio::signal::ctrl_c().await
+}
+
+/// Ctrl+C in a terminal, or a Mac that shuts down.
+#[cfg(target_os = "macos")]
+async fn signal() -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut ended = signal(SignalKind::terminate())?;
+    tokio::select! {
+        interrupted = tokio::signal::ctrl_c() => interrupted,
+        _ = ended.recv() => Ok(()),
+    }
 }
 
 /// A second launch asks the first to show itself (01 §9.2).

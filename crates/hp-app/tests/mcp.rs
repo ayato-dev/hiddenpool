@@ -1,5 +1,4 @@
 //! A program with agents starts `hiddenpool mcp`, as Claude Code or Cursor does.
-#![cfg(windows)]
 #![allow(
     clippy::unwrap_used,
     clippy::panic,

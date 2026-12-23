@@ -206,10 +206,10 @@ fn keys_open_sections_and_the_window_names_the_open_one(cx: &mut TestAppContext)
     let mut stage = Stage::new(cx);
     assert_eq!(stage.title(), "HiddenPool: Профили");
     for (keys, title) in [
-        ("ctrl-2", "HiddenPool: Прокси"),
-        ("ctrl-5", "HiddenPool: Агенты"),
-        ("ctrl-,", "HiddenPool: Настройки"),
-        ("ctrl-1", "HiddenPool: Профили"),
+        ("secondary-2", "HiddenPool: Прокси"),
+        ("secondary-5", "HiddenPool: Агенты"),
+        ("secondary-,", "HiddenPool: Настройки"),
+        ("secondary-1", "HiddenPool: Профили"),
     ] {
         stage.press(keys);
         assert_eq!(stage.title(), title, "{keys}");
@@ -220,7 +220,7 @@ fn keys_open_sections_and_the_window_names_the_open_one(cx: &mut TestAppContext)
 fn keys_work_on_after_the_focused_field_went_away(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     // The search field of the settings has the focus and disappears with its section.
-    for keys in ["ctrl-,", "ctrl-f", "ctrl-1", "ctrl-2"] {
+    for keys in ["secondary-,", "secondary-f", "secondary-1", "secondary-2"] {
         stage.press(keys);
     }
     assert_eq!(stage.title(), "HiddenPool: Прокси");
@@ -233,7 +233,7 @@ fn a_new_theme_and_language_apply_at_once(cx: &mut TestAppContext) {
     let mode = stage.window.update(|_, cx| theme::mode(cx));
     assert_eq!(mode, ThemeMode::Dark);
     stage.change(|settings, cx| settings.set_language(Language::En, cx));
-    stage.press("ctrl-,");
+    stage.press("secondary-,");
     assert_eq!(stage.title(), "HiddenPool: Settings");
 }
 
@@ -254,7 +254,7 @@ fn a_refused_change_keeps_the_old_value_and_is_explained(cx: &mut TestAppContext
 #[gpui_kit::test]
 fn the_palette_understands_the_wrong_keyboard_layout(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
-    stage.press("ctrl-k");
+    stage.press("secondary-k");
     assert!(stage.has_dialog());
     // «Прокси» typed with the English layout on.
     stage.window.simulate_input("ghjrcb");
@@ -267,7 +267,7 @@ fn the_palette_understands_the_wrong_keyboard_layout(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn escape_closes_the_list_of_shortcuts(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
-    stage.press("ctrl-/");
+    stage.press("secondary-/");
     assert!(stage.has_dialog());
     stage.press("escape");
     assert!(!stage.has_dialog());
@@ -319,7 +319,7 @@ fn changes_from_outside_reach_the_screen(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_program_ends_even_if_the_core_refuses_to_shut_down(cx: &mut TestAppContext) {
     let mut stage = Stage::with(true, cx);
-    stage.press("ctrl-q");
+    stage.press("secondary-q");
     assert!(stage.shutdown.is_triggered());
 }
 
@@ -350,7 +350,7 @@ fn opening_a_part_of_the_settings_asks_the_core_anew(cx: &mut TestAppContext) {
     stage.window.update(|_, cx| show_part(Part::Storage, cx));
     stage.settle();
     assert_eq!(asked(&stage), at_start, "the settings are not on screen");
-    stage.press("ctrl-,");
+    stage.press("secondary-,");
     assert_eq!(asked(&stage), at_start + 1);
 }
 

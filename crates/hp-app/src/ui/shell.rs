@@ -13,7 +13,9 @@ use hp_ui::components::banner::Banner;
 use hp_ui::components::line_button::LineButton;
 use hp_ui::components::places::{Place, Places, PlacesLook};
 use hp_ui::components::toast::{self, ToastAnnouncer, ToastKind};
-use hp_ui::components::window_bar::{CaptionNames, WindowButtons, drags_window};
+use hp_ui::components::window_bar::drags_window;
+#[cfg(not(target_os = "macos"))]
+use hp_ui::components::window_bar::{CaptionNames, WindowButtons};
 use hp_ui::{Icon, Mark, TextRole, TextStyled as _, ThemeMode, metrics, motion, theme, tokens};
 
 use super::actions::{
@@ -155,7 +157,7 @@ impl Shell {
     }
 
     /// The same on every page: the mark, the sections and, at the bottom, the theme.
-    fn menu(&self, cx: &App) -> impl IntoElement {
+    fn menu(&self, window: &Window, cx: &App) -> impl IntoElement {
         let t = tokens(cx);
         let ui = Ui::global(cx);
         let current = *ui.section.read(cx);
@@ -182,6 +184,7 @@ impl Shell {
             ThemeMode::Dark => (Icon::Sun, "section.light"),
         };
         let other_theme = i18n::text(other_theme, cx);
+        let has_traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
         div()
             .flex()
             .flex_col()
@@ -190,6 +193,7 @@ impl Shell {
             .p(px(12.))
             .rounded(metrics::RADIUS_ISLAND)
             .bg(t.bg.island)
+            .children(has_traffic_lights.then(|| drags_window(div()).h(metrics::TRAFFIC_LIGHTS)))
             .child(
                 drags_window(div())
                     .flex()
@@ -211,7 +215,14 @@ impl Shell {
             ))
     }
 
+    /// The strip the window is dragged by.
+    #[cfg(target_os = "macos")]
+    fn caption(_: &App) -> impl IntoElement {
+        drags_window(div()).flex_none().h(metrics::GAP)
+    }
+
     /// The strip the window is dragged by, and its three buttons.
+    #[cfg(not(target_os = "macos"))]
     fn caption(cx: &App) -> impl IntoElement {
         div()
             .flex()
@@ -281,7 +292,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.focus_search(window, cx);
             }))
-            .child(self.menu(cx))
+            .child(self.menu(window, cx))
             .child(
                 div()
                     .flex()
@@ -289,7 +300,7 @@ impl Render for Shell {
                     .flex_1()
                     .min_w_0()
                     .gap(metrics::GAP)
-                    // The buttons of the window stand in its very corner.
+                    // The strip begins at the very edge of the window.
                     .mt(-metrics::GAP)
                     .child(Self::caption(cx))
                     .children(banners(cx))

@@ -43,6 +43,29 @@ actions!(
     ]
 );
 
+#[cfg(target_os = "macos")]
+actions!(
+    hiddenpool,
+    [
+        OpenAbout,
+        HideProgram,
+        HideOthers,
+        CloseWindow,
+        MinimizeWindow
+    ]
+);
+
+/// As in the file manager of the system.
+#[cfg(windows)]
+pub const DELETE: &str = "delete";
+#[cfg(target_os = "macos")]
+pub const DELETE: &str = "secondary-backspace";
+
+/// Whether the key deletes. The one with this name on a Mac is the backspace of the others.
+pub fn is_delete(key: &str) -> bool {
+    key == "delete" || cfg!(target_os = "macos") && key == "backspace"
+}
+
 /// The context of the profiles page and that of the list on it.
 pub const PROFILES: &str = "Profiles";
 pub const PROFILE_LIST: &str = "ProfileList";
@@ -51,10 +74,23 @@ pub const PROXIES: &str = "Proxies";
 pub const EXTENSIONS: &str = "Extensions";
 pub const PROXY_LIST: &str = "ProxyList";
 
+/// How the keys that go with others are called on the keyboard.
+const SECONDARY: &str = if cfg!(target_os = "macos") {
+    "Cmd"
+} else {
+    "Ctrl"
+};
+const ALT: &str = if cfg!(target_os = "macos") {
+    "Option"
+} else {
+    "Alt"
+};
+
 pub struct Shortcut {
     /// Where the keys work; `None` is anywhere.
     context: Option<&'static str>,
-    /// In the notation of GPUI, for the physical keys of a US keyboard.
+    /// In the notation of GPUI, for the physical keys of a US keyboard. `secondary` is `Ctrl`,
+    /// and `Cmd` on a Mac.
     keys: &'static str,
     /// The key of its name in the texts.
     pub name: &'static str,
@@ -62,13 +98,13 @@ pub struct Shortcut {
 }
 
 macro_rules! shortcut {
-    ($keys:literal, $name:literal, $action:ident) => {
+    ($keys:expr, $name:literal, $action:ident) => {
         shortcut!($keys, $name, $action, None)
     };
-    ($keys:literal, $name:literal, $action:ident in $context:ident) => {
+    ($keys:expr, $name:literal, $action:ident in $context:ident) => {
         shortcut!($keys, $name, $action, Some($context))
     };
-    ($keys:literal, $name:literal, $action:ident, $context:expr) => {
+    ($keys:expr, $name:literal, $action:ident, $context:expr) => {
         Shortcut {
             context: $context,
             keys: $keys,
@@ -79,34 +115,42 @@ macro_rules! shortcut {
 }
 
 pub const SHORTCUTS: &[Shortcut] = &[
-    shortcut!("ctrl-1", "section.profiles", OpenProfiles),
-    shortcut!("ctrl-2", "section.routes", OpenRoutes),
-    shortcut!("ctrl-3", "section.extensions", OpenExtensions),
-    shortcut!("ctrl-4", "section.engines", OpenEngines),
-    shortcut!("ctrl-5", "section.agents", OpenAgents),
-    shortcut!("ctrl-,", "section.settings", OpenSettings),
-    shortcut!("ctrl-k", "shortcuts.palette", OpenPalette),
-    shortcut!("ctrl-f", "shortcuts.search", FocusSearch),
+    shortcut!("secondary-1", "section.profiles", OpenProfiles),
+    shortcut!("secondary-2", "section.routes", OpenRoutes),
+    shortcut!("secondary-3", "section.extensions", OpenExtensions),
+    shortcut!("secondary-4", "section.engines", OpenEngines),
+    shortcut!("secondary-5", "section.agents", OpenAgents),
+    shortcut!("secondary-,", "section.settings", OpenSettings),
+    shortcut!("secondary-k", "shortcuts.palette", OpenPalette),
+    shortcut!("secondary-f", "shortcuts.search", FocusSearch),
     shortcut!("f6", "shortcuts.region", NextRegion),
-    shortcut!("ctrl-/", "shortcuts.help", ShowShortcuts),
-    shortcut!("ctrl-shift-l", "password.lock_all", LockProfiles),
-    shortcut!("ctrl-q", "shortcuts.quit", Quit),
-    shortcut!("ctrl-n", "profiles.new", NewProfile in PROFILES),
-    shortcut!("ctrl-z", "profiles.undo", UndoChange in PROFILES),
-    shortcut!("ctrl-o", "transfer.open", OpenFile in PROFILES),
-    shortcut!("ctrl-enter", "profiles.launch", LaunchProfile in PROFILE_LIST),
+    shortcut!("secondary-/", "shortcuts.help", ShowShortcuts),
+    shortcut!("secondary-shift-l", "password.lock_all", LockProfiles),
+    shortcut!("secondary-q", "shortcuts.quit", Quit),
+    #[cfg(target_os = "macos")]
+    shortcut!("secondary-w", "window.close", CloseWindow),
+    #[cfg(target_os = "macos")]
+    shortcut!("secondary-m", "window.minimize", MinimizeWindow),
+    #[cfg(target_os = "macos")]
+    shortcut!("secondary-h", "menu.hide", HideProgram),
+    #[cfg(target_os = "macos")]
+    shortcut!("secondary-alt-h", "menu.hide_others", HideOthers),
+    shortcut!("secondary-n", "profiles.new", NewProfile in PROFILES),
+    shortcut!("secondary-z", "profiles.undo", UndoChange in PROFILES),
+    shortcut!("secondary-o", "transfer.open", OpenFile in PROFILES),
+    shortcut!("secondary-enter", "profiles.launch", LaunchProfile in PROFILE_LIST),
     shortcut!("f2", "profiles.rename", RenameProfile in PROFILE_LIST),
-    shortcut!("ctrl-d", "profiles.copy", CopyProfile in PROFILE_LIST),
-    shortcut!("ctrl-p", "profiles.pin", PinProfile in PROFILE_LIST),
-    shortcut!("ctrl-shift-c", "profiles.copy_id", CopyProfileId in PROFILE_LIST),
-    shortcut!("delete", "profiles.trash", TrashProfile in PROFILE_LIST),
-    shortcut!("ctrl-a", "profiles.choose_all", ChooseAll in PROFILE_LIST),
-    shortcut!("ctrl-n", "proxies.add", NewProxy in PROXIES),
-    shortcut!("ctrl-n", "extensions.add", NewExtension in EXTENSIONS),
-    shortcut!("ctrl-r", "proxies.check", CheckProxies in PROXY_LIST),
+    shortcut!("secondary-d", "profiles.copy", CopyProfile in PROFILE_LIST),
+    shortcut!("secondary-p", "profiles.pin", PinProfile in PROFILE_LIST),
+    shortcut!("secondary-shift-c", "profiles.copy_id", CopyProfileId in PROFILE_LIST),
+    shortcut!(DELETE, "profiles.trash", TrashProfile in PROFILE_LIST),
+    shortcut!("secondary-a", "profiles.choose_all", ChooseAll in PROFILE_LIST),
+    shortcut!("secondary-n", "proxies.add", NewProxy in PROXIES),
+    shortcut!("secondary-n", "extensions.add", NewExtension in EXTENSIONS),
+    shortcut!("secondary-r", "proxies.check", CheckProxies in PROXY_LIST),
     shortcut!("f2", "proxies.open", RenameProxy in PROXY_LIST),
-    shortcut!("delete", "proxies.delete", DeleteProxies in PROXY_LIST),
-    shortcut!("ctrl-a", "proxies.choose_all", ChooseAll in PROXY_LIST),
+    shortcut!(DELETE, "proxies.delete", DeleteProxies in PROXY_LIST),
+    shortcut!("secondary-a", "proxies.choose_all", ChooseAll in PROXY_LIST),
 ];
 
 impl Shortcut {
@@ -125,15 +169,20 @@ impl Shortcut {
         }
     }
 
-    /// The keys as people write them: `Ctrl+,`.
+    /// The keys as people write them: `Ctrl+,`, and `Cmd+,` on a Mac.
     pub fn label(&self) -> SharedString {
-        let mut parts: Vec<String> = Vec::new();
-        for part in self.keys.split('-') {
-            let mut letters = part.chars();
-            let first = letters.next().map(|letter| letter.to_ascii_uppercase());
-            parts.push(first.into_iter().chain(letters).collect());
-        }
-        parts.join("+").into()
+        let parts = self.keys.split('-').map(|part| match part {
+            "secondary" => SECONDARY.to_owned(),
+            // So it is called on the keyboards of a Mac.
+            "backspace" => "Delete".to_owned(),
+            "alt" => ALT.to_owned(),
+            _ => {
+                let mut letters = part.chars();
+                let first = letters.next().map(|letter| letter.to_ascii_uppercase());
+                first.into_iter().chain(letters).collect()
+            }
+        });
+        parts.collect::<Vec<String>>().join("+").into()
     }
 }
 
@@ -216,9 +265,14 @@ mod tests {
     #[test]
     fn every_section_has_keys_written_as_people_write_them() {
         for section in Section::ALL {
-            assert!(keys_of(section).is_some_and(|keys| keys.starts_with("Ctrl+")));
+            assert!(keys_of(section).is_some_and(|keys| keys.starts_with(SECONDARY)));
         }
-        assert_eq!(keys_of(Section::Settings).unwrap(), "Ctrl+,");
+        let settings = if cfg!(target_os = "macos") {
+            "Cmd+,"
+        } else {
+            "Ctrl+,"
+        };
+        assert_eq!(keys_of(Section::Settings).unwrap(), settings);
     }
 
     #[test]

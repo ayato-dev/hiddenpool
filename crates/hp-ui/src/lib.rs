@@ -1,6 +1,5 @@
 //! The look of HiddenPool: design tokens, the theme, pictures and components on top of
 //! gpui-kit (07 §16, §19). Knows nothing about profiles, routes or settings.
-#![cfg(windows)]
 
 pub mod components;
 mod flags;

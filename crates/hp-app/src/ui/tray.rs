@@ -12,7 +12,15 @@ use super::{Ui, agents, i18n, window};
 
 /// Windows scales the picture to the size of the taskbar; three pixels for each pixel of the
 /// beast stay crisp at every scale of the screen.
+#[cfg(not(target_os = "macos"))]
 const PICTURE: u32 = 32;
+/// The menu bar of a Mac gives it 18 points, which are 36 pixels on its screens.
+#[cfg(target_os = "macos")]
+const PICTURE: u32 = 36;
+
+/// On a Mac every icon of the menu bar opens its menu; on Windows the left button opens the
+/// window, and the menu is on the right one.
+const MENU_ON_LEFT: bool = cfg!(target_os = "macos");
 
 const OPEN: &str = "open";
 const QUIT: &str = "quit";
@@ -77,8 +85,7 @@ fn build(cx: &App) -> Result<Tray, Box<dyn std::error::Error>> {
     menu.append_items(&[&open, &lock, &stop, &line, &quit])?;
     let icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        // The left button opens the window, the menu is on the right one.
-        .with_menu_on_left_click(false)
+        .with_menu_on_left_click(MENU_ON_LEFT)
         .with_tooltip("HiddenPool")
         .with_icon(Icon::from_rgba(Mark::rgba(PICTURE), PICTURE, PICTURE)?)
         .build()?;
@@ -125,6 +132,7 @@ fn listen(cx: &mut App) {
             button_state: MouseButtonState::Up,
             ..
         } = event
+            && !MENU_ON_LEFT
         {
             let _ = wishes.send(Wish::Open);
         }

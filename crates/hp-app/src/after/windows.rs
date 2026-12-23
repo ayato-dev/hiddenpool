@@ -1,53 +1,23 @@
-//! What comes after the program has ended (08 §7.5): it starts again, or a newer one takes its
-//! place.
+//! A newer version is put into the folder of the program, file by file.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context as _;
-use hp_core::AfterQuit;
-
-use crate::args::Args;
-
 /// Windows does not let anybody write over a program that runs, but it may get another name.
 const OLD: &str = "old";
 
-/// The lock of the data is free already: whoever starts now is the first.
-pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
-    match after {
-        AfterQuit::Restart => start(&exe, args),
-        AfterQuit::Install(installer) => {
-            // Without questions, and it starts the program when it is done.
-            let mut silently: Vec<OsString> = vec!["/S".into(), "/R".into()];
-            if let Some(folder) = &args.data_dir {
-                silently.extend(["/DATA".into(), std::path::absolute(folder)?.into()]);
-            }
-            hp_platform::desktop::launch(&installer, &silently)
-                .context("the installer does not start")
-        }
-        AfterQuit::Replace(folder) => {
-            let place = exe.parent().context("the program has no folder")?;
-            let replaced = replace(&folder, place);
-            // Whatever has come of it, the person gets a program back.
-            start(&exe, args)?;
-            replaced.context("the new version is not in place")
-        }
-    }
+/// Puts the files of `from` beside `exe`, all of them or none.
+pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
+    let into = exe.parent();
+    put(
+        from,
+        into.ok_or_else(|| io::Error::other("the program has no folder"))?,
+    )
 }
 
-fn start(exe: &Path, args: &Args) -> anyhow::Result<()> {
-    let mut arguments: Vec<OsString> = Vec::new();
-    if let Some(folder) = &args.data_dir {
-        arguments.extend(["--data-dir".into(), folder.clone().into_os_string()]);
-    }
-    hp_platform::desktop::launch(exe, &arguments).context("the program does not start again")
-}
-
-/// Puts the files of `from` into `into`, all of them or none.
-fn replace(from: &Path, into: &Path) -> io::Result<()> {
+fn put(from: &Path, into: &Path) -> io::Result<()> {
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let done = (|| {
         for entry in fs::read_dir(from)? {
@@ -90,8 +60,9 @@ fn old_name(place: &Path) -> PathBuf {
 
 /// What a newer version has left of the one before. A helper of an agent may still be running
 /// from there; then the next start does it.
-pub fn tidy(folder: &Path) {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+pub fn tidy(exe: &Path) {
+    let folder = exe.parent().map(fs::read_dir);
+    let entries = folder.into_iter().flatten().flatten().flatten();
     for path in entries.map(|entry| entry.path()) {
         let is_ours = path.extension() == Some(OsStr::new(OLD))
             && path
@@ -124,12 +95,12 @@ mod tests {
             fs::write(folder.path().join(name), text).unwrap();
         }
         fs::create_dir(own.path().join("data")).unwrap();
-        replace(new.path(), own.path()).unwrap();
+        replace(new.path(), &own.path().join("hiddenpool.exe")).unwrap();
         assert_eq!(read(own.path(), "hiddenpool.exe").unwrap(), "new");
         assert_eq!(read(own.path(), "NOTICE").unwrap(), "new");
         assert_eq!(read(own.path(), "hiddenpool.exe.old").unwrap(), "old");
         assert!(own.path().join("portable.flag").exists() && own.path().join("data").exists());
-        tidy(own.path());
+        tidy(&own.path().join("hiddenpool.exe"));
         assert_eq!(read(own.path(), "hiddenpool.exe.old"), None);
         assert_eq!(read(own.path(), "hiddenpool.exe").unwrap(), "new");
     }
@@ -148,7 +119,7 @@ mod tests {
             .share_mode(1)
             .open(own.path().join("b.exe"))
             .unwrap();
-        assert!(replace(new.path(), own.path()).is_err());
+        assert!(replace(new.path(), &own.path().join("hiddenpool.exe")).is_err());
         drop(held);
         assert_eq!(read(own.path(), "a.exe").unwrap(), "old");
         assert_eq!(read(own.path(), "b.exe").unwrap(), "old");

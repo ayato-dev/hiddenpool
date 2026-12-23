@@ -28,6 +28,7 @@ use super::journal::{self, Entry, Journal};
 use super::programs::Program;
 use super::store::{AgentsStore, Changed, Reading};
 use super::words;
+use crate::ui::actions::is_delete;
 use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
@@ -222,7 +223,7 @@ impl AgentsScreen {
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "enter" => self.open_row(self.cursor, cx),
-            "delete" if self.view == View::Agents => {
+            key if is_delete(key) && self.view == View::Agents => {
                 let agent = self.store.read(cx).list().agents.get(self.cursor);
                 if let Some(id) = agent.map(|agent| agent.id) {
                     ask_to_delete(id, window, cx);

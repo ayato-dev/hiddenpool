@@ -1,5 +1,4 @@
 //! Every text can be read on every surface it may stand on, in both themes (07 §16.7).
-#![cfg(windows)]
 
 use gpui_kit::{Hsla, Rgba};
 use hp_ui::{ThemeMode, Tone};

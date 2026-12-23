@@ -1,4 +1,3 @@
-#![cfg(windows)]
 #![allow(
     dead_code,
     clippy::unwrap_used,
@@ -109,13 +108,15 @@ pub fn log_text(dir: &Path) -> String {
         .collect()
 }
 
-/// Whether `output` holds the text under `key`, whatever language Windows speaks here.
+/// Whether `output` holds the text under `key`, whatever language the computer speaks.
 pub fn says(output: &str, key: &str) -> bool {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/locales");
     let languages = rust_i18n_support::load_locales(folder, |_| false);
     languages.values().any(|texts| {
         // The words around the values that were filled in.
-        texts[key]
+        let for_a_mac = texts.get(&format!("on_mac.{key}"));
+        let text = for_a_mac.filter(|_| cfg!(target_os = "macos"));
+        text.unwrap_or(&texts[key])
             .split("%{")
             .enumerate()
             .map(|(ix, part)| match part.split_once('}') {

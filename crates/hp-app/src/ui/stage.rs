@@ -444,7 +444,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::MenuPointed => point_at(point(px(110.), px(215.)), window, cx),
         Scene::ProfileMenu => right_click(point(px(560.), px(330.)), window, cx),
         Scene::ProfilesNotFound => super::profiles::show_with("name", "no such", cx),
-        Scene::ProfileCreate => press(&["ctrl-n"], window, cx),
+        Scene::ProfileCreate => press(&["secondary-n"], window, cx),
         Scene::ProfilePicture => super::profiles::pretend_picture(window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
         Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
@@ -469,7 +469,7 @@ fn on_proxies(
 /// The window for new proxies, filled in one way or another.
 fn add_proxy(scene: Scene, window: &mut Window, cx: &mut App) {
     if matches!(scene, Scene::ProxyAddOver) {
-        press(&["ctrl-n"], window, cx);
+        press(&["secondary-n"], window, cx);
         super::proxies::pretend_add_over(window, cx);
         return;
     }
@@ -626,7 +626,9 @@ fn right_click(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
 
 /// Presses keys one after another, as a person would.
 fn press(keys: &[&'static str], window: &mut Window, cx: &mut App) {
-    for key in keys.iter().filter_map(|key| Keystroke::parse(key).ok()) {
+    let os = cx.platform_info().os;
+    let keys = keys.iter();
+    for key in keys.filter_map(|key| Keystroke::parse_with_os(key, os).ok()) {
         window.dispatch_keystroke(key, cx);
         window.draw(cx).clear(cx);
     }

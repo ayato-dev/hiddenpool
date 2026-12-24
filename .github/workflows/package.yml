@@ -67,9 +67,10 @@ jobs:
           python-version: "3.13"
       - name: Pack
         run: |
-          python3 -m venv target/dmgbuild
-          target/dmgbuild/bin/pip install --quiet --require-hashes -r installer/macos/requirements.txt
-          export PATH="$PWD/target/dmgbuild/bin:$PATH"
+          # Not in target: of what lies there the cache brings only a half back.
+          python3 -m venv "$RUNNER_TEMP/dmgbuild"
+          "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet --require-hashes -r installer/macos/requirements.txt
+          export PATH="$RUNNER_TEMP/dmgbuild/bin:$PATH"
           installer/package.sh --build target/release --out dist --repo "$GITHUB_REPOSITORY" --licenses target/licenses.txt
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:

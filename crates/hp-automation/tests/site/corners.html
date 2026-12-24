@@ -1,0 +1,37 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width">
+<title>Corners</title>
+<script>
+  // What a page, a frame of another site and the workers of both tell of the browser.
+  const look = async origin => ({
+    agent: navigator.userAgent,
+    platform: navigator.platform,
+    vendor: navigator.vendor ?? null,
+    chrome: ['userAgentData', 'deviceMemory', 'connection'].filter(name => name in navigator)
+      .concat(['chrome', 'NavigatorUAData'].filter(name => name in globalThis)),
+    headers: await (await fetch(origin + '/headers')).text(),
+  });
+  const heard = target => new Promise(done => {
+    target.onmessage = event => done(event.data);
+    setTimeout(() => done('silent'), 8000);
+  });
+  const work = () => {
+    const code = `(${look})('${location.origin}').then(told => postMessage(told))`;
+    return heard(new Worker(URL.createObjectURL(new Blob([code]))));
+  };
+  const both = async () => [await look(location.origin), await work()];
+  if (window === top) {
+    (async () => {
+      const frame = document.createElement('iframe');
+      frame.src = location.href.replace('localhost', '127.0.0.1');
+      const frames = heard(window);
+      document.documentElement.append(frame);
+      const [page, worker] = await both();
+      const [inFrame, frameWorker] = await frames;
+      const told = { page, worker, frame: inFrame, frameWorker };
+      document.documentElement.dataset.told = JSON.stringify(told);
+    })();
+  } else {
+    both().then(told => parent.postMessage(told, '*'));
+  }
+</script>

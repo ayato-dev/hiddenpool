@@ -17,6 +17,7 @@ pub fn system(os: &Os) -> SharedString {
         OsFamily::Macos => "macOS",
         OsFamily::Linux => "Linux",
         OsFamily::Android => "Android",
+        OsFamily::Ios => "iOS",
     };
     format!("{family} {}", os.version)
         .trim_end()

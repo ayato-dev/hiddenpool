@@ -219,7 +219,7 @@ impl Values<'_> {
         let (cx, is_fixed) = (self.cx, self.is_fixed());
         let as_computer = || text("as_computer", cx);
         let mut rows = Vec::new();
-        let is_phone = identity.kind() == DeviceKind::Android;
+        let is_phone = identity.kind().is_phone();
         match &identity.device {
             None => rows.push(self.told("gpu", as_computer())),
             // A model of a phone has only one.
@@ -361,7 +361,8 @@ impl Values<'_> {
         });
         let shown_cores = shown(cores, words::cores);
         let mut rows = vec![self.menu("fingerprint-cores", "cpu", shown_cores, is_fixed, counts)];
-        if is_chrome {
+        // Safari tells nobody of it.
+        if is_chrome && identity.kind() != DeviceKind::Iphone {
             let sizes = offered(&choices.memory, memory, words::gigabytes, |edit, count| {
                 edit.memory = Some(count);
             });

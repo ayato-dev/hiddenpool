@@ -33,7 +33,7 @@ impl FieldKind {
             Self::State => &["running", "stopped", "starting", "error"],
             Self::Pinned | Self::Locked => &["yes", "no"],
             Self::Kind => &["persistent", "disposable"],
-            Self::Device => &["this", "windows", "mac", "linux", "android"],
+            Self::Device => &["this", "windows", "mac", "linux", "android", "iphone"],
             Self::Text(_) | Self::Version | Self::Date(_) => &[],
         }
     }

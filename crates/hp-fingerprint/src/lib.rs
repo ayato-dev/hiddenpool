@@ -86,7 +86,7 @@ pub(crate) fn take_drawn(identity: &mut Identity, drawn: devices::Drawn, compute
         },
         Machine::AliasMode { .. } => Machine::AliasMode {
             cores: Some(cores),
-            memory: Some(drawn.memory),
+            memory: (drawn.memory != 0).then_some(drawn.memory),
             fonts: drawn.fonts,
         },
     };

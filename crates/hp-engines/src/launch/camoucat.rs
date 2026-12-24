@@ -142,7 +142,7 @@ fn introduction(launch: &Launch<'_>) -> [(&'static str, Value); 5] {
     let (version, system) = match identity.os.family {
         OsFamily::Windows => ("5.0 (Windows)", "Windows NT 10.0; Win64; x64"),
         OsFamily::Macos => ("5.0 (Macintosh)", "Intel Mac OS X 10.15"),
-        OsFamily::Linux | OsFamily::Android => ("5.0 (X11)", "Linux x86_64"),
+        OsFamily::Linux | OsFamily::Android | OsFamily::Ios => ("5.0 (X11)", "Linux x86_64"),
     };
     [
         ("navigator.userAgent", json!(agent)),

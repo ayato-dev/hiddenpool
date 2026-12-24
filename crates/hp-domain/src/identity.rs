@@ -70,6 +70,7 @@ pub enum OsFamily {
     Macos,
     Linux,
     Android,
+    Ios,
 }
 
 impl OsFamily {
@@ -88,6 +89,7 @@ impl OsFamily {
             Self::Macos => "MacIntel",
             Self::Linux => "Linux x86_64",
             Self::Android => "Linux armv81",
+            Self::Ios => "iPhone",
         }
     }
 }
@@ -380,7 +382,7 @@ pub enum EditProblem {
 pub enum ReadProblem {
     #[error("there is no fingerprint in this text")]
     Nothing,
-    #[error("neither browser can pass for an iPhone")]
+    #[error("this browser cannot pass for an iPhone")]
     Iphone,
 }
 

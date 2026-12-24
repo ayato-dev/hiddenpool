@@ -20,6 +20,7 @@ pub fn key(kind: DeviceKind) -> &'static str {
         DeviceKind::Mac => "mac",
         DeviceKind::Linux => "linux",
         DeviceKind::Android => "android",
+        DeviceKind::Iphone => "iphone",
     }
 }
 
@@ -37,7 +38,7 @@ pub fn logo(kind: DeviceKind) -> Option<Logo> {
     match kind {
         DeviceKind::This => None,
         DeviceKind::Windows => Some(Logo::Windows),
-        DeviceKind::Mac => Some(Logo::Apple),
+        DeviceKind::Mac | DeviceKind::Iphone => Some(Logo::Apple),
         DeviceKind::Linux => Some(Logo::Linux),
         DeviceKind::Android => Some(Logo::Android),
     }

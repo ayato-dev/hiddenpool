@@ -38,10 +38,25 @@ pub async fn greet(wire: &Wire, is_phone: bool, patience: Duration) -> Result<()
     discovers.await.map(|_| ())
 }
 
+/// Takes away what Safari does not have, before any script of a page or a worker looks.
+const NOT_IN_SAFARI: &str = r"(() => {
+  const known = Object.getPrototypeOf(navigator);
+  for (const name of ['userAgentData', 'deviceMemory', 'getBattery', 'connection', 'keyboard',
+    'usb', 'hid', 'serial', 'bluetooth', 'scheduling', 'managed', 'ink']) delete known[name];
+  for (const name of ['chrome', 'NavigatorUAData', 'BatteryManager', 'NetworkInformation'])
+    delete globalThis[name];
+  const vendor = Object.getOwnPropertyDescriptor(known, 'vendor');
+  if (!vendor) return;
+  vendor.get = new Proxy(vendor.get, {
+    apply: (get, self, args) => (Reflect.apply(get, self, args), 'Apple Computer, Inc.'),
+  });
+  Object.defineProperty(known, 'vendor', vendor);
+})()";
+
 /// Gives a tab the screen of a phone and lets it go on. Nothing here waits for an answer: a tab
 /// that stands still answers only after it has been let go, and then its page would have seen
 /// the window of a computer for a moment.
-fn dress(wire: &Wire, session: &str, phone: PhoneView, stands_still: bool, address: &str) {
+fn dress(wire: &Wire, session: &str, phone: &PhoneView, stands_still: bool, address: &str) {
     let metrics = json!({
         "width": phone.page.width,
         "height": phone.page.height,
@@ -60,12 +75,52 @@ fn dress(wire: &Wire, session: &str, phone: PhoneView, stands_still: bool, addre
     // The mouse is the finger of whoever sits in front of it.
     let finger = json!({ "enabled": true, "configuration": "mobile" });
     wire.tell(session, "Emulation.setEmitTouchEventsForMouse", &finger);
+    if let Some(agent) = &phone.iphone {
+        be_an_iphone(wire, session, agent, false);
+    }
     if stands_still {
         wire.tell(session, "Runtime.runIfWaitingForDebugger", &json!({}));
     } else if address.starts_with("http") {
         // It was there before us, from the last time: it has to look again.
         wire.tell(session, "Page.reload", &json!({}));
     }
+}
+
+/// Makes a page, a frame or a worker one of an iPhone while it stands still.
+fn be_an_iphone(wire: &Wire, session: &str, agent: &str, is_worker: bool) {
+    // Without a word about its brands the browser leaves out the headers with them too.
+    let words = json!({ "userAgent": agent, "platform": "iPhone" });
+    wire.tell(session, "Emulation.setUserAgentOverride", &words);
+    if is_worker {
+        let hides = json!({ "expression": NOT_IN_SAFARI });
+        wire.tell(session, "Runtime.evaluate", &hides);
+    } else {
+        wire.tell(session, "Page.enable", &json!({}));
+        // Our own world beside the page has to see the same as the page.
+        let hides = [
+            json!({ "source": NOT_IN_SAFARI }),
+            json!({ "source": NOT_IN_SAFARI, "worldName": WORLD }),
+        ];
+        for hides in hides {
+            wire.tell(session, "Page.addScriptToEvaluateOnNewDocument", &hides);
+        }
+    }
+    wire.tell(session, "Target.setAutoAttach", &children(true));
+}
+
+/// Which children of a page are told of. Those of an iPhone stand still until they are one too.
+fn children(is_iphone: bool) -> Value {
+    let mut kinds = vec![json!({ "type": "iframe" })];
+    if is_iphone {
+        kinds.push(json!({ "type": "worker" }));
+    }
+    kinds.push(json!({ "exclude": true }));
+    json!({
+        "autoAttach": true,
+        "waitForDebuggerOnStart": is_iphone,
+        "flatten": true,
+        "filter": kinds,
+    })
 }
 
 /// The target of the new tab.
@@ -99,6 +154,11 @@ impl Page {
         self.children.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// How it introduces itself, if it is one.
+    fn iphone(&self) -> Option<&str> {
+        self.phone.as_ref()?.iphone.as_deref()
+    }
+
     async fn ask(&self, method: &str, params: Value) -> Result<Value, DriveError> {
         self.ask_in(&self.session, method, params).await
     }
@@ -114,13 +174,7 @@ impl Page {
     }
 
     async fn enable(&self, session: &str) -> Result<(), DriveError> {
-        let frames_only = json!([{ "type": "iframe" }, { "exclude": true }]);
-        let children = json!({
-            "autoAttach": true,
-            "waitForDebuggerOnStart": false,
-            "flatten": true,
-            "filter": frames_only,
-        });
+        let children = children(self.iphone().is_some());
         self.ask_in(session, "Target.setAutoAttach", children)
             .await
             .map(|_| ())
@@ -244,7 +298,10 @@ impl Page {
 
     /// Where a point of the page lies in the window, which knows nothing of what enlarges it.
     fn in_window(&self, at: Point) -> (f64, f64) {
-        let zoom = self.phone.map_or(1., |phone| f64::from(phone.zoom) / 100.);
+        let zoom = self
+            .phone
+            .as_ref()
+            .map_or(1., |phone| f64::from(phone.zoom) / 100.);
         (at.x * zoom, at.y * zoom)
     }
 
@@ -433,7 +490,7 @@ pub async fn follow(
                 let session = word(&params["sessionId"]);
                 let target = word(&params["targetInfo"]["targetId"]);
                 let address = word(&params["targetInfo"]["url"]);
-                if let Some(phone) = phone {
+                if let Some(phone) = &phone {
                     let stands_still = params["waitingForDebugger"] == true;
                     dress(&wire, &session, phone, stands_still, &address);
                 }
@@ -442,7 +499,7 @@ pub async fn follow(
                     session: session.clone(),
                     target: target.clone(),
                     children: Mutex::default(),
-                    phone,
+                    phone: phone.clone(),
                 }));
                 let tab = tabs.make(target, Arc::clone(&link));
                 tab.note(|state| state.address = address);
@@ -518,6 +575,15 @@ fn hear_of_children(
     };
     match method {
         "Target.attachedToTarget" => {
+            let is_worker = params["targetInfo"]["type"] == "worker";
+            if let Some(agent) = page.iphone() {
+                be_an_iphone(&page.wire, session, agent, is_worker);
+                page.wire
+                    .tell(session, "Runtime.runIfWaitingForDebugger", &json!({}));
+            }
+            if is_worker {
+                return true;
+            }
             let frame = params["targetInfo"]["targetId"].as_str();
             page.children().push(Child {
                 session: session.to_owned(),

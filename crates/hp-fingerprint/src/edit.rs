@@ -94,10 +94,10 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         screens.extend(monitor.filter(|real| !screens.contains(real)));
     }
     let model = identity.device.as_ref().map(|device| device.model.as_str());
-    let common: &[u16] = if kind == DeviceKind::Android {
-        &[8, 9]
-    } else {
-        &COMMON_CORES
+    let common: &[u16] = match kind {
+        DeviceKind::Android => &[8, 9],
+        DeviceKind::Iphone => &[4],
+        _ => &COMMON_CORES,
     };
     let real = |cores: &u16| *cores <= computer.cores;
     let mut cores: Vec<u16> = common.iter().copied().filter(real).collect();
@@ -115,6 +115,7 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
     let memory = match identity.machine {
         // Firefox does not tell it.
         Machine::Camoucat { .. } => Vec::new(),
+        Machine::AliasMode { .. } if kind == DeviceKind::Iphone => Vec::new(),
         Machine::AliasMode { .. } if kind == DeviceKind::Android => vec![2, 4, 8],
         Machine::AliasMode { .. } => {
             let real = computer.memory_gb.unwrap_or_default();
@@ -223,7 +224,7 @@ pub fn edited(
         Machine::AliasMode { cores, .. } => cores,
     };
     if let Some(device) = &mut new.device
-        && device.kind != DeviceKind::Android
+        && !device.kind.is_phone()
         && !devices::is_ready(device, cores, &engine, computer)
     {
         device.model.clear();
@@ -240,8 +241,13 @@ fn edit_device(
     if let Some(code) = &edit.model {
         let engine = engine_of(new);
         let device = new.device.as_ref().ok_or(EditProblem::Model)?;
-        let drawn = if device.kind == DeviceKind::Android {
-            devices::phone(code, Some(new.os.version.as_str()), device.battery)
+        let drawn = if device.kind.is_phone() {
+            devices::phone(
+                device.kind,
+                code,
+                Some(new.os.version.as_str()),
+                device.battery,
+            )
         } else {
             let mut draw = Draw::new(&new.seed, code);
             devices::model(device.kind, code, &engine, computer, &mut draw)
@@ -307,7 +313,7 @@ fn edit_device(
 
 /// A screen that is not in the list may still be somebody's.
 fn is_likely(screen: ScreenSize, kind: DeviceKind, computer: &Computer) -> bool {
-    if kind == DeviceKind::Android {
+    if kind.is_phone() {
         return (320..=480).contains(&screen.width) && (560..=1100).contains(&screen.height);
     }
     let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
@@ -387,7 +393,7 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
         changes.push(ComputerChange::Cores { own, real });
     }
     // A phone has little else in common with a computer.
-    if identity.kind() == DeviceKind::Android {
+    if identity.kind().is_phone() {
         return changes;
     }
     if let (

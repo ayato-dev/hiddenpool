@@ -151,6 +151,40 @@ const WINDOWS_11: [&str; 34] = [
     "Sitka Text Semibold",
 ];
 
+/// Of what every iPhone comes with, the names sites look for.
+const IPHONE: [&str; 30] = [
+    "Academy Engraved LET",
+    "American Typewriter",
+    "Apple Color Emoji",
+    "Apple SD Gothic Neo",
+    "Arial",
+    "Arial Hebrew",
+    "Arial Rounded MT Bold",
+    "Avenir",
+    "Avenir Next",
+    "Baskerville",
+    "Bodoni 72",
+    "Bradley Hand",
+    "Chalkboard SE",
+    "Chalkduster",
+    "Cochin",
+    "Copperplate",
+    "Courier New",
+    "Didot",
+    "Futura",
+    "Georgia",
+    "Gill Sans",
+    "Helvetica",
+    "Helvetica Neue",
+    "Hoefler Text",
+    "Menlo",
+    "Optima",
+    "Palatino",
+    "Times New Roman",
+    "Trebuchet MS",
+    "Verdana",
+];
+
 /// What every Mac comes with.
 const MAC: [&str; 162] = [
     "Al Bayan",
@@ -399,7 +433,7 @@ pub fn stock_fonts(os: &Os, installed: &BTreeSet<String>) -> Vec<String> {
         OsFamily::Windows if os.version == "11" => (&WINDOWS, &WINDOWS_11, &[]),
         OsFamily::Windows => (&WINDOWS, &[], &[]),
         OsFamily::Macos => (&MAC, &NEWER_MAC, &UNTOLD_BY_MAC),
-        OsFamily::Linux | OsFamily::Android => return Vec::new(),
+        OsFamily::Linux | OsFamily::Android | OsFamily::Ios => return Vec::new(),
     };
     let stock: BTreeSet<&str> = common.iter().chain(newer).copied().collect();
     let is_here =
@@ -436,12 +470,17 @@ pub fn device_fonts(
         }
         DeviceKind::Mac => &MAC,
         DeviceKind::Linux => &LINUX,
-        DeviceKind::Android => return phone_fonts(),
+        DeviceKind::Android | DeviceKind::Iphone => return phone_fonts(kind),
     };
     fonts.iter().map(|font| (*font).to_owned()).collect()
 }
 
 #[must_use]
-pub fn phone_fonts() -> Vec<String> {
-    ANDROID.map(String::from).to_vec()
+pub fn phone_fonts(kind: DeviceKind) -> Vec<String> {
+    let fonts: &[&str] = if kind == DeviceKind::Iphone {
+        &IPHONE
+    } else {
+        &ANDROID
+    };
+    fonts.iter().map(|font| (*font).to_owned()).collect()
 }

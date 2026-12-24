@@ -33,12 +33,13 @@ pub fn own_address(to: SocketAddr) -> Option<IpAddr> {
     (!own.is_unspecified()).then_some(own)
 }
 
-/// Whether this computer has a way to the internet at all.
+/// The address this computer goes online from, in its own network or in that of its VPN. `None`:
+/// it is offline.
 #[must_use]
-pub fn is_online() -> bool {
+pub fn way_out() -> Option<IpAddr> {
     let four = SocketAddr::from((Ipv4Addr::new(8, 8, 8, 8), 53));
     let six = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
-    own_address(four).is_some() || own_address((six, 53).into()).is_some()
+    own_address(four).or_else(|| own_address((six, 53).into()))
 }
 
 /// Whether both addresses of this computer belong to one network adapter. `false` when nobody

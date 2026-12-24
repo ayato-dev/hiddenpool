@@ -532,6 +532,7 @@ impl SessionsService {
             let seen = Seen {
                 ip: start.surroundings.exit,
                 place: start.surroundings.place.clone(),
+                own: hp_platform::net::way_out(),
             };
             let parts = &self.inner.parts;
             let mode = wishes.launch_mode.unwrap_or(start.card.launch_mode);

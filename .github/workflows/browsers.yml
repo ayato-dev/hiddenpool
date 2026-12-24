@@ -1,0 +1,58 @@
+name: browsers
+
+# What pages see in the real browsers, on both systems. It downloads both of them, so it runs only
+# when asked: before a release, and after a change in how they are started.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+# Third-party actions are pinned by full commit SHA (08 §11.6).
+jobs:
+  browsers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      HIDDENPOOL_HEADLESS: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - name: Build
+        run: |
+          cargo build --locked -p hp-app --all-features --bins
+          cargo test --locked -p hp-core --all-features --test real_browsers --no-run
+      - name: Install the browsers with the program itself
+        run: |
+          export HIDDENPOOL_DATA_DIR="$RUNNER_TEMP/browsers"
+          cli() { target/debug/hiddenpool-console cli "$@" < /dev/null; }
+          target/debug/hiddenpool --background &
+          for _ in {1..60}; do cli system_status > /dev/null 2>&1 && break; sleep 1; done
+          cli engine_list | jq -c '.[] | select(.recommended) | {engine, version}' | while read -r wanted; do
+            cli engine_install --yes --json "$wanted"
+          done
+          for _ in {1..240}; do
+            states=$(cli engine_list | jq -r '.[] | select(.recommended) | .state' | sort -u | xargs)
+            [[ "$states" =~ ^installed$|failed ]] && break
+            sleep 5
+          done
+          cli engine_list
+          cli app_quit
+          [ "$states" = installed ]
+      - name: Look at them
+        run: |
+          export HIDDENPOOL_BROWSERS="$RUNNER_TEMP/browsers"
+          cargo test --locked -p hp-core --all-features --test real_browsers -- --ignored --test-threads 1 --nocapture

@@ -74,5 +74,6 @@ $list | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Out 'update-manifest.j
 $sums = foreach ($path in $setup, $portable) {
     '{0}  {1}' -f (Get-FileHash $path -Algorithm SHA256).Hash.ToLower(), (Split-Path $path -Leaf)
 }
-$sums | Set-Content (Join-Path $Out 'SHA256SUMS.txt') -Encoding utf8NoBOM
+# `sha256sum -c` takes a line end of Windows for a part of the name.
+($sums -join "`n") + "`n" | Set-Content (Join-Path $Out 'SHA256SUMS.txt') -Encoding utf8NoBOM -NoNewline
 Get-ChildItem $Out | Select-Object Name, Length

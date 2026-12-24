@@ -180,7 +180,9 @@ impl SecurityDescriptor {
     }
 
     /// That of a kernel object: who it belongs to and who may use it.
-    pub(crate) fn of_object(handle: std::os::windows::io::RawHandle) -> Result<Self, PlatformError> {
+    pub(crate) fn of_object(
+        handle: std::os::windows::io::RawHandle,
+    ) -> Result<Self, PlatformError> {
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
         // SAFETY: `handle` is a live kernel handle owned by the caller; the out pointer is valid.
         let status = unsafe {

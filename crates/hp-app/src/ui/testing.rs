@@ -6,7 +6,8 @@
 )]
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
@@ -15,7 +16,11 @@ use gpui_kit::{
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
 use hp_domain::SystemClock;
 use hp_domain::command::profiles::ProfileCreate;
-use hp_domain::command::{Command, Request};
+use hp_domain::command::{
+    BusFuture, Command, CommandBus, Envelope, OperationOutcome, Reply, Request,
+};
+use hp_domain::event::CoreEvent;
+use hp_domain::id::OperationId;
 use hp_domain::profile::ProfileCard;
 use hp_domain::settings::{FileSettings, Language, Settings, Theme};
 use hp_platform::paths::{AppMode, DataRoots};
@@ -24,17 +29,52 @@ use hp_store::Store;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 
 use super::profiles::{Lists, ProfilesScreen};
 use super::section::Section;
 use super::shell::Shell;
 use super::{Start, StartupNotes, Ui, launch};
 
+/// The core, and how many of its answers somebody still waits for.
+struct Counted {
+    core: Core,
+    awaited: Arc<AtomicUsize>,
+}
+
+impl CommandBus for Counted {
+    fn dispatch(&self, envelope: Envelope) -> BusFuture<'_, Reply> {
+        self.awaited.fetch_add(1, Ordering::Relaxed);
+        let answered = Answered(Arc::clone(&self.awaited));
+        Box::pin(async move {
+            let _answered = answered;
+            self.core.dispatch(envelope).await
+        })
+    }
+
+    fn wait(&self, op: OperationId, timeout: Duration) -> BusFuture<'_, OperationOutcome> {
+        self.core.wait(op, timeout)
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.core.subscribe()
+    }
+}
+
+/// Also when nobody waits for the answer any more.
+struct Answered(Arc<AtomicUsize>);
+
+impl Drop for Answered {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// A started program with the page of the profiles in front.
 pub struct Page {
     /// Runs only inside [`Self::settle`], so nothing happens behind the back of a test.
     runtime: Runtime,
+    awaited: Arc<AtomicUsize>,
     pub window: VisualTestContext,
     /// Only a Mac removes the program from its own settings.
     #[cfg(target_os = "macos")]
@@ -48,6 +88,7 @@ impl Page {
             .enable_all()
             .build()
             .unwrap();
+        let awaited = Arc::new(AtomicUsize::new(0));
         let data = tempfile::tempdir().unwrap();
         let mut file = FileSettings::default();
         file.ui.language = Language::Ru;
@@ -82,7 +123,10 @@ impl Page {
             Start {
                 runtime: tokio::runtime::Handle::current(),
                 shutdown: core.shutdown_signal().clone(),
-                core: Arc::new(core),
+                core: Arc::new(Counted {
+                    core,
+                    awaited: Arc::clone(&awaited),
+                }),
                 activations: mpsc::unbounded_channel().1,
                 settings: view,
                 env,
@@ -98,6 +142,7 @@ impl Page {
         let window = VisualTestContext::from_window(cx.windows()[0], cx);
         let mut page = Self {
             runtime,
+            awaited,
             window,
             #[cfg(target_os = "macos")]
             shutdown,
@@ -111,13 +156,20 @@ impl Page {
     /// first two and pretended time for the last.
     pub fn settle(&mut self) {
         // The core collects its events for 80 ms before it tells them.
-        for _ in 0..24 {
+        const QUIET_ROUNDS: usize = 24;
+        // Some answers come only at the end of something long.
+        const PATIENCE: Duration = Duration::from_secs(10);
+        let since = Instant::now();
+        let mut quiet = 0;
+        while quiet < QUIET_ROUNDS && since.elapsed() < PATIENCE {
             self.runtime
                 .block_on(async { tokio::time::sleep(Duration::from_millis(15)).await });
             self.window
                 .executor()
                 .advance_clock(Duration::from_millis(50));
             self.window.run_until_parked();
+            let is_quiet = self.awaited.load(Ordering::Relaxed) == 0;
+            quiet = if is_quiet { quiet + 1 } else { 0 };
         }
     }
 

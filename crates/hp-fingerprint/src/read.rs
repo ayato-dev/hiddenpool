@@ -136,7 +136,10 @@ fn fit(
         trial.put(EditField::Device, |edit| edit.device = Some(kind));
     }
     let kind = trial.so_far().kind();
-    if let Some(model) = told.model.filter(|_| kind == DeviceKind::Android) {
+    let known = devices::models(kind, &engine, computer);
+    let is_known = |model: &String| known.iter().any(|known| known.code == *model);
+    let is_ours = |model: &String| kind == DeviceKind::Android || is_known(model);
+    if let Some(model) = told.model.filter(is_ours) {
         trial.put(EditField::Model, |edit| edit.model = Some(model));
     }
     if let Some(system) = told.system.filter(|system| !system.is_empty()) {
@@ -153,7 +156,7 @@ fn fit(
     }
     if let Some(renderer) = told.gpu_renderer {
         let vendor = told.gpu_vendor.unwrap_or_default();
-        let gpu = devices::fitting_gpu(&Gpu { vendor, renderer }, kind, &engine);
+        let gpu = devices::fitting_gpu(&Gpu { vendor, renderer }, kind, &engine, computer);
         match gpu {
             Some(gpu) => {
                 trial.put(EditField::Gpu, |edit| edit.gpu = Some(gpu));

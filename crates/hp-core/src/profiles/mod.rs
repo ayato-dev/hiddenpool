@@ -7,15 +7,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hp_domain::command::fingerprints::{
-    FingerprintOutput, FingerprintRead, FingerprintReadOutput, FingerprintRestore,
-    FingerprintUpdate,
+    DeviceModelsOutput, FingerprintOutput, FingerprintRead, FingerprintReadOutput,
+    FingerprintRestore, FingerprintUpdate, ModelsOfDevice,
 };
 use hp_domain::command::profiles::{
     Changed, DataSize, MAX_CREATED, ProfileClone, ProfileCreate, ProfileList, ProfileListOutput,
     ProfileUpdate, ProfilesOutput, Purged,
 };
 use hp_domain::identity::{
-    Computer, DeviceKind, EditProblem, Geo, Identity, IdentitySeed, ReplaceReason, user_agent,
+    Computer, DeviceKind, EditProblem, Geo, Identity, IdentityEdit, IdentitySeed, ReplaceReason,
+    user_agent,
 };
 use hp_domain::profile::{
     EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup,
@@ -148,16 +149,26 @@ impl ProfilesService {
             Some(version) => version.clone(),
             None => self.recommended(&request.engine)?,
         };
-        let generate = self.generator(self.read_computer().await?);
+        let computer = self.read_computer().await?;
         let (engine, device) = (request.engine.clone(), request.device);
         if !device.fits(&engine) {
             return Err(EditProblem::Device.into());
         }
-        let profiles = self
-            .store
-            .profiles()
-            .create(request, version, move || generate(&engine, device))
-            .await?;
+        let known = hp_fingerprint::models(device, &engine, &computer);
+        let is_known = |code: &String| known.iter().any(|model| model.code == *code);
+        if !request.model.as_ref().is_none_or(is_known) {
+            return Err(EditProblem::Model.into());
+        }
+        let model = IdentityEdit {
+            model: request.model.clone(),
+            ..IdentityEdit::default()
+        };
+        let generate = self.generator(computer.clone());
+        let make = move || {
+            let drawn = generate(&engine, device);
+            hp_fingerprint::edited(&drawn, &model, &computer).unwrap_or(drawn)
+        };
+        let profiles = self.store.profiles().create(request, version, make).await?;
         Ok(ProfilesOutput { profiles })
     }
 
@@ -235,6 +246,20 @@ impl ProfilesService {
             choices: hp_fingerprint::choices(&identity, &computer),
             identity,
             history,
+        })
+    }
+
+    /// The ready devices a profile in this browser can pass for here.
+    pub async fn models(&self, engine: &EngineId) -> Result<DeviceModelsOutput, CoreError> {
+        let computer = self.read_computer().await?;
+        let of = |device| ModelsOfDevice {
+            device,
+            models: hp_fingerprint::models(device, engine, &computer),
+        };
+        let devices = DeviceKind::ALL.into_iter();
+        let devices = devices.filter(|device| device.fits(engine)).map(of);
+        Ok(DeviceModelsOutput {
+            devices: devices.filter(|of| !of.models.is_empty()).collect(),
         })
     }
 

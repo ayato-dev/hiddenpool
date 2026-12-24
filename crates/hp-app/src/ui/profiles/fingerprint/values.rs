@@ -92,7 +92,7 @@ impl Values<'_> {
         current: Option<String>,
         offers: Vec<(Offer, IdentityEdit)>,
     ) -> AnyElement {
-        if is_fixed || offers.is_empty() {
+        if is_fixed || offers.len() < 2 {
             return self.told(name, shown);
         }
         let name = text(name, self.cx);
@@ -162,14 +162,16 @@ impl Values<'_> {
     fn device(&self) -> Vec<AnyElement> {
         let (identity, choices) = (&self.output.identity, &self.output.choices);
         let mut rows = Vec::new();
-        if let Some(device) = &identity.device
-            && !device.model.is_empty()
-        {
+        if let Some(device) = &identity.device {
             let named = choices
                 .models
                 .iter()
                 .find(|model| model.code == device.model);
-            let shown = named.map_or(&device.model, |model| &model.name);
+            // Put together by chance or by hand.
+            let shown = named.map_or_else(
+                || text("own_model", self.cx),
+                |model| model.name.clone().into(),
+            );
             let offers = choices.models.iter().map(|model| {
                 let offer = Offer {
                     value: model.code.clone(),
@@ -181,7 +183,7 @@ impl Values<'_> {
             rows.push(self.list(
                 "fingerprint-model",
                 "model",
-                shown.clone().into(),
+                shown,
                 self.is_fixed(),
                 Some(device.model.clone()),
                 offers.collect(),

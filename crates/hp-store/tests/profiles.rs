@@ -33,6 +33,7 @@ fn request(name: &str, count: u32) -> ProfileCreate {
         engine: EngineId::ALIASMODE,
         engine_version: None,
         device: DeviceKind::This,
+        model: None,
         group_id: None,
         stage_id: None,
         pinned: false,

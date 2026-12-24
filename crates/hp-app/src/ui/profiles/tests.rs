@@ -415,6 +415,23 @@ fn a_new_profile_passes_for_the_device_that_was_pressed(cx: &mut TestAppContext)
     page.click("create");
     assert_eq!(page.lists().profiles[0].device, DeviceKind::Android);
 
+    // A whole phone from the list.
+    let old = page.lists().profiles[0].id;
+    page.press("escape");
+    page.press("secondary-n");
+    page.click("new-model");
+    page.write("SM-S911B");
+    page.press("down");
+    page.press("enter");
+    page.click("create");
+    let made = page.lists().profiles.clone();
+    let made = made.iter().find(|card| card.id != old).unwrap();
+    let shown = page.ask(FingerprintGet {
+        profile_id: made.id,
+    });
+    let device = shown.identity.device.unwrap();
+    assert_eq!(device.model, "SM-S911B");
+
     // What was chosen before stays only where it fits.
     page.press("escape");
     page.press("secondary-n");
@@ -447,10 +464,10 @@ fn the_page_of_the_fingerprint_changes_the_device_and_the_habit(cx: &mut TestApp
     page.click("fingerprint-fresh");
     assert!(card(&mut page).launch.new_fingerprint);
     // Its values will not live to the next start, so there is nothing to change them with.
-    assert!(page.window.debug_bounds("fingerprint-gpu").is_none());
+    assert!(page.window.debug_bounds("fingerprint-model").is_none());
     page.click("fingerprint-fresh");
     assert!(!card(&mut page).launch.new_fingerprint);
-    assert!(page.window.debug_bounds("fingerprint-gpu").is_some());
+    assert!(page.window.debug_bounds("fingerprint-model").is_some());
 
     page.click("fingerprint-return");
     assert!(page.window.debug_bounds("profile-press").is_some());

@@ -41,11 +41,13 @@ pub enum Scene {
     ProfileDetails,
     Fingerprint,
     FingerprintPhone,
+    FingerprintMac,
     FingerprintPaste,
     FingerprintChecked,
     ProfilesOpen,
     ProfilesDense,
     ProfileCreate,
+    ProfileCreateMac,
     ProfilePicture,
     Groups,
     Proxies,
@@ -126,11 +128,13 @@ impl Scene {
             Self::ProfileDetails,
             Self::Fingerprint,
             Self::FingerprintPhone,
+            Self::FingerprintMac,
             Self::FingerprintPaste,
             Self::FingerprintChecked,
             Self::ProfilesOpen,
             Self::ProfilesDense,
             Self::ProfileCreate,
+            Self::ProfileCreateMac,
             Self::ProfilePicture,
             Self::Groups,
             Self::Proxies,
@@ -393,18 +397,11 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         }
         Scene::Fingerprint => show_fingerprint(DeviceKind::This, window, cx),
         Scene::FingerprintPhone => show_fingerprint(DeviceKind::Android, window, cx),
+        Scene::FingerprintMac => show_fingerprint(DeviceKind::Mac, window, cx),
         Scene::FingerprintChecked => show_fingerprint(DeviceKind::Windows, window, cx),
         Scene::FingerprintPaste => super::profiles::pretend_paste(window, cx),
         Scene::ComputerQuestion => {
-            let size = |width, height| ScreenSize { width, height };
-            let changes = vec![
-                ComputerChange::Cores { own: 24, real: 8 },
-                ComputerChange::Screen {
-                    own: size(2560, 1440),
-                    real: size(1920, 1080),
-                },
-            ];
-            ask_about(LaunchProblem::Computer { changes }, window, cx);
+            ask_about(smaller_computer(), window, cx);
         }
         Scene::ProfilesLocked
         | Scene::ProfileLocked
@@ -454,6 +451,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::ProfileMenu => right_click(point(px(560.), px(330.)), window, cx),
         Scene::ProfilesNotFound => super::profiles::show_with("name", "no such", cx),
         Scene::ProfileCreate => press(&["secondary-n"], window, cx),
+        Scene::ProfileCreateMac => press(&NEW_MAC, window, cx),
         Scene::ProfilePicture => super::profiles::pretend_picture(window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
         Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
@@ -503,6 +501,22 @@ fn add_proxy(scene: Scene, window: &mut Window, cx: &mut App) {
         });
     });
 }
+
+/// The profile promises more than this computer has.
+fn smaller_computer() -> LaunchProblem {
+    let size = |width, height| ScreenSize { width, height };
+    let changes = vec![
+        ComputerChange::Cores { own: 24, real: 8 },
+        ComputerChange::Screen {
+            own: size(2560, 1440),
+            real: size(1920, 1080),
+        },
+    ];
+    LaunchProblem::Computer { changes }
+}
+
+/// From the name of the new profile back to its device, and there two to the right.
+const NEW_MAC: [&str; 6] = ["secondary-n", "shift-tab", "tab", "tab", "right", "right"];
 
 fn show_fingerprint(device: DeviceKind, window: &mut Window, cx: &mut App) {
     let device = device.nearest(&EngineId::ALIASMODE);

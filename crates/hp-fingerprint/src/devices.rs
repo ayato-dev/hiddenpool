@@ -122,22 +122,519 @@ const FIREFOX_LINUX: [(&str, &str); 3] = [
     (INTEL, "Intel(R) HD Graphics 400"),
 ];
 
-/// A Mac: the chip, its cores, the memory in gigabytes, the screen in CSS pixels.
-type Mac = (&'static str, u16, u16, (u32, u32));
-const MACS: [Mac; 12] = [
-    ("Apple M1", 8, 8, (1440, 900)),
-    ("Apple M1", 8, 16, (1440, 900)),
-    ("Apple M1 Pro", 10, 16, (1512, 982)),
-    ("Apple M2", 8, 8, (1470, 956)),
-    ("Apple M2", 8, 16, (1470, 956)),
-    ("Apple M2", 8, 16, (1710, 1112)),
-    ("Apple M2 Pro", 12, 16, (1512, 982)),
-    ("Apple M3", 8, 8, (1470, 956)),
-    ("Apple M3", 8, 16, (1512, 982)),
-    ("Apple M3 Pro", 12, 16, (1728, 1117)),
-    ("Apple M4", 10, 16, (1470, 956)),
-    ("Apple M4", 10, 16, (1512, 982)),
+/// A computer people really have. Everything in it belongs together, so a page that puts the
+/// parts side by side finds nothing odd.
+struct Ready {
+    /// What the profile remembers; no site ever sees it.
+    code: &'static str,
+    name: &'static str,
+    /// The maker of the graphics card and the card, or the chip of Apple.
+    card: (&'static str, &'static str),
+    cores: u16,
+    /// What it is sold with, as browsers tell it.
+    memory: &'static [u16],
+    /// In CSS pixels.
+    screen: (u32, u32),
+    density: u16,
+    is_laptop: bool,
+    has_camera: bool,
+    /// The versions of its system, the newest first.
+    versions: &'static [&'static str],
+}
+
+const APPLE: &str = "Apple";
+/// Macs of Intel get no newer system than this, but for the last ones.
+const OLD_MAC: &[&str] = &["15.7", "14.8"];
+
+const fn macbook(
+    code: &'static str,
+    name: &'static str,
+    card: (&'static str, &'static str),
+    cores: u16,
+    memory: &'static [u16],
+    screen: (u32, u32),
+) -> Ready {
+    Ready {
+        code,
+        name,
+        card,
+        cores,
+        memory,
+        screen,
+        density: 20_000,
+        is_laptop: true,
+        has_camera: true,
+        versions: &MAC_VERSIONS,
+    }
+}
+
+/// A page can tell a processor of Apple from the others by how it counts, and no browser can hide
+/// that. So these are for computers that have one.
+const APPLE_MACS: [Ready; 15] = [
+    macbook(
+        "air-13-m1",
+        "MacBook Air 13 (M1, 2020)",
+        (APPLE, "Apple M1"),
+        8,
+        &[8, 16],
+        (1440, 900),
+    ),
+    macbook(
+        "pro-13-m1",
+        "MacBook Pro 13 (M1, 2020)",
+        (APPLE, "Apple M1"),
+        8,
+        &[8, 16],
+        (1440, 900),
+    ),
+    macbook(
+        "pro-14-m1-pro",
+        "MacBook Pro 14 (M1 Pro, 2021)",
+        (APPLE, "Apple M1 Pro"),
+        10,
+        &[16, 32],
+        (1512, 982),
+    ),
+    macbook(
+        "air-13-m2",
+        "MacBook Air 13 (M2, 2022)",
+        (APPLE, "Apple M2"),
+        8,
+        &[8, 16],
+        (1470, 956),
+    ),
+    macbook(
+        "air-15-m2",
+        "MacBook Air 15 (M2, 2023)",
+        (APPLE, "Apple M2"),
+        8,
+        &[8, 16],
+        (1710, 1112),
+    ),
+    macbook(
+        "pro-14-m2-pro",
+        "MacBook Pro 14 (M2 Pro, 2023)",
+        (APPLE, "Apple M2 Pro"),
+        12,
+        &[16, 32],
+        (1512, 982),
+    ),
+    macbook(
+        "air-13-m3",
+        "MacBook Air 13 (M3, 2024)",
+        (APPLE, "Apple M3"),
+        8,
+        &[8, 16],
+        (1470, 956),
+    ),
+    macbook(
+        "pro-14-m3",
+        "MacBook Pro 14 (M3, 2023)",
+        (APPLE, "Apple M3"),
+        8,
+        &[8, 16],
+        (1512, 982),
+    ),
+    macbook(
+        "pro-14-m3-pro",
+        "MacBook Pro 14 (M3 Pro, 2023)",
+        (APPLE, "Apple M3 Pro"),
+        11,
+        &[16, 32],
+        (1512, 982),
+    ),
+    macbook(
+        "pro-16-m3-pro",
+        "MacBook Pro 16 (M3 Pro, 2023)",
+        (APPLE, "Apple M3 Pro"),
+        12,
+        &[16, 32],
+        (1728, 1117),
+    ),
+    macbook(
+        "air-13-m4",
+        "MacBook Air 13 (M4, 2025)",
+        (APPLE, "Apple M4"),
+        10,
+        &[16],
+        (1470, 956),
+    ),
+    macbook(
+        "pro-14-m4",
+        "MacBook Pro 14 (M4, 2024)",
+        (APPLE, "Apple M4"),
+        10,
+        &[16],
+        (1512, 982),
+    ),
+    macbook(
+        "pro-14-m4-pro",
+        "MacBook Pro 14 (M4 Pro, 2024)",
+        (APPLE, "Apple M4 Pro"),
+        12,
+        &[16],
+        (1512, 982),
+    ),
+    Ready {
+        is_laptop: false,
+        ..macbook(
+            "imac-24-m3",
+            "iMac 24 (M3, 2023)",
+            (APPLE, "Apple M3"),
+            8,
+            &[8, 16],
+            (2240, 1260),
+        )
+    },
+    Ready {
+        is_laptop: false,
+        has_camera: false,
+        density: 10_000,
+        ..macbook(
+            "mini-m2",
+            "Mac mini (M2, 2023)",
+            (APPLE, "Apple M2"),
+            8,
+            &[8, 16],
+            (1920, 1080),
+        )
+    },
 ];
+
+/// The Macs a computer with a processor of Intel or AMD can pass for.
+const INTEL_MACS: [Ready; 9] = [
+    macbook(
+        "pro-16-2019",
+        "MacBook Pro 16 (Intel i7, 2019)",
+        (AMD, "AMD Radeon Pro 5300M"),
+        12,
+        &[16, 32],
+        (1792, 1120),
+    ),
+    macbook(
+        "pro-16-2019-i9",
+        "MacBook Pro 16 (Intel i9, 2019)",
+        (AMD, "AMD Radeon Pro 5500M"),
+        16,
+        &[16, 32],
+        (1792, 1120),
+    ),
+    macbook(
+        "pro-13-2020",
+        "MacBook Pro 13 (Intel i5, 2020)",
+        (INTEL, "Intel(R) Iris(TM) Plus Graphics"),
+        8,
+        &[16, 32],
+        (1440, 900),
+    ),
+    Ready {
+        versions: OLD_MAC,
+        ..macbook(
+            "pro-15-2019",
+            "MacBook Pro 15 (Intel i7, 2019)",
+            (AMD, "AMD Radeon Pro 555X"),
+            12,
+            &[16],
+            (1680, 1050),
+        )
+    },
+    Ready {
+        versions: OLD_MAC,
+        ..macbook(
+            "air-13-2020",
+            "MacBook Air 13 (Intel i5, 2020)",
+            (INTEL, "Intel(R) Iris(TM) Plus Graphics"),
+            8,
+            &[8, 16],
+            (1440, 900),
+        )
+    },
+    Ready {
+        versions: OLD_MAC,
+        ..macbook(
+            "air-13-2020-i3",
+            "MacBook Air 13 (Intel i3, 2020)",
+            (INTEL, "Intel(R) Iris(TM) Plus Graphics"),
+            4,
+            &[8],
+            (1440, 900),
+        )
+    },
+    Ready {
+        is_laptop: false,
+        ..macbook(
+            "imac-27-2020",
+            "iMac 27 (Intel i7, 2020)",
+            (AMD, "AMD Radeon Pro 5500 XT"),
+            16,
+            &[8, 16, 32],
+            (2560, 1440),
+        )
+    },
+    Ready {
+        is_laptop: false,
+        versions: OLD_MAC,
+        ..macbook(
+            "imac-27-2019",
+            "iMac 27 (Intel i5, 2019)",
+            (AMD, "AMD Radeon Pro 575X"),
+            6,
+            &[8, 16],
+            (2560, 1440),
+        )
+    },
+    Ready {
+        is_laptop: false,
+        has_camera: false,
+        density: 10_000,
+        versions: OLD_MAC,
+        ..macbook(
+            "mini-2018",
+            "Mac mini (Intel i5, 2018)",
+            (INTEL, "Intel(R) UHD Graphics 630"),
+            6,
+            &[8, 16],
+            (1920, 1080),
+        )
+    },
+];
+
+/// Of an ordinary laptop: 1920 by 1080 at 125 %.
+const fn notebook(
+    code: &'static str,
+    name: &'static str,
+    card: &'static str,
+    cores: u16,
+    memory: &'static [u16],
+) -> Ready {
+    Ready {
+        code,
+        name,
+        card: ("", card),
+        cores,
+        memory,
+        screen: (1536, 864),
+        density: 12_500,
+        is_laptop: true,
+        has_camera: true,
+        versions: &WINDOWS_VERSIONS,
+    }
+}
+
+const fn tower(
+    code: &'static str,
+    name: &'static str,
+    card: &'static str,
+    cores: u16,
+    memory: &'static [u16],
+    screen: (u32, u32),
+) -> Ready {
+    Ready {
+        screen,
+        density: 10_000,
+        is_laptop: false,
+        has_camera: false,
+        ..notebook(code, name, card, cores, memory)
+    }
+}
+
+const FULL_HD: (u32, u32) = (1920, 1080);
+const PCS: [Ready; 16] = [
+    notebook(
+        "tuf-f15",
+        "ASUS TUF Gaming F15 (RTX 3050)",
+        "NVIDIA GeForce RTX 3050 Laptop GPU",
+        12,
+        &[8, 16],
+    ),
+    notebook(
+        "nitro-5",
+        "Acer Nitro 5 (RTX 3060)",
+        "NVIDIA GeForce RTX 3060 Laptop GPU",
+        12,
+        &[16],
+    ),
+    notebook(
+        "victus-16",
+        "HP Victus 16 (RTX 4060)",
+        "NVIDIA GeForce RTX 4060 Laptop GPU",
+        16,
+        &[16, 32],
+    ),
+    notebook(
+        "thinkpad-t14",
+        "Lenovo ThinkPad T14 (Iris Xe)",
+        "Intel(R) Iris(R) Xe Graphics",
+        8,
+        &[8, 16],
+    ),
+    notebook(
+        "pavilion-15",
+        "HP Pavilion 15 (Iris Xe)",
+        "Intel(R) Iris(R) Xe Graphics",
+        12,
+        &[8, 16],
+    ),
+    notebook(
+        "ideapad-5",
+        "Lenovo IdeaPad 5 (Radeon)",
+        "AMD Radeon(TM) Graphics",
+        12,
+        &[8, 16],
+    ),
+    notebook(
+        "aspire-5",
+        "Acer Aspire 5 (UHD 620)",
+        "Intel(R) UHD Graphics 620",
+        8,
+        &[8],
+    ),
+    notebook(
+        "latitude-5480",
+        "Dell Latitude 5480 (HD 620)",
+        "Intel(R) HD Graphics 620",
+        4,
+        &[8],
+    ),
+    tower(
+        "pc-4070",
+        "PC, GeForce RTX 4070",
+        "NVIDIA GeForce RTX 4070",
+        20,
+        &[32],
+        (2560, 1440),
+    ),
+    tower(
+        "pc-4060",
+        "PC, GeForce RTX 4060",
+        "NVIDIA GeForce RTX 4060",
+        16,
+        &[16, 32],
+        FULL_HD,
+    ),
+    tower(
+        "pc-3060",
+        "PC, GeForce RTX 3060",
+        "NVIDIA GeForce RTX 3060",
+        12,
+        &[16, 32],
+        FULL_HD,
+    ),
+    tower(
+        "pc-1660",
+        "PC, GeForce GTX 1660 SUPER",
+        "NVIDIA GeForce GTX 1660 SUPER",
+        12,
+        &[16],
+        FULL_HD,
+    ),
+    tower(
+        "pc-1050",
+        "PC, GeForce GTX 1050 Ti",
+        "NVIDIA GeForce GTX 1050 Ti",
+        4,
+        &[8, 16],
+        FULL_HD,
+    ),
+    tower(
+        "pc-7800",
+        "PC, Radeon RX 7800 XT",
+        "AMD Radeon RX 7800 XT",
+        16,
+        &[32],
+        (2560, 1440),
+    ),
+    tower(
+        "pc-6600",
+        "PC, Radeon RX 6600",
+        "AMD Radeon RX 6600",
+        12,
+        &[16],
+        FULL_HD,
+    ),
+    tower(
+        "pc-office",
+        "PC, Intel UHD 630",
+        "Intel(R) UHD Graphics 630",
+        6,
+        &[8, 16],
+        FULL_HD,
+    ),
+];
+
+/// All computers of the `kind`. Of Macs only those with a processor like the one here.
+fn all_ready(kind: DeviceKind, computer: &Computer) -> &'static [Ready] {
+    match kind {
+        DeviceKind::This | DeviceKind::Android => &[],
+        DeviceKind::Mac if computer.os.family == OsFamily::Macos => &APPLE_MACS,
+        DeviceKind::Mac => &INTEL_MACS,
+        DeviceKind::Windows | DeviceKind::Linux => &PCS,
+    }
+}
+
+/// Those this computer can pass for.
+fn fitting_ready(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<&'static Ready> {
+    let is_chrome = *engine == EngineId::ALIASMODE;
+    let screens = screens(kind, engine, computer);
+    let real_memory = computer.memory_gb.unwrap_or(16);
+    let fits = |ready: &&Ready| {
+        // In Firefox any of them may stand beside another monitor.
+        let has_screen = !is_chrome || screens.contains(&size(ready.screen));
+        let has_memory = !is_chrome
+            || fitting_memory(kind, real_memory).any(|size| ready.memory.contains(&size));
+        ready.cores <= computer.cores
+            && has_screen
+            && has_memory
+            && ready_gpu(ready, kind, engine, computer).is_some()
+    };
+    all_ready(kind, computer).iter().filter(fits).collect()
+}
+
+fn known_ready(kind: DeviceKind, code: &str, computer: &Computer) -> Option<&'static Ready> {
+    let mut all = all_ready(kind, computer).iter();
+    all.find(|ready| ready.code == code)
+}
+
+/// `None`: this browser knows no such card on such a device.
+fn ready_gpu(
+    ready: &Ready,
+    kind: DeviceKind,
+    engine: &EngineId,
+    computer: &Computer,
+) -> Option<Gpu> {
+    let is_chrome = *engine == EngineId::ALIASMODE;
+    if kind == DeviceKind::Mac {
+        return Some(mac_gpu(ready.card, is_chrome));
+    }
+    let card = CARDS.iter().find(|card| card.name == ready.card.1)?;
+    if kind == DeviceKind::Linux && is_chrome {
+        return linux_cards()
+            .any(|known| known.name == card.name)
+            .then(|| linux_gpu(card));
+    }
+    fitting_gpu(&windows_gpu(card), kind, engine, computer)
+}
+
+/// Whether the profile is still the computer its model says, after a change by hand.
+pub fn is_ready(
+    device: &Device,
+    cores: Option<u16>,
+    engine: &EngineId,
+    computer: &Computer,
+) -> bool {
+    known_ready(device.kind, &device.model, computer).is_some_and(|ready| {
+        let gpu = ready_gpu(ready, device.kind, engine, computer);
+        gpu.as_ref() == Some(&device.gpu)
+            && cores == Some(ready.cores.min(computer.cores))
+            && (*engine != EngineId::ALIASMODE || device.density == ready.density)
+    })
+}
+
+/// The cores of the processor in this model; `None`: any will do.
+pub fn cores_of_model(kind: DeviceKind, code: &str, computer: &Computer) -> Option<u16> {
+    let ready = known_ready(kind, code, computer)?;
+    Some(ready.cores.min(computer.cores))
+}
 
 /// In CSS pixels; larger ones stand on desks.
 const LAPTOP_SCREENS: [(u32, u32); 5] = [
@@ -343,17 +840,22 @@ fn linux_gpu(card: &Card) -> Gpu {
     }
 }
 
-fn mac_gpu(chip: &str, is_chrome: bool) -> Gpu {
+fn mac_gpu((maker, card): (&str, &str), is_chrome: bool) -> Gpu {
     if is_chrome {
         return Gpu {
-            vendor: "Google Inc. (Apple)".into(),
-            renderer: format!("ANGLE (Apple, ANGLE Metal Renderer: {chip}, Unspecified Version)"),
+            vendor: format!("Google Inc. ({maker})"),
+            renderer: format!("ANGLE ({maker}, ANGLE Metal Renderer: {card}, Unspecified Version)"),
         };
     }
-    // Firefox calls every chip of Apple by the first.
+    // Firefox tells only a class of cards, and calls every chip of Apple by the first.
+    let (vendor, renderer) = match maker {
+        AMD => ("ATI Technologies Inc.", "Radeon R9 200 Series, or similar"),
+        INTEL => ("Intel Inc.", "Intel(R) HD Graphics 400, or similar"),
+        _ => ("Apple", "Apple M1, or similar"),
+    };
     Gpu {
-        vendor: "Apple".into(),
-        renderer: "Apple M1, or similar".into(),
+        vendor: vendor.into(),
+        renderer: renderer.into(),
     }
 }
 
@@ -365,7 +867,7 @@ fn phone_gpu(phone: &Phone) -> Gpu {
 }
 
 /// The graphics cards such a device may have, without repetitions.
-pub fn gpus(kind: DeviceKind, engine: &EngineId) -> Vec<Gpu> {
+pub fn gpus(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<Gpu> {
     let is_chrome = *engine == EngineId::ALIASMODE;
     let mut gpus: Vec<Gpu> = match kind {
         DeviceKind::This => Vec::new(),
@@ -385,7 +887,10 @@ pub fn gpus(kind: DeviceKind, engine: &EngineId) -> Vec<Gpu> {
             };
             FIREFOX_LINUX.iter().map(gpu).collect()
         }
-        DeviceKind::Mac => MACS.iter().map(|mac| mac_gpu(mac.0, is_chrome)).collect(),
+        DeviceKind::Mac => all_ready(kind, computer)
+            .iter()
+            .map(|mac| mac_gpu(mac.card, is_chrome))
+            .collect(),
         DeviceKind::Android => PHONES.iter().map(phone_gpu).collect(),
     };
     let mut names = BTreeSet::new();
@@ -395,7 +900,12 @@ pub fn gpus(kind: DeviceKind, engine: &EngineId) -> Vec<Gpu> {
 
 /// A graphics card some other program tells of, in the words of this browser. `None`: this
 /// device cannot have it.
-pub fn fitting_gpu(gpu: &Gpu, kind: DeviceKind, engine: &EngineId) -> Option<Gpu> {
+pub fn fitting_gpu(
+    gpu: &Gpu,
+    kind: DeviceKind,
+    engine: &EngineId,
+    computer: &Computer,
+) -> Option<Gpu> {
     let has = |words: &[&str]| words.iter().any(|word| gpu.renderer.contains(word));
     let is_phones = has(&["Adreno", "Mali", "Xclipse", "PowerVR"]);
     let is_class = has(&["or similar"]);
@@ -404,35 +914,44 @@ pub fn fitting_gpu(gpu: &Gpu, kind: DeviceKind, engine: &EngineId) -> Option<Gpu
         let class = [("Apple", "Apple"), ("NVIDIA", "NVIDIA"), ("Intel", "Intel")];
         let class = class.iter().find(|(word, _)| has(&[word]));
         let class = class.map_or("Radeon", |(_, class)| class);
-        let known = gpus(kind, engine);
+        let known = gpus(kind, engine, computer);
         return known.into_iter().find(|gpu| gpu.renderer.contains(class));
     }
     let fits = match kind {
         DeviceKind::This => false,
         DeviceKind::Windows => has(&["Direct3D11"]),
-        DeviceKind::Mac => has(&["Apple"]),
+        // The processor shows whether a chip of Apple can be there.
+        DeviceKind::Mac => {
+            has(&["Metal"]) && has(&["(Apple,"]) == (computer.os.family == OsFamily::Macos)
+        }
         DeviceKind::Linux => has(&["Vulkan", "OpenGL"]) && !is_phones,
         DeviceKind::Android => is_phones,
     };
     (fits && !is_class && gpu.is_sane()).then(|| gpu.clone())
 }
 
-pub fn models(kind: DeviceKind) -> Vec<Model> {
-    let phones = PHONES.iter().filter(|_| kind == DeviceKind::Android);
-    phones
-        .map(|phone| Model {
-            code: phone.code.into(),
-            name: phone.name.into(),
-        })
-        .collect()
+/// The models a device of the `kind` can be on this computer.
+pub fn models(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<Model> {
+    let model = |code: &str, name: &str| Model {
+        code: code.into(),
+        name: name.into(),
+    };
+    if kind == DeviceKind::Android {
+        let phones = PHONES.iter();
+        return phones.map(|phone| model(phone.code, phone.name)).collect();
+    }
+    let ready = fitting_ready(kind, engine, computer).into_iter();
+    ready.map(|ready| model(ready.code, ready.name)).collect()
 }
 
 /// The versions of the system, the newest first. `model`: of this phone.
-pub fn systems(kind: DeviceKind, model: &str) -> Vec<String> {
+pub fn systems(kind: DeviceKind, model: &str, computer: &Computer) -> Vec<String> {
     let versions: &[&str] = match kind {
+        DeviceKind::Mac => {
+            known_ready(kind, model, computer).map_or(&MAC_VERSIONS, |ready| ready.versions)
+        }
         DeviceKind::This | DeviceKind::Linux => &[],
         DeviceKind::Windows => &WINDOWS_VERSIONS,
-        DeviceKind::Mac => &MAC_VERSIONS,
         DeviceKind::Android => PHONES
             .iter()
             .find(|phone| phone.code == model)
@@ -477,7 +996,8 @@ fn all_screens(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<
     let mut screens: Vec<ScreenSize> = if kind == DeviceKind::Android {
         PHONES.iter().map(|phone| size(phone.screen)).collect()
     } else if is_macbook {
-        MACS.iter().map(|mac| size(mac.3)).collect()
+        let macs = all_ready(DeviceKind::Mac, computer).iter();
+        macs.map(|mac| size(mac.screen)).collect()
     } else {
         SCREENS.into_iter().map(size).collect()
     };
@@ -511,6 +1031,97 @@ pub fn phone(code: &str, version: Option<&str>, battery: Option<u8>) -> Option<D
     })
 }
 
+/// Nobody works long with an empty battery, and few pull the plug at a full one.
+fn charge(draw: &mut Draw) -> Option<u8> {
+    u8::try_from(35 + draw.below(63)).ok()
+}
+
+/// The screens to draw from, and how dense the real one is.
+fn drawable(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> (Vec<ScreenSize>, u16) {
+    let mut screens = screens(kind, engine, computer);
+    if screens.is_empty() {
+        // The monitor is smaller than any of them.
+        screens = all_screens(kind, engine, computer);
+        screens.truncate(1);
+    }
+    let percent = computer
+        .monitor
+        .map_or(100, |monitor| monitor.scale_percent);
+    (screens, u16::try_from(percent * 100).unwrap_or(10_000))
+}
+
+/// The computer of the `kind` that is called `code`.
+pub fn model(
+    kind: DeviceKind,
+    code: &str,
+    engine: &EngineId,
+    computer: &Computer,
+    draw: &mut Draw,
+) -> Option<Drawn> {
+    let ready = known_ready(kind, code, computer)?;
+    whole(ready, kind, engine, computer, draw)
+}
+
+/// A ready computer with everything about it.
+fn whole(
+    ready: &Ready,
+    kind: DeviceKind,
+    engine: &EngineId,
+    computer: &Computer,
+    draw: &mut Draw,
+) -> Option<Drawn> {
+    let is_chrome = *engine == EngineId::ALIASMODE;
+    let (screens, real_density) = drawable(kind, engine, computer);
+    let versions = systems(kind, ready.code, computer);
+    let version = versions.get(draw.below(versions.len())).cloned();
+    let version = version.unwrap_or_default();
+    let real_memory = computer.memory_gb.unwrap_or(16);
+    let can_tell: Vec<u16> = fitting_memory(kind, real_memory).collect();
+    let sold = ready.memory.iter().filter(|size| can_tell.contains(size));
+    let sold: Vec<u16> = sold.copied().collect();
+    // An old computer has less than any of them.
+    let memory = sold
+        .get(draw.below(sold.len()))
+        .or(can_tell.last())
+        .copied();
+    let own = size(ready.screen);
+    let (screen, density) = if is_chrome {
+        let screen = screens.contains(&own).then_some(own);
+        (screen.or(screens.last().copied())?, ready.density)
+    } else {
+        // Firefox shows how dense the real screen is, so this one is a monitor beside it.
+        let large = screens.iter().filter(|screen| screen.width >= 1600);
+        let large: Vec<&ScreenSize> = large.collect();
+        let screen = large.get(draw.below(large.len())).copied();
+        (*screen.or(screens.last())?, real_density)
+    };
+    let inputs = if ready.has_camera {
+        (1, 1)
+    } else {
+        // Whoever has a camera on the desk has a microphone in it.
+        [(0, 0), (0, 1), (1, 1)][draw.below(3)]
+    };
+    Some(Drawn {
+        fonts: fonts::device_fonts(kind, &version, engine, computer),
+        device: Device {
+            kind,
+            model: ready.code.into(),
+            gpu: ready_gpu(ready, kind, engine, computer)?,
+            density,
+            battery: ready.is_laptop.then(|| charge(draw)).flatten(),
+            cameras: inputs.0,
+            microphones: inputs.1,
+        },
+        os: Os {
+            family: kind.family()?,
+            version,
+        },
+        screen,
+        cores: ready.cores,
+        memory: memory.unwrap_or(4),
+    })
+}
+
 /// Draws a device of the `kind`. `None`: this computer needs no drawing.
 pub fn draw(
     kind: DeviceKind,
@@ -518,10 +1129,6 @@ pub fn draw(
     computer: &Computer,
     draw: &mut Draw,
 ) -> Option<Drawn> {
-    /// Nobody works long with an empty battery, and few pull the plug at a full one.
-    fn charge(draw: &mut Draw) -> Option<u8> {
-        u8::try_from(35 + draw.below(63)).ok()
-    }
     let family = kind.family()?;
     if kind == DeviceKind::Android {
         let phone_ix = draw.below(PHONES.len());
@@ -529,45 +1136,19 @@ pub fn draw(
         let version = one.versions.get(draw.below(one.versions.len()));
         return phone(one.code, version.copied(), charge(draw));
     }
-    let is_chrome = *engine == EngineId::ALIASMODE;
-    let mut screens = screens(kind, engine, computer);
-    if screens.is_empty() {
-        // The monitor is smaller than any of them.
-        screens = all_screens(kind, engine, computer);
-        screens.truncate(1);
+    if kind == DeviceKind::Mac {
+        let fitting = fitting_ready(kind, engine, computer);
+        let mac = fitting.get(draw.below(fitting.len())).copied();
+        let smallest = || all_ready(kind, computer).iter().min_by_key(|mac| mac.cores);
+        return whole(mac.or_else(smallest)?, kind, engine, computer, draw);
     }
-    let real_density = computer
-        .monitor
-        .map_or(100, |monitor| monitor.scale_percent)
-        * 100;
-    let real_density = u16::try_from(real_density).unwrap_or(10_000);
-    let systems = systems(kind, "");
+    let is_chrome = *engine == EngineId::ALIASMODE;
+    let (screens, real_density) = drawable(kind, engine, computer);
+    let systems = systems(kind, "", computer);
     let version = systems.get(draw.below(systems.len())).cloned();
     // Nobody knows it: what most computers have.
     let real_memory = computer.memory_gb.unwrap_or(16);
-    let (gpu, cores, memory, screen, density, is_laptop) = if kind == DeviceKind::Mac {
-        // A chip, its cores and its screen belong together.
-        let memory: Vec<u16> = fitting_memory(kind, real_memory).collect();
-        let fitting = |mac: &&Mac| {
-            let has_screen = !is_chrome || screens.contains(&size(mac.3));
-            mac.1 <= computer.cores && memory.contains(&mac.2) && has_screen
-        };
-        let fitting: Vec<&Mac> = MACS.iter().filter(fitting).collect();
-        let mac = fitting.get(draw.below(fitting.len()));
-        let mac = mac.copied().or(MACS.first())?;
-        let gpu = mac_gpu(mac.0, is_chrome);
-        // None of them has as little as an old computer.
-        let memory = memory.last().map(|most| mac.2.min(*most));
-        if is_chrome {
-            (gpu, mac.1, memory, size(mac.3), 20_000, true)
-        } else {
-            let large = screens.iter().filter(|screen| screen.width >= 1600);
-            let large: Vec<&ScreenSize> = large.collect();
-            let screen = large.get(draw.below(large.len())).copied();
-            let screen = *screen.or(screens.last())?;
-            (gpu, mac.1, memory, screen, real_density, false)
-        }
-    } else {
+    let (gpu, cores, memory, screen, density, is_laptop) = {
         let cards: Vec<&Card> = match kind {
             DeviceKind::Linux if is_chrome => linux_cards().collect(),
             _ => CARDS.iter().collect(),
@@ -582,7 +1163,7 @@ pub fn draw(
         } else {
             windows_gpu(card)
         };
-        let gpu = fitting_gpu(&gpu, kind, engine)?;
+        let gpu = fitting_gpu(&gpu, kind, engine, computer)?;
         let likely = |screen: &&ScreenSize| {
             if card.is_laptop {
                 LAPTOP_SCREENS.contains(&(screen.width, screen.height))
@@ -668,6 +1249,30 @@ mod tests {
                 .iter()
                 .any(|cores| (card.cores.0..=card.cores.1).contains(cores));
             assert!(some, "{}", card.name);
+        }
+    }
+
+    #[test]
+    fn a_ready_computer_is_one_people_have() {
+        let all: Vec<&Ready> = APPLE_MACS.iter().chain(&INTEL_MACS).chain(&PCS).collect();
+        let codes: BTreeSet<&str> = all.iter().map(|ready| ready.code).collect();
+        assert_eq!(codes.len(), all.len());
+        for ready in &PCS {
+            let card = CARDS.iter().find(|card| card.name == ready.card.1);
+            let card = card.unwrap();
+            assert_eq!(card.is_laptop, ready.is_laptop, "{}", ready.name);
+            assert!(
+                (card.cores.0..=card.cores.1).contains(&ready.cores),
+                "{}",
+                ready.name
+            );
+            assert!(SCREENS.contains(&ready.screen), "{}", ready.name);
+        }
+        for mac in &APPLE_MACS {
+            assert_eq!(mac.card.0, APPLE);
+        }
+        for mac in &INTEL_MACS {
+            assert_ne!(mac.card.0, APPLE);
         }
     }
 

@@ -355,10 +355,70 @@ fn a_device_is_whole_and_the_browser_can_show_it() {
                         .any(|gpu| gpu.name() == device.gpu.name())
                 );
                 assert!(cores_of(&identity).is_some_and(|cores| cores <= 16));
-                assert_eq!(kind == DeviceKind::Android, !device.model.is_empty());
+                let has_model = matches!(kind, DeviceKind::Android | DeviceKind::Mac);
+                assert_eq!(has_model, !device.model.is_empty());
             }
         }
     }
+}
+
+/// A page tells the processors of Apple from all others by how they count.
+#[test]
+fn a_mac_has_the_processor_of_this_computer() {
+    for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+        for (computer, is_apple) in [(computer(), false), (mac(), true)] {
+            for number in 0..20 {
+                let identity = generate(&engine, DeviceKind::Mac, &computer, seed(number), 0);
+                let device = identity.device.as_ref().unwrap();
+                let has_chip = device.gpu.renderer.contains("Apple");
+                assert_eq!(has_chip, is_apple, "{}", device.gpu.renderer);
+                let offered = choices(&identity, &computer);
+                assert_eq!(offered.cores, [cores_of(&identity).unwrap()]);
+                assert_eq!(offered.gpus, std::slice::from_ref(&device.gpu));
+                assert!(offered.systems.contains(&identity.os.version));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_model_brings_everything_with_it() {
+    let edit = |edit: &str| serde_json::from_str::<IdentityEdit>(edit).unwrap();
+    let this = drawn(&EngineId::ALIASMODE, DeviceKind::This, 3);
+    for kind in [DeviceKind::Windows, DeviceKind::Mac, DeviceKind::Linux] {
+        let other = edited(
+            &this,
+            &IdentityEdit {
+                device: Some(kind),
+                ..IdentityEdit::default()
+            },
+            &computer(),
+        );
+        let other = other.unwrap();
+        let models = choices(&other, &computer()).models;
+        assert!(models.len() > 3, "{kind:?}");
+        for model in models {
+            let change = IdentityEdit {
+                model: Some(model.code.clone()),
+                ..IdentityEdit::default()
+            };
+            let chosen = edited(&other, &change, &computer()).unwrap();
+            let device = chosen.device.as_ref().unwrap();
+            assert_eq!((&device.model, device.kind), (&model.code, kind));
+            assert_eq!(outgrown(&chosen, &computer()), [], "{}", model.name);
+        }
+    }
+    let change = edit(r#"{ "device": "windows", "model": "tuf-f15" }"#);
+    let laptop = edited(&this, &change, &computer()).unwrap();
+    assert_eq!(cores_of(&laptop), Some(12));
+    let device = laptop.device.as_ref().unwrap();
+    assert!(device.gpu.name().contains("RTX 3050 Laptop"));
+    assert!(device.battery.is_some());
+    // With another processor it is not that laptop any more, with another charge it is.
+    let charged = edited(&laptop, &edit(r#"{ "battery": 40 }"#), &computer()).unwrap();
+    assert_eq!(charged.device.unwrap().model, "tuf-f15");
+    let faster = edited(&laptop, &edit(r#"{ "cores": 16 }"#), &computer()).unwrap();
+    assert_eq!(faster.device.unwrap().model, "");
 }
 
 #[test]

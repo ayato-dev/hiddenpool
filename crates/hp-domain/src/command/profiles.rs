@@ -79,6 +79,9 @@ pub struct ProfileCreate {
     /// a phone with `android` (only `aliasmode`).
     #[serde(default)]
     pub device: DeviceKind,
+    /// The code of a ready device from `device_models`. Without it one is drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub group_id: Option<GroupId>,
     /// Missing: the first stage of the list; `null`: no stage.

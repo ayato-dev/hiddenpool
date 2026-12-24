@@ -9,6 +9,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Window, div, px,
 };
+use hp_domain::command::fingerprints::{DeviceModels, DeviceModelsOutput};
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
 use hp_domain::command::seals::ProfileSeal;
 use hp_domain::extension::Chosen;
@@ -33,6 +34,7 @@ use super::store::ProfilesStore;
 use super::{
     device, engine_logo, engine_name, entries, explain_text, figure, label_color, password, picture,
 };
+use crate::ui::choose::{self, Offer};
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, card, i18n, window};
@@ -69,6 +71,10 @@ pub struct Create {
     stage: Wanted,
     engine: EngineId,
     device: DeviceKind,
+    /// The code of a ready device; `None`: one is drawn.
+    model: Option<String>,
+    /// The ready devices for the browser.
+    models: DeviceModelsOutput,
     /// Every start shows another device.
     is_fresh: bool,
     picture: Option<ChosenPicture>,
@@ -107,7 +113,7 @@ impl Create {
                 })
             })
             .collect();
-        Self {
+        let mut this = Self {
             close,
             store: Ui::global(cx).profiles.clone(),
             name,
@@ -118,6 +124,8 @@ impl Create {
             stage: Wanted::First,
             engine: EngineId::ALIASMODE,
             device: DeviceKind::This,
+            model: None,
+            models: DeviceModelsOutput::default(),
             is_fresh: false,
             picture: None,
             kind: ProfileKind::Persistent,
@@ -128,7 +136,30 @@ impl Create {
             problem: None,
             busy: false,
             _subscriptions: subscriptions,
-        }
+        };
+        this.read_models(cx);
+        this
+    }
+
+    fn read_models(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let answer = Ui::global(cx).core.call(DeviceModels {
+            engine: engine.clone(),
+        });
+        cx.spawn(async move |this, cx| {
+            // Without the list one is drawn.
+            let Ok(models) = answer.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                // The person may have changed their mind about the browser meanwhile.
+                if this.engine == engine {
+                    this.models = models;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Call when the window is shown. `group` is the open tab.
@@ -189,6 +220,7 @@ impl Create {
             engine: self.engine.clone(),
             engine_version: None,
             device: self.device,
+            model: self.model.clone(),
             group_id: self.group.filter(|id| lists.group(*id).is_some()),
             stage_id: match self.stage {
                 Wanted::Chosen(Some(id)) if lists.stage(id).is_some() => Some(Some(id)),
@@ -381,6 +413,8 @@ impl Create {
                 this.update(cx, |this, cx| {
                     this.engine = engine.clone();
                     this.device = this.device.nearest(&engine);
+                    this.model = None;
+                    this.read_models(cx);
                     cx.notify();
                 });
             })
@@ -395,6 +429,7 @@ impl Create {
         let choose = move |kind, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.device = kind;
+                this.model = None;
                 cx.notify();
             });
         };
@@ -408,6 +443,51 @@ impl Create {
             .pb(px(8.))
             .child(div().flex().child(tiles))
             .child(about.text_role(TextRole::Small))
+            .children(self.model_field(cx))
+    }
+
+    /// Which laptop, desktop, Mac or phone it is, or whichever comes.
+    fn model_field(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let known = self.models.devices.iter();
+        let known = known.clone().find(|of| of.device == self.device)?;
+        let any = i18n::text("profiles.any_model", cx);
+        let chosen = self.model.as_ref().and_then(|code| {
+            let model = known.models.iter().find(|model| model.code == *code)?;
+            Some(SharedString::from(model.name.clone()))
+        });
+        let name = i18n::text("profiles.fingerprint.model", cx);
+        let offers = known.models.iter().map(|model| Offer {
+            value: model.code.clone(),
+            label: model.name.clone().into(),
+            sign: None,
+        });
+        let whichever = Offer {
+            value: String::new(),
+            label: any.clone(),
+            sign: None,
+        };
+        let offers: Vec<Offer> = std::iter::once(whichever).chain(offers).collect();
+        let (this, title) = (cx.entity(), name.clone());
+        let current = self.model.clone().unwrap_or_default();
+        let press = move |window: &mut Window, cx: &mut gpui_kit::App| {
+            let this = this.clone();
+            let choose = move |code: String, _: &mut Window, cx: &mut gpui_kit::App| {
+                this.update(cx, |this, cx| {
+                    this.model = Some(code).filter(|code| !code.is_empty());
+                    cx.notify();
+                });
+            };
+            choose::open(
+                title.clone(),
+                offers.clone(),
+                Some(current.clone()),
+                choose,
+                window,
+                cx,
+            );
+        };
+        let field = FieldButton::new("new-model", chosen.unwrap_or(any), press);
+        Some(FormRow::new(name).child(field))
     }
 
     /// Whether the fingerprint stays or is another one at every start.

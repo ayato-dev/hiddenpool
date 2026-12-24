@@ -22,6 +22,7 @@ use hp_domain::identity::{
 };
 use hp_domain::profile::EngineId;
 
+pub use devices::models;
 pub use draw::Draw;
 pub use edit::{choices, edited, grown_into, outgrown};
 pub use fonts::stock_fonts;

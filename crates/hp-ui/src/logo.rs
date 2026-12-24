@@ -34,6 +34,7 @@ macro_rules! logos {
 
 logos! {
     Android = "android.svg";
+    Antigravity = "antigravity.png";
     Apple = "apple.svg";
     Chrome = "chrome.svg";
     Claude = "claude.svg";
@@ -41,7 +42,7 @@ logos! {
     Firefox = "firefox.svg";
     Linux = "linux.svg";
     OpenAi = "openai.svg";
-    VsCode = "vscode.svg";
+    OpenCode = "opencode.svg";
     Windows = "windows.svg";
 }
 

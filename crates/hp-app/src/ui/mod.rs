@@ -63,6 +63,7 @@ use hp_platform::paths::AppMode;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
+use crate::connect::Places;
 use crate::ui::agents::AgentsStore;
 use crate::ui::core_link::CoreLink;
 use crate::ui::engines::EnginesStore;
@@ -131,6 +132,8 @@ struct Ui {
     /// The part of the settings on screen, for the same reason.
     settings_part: Entity<Part>,
     env: AppEnv,
+    /// Where programs with agents keep their settings.
+    places: Places,
     notes: Entity<StartupNotes>,
     headless: bool,
 }
@@ -187,6 +190,11 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     let agents = cx.new(|cx| AgentsStore::new(core.clone(), cx));
     let updates = cx.new(|cx| UpdatesStore::new(core.clone(), cx));
     let transfer = transfer::new_store(cx);
+    // Without a window it is a test, and nobody's programs are its business.
+    let nowhere = || Places::inside(&start.env.roots.data.join("home"));
+    let real = Some(()).filter(|()| !start.headless);
+    let places = real.and_then(|()| Places::of_this_person());
+    let places = places.unwrap_or_else(nowhere);
     let ui = Ui {
         core,
         settings,
@@ -201,6 +209,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         section: cx.new(|_| Section::Profiles),
         settings_part: cx.new(|_| Part::Look),
         env: start.env,
+        places,
         notes: cx.new(|_| start.notes),
         headless: start.headless,
     };

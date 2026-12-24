@@ -52,6 +52,16 @@ pub fn take(folder: &Path, data: &Path, size: (u16, u16), wanted: &str) -> anyho
         Arc::new(SystemClock),
     ))?;
     let checked = runtime.block_on(fill(&core))?;
+    // Some of the programs with agents are on this computer.
+    for program in [
+        ".claude",
+        ".cursor",
+        ".codex",
+        ".gemini/antigravity",
+        ".config/opencode",
+    ] {
+        std::fs::create_dir_all(data.join("home").join(program))?;
+    }
     runtime.block_on(pretend_check(data, checked))?;
     let start = Start {
         runtime: runtime.handle().clone(),

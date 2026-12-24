@@ -79,7 +79,7 @@ pub struct Page {
     /// Only a Mac removes the program from its own settings.
     #[cfg(target_os = "macos")]
     pub shutdown: hp_core::ShutdownSignal,
-    _data: TempDir,
+    data: TempDir,
 }
 
 impl Page {
@@ -146,10 +146,15 @@ impl Page {
             window,
             #[cfg(target_os = "macos")]
             shutdown,
-            _data: data,
+            data,
         };
         page.settle();
         page
+    }
+
+    /// Where the programs of the person in this test keep their settings.
+    pub fn home(&self) -> std::path::PathBuf {
+        self.data.path().join("home")
     }
 
     /// Lets the core, the disk and the interface answer each other. Real time passes for the

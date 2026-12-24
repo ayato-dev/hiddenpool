@@ -4,6 +4,7 @@ mod after;
 mod app;
 mod args;
 mod cli;
+mod connect;
 mod crash;
 mod locale;
 mod logging;

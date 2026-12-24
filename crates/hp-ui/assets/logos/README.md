@@ -11,7 +11,8 @@ which program is meant.
 | `cursor.png` | Anysphere | the program Cursor itself |
 | `openai.svg` | OpenAI | the public files of PostHog (MIT) |
 | `claude.svg` | Anthropic | the extension Claude Code for VS Code |
-| `vscode.svg` | Microsoft | `vscode-icons` (MIT) |
+| `antigravity.png` | Google | the program Antigravity itself |
+| `opencode.svg` | Anomaly | the program OpenCode itself |
 | `windows.svg` | Microsoft | Devicon, `windows11-original` (MIT) |
 | `apple.svg` | Apple | Devicon, `apple-original` (MIT) |
 | `android.svg` | Google | Devicon, `android-original` (MIT) |

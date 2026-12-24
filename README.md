@@ -28,7 +28,8 @@ on your disk.
 - **Passwords for profiles.** The data of the browser are encrypted while the profile is closed.
 - **One file to move.** Profiles go to another computer with their sign-ins, under a password.
   Cookies go in and out as JSON or `cookies.txt`.
-- **Agents.** Claude Code, Cursor, Codex and others work with the profiles over a local MCP server.
+- **Agents.** Claude, Cursor, ChatGPT Codex, Antigravity, OpenCode and others work with the profiles over
+  a local MCP server. One press connects them.
   They ask you before anything dangerous, and everything they do is in a journal.
 
 ## Install

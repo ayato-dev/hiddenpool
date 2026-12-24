@@ -1,37 +1,132 @@
-//! The window that lets an agent in: the person says which program it is in, and that is all.
+//! The window that lets an agent in: the person presses the button of their program, and that is
+//! all.
 
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, relative,
+    AnyElement, App, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
 };
-use hp_domain::agent::Rights;
-use hp_domain::command::agents::AgentCreate;
-use hp_domain::profile::AgentName;
 use hp_ui::components::Callback;
-use hp_ui::components::line_button::LineButton;
-use hp_ui::metrics;
+use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::icon_button::IconButton;
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::connect;
-use super::programs::Program;
-use crate::ui::core_link::send;
+use super::connect::{self, Joined};
+use super::programs;
+use crate::connect::Program;
 use crate::ui::{Ui, card, i18n};
 
 pub struct Add {
-    pub close: Callback,
+    close: Callback,
+    joined: Joined,
+    /// Those on this computer come first.
+    programs: Vec<(Program, bool)>,
+}
+
+/// For the tests and for screen readers: the button that does it all, and the one for those who
+/// do it with their own hands.
+fn ids(program: Program) -> (&'static str, &'static str) {
+    match program {
+        Program::Claude => ("join-claude", "copy-claude"),
+        Program::Cursor => ("join-cursor", "copy-cursor"),
+        Program::Codex => ("join-codex", "copy-codex"),
+        Program::Antigravity => ("join-antigravity", "copy-antigravity"),
+        Program::OpenCode => ("join-opencode", "copy-opencode"),
+        Program::Hermes => ("join-hermes", "copy-hermes"),
+        Program::OpenClaw => ("join-openclaw", "copy-openclaw"),
+        Program::Other => ("join-other", "copy-other"),
+    }
+}
+
+impl Add {
+    pub fn new(close: Callback, joined: Joined, cx: &App) -> Self {
+        let places = &Ui::global(cx).places;
+        let known = Program::ALL.map(|program| (program, program.is_here(places)));
+        let (mut programs, others): (Vec<_>, Vec<_>) =
+            known.into_iter().partition(|(_, is_here)| *is_here);
+        programs.extend(others);
+        Self {
+            close,
+            joined,
+            programs,
+        }
+    }
+
+    fn row(&self, program: Program, is_here: bool, cx: &App) -> AnyElement {
+        let t = tokens(cx);
+        let (join_id, copy_id) = ids(program);
+        let is_known = connect::known(program, cx).is_some();
+        let about = match (program, is_here, is_known) {
+            (Program::Other, _, _) => "agents.about_other",
+            (_, true, true) => "agents.joined",
+            (_, true, false) => "agents.here",
+            (_, false, _) => "agents.not_here",
+        };
+        let by_hand = i18n::text("agents.by_hand", cx);
+        let copy = move |_: &mut Window, cx: &mut App| connect::by_hand(program, cx);
+        let buttons = if is_here {
+            let label = if is_known {
+                "agents.again"
+            } else {
+                "agents.join"
+            };
+            let look = if is_known {
+                ActionLook::Quiet
+            } else {
+                ActionLook::Main
+            };
+            let joined = Rc::clone(&self.joined);
+            let join = Action::new(join_id, i18n::text(label, cx), look, move |_, cx| {
+                connect::join(program, Rc::clone(&joined), cx);
+            });
+            div()
+                .child(IconButton::new(copy_id, Icon::Copy, by_hand, copy).small())
+                .child(join.small())
+        } else {
+            let copy = Action::new(
+                copy_id,
+                i18n::text("agents.copy", cx),
+                ActionLook::Quiet,
+                copy,
+            );
+            div().child(copy.icon(Icon::Copy).small())
+        };
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_role(TextRole::BodyStrong)
+                    .child(programs::name(program, cx)),
+            )
+            .child(
+                div()
+                    .text_role(TextRole::Small)
+                    .text_color(t.text.tertiary)
+                    .child(i18n::text(about, cx)),
+            );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(14.))
+            .h(metrics::ROW)
+            .px(px(14.))
+            .rounded(metrics::RADIUS_ROW)
+            .bg(t.bg.field)
+            .child(programs::picture(program, metrics::TILE))
+            .child(words)
+            .child(buttons.flex().flex_none().items_center().gap(px(8.)))
+            .into_any_element()
+    }
 }
 
 impl Render for Add {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let programs = Program::ALL.into_iter().enumerate().map(|(ix, program)| {
-            let press = move |_: &mut Window, cx: &mut App| let_in(program, cx);
-            let picture = program.picture(metrics::CONTROL_SMALL);
-            div()
-                .flex_none()
-                // Two in a line.
-                .w(relative(0.49))
-                .child(LineButton::pick(IDS[ix], picture, program.name(cx), press))
-        });
+        let programs = self.programs.iter();
+        let rows: Vec<AnyElement> = programs
+            .map(|(program, is_here)| self.row(*program, *is_here, cx))
+            .collect();
         let title = card::title(i18n::text("agents.add_title", cx));
         div()
             .flex()
@@ -42,48 +137,8 @@ impl Render for Add {
             .child(
                 card::body("agent-programs")
                     .child(card::words(i18n::text("agents.add_hint", cx), cx).pb(px(10.)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .justify_between()
-                            .gap_y(metrics::GAP)
-                            .children(programs),
-                    ),
+                    .child(div().flex().flex_col().gap(px(8.)).children(rows)),
             )
             .child(div().flex_none().h(px(22.)))
     }
-}
-
-/// For the tests and for screen readers.
-const IDS: [&str; 6] = [
-    "agent-claude-code",
-    "agent-claude-desktop",
-    "agent-cursor",
-    "agent-vs-code",
-    "agent-codex",
-    "agent-other",
-];
-
-/// The agent is called after its program, with a number when there is one already.
-fn let_in(program: Program, cx: &mut App) {
-    let wanted = program.name(cx);
-    let agents = &Ui::global(cx).agents.read(cx).list().agents;
-    let is_taken = |name: &str| {
-        let key = AgentName::new(name).map(|name| name.key());
-        agents.iter().any(|agent| Ok(agent.name.key()) == key)
-    };
-    let numbered = (2..).map(|number| format!("{wanted} {number}"));
-    let mut names = std::iter::once(wanted.to_string()).chain(numbered);
-    let free = names.find(|name| !is_taken(name));
-    let Some(name) = free.and_then(|name| AgentName::new(&name).ok()) else {
-        return;
-    };
-    let request = AgentCreate {
-        name,
-        rights: Rights::default(),
-    };
-    send(request, cx, |new, window, cx| {
-        connect::show(&new, window, cx);
-    });
 }

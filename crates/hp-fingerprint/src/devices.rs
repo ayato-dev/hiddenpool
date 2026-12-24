@@ -556,14 +556,16 @@ pub fn draw(
         let mac = fitting.get(draw.below(fitting.len()));
         let mac = mac.copied().or(MACS.first())?;
         let gpu = mac_gpu(mac.0, is_chrome);
+        // None of them has as little as an old computer.
+        let memory = memory.last().map(|most| mac.2.min(*most));
         if is_chrome {
-            (gpu, mac.1, Some(mac.2), size(mac.3), 20_000, true)
+            (gpu, mac.1, memory, size(mac.3), 20_000, true)
         } else {
             let large = screens.iter().filter(|screen| screen.width >= 1600);
             let large: Vec<&ScreenSize> = large.collect();
             let screen = large.get(draw.below(large.len())).copied();
             let screen = *screen.or(screens.last())?;
-            (gpu, mac.1, Some(mac.2), screen, real_density, false)
+            (gpu, mac.1, memory, screen, real_density, false)
         }
     } else {
         let cards: Vec<&Card> = match kind {

@@ -185,7 +185,8 @@ async fn way(core: &TestCore, outside: &Outside, through: Through) -> (Value, im
 }
 
 /// A page sees what the fingerprint says, drawn by chance and chosen by a person.
-/// Checks the fingerprint as it was drawn and after each of the changes `by_hand`.
+/// Checks the fingerprint as it was drawn and after each of the changes `by_hand`, where "most"
+/// stands for all this computer lets a person choose.
 async fn shows_its_fingerprint(engine: &str, by_hand: &[Value]) {
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
     let core = core_with_real_browsers(Path::new(&browsers)).await;
@@ -200,6 +201,12 @@ async fn shows_its_fingerprint(engine: &str, by_hand: &[Value]) {
         if let Some(edit) = edit {
             let mut edit = edit.clone();
             edit["profile_id"] = id["profile_id"].clone();
+            let offered = ask(&core, "fingerprint_get", id.clone()).await["choices"].take();
+            for (key, value) in edit.as_object_mut().unwrap() {
+                if value == "most" {
+                    *value = offered[key].as_array().unwrap().last().unwrap().clone();
+                }
+            }
             eprintln!("{engine}: {edit}");
             ask(&core, "fingerprint_update", edit).await;
         }
@@ -583,7 +590,7 @@ async fn aliasmode_shows_its_fingerprint() {
     } else {
         "exit"
     };
-    let by_hand = json!({ "cores": 4, "memory": 8, "language": "fr-FR",
+    let by_hand = json!({ "cores": "most", "memory": "most", "language": "fr-FR",
         "time_zone": "Europe/Paris", "geolocation": place, "webrtc": "connections",
         "screen": { "width": SCREEN.0, "height": SCREEN.1 } });
     shows_its_fingerprint("aliasmode", &[by_hand]).await;
@@ -615,7 +622,7 @@ async fn aliasmode_passes_for_other_devices() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn camoucat_shows_its_fingerprint() {
-    let by_hand = json!({ "cores": 4, "language": "fr-FR", "time_zone": "Europe/Paris",
+    let by_hand = json!({ "cores": "most", "language": "fr-FR", "time_zone": "Europe/Paris",
         "geolocation": "exit", "webrtc": "off",
         "screen": { "width": SCREEN.0, "height": SCREEN.1 } });
     shows_its_fingerprint("camoucat", &[by_hand]).await;

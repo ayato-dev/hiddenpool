@@ -63,10 +63,11 @@ const LANGUAGES: [&str; 62] = [
     "zh-CN", "zh-TW",
 ];
 
-/// A page can fill the memory to see how much there is, and a computer of 16 GB has a little
-/// less than that.
+/// What Chromium itself tells of a computer with `real` gigabytes, and all below it. It takes the
+/// nearest power of two, the smaller one from the middle between them.
 pub(crate) fn fitting_memory(real: u16) -> impl Iterator<Item = u16> {
-    MEMORY.into_iter().filter(move |memory| *memory < real)
+    let is_told = move |memory: &u16| u32::from(*memory) * 3 < u32::from(real) * 4;
+    MEMORY.into_iter().filter(is_told)
 }
 
 /// The browser the identity belongs to.
@@ -93,7 +94,10 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         &COMMON_CORES
     };
     let real = |cores: &u16| *cores <= computer.cores;
-    let cores = common.iter().copied().filter(real).collect();
+    let mut cores: Vec<u16> = common.iter().copied().filter(real).collect();
+    if cores.is_empty() {
+        cores.push(computer.cores);
+    }
     let memory = match identity.machine {
         // Firefox does not tell it.
         Machine::Camoucat { .. } => Vec::new(),
@@ -364,7 +368,7 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
         },
         Some(real),
     ) = (&identity.machine, computer.memory_gb)
-        && *own >= real
+        && fitting_memory(real).last().is_none_or(|most| *own > most)
     {
         changes.push(ComputerChange::Memory { own: *own, real });
     }
@@ -469,7 +473,7 @@ mod tests {
         let alias = identity(&EngineId::ALIASMODE, &computer);
         let offered = choices(&alias, &computer);
         assert_eq!(offered.cores, [4, 6, 8, 12]);
-        assert_eq!(offered.memory, [2, 4, 8]);
+        assert_eq!(offered.memory, [2, 4, 8, 16]);
         assert!(offered.time_zones.iter().any(|zone| zone == "Asia/Tokyo"));
         let largest = offered.screens.last().unwrap();
         assert_eq!((largest.width, largest.height), (1920, 1080));
@@ -610,7 +614,7 @@ mod tests {
         let change = ComputerChange::Memory { own: 32, real: 16 };
         assert_eq!(outgrown(&promised, &small), [change]);
         let fitted = grown_into(&promised, &small);
-        let memory = Some(8);
+        let memory = Some(16);
         assert!(matches!(fitted.machine, Machine::AliasMode { memory: own, .. } if own == memory));
         assert_eq!(outgrown(&fitted, &small), []);
     }

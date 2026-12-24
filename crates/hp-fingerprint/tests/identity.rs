@@ -218,6 +218,13 @@ fn no_device_promises_more_cores_than_the_computer_has() {
                 "{kind:?}"
             );
             assert_eq!(outgrown(&identity, &small), [], "{kind:?}");
+            // A person sees it in the list, even one so short.
+            let old = Computer {
+                cores: 2,
+                ..small.clone()
+            };
+            let identity = generate(&engine, kind, &old, seed(3), 0);
+            assert_eq!(choices(&identity, &old).cores, [2], "{kind:?}");
         }
     }
     let phone = drawn(&EngineId::ALIASMODE, DeviceKind::Android, 3);
@@ -232,6 +239,32 @@ fn no_device_promises_more_cores_than_the_computer_has() {
     let change = ComputerChange::Cores { own, real: 4 };
     assert_eq!(outgrown(&phone, &small), [change]);
     assert_eq!(cores_of(&grown_into(&phone, &small)), Some(4));
+}
+
+#[test]
+fn a_device_has_no_more_memory_than_the_browser_tells_of_the_computer() {
+    let engine = EngineId::ALIASMODE;
+    let memory_of = |identity: &Identity| match identity.machine {
+        Machine::AliasMode { memory, .. } => memory,
+        Machine::Camoucat { .. } => None,
+    };
+    // Chromium tells the nearest power of two: 8 of a laptop that keeps a gigabyte for its card.
+    for (real, told) in [(4, 4), (6, 4), (7, 8), (8, 8), (12, 8), (16, 16), (64, 32)] {
+        let computer = Computer {
+            memory_gb: Some(real),
+            ..computer()
+        };
+        for kind in [DeviceKind::Windows, DeviceKind::Mac, DeviceKind::Linux] {
+            for number in 0..20 {
+                let identity = generate(&engine, kind, &computer, seed(number), 0);
+                assert!(memory_of(&identity).unwrap() <= told, "{kind:?} on {real}");
+                assert_eq!(outgrown(&identity, &computer), [], "{kind:?} on {real}");
+            }
+        }
+        let this = generate(&engine, DeviceKind::This, &computer, seed(3), 0);
+        let offered = choices(&this, &computer).memory;
+        assert_eq!(offered.last(), Some(&told), "{real}");
+    }
 }
 
 #[test]

@@ -112,7 +112,8 @@ mod tests {
             login: String::new(),
             password: String::new(),
         };
-        let folder = Path::new(r"C:\Users\Иван Петров\tor");
+        // Letters every Windows can tell Tor, whatever its language.
+        let folder = Path::new(r"C:\Users\Ivan Petrov\tor");
         let start = start(tor, lines, folder, Path::new("tor.exe"), &door).unwrap();
         String::from_utf8_lossy(start.input.expose()).into_owned()
     }

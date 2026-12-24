@@ -24,7 +24,9 @@ pub fn picture(program: Program, size: Pixels) -> AnyElement {
         Program::Codex => Logo::OpenAi,
         Program::Antigravity => Logo::Antigravity,
         Program::OpenCode => Logo::OpenCode,
-        Program::Hermes | Program::OpenClaw | Program::Other => {
+        Program::Hermes => Logo::Hermes,
+        Program::OpenClaw => Logo::OpenClaw,
+        Program::Other => {
             let (icon, tone) = Section::Agents.sign();
             return Tile::new(icon, tone).size(size).into_any_element();
         }

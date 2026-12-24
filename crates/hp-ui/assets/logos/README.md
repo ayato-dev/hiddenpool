@@ -13,6 +13,8 @@ which program is meant.
 | `claude.svg` | Anthropic | the extension Claude Code for VS Code |
 | `antigravity.png` | Google | the program Antigravity itself |
 | `opencode.svg` | Anomaly | the program OpenCode itself |
+| `hermes.png` | Nous Research | the icon of the program, `NousResearch/hermes-agent` (MIT) |
+| `openclaw.svg` | OpenClaw | the icon of the program, `openclaw/openclaw` (MIT) |
 | `windows.svg` | Microsoft | Devicon, `windows11-original` (MIT) |
 | `apple.svg` | Apple | Devicon, `apple-original` (MIT) |
 | `android.svg` | Google | Devicon, `android-original` (MIT) |

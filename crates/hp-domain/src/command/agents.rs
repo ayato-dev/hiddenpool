@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Ack, CommandMeta, Request};
-use crate::agent::{AgentCard, AgentLevel, Allowed, Ask, Door, JournalEntry, Remember};
+use crate::agent::{AgentCard, Allowed, Ask, Door, JournalEntry, Remember, Rights};
 use crate::id::{AgentId, AskId};
 use crate::profile::AgentName;
 
@@ -43,8 +43,9 @@ request!(AgentList, "agent_list", READ, AgentListOutput);
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentCreate {
     pub name: AgentName,
+    /// Without them it works by itself and asks before anything dangerous.
     #[serde(default)]
-    pub level: AgentLevel,
+    pub rights: Rights,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +73,7 @@ pub struct AgentUpdate {
     #[serde(default)]
     pub name: Option<AgentName>,
     #[serde(default)]
-    pub level: Option<AgentLevel>,
+    pub rights: Option<Rights>,
     /// Ask about this again.
     #[serde(default)]
     pub forget: Option<Allowed>,

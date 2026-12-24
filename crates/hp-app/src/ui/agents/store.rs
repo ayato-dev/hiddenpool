@@ -127,11 +127,11 @@ impl AgentsStore {
             "door": { "state": "open" }, "port": 47811,
             "program": r"C:\Programs\HiddenPool\hiddenpool-console.exe",
             "agents": [
-                { "id": claude, "name": "Claude Code", "level": "work", "hint": "a1F9",
+                { "id": claude, "name": "Claude Code", "rights": hp_domain::agent::Rights::default(), "hint": "a1F9",
                   "created_at": now - 9 * 86_400_000_i64, "last_used_at": now - 60_000,
                   "allowed": [{ "command": "profile_trash" },
                               { "command": "page_evaluate", "profile_id": profiles.last() }] },
-                { "id": cursor, "name": "Cursor", "level": "look", "hint": "77bQ",
+                { "id": cursor, "name": "Cursor", "rights": hp_domain::agent::Rights::all(hp_domain::agent::Rule::Allow), "hint": "77bQ",
                   "created_at": now - 86_400_000 },
             ],
             "asks": if has_question { vec![ask] } else { Vec::new() },

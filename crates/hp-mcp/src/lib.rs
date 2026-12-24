@@ -10,7 +10,7 @@ mod pipe;
 mod server;
 mod tools;
 
-use hp_domain::agent::{AgentLevel, PortProblem};
+use hp_domain::agent::{PortProblem, Rights};
 use hp_domain::command::CommandName;
 use hp_platform::pipe::PipeServer;
 use serde_json::Value;
@@ -47,7 +47,7 @@ pub trait Host: Clone + Send + Sync + 'static {
     fn with_key(&self, key: &str) -> impl Future<Output = Option<Guest>> + Send;
 
     /// How much it may do now. `None`: it has been shown out.
-    fn level(&self, guest: Guest) -> impl Future<Output = Option<AgentLevel>> + Send;
+    fn rights(&self, guest: Guest) -> impl Future<Output = Option<Rights>> + Send;
 
     /// Does a command for an agent, or asks the person first.
     fn call(

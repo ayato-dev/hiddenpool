@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::{run_console, run_hiddenpool, says};
 use hp_domain::SystemClock;
-use hp_domain::agent::AgentLevel;
+use hp_domain::agent::Rights;
 use hp_domain::profile::AgentName;
 use hp_domain::settings::Settings;
 use hp_store::{KeyMark, Store};
@@ -34,7 +34,7 @@ async fn let_in(data: &Path) {
     let name = AgentName::new("Claude Code").unwrap();
     store
         .agents()
-        .create(name, AgentLevel::Work, mark)
+        .create(name, Rights::default(), mark)
         .await
         .unwrap();
     let settings = Settings {

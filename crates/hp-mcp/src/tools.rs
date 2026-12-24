@@ -2,28 +2,28 @@
 
 use std::sync::{Arc, OnceLock};
 
-use hp_domain::agent::{AgentLevel, Need};
+use hp_domain::agent::{Area, Rights, Rule};
 use hp_domain::command::CommandName;
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
-/// What an agent of this level is shown. Whatever it may not do does not take its attention.
-pub fn list(level: AgentLevel) -> Vec<Tool> {
+/// What an agent with these rights is shown. Whatever it may not do does not take its attention.
+pub fn list(rights: &Rights) -> Vec<Tool> {
     let all = all().iter();
-    let theirs = all.filter(|(need, _)| level > AgentLevel::Look || *need == Need::Look);
+    let theirs = all.filter(|(area, _)| rights.rule(*area) != Rule::Deny);
     theirs.map(|(_, tool)| tool.clone()).collect()
 }
 
-fn all() -> &'static [(Need, Tool)] {
-    static ALL: OnceLock<Vec<(Need, Tool)>> = OnceLock::new();
+fn all() -> &'static [(Area, Tool)] {
+    static ALL: OnceLock<Vec<(Area, Tool)>> = OnceLock::new();
     ALL.get_or_init(|| {
         let names = CommandName::ALL.iter();
-        let tools = names.filter_map(|name| Some((name.need()?, tool(*name, name.need()?))));
+        let tools = names.filter_map(|name| Some((name.area()?, tool(*name))));
         tools.collect()
     })
 }
 
-fn tool(name: CommandName, need: Need) -> Tool {
+fn tool(name: CommandName) -> Tool {
     let mut schema = match Value::from(name.schema()) {
         Value::Object(schema) => schema,
         _ => <_>::default(),
@@ -42,8 +42,8 @@ fn tool(name: CommandName, need: Need) -> Tool {
         .iter()
         .any(|part| name.as_str().starts_with(part));
     let hints = ToolAnnotations::default()
-        .read_only(need == Need::Look)
-        .destructive(need >= Need::Consent)
+        .read_only(name.meta().read_only)
+        .destructive(name.meta().dangerous || name.is_final())
         .open_world(is_open);
     Tool::new(name.as_str(), words, Arc::new(schema)).with_annotations(hints)
 }
@@ -106,22 +106,24 @@ mod tests {
 
     #[test]
     fn an_agent_sees_what_it_may_do() {
-        let names = |level| -> Vec<_> {
-            let tools = list(level).into_iter();
+        let names = |rights: &Rights| -> Vec<_> {
+            let tools = list(rights).into_iter();
             tools.map(|tool| tool.name.into_owned()).collect()
         };
-        let (look, work) = (names(AgentLevel::Look), names(AgentLevel::Work));
+        let look = Rights::all(Rule::Deny).with(Area::ReadPages, Rule::Ask);
+        let (look, work) = (names(&look), names(&Rights::default()));
         assert!(look.contains(&"page_snapshot".to_owned()));
         assert!(!look.contains(&"page_click".to_owned()));
         assert!(work.contains(&"page_click".to_owned()));
         assert!(!work.contains(&"settings_general_set".to_owned()));
-        assert_eq!(work, names(AgentLevel::All));
+        assert_eq!(work, names(&Rights::all(Rule::Allow)));
+        assert_eq!(names(&Rights::all(Rule::Deny)), [] as [String; 0]);
     }
 
     /// Models of some makers refuse a tool whose parameters are not a plain object.
     #[test]
     fn parameters_are_plain_objects() {
-        for tool in list(AgentLevel::All) {
+        for tool in list(&Rights::default()) {
             assert_eq!(tool.input_schema["type"], "object", "{}", tool.name);
             for strange in ["oneOf", "anyOf", "allOf", "$ref", "$defs"] {
                 assert!(
@@ -136,7 +138,7 @@ mod tests {
 
     #[test]
     fn several_kinds_become_one_object() {
-        let tools = list(AgentLevel::Work);
+        let tools = list(&Rights::default());
         let create = tools
             .iter()
             .find(|tool| tool.name == "route_create")

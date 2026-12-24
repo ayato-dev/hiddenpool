@@ -18,6 +18,9 @@ The program is the same on Windows and on a Mac; where there is a difference, it
 4. Press **Open** in the row of the profile.
 
 Without a proxy a profile opens as well, but sites see your real address, so the program asks first.
+When the computer has a VPN on, the profile goes through it. It learns where sites are by the same way:
+from the DNS of the VPN, or, when it has none, from Cloudflare, Google or Quad9 through that VPN. Your
+provider learns nothing of them.
 
 Every profile has a picture of its own, to be known at a glance. Press it in the window of the profile
 to choose another drawing and colour.
@@ -31,7 +34,8 @@ the proxy. When you create a profile, choose which device sites see:
   profiles resemble each other. To tell them apart, set "Pictures and sound" to "Different in every
   profile".
 - **Windows**: another computer, a different one in every profile.
-- **Mac** and **Linux**: the same with another system.
+- **Mac** and **Linux**: the same with another system. On a computer with Intel or AMD it is a Mac of
+  Intel, on a Mac of Apple a Mac of Apple: sites know a processor by how it counts.
 - **Android**: a phone with a narrow screen, and the mouse is a finger. Only Chrome can do it.
 
 Your computer draws the letters on the screen, so a strict check may notice another system: a Mac, Linux
@@ -47,6 +51,7 @@ Firefox. Sites would notice at once.
 
 Click the profile, then the row "Fingerprint". There you can:
 
+- choose a whole model: a MacBook, a laptop, a desktop or a phone, everything in which fits together;
 - change the device and any value: the User-Agent, the graphics card, the processor, the memory, the
   screen, the battery, the language, the time, a place on the map;
 - paste a fingerprint: from another program, one copied here, or only a User-Agent;
@@ -97,12 +102,15 @@ A file with cookies is as good as a password: anybody can sign in with it.
 On **Agents** switch the door on and press **Let an agent in**. Choose your program, and HiddenPool
 shows what to paste into it. The key can be seen once.
 
-What an agent may do:
+What an agent may do is up to you. Press the agent: there are four modes at the top.
 
-- **Look**: it sees profiles and pages and changes nothing.
-- **Work**: it works by itself and asks before anything dangerous, such as deleting or a script on a
-  page.
-- **All**: it asks only about what cannot be undone, and about cookies.
+- **All allowed**: it does everything without questions, even deletes for good and takes cookies.
+- **Ask about all**: it asks before every step. **Always** in your answer ends the question.
+- **All forbidden**: it is connected but can do nothing.
+- **Custom**: how every new agent begins. It works by itself and asks before anything dangerous:
+  deleting, scripts, cookies, extensions, another proxy, going online without a proxy.
+
+Below are eleven lines, each with a rule of its own: **Allowed**, **Ask me** or **Forbidden**.
 
 An agent never sees passwords of profiles and proxies. **Take over** in the window of a profile stops an
 agent at once, **Stop the agents** stops all of them.

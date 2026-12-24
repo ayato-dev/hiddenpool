@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::{TestCore, test_core, ui_env};
 use hp_domain::RouteId;
+use hp_domain::agent::{Area, Rights, Rule};
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
@@ -80,11 +81,23 @@ async fn come_in(core: &TestCore, key: &str) -> Option<RunningService<RoleClient
         .ok()
 }
 
+/// `look`: it may only see. `work`: as an agent that has just been let in.
+fn rights(level: &str) -> Rights {
+    let look = Rights::all(Rule::Deny).with(Area::See, Rule::Allow);
+    let look = look.with(Area::ReadPages, Rule::Allow);
+    match level {
+        "look" => look,
+        "work" => Rights::default(),
+        "all" => Rights::all(Rule::Allow),
+        other => panic!("{other}"),
+    }
+}
+
 async fn agent(core: &TestCore, name: &str, level: &str) -> Agent {
     let made = ask(
         core,
         "agent_create",
-        json!({ "name": name, "level": level }),
+        json!({ "name": name, "rights": rights(level) }),
     )
     .await;
     // The first one opens the door.
@@ -284,7 +297,7 @@ async fn a_person_changes_their_mind_about_an_agent() {
     let new = json!({ "name": "A", "engine": "aliasmode", "route_ids": [] });
     let told = claude.call("profile_create", new.clone()).await;
     assert_eq!(code(&told), "NOT_ALLOWED");
-    let update = json!({ "agent_id": claude.id, "level": "work" });
+    let update = json!({ "agent_id": claude.id, "rights": rights("work") });
     ask(&core, "agent_update", update).await;
     claude.call("profile_create", new).await.unwrap();
     let wrong = claude

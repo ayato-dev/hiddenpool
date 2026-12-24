@@ -345,7 +345,7 @@ impl AgentsScreen {
             cx,
         )
         .detail(detail)
-        .child(value(words::level(card.level, cx), px(190.), cx))
+        .child(value(words::mode(&card.rights, cx), px(190.), cx))
         .into_any_element()
     }
 

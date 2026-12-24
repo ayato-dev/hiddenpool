@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use hp_domain::agent::{AgentCard, AgentLevel, Allowed, Consent, JournalEntry};
+use hp_domain::agent::{AgentCard, Allowed, Consent, JournalEntry, Rights, Rule};
 use hp_domain::profile::AgentName;
 use hp_domain::{ErrorCode, ProfileId, SystemClock};
 use hp_store::{KeyMark, Store, StoreError};
@@ -48,12 +48,12 @@ async fn an_agent_is_known_by_its_key() {
     let (_dir, store) = store().await;
     let agents = store.agents();
     let claude = agents
-        .create(name("Claude"), AgentLevel::Work, key(1))
+        .create(name("Claude"), Rights::default(), key(1))
         .await
         .unwrap();
     assert_eq!((claude.hint.as_str(), claude.last_used_at), ("ab01", None));
     let taken = agents
-        .create(name("claude"), AgentLevel::Look, key(2))
+        .create(name("claude"), Rights::all(Rule::Deny), key(2))
         .await;
     assert!(matches!(taken, Err(StoreError::NameTaken(_))));
     assert_eq!(
@@ -62,14 +62,14 @@ async fn an_agent_is_known_by_its_key() {
     );
     assert_eq!(agents.with_key([2; 32]).await.unwrap(), None);
 
-    let level = Some(AgentLevel::All);
+    let rights = Some(Rights::all(Rule::Allow));
     let renamed = agents
-        .update(claude.id, Some(name("CLAUDE")), level, None)
+        .update(claude.id, Some(name("CLAUDE")), rights, None)
         .await
         .unwrap();
     assert_eq!(
-        (renamed.name.as_str(), renamed.level),
-        ("CLAUDE", AgentLevel::All)
+        (renamed.name.as_str(), renamed.rights),
+        ("CLAUDE", Rights::all(Rule::Allow))
     );
     agents.renew(claude.id, key(3)).await.unwrap();
     assert_eq!(agents.with_key([1; 32]).await.unwrap(), None);
@@ -85,7 +85,7 @@ async fn a_word_for_always_can_be_taken_back() {
     let (_dir, store) = store().await;
     let agents = store.agents();
     let claude = agents
-        .create(name("Claude"), AgentLevel::Work, key(1))
+        .create(name("Claude"), Rights::default(), key(1))
         .await
         .unwrap();
     for _ in 0..2 {
@@ -112,11 +112,11 @@ async fn the_journal_outlives_its_agent() {
     let (_dir, store) = store().await;
     let agents = store.agents();
     let claude = agents
-        .create(name("Claude"), AgentLevel::Work, key(1))
+        .create(name("Claude"), Rights::default(), key(1))
         .await
         .unwrap();
     let cursor = agents
-        .create(name("Cursor"), AgentLevel::Work, key(2))
+        .create(name("Cursor"), Rights::default(), key(2))
         .await
         .unwrap();
     for at in 1..=5 {

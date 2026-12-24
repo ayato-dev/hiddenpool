@@ -485,6 +485,17 @@ impl SessionsService {
             let (browser, refused) = Browser::started(child);
             let browser = browser.unseen(parts.are_unseen);
             entrance.hold(browser.identity());
+            // After a crash the next start must not take its data away from it, even if there
+            // is no window yet.
+            if let Some(entry) = self.entries().get_mut(&id) {
+                entry.record = Some(SessionRecord {
+                    profile_id: id,
+                    process: browser.identity().clone(),
+                    since: parts.clock.now_ms(),
+                    entrance: entrance.record,
+                });
+            }
+            self.remember();
             let opens = async {
                 let opens = until_open(&browser, refused, patience, wishes);
                 let Some(channel) = channel else {
@@ -524,22 +535,15 @@ impl SessionsService {
                 }
             }
         };
-        let since = self.inner.parts.clock.now_ms();
         if let Some(entry) = self.entries().get_mut(&id) {
             if hands.has_channel() {
                 entry.pages = pages;
             } else {
                 entry.dresser = pages;
             }
+            let since = self.inner.parts.clock.now_ms();
             entry.state = SessionState::Running { since };
-            entry.record = Some(SessionRecord {
-                profile_id: id,
-                process: browser.identity().clone(),
-                since,
-                entrance: entrance.record,
-            });
         }
-        self.remember();
         self.tell();
         self.note(id, true).await;
         self.follow(id, &browser, &entrance, place.as_ref(), wishes)
@@ -691,8 +695,12 @@ impl SessionsService {
         if ended != Err(LaunchProblem::InUse) {
             self.erase_disposable(id).await;
         }
-        let is_noted = |entry: &Entry| entry.record.is_some();
-        let was_open = self.entries().get(&id).is_some_and(is_noted);
+        let was_open = self.entries().get(&id).is_some_and(|entry| {
+            matches!(
+                entry.state,
+                SessionState::Running { .. } | SessionState::Closing { .. }
+            )
+        });
         if was_open {
             self.note(id, false).await;
         }

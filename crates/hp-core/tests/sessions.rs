@@ -293,6 +293,24 @@ async fn a_browser_outlives_a_crash_and_is_found_again() {
     assert_eq!(sessions(&core).await, []);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_without_a_window_yet_outlives_a_crash_too() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Slow").await;
+    launch(&core, &card).await;
+    let begun = data(&core, &card).join("args.txt");
+    while !begun.exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!runs(state(&core, &card).await.as_ref()));
+    let TestCore { dir, core: old, .. } = core;
+    let core = core_in(dir, TestHooks::default()).await;
+    assert!(runs(state(&core, &card).await.as_ref()));
+    stop(&core, &card, true).await;
+    until(&core, &card, |state| state.is_none()).await;
+    drop(old);
+}
+
 /// The only port the browser was told about.
 fn port(core: &TestCore, card: &ProfileCard) -> u16 {
     let args = std::fs::read_to_string(data(core, card).join("args.txt")).unwrap();

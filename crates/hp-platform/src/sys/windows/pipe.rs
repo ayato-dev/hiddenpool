@@ -8,7 +8,7 @@ use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
 
-use super::{SecurityDescriptor, current_user_id, kernel_object_sddl};
+use super::{SecurityDescriptor, current_user_id};
 use crate::PlatformError;
 
 /// The end of the one who listens and of the one who comes.
@@ -87,8 +87,8 @@ impl PipeClient {
         loop {
             match ClientOptions::new().open(name) {
                 Ok(client) => {
-                    let owner = kernel_object_sddl(client.as_raw_handle())?;
-                    if !owner.starts_with(&format!("O:{}", current_user_id()?)) {
+                    let owner = SecurityDescriptor::of_object(client.as_raw_handle())?.owner()?;
+                    if owner != current_user_id()? {
                         tracing::warn!(pipe = name, "another user has taken the name of our pipe");
                         return Err(PlatformError::PipeNotFound);
                     }
@@ -117,13 +117,13 @@ mod tests {
     async fn pipe_is_protected_to_the_current_user_only() {
         let name = pipe_name("0123456789abcd00", "acl");
         let server = PipeServer::bind(&name).unwrap();
-        let sid = current_user_id().unwrap();
-        let sddl = kernel_object_sddl(server.next.as_raw_handle()).unwrap();
-        // Protected DACL (P) with a single allow ACE for our SID and nothing for anyone else.
-        assert!(sddl.starts_with(&format!("O:{sid}")), "{sddl}");
-        let dacl = &sddl[sddl.find("D:").unwrap()..];
-        assert!(dacl.starts_with("D:P("), "{dacl}");
-        assert_eq!(dacl.matches('(').count(), 1, "{dacl}");
-        assert!(dacl.contains(&format!(";{sid})")), "{dacl}");
+        let descriptor = SecurityDescriptor::of_object(server.next.as_raw_handle()).unwrap();
+        assert_eq!(descriptor.owner().unwrap(), current_user_id().unwrap());
+        // Protected DACL (P) with a single allow ACE for the owner and nothing for anyone else.
+        let sddl = descriptor.to_sddl();
+        let (owner, dacl) = sddl[2..].split_once("D:").unwrap();
+        assert!(dacl.starts_with("P(A;;"), "{sddl}");
+        assert_eq!(dacl.matches('(').count(), 1, "{sddl}");
+        assert!(dacl.ends_with(&format!(";{owner})")), "{sddl}");
     }
 }

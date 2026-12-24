@@ -24,8 +24,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      HIDDENPOOL_HEADLESS: "1"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -37,7 +35,7 @@ jobs:
           cargo test --locked -p hp-core --all-features --test real_browsers --no-run
       - name: Install the browsers with the program itself
         run: |
-          export HIDDENPOOL_DATA_DIR="$RUNNER_TEMP/browsers"
+          export HIDDENPOOL_DATA_DIR="$RUNNER_TEMP/browsers" HIDDENPOOL_HEADLESS=1
           cli() { target/debug/hiddenpool-console cli "$@" < /dev/null; }
           target/debug/hiddenpool --background &
           for _ in {1..60}; do cli system_status > /dev/null 2>&1 && break; sleep 1; done
@@ -52,7 +50,14 @@ jobs:
           cli engine_list
           cli app_quit
           [ "$states" = installed ]
+      # The machines begin with 1024 × 768, and nobody buys such a monitor.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - if: runner.os == 'macOS'
+        run: swift .github/monitor.swift 1920 1080
       - name: Look at them
         run: |
           export HIDDENPOOL_BROWSERS="$RUNNER_TEMP/browsers"
+          if [ "$RUNNER_OS" = Windows ]; then export HIDDENPOOL_NO_CARD=1 HIDDENPOOL_HEADLESS=1; fi
           cargo test --locked -p hp-core --all-features --test real_browsers -- --ignored --test-threads 1 --nocapture

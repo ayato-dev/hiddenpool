@@ -63,6 +63,10 @@ jobs:
           cargo build --release --locked -p hp-app --bin hiddenpool
           cargo install cargo-about --version 0.9.3 --locked --features cli
           cargo about generate --workspace --fail -o target/licenses.txt about.hbs
+      # The Python of the machine itself comes without a working pip.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
       - name: Pack
         run: |
           python3 -m venv target/dmgbuild

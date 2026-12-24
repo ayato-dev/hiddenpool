@@ -1,10 +1,23 @@
 name: ci
 
+# Every change is tested on Windows. The Mac, whose minutes cost the most, and the licenses come
+# before a release, or when somebody asks for the whole of it.
 on:
   push:
     branches: [main]
+    paths-ignore: ["docs/**", "**.md"]
   pull_request:
+    paths-ignore: ["docs/**", "**.md"]
   workflow_call:
+    inputs:
+      whole:
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      whole:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -30,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-26]
+        os: ${{ fromJSON(inputs.whole && '["windows-2025", "macos-26"]' || '["windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -57,6 +70,7 @@ jobs:
 
   # Every library inside has a license we may pass on, and its text is at hand.
   licenses:
+    if: inputs.whole
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

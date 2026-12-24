@@ -3,8 +3,6 @@ name: package
 # The installer for Windows and the disk image for the Mac, each installed, started and removed on
 # a clean machine. The files lie at the end of the page of the run for two weeks.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
   workflow_call:
 

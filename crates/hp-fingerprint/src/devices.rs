@@ -624,7 +624,7 @@ pub fn draw(
         [(0, 0), (0, 1), (1, 1)][draw.below(3)]
     };
     Some(Drawn {
-        fonts: fonts::device_fonts(kind, &version, computer),
+        fonts: fonts::device_fonts(kind, &version, engine, computer),
         device: Device {
             kind,
             model: String::new(),

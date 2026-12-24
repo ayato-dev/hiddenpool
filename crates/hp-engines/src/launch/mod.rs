@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::identity::{
-    DeviceKind, Geolocation, Identity, Machine, PhoneView, ScreenSize, WebRtc,
+    DeviceKind, Geolocation, Identity, Machine, OsFamily, PhoneView, ScreenSize, WebRtc,
 };
 use hp_domain::profile::{LaunchOptions, Startup, WindowSize};
 use hp_domain::route::Point;
@@ -202,11 +202,7 @@ impl Launch<'_> {
 
     /// What a site hears when it asks where the person is. `None`: it is refused.
     fn point(&self) -> Option<Point> {
-        // This build of it knows nothing of places and would tell the real one.
-        if cfg!(target_os = "macos") && matches!(self.identity.machine, Machine::AliasMode { .. }) {
-            return None;
-        }
-        match self.identity.geo.as_ref()?.geolocation {
+        match self.identity.geolocation(OsFamily::HERE) {
             Geolocation::Blocked => None,
             Geolocation::Exit => self.network.point,
             Geolocation::At(point) => Some(point),
@@ -267,7 +263,7 @@ fn is_unwanted(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Geo, IdentitySeed, Os, OsFamily};
+    use hp_domain::identity::{Geo, IdentitySeed, Os};
 
     use super::*;
 

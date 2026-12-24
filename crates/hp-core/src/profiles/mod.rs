@@ -148,11 +148,9 @@ impl ProfilesService {
             Some(version) => version.clone(),
             None => self.recommended(&request.engine)?,
         };
-        let computer = self.read_computer().await?;
-        let here = computer.os.family;
-        let generate = self.generator(computer);
+        let generate = self.generator(self.read_computer().await?);
         let (engine, device) = (request.engine.clone(), request.device);
-        if !device.fits(&engine, here) {
+        if !device.fits(&engine) {
             return Err(EditProblem::Device.into());
         }
         let profiles = self
@@ -182,7 +180,7 @@ impl ProfilesService {
         let (old, _) = self.store.identities().get(profile_id).await?;
         let its = engine.as_ref().unwrap_or(&source.engine);
         let computer = self.read_computer().await?;
-        let device = old.kind().nearest(its, computer.os.family);
+        let device = old.kind().nearest(its);
         let mut identity = self.generator(computer)(its, device);
         identity.noise = old.noise && *its == EngineId::ALIASMODE;
         let engine = engine
@@ -272,14 +270,12 @@ impl ProfilesService {
     }
 
     pub async fn regenerate(&self, ids: Vec<ProfileId>) -> Result<Changed, CoreError> {
-        let computer = self.read_computer().await?;
-        let here = computer.os.family;
-        let generate = self.generator(computer);
+        let generate = self.generator(self.read_computer().await?);
         let mut identities = Vec::with_capacity(ids.len());
         for id in ids {
             let card = self.store.profiles().get(id).await?;
             let (old, _) = self.store.identities().get(id).await?;
-            let mut new = generate(&card.engine, old.kind().nearest(&card.engine, here));
+            let mut new = generate(&card.engine, old.kind().nearest(&card.engine));
             // Another device in the same place, and what the person has said stays.
             new.webrtc = old.webrtc;
             // With the pictures of this computer all of its new devices would look the same.

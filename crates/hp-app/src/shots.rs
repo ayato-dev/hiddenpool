@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui_kit::AsyncApp;
 use hp_core::{AppEnv, Core, load_file_settings};
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
-use hp_domain::identity::{DeviceKind, OsFamily};
+use hp_domain::identity::DeviceKind;
 use hp_domain::profile::EngineId;
 use hp_domain::settings::{FileSettings, Language, Theme};
 use hp_domain::{ProfileId, RequestId, SystemClock};
@@ -134,7 +134,7 @@ async fn fill(core: &Core) -> anyhow::Result<Value> {
         let picture = shape.map(|shape| json!({ "shape": shape, "color": color }));
         let engine = [EngineId::CAMOUCAT, EngineId::ALIASMODE, EngineId::ALIASMODE][ix].clone();
         let device = [DeviceKind::Mac, DeviceKind::Android, DeviceKind::Windows][ix];
-        let device = device.nearest(&engine, OsFamily::HERE);
+        let device = device.nearest(&engine);
         let created = ask(
             "profile_create",
             json!({

@@ -216,7 +216,12 @@ async fn shows_its_fingerprint(engine: &str, by_hand: &[Value]) {
         for finding in findings {
             eprintln!("{engine}: {finding}");
         }
-        assert!(findings.iter().all(|finding| finding["outcome"] == "fine"));
+        // Without a graphics card, as on a build server or a hidden desktop, Firefox has no WebGL.
+        let has_no_card = |finding: &Value| {
+            engine == "camoucat" && finding["aspect"] == "gpu" && finding["outcome"] == "unknown"
+        };
+        let is_fine = |finding: &Value| finding["outcome"] == "fine" || has_no_card(finding);
+        assert!(findings.iter().all(is_fine));
     }
 }
 
@@ -404,8 +409,6 @@ async fn aliasmode_works_for_an_agent() {
     works_for_an_agent("aliasmode", "this").await;
 }
 
-// On a Mac no profile passes for a phone.
-#[cfg(not(target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn a_phone_works_for_an_agent() {
@@ -413,7 +416,6 @@ async fn a_phone_works_for_an_agent() {
 }
 
 /// What the very first script of a page finds.
-#[cfg(not(target_os = "macos"))]
 const LOOKS: &str = r"<!doctype html><meta name=viewport content='width=device-width'><script>
 fetch('/tell?' + encodeURIComponent(['looks', innerWidth <= 412, screen.orientation.type,
   navigator.maxTouchPoints, 'ontouchstart' in window, matchMedia('(pointer: coarse)').matches,
@@ -421,7 +423,6 @@ fetch('/tell?' + encodeURIComponent(['looks', innerWidth <= 412, screen.orientat
 </script>Hello";
 
 /// A person opens a phone. Its pages must not see the window of a computer even for a moment.
-#[cfg(not(target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn a_phone_is_a_phone_from_the_first_moment() {
@@ -478,12 +479,6 @@ for (const byte of code) sum = (sum * 31 + byte) >>> 0;
 fetch('/tell?' + ['draws', sum].join('%20'));
 </script>Hello";
 
-/// A device that is not this computer and fits it.
-#[cfg(target_os = "macos")]
-const OTHER: &str = "mac";
-#[cfg(not(target_os = "macos"))]
-const OTHER: &str = "windows";
-
 /// A screen that is not the one of this computer and fits its monitor.
 #[cfg(target_os = "macos")]
 const SCREEN: (u32, u32) = (1440, 900);
@@ -529,11 +524,7 @@ async fn drawn(engine: &str, device: &str, is_fresh: bool, times: usize) -> Vec<
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn aliasmode_draws_as_the_fingerprint_says() {
-    #[cfg(target_os = "macos")]
-    let devices = ["this", "mac"];
-    #[cfg(not(target_os = "macos"))]
-    let devices = ["this", "windows", "android"];
-    for device in devices {
+    for device in ["this", "windows", "mac", "android"] {
         let fresh = drawn("aliasmode", device, true, 2).await;
         assert_ne!(fresh[0], fresh[1], "{device}");
         let steady = drawn("aliasmode", device, false, 2).await;
@@ -545,7 +536,7 @@ async fn aliasmode_draws_as_the_fingerprint_says() {
 #[ignore = "opens a real browser"]
 async fn camoucat_draws_differently_at_every_start() {
     // As any Firefox does by itself.
-    let drawn = drawn("camoucat", OTHER, false, 2).await;
+    let drawn = drawn("camoucat", "windows", false, 2).await;
     assert_ne!(drawn[0], drawn[1]);
 }
 
@@ -597,24 +588,21 @@ async fn aliasmode_shows_its_fingerprint() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn aliasmode_passes_for_other_devices() {
-    #[cfg(target_os = "macos")]
-    let devices = [
-        json!({ "device": "mac" }),
-        json!({ "device": "this", "noise": true }),
-    ];
-    #[cfg(not(target_os = "macos"))]
-    let point = json!({ "at": { "latitude": 48_856_600, "longitude": 2_352_200 } });
-    #[cfg(not(target_os = "macos"))]
+    // Its build for a Mac refuses every site that asks.
+    let place = if cfg!(target_os = "macos") {
+        json!("blocked")
+    } else {
+        json!({ "at": { "latitude": 48_856_600, "longitude": 2_352_200 } })
+    };
     let own_words = "Mozilla/5.0 (Linux; Android 15; SM-S911B) AppleWebKit/537.36 (KHTML, like \
                      Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
-    #[cfg(not(target_os = "macos"))]
     let devices = [
         json!({ "device": "windows" }),
         json!({ "device": "mac" }),
         json!({ "device": "linux" }),
         json!({ "device": "android" }),
         json!({ "model": "SM-S911B", "system": "15", "user_agent": own_words,
-            "geolocation": point }),
+            "geolocation": place }),
         json!({ "device": "this", "noise": true }),
     ];
     shows_its_fingerprint("aliasmode", &devices).await;
@@ -632,11 +620,7 @@ async fn camoucat_shows_its_fingerprint() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn camoucat_passes_for_other_devices() {
-    #[cfg(target_os = "macos")]
-    let devices = ["mac", "this"];
-    #[cfg(not(target_os = "macos"))]
-    let devices = ["windows", "mac", "linux"];
-    let devices = devices.map(|device| json!({ "device": device }));
+    let devices = ["windows", "mac", "linux"].map(|device| json!({ "device": device }));
     shows_its_fingerprint("camoucat", &devices).await;
 }
 

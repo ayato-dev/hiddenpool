@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use hp_domain::identity::{Computer, DeviceKind, Os, OsFamily};
+use hp_domain::profile::EngineId;
 
 /// What comes with Windows 10 and 11. Names longer than 31 letters are cut, as in the fonts.
 const WINDOWS: [&str; 103] = [
@@ -410,21 +411,28 @@ pub fn stock_fonts(os: &Os, installed: &BTreeSet<String>) -> Vec<String> {
         .collect()
 }
 
-/// The fonts of a device that is not this computer. Those of another computer with the same
-/// system must be here too: a page can draw with them and look.
+/// The fonts of a device that is not this computer.
 #[must_use]
-pub fn device_fonts(kind: DeviceKind, version: &str, computer: &Computer) -> Vec<String> {
-    let installed = &computer.fonts;
+pub fn device_fonts(
+    kind: DeviceKind,
+    version: &str,
+    engine: &EngineId,
+    computer: &Computer,
+) -> Vec<String> {
     let fonts: &[&str] = match kind {
         DeviceKind::This | DeviceKind::Windows => {
             let os = Os {
                 family: OsFamily::Windows,
                 version: version.to_owned(),
             };
-            return stock_fonts(&os, installed);
+            // Camoucat brings them along. For AliasMode they must be here too: a page can draw
+            // with them and look.
+            let all = BTreeSet::new();
+            let is_told_all = *engine == EngineId::CAMOUCAT;
+            return stock_fonts(&os, if is_told_all { &all } else { &computer.fonts });
         }
         DeviceKind::Mac if computer.os.family == OsFamily::Macos => {
-            return stock_fonts(&computer.os, installed);
+            return stock_fonts(&computer.os, &computer.fonts);
         }
         DeviceKind::Mac => &MAC,
         DeviceKind::Linux => &LINUX,

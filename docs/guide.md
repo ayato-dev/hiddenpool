@@ -34,13 +34,16 @@ the proxy. When you create a profile, choose which device sites see:
 - **Mac** and **Linux**: the same with another system.
 - **Android**: a phone with a narrow screen, and the mouse is a finger. Only Chrome can do it.
 
-The letters on the screen are always drawn by Windows, so a strict check may notice that a Mac, a Linux
-computer or a phone is not real. There is no iPhone in the list: only Safari runs there, and sites would
-notice at once.
+Your computer draws the letters on the screen, so a strict check may notice another system: a Mac, Linux
+or a phone on Windows, and Windows, Linux or a phone on a Mac. Ordinary sites do not check that far. The
+least conspicuous device is one with the system you have.
 
-When the program itself runs on a Mac, there are only **This Mac** and **Mac**: another one with a model,
-a screen and a picture of its own. Windows, Linux and Android do not work out there yet: the typefaces and
-the graphics card give the Mac away.
+When the program itself runs on a Mac, take Firefox for Windows and Linux: it carries their typefaces
+along, and Chrome on a Mac has none of them. One thing cannot be hidden in either: a processor of Apple
+counts a little differently.
+
+There is no iPhone in the list: only Safari runs there, while both browsers are made of Chrome and
+Firefox. Sites would notice at once.
 
 Click the profile, then the row "Fingerprint". There you can:
 
@@ -77,8 +80,9 @@ On the other computer press **More** next to **New profile**, then **Add profile
 `Ctrl+O`, or drop the file onto the window. A profile that is there already does not come a second time:
 two profiles with one fingerprint would tie your accounts together.
 
-Profiles move between Windows and a Mac too, with their sign-ins. At the first start the program says that
-the computer has changed and offers to fit the fingerprint: to sites it is another device then.
+Profiles move between Windows and a Mac too, with their sign-ins. **Windows**, **Mac**, **Linux** and
+**Android** stay the same device to sites. **This PC** is another computer in the new place: the program
+says so at the first start and offers to fit the fingerprint.
 
 ## Cookies
 

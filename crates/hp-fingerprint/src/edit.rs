@@ -105,7 +105,7 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
     Choices {
         devices: DeviceKind::ALL
             .into_iter()
-            .filter(|kind| kind.fits(&engine, computer.os.family))
+            .filter(|kind| kind.fits(&engine))
             .collect(),
         models: devices::models(kind),
         systems: devices::systems(kind, model.unwrap_or_default()),
@@ -116,14 +116,8 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         memory,
         languages: LANGUAGES.map(str::to_owned).to_vec(),
         time_zones: TIME_ZONES.clone(),
-        geolocation: tells_places(identity, computer),
+        geolocation: identity.can_name_places(computer.os.family),
     }
-}
-
-/// `AliasMode` for a Mac cannot be told a place: once allowed to answer, it would tell the real one.
-fn tells_places(identity: &Identity, computer: &Computer) -> bool {
-    !(matches!(identity.machine, Machine::AliasMode { .. })
-        && computer.os.family == OsFamily::Macos)
 }
 
 /// The identity with the changes, if they fit this computer and each other.
@@ -135,7 +129,7 @@ pub fn edited(
     let mut new = identity.clone();
     let engine = engine_of(identity);
     if let Some(kind) = edit.device {
-        if !kind.fits(&engine, computer.os.family) {
+        if !kind.fits(&engine) {
             return Err(EditProblem::Device);
         }
         // The same device again is no change; another one of its kind takes another seed.
@@ -222,6 +216,7 @@ fn edit_device(
         crate::take_drawn(new, phone.ok_or(EditProblem::Model)?);
     }
     if let Some(version) = &edit.system {
+        let engine = engine_of(new);
         let device = new.device.as_ref().ok_or(EditProblem::System)?;
         if !devices::systems(device.kind, &device.model).contains(version) {
             return Err(EditProblem::System);
@@ -231,7 +226,7 @@ fn edit_device(
             // Another version of Windows comes with other fonts.
             let (Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. }) =
                 &mut new.machine;
-            *fonts = fonts::device_fonts(device.kind, version, computer);
+            *fonts = fonts::device_fonts(device.kind, version, &engine, computer);
         }
     }
     let Some(device) = &mut new.device else {
@@ -342,10 +337,10 @@ fn edit_place(
 /// What the fingerprint promises and this computer does not have any more.
 #[must_use]
 pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange> {
-    if let Some(kind) = other_kind(identity, computer) {
+    if shows_another_computer(identity, computer) {
         return vec![ComputerChange::System {
             own: identity.os.clone(),
-            real: turned_into(kind, identity, computer).os,
+            real: computer.os.clone(),
         }];
     }
     let mut changes = Vec::new();
@@ -390,33 +385,19 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
     changes
 }
 
-/// What a profile from a computer with another system has to become here. `None`: it may stay
-/// what it is.
-fn other_kind(identity: &Identity, computer: &Computer) -> Option<DeviceKind> {
-    let (kind, here) = (identity.kind(), computer.os.family);
-    let nearest = kind.nearest(&engine_of(identity), here);
-    let is_from_elsewhere = kind == DeviceKind::This && identity.os.family != here;
-    (nearest != kind || is_from_elsewhere).then_some(nearest)
-}
-
-fn turned_into(kind: DeviceKind, identity: &Identity, computer: &Computer) -> Identity {
-    let mut new = identity.clone();
-    crate::become_device(&mut new, &engine_of(identity), kind, computer);
-    if let Some(geo) = &mut new.geo
-        && !tells_places(identity, computer)
-    {
-        geo.geolocation = Geolocation::Blocked;
-    }
-    new
+/// A profile that shows its computer as it is came from one with another system.
+fn shows_another_computer(identity: &Identity, computer: &Computer) -> bool {
+    identity.device.is_none() && identity.os.family != computer.os.family
 }
 
 /// The same fingerprint within what this computer has.
 #[must_use]
 pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
-    if let Some(kind) = other_kind(identity, computer) {
-        return turned_into(kind, identity, computer);
-    }
     let mut new = identity.clone();
+    if shows_another_computer(identity, computer) {
+        crate::become_device(&mut new, &engine_of(identity), DeviceKind::This, computer);
+        return new;
+    }
     for change in outgrown(identity, computer) {
         match change {
             ComputerChange::Cores { real, .. } => {

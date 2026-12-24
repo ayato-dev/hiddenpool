@@ -72,6 +72,55 @@ window:
   restore: "Restore"
   close: "Close"
 
+setup:
+  asks:
+    title: "HiddenPool"
+    text: "Many browsers on one computer, each with a face of its own."
+    "yes": "Install"
+  update:
+    title: "A new version of HiddenPool"
+    text: "It takes the place of the one before. The profiles and the settings stay."
+    "yes": "Update"
+  waits:
+    title: "HiddenPool is open"
+    text: "Close it, and the installation goes on by itself."
+  works:
+    title: "The pool is waking up"
+    text: "A few more seconds."
+  done:
+    title: "Everybody is here"
+    text: "HiddenPool is installed. Its shortcut is in the Start menu."
+    "yes": "Open HiddenPool"
+  failed:
+    title: "It could not be installed"
+    text: "The installer has stopped with the code %{code}. Close HiddenPool if it is open and try again."
+  again: "Try again"
+  other_folder: "Another folder"
+  folder_taken: "This folder holds the data of HiddenPool. Choose another one."
+
+removal:
+  asks:
+    title: "Remove HiddenPool?"
+    text: "The program goes. The profiles, the proxies and the settings stay on your disk."
+    "yes": "Remove"
+  with_data: "Also delete profiles, proxies, settings and browsers for good"
+  waits:
+    title: "HiddenPool is open"
+    text: "Close it, and the removal goes on by itself."
+  works:
+    title: "The pool falls asleep"
+    text: "A few more seconds."
+  done:
+    title: "HiddenPool is removed"
+    text: "You can come back any time: just install it again."
+    "yes": "Close"
+  partly:
+    title: "The program is removed"
+    text: "Some of the data could not be deleted: a browser may still be open. They are in the folder HiddenPool inside AppData\\Local."
+  failed:
+    title: "It could not be removed"
+    text: "The removal has stopped with the code %{code}. Close HiddenPool if it is open and try again."
+
 settings:
   look: "Look and sound"
   work: "Startup"

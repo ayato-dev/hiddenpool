@@ -11,6 +11,8 @@ mod confirm;
 mod cookies;
 mod copies;
 mod core_link;
+#[cfg(feature = "test-support")]
+mod disk_picture;
 mod engines;
 mod extensions;
 mod format;
@@ -31,6 +33,8 @@ mod selection;
 mod settings_controls;
 mod settings_screen;
 mod settings_store;
+#[cfg(windows)]
+pub(crate) mod setup;
 mod shell;
 mod shortcuts;
 mod sounds;

@@ -1,6 +1,8 @@
 //! Keeps the theme and the language on screen in step with the settings and with Windows.
 
 use gpui_kit::{App, WindowAppearance};
+#[cfg(windows)]
+use hp_domain::settings::Language;
 use hp_domain::settings::Theme;
 use hp_ui::ThemeMode;
 use hp_ui::theme;
@@ -20,6 +22,15 @@ pub fn init(cx: &mut App) {
     cx.observe(&settings, |_, cx| follow(cx)).detach();
 }
 
+/// For a window that comes before there are any settings: everything is as in Windows.
+#[cfg(windows)]
+pub fn init_alone(cx: &mut App) {
+    if let Err(e) = hp_ui::init(system_theme(cx), cx) {
+        crate::output::err(&format!("HiddenPool: {e:#}"));
+    }
+    i18n::set_locale(Locale::wanted(Language::System), cx);
+}
+
 /// Applies what has changed in the settings or in Windows.
 pub fn follow(cx: &mut App) {
     let mode = wanted_theme(cx);
@@ -36,10 +47,14 @@ fn wanted_theme(cx: &App) -> ThemeMode {
     match SettingsStore::read(cx).ui.theme {
         Theme::Light => ThemeMode::Light,
         Theme::Dark => ThemeMode::Dark,
-        Theme::System => match cx.window_appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
-            WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
-        },
+        Theme::System => system_theme(cx),
+    }
+}
+
+fn system_theme(cx: &App) -> ThemeMode {
+    match cx.window_appearance() {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
     }
 }
 

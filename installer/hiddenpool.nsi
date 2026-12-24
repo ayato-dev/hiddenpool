@@ -2,9 +2,13 @@
 ;
 ;   makensis -DVERSION=0.1.0 -DSOURCE=<folder with the program> -DOUTPUT=<file> hiddenpool.nsi
 ;
-; Silently: /S, with /R to start the program afterwards, and with /DATA <folder> if its data lie
-; somewhere else. The uninstaller takes /S as well; the data of the person stay unless
-; /REMOVEDATA is there.
+; A person sees the window of the program itself (crates/hp-app/src/ui/setup.rs), which starts
+; this file once more to do the work in silence. The pages below are for a computer on which that
+; window does not open.
+;
+; Silently: /S, with /FOLDER <folder> for the program, with /R to start it afterwards, and with
+; /DATA <folder> if its data lie somewhere else. The uninstaller takes /S as well; the data of the
+; person stay unless /REMOVEDATA is there.
 
 Unicode true
 SetCompressor /SOLID lzma
@@ -25,6 +29,8 @@ ManifestDPIAware true
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 ; What the program answers when it runs, see crates/hp-app/src/uninstall.rs.
 !define RUNS 3
+; What it answers when it could not open its window, see crates/hp-app/src/ui/setup.rs.
+!define NO_WINDOW 70
 ; Windows 10 22H2.
 !define OLDEST_WINDOWS 19045
 
@@ -115,6 +121,24 @@ Function .onInit
     SetErrorLevel 1
     Quit
   ${EndIf}
+  ${If} ${Silent}
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/FOLDER" $1
+    ${IfNot} ${Errors}
+      StrCpy $INSTDIR $1
+    ${EndIf}
+  ${Else}
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\${EXE}" "${SOURCE}\${EXE}"
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\${EXE}" setup-window --installer "$EXEPATH" --folder "$INSTDIR"' $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 <> ${NO_WINDOW}
+      SetErrorLevel $0
+      Quit
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 ; The uninstaller deletes the folder of the program, so nothing else may lie there.
@@ -191,6 +215,18 @@ Function un.onInit
   ${GetOptions} $0 "/REMOVEDATA" $1
   ${IfNot} ${Errors}
     StrCpy $RemovesData 1
+  ${EndIf}
+  ${IfNot} ${Silent}
+    ; From a copy: its own file is what has to go.
+    InitPluginsDir
+    CopyFiles /SILENT "$INSTDIR\${EXE}" "$PLUGINSDIR\${EXE}"
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\${EXE}" removal-window --folder "$INSTDIR"' $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 <> ${NO_WINDOW}
+      SetErrorLevel $0
+      Quit
+    ${EndIf}
   ${EndIf}
 FunctionEnd
 

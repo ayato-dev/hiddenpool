@@ -43,6 +43,24 @@ pub enum Command {
         #[arg(long)]
         remove_data: bool,
     },
+    /// The window of the installer: it asks where to put the program and shows how it goes.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    SetupWindow {
+        /// Does the work when it is started with `/S`.
+        #[arg(long)]
+        installer: PathBuf,
+        #[arg(long)]
+        folder: PathBuf,
+    },
+    /// The same for taking the program away.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    RemovalWindow {
+        /// Where the program and its uninstaller are.
+        #[arg(long)]
+        folder: PathBuf,
+    },
     /// Panics on purpose to check the crash report.
     #[cfg(debug_assertions)]
     #[command(hide = true)]

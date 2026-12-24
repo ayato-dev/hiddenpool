@@ -1,15 +1,19 @@
 //! What the interface needs to know about the person's Windows.
 
 use std::ffi::{OsStr, OsString};
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::{Path, PathBuf};
 
+use ::windows::Win32::Foundation::HANDLE;
 use ::windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use ::windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+use ::windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use ::windows::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    ShellExecuteExW,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL,
+    ASFW_ANY, AllowSetForegroundWindow, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNORMAL,
 };
 use ::windows::core::{PCWSTR, w};
 
@@ -68,6 +72,34 @@ pub fn beside(program: &Path, name: &str) -> PathBuf {
 /// Starts a program the way Explorer does: on its own, not as a child of this process. Shows
 /// nothing itself; a failure is for the caller to report.
 pub fn launch(program: &Path, arguments: &[OsString]) -> Result<(), PlatformError> {
+    execute(program, arguments, SEE_MASK_NOASYNC, SW_SHOWNORMAL).map(|_| ())
+}
+
+/// Runs a program without a window, waits until it has ended and tells its code. Blocks the
+/// thread.
+pub fn run(program: &Path, arguments: &[OsString]) -> Result<u32, PlatformError> {
+    let mask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
+    let process = execute(program, arguments, mask, SW_HIDE)?;
+    // SAFETY: Windows has just given this handle to us, and nobody else closes it.
+    let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    let handle = HANDLE(process.as_raw_handle());
+    let mut code = 0;
+    // SAFETY: the handle is open for as long as `process` lives, and `code` outlives the call.
+    unsafe {
+        WaitForSingleObject(handle, INFINITE);
+        GetExitCodeProcess(handle, &raw mut code)
+    }
+    .map_err(|e| os_error("GetExitCodeProcess", &e))?;
+    Ok(code)
+}
+
+/// The handle is there only when `mask` asks for it.
+fn execute(
+    program: &Path,
+    arguments: &[OsString],
+    mask: u32,
+    shown: SHOW_WINDOW_CMD,
+) -> Result<HANDLE, PlatformError> {
     // Asked here because Windows would go looking for a program that is not there.
     program.metadata()?;
     let line: Vec<String> = arguments.iter().map(|argument| quoted(argument)).collect();
@@ -75,16 +107,17 @@ pub fn launch(program: &Path, arguments: &[OsString]) -> Result<(), PlatformErro
     let line = wide(&line.join(" "));
     let mut request = SHELLEXECUTEINFOW {
         cbSize: u32::try_from(size_of::<SHELLEXECUTEINFOW>()).unwrap_or_default(),
-        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        fMask: SEE_MASK_FLAG_NO_UI | mask,
         lpVerb: w!("open"),
         lpFile: PCWSTR(program.as_ptr()),
         lpParameters: PCWSTR(line.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
+        nShow: shown.0,
         ..SHELLEXECUTEINFOW::default()
     };
     // SAFETY: `request` holds its own size, and both strings are NUL-terminated and outlive the
     // call, which with `SEE_MASK_NOASYNC` is over when it returns.
-    unsafe { ShellExecuteExW(&raw mut request) }.map_err(|e| os_error("ShellExecuteExW", &e))
+    unsafe { ShellExecuteExW(&raw mut request) }.map_err(|e| os_error("ShellExecuteExW", &e))?;
+    Ok(request.hProcess)
 }
 
 /// One argument as programs read it back from a command line: backslashes count only in front
@@ -143,6 +176,13 @@ mod tests {
         assert_eq!(line(r"C:\my data\"), r#""C:\my data\\""#);
         assert_eq!(line(r#"say "hi""#), r#""say \"hi\"""#);
         assert_eq!(line(r#"a b\"c"#), r#""a b\\\"c""#);
+    }
+
+    #[test]
+    fn a_program_is_waited_for_and_tells_its_code() {
+        let shell = std::env::var_os("ComSpec").unwrap();
+        let code = run(Path::new(&shell), &["/c".into(), "exit 7".into()]);
+        assert_eq!(code.unwrap(), 7);
     }
 
     #[test]

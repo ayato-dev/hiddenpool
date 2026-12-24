@@ -1,6 +1,7 @@
 //! What the fingerprints have to know about this computer (04 §4.1).
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 
 use ::windows::Globalization::Calendar;
 use ::windows::Win32::Foundation::POINT;
@@ -10,6 +11,13 @@ use ::windows::Win32::Graphics::DirectWrite::{
 };
 use ::windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+};
+use ::windows::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
+    GetUnicastIpAddressTable, IP_ADAPTER_ADDRESSES_LH, MIB_UNICASTIPADDRESS_ROW,
+};
+use ::windows::Win32::Networking::WinSock::{
+    AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_INET, SOCKET_ADDRESS,
 };
 use ::windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -34,6 +42,96 @@ pub fn memory_gb() -> Result<u16> {
     unsafe { GlobalMemoryStatusEx(&raw mut status) }?;
     let gigabytes = (status.ullTotalPhys + (1 << 29)) >> 30;
     Ok(u16::try_from(gigabytes).unwrap_or(u16::MAX))
+}
+
+fn address(told: &SOCKADDR_INET) -> Option<IpAddr> {
+    // SAFETY: the family says which of the addresses it is.
+    unsafe {
+        match told.si_family {
+            AF_INET => Some(told.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes().into()),
+            AF_INET6 => Some(told.Ipv6.sin6_addr.u.Byte.into()),
+            _ => None,
+        }
+    }
+}
+
+/// The servers for names of the network adapter this address belongs to.
+pub fn name_servers(own: IpAddr) -> Vec<IpAddr> {
+    /// Enough for dozens of adapters; the system says when it is not.
+    const ROOM: usize = 64 * 1024;
+
+    let mut buffer = vec![0_u64; ROOM / size_of::<u64>()];
+    let mut size = u32::try_from(ROOM).unwrap_or(u32::MAX);
+    let first = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
+    // SAFETY: the buffer is writable, aligned for the structure and as large as `size` says.
+    let told = unsafe {
+        GetAdaptersAddresses(AF_UNSPEC.0.into(), flags, None, Some(first), &raw mut size)
+    };
+    if told != 0 {
+        tracing::warn!(code = told, "cannot list the network adapters");
+        return Vec::new();
+    }
+    let of = |told: &SOCKET_ADDRESS| -> Option<IpAddr> {
+        let told = told.lpSockaddr;
+        // SAFETY: an address that is there is as long as its family says.
+        unsafe {
+            match told.as_ref()?.sa_family {
+                AF_INET => {
+                    let told = told.cast::<SOCKADDR_IN>().read_unaligned();
+                    Some(told.sin_addr.S_un.S_addr.to_ne_bytes().into())
+                }
+                AF_INET6 => {
+                    let told = told.cast::<SOCKADDR_IN6>().read_unaligned();
+                    Some(told.sin6_addr.u.Byte.into())
+                }
+                _ => None,
+            }
+        }
+    };
+    let mut next = first.cast_const();
+    // SAFETY: the call has filled the buffer with lists that end with a null, and nothing in
+    // them is freed while the buffer lives.
+    while let Some(adapter) = unsafe { next.as_ref() } {
+        let mut addresses = adapter.FirstUnicastAddress.cast_const();
+        // SAFETY: as above.
+        while let Some(one) = unsafe { addresses.as_ref() } {
+            if of(&one.Address) == Some(own) {
+                let (mut servers, mut found) = (adapter.FirstDnsServerAddress, Vec::new());
+                // SAFETY: as above.
+                while let Some(server) = unsafe { servers.as_ref() } {
+                    found.extend(of(&server.Address));
+                    servers = server.Next;
+                }
+                return found;
+            }
+            addresses = one.Next;
+        }
+        next = adapter.Next;
+    }
+    Vec::new()
+}
+
+/// The number of the network adapter this address belongs to.
+pub fn adapter_of(ip: IpAddr) -> Option<u32> {
+    let mut table = std::ptr::null_mut();
+    // SAFETY: `table` is writable; the system puts a table of its own there.
+    unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &raw mut table) }
+        .ok()
+        .ok()?;
+    // SAFETY: the call has succeeded, so the table is there and has as many rows as it says.
+    let rows = unsafe {
+        let count = (*table).NumEntries as usize;
+        std::slice::from_raw_parts(
+            (&raw const (*table).Table).cast::<MIB_UNICASTIPADDRESS_ROW>(),
+            count,
+        )
+    };
+    let found = rows.iter().find(|row| address(&row.Address) == Some(ip));
+    let index = found.map(|row| row.InterfaceIndex);
+    // SAFETY: the table came from the call above and is not used any more.
+    unsafe { FreeMibTable(table.cast()) };
+    index
 }
 
 /// The monitor with the task bar.

@@ -36,16 +36,22 @@ pub enum Trust {
 }
 
 pub fn connector(trust: Trust) -> Result<TlsConnector, TlsError> {
+    speaking(trust, &[])
+}
+
+/// Like [`connector`], for a server that has to know what is spoken inside (ALPN).
+pub fn speaking(trust: Trust, protocols: &[&[u8]]) -> Result<TlsConnector, TlsError> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()?;
-    let config = match trust {
+    let mut config = match trust {
         Trust::System => builder.with_platform_verifier()?.with_no_client_auth(),
         Trust::Anything => builder
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
             .with_no_client_auth(),
     };
+    config.alpn_protocols = protocols.iter().map(|name| name.to_vec()).collect();
     Ok(TlsConnector::from(Arc::new(config)))
 }
 

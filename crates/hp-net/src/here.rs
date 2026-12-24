@@ -1,7 +1,8 @@
 //! The straight way of one profile: from the address this computer has now, and from no other.
 //!
 //! A VPN of the computer that breaks off takes its address with it. The next connection would
-//! go past it and show sites the real one, so there is no next connection.
+//! go past it and show sites the real one, so there is no next connection. Names of sites are
+//! asked about by the same way, never of the system (see [`crate::names`]).
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as StdUdpSocket};
@@ -12,6 +13,7 @@ use futures::future::BoxFuture;
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
 use crate::dial::{Dialer, System};
+use crate::names::Names;
 
 /// How long an answer of Windows about our address is good for.
 const FRESH: Duration = Duration::from_millis(200);
@@ -22,6 +24,7 @@ pub struct Here {
     /// Not every computer has IPv6.
     six: Option<IpAddr>,
     seen: Mutex<Seen>,
+    names: Names,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -37,7 +40,11 @@ impl Here {
     pub fn now() -> Self {
         let four = SocketAddr::from((Ipv4Addr::new(8, 8, 8, 8), 53));
         let six = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
-        Self::at(own_address(four), own_address((six, 53).into()))
+        let (four, six) = (own_address(four), own_address((six, 53).into()));
+        // Many a VPN carries only IPv4, and IPv6 goes past it from the real address.
+        let goes_along =
+            |six: &IpAddr| four.is_none_or(|four| hp_platform::net::share_adapter(four, *six));
+        Self::at(four, six.filter(goes_along))
     }
 
     fn at(four: Option<IpAddr>, six: Option<IpAddr>) -> Self {
@@ -45,6 +52,7 @@ impl Here {
             four,
             six,
             seen: Mutex::new(Seen::At(Instant::now())),
+            names: Names::new(four.map_or_else(Vec::new, hp_platform::net::name_servers)),
         }
     }
 
@@ -68,7 +76,8 @@ fn own_address(to: SocketAddr) -> Option<IpAddr> {
 
 impl Dialer for Here {
     fn lookup<'a>(&'a self, name: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
-        System.lookup(name)
+        let has_six = self.six.is_some();
+        Box::pin(self.names.look_up(self, name, has_six, &System))
     }
 
     fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<TcpStream>> {

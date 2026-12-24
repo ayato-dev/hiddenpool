@@ -1,0 +1,499 @@
+//! Names of sites for the straight way. The system asks every network this computer is in, the
+//! one beside a VPN as well, and sites see who has asked them: that is what they call a DNS leak.
+//! So only the servers of the network the pages go by are asked. Where it names none, a public
+//! service is asked over HTTPS, by the very same way.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
+use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::{Name, RData, RecordType};
+use http_body_util::{BodyExt as _, Full, Limited};
+use hyper::body::Bytes;
+use hyper::client::conn::http2::{self, SendRequest};
+use hyper::{Request, StatusCode, header};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::time::{Instant, sleep, timeout};
+
+use crate::Stream;
+use crate::dial::Dialer;
+use crate::tls::{self, Trust};
+use crate::tunnel::random;
+use hp_domain::host::Host;
+
+/// How long an answer is remembered, whatever it says itself.
+const LIVES: (u32, u32) = (10, 600);
+/// More names than this are forgotten at once.
+const MOST_KNOWN: usize = 4096;
+
+const SERVICES: [(&str, Ipv4Addr); 3] = [
+    ("cloudflare-dns.com", Ipv4Addr::new(1, 1, 1, 1)),
+    ("dns.google", Ipv4Addr::new(8, 8, 8, 8)),
+    ("dns.quad9.net", Ipv4Addr::new(9, 9, 9, 9)),
+];
+/// How long one of them has before the next one is tried as well.
+const HEAD_START: Duration = Duration::from_millis(400);
+const ANSWERS: Duration = Duration::from_secs(4);
+const TRIES: usize = 2;
+/// Where none of them can be reached, they are left alone for a while.
+const SILENCE: Duration = Duration::from_secs(60);
+const LONGEST: usize = 64 * 1024;
+
+/// How long a server of the network itself has for an answer.
+const NEAR_ANSWERS: Duration = Duration::from_millis(1500);
+const NEAR_LONGEST: usize = 4096;
+
+/// What a server has said: the addresses and for how many seconds they are good.
+pub type Answer = (Vec<IpAddr>, u32);
+
+pub fn question(id: u16, name: &str, kind: RecordType) -> Option<Vec<u8>> {
+    let name = Name::from_ascii(format!("{name}.")).ok()?;
+    let mut question = Message::new(id, MessageType::Query, OpCode::Query);
+    question.metadata.recursion_desired = true;
+    question.add_query(Query::query(name, kind));
+    question.to_vec().ok()
+}
+
+/// `None` when the server has said nothing useful, so that another one is asked. No addresses:
+/// there is no such name.
+pub fn answer(message: &Message) -> Option<Answer> {
+    match message.metadata.response_code {
+        ResponseCode::NoError | ResponseCode::NXDomain => {}
+        _ => return None,
+    }
+    let lives = message.answers.iter().map(|record| record.ttl).min();
+    let found = message
+        .answers
+        .iter()
+        .filter_map(|record| match &record.data {
+            RData::A(ip) => Some(IpAddr::V4(ip.0)),
+            RData::AAAA(ip) => Some(IpAddr::V6(ip.0)),
+            _ => None,
+        });
+    Some((found.collect(), lives.unwrap_or_default()))
+}
+
+/// The names that have been asked about lately.
+#[derive(Debug, Default)]
+pub struct Known(Mutex<HashMap<String, (Vec<IpAddr>, Instant)>>);
+
+impl Known {
+    fn names(&self) -> MutexGuard<'_, HashMap<String, (Vec<IpAddr>, Instant)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn get(&self, name: &str) -> Option<Vec<IpAddr>> {
+        let (found, until) = self.names().get(name).cloned()?;
+        (Instant::now() < until).then_some(found)
+    }
+
+    /// Puts the answers about one name together and remembers them.
+    pub fn put(&self, name: &str, answers: impl IntoIterator<Item = Answer>) -> Vec<IpAddr> {
+        let (mut found, mut lives) = (Vec::new(), LIVES.1);
+        for (addresses, seconds) in answers {
+            if !addresses.is_empty() {
+                lives = lives.min(seconds.max(LIVES.0));
+                found.extend(addresses);
+            }
+        }
+        if !found.is_empty() {
+            let mut names = self.names();
+            if names.len() >= MOST_KNOWN {
+                names.clear();
+            }
+            let until = Instant::now() + Duration::from_secs(lives.into());
+            names.insert(name.to_owned(), (found.clone(), until));
+        }
+        found
+    }
+}
+
+/// An open connection to one of the services.
+#[derive(Clone)]
+struct Line {
+    service: String,
+    sender: SendRequest<Full<Bytes>>,
+}
+
+#[derive(Default)]
+struct State {
+    line: Option<Line>,
+    silent_until: Option<Instant>,
+    /// The servers of the network have said nothing the last time.
+    near_silent_until: Option<Instant>,
+    /// Somebody has answered here, so the system is never asked again.
+    is_heard: bool,
+}
+
+pub struct Names {
+    /// Of the network the pages go by.
+    near: Vec<SocketAddr>,
+    services: Vec<(String, SocketAddr)>,
+    trust: Trust,
+    known: Known,
+    state: tokio::sync::Mutex<State>,
+}
+
+impl std::fmt::Debug for Names {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Names").finish_non_exhaustive()
+    }
+}
+
+impl Names {
+    /// `near`: the servers of the network the pages go by.
+    pub fn new(near: Vec<IpAddr>) -> Self {
+        let services = SERVICES.map(|(name, ip)| (name.to_owned(), (ip, 443).into()));
+        let near = near.into_iter().map(|ip| (ip, 53).into()).collect();
+        Self {
+            near,
+            ..Self::of(services.into(), Trust::System)
+        }
+    }
+
+    fn of(services: Vec<(String, SocketAddr)>, trust: Trust) -> Self {
+        Self {
+            near: Vec::new(),
+            services,
+            trust,
+            known: Known::default(),
+            state: tokio::sync::Mutex::default(),
+        }
+    }
+
+    /// The addresses of a name. Where nobody can be reached at all, the system is asked
+    /// `otherwise`: no VPN keeps its people from every one of the services.
+    pub async fn look_up(
+        &self,
+        dialer: &dyn Dialer,
+        name: &str,
+        has_six: bool,
+        otherwise: &dyn Dialer,
+    ) -> io::Result<Vec<IpAddr>> {
+        if let Some(found) = self.known.get(name) {
+            return Ok(found);
+        }
+        let kinds = [Some(RecordType::A), has_six.then_some(RecordType::AAAA)];
+        let kinds = || kinds.into_iter().flatten();
+        if let Some(answers) = self.ask_near(dialer, name, kinds().collect()).await {
+            return Ok(self.known.put(name, answers));
+        }
+        for _ in 0..TRIES {
+            let Some(line) = self.line(dialer).await else {
+                break;
+            };
+            let asked = kinds().map(|kind| line.ask(name, kind));
+            let answers = futures::future::join_all(asked).await;
+            if answers.iter().any(Option::is_some) {
+                self.state.lock().await.is_heard = true;
+                return Ok(self.known.put(name, answers.into_iter().flatten()));
+            }
+            // The connection may have died without a word. The next try opens another one.
+            self.state.lock().await.line = None;
+        }
+        if self.state.lock().await.is_heard {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        otherwise.lookup(name).await
+    }
+
+    /// `None`: there are no such servers, or they are silent.
+    async fn ask_near(
+        &self,
+        dialer: &dyn Dialer,
+        name: &str,
+        kinds: Vec<RecordType>,
+    ) -> Option<Vec<Answer>> {
+        let silent = self.state.lock().await.near_silent_until;
+        if self.near.is_empty() || silent.is_some_and(|until| Instant::now() < until) {
+            return None;
+        }
+        for _ in 0..TRIES {
+            for server in &self.near {
+                let asked = kinds.iter().map(|kind| async move {
+                    let asked = near(dialer, *server, name, *kind);
+                    timeout(NEAR_ANSWERS, asked).await.ok().flatten()
+                });
+                let answers = futures::future::join_all(asked).await;
+                if answers.iter().any(Option::is_some) {
+                    self.state.lock().await.is_heard = true;
+                    return Some(answers.into_iter().flatten().collect());
+                }
+            }
+        }
+        self.state.lock().await.near_silent_until = Some(Instant::now() + SILENCE);
+        None
+    }
+
+    async fn line(&self, dialer: &dyn Dialer) -> Option<Line> {
+        // Whoever asks meanwhile waits for the same connection.
+        let mut state = self.state.lock().await;
+        if let Some(line) = state.line.clone().filter(|line| !line.sender.is_closed()) {
+            return Some(line);
+        }
+        if state
+            .silent_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return None;
+        }
+        state.line = self.open_first(dialer).await;
+        state.silent_until = (state.line.is_none() && !state.is_heard).then(|| {
+            tracing::warn!("no public service tells the names of sites here");
+            Instant::now() + SILENCE
+        });
+        state.line.clone()
+    }
+
+    /// To the service that answers first.
+    async fn open_first(&self, dialer: &dyn Dialer) -> Option<Line> {
+        let services = self.services.iter().zip(0_u32..);
+        let mut lines: FuturesUnordered<_> = services
+            .map(|((service, address), turn)| async move {
+                sleep(HEAD_START * turn).await;
+                let line = Line::open(dialer, service, *address, self.trust);
+                timeout(ANSWERS, line).await.ok().flatten()
+            })
+            .collect();
+        while let Some(line) = lines.next().await {
+            if line.is_some() {
+                return line;
+            }
+        }
+        None
+    }
+}
+
+/// Asks a server as every computer does.
+async fn near(
+    dialer: &dyn Dialer,
+    server: SocketAddr,
+    name: &str,
+    kind: RecordType,
+) -> Option<Answer> {
+    let id = u16::from_le_bytes(random());
+    let question = question(id, name, kind)?;
+    let socket = dialer.datagrams(server.ip()).await.ok()?;
+    // From now on nobody else's datagrams come in.
+    socket.connect(server).await.ok()?;
+    socket.send(&question).await.ok()?;
+    let mut buffer = vec![0; NEAR_LONGEST];
+    let message = loop {
+        let length = socket.recv(&mut buffer).await.ok()?;
+        let message = Message::from_vec(&buffer[..length]).ok();
+        if let Some(message) = message.filter(|message| message.metadata.id == id) {
+            break message;
+        }
+    };
+    if !message.metadata.truncation {
+        return answer(&message);
+    }
+    // Over TCP an answer may have any length.
+    let mut stream = dialer.connect(server).await.ok()?;
+    let length = u16::try_from(question.len()).ok()?;
+    stream.write_all(&length.to_be_bytes()).await.ok()?;
+    stream.write_all(&question).await.ok()?;
+    let mut whole = vec![0; stream.read_u16().await.ok()?.into()];
+    stream.read_exact(&mut whole).await.ok()?;
+    answer(&Message::from_vec(&whole).ok()?)
+}
+
+impl Line {
+    async fn open(
+        dialer: &dyn Dialer,
+        service: &str,
+        address: SocketAddr,
+        trust: Trust,
+    ) -> Option<Self> {
+        let stream: Stream = Box::new(dialer.connect(address).await.ok()?);
+        let connector = tls::speaking(trust, &[b"h2"]).ok()?;
+        let name = Host::Name(service.to_owned());
+        let stream = tls::wrap(&connector, &name, stream).await.ok()?;
+        let handshake = http2::handshake(TokioExecutor::new(), TokioIo::new(stream));
+        let (sender, connection) = handshake.await.ok()?;
+        // Ends when nobody can ask by it any more.
+        tokio::spawn(connection);
+        Some(Self {
+            service: service.to_owned(),
+            sender,
+        })
+    }
+
+    async fn ask(&self, name: &str, kind: RecordType) -> Option<Answer> {
+        const MESSAGE: &str = "application/dns-message";
+        // The same question is the same request, whoever asks it (RFC 8484).
+        let question = question(0, name, kind)?;
+        let request = Request::post(format!("https://{}/dns-query", self.service))
+            .header(header::CONTENT_TYPE, MESSAGE)
+            .header(header::ACCEPT, MESSAGE)
+            .body(Full::new(Bytes::from(question)))
+            .ok()?;
+        let mut sender = self.sender.clone();
+        let talk = async {
+            let response = sender.send_request(request).await.ok()?;
+            let is_good = response.status() == StatusCode::OK;
+            let body = Limited::new(response.into_body(), LONGEST).collect().await;
+            let message = Message::from_vec(&body.ok()?.to_bytes()).ok()?;
+            answer(&message).filter(|_| is_good)
+        };
+        timeout(ANSWERS, talk).await.ok().flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use futures::future::BoxFuture;
+    use hickory_proto::rr::Record;
+    use hickory_proto::rr::rdata::A;
+    use hyper::Response;
+    use hyper::service::service_fn;
+    use tokio::net::{TcpListener, TcpStream, UdpSocket};
+    use tokio::task::JoinHandle;
+    use tokio_rustls::TlsAcceptor;
+    use tokio_rustls::rustls::ServerConfig;
+    use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
+
+    use super::*;
+    use crate::dial::System;
+
+    const SITE: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
+
+    /// The network of this computer. Counts what the system is asked.
+    #[derive(Debug, Default)]
+    struct Computer(AtomicUsize);
+
+    impl Dialer for Computer {
+        fn lookup<'a>(&'a self, _: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(vec![Ipv4Addr::LOCALHOST.into()]) })
+        }
+
+        fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<TcpStream>> {
+            Box::pin(TcpStream::connect(to))
+        }
+
+        fn datagrams(&self, _: IpAddr) -> BoxFuture<'_, io::Result<UdpSocket>> {
+            Box::pin(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)))
+        }
+    }
+
+    async fn reply(request: Request<hyper::body::Incoming>) -> io::Result<Response<Full<Bytes>>> {
+        let asked = request
+            .into_body()
+            .collect()
+            .await
+            .map_err(io::Error::other)?;
+        let reply = answer_to(&asked.to_bytes())?;
+        Ok(Response::new(Full::new(Bytes::from(reply))))
+    }
+
+    fn answer_to(asked: &[u8]) -> io::Result<Vec<u8>> {
+        let asked = Message::from_vec(asked).map_err(io::Error::other)?;
+        let query = asked.queries[0].clone();
+        let mut reply = Message::new(asked.metadata.id, MessageType::Response, OpCode::Query);
+        if query.query_type() == RecordType::A {
+            let site = RData::A(A(SITE));
+            reply.add_answer(Record::from_rdata(query.name().clone(), 60, site));
+        }
+        reply.to_vec().map_err(io::Error::other)
+    }
+
+    /// A service that says that every site is at the same address.
+    async fn service() -> (SocketAddr, JoinHandle<()>) {
+        let own = rcgen::generate_simple_self_signed(["dns.test".to_owned()]).unwrap();
+        let key = PrivatePkcs8KeyDer::from(own.signing_key.serialize_der());
+        let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![own.cert.der().clone()], key.into());
+        let mut config = config.unwrap();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let works = tokio::spawn(async move {
+            // One guest is enough, and it is gone together with the service.
+            let (stream, _) = listener.accept().await.unwrap();
+            let stream = TokioIo::new(acceptor.accept(stream).await.unwrap());
+            let speaks = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+            let _ = speaks.serve_connection(stream, service_fn(reply)).await;
+        });
+        (address, works)
+    }
+
+    #[tokio::test]
+    async fn the_system_is_never_asked_where_a_service_answers() {
+        let (address, works) = service().await;
+        let names = Names::of(vec![("dns.test".to_owned(), address)], Trust::Anything);
+        let computer = Computer::default();
+        let ask = |name| names.look_up(&computer, name, true, &computer);
+        assert_eq!(ask("shop.test").await.unwrap(), [IpAddr::V4(SITE)]);
+        works.abort();
+        let _ = works.await;
+        // What is known stays known, and the rest is not found instead of leaking.
+        assert_eq!(ask("shop.test").await.unwrap(), [IpAddr::V4(SITE)]);
+        assert!(ask("other.test").await.is_err());
+        assert_eq!(computer.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn the_network_of_the_pages_is_asked_first() {
+        let router = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        // Nobody is there: whoever asked it would wait in vain.
+        let service = ("dns.test".to_owned(), (Ipv4Addr::LOCALHOST, 9).into());
+        let names = Names {
+            near: vec![router.local_addr().unwrap()],
+            ..Names::of(vec![service], Trust::Anything)
+        };
+        let answers = async {
+            let mut buffer = [0; 512];
+            for _ in 0..2 {
+                let (length, from) = router.recv_from(&mut buffer).await.unwrap();
+                let reply = answer_to(&buffer[..length]).unwrap();
+                router.send_to(&reply, from).await.unwrap();
+            }
+        };
+        let computer = Computer::default();
+        let asks = names.look_up(&computer, "shop.test", true, &computer);
+        let (found, ()) = tokio::join!(asks, answers);
+        assert_eq!(found.unwrap(), [IpAddr::V4(SITE)]);
+        assert_eq!(computer.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn where_no_service_is_reached_the_system_helps() {
+        let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = nobody.local_addr().unwrap();
+        drop(nobody);
+        let names = Names::of(vec![("dns.test".to_owned(), address)], Trust::Anything);
+        let computer = Computer::default();
+        for name in ["printer.test", "wiki.test"] {
+            let found = names.look_up(&computer, name, false, &computer).await;
+            assert_eq!(found.unwrap(), [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        }
+        assert_eq!(computer.0.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "asks the real internet"]
+    async fn the_real_services_answer() {
+        for (service, ip) in SERVICES {
+            let names = Names::of(vec![(service.to_owned(), (ip, 443).into())], Trust::System);
+            let computer = Computer::default();
+            let found = names.look_up(&System, "example.com", true, &computer).await;
+            assert!(!found.unwrap().is_empty(), "{service}");
+            assert_eq!(computer.0.load(Ordering::Relaxed), 0, "{service}");
+        }
+    }
+}

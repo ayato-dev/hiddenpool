@@ -2,7 +2,7 @@
 //! their port over while they are open.
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 
 use socket2::{Domain, Socket, Type};
 
@@ -18,6 +18,24 @@ pub fn listen_on_loopback(port: u16) -> io::Result<TcpListener> {
 /// A datagram socket on any free port of `127.0.0.1`. It does not block.
 pub fn loopback_datagrams() -> io::Result<UdpSocket> {
     bound(Type::DGRAM, 0).map(Into::into)
+}
+
+/// Whether both addresses of this computer belong to one network adapter. `false` when nobody
+/// knows.
+#[must_use]
+pub fn share_adapter(one: IpAddr, other: IpAddr) -> bool {
+    let adapter = crate::sys::system::computer::adapter_of;
+    adapter(one).is_some_and(|one| adapter(other) == Some(one))
+}
+
+/// The servers for names of the network this address of the computer belongs to: of a VPN, when it
+/// brings its own, or of the router. Empty when that network names none.
+#[must_use]
+pub fn name_servers(own: IpAddr) -> Vec<IpAddr> {
+    let mut servers = crate::sys::system::computer::name_servers(own);
+    // A program on this computer would ask by a way of its own.
+    servers.retain(|server| !server.is_loopback() && !server.is_unspecified());
+    servers
 }
 
 fn bound(kind: Type, port: u16) -> io::Result<Socket> {
@@ -37,6 +55,15 @@ fn bound(kind: Type, port: u16) -> io::Result<Socket> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_adapter_is_known_by_its_addresses() {
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert!(share_adapter(loopback, loopback));
+        // Nobody has it: it is kept for examples.
+        assert!(!share_adapter(loopback, [192, 0, 2, 50].into()));
+        assert_eq!(name_servers([192, 0, 2, 50].into()), [] as [IpAddr; 0]);
+    }
 
     #[test]
     fn a_port_belongs_to_one_listener() {

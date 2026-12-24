@@ -176,6 +176,41 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
     }
 }
 
+/// Only the address, from the first service that answers.
+pub async fn glance(route: &Route, probes: &Probes, now_ms: i64) -> CheckReport {
+    let trouble = Mutex::new(None);
+    let asker = Asker {
+        route,
+        trouble: &trouble,
+    };
+    let mut exit = Exit::Unknown { answers: 0 };
+    for page in &probes.v4 {
+        let seen = asker.address::<std::net::Ipv4Addr>(page, V4_ANSWERS).await;
+        if let Some(ip) = seen {
+            exit = Exit::Known { ip: ip.into() };
+            break;
+        }
+        let trouble = asker.trouble.lock();
+        // The others would hear the same from the proxy.
+        if trouble.is_ok_and(|it| it.is_some_and(|it| it.problem.is_about_the_proxy())) {
+            break;
+        }
+    }
+    let trouble = trouble.into_inner().unwrap_or_default();
+    CheckReport {
+        checked_at: now_ms,
+        problem: trouble
+            .filter(|_| matches!(exit, Exit::Unknown { .. }))
+            .map(|trouble| route.told(trouble)),
+        exit,
+        ipv6: None,
+        latency_ms: None,
+        datagrams: DatagramCheck::No,
+        told: Vec::new(),
+        place: None,
+    }
+}
+
 struct Asker<'a> {
     route: &'a Route,
     /// The first thing that went wrong on the way.

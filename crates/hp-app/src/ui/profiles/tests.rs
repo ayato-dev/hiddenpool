@@ -5,7 +5,9 @@
     reason = "test helpers outside #[test] functions"
 )]
 
-use gpui_kit::{TestAppContext, px, size};
+use gpui_kit::component::Root;
+use gpui_kit::{TestAppContext, VisualTestContext, px, size};
+use hp_domain::RouteId;
 use hp_domain::command::fingerprints::{
     Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
 };
@@ -15,9 +17,11 @@ use hp_domain::profile::{EngineId, GroupName, LabelColor, Shape, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 
-use super::{labels, opening};
+use super::broken::Broken;
+use super::{ProfilesStore, gate, labels, opening};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
+use crate::ui::proxies::pick;
 use crate::ui::section::Section;
 use crate::ui::testing::Page;
 
@@ -316,8 +320,8 @@ fn a_profile_without_a_browser_says_so_and_leads_to_the_browsers(cx: &mut TestAp
             .lists()
             .session(id)
             .cloned();
-        let button = opening::button(session.as_ref());
-        assert!(opening::trouble(session.as_ref(), None, cx).is_some());
+        let button = opening::button(session.as_ref(), false);
+        assert!(opening::trouble(session.as_ref(), None, false, cx).is_some());
         opening::press(button.press, vec![id], cx);
         assert_eq!(*Ui::global(cx).section.read(cx), Section::Engines);
     });
@@ -494,4 +498,90 @@ fn a_pasted_user_agent_becomes_the_device(cx: &mut TestAppContext) {
     page.settle();
     page.click("typed-save");
     assert!(page.has_dialog());
+}
+
+/// The proxy is changed where it is seen.
+#[gpui_kit::test]
+fn a_press_on_the_proxy_of_a_row_changes_it(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let button = format!("proxy-{}", page.lists().profiles[0].id);
+    page.click(button.leak());
+    assert!(page.has_dialog(), "a press opens the list of proxies");
+    page.write("socks5://198.51.100.1:1080");
+    page.press("enter");
+    assert!(
+        !page.has_dialog(),
+        "a closed profile has nothing to ask about"
+    );
+    assert_ne!(page.lists().profiles[0].route_id, RouteId::DIRECT);
+}
+
+/// Whoever works in a browser does not look at the list.
+#[gpui_kit::test]
+fn a_broken_proxy_tells_of_itself_in_a_window_of_its_own(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 3);
+    let ids = page.lists().profiles.iter().map(|card| card.id).collect();
+    page.window
+        .update(move |window, cx| pick::open(None, gate::give(ids), window, cx));
+    page.settle();
+    page.write("socks5://198.51.100.1:1080");
+    page.press("enter");
+    let breaks = |page: &mut Page| {
+        page.window.update(|_, cx| {
+            let profiles = Ui::global(cx).profiles.clone();
+            profiles.update(cx, ProfilesStore::pretend_broken).unwrap();
+        });
+        page.settle();
+    };
+    breaks(&mut page);
+    let windows = page.window.windows();
+    assert_eq!(windows.len(), 2);
+    let mut small = VisualTestContext::from_window(windows[1], &page.window);
+    for button in ["broken-replace", "broken-stop", "broken-direct"] {
+        assert!(small.debug_bounds(button).is_some(), "{button}");
+    }
+    let button = |page: &mut Page| {
+        let lists = page.lists();
+        let id = *lists.cuts.keys().next().unwrap();
+        opening::button(lists.session(id), true).press
+    };
+    assert_eq!(button(&mut page), opening::Press::GoOn);
+
+    // The list for another one has no way without a proxy: `Enter` must not lead there.
+    let picked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let heard = std::rc::Rc::clone(&picked);
+    let broken = page.lists().cuts.values().next().unwrap().route_id;
+    page.window.update(move |window, cx| {
+        let take = move |ids: Vec<RouteId>, _: &mut _, _: &mut _| *heard.borrow_mut() = ids;
+        pick::open_instead_of(broken, take, window, cx);
+    });
+    page.settle();
+    page.press("enter");
+    assert_eq!(*picked.borrow(), []);
+    page.press("escape");
+
+    // Put off, it does not come again by itself, but the row brings it back.
+    small.update(|window, cx| {
+        let small = Root::read(window, cx).view().clone();
+        let small = small.downcast::<Broken>().unwrap();
+        small.update(cx, |small, cx| small.put_off(window, cx));
+    });
+    page.settle();
+    assert_eq!(page.window.windows().len(), 1);
+    breaks(&mut page);
+    assert_eq!(page.window.windows().len(), 1);
+    page.window
+        .update(|_, cx| opening::press(opening::Press::GoOn, Vec::new(), cx));
+    page.settle();
+    assert_eq!(page.window.windows().len(), 2);
+
+    // The proxy is back: nothing is left to say.
+    page.window.update(|_, cx| {
+        let profiles = Ui::global(cx).profiles.clone();
+        profiles.update(cx, ProfilesStore::refresh);
+    });
+    page.settle();
+    assert_eq!(page.window.windows().len(), 1);
 }

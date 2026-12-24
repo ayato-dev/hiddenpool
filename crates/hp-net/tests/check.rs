@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Protocol};
-use hp_net::check::{Depth, check};
+use hp_net::check::{Depth, check, glance};
 use hp_net::world::{Kind, Outside, Spy, hop, named_hop, page_with, proxy, through};
 use hp_net::{Route, Unexplored};
 use tokio::net::TcpListener;
@@ -77,6 +77,23 @@ async fn a_good_proxy_is_told_whole() {
     let report = checked(&through(&spy, vec![hop(Kind::Http, server, "", "")])).await;
     assert_eq!(report.datagrams, DatagramCheck::NotSupported);
     assert!(report.works());
+}
+
+#[tokio::test]
+async fn a_glance_asks_one_service_and_no_more() {
+    let outside = world().await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
+    let seen = glance(&route, &Outside::probes(), 7).await;
+    assert_eq!((seen.ip(), seen.problem), (EXIT.parse().ok(), None));
+    assert_eq!(outside.asked().len(), 1);
+
+    let nobody = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let closed = nobody.local_addr().unwrap();
+    drop(nobody);
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, closed, "", "")]);
+    let problem = glance(&route, &Outside::probes(), 7).await.problem.unwrap();
+    assert!(problem.problem.is_about_the_proxy(), "{problem:?}");
 }
 
 #[tokio::test]

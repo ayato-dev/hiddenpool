@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, CommandName};
 use crate::error::ErrorCode;
-use crate::id::{AgentId, AskId, ProfileId};
+use crate::id::{AgentId, AskId, ProfileId, RouteId};
 use crate::profile::AgentName;
 
 /// What the person has decided about one kind of things an agent does. The later is the stricter.
@@ -176,6 +176,7 @@ impl Command {
     fn is_direct(&self) -> bool {
         match self {
             Self::ProfileLaunch(request) => request.allow_direct,
+            Self::ProfileReroute(request) => request.route_id == RouteId::DIRECT,
             Self::ProfileUpdate(request) => request.patch.skip_direct_prompt == Some(true),
             _ => false,
         }
@@ -240,7 +241,8 @@ impl CommandName {
             | Self::DialogRespond => Area::UsePages,
             Self::PageEvaluate => Area::Scripts,
             Self::CookieImport | Self::CookieExport | Self::CookieClear => Area::Cookies,
-            Self::RouteCreate
+            Self::ProfileReroute
+            | Self::RouteCreate
             | Self::RouteUpdate
             | Self::RouteImport
             | Self::RouteCheck

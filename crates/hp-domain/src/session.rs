@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::InstallProblem;
-use crate::id::ProfileId;
+use crate::id::{ProfileId, RouteId};
 use crate::identity::ComputerChange;
 use crate::profile::RunState;
 use crate::route::{HopProblem, NetProblem, Place};
@@ -217,6 +217,33 @@ pub struct NetworkState {
     pub is_down: bool,
 }
 
+/// Nothing goes out of an open profile any more: until its way is as it was, or until the
+/// person says how to go on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Cut {
+    pub since: i64,
+    pub route_id: RouteId,
+    #[serde(flatten)]
+    pub why: CutReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum CutReason {
+    /// The proxy does not let through any more.
+    Proxy {
+        /// The place of the proxy in its chain, from zero.
+        hop: usize,
+        problem: NetProblem,
+    },
+    /// The way leads out elsewhere: sites would see another country, or this very computer.
+    /// Programs that are switched off often let everything through past their server.
+    Moved {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Place>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Session {
     pub profile_id: ProfileId,
@@ -224,6 +251,12 @@ pub struct Session {
     pub state: SessionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<NetworkState>,
+    /// The network is shut: the proxy has broken off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
+    /// It goes this way until it closes, and not the one of the profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_way: Option<RouteId>,
     /// `None`: opened in the usual mode, where agents cannot reach the pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,

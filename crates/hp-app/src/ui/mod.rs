@@ -221,6 +221,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     core_link::watch(cx);
     quit_with_the_core(cx);
     show_on_activation(start.activations, cx);
+    profiles::broken::init(cx);
     if !start.headless {
         tray::init(cx);
         // A press on "an agent asks" brings the window with its question.

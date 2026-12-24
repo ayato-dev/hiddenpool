@@ -39,7 +39,7 @@ use super::routes::{
     RouteList, RouteUpdate, VaultReset,
 };
 use super::seals::{ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal};
-use super::sessions::{ProfileLaunch, ProfileStop, SessionList};
+use super::sessions::{ProfileLaunch, ProfileReroute, ProfileStop, SessionList};
 use super::settings::{SettingsGeneralGet, SettingsGeneralSet};
 use super::subscriptions::{
     SubscriptionAdd, SubscriptionDelete, SubscriptionList, SubscriptionRefresh,
@@ -208,6 +208,7 @@ commands! {
     SessionList(SessionList),
     ProfileLaunch(ProfileLaunch),
     ProfileStop(ProfileStop),
+    ProfileReroute(ProfileReroute),
     ProfileHandOver(ProfileHandOver),
     ProfileWaitForPerson(ProfileWaitForPerson),
     ProfileTake(ProfileTake),

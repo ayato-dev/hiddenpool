@@ -603,7 +603,7 @@ pub fn limits() -> Limits {
 pub fn entrance_with(route: &Arc<Route>, limits: Limits) -> Entrance {
     let listener = hp_platform::net::listen_on_loopback(0).unwrap();
     let stun = Outside::probes().stun;
-    Entrance::open(listener, Arc::clone(route), true, stun, limits).unwrap()
+    Entrance::open(listener, Arc::clone(route), true, stun, limits, false).unwrap()
 }
 
 /// A browser at the door: says hello, asks for `name` and gets a connection or the code of

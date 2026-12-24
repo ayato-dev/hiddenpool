@@ -5,8 +5,8 @@
 use hp_domain::route::{FullWay, Hop, HopProblem, NetProblem, Protocol, Proxy};
 use hp_domain::{RouteId, Secret};
 use hp_ipc::worker::{
-    AttachHolder, Hello, Holder, ListenerClose, ListenerOpen, ListenerOpened, ListenerState,
-    Listeners, MAJOR, WorkerInit,
+    AttachHolder, Hello, Holder, ListenerClose, ListenerOpen, ListenerOpened, ListenerShut,
+    ListenerState, Listeners, MAJOR, WorkerInit,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,7 +25,7 @@ fn messages_keep_their_form() {
     let id = "00000000-0000-0000-0000-000000000007";
     same(
         &Hello::current("k"),
-        &json!({ "proto": "hp.worker", "major": 2, "minor": 0, "session_key": "k" }),
+        &json!({ "proto": "hp.worker", "major": 3, "minor": 0, "session_key": "k" }),
     );
     same(
         &ListenerOpen {
@@ -33,8 +33,17 @@ fn messages_keep_their_form() {
             port: 0,
             avoid_ports: vec![5],
             datagrams: true,
+            is_shut: false,
         },
-        &json!({ "listener_id": id, "port": 0, "avoid_ports": [5], "datagrams": true }),
+        &json!({ "listener_id": id, "port": 0, "avoid_ports": [5], "datagrams": true,
+            "is_shut": false }),
+    );
+    same(
+        &ListenerShut {
+            listener_id: ID,
+            is_shut: true,
+        },
+        &json!({ "listener_id": id, "is_shut": true }),
     );
     same(&ListenerOpened { port: 5 }, &json!({ "port": 5 }));
     same(

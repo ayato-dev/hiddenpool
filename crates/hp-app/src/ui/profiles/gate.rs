@@ -7,7 +7,7 @@ use gpui_kit::{
     div, px,
 };
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
-use hp_domain::command::sessions::ProfileLaunch;
+use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::identity::{ComputerChange, ScreenSize};
 use hp_domain::profile::ProfileCard;
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch, SessionState};
@@ -140,13 +140,55 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
 
 /// Gives the picked proxies to the profiles.
 pub fn give(profile_ids: Vec<ProfileId>) -> impl Fn(Vec<RouteId>, &mut Window, &mut App) {
-    move |route_ids, _, cx| {
+    move |route_ids, window, cx| {
+        offer_now(&profile_ids, &route_ids, window, cx);
         let request = hp_domain::command::routes::RouteDistribute {
             profile_ids: profile_ids.clone(),
             route_ids,
         };
         send(request, cx, |_, _, _| {});
     }
+}
+
+/// A browser that is open goes on through the proxy it has opened with. The person may want the
+/// new one at once.
+pub fn offer_now(ids: &[ProfileId], routes: &[RouteId], window: &mut Window, cx: &mut App) {
+    let &[route_id] = routes else { return };
+    let lists = entries::lists(cx);
+    let is_open = |id: &ProfileId| matches!(lists.session(*id), Some(SessionState::Running { .. }));
+    let profile_ids: Vec<ProfileId> = ids.iter().copied().filter(is_open).collect();
+    if profile_ids.is_empty() {
+        return;
+    }
+    // One window cannot open while the other is still there.
+    window.defer(cx, move |window, cx| {
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let text = |key: &str| i18n::text(key, cx);
+            let request = ProfileReroute {
+                profile_ids: profile_ids.clone(),
+                route_id,
+                only_now: false,
+            };
+            let later = Action::new(
+                "proxy-later",
+                text("broken.next_time"),
+                ActionLook::Quiet,
+                gpui_kit::component::WindowExt::close_dialog,
+            );
+            let now = Action::new(
+                "proxy-now",
+                text("broken.now"),
+                ActionLook::Main,
+                move |window, cx| {
+                    window.close_dialog(cx);
+                    send(request.clone(), cx, |_, _, _| {});
+                },
+            );
+            dialog::titled(dialog, text("broken.now_title"), metrics::WINDOW, cx)
+                .child(words(text("broken.now_text"), cx))
+                .child(dialog::foot().child(later.wide()).child(now.wide()))
+        });
+    });
 }
 
 /// The question a profile did not open with.

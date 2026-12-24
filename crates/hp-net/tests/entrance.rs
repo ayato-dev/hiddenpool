@@ -103,6 +103,35 @@ async fn a_slow_address_does_not_keep_the_next_one_waiting() {
     .await;
 }
 
+/// Whatever a page has open ends at once: it may go on for hours otherwise.
+#[tokio::test]
+async fn nothing_goes_through_an_entrance_that_is_shut() {
+    let spy = Spy::default();
+    spy.names("site.test", &[PUBLIC]);
+    spy.leads(PUBLIC, echo().await);
+    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let mut open = browse(&entrance, "site.test", 80).await.unwrap();
+    talk(&mut open, b"hello").await;
+    spy.seen();
+
+    entrance.shut(true);
+    let mut rest = Vec::new();
+    let ended = timeout(SHORT, open.read_to_end(&mut rest)).await;
+    assert!(ended.is_ok() && rest.is_empty(), "{ended:?}");
+    let mut knock = TcpStream::connect((Ipv4Addr::LOCALHOST, entrance.port()))
+        .await
+        .unwrap();
+    let _ = knock.write_all(&[5, 1, 0]).await;
+    let answer = timeout(SHORT, knock.read_to_end(&mut rest)).await;
+    assert!(answer.is_ok() && rest.is_empty(), "{answer:?}");
+    assert_eq!(spy.seen(), Vec::<String>::new());
+
+    entrance.shut(true);
+    entrance.shut(false);
+    let mut again = browse(&entrance, "site.test", 80).await.unwrap();
+    talk(&mut again, b"hello").await;
+}
+
 #[tokio::test]
 async fn whoever_does_not_speak_socks_learns_nothing() {
     let entrance = entrance(&Arc::new(Route::direct(Arc::new(Spy::default()))));
@@ -303,7 +332,7 @@ async fn datagrams_are_refused_where_they_cannot_go() {
     // The proxy could, but the check saw no answer.
     let route = through(&spy, vec![hop(Kind::Socks5, socks, "", "")]);
     let listener = hp_platform::net::listen_on_loopback(0).unwrap();
-    let unchecked = Entrance::open(listener, route, false, Vec::new(), limits()).unwrap();
+    let unchecked = Entrance::open(listener, route, false, Vec::new(), limits(), false).unwrap();
     assert_eq!(Radio::open(&unchecked).await.err(), Some(7));
     assert_eq!(spy.seen(), Vec::<String>::new());
 }

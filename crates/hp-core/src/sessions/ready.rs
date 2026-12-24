@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hp_domain::extension::Family;
 use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason, ScreenSize};
-use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
+use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
 use hp_domain::route::{DatagramCheck, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
@@ -39,6 +39,8 @@ pub struct Ready {
     extensions: Vec<Installed>,
     pub surroundings: Surroundings,
     monitor: Option<ScreenSize>,
+    /// Its data are from a moment ago, even if it leaves nothing behind otherwise.
+    goes_on: bool,
 }
 
 impl Ready {
@@ -79,9 +81,13 @@ impl Parts {
         wishes: &Wishes,
         hears: Hears,
     ) -> Result<Ready, LaunchProblem> {
-        let card = self.store.profiles().get(id).await.map_err(internal(id))?;
+        let mut card = self.store.profiles().get(id).await.map_err(internal(id))?;
         if card.is_locked() {
             return Err(LaunchProblem::Locked);
+        }
+        card.route_id = wishes.way.unwrap_or(card.route_id);
+        if wishes.goes_on {
+            card.launch.startup = Startup::RestoreLast;
         }
         self.may_open(&card, wishes).await?;
         let program = self.program(&card, wishes).await?;
@@ -102,6 +108,7 @@ impl Parts {
             extensions: Vec::new(),
             surroundings: Surroundings::default(),
             monitor,
+            goes_on: wishes.goes_on,
         };
         let (surroundings, verdict) = self.look_around(&ready, wishes).await?;
         ready.surroundings = surroundings;
@@ -191,7 +198,7 @@ impl Parts {
     ) -> Result<(Identity, Option<ScreenSize>), LaunchProblem> {
         let id = card.id;
         let is_new_each_time = card.has_new_fingerprint_each_time();
-        if is_new_each_time && wishes.purpose.is_seen() {
+        if is_new_each_time && wishes.purpose.is_seen() && !wishes.goes_on {
             // Each start is another device, and a disposable profile begins from nothing too.
             let renewed = self.profiles.regenerate(vec![id]).await;
             renewed.map_err(internal(id))?;
@@ -296,7 +303,10 @@ impl Parts {
         let id = ready.card.id;
         match verdict {
             Verdict::Agrees => {}
-            Verdict::Fit(geo) if !wishes.purpose.is_seen() => ready.identity.geo = Some(geo),
+            // The next start goes its own way again, with what the profile had.
+            Verdict::Fit(geo) if !wishes.purpose.is_seen() || wishes.way.is_some() => {
+                ready.identity.geo = Some(geo);
+            }
             Verdict::Accept(_) if !wishes.purpose.is_seen() => {}
             Verdict::Fit(geo) => {
                 let fitted = self.store.identities().fit(id, geo).await;
@@ -334,7 +344,7 @@ impl Parts {
         let are_unseen = self.are_unseen;
         let prepared = tokio::task::spawn_blocking(move || {
             let card = &ready.card;
-            if card.kind == ProfileKind::Disposable && folder.exists() {
+            if card.kind == ProfileKind::Disposable && !ready.goes_on && folder.exists() {
                 std::fs::remove_dir_all(&folder)?;
             }
             let family = Family::of(&card.engine);

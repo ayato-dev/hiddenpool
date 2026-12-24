@@ -11,6 +11,8 @@ use hp_platform::process::Identity;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::sessions::Seen;
+
 const FORMAT: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +21,12 @@ pub struct SessionRecord {
     pub process: Identity,
     pub since: i64,
     pub entrance: EntranceRecord,
+    /// What sites have seen of its way at the start.
+    #[serde(default)]
+    pub seen: Seen,
+    /// It goes this way only until it closes.
+    #[serde(default)]
+    pub is_other_way: bool,
 }
 
 /// The port the browser goes to. It must lead to the same route for as long as the browser

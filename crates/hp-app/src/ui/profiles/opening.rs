@@ -9,7 +9,7 @@ use hp_domain::geo::GeoBaseState;
 use hp_domain::session::{Hold, LaunchProblem, NetworkState, SealProblem, SessionState};
 use hp_ui::Icon;
 
-use super::{entries, gate, password, send};
+use super::{broken, entries, gate, password, send};
 use crate::ui::proxies::words;
 use crate::ui::section::Section;
 use crate::ui::{Ui, engines, i18n, window};
@@ -29,6 +29,8 @@ pub enum Press {
     Wait,
     /// Its data lie in the open: try to encrypt them again.
     Seal,
+    /// Its proxy has broken off: say how to go on.
+    GoOn,
 }
 
 /// The button of a profile.
@@ -40,9 +42,12 @@ pub struct Button {
     pub label: &'static str,
 }
 
-/// `None`: the profile is closed and nothing is wrong with it.
-pub fn button(state: Option<&SessionState>) -> Button {
+/// `None`: the profile is closed and nothing is wrong with it. `is_cut`: nothing goes out of it.
+pub fn button(state: Option<&SessionState>, is_cut: bool) -> Button {
     let (press, icon, label) = match state {
+        Some(SessionState::Running { .. }) if is_cut => {
+            (Press::GoOn, Icon::Alert, "profiles.decide")
+        }
         Some(SessionState::Queued) => (Press::Close, Icon::Close, "profiles.queued"),
         Some(SessionState::Starting) => (Press::Close, Icon::Close, "profiles.starting"),
         Some(SessionState::Running { .. }) => (Press::Close, Icon::Stop, "profiles.close"),
@@ -85,6 +90,8 @@ pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
             send(ProfileStop { profile_ids, force }, cx, |_, _, _| {});
         }
         Press::Wait => {}
+        // Whoever has pressed something holds the window until the press is over.
+        Press::GoOn => cx.defer(broken::show),
         Press::Seal => seal_again(profile_ids, cx),
         Press::GetBrowser => {
             Ui::global(cx).section.clone().update(cx, |section, cx| {
@@ -154,9 +161,11 @@ pub fn held_by(hold: Option<&Hold>, cx: &App) -> Option<SharedString> {
 pub fn trouble(
     state: Option<&SessionState>,
     network: Option<&NetworkState>,
+    is_cut: bool,
     cx: &App,
 ) -> Option<SharedString> {
     let problem = match state? {
+        SessionState::Running { .. } if is_cut => return Some(i18n::text("broken.row", cx)),
         SessionState::Running { .. } => {
             let network = network?;
             if network.is_down {
@@ -336,7 +345,7 @@ mod tests {
         page.window.update(|_, cx| {
             let is_words = |text: &str| assert!(text.contains(' '), "{text}");
             for problem in problems {
-                is_words(&trouble(Some(&SessionState::Failed(problem)), None, cx).unwrap());
+                is_words(&trouble(Some(&SessionState::Failed(problem)), None, false, cx).unwrap());
             }
             for problem in on_the_way {
                 let problem = HopProblem { hop: 1, problem };
@@ -370,7 +379,7 @@ mod tests {
             (failed(LaunchProblem::Damaged), Press::GetBrowser),
             (failed(LaunchProblem::NoWindow), Press::Open),
         ] {
-            assert_eq!(button(state.as_ref()).press, expected, "{state:?}");
+            assert_eq!(button(state.as_ref(), false).press, expected, "{state:?}");
         }
     }
 }

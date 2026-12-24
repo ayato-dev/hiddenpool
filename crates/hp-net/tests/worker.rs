@@ -6,9 +6,9 @@ use std::time::Duration;
 use hp_domain::RouteId;
 use hp_ipc::server::HELLO;
 use hp_ipc::worker::{
-    HEALTH, Hello, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN, Listeners, MAJOR,
-    NOT_READY, PORT_UNAVAILABLE, ROUTE_FAILED, ROUTE_START, SHUTDOWN, STATE_DUMP, STATS_TICK,
-    UNAUTHORIZED, WorkerInit,
+    HEALTH, Hello, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN, LISTENER_SHUT, Listeners,
+    MAJOR, NOT_READY, PORT_UNAVAILABLE, ROUTE_FAILED, ROUTE_START, SHUTDOWN, STATE_DUMP,
+    STATS_TICK, UNAUTHORIZED, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcError, RpcRequest};
 use hp_net::worker::{self, WorkerExit};
@@ -99,8 +99,8 @@ impl App {
     }
 
     async fn open(&self, id: Uuid, port: u16, avoid: &[u16]) -> Result<u16, RpcError> {
-        let params =
-            json!({ "listener_id": id, "port": port, "avoid_ports": avoid, "datagrams": true });
+        let params = json!({ "listener_id": id, "port": port, "avoid_ports": avoid, "datagrams": true,
+                "is_shut": false });
         let opened = self.call(LISTENER_OPEN, params).await?;
         Ok(opened["port"].as_u64().unwrap().try_into().unwrap())
     }
@@ -194,6 +194,14 @@ async fn an_entrance_opens_counts_and_closes() {
         (state.up_bytes, state.down_bytes, state.active_conns),
         (5, 5, 1)
     );
+
+    let shut = |id: Uuid| json!({ "listener_id": id, "is_shut": true });
+    app.call(LISTENER_SHUT, shut(id)).await.unwrap();
+    let mut rest = Vec::new();
+    let ended = tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut rest);
+    assert!(timeout(SOON, ended).await.is_ok() && rest.is_empty());
+    assert_eq!(app.dump().await.listeners.remove(0).port, port);
+    assert!(app.call(LISTENER_SHUT, shut(Uuid::new_v4())).await.is_err());
 
     // Exactly this port again: it is taken as long as the first entrance is open.
     let other = App::enter(&pipe).await;

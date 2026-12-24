@@ -1,10 +1,12 @@
 //! Checks of proxies (03 §8): on demand, before a launch, and what is remembered of them.
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
+use hp_domain::host::Host;
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, Way};
 use hp_domain::session::LaunchProblem;
 use hp_domain::{Clock, RouteId};
@@ -15,7 +17,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::network::NetworkService;
+use crate::network::{Entrance, NetworkService};
 use crate::places::Places;
 use crate::tools::ToolsService;
 
@@ -23,6 +25,8 @@ use crate::tools::ToolsService;
 const FRESH_MS: i64 = 10 * 60 * 1000;
 /// A VPN of the computer itself may be switched on at any moment.
 const FRESH_DIRECT_MS: i64 = 15 * 1000;
+/// How long the address of this computer is remembered, only to know it when a proxy shows it.
+const OWN_MS: i64 = 10 * 60 * 1000;
 /// Without an answer Windows tells the time zone, so nobody has to wait long.
 const DIRECT_ANSWERS: Duration = Duration::from_secs(8);
 const AT_ONCE: usize = 8;
@@ -40,7 +44,13 @@ struct Inner {
     system_proxy: Mutex<Option<Proxy>>,
     /// One check of a route at a time: whoever comes second finds the result of the first.
     turns: Mutex<HashMap<RouteId, Arc<AsyncMutex<()>>>>,
+    /// The last look at every way open profiles lead out by.
+    looks: Mutex<HashMap<Uuid, Look>>,
+    /// The address of this computer, and when it has been asked for.
+    own: AsyncMutex<Option<(i64, Option<IpAddr>)>>,
 }
+
+type Look = Arc<AsyncMutex<Option<CheckReport>>>;
 
 /// A cheap handle; clones share one state.
 #[derive(Clone)]
@@ -69,6 +79,8 @@ impl ChecksService {
                 running: Mutex::default(),
                 system_proxy: Mutex::default(),
                 turns: Mutex::default(),
+                looks: Mutex::default(),
+                own: AsyncMutex::default(),
             }),
         }
     }
@@ -120,6 +132,8 @@ impl ChecksService {
             Way::Direct if self.is_same_computer() => FRESH_DIRECT_MS,
             // In Tor every entrance has an address of its own.
             Way::Direct | Way::Tor(_) => 0,
+            // A program that is switched off may let everything through past its server.
+            _ if self.is_near(&last.way).await => 0,
             _ => FRESH_MS,
         };
         self.inner.tools.ready(last.way.program()).await?;
@@ -140,23 +154,90 @@ impl ChecksService {
         Ok(report)
     }
 
-    /// Where this computer goes online from, as somebody has seen it not before `since`.
-    pub async fn exit_since(
+    /// Whether the first proxy is a program of this computer or of the home network. Such a one
+    /// is switched on and off by hand.
+    pub async fn is_near(&self, way: &Way) -> bool {
+        let first = match way {
+            Way::Proxy(proxy) => return is_at_home(proxy),
+            Way::Chain { hops } => hops.first(),
+            _ => None,
+        };
+        let Some(first) = first else { return false };
+        let first = self.inner.store.routes().get(*first).await;
+        first.is_ok_and(|card| matches!(&card.way, Way::Proxy(proxy) if is_at_home(proxy)))
+    }
+
+    /// Only the address an open profile shows, as one service sees it. Costs next to nothing.
+    pub async fn glance(&self, entrance: &Entrance) -> Result<CheckReport, LaunchProblem> {
+        let wanted = self.wanted(CheckDepth::Glance, entrance.record.listener_id);
+        let now = wanted.now_ms;
+        broken_at(entrance.check(wanted).await, now)
+    }
+
+    /// What sites see of an open profile, as somebody has seen it not before `since`. Those
+    /// that lead out together break off together, and one look is enough for them.
+    pub async fn look(
         &self,
+        entrance: &Entrance,
         since: i64,
-        listener_id: Uuid,
+        is_tor: bool,
     ) -> Result<CheckReport, LaunchProblem> {
-        let turn = self.turn(RouteId::DIRECT);
-        let _turn = turn.lock().await;
-        // All open profiles lose their address together, and one check is enough for them.
-        let way = self.inner.store.routes().get(RouteId::DIRECT).await;
-        let last = way.ok().and_then(|way| way.last_check);
-        if let Some(last) = last.filter(|last| last.checked_at >= since && last.ip().is_some()) {
-            return Ok(last);
+        let (listener_id, route_id) = (entrance.record.listener_id, entrance.record.route_id);
+        // In Tor every entrance has an address of its own.
+        let key = if is_tor { listener_id } else { entrance.way_id };
+        let look = {
+            let mut looks = lock(&self.inner.looks);
+            looks.retain(|other, look| *other == key || Arc::strong_count(look) > 1);
+            Arc::clone(looks.entry(key).or_default())
+        };
+        let mut last = look.lock().await;
+        if let Some(last) = last.as_ref().filter(|last| last.checked_at >= since) {
+            return Ok(last.clone());
         }
-        let checked = self.check(RouteId::DIRECT, CheckDepth::Launch, listener_id);
-        let checked = timeout(DIRECT_ANSWERS, checked).await;
-        checked.map_err(|_late| LaunchProblem::ExitUnknown)?
+        let wanted = self.wanted(CheckDepth::Launch, listener_id);
+        let now = wanted.now_ms;
+        let checked = async { broken_at(entrance.check(wanted).await, now) };
+        let mut report = if route_id == RouteId::DIRECT {
+            let checked = timeout(DIRECT_ANSWERS, checked).await;
+            checked.map_err(|_late| LaunchProblem::ExitUnknown)??
+        } else {
+            checked.await?
+        };
+        self.find_place(&mut report, None).await;
+        if self.inner.network.is_current(entrance) {
+            self.remember(route_id, &report).await;
+            self.tell();
+        }
+        *last = Some(report.clone());
+        Ok(report)
+    }
+
+    /// The address of this computer without any proxy.
+    pub async fn own_address(&self) -> Option<IpAddr> {
+        let mut own = self.inner.own.lock().await;
+        let now = self.inner.clock.now_ms();
+        if let Some((asked_at, ip)) = *own
+            && now - asked_at < OWN_MS
+        {
+            return ip;
+        }
+        let wanted = self.wanted(CheckDepth::Glance, Uuid::nil());
+        let seen = self.inner.network.check(RouteId::DIRECT, wanted);
+        let seen = timeout(DIRECT_ANSWERS, seen).await;
+        let ip = seen
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|report| report.ip());
+        *own = Some((now, ip));
+        ip
+    }
+
+    fn wanted(&self, depth: CheckDepth, listener_id: Uuid) -> RouteCheck {
+        RouteCheck {
+            depth,
+            now_ms: self.inner.clock.now_ms(),
+            listener_id,
+        }
     }
 
     /// Whether Windows sends its programs the same way as the last time somebody asked.
@@ -220,46 +301,34 @@ impl ChecksService {
         let program = card.as_ref().and_then(|card| card.way.program());
         let last = card.and_then(|card| card.last_check);
         inner.tools.ready(program).await?;
-        let now = inner.clock.now_ms();
-        let wanted = RouteCheck {
-            depth,
-            now_ms: now,
-            listener_id,
-        };
-        let mut report = match inner.network.check(id, wanted).await {
-            Ok(report) => report,
-            // The proxy did not even let the route start.
-            Err(LaunchProblem::Proxy { hop, reason }) => CheckReport {
-                checked_at: now,
-                exit: Exit::Unknown { answers: 0 },
-                ipv6: None,
-                latency_ms: None,
-                datagrams: DatagramCheck::No,
-                problem: Some(HopProblem {
-                    hop,
-                    problem: reason,
-                }),
-                told: Vec::new(),
-                place: None,
-            },
-            Err(problem) => return Err(problem),
-        };
+        let wanted = self.wanted(depth, listener_id);
+        let now = wanted.now_ms;
+        let mut report = broken_at(inner.network.check(id, wanted).await, now)?;
+        self.find_place(&mut report, last).await;
+        self.remember(id, &report).await;
+        Ok(report)
+    }
+
+    /// Where the address is: as the services say, or our base.
+    async fn find_place(&self, report: &mut CheckReport, last: Option<CheckReport>) {
         let told = std::mem::take(&mut report.told);
-        if let Some(ip) = report.ip() {
-            let ours = inner.places.find(ip).await.ok().flatten();
-            // A proxy that changes its address may have shown them another one.
-            let told = told.into_iter().filter(|told| told.ip == ip);
-            let told: Vec<Place> = told.map(|told| told.place).collect();
-            // Nobody has answered this time. An address does not move for that.
-            let before = last.filter(|last| told.is_empty() && last.ip() == Some(ip));
-            let before = before.and_then(|last| last.place);
-            report.place = before.or_else(|| agreed(told, ours));
-        }
+        let Some(ip) = report.ip() else { return };
+        let ours = self.inner.places.find(ip).await.ok().flatten();
+        // A proxy that changes its address may have shown them another one.
+        let told = told.into_iter().filter(|told| told.ip == ip);
+        let told: Vec<Place> = told.map(|told| told.place).collect();
+        // Nobody has answered this time. An address does not move for that.
+        let before = last.filter(|last| told.is_empty() && last.ip() == Some(ip));
+        let before = before.and_then(|last| last.place);
+        report.place = before.or_else(|| agreed(told, ours));
+    }
+
+    async fn remember(&self, id: RouteId, report: &CheckReport) {
         // A route removed meanwhile is no reason to fail.
-        if let Err(error) = inner.store.routes().note_check(id, report.clone()).await {
+        let routes = self.inner.store.routes();
+        if let Err(error) = routes.note_check(id, report.clone()).await {
             tracing::info!(%error, route = %id, "a check is not remembered");
         }
-        Ok(report)
     }
 
     fn turn(&self, id: RouteId) -> Arc<AsyncMutex<()>> {
@@ -268,6 +337,37 @@ impl ChecksService {
 
     fn tell(&self) {
         let _ = self.inner.events.send(CoreEvent::RoutesChanged);
+    }
+}
+
+/// A proxy that did not even let the route start is a result of the check as well.
+fn broken_at(
+    checked: Result<CheckReport, LaunchProblem>,
+    now: i64,
+) -> Result<CheckReport, LaunchProblem> {
+    match checked {
+        Err(LaunchProblem::Proxy { hop, reason }) => Ok(CheckReport {
+            checked_at: now,
+            exit: Exit::Unknown { answers: 0 },
+            ipv6: None,
+            latency_ms: None,
+            datagrams: DatagramCheck::No,
+            problem: Some(HopProblem {
+                hop,
+                problem: reason,
+            }),
+            told: Vec::new(),
+            place: None,
+        }),
+        checked => checked,
+    }
+}
+
+fn is_at_home(proxy: &Proxy) -> bool {
+    match &proxy.host {
+        Host::Ip(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Host::Ip(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+        Host::Name(name) => name == "localhost" || name.rsplit('.').next() == Some("local"),
     }
 }
 

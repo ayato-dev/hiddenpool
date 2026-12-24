@@ -191,6 +191,10 @@ impl Core {
                 }
                 answer(sessions.launch(request)).await
             }
+            Command::ProfileReroute(request) => {
+                // The profiles may have got another proxy.
+                self.change(sessions.reroute(request)).await
+            }
             Command::ProfileStop(request) => {
                 sessions.stop(&request.profile_ids, request.force);
                 done(&Ack {})

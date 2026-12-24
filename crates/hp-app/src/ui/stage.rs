@@ -45,6 +45,8 @@ pub enum Scene {
     FingerprintPaste,
     FingerprintChecked,
     ProfilesOpen,
+    ProfilesBroken,
+    ProxyNow,
     ProfilesDense,
     ProfileCreate,
     ProfileCreateMac,
@@ -132,6 +134,8 @@ impl Scene {
             Self::FingerprintPaste,
             Self::FingerprintChecked,
             Self::ProfilesOpen,
+            Self::ProfilesBroken,
+            Self::ProxyNow,
             Self::ProfilesDense,
             Self::ProfileCreate,
             Self::ProfileCreateMac,
@@ -421,6 +425,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
             press(&["home", "down", "enter"], window, cx);
         }
+        Scene::ProfilesBroken | Scene::ProxyNow => break_a_proxy(scene, window, cx),
         Scene::ProfilesDense => {
             let profiles = Ui::global(cx).profiles.clone();
             profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
@@ -722,6 +727,36 @@ fn open_beside<V: Render + 'static>(
         cx.new(view)
     });
     cx.spawn(async move |_| opening.await.map(|(window, _)| window))
+}
+
+/// The rows of profiles whose proxy has broken off, or the question about an open one.
+fn break_a_proxy(scene: Scene, window: &mut Window, cx: &mut App) {
+    let profiles = Ui::global(cx).profiles.clone();
+    let route = profiles.update(cx, super::profiles::ProfilesStore::pretend_broken);
+    if let (Scene::ProxyNow, Some(route)) = (scene, route) {
+        let lists = super::profiles::entries::lists(cx);
+        let ids: Vec<_> = lists.sessions.keys().copied().collect();
+        super::profiles::gate::offer_now(&ids, &[route], window, cx);
+    }
+}
+
+/// The small window about a proxy that has broken off, with the list of others in it or not.
+pub fn open_broken(picks: bool, cx: &mut App) -> Option<Task<gpui_kit::Result<AnyWindowHandle>>> {
+    use super::profiles::broken::{Broken, SIZE, SIZE_OF_LIST};
+
+    let profiles = Ui::global(cx).profiles.clone();
+    let route_id = profiles.update(cx, super::profiles::ProfilesStore::pretend_broken)?;
+    let size = if picks { SIZE_OF_LIST } else { SIZE };
+    let opening = open_beside(size, cx, move |_| Broken::pretend(route_id));
+    Some(cx.spawn(async move |cx| {
+        let window = opening.await?;
+        if picks {
+            window.update(cx, |_, window, cx| {
+                super::proxies::pick::open_instead_of(route_id, |_, _, _| {}, window, cx);
+            })?;
+        }
+        Ok(window)
+    }))
 }
 
 /// The window of the installer at one of its moments.

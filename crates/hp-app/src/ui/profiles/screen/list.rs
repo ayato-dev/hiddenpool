@@ -26,7 +26,7 @@ use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::store::{ProfilesStore, Reading};
 use crate::ui::profiles::view::{self, Column};
 use crate::ui::profiles::{self, entries};
-use crate::ui::{i18n, proxies, window};
+use crate::ui::{format, i18n, proxies, window};
 
 /// The list and what stands in its place.
 impl ProfilesScreen {
@@ -144,17 +144,36 @@ impl ProfilesScreen {
             metrics::PICTURE
         };
         let portrait = Portrait::new(profiles::picture(card, cx), size).works(works);
-        let button = opening::button(session);
+        let is_cut = lists.cuts.contains_key(&id);
+        let button = opening::button(session, is_cut);
+        let columns: Vec<Column> = Column::fitting(room, dense).collect();
+        let tells_proxy = columns.contains(&Column::Proxy);
+        // In the tab of a group every row would say the same.
+        let is_told = |column: &Column| {
+            dense || *column != Column::Group || !matches!(self.tab, Tab::Group(_))
+        };
         // A flag in the list means a proxy.
         let proxy_flag = Some(card.route_id).filter(|route| *route != RouteId::DIRECT);
+        let proxy_flag = proxy_flag.filter(|_| !tells_proxy);
         let proxy_flag = proxy_flag.and_then(|route| proxies::flag(route, cx));
         let detail = opening::waits_for(session, cx)
             .or_else(|| opening::held_by(lists.holds.get(&id), cx))
             .unwrap_or_else(|| {
                 if card.is_locked() {
                     i18n::text("password.locked", cx)
-                } else {
+                } else if !tells_proxy {
                     proxies::words::name(card.route_id, cx)
+                } else if let Some(group) = card
+                    .group_id
+                    .filter(|_| is_told(&Column::Group) && !columns.contains(&Column::Group))
+                {
+                    // What tells one from another best where there is little room.
+                    let group = lists.group(group);
+                    group.map_or_default(|group| group.name.to_string().into())
+                } else if let Some(at) = card.last_launch_at {
+                    format::moment(at, cx)
+                } else {
+                    i18n::text("profiles.never_opened", cx)
                 }
             });
         let (on_click, on_check) = (this.clone(), this.clone());
@@ -170,7 +189,12 @@ impl ProfilesScreen {
         )
         .dense(dense)
         .detail(detail)
-        .trouble(opening::trouble(session, lists.network(card.id), cx))
+        .trouble(opening::trouble(
+            session,
+            lists.network(card.id),
+            is_cut,
+            cx,
+        ))
         .when_some(proxy_flag, ListRow::mark)
         .when_some(card.seal, |row, seal| {
             let icon = if seal.is_locked {
@@ -191,14 +215,11 @@ impl ProfilesScreen {
                     .child(Glyph::new(Icon::Pin, metrics::ICON_SMALL)),
             )
         });
-        // In the tab of a group every row would say the same.
-        let is_told = |column: &Column| {
-            dense || *column != Column::Group || !matches!(self.tab, Tab::Group(_))
-        };
-        let columns = Column::fitting(room, dense).filter(is_told);
+        let columns = columns.into_iter().filter(is_told);
+        let screen = (self.tab != Tab::Bin).then_some(&this);
         let row = row.children(
             columns
-                .map(|column| column.cell(card, lists, cx))
+                .map(|column| column.cell(card, lists, room, screen, cx))
                 .collect::<Vec<_>>(),
         );
         let row = if self.tab == Tab::Bin {

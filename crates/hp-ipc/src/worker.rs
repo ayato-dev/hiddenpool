@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
 pub const PROTO: &str = "hp.worker";
-pub const MAJOR: u32 = 2;
+pub const MAJOR: u32 = 3;
 pub const MINOR: u32 = 0;
 
 /// Has to come before everything that needs the route.
@@ -23,6 +23,7 @@ pub const ROUTE_CHECK: &str = "route.check";
 pub const LISTENER_OPEN: &str = "listener.open";
 pub const LISTENER_ATTACH_HOLDER: &str = "listener.attach_holder";
 pub const LISTENER_CLOSE: &str = "listener.close";
+pub const LISTENER_SHUT: &str = "listener.shut";
 pub const STATE_DUMP: &str = "state.dump";
 pub const HEALTH: &str = "health";
 pub const SHUTDOWN: &str = "shutdown";
@@ -180,6 +181,8 @@ pub struct RouteCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckDepth {
+    /// Only the address, as one service sees it: often, and for as few bytes as possible.
+    Glance,
     /// While a person waits for a browser.
     Launch,
     /// While a person waits for the check itself.
@@ -196,6 +199,16 @@ pub struct ListenerOpen {
     pub avoid_ports: Vec<u16>,
     /// Whether datagrams come back through this way.
     pub datagrams: bool,
+    /// Nothing goes through until `listener.shut` says otherwise.
+    pub is_shut: bool,
+}
+
+/// `listener.shut`: the entrance keeps its port, but nothing goes through any more, and what is
+/// open ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenerShut {
+    pub listener_id: Uuid,
+    pub is_shut: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

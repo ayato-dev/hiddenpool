@@ -10,8 +10,9 @@ use hp_domain::route::{CheckReport, FullWay, HopProblem};
 use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
     AttachHolder, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN,
-    ListenerClose, ListenerOpen, ListenerOpened, ListenerState, Listeners, MAJOR, ROUTE_CHECK,
-    ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted, SHUTDOWN, STATE_DUMP, WorkerInit,
+    LISTENER_SHUT, ListenerClose, ListenerOpen, ListenerOpened, ListenerShut, ListenerState,
+    Listeners, MAJOR, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted, SHUTDOWN,
+    STATE_DUMP, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcRequest};
 use hp_platform::PlatformError;
@@ -214,6 +215,16 @@ impl Link {
     pub async fn close(&self, listener_id: Uuid) -> Result<(), IpcError> {
         let params = ListenerClose { listener_id };
         self.ask::<Value>(LISTENER_CLOSE, &params, ANSWERS_IN)
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn shut(&self, listener_id: Uuid, is_shut: bool) -> Result<(), IpcError> {
+        let params = ListenerShut {
+            listener_id,
+            is_shut,
+        };
+        self.ask::<Value>(LISTENER_SHUT, &params, ANSWERS_IN)
             .await
             .map(|_| ())
     }

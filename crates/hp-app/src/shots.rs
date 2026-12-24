@@ -173,6 +173,42 @@ async fn settle(cx: &mut AsyncApp) {
     }
 }
 
+/// The windows that live without the core: that of the installer, and the ground of the disk image
+/// for a Mac, which is the same in every language and has one theme.
+async fn shoot_beside(
+    folder: &Path,
+    wanted: &str,
+    (theme, language): (&str, &str),
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    let mut windows = Vec::new();
+    #[cfg(windows)]
+    for (is_removal, name) in [(false, "setup"), (true, "removal")] {
+        for moment in ["asks", "waits", "works", "done", "failed"] {
+            let name = format!("{name}-{moment}-{theme}-{language}");
+            if name.contains(wanted) {
+                let opening = cx.update(|cx| stage::open_setup(moment, is_removal, cx));
+                windows.push((name, opening.await?));
+            }
+        }
+    }
+    for (scale, name) in [(1., "disk-picture"), (2., "disk-picture@2x")] {
+        if (theme, language) == ("light", "en") && !wanted.is_empty() && name.contains(wanted) {
+            let opening = cx.update(|cx| stage::open_disk_picture(scale, cx));
+            windows.push((name.to_owned(), opening.await?));
+        }
+    }
+    for (name, window) in windows {
+        for _ in 0..FRAMES {
+            cx.update(|cx| stage::draw_beside(window, cx));
+            cx.background_executor().timer(FRAME).await;
+        }
+        let path = folder.join(format!("{name}.png"));
+        cx.update(|cx| stage::save_beside(window, &path, cx))?;
+    }
+    Ok(())
+}
+
 async fn shoot_all(
     folder: &Path,
     size: (u16, u16),
@@ -187,6 +223,7 @@ async fn shoot_all(
             cx.update(|cx| stage::choose(theme, language, cx));
             // The lists come from the core; keys pressed before that find no rows.
             settle(cx).await;
+            shoot_beside(folder, wanted, (theme_name, language_name), cx).await?;
             for scene in Scene::all() {
                 let name = format!("{}-{theme_name}-{language_name}", scene.name());
                 if !name.contains(wanted) {

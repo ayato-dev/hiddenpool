@@ -63,7 +63,7 @@ fn wants_back(copy: &Remedy, locale: Locale) -> bool {
     hp_platform::msgbox::ask("HiddenPool", &copy.offer(locale), [&yes, &no])
 }
 
-fn is_headless() -> bool {
+pub fn is_headless() -> bool {
     std::env::var_os(HEADLESS_ENV).is_some()
 }
 

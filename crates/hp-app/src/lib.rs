@@ -23,6 +23,8 @@ use anyhow::Context as _;
 use clap::Parser as _;
 
 use crate::args::{Args, CliArgs, Command};
+#[cfg(windows)]
+use crate::ui::setup::Work;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -40,6 +42,16 @@ pub fn run() -> ExitCode {
         Some(Command::NetWorker { .. }) => Ok(net_worker::run()),
         Some(Command::InstanceStatus) => uninstall::status(args),
         Some(Command::UninstallCleanup { remove_data }) => uninstall::clean_up(args, *remove_data),
+        #[cfg(windows)]
+        Some(Command::SetupWindow { installer, folder }) => {
+            let (installer, folder) = (installer.clone(), folder.clone());
+            show_setup(args, Work::Install { installer, folder })
+        }
+        #[cfg(windows)]
+        Some(Command::RemovalWindow { folder }) => {
+            let folder = folder.clone();
+            show_setup(args, Work::Remove { folder })
+        }
         _ => Ok(app::run(args)),
     })
 }
@@ -60,6 +72,12 @@ pub fn run_in_console() -> ExitCode {
             .with_context(|| format!("cannot start {}", program.display()))?;
         Ok(ExitCode::SUCCESS)
     })
+}
+
+#[cfg(windows)]
+fn show_setup(args: &Args, work: Work) -> anyhow::Result<ExitCode> {
+    let data = paths::resolve_existing_root(args)?;
+    Ok(ui::setup::run(work, data, app::is_headless()))
 }
 
 fn run_cli(args: &Args, cli_args: &CliArgs) -> anyhow::Result<ExitCode> {

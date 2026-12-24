@@ -5,8 +5,9 @@ use std::path::Path;
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    App, Context, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, PlatformInput,
-    Point, Task, Window, point, px, size,
+    AnyWindowHandle, App, AppContext as _, Context, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Pixels, PlatformInput, Point, Render, Task, Window, WindowOptions, point, px,
+    size,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::transfer::{FileContents, FileProfile};
@@ -689,6 +690,64 @@ fn set_notes(notes: StartupNotes, cx: &mut App) {
         *shown = notes;
         cx.notify();
     });
+}
+
+/// A window of `width` by `height` that is never shown and has nothing to do with the core.
+fn open_beside<V: Render + 'static>(
+    (width, height): (f32, f32),
+    cx: &mut App,
+    view: impl FnOnce(&mut Context<V>) -> V + 'static,
+) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    let options = WindowOptions {
+        show: false,
+        focus: false,
+        ..WindowOptions::default()
+    };
+    let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.resize(size(px(width), px(height)));
+        cx.new(view)
+    });
+    cx.spawn(async move |_| opening.await.map(|(window, _)| window))
+}
+
+/// The window of the installer at one of its moments.
+#[cfg(windows)]
+pub fn open_setup(
+    moment: &'static str,
+    is_removal: bool,
+    cx: &mut App,
+) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    use super::setup::{SIZE, Setup, Work};
+
+    let folder = std::path::PathBuf::from(r"C:\Users\Alice\AppData\Local\Programs\HiddenPool");
+    let work = if is_removal {
+        Work::Remove { folder }
+    } else {
+        let installer = std::path::PathBuf::new();
+        Work::Install { installer, folder }
+    };
+    open_beside(SIZE, cx, move |_| Setup::pretend(work, moment))
+}
+
+/// What lies behind the icons in the disk image for a Mac.
+pub fn open_disk_picture(scale: f32, cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+    let (width, height) = super::disk_picture::SIZE;
+    open_beside((width * scale, height * scale), cx, move |_| {
+        super::disk_picture::DiskPicture { scale }
+    })
+}
+
+pub fn draw_beside(window: AnyWindowHandle, cx: &mut App) {
+    let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+}
+
+pub fn save_beside(window: AnyWindowHandle, path: &Path, cx: &mut App) -> anyhow::Result<()> {
+    draw_beside(window, cx);
+    window
+        .update(cx, |_, window, _| window.render_to_image())??
+        .save(path)?;
+    let _ = window.update(cx, |_, window, _| window.remove_window());
+    Ok(())
 }
 
 pub fn save_picture(path: &Path, cx: &mut App) -> anyhow::Result<()> {

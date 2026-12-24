@@ -67,8 +67,15 @@ rm -f "$zip"
 ditto -c -k --norsrc --noextattr --keepParent "$app" "$zip"
 
 image="$out/$name.dmg"
-ln -s /Applications "$stage/Applications"
-hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname HiddenPool -srcfolder "$stage" "$image"
+rm -f "$image"
+if command -v dmgbuild >/dev/null; then
+  dmgbuild -s "$root/installer/macos/image.py" -D app="$app" -D here="$root/installer/macos" \
+    HiddenPool "$image" >/dev/null
+else
+  echo 'without dmgbuild the image has no picture: installer/macos/requirements.txt' >&2
+  ln -s /Applications "$stage/Applications"
+  hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname HiddenPool -srcfolder "$stage" "$image"
+fi
 
 sum() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
 # What crates/hp-core/src/updates.rs reads.

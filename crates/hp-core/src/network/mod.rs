@@ -288,6 +288,11 @@ impl Entrance {
         }
     }
 
+    /// It is shut because its process has begun anew.
+    pub fn is_unsure(&self) -> bool {
+        self.state.borrow().is_unsure
+    }
+
     /// Bytes both ways until now.
     pub fn traffic(&self) -> u64 {
         let door = self.state.borrow();

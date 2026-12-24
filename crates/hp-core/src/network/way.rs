@@ -330,7 +330,7 @@ impl Way {
             port,
             datagrams: wanted.datagrams,
         };
-        self.promise(record, None)
+        self.promise(record, None, false)
     }
 
     async fn find_again(
@@ -352,7 +352,8 @@ impl Way {
                     lost_port(&error)
                 })?;
         }
-        self.promise(record, Some(holder))
+        // One that has been opened anew is shut until somebody has looked.
+        self.promise(record, Some(holder), !is_open)
     }
 
     /// From now on the port belongs to the profile, whatever happens to the process.
@@ -360,15 +361,19 @@ impl Way {
         &mut self,
         record: EntranceRecord,
         holder: Option<Holder>,
+        is_shut: bool,
     ) -> Result<Entrance, LaunchProblem> {
         let way = self.own.upgrade().ok_or(LaunchProblem::NoNetwork)?;
         lock(&self.shared.ports).insert(record.port);
-        let (door, state) = watch::channel(Door::default());
+        let (door, state) = watch::channel(Door {
+            is_unsure: is_shut,
+            ..Door::default()
+        });
         let lease = Lease {
             record,
             holder,
             door,
-            is_shut: false,
+            is_shut,
             before: (0, 0),
         };
         self.entrances.insert(record.listener_id, lease);

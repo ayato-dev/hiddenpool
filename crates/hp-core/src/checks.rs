@@ -194,6 +194,15 @@ impl ChecksService {
         if let Some(last) = last.as_ref().filter(|last| last.checked_at >= since) {
             return Ok(last.clone());
         }
+        if route_id == RouteId::DIRECT {
+            // Somebody else may have asked for this computer.
+            let way = self.inner.store.routes().get(route_id).await;
+            let known = way.ok().and_then(|way| way.last_check);
+            let known = known.filter(|known| known.checked_at >= since && known.ip().is_some());
+            if let Some(known) = known {
+                return Ok(known);
+            }
+        }
         let wanted = self.wanted(CheckDepth::Launch, listener_id);
         let now = wanted.now_ms;
         let checked = async { broken_at(entrance.check(wanted).await, now) };

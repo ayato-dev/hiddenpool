@@ -9,7 +9,7 @@ use hp_domain::ProfileId;
 use hp_domain::RouteId;
 use hp_domain::route::{HopProblem, Place, Way};
 use hp_domain::session::{Cut, CutReason, LaunchProblem, SessionState};
-use hp_platform::net::is_online;
+use hp_platform::net::way_out;
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
@@ -41,6 +41,9 @@ const RIDDLES: u32 = 3;
 pub struct Seen {
     pub ip: Option<IpAddr>,
     pub place: Option<Place>,
+    /// The address of this computer in its own network. A VPN that breaks off takes it along.
+    #[serde(default)]
+    pub own: Option<IpAddr>,
 }
 
 /// Where the profile leads out now.
@@ -86,7 +89,12 @@ impl SessionsService {
             Err(_) => false,
         };
         let every = if is_near { LOOKS_OFTEN } else { LOOKS_EVERY };
-        guard.stand(every, is_found).await;
+        let may_lead_elsewhere = if guard.is_straight() {
+            !guard.is_at_home()
+        } else {
+            is_near
+        };
+        guard.stand(every, is_found && may_lead_elsewhere).await;
     }
 }
 
@@ -104,6 +112,11 @@ impl Guard<'_> {
                     () = self.seems_elsewhere(next, every) => {}
                 }
                 next = every;
+                // Its process alone has fallen over, and the computer is where it was.
+                if self.entrance.is_unsure() && self.is_straight() && self.is_at_home() {
+                    self.entrance.open_again().await;
+                    continue;
+                }
             }
             match self.look_calmly().await {
                 Look::Same => {
@@ -116,8 +129,9 @@ impl Guard<'_> {
                 }
                 Look::Unknown => {
                     riddles += 1;
-                    // Without a proxy nothing goes out meanwhile, and that may last for ever.
-                    if riddles >= RIDDLES && self.is_straight() && is_online() {
+                    // Nothing goes out meanwhile, and that may last for ever.
+                    let is_shut = self.is_straight() || self.entrance.is_unsure();
+                    if riddles >= RIDDLES && is_shut && way_out().is_some() {
                         self.cut(CutReason::Moved { place: None }).await;
                         (is_unsure, riddles) = (false, 0);
                     }
@@ -129,6 +143,10 @@ impl Guard<'_> {
 
     fn is_straight(&self) -> bool {
         self.entrance.record.route_id == RouteId::DIRECT
+    }
+
+    fn is_at_home(&self) -> bool {
+        self.seen.own.is_some() && self.seen.own == way_out()
     }
 
     /// Glances at the address again and again while pages use the network. Ends when it is not
@@ -164,7 +182,7 @@ impl Guard<'_> {
     /// Nobody is disturbed for a hiccup, or because the computer itself is offline.
     async fn look_calmly(&self) -> Look {
         sleep(HICCUP).await;
-        if !is_online() {
+        if way_out().is_none() {
             return Look::Unknown;
         }
         self.look().await
@@ -295,6 +313,7 @@ mod tests {
         let seen = Seen {
             ip: Some([198, 51, 100, 20].into()),
             place: Some(place("DE", "One")),
+            own: None,
         };
         // A proxy that changes its address stays in its country.
         assert!(is_same_place(&seen, &place("DE", "Two"), false));

@@ -83,13 +83,12 @@ mod windows {
         if from != Lock::Mac {
             return bind(folder, key);
         }
-        let own = match self::key(folder) {
-            Some(own) => own,
-            None => {
-                let own = Lock::new_key()?;
-                bind(folder, &own)?;
-                own
-            }
+        let own = if let Some(own) = self::key(folder) {
+            own
+        } else {
+            let own = Lock::new_key()?;
+            bind(folder, &own)?;
+            own
         };
         rewrite(folder, &from, &Lock::of(&own)?)
     }

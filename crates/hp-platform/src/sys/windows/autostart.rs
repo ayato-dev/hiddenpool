@@ -23,16 +23,14 @@ pub fn turn_off(name: &str) -> Result<(), PlatformError> {
 
 /// The program always stands in quotes, as Windows advises for this key.
 fn line(command: &[String]) -> String {
-    let mut line = String::new();
-    for (place, part) in command.iter().enumerate() {
+    let parts = command.iter().enumerate().map(|(place, part)| {
         if place == 0 {
-            line.push_str(&format!("\"{part}\""));
+            format!("\"{part}\"")
         } else {
-            line.push(' ');
-            line.push_str(&quoted(OsStr::new(part)));
+            quoted(OsStr::new(part))
         }
-    }
-    line
+    });
+    parts.collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

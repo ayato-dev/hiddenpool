@@ -89,7 +89,7 @@ impl Browser {
             }
         }
         #[cfg(not(target_os = "macos"))]
-        std::future::pending().await
+        std::future::pending::<()>().await;
     }
 
     /// Keeps every window it opens out of sight. Does not end.

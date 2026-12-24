@@ -2,6 +2,8 @@
 //! so it runs only when asked: `HIDDENPOOL_BROWSERS=<the folder with "engines">
 //! cargo test -p hp-core --all-features --test real_browsers -- --ignored --test-threads 1`.
 //! With `HIDDENPOOL_HEADLESS=1` the browsers open no windows; the checks about windows need them.
+//! `HIDDENPOOL_NO_CARD=1` is for a computer without a graphics card. The monitor has to be at least
+//! 1920 × 1080, on a Mac 1440 × 900.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -216,9 +218,11 @@ async fn shows_its_fingerprint(engine: &str, by_hand: &[Value]) {
         for finding in findings {
             eprintln!("{engine}: {finding}");
         }
-        // Without a graphics card, as on a build server or a hidden desktop, Firefox has no WebGL.
+        // Without a graphics card a browser has no WebGL. Firefox has none on a hidden desktop
+        // and without a window on a Mac either.
+        let may_miss = engine == "camoucat" || std::env::var_os("HIDDENPOOL_NO_CARD").is_some();
         let has_no_card = |finding: &Value| {
-            engine == "camoucat" && finding["aspect"] == "gpu" && finding["outcome"] == "unknown"
+            may_miss && finding["aspect"] == "gpu" && finding["outcome"] == "unknown"
         };
         let is_fine = |finding: &Value| finding["outcome"] == "fine" || has_no_card(finding);
         assert!(findings.iter().all(is_fine));

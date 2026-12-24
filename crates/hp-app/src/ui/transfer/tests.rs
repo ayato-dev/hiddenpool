@@ -45,6 +45,8 @@ impl Page {
                 .window
                 .update(|_, cx| Ui::global(cx).transfer.read(cx).now.is_some());
             if !is_at_work {
+                // On a slow computer the lists may still be on their way.
+                self.settle();
                 return;
             }
         }

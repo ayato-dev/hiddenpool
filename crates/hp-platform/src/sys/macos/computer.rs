@@ -103,7 +103,8 @@ mod tests {
             zone.contains('/') || zone == "UTC" || zone == "GMT",
             "{zone}"
         );
-        assert!(memory_gb().unwrap() >= 8);
+        // A build server is a part of a Mac and has less than any Mac.
+        assert!(memory_gb().unwrap() >= 4);
         let (version, build) = version().unwrap();
         assert!(version.split('.').all(|part| part.parse::<u32>().is_ok()));
         assert!(build.len() >= 4, "{build}");

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hp_automation::{Click, DriveError, Driver, Language, Tab};
+use hp_domain::identity::{PhoneView, ScreenSize};
 use hp_domain::page::{Condition, DialogKind, MouseButton, Outcome, Scroll, Stage, Target, Travel};
 use hp_platform::process::{Child, SpawnSpec, environment_without, spawn_with_channel};
 use tempfile::TempDir;
@@ -99,6 +100,8 @@ async fn site() -> String {
                     "/" => ("200 OK", include_str!("site/index.html")),
                     "/frame" => ("200 OK", include_str!("site/frame.html")),
                     "/second" => ("200 OK", "<!doctype html><title>Second</title><h1>Two</h1>"),
+                    "/corners" => ("200 OK", include_str!("site/corners.html")),
+                    "/headers" => ("200 OK", &*request),
                     _ => ("404 Not Found", ""),
                 };
                 let length = page.len();
@@ -385,7 +388,7 @@ async fn works_like_a_person(driver: &Driver) {
 }
 
 /// A started browser and whoever drives it.
-async fn started(engine: Engine) -> (Child, Driver, TempDir) {
+async fn started(engine: Engine, phone: Option<PhoneView>) -> (Child, Driver, TempDir) {
     let since = Instant::now();
     let data = tempfile::tempdir().unwrap();
     let folder = data.path().display().to_string();
@@ -429,14 +432,14 @@ async fn started(engine: Engine) -> (Child, Driver, TempDir) {
         env: environment_without(|name| name.starts_with("MOZ_") || name.starts_with("PW_")),
     };
     let (child, channel) = spawn_with_channel(spec).await.unwrap();
-    let driver = Driver::connect(channel, language, None, [7; 32], PATIENCE);
+    let driver = Driver::connect(channel, language, phone, [7; 32], PATIENCE);
     let driver = driver.await.unwrap();
     println!("{engine:?} speaks after {:?}", since.elapsed());
     (child, driver, data)
 }
 
 async fn answers(engine: Engine) {
-    let (child, driver, _data) = started(engine).await;
+    let (child, driver, _data) = started(engine, None).await;
     let page = driver.open().await.unwrap();
     page.go_nowhere().await.unwrap();
     let answer = page.evaluate(SCRIPT, PATIENCE).await.unwrap();
@@ -470,13 +473,69 @@ async fn camoucat_answers() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn aliasmode_works_like_a_person() {
-    let (_child, driver, _data) = started(Engine::AliasMode).await;
+    let (_child, driver, _data) = started(Engine::AliasMode, None).await;
     works_like_a_person(&driver).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
 async fn camoucat_works_like_a_person() {
-    let (_child, driver, _data) = started(Engine::Camoucat).await;
+    let (_child, driver, _data) = started(Engine::Camoucat, None).await;
     works_like_a_person(&driver).await;
+}
+
+/// Frames of other sites and workers have processes and names of their own.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn an_iphone_is_one_in_every_corner() {
+    let agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 \
+                 (KHTML, like Gecko) Version/26.2 Mobile/15E148 Safari/604.1";
+    let phone = PhoneView {
+        page: ScreenSize {
+            width: 393,
+            height: 720,
+        },
+        screen: ScreenSize {
+            width: 393,
+            height: 852,
+        },
+        density: 30_000,
+        zoom: 100,
+        iphone: Some(agent.to_owned()),
+    };
+    let (_child, driver, _data) = started(Engine::AliasMode, Some(phone)).await;
+    let page = driver.open().await.unwrap();
+    let address = site().await.replace("127.0.0.1", "localhost");
+    page.go(&format!("{address}/corners"), Stage::Loaded, PATIENCE)
+        .await
+        .unwrap();
+    let told = r"new Promise(done => {
+        const look = () => {
+          const { told } = document.documentElement.dataset;
+          told ? done(JSON.parse(told)) : setTimeout(look, 50);
+        };
+        look();
+    })";
+    let told = page.evaluate(told, PATIENCE).await.unwrap();
+    let ours = page.evaluate("'userAgentData' in navigator", PATIENCE);
+    assert_eq!(
+        ours.await.unwrap(),
+        false,
+        "we see another browser than pages"
+    );
+    println!("{told:#}");
+    let corners = told.as_object().unwrap();
+    assert_eq!(corners.len(), 4);
+    for (corner, told) in corners {
+        assert_eq!(told["agent"], agent, "{corner}");
+        assert_eq!(told["chrome"], serde_json::json!([]), "{corner}");
+        let headers = told["headers"].as_str().unwrap().to_lowercase();
+        assert!(!headers.contains("sec-ch-ua"), "{corner}: {headers}");
+        assert!(headers.contains("iphone"), "{corner}: {headers}");
+    }
+    // The workers have theirs from the fingerprint the browser starts with; here is none.
+    for corner in ["page", "frame"] {
+        assert_eq!(told[corner]["platform"], "iPhone", "{corner}");
+        assert_eq!(told[corner]["vendor"], "Apple Computer, Inc.", "{corner}");
+    }
 }

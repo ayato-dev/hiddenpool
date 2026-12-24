@@ -281,9 +281,13 @@ fn screen(launch: &Launch<'_>) -> Option<Value> {
 fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)> {
     let family = identity.os.family;
     let version = identity.os.version.as_str();
-    let is_phone = device.kind == DeviceKind::Android;
-    // Only a phone tells sites its model.
-    let model = if is_phone { &*device.model } else { "" };
+    let is_phone = device.kind.is_phone();
+    // Only a phone tells sites its model, and every iPhone the same one.
+    let model = match device.kind {
+        DeviceKind::Android => &*device.model,
+        DeviceKind::Iphone => "iPhone",
+        _ => "",
+    };
     let mut told = vec![
         ("platform", platform(device, family, version, model)),
         ("battery", battery(device.battery)),
@@ -316,7 +320,7 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
     };
     let kind = identity.kind();
     let packed: &[&[&str]] = match kind {
-        DeviceKind::Android => &[&PACKED_FOR_PHONES],
+        DeviceKind::Android | DeviceKind::Iphone => &[&PACKED_FOR_PHONES],
         DeviceKind::Mac if has_chip_of_apple(&gpu) => &[&PACKED, &PACKED_FOR_PHONES],
         DeviceKind::Mac | DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => &[&PACKED],
     };
@@ -338,7 +342,7 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
     ];
     let is_on_mac = here == OsFamily::Macos;
     let mut extensions: Vec<&str> = match kind {
-        DeviceKind::Android => PHONE_EXTENSIONS.to_vec(),
+        DeviceKind::Android | DeviceKind::Iphone => PHONE_EXTENSIONS.to_vec(),
         DeviceKind::Windows | DeviceKind::Linux if is_on_mac => COMPUTER_EXTENSIONS.to_vec(),
         DeviceKind::Mac if !is_on_mac => {
             let mut some = COMPUTER_EXTENSIONS.to_vec();
@@ -351,7 +355,7 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
     let speaks_another = is_on_mac || kind == DeviceKind::Mac;
     extensions.retain(|name| !speaks_another || *name != "WEBGL_debug_shaders");
     told.push(("gl_extensions", json!(extensions)));
-    if kind != DeviceKind::Android {
+    if !kind.is_phone() {
         let limits: &[(&str, u32)] = if kind == DeviceKind::Mac {
             &MAC_LIMITS
         } else {
@@ -384,8 +388,9 @@ fn platform(device: &Device, family: OsFamily, version: &str, model: &str) -> Va
         }
         OsFamily::Linux => ("Linux", "x86", "64", String::new()),
         OsFamily::Android => ("Android", "", "", format!("{version}.0.0")),
+        OsFamily::Ios => ("iOS", "", "", format!("{version}.0")),
     };
-    let is_phone = family == OsFamily::Android;
+    let is_phone = device.kind.is_phone();
     json!({
         "name": name,
         "navigator_platform": family.platform(),
@@ -479,6 +484,7 @@ fn inputs(device: &Device) -> Value {
             "Built-in Audio Analog Stereo",
         ),
         DeviceKind::Android => ("Speakerphone", "Speakerphone"),
+        DeviceKind::Iphone => ("iPhone Microphone", "iPhone Speaker"),
         DeviceKind::This | DeviceKind::Windows => (
             "Microphone (Realtek(R) Audio)",
             "Speakers (Realtek(R) Audio)",
@@ -491,6 +497,8 @@ fn inputs(device: &Device) -> Value {
     }
     for count in 0..device.cameras {
         let (label, facing) = match (device.kind, count) {
+            (DeviceKind::Iphone, 0) => ("Front Camera".to_owned(), "user"),
+            (DeviceKind::Iphone, _) => ("Back Camera".to_owned(), "environment"),
             (DeviceKind::Android, 0) => ("camera 1, facing front".to_owned(), "user"),
             (DeviceKind::Android, _) => (
                 format!("camera {}, facing back", (count - 1) * 2),
@@ -516,16 +524,12 @@ fn inputs(device: &Device) -> Value {
 fn voices(kind: DeviceKind) -> Vec<Value> {
     let local: &[(&str, &str)] = match kind {
         DeviceKind::This | DeviceKind::Windows => &WINDOWS_VOICES,
-        DeviceKind::Mac => &MAC_VOICES,
+        DeviceKind::Mac | DeviceKind::Iphone => &MAC_VOICES,
         DeviceKind::Linux => &[],
         DeviceKind::Android => &ANDROID_VOICES,
     };
     // A phone speaks by itself.
-    let remote: &[(&str, &str)] = if kind == DeviceKind::Android {
-        &[]
-    } else {
-        &GOOGLE_VOICES
-    };
+    let remote: &[(&str, &str)] = if kind.is_phone() { &[] } else { &GOOGLE_VOICES };
     let here = local.iter().map(|voice| (voice, true));
     let voices = here.chain(remote.iter().map(|voice| (voice, false)));
     let voices = voices.enumerate().map(|(ix, ((name, lang), is_local))| {
@@ -537,7 +541,9 @@ fn voices(kind: DeviceKind) -> Vec<Value> {
 /// This computer draws the letters, so what it does not have is drawn with what it has.
 fn generic_fonts(kind: DeviceKind) -> Value {
     let (sans, serif, mono, cursive, fantasy) = match kind {
-        DeviceKind::Mac => ("Helvetica", "Times", "Menlo", "Apple Chancery", "Papyrus"),
+        DeviceKind::Mac | DeviceKind::Iphone => {
+            ("Helvetica", "Times", "Menlo", "Apple Chancery", "Papyrus")
+        }
         DeviceKind::Linux | DeviceKind::Android => {
             ("Arial", "Times New Roman", "Courier New", "Arial", "Arial")
         }

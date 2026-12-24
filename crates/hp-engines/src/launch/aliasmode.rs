@@ -9,7 +9,7 @@ use std::io;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hp_domain::host::NAMELESS;
-use hp_domain::identity::{DeviceKind, OsFamily};
+use hp_domain::identity::OsFamily;
 use hp_domain::profile::Startup;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Value, json};
@@ -94,7 +94,7 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
         "default_public_interface_only"
     };
     values.push(("webrtc.ip_handling_policy", json!(handling)));
-    if launch.identity.kind() == DeviceKind::Android {
+    if launch.identity.kind().is_phone() {
         // A phone hands such files to another program and says so.
         values.push(("plugins.always_open_pdf_externally", json!(true)));
     }
@@ -118,7 +118,7 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     } else {
         add(format!("--fingerprint={}", identity.seed.to_hex()));
         let platform = match identity.os.family {
-            OsFamily::Windows | OsFamily::Android => "windows",
+            OsFamily::Windows | OsFamily::Android | OsFamily::Ios => "windows",
             OsFamily::Macos => "macos",
             OsFamily::Linux => "linux",
         };
@@ -144,7 +144,7 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         // Being there is enough: any value would switch it on as well.
         add("--fingerprint-noise".to_owned());
     }
-    if identity.kind() == DeviceKind::Android {
+    if identity.kind().is_phone() {
         for arg in PHONE {
             add(arg.to_owned());
         }

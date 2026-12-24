@@ -33,6 +33,8 @@ pub fn compare(
         Machine::Camoucat { cores, .. } => (Some(cores), None),
         Machine::AliasMode { cores, memory, .. } => (cores, memory),
     };
+    // Safari does not tell it.
+    let memory = memory.filter(|_| identity.kind() != DeviceKind::Iphone);
     let mut findings = Vec::new();
     let mut note = |aspect, outcome| findings.push(Finding { aspect, outcome });
 
@@ -53,7 +55,7 @@ pub fn compare(
             }),
         );
     }
-    if identity.kind() == DeviceKind::Android {
+    if identity.kind().is_phone() {
         let touch = &seen["touch"];
         // Fingers, and an upright window no wider than the screen.
         let width = identity.screen.map_or(0, |screen| screen.width);

@@ -34,12 +34,14 @@ device:
     mac: "Mac"
     linux: "Linux"
     android: "Android"
+    iphone: "iPhone"
   about:
     this: "The real graphics card and screen. The least conspicuous look, but such profiles resemble each other."
     windows: "Another computer with Windows: its own graphics card, screen and pictures."
     mac: "A computer from Apple with a processor of Intel, like the one here. Sites see “MacIntel”: every Mac says so. Windows draws the letters, and a strict check may notice."
     linux: "A computer with Linux. There are few of them, and a strict check may notice."
     android: "A phone with a narrow screen, and the mouse is a finger. A strict check may notice."
+    iphone: "A phone from Apple. Sites see Safari on an iPhone. It is still Chrome inside, and a strict check will notice."
 
 picture:
   title: "Picture of the profile"

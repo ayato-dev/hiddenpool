@@ -565,7 +565,7 @@ const PCS: [Ready; 16] = [
 /// All computers of the `kind`. Of Macs only those with a processor like the one here.
 fn all_ready(kind: DeviceKind, computer: &Computer) -> &'static [Ready] {
     match kind {
-        DeviceKind::This | DeviceKind::Android => &[],
+        DeviceKind::This | DeviceKind::Android | DeviceKind::Iphone => &[],
         DeviceKind::Mac if computer.os.family == OsFamily::Macos => &APPLE_MACS,
         DeviceKind::Mac => &INTEL_MACS,
         DeviceKind::Windows | DeviceKind::Linux => &PCS,
@@ -656,7 +656,7 @@ struct Phone {
     density: u16,
     gpu: (&'static str, &'static str),
     cores: u16,
-    /// As Chrome rounds it, never more than 8 on a phone.
+    /// As Chrome rounds it, never more than 8 on a phone. 0: Safari, which does not tell it.
     memory: u16,
     versions: &'static [&'static str],
 }
@@ -806,6 +806,50 @@ const PHONES: [Phone; 14] = [
     },
 ];
 
+/// What every iPhone says of its card.
+const APPLE_GPU: (&str, &str) = ("Apple Inc.", "Apple GPU");
+const IPHONE_VERSIONS: [&str; 3] = ["26.2", "26.1", "26.0"];
+
+const fn iphone(code: &'static str, name: &'static str, screen: (u32, u32), density: u16) -> Phone {
+    Phone {
+        name,
+        code,
+        screen,
+        density,
+        gpu: APPLE_GPU,
+        // Safari rounds them down.
+        cores: 4,
+        memory: 0,
+        versions: &IPHONE_VERSIONS,
+    }
+}
+
+/// The codes are for us: an iPhone tells nobody which one it is.
+const IPHONES: [Phone; 14] = [
+    iphone("iphone-17-pro-max", "iPhone 17 Pro Max", (440, 956), 30_000),
+    iphone("iphone-17-pro", "iPhone 17 Pro", (402, 874), 30_000),
+    iphone("iphone-air", "iPhone Air", (420, 912), 30_000),
+    iphone("iphone-17", "iPhone 17", (402, 874), 30_000),
+    iphone("iphone-16-pro-max", "iPhone 16 Pro Max", (440, 956), 30_000),
+    iphone("iphone-16-pro", "iPhone 16 Pro", (402, 874), 30_000),
+    iphone("iphone-16-plus", "iPhone 16 Plus", (430, 932), 30_000),
+    iphone("iphone-16", "iPhone 16", (393, 852), 30_000),
+    iphone("iphone-16e", "iPhone 16e", (390, 844), 30_000),
+    iphone("iphone-15-pro", "iPhone 15 Pro", (393, 852), 30_000),
+    iphone("iphone-15", "iPhone 15", (393, 852), 30_000),
+    iphone("iphone-14", "iPhone 14", (390, 844), 30_000),
+    iphone("iphone-13", "iPhone 13", (390, 844), 30_000),
+    iphone("iphone-se", "iPhone SE (2022)", (375, 667), 20_000),
+];
+
+fn phones(kind: DeviceKind) -> &'static [Phone] {
+    if kind == DeviceKind::Iphone {
+        &IPHONES
+    } else {
+        &PHONES
+    }
+}
+
 /// Everything that is drawn for a device.
 pub struct Drawn {
     pub device: Device,
@@ -891,7 +935,7 @@ pub fn gpus(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<Gpu
             .iter()
             .map(|mac| mac_gpu(mac.card, is_chrome))
             .collect(),
-        DeviceKind::Android => PHONES.iter().map(phone_gpu).collect(),
+        DeviceKind::Android | DeviceKind::Iphone => phones(kind).iter().map(phone_gpu).collect(),
     };
     let mut names = BTreeSet::new();
     gpus.retain(|gpu| names.insert(gpu.name().to_owned()));
@@ -926,6 +970,7 @@ pub fn fitting_gpu(
         }
         DeviceKind::Linux => has(&["Vulkan", "OpenGL"]) && !is_phones,
         DeviceKind::Android => is_phones,
+        DeviceKind::Iphone => gpu.renderer == APPLE_GPU.1,
     };
     (fits && !is_class && gpu.is_sane()).then(|| gpu.clone())
 }
@@ -936,8 +981,8 @@ pub fn models(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<M
         code: code.into(),
         name: name.into(),
     };
-    if kind == DeviceKind::Android {
-        let phones = PHONES.iter();
+    if kind.is_phone() {
+        let phones = phones(kind).iter();
         return phones.map(|phone| model(phone.code, phone.name)).collect();
     }
     let ready = fitting_ready(kind, engine, computer).into_iter();
@@ -952,6 +997,7 @@ pub fn systems(kind: DeviceKind, model: &str, computer: &Computer) -> Vec<String
         }
         DeviceKind::This | DeviceKind::Linux => &[],
         DeviceKind::Windows => &WINDOWS_VERSIONS,
+        DeviceKind::Iphone => &IPHONE_VERSIONS,
         DeviceKind::Android => PHONES
             .iter()
             .find(|phone| phone.code == model)
@@ -965,7 +1011,7 @@ pub fn densities(kind: DeviceKind, engine: &EngineId) -> Vec<u16> {
         // Its styles would go on telling the real one.
         _ if *engine != EngineId::ALIASMODE => Vec::new(),
         // The model decides.
-        DeviceKind::This | DeviceKind::Android => Vec::new(),
+        DeviceKind::This | DeviceKind::Android | DeviceKind::Iphone => Vec::new(),
         DeviceKind::Windows | DeviceKind::Linux => vec![10_000, 12_500, 15_000, 17_500, 20_000],
         DeviceKind::Mac => vec![10_000, 20_000],
     }
@@ -976,7 +1022,7 @@ pub fn screens(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<
     let mut screens = all_screens(kind, engine, computer);
     let real = computer.monitor.map(Monitor::css_size);
     // The window of a phone is smaller than any monitor.
-    if let Some(real) = real.filter(|_| kind != DeviceKind::Android) {
+    if let Some(real) = real.filter(|_| !kind.is_phone()) {
         screens.retain(|screen| screen.width <= real.width && screen.height <= real.height);
     }
     screens
@@ -991,10 +1037,13 @@ fn all_screens(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<
         DeviceKind::This => {
             computer.os.family == OsFamily::Macos && computer.monitor.is_some_and(is_dense)
         }
-        DeviceKind::Windows | DeviceKind::Linux | DeviceKind::Android => false,
+        _ => false,
     };
-    let mut screens: Vec<ScreenSize> = if kind == DeviceKind::Android {
-        PHONES.iter().map(|phone| size(phone.screen)).collect()
+    let mut screens: Vec<ScreenSize> = if kind.is_phone() {
+        phones(kind)
+            .iter()
+            .map(|phone| size(phone.screen))
+            .collect()
     } else if is_macbook {
         let macs = all_ready(DeviceKind::Mac, computer).iter();
         macs.map(|mac| size(mac.screen)).collect()
@@ -1006,13 +1055,18 @@ fn all_screens(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<
     screens
 }
 
-/// The phone `code` with this version of Android, or with the newest one.
-pub fn phone(code: &str, version: Option<&str>, battery: Option<u8>) -> Option<Drawn> {
-    let phone = PHONES.iter().find(|phone| phone.code == code)?;
+/// The phone `code` with this version of its system, or with the newest one.
+pub fn phone(
+    kind: DeviceKind,
+    code: &str,
+    version: Option<&str>,
+    battery: Option<u8>,
+) -> Option<Drawn> {
+    let phone = phones(kind).iter().find(|phone| phone.code == code)?;
     let known = version.filter(|version| phone.versions.contains(version));
     Some(Drawn {
         device: Device {
-            kind: DeviceKind::Android,
+            kind,
             model: phone.code.into(),
             gpu: phone_gpu(phone),
             density: phone.density,
@@ -1021,13 +1075,13 @@ pub fn phone(code: &str, version: Option<&str>, battery: Option<u8>) -> Option<D
             microphones: 1,
         },
         os: Os {
-            family: OsFamily::Android,
+            family: kind.family()?,
             version: known.or(phone.versions.first().copied())?.into(),
         },
         screen: size(phone.screen),
         cores: phone.cores,
         memory: phone.memory,
-        fonts: fonts::phone_fonts(),
+        fonts: fonts::phone_fonts(kind),
     })
 }
 
@@ -1130,11 +1184,11 @@ pub fn draw(
     draw: &mut Draw,
 ) -> Option<Drawn> {
     let family = kind.family()?;
-    if kind == DeviceKind::Android {
-        let phone_ix = draw.below(PHONES.len());
-        let one = PHONES.get(phone_ix)?;
+    if kind.is_phone() {
+        let phones = phones(kind);
+        let one = phones.get(draw.below(phones.len()))?;
         let version = one.versions.get(draw.below(one.versions.len()));
-        return phone(one.code, version.copied(), charge(draw));
+        return phone(kind, one.code, version.copied(), charge(draw));
     }
     if kind == DeviceKind::Mac {
         let fitting = fitting_ready(kind, engine, computer);
@@ -1232,10 +1286,10 @@ mod tests {
 
     #[test]
     fn what_belongs_together_stays_together() {
-        for phone in &PHONES {
+        for phone in PHONES.iter().chain(&IPHONES) {
             assert!(!phone.versions.is_empty(), "{}", phone.name);
             assert!(
-                phone.screen.0 < 500 && phone.screen.1 > 700,
+                phone.screen.0 < 500 && phone.screen.1 > 600,
                 "{}",
                 phone.name
             );

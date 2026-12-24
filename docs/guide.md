@@ -37,6 +37,9 @@ the proxy. When you create a profile, choose which device sites see:
 - **Mac** and **Linux**: the same with another system. On a computer with Intel or AMD it is a Mac of
   Intel, on a Mac of Apple a Mac of Apple: sites know a processor by how it counts.
 - **Android**: a phone with a narrow screen, and the mouse is a finger. Only Chrome can do it.
+- **iPhone**: only with Chrome too. Sites see Safari on an iPhone: its User-Agent, screen and graphics card.
+  Inside it is still Chrome and not Safari, and a strict check finds the difference. Take another device for
+  accounts that matter.
 
 Your computer draws the letters on the screen, so a strict check may notice another system: a Mac, Linux
 or a phone on Windows, and Windows, Linux or a phone on a Mac. Ordinary sites do not check that far. The
@@ -45,9 +48,6 @@ least conspicuous device is one with the system you have.
 When the program itself runs on a Mac, take Firefox for Windows and Linux: it carries their typefaces
 along, and Chrome on a Mac has none of them. One thing cannot be hidden in either: a processor of Apple
 counts a little differently.
-
-There is no iPhone in the list: only Safari runs there, while both browsers are made of Chrome and
-Firefox. Sites would notice at once.
 
 Click the profile, then the row "Fingerprint". There you can:
 
@@ -99,8 +99,16 @@ A file with cookies is as good as a password: anybody can sign in with it.
 
 ## Agents
 
-On **Agents** switch the door on and press **Let an agent in**. Choose your program, and HiddenPool
-shows what to paste into it. The key can be seen once.
+On **Agents** switch the door on and press **Let an agent in**. There are the programs HiddenPool sets
+up by itself: Claude (Claude Code and Claude Desktop at once), Cursor, ChatGPT Codex, Antigravity,
+OpenCode, Hermes and OpenClaw.
+
+- **Connect**: HiddenPool writes itself into the settings of the program. What others have written there
+  stays as it was. Start the program anew, and the agent is ready.
+- **Copy**: the same by hand. HiddenPool shows the text and where to paste it. Any other program that
+  speaks MCP is connected this way too. The key can be seen once.
+
+**Show out** in the window of an agent takes its key away and HiddenPool out of the settings of the program.
 
 What an agent may do is up to you. Press the agent: there are four modes at the top.
 

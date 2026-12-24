@@ -73,15 +73,16 @@ pub fn read(
         (None, Some(agent)) => Some(kind_of(agent)?),
         (None, None) => None,
     };
+    if kind == Some(DeviceKind::Iphone) && !DeviceKind::Iphone.fits(&engine_of(identity)) {
+        return Err(ReadProblem::Iphone);
+    }
     Ok(fit(told, kind, identity, computer))
 }
 
 fn kind_of(agent: &str) -> Result<DeviceKind, ReadProblem> {
     let has = |word: &str| agent.contains(word);
-    if has("iPhone") || has("iPad") {
-        return Err(ReadProblem::Iphone);
-    }
     let kinds = [
+        ("iPhone", DeviceKind::Iphone),
         ("Android", DeviceKind::Android),
         ("Windows", DeviceKind::Windows),
         ("Mac", DeviceKind::Mac),
@@ -447,11 +448,17 @@ mod tests {
     }
 
     #[test]
-    fn an_iphone_is_refused_with_a_word_about_it() {
+    fn an_iphone_is_only_for_chrome() {
         let phone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15";
         let own = profile(&EngineId::ALIASMODE, DeviceKind::This, 1);
+        let (edit, _) = read(phone, &own, &computer()).unwrap();
+        assert_eq!(edit.device, Some(DeviceKind::Iphone));
+        let fox = profile(&EngineId::CAMOUCAT, DeviceKind::This, 1);
+        assert_eq!(
+            read(phone, &fox, &computer()).unwrap_err(),
+            ReadProblem::Iphone
+        );
         let read = |text: &str| read(text, &own, &computer()).unwrap_err();
-        assert_eq!(read(phone), ReadProblem::Iphone);
         assert_eq!(read("hello"), ReadProblem::Nothing);
         assert_eq!(read("{\"a\": 1}"), ReadProblem::Nothing);
     }

@@ -76,7 +76,7 @@ pub struct ProfileCreate {
     #[serde(default)]
     pub engine_version: Option<String>,
     /// Which device sites see: `this` computer, another one with `windows`, a `mac`, `linux`, or
-    /// a phone with `android` (only `aliasmode`).
+    /// a phone with `android` or an `iphone` (only `aliasmode`).
     #[serde(default)]
     pub device: DeviceKind,
     /// The code of a ready device from `device_models`. Without it one is drawn.

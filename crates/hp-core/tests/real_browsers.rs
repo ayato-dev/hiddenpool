@@ -613,6 +613,7 @@ async fn aliasmode_passes_for_other_devices() {
         json!({ "device": "mac" }),
         json!({ "device": "linux" }),
         json!({ "device": "android" }),
+        json!({ "device": "iphone" }),
         json!({ "model": "SM-S911B", "system": "15", "user_agent": own_words,
             "geolocation": place }),
         json!({ "device": "this", "noise": true }),

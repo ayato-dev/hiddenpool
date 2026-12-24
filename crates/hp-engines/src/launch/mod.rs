@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::identity::{
-    DeviceKind, Geolocation, Identity, Machine, OsFamily, PhoneView, ScreenSize, WebRtc,
+    DeviceKind, Geolocation, Identity, Machine, OsFamily, PhoneView, ScreenSize, WebRtc, user_agent,
 };
-use hp_domain::profile::{LaunchOptions, Startup, WindowSize};
+use hp_domain::profile::{EngineId, LaunchOptions, Startup, WindowSize};
 use hp_domain::route::Point;
 use hp_platform::process::SpawnSpec;
 
@@ -126,7 +126,7 @@ impl Launch<'_> {
                 (if has_notch { NOTCH_BAR } else { MENU_BAR }, 0)
             }
             DeviceKind::Linux => (TOP_BAR, 0),
-            DeviceKind::Android => (0, 0),
+            DeviceKind::Android | DeviceKind::Iphone => (0, 0),
         }
     }
 
@@ -136,7 +136,7 @@ impl Launch<'_> {
     pub fn phone(&self) -> Option<PhoneView> {
         let device = self.identity.device.as_ref()?;
         let screen = self.identity.screen?;
-        if device.kind != DeviceKind::Android {
+        if !device.kind.is_phone() {
             return None;
         }
         let page = ScreenSize {
@@ -152,6 +152,10 @@ impl Launch<'_> {
             screen,
             density: device.density,
             zoom: u16::try_from(zoom.max(50)).unwrap_or(100),
+            iphone: (device.kind == DeviceKind::Iphone).then(|| {
+                let own = self.identity.user_agent.as_deref();
+                user_agent(own, &self.identity.os, &EngineId::ALIASMODE, self.version)
+            }),
         })
     }
 

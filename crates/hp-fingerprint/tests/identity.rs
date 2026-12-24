@@ -355,7 +355,7 @@ fn a_device_is_whole_and_the_browser_can_show_it() {
                         .any(|gpu| gpu.name() == device.gpu.name())
                 );
                 assert!(cores_of(&identity).is_some_and(|cores| cores <= 16));
-                let has_model = matches!(kind, DeviceKind::Android | DeviceKind::Mac);
+                let has_model = kind.is_phone() || kind == DeviceKind::Mac;
                 assert_eq!(has_model, !device.model.is_empty());
             }
         }

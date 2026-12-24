@@ -23,22 +23,31 @@ pub enum DeviceKind {
     Linux,
     /// A phone.
     Android,
+    /// Only Safari runs there. Chrome takes its name, its screen and its headers, and whoever
+    /// looks deeper finds the difference.
+    Iphone,
 }
 
 impl DeviceKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::This,
         Self::Windows,
         Self::Mac,
         Self::Linux,
         Self::Android,
+        Self::Iphone,
     ];
+
+    #[must_use]
+    pub fn is_phone(self) -> bool {
+        matches!(self, Self::Android | Self::Iphone)
+    }
 
     /// Whether a profile of this browser can pass for the device.
     #[must_use]
     pub fn fits(self, engine: &EngineId) -> bool {
         // Few people have Firefox on a phone, so there a phone would only stand out.
-        self != Self::Android || *engine == EngineId::ALIASMODE
+        !self.is_phone() || *engine == EngineId::ALIASMODE
     }
 
     /// The device itself, or this computer when the browser cannot pass for it.
@@ -56,6 +65,7 @@ impl DeviceKind {
             Self::Mac => Some(OsFamily::Macos),
             Self::Linux => Some(OsFamily::Linux),
             Self::Android => Some(OsFamily::Android),
+            Self::Iphone => Some(OsFamily::Ios),
         }
     }
 }
@@ -132,7 +142,7 @@ pub struct Device {
 
 /// How a page lies in the window when the browser passes for a phone. Chromium has no window as
 /// narrow as that.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneView {
     /// What is left for the page between the bars of the phone.
     pub page: ScreenSize,
@@ -141,6 +151,9 @@ pub struct PhoneView {
     pub density: u16,
     /// How much larger the person sees it, in percent. The page does not know.
     pub zoom: u16,
+    /// How an iPhone introduces itself: what only Chrome has goes away then. `None`: any other
+    /// phone, where Chrome is at home.
+    pub iphone: Option<String>,
 }
 
 /// Why a browser cannot introduce itself in these words.
@@ -148,8 +161,8 @@ pub struct PhoneView {
 pub enum AgentProblem {
     #[error("this is not a User-Agent")]
     Nonsense,
-    /// Only Safari runs there, and neither browser can pass for it.
-    #[error("neither browser can pass for an iPhone")]
+    /// Only Chrome has a way to pass for one.
+    #[error("this browser cannot pass for an iPhone")]
     Iphone,
     #[error("another browser: it would contradict everything else a site sees")]
     OtherBrowser,
@@ -162,11 +175,11 @@ pub fn device_of_agent(agent: &str, engine: &EngineId) -> Result<OsFamily, Agent
     if !is_text || !agent.starts_with("Mozilla/5.0 (") {
         return Err(AgentProblem::Nonsense);
     }
-    if ["iPhone", "iPad", "iPod"]
-        .iter()
-        .any(|name| agent.contains(name))
-    {
-        return Err(AgentProblem::Iphone);
+    if agent.contains("iPhone") {
+        // Every browser there is Safari inside, whatever it is called.
+        let is_chrome = *engine == EngineId::ALIASMODE;
+        let ours = is_chrome.then_some(OsFamily::Ios);
+        return ours.ok_or(AgentProblem::Iphone);
     }
     let own = version_mark(engine);
     let foreign = ["Edg", "OPR/", "Vivaldi/", "YaBrowser/", "SamsungBrowser/"];
@@ -210,6 +223,15 @@ pub fn user_agent(own: Option<&str>, os: &Os, engine: &EngineId, version: &str) 
             OsFamily::Macos => ("Macintosh; Intel Mac OS X 10_15_7", ""),
             OsFamily::Linux => ("X11; Linux x86_64", ""),
             OsFamily::Android => ("Linux; Android 10; K", "Mobile "),
+            // The version of the system has stood still since 26, that of Safari goes on.
+            OsFamily::Ios => {
+                return format!(
+                    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) \
+                     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{} Mobile/15E148 \
+                     Safari/604.1",
+                    os.version
+                );
+            }
         };
         return format!(
             "Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) \
@@ -220,7 +242,7 @@ pub fn user_agent(own: Option<&str>, os: &Os, engine: &EngineId, version: &str) 
         OsFamily::Windows => "Windows NT 10.0; Win64; x64",
         OsFamily::Macos => "Macintosh; Intel Mac OS X 10.15",
         OsFamily::Linux => "X11; Linux x86_64",
-        OsFamily::Android => "Android 15; Mobile",
+        OsFamily::Android | OsFamily::Ios => "Android 15; Mobile",
     };
     format!("Mozilla/5.0 ({system}; rv:{major}.0) Gecko/20100101 Firefox/{major}.0")
 }
@@ -307,13 +329,15 @@ mod tests {
         let chrome = &EngineId::ALIASMODE;
         let asked = |agent: &str| device_of_agent(agent, chrome).unwrap_err();
         assert_eq!(asked("Chrome"), AgentProblem::Nonsense);
-        assert_eq!(
-            asked(
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 \
-                 (KHTML, like Gecko) CriOS/159.0.0.0 Mobile/15E148 Safari/604.1"
-            ),
-            AgentProblem::Iphone
-        );
+        let iphone = Os {
+            family: OsFamily::Ios,
+            version: "26.2".into(),
+        };
+        let iphone = user_agent(None, &iphone, chrome, "159.0");
+        assert!(iphone.contains("Version/26.2 Mobile") && !iphone.contains("Chrome"));
+        assert_eq!(device_of_agent(&iphone, chrome), Ok(OsFamily::Ios));
+        let fox = device_of_agent(&iphone, &EngineId::CAMOUCAT);
+        assert_eq!(fox, Err(AgentProblem::Iphone));
         assert_eq!(
             asked("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"),
             AgentProblem::OtherBrowser

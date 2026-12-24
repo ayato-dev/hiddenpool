@@ -187,10 +187,16 @@ async fn a_fingerprint_brought_from_elsewhere_is_read_and_applied() {
     .await;
     assert_ne!(of_copy["identity"]["seed"], shown["identity"]["seed"]);
 
-    let phone = json!({ "profile_id": id, "text": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7)" });
-    let refused = core.dispatch(ui_env("fingerprint_read", phone)).await;
+    let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7)";
+    let read = json!({ "profile_id": id, "text": iphone });
+    let found = ask(&core, "fingerprint_read", read).await;
+    assert_eq!(found["edit"]["device"], "iphone");
+    let fox = json!({ "name": "Fox", "engine": "camoucat" });
+    let fox = ask(&core, "profile_create", fox).await["profiles"][0]["id"].take();
+    let read = json!({ "profile_id": fox, "text": iphone });
+    let refused = core.dispatch(ui_env("fingerprint_read", read)).await;
     assert!(format!("{refused:?}").contains("fingerprint_iphone"));
-    let fox = json!({ "name": "Fox", "engine": "camoucat", "device": "android" });
+    let fox = json!({ "name": "Other fox", "engine": "camoucat", "device": "android" });
     let refused = core.dispatch(ui_env("profile_create", fox)).await;
     assert!(format!("{refused:?}").contains("fingerprint_device"));
 }

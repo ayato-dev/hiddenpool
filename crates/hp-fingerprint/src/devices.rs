@@ -547,7 +547,7 @@ pub fn draw(
     let real_memory = computer.memory_gb.unwrap_or(16);
     let (gpu, cores, memory, screen, density, is_laptop) = if kind == DeviceKind::Mac {
         // A chip, its cores and its screen belong together.
-        let memory: Vec<u16> = fitting_memory(real_memory).collect();
+        let memory: Vec<u16> = fitting_memory(kind, real_memory).collect();
         let fitting = |mac: &&Mac| {
             let has_screen = !is_chrome || screens.contains(&size(mac.3));
             mac.1 <= computer.cores && memory.contains(&mac.2) && has_screen
@@ -605,7 +605,7 @@ pub fn draw(
         let cores = sold.get(draw.below(sold.len())).copied();
         let cores = cores.unwrap_or(computer.cores);
         let least = if cores > 4 { 8 } else { 4 };
-        let memory: Vec<u16> = fitting_memory(real_memory).collect();
+        let memory: Vec<u16> = fitting_memory(kind, real_memory).collect();
         let enough: Vec<u16> = memory
             .iter()
             .copied()

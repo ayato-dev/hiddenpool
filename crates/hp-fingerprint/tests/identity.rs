@@ -242,14 +242,22 @@ fn no_device_promises_more_cores_than_the_computer_has() {
 }
 
 #[test]
-fn a_device_has_no_more_memory_than_the_browser_tells_of_the_computer() {
+fn no_browser_tells_more_memory_than_it_can() {
     let engine = EngineId::ALIASMODE;
     let memory_of = |identity: &Identity| match identity.machine {
         Machine::AliasMode { memory, .. } => memory,
         Machine::Camoucat { .. } => None,
     };
-    // Chromium tells the nearest power of two: 8 of a laptop that keeps a gigabyte for its card.
-    for (real, told) in [(4, 4), (6, 4), (7, 8), (8, 8), (12, 8), (16, 16), (64, 32)] {
+    // What is told of another device, and of this computer with its 7.9 GB of 8.
+    for (real, told, own) in [
+        (4, 4, 2),
+        (6, 4, 4),
+        (7, 8, 4),
+        (8, 8, 4),
+        (12, 8, 8),
+        (16, 16, 8),
+        (64, 32, 32),
+    ] {
         let computer = Computer {
             memory_gb: Some(real),
             ..computer()
@@ -259,11 +267,16 @@ fn a_device_has_no_more_memory_than_the_browser_tells_of_the_computer() {
                 let identity = generate(&engine, kind, &computer, seed(number), 0);
                 assert!(memory_of(&identity).unwrap() <= told, "{kind:?} on {real}");
                 assert_eq!(outgrown(&identity, &computer), [], "{kind:?} on {real}");
+                let offered = choices(&identity, &computer).memory;
+                assert_eq!(offered.last(), Some(&told), "{kind:?} on {real}");
             }
         }
         let this = generate(&engine, DeviceKind::This, &computer, seed(3), 0);
-        let offered = choices(&this, &computer).memory;
-        assert_eq!(offered.last(), Some(&told), "{real}");
+        assert_eq!(
+            choices(&this, &computer).memory.last(),
+            Some(&own),
+            "{real}"
+        );
     }
 }
 

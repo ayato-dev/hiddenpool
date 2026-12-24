@@ -3,7 +3,7 @@
 The format is that of [Keep a Changelog](https://keepachangelog.com), the versions are those of
 [SemVer](https://semver.org).
 
-## 0.1.0 - not released yet
+## 0.1.0 - 2026-12-24
 
 The first version.
 
@@ -21,4 +21,4 @@ The first version.
 - Agents work with profiles over MCP, and ask before anything dangerous.
 - For Windows and for Macs with a processor of Apple. On a Mac profiles show this Mac or another
   one.
-- Copies of the database every day, and updates with a signature.
+- Copies of the database every day.

@@ -1,0 +1,73 @@
+name: package
+
+# The installer for Windows and the disk image for the Mac, each installed, started and removed on
+# a clean machine. The files lie at the end of the page of the run for two weeks.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+# Third-party actions are pinned by full commit SHA (08 §11.6).
+jobs:
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        shell: bash
+        run: |
+          export HP_GIT_SHA="$GITHUB_SHA" SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          cargo build --release --locked -p hp-app --bins
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          cargo about generate --workspace --fail -o target/licenses.txt about.hbs
+      - name: Pack
+        run: |
+          choco install nsis --yes --no-progress
+          ./installer/package.ps1 -Build target/release -Out dist -Repo $env:GITHUB_REPOSITORY -Licenses target/licenses.txt -MakeNsis 'C:\Program Files (x86)\NSIS\makensis.exe'
+      - name: Install, update and remove
+        run: ./installer/test.ps1 -Setup (Get-Item dist/*-setup.exe).FullName
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: windows
+          path: dist
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        run: |
+          export HP_GIT_SHA="$GITHUB_SHA" SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          cargo build --release --locked -p hp-app --bin hiddenpool
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          cargo about generate --workspace --fail -o target/licenses.txt about.hbs
+      - name: Pack
+        run: |
+          python3 -m venv target/dmgbuild
+          target/dmgbuild/bin/pip install --quiet --require-hashes -r installer/macos/requirements.txt
+          export PATH="$PWD/target/dmgbuild/bin:$PATH"
+          installer/package.sh --build target/release --out dist --repo "$GITHUB_REPOSITORY" --licenses target/licenses.txt
+      - name: Install, start and remove
+        run: installer/test.sh dist/*.dmg
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: macos
+          path: dist
+          if-no-files-found: error
+          retention-days: 14

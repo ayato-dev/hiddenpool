@@ -16,9 +16,12 @@ whatever you can read, and that includes profiles while they are open.
 
 ## Is the file ours
 
-Every release has `SHA256SUMS.txt` with a signature of [minisign](https://jedisct1.github.io/minisign/)
-beside it. The program checks the same signature before it updates itself. The public key is
-`UPDATE_KEYS` in [app_id.rs](crates/hp-domain/src/app_id.rs).
+Every release has `SHA256SUMS.txt`, and [README.md](README.md) tells how to compare a file with it.
+
+There is no signature yet, and the program does not update itself. Once it does, `SHA256SUMS.txt` has
+a signature of [minisign](https://jedisct1.github.io/minisign/) beside it, the program checks the same
+signature before an update, and the public key is `UPDATE_KEYS` in
+[app_id.rs](crates/hp-domain/src/app_id.rs).
 
 ```powershell
 minisign -V -P <the key> -m SHA256SUMS.txt

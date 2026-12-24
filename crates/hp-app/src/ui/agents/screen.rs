@@ -23,11 +23,13 @@ use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 use serde_json::json;
 
 use super::add::Add;
+use super::connect::Joined;
 use super::details::{Details, ask_to_delete, last_seen};
 use super::journal::{self, Entry, Journal};
-use super::programs::Program;
+use super::programs;
 use super::store::{AgentsStore, Changed, Reading};
 use super::words;
+use crate::connect::Program;
 use crate::ui::actions::is_delete;
 use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
@@ -94,6 +96,7 @@ impl AgentsScreen {
                     if this.view == View::Journal {
                         this.journal.update(cx, Journal::refresh);
                     }
+                    this.close_after_one_that_is_gone(cx);
                     cx.notify();
                 }),
                 cx.observe(&profiles, |_, _, cx| cx.notify()),
@@ -115,10 +118,12 @@ impl AgentsScreen {
 
     pub fn show_add(&mut self, cx: &mut Context<Self>) {
         self.view = View::Agents;
-        self.opened = Some(Opened::Add({
-            let close = closer(cx);
-            cx.new(|_| Add { close })
-        }));
+        let this = cx.entity().downgrade();
+        let joined: Joined = Rc::new(move |id, _, cx| {
+            let _ = this.update(cx, |this, cx| this.show_joined(id, cx));
+        });
+        let close = closer(cx);
+        self.opened = Some(Opened::Add(cx.new(|cx| Add::new(close, joined, cx))));
         cx.notify();
     }
 
@@ -126,6 +131,24 @@ impl AgentsScreen {
         let close = closer(cx);
         self.opened = Some(Opened::Agent(cx.new(|cx| Details::new(id, close, cx))));
         cx.notify();
+    }
+
+    /// The agent has just been connected: what is left to do, and what it may.
+    fn show_joined(&mut self, id: AgentId, cx: &mut Context<Self>) {
+        self.show_agent(id, cx);
+        if let Some(Opened::Agent(details)) = &self.opened {
+            details.update(cx, Details::has_joined);
+        }
+    }
+
+    /// An agent that has been shown out leaves no empty window behind.
+    fn close_after_one_that_is_gone(&mut self, cx: &App) {
+        if let Some(Opened::Agent(details)) = &self.opened {
+            let id = details.read(cx).id;
+            if self.store.read(cx).agent(id).is_none() {
+                self.opened = None;
+            }
+        }
     }
 
     fn show_entry(&mut self, entry: JournalEntry, cx: &mut Context<Self>) {
@@ -340,7 +363,7 @@ impl AgentsScreen {
             ix,
             id.to_string(),
             card.name.to_string(),
-            Program::of(card.name.as_str()).picture(metrics::TILE),
+            programs::picture(Program::of(card.name.as_str()), metrics::TILE),
             RowState { open, ..state },
             cx,
         )

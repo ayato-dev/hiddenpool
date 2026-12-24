@@ -19,7 +19,7 @@ empty:
   extensions: "Your extensions will be here"
   extensions_hint: "Add an extension once and give it to any profiles."
   agents: "Your agents will be here"
-  agents_hint: "Claude Code, Cursor and other programs will open profiles and work on pages by themselves."
+  agents_hint: "Claude, Cursor and other programs will open profiles and work on pages by themselves."
 
 card:
   more: "More"
@@ -1340,7 +1340,7 @@ refusals:
   fingerprint_model: "Such a device does not have this."
   fingerprint_own_device: "This PC shows what it has. Choose another device first."
   fingerprint_agent: "This does not look like a User-Agent. It begins with Mozilla/5.0."
-  fingerprint_iphone: "No browser here can pass for an iPhone: only Safari runs there, and sites would notice at once."
+  fingerprint_iphone: "Only Chrome can pass for an iPhone. Choose it for this profile."
   fingerprint_agent_browser: "This is the User-Agent of another browser. Sites would notice at once."
   fingerprint_agent_device: "This is the User-Agent of another device. Choose that device first."
   fingerprint_nothing: "There is no fingerprint here."
@@ -1645,8 +1645,19 @@ updates:
 
 agents:
   add: "Let an agent in"
-  add_title: "Where is your agent?"
-  add_hint: "Choose the program. Then you will see what to paste into it."
+  add_title: "Whom to connect?"
+  add_hint: "Press “Connect”, and the program sets itself up. Or copy the settings and paste them yourself."
+  join: "Connect"
+  again: "Connect again"
+  by_hand: "Copy and paste it yourself"
+  here: "Found on this computer"
+  not_here: "Not found on this computer"
+  joined: "Connected already"
+  about_other: "Any that speaks MCP will do"
+  ready: "Done. Restart %{name}, and the agent will see HiddenPool."
+  not_written:
+    unreadable: "The settings of this program cannot be read: there are comments or a mistake in them. Nothing was touched, paste this yourself."
+    disk: "The settings of this program cannot be written. Paste this yourself."
   other: "Another program"
   on: "Agents may work"
   off: "Agents are stopped"

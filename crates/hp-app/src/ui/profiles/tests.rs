@@ -464,10 +464,10 @@ fn the_page_of_the_fingerprint_changes_the_device_and_the_habit(cx: &mut TestApp
     page.click("fingerprint-fresh");
     assert!(card(&mut page).launch.new_fingerprint);
     // Its values will not live to the next start, so there is nothing to change them with.
-    assert!(page.window.debug_bounds("fingerprint-model").is_none());
+    assert!(page.window.debug_bounds("fingerprint-system").is_none());
     page.click("fingerprint-fresh");
     assert!(!card(&mut page).launch.new_fingerprint);
-    assert!(page.window.debug_bounds("fingerprint-model").is_some());
+    assert!(page.window.debug_bounds("fingerprint-system").is_some());
 
     page.click("fingerprint-return");
     assert!(page.window.debug_bounds("profile-press").is_some());

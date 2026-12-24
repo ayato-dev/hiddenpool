@@ -11,15 +11,16 @@ use hp_domain::agent::{AgentCard, Allowed, Area, Rights, Rule};
 use hp_domain::command::agents::{AgentDelete, AgentRenew, AgentUpdate};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::banner::Banner;
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::FormRow;
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::programs::Program;
 use super::store::{AgentsStore, Changed};
-use super::{connect, words};
+use super::{connect, programs, words};
+use crate::connect::Program;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
 use crate::ui::profiles::chosen;
@@ -28,6 +29,8 @@ use crate::ui::{Ui, card, format, i18n};
 pub struct Details {
     pub id: AgentId,
     close: Callback,
+    /// It has been connected a moment ago.
+    is_fresh: bool,
     store: Entity<AgentsStore>,
     _changes: Subscription,
 }
@@ -46,9 +49,23 @@ impl Details {
         Self {
             id,
             close,
+            is_fresh: false,
             _changes: cx.subscribe(&store, |_, _, _: &Changed, cx| cx.notify()),
             store,
         }
+    }
+
+    pub fn has_joined(&mut self, cx: &mut Context<Self>) {
+        self.is_fresh = true;
+        cx.notify();
+    }
+
+    /// Its program reads its settings only at the start.
+    fn news(&self, card: &AgentCard, cx: &App) -> Option<Banner> {
+        let program = programs::name(Program::of(card.name.as_str()), cx);
+        let text = i18n::text_with("agents.ready", "name", &program, cx);
+        let banner = Banner::new("agent-ready", text).calm(Icon::Check);
+        self.is_fresh.then_some(banner)
     }
 
     fn head(card: &AgentCard, cx: &App) -> impl IntoElement {
@@ -57,7 +74,7 @@ impl Details {
             .flex()
             .items_center()
             .gap(px(16.))
-            .child(Program::of(card.name.as_str()).picture(px(56.)))
+            .child(programs::picture(Program::of(card.name.as_str()), px(56.)))
             .child(
                 div()
                     .flex_1()
@@ -223,34 +240,45 @@ impl Details {
         Some(row.child(lines).into_any_element())
     }
 
-    fn buttons(card: &AgentCard, cx: &App) -> impl IntoElement {
+    fn buttons(card: &AgentCard, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = card.id;
-        let renew = Action::new(
-            "agent-renew",
-            i18n::text("agents.new_key", cx),
-            ActionLook::Quiet,
-            move |window, cx| {
-                let question = Question {
-                    title: i18n::text("agents.new_key_title", cx),
-                    text: i18n::text("agents.new_key_text", cx),
-                    yes: i18n::text("agents.new_key", cx),
-                };
-                let renew = move |_: &mut Window, cx: &mut App| {
-                    let request = AgentRenew { agent_id: id };
-                    send(request, cx, |new, window, cx| {
-                        connect::show(&new, window, cx);
-                    });
-                };
-                confirm::ask(question, renew, window, cx);
-            },
-        );
-        let delete = Action::new(
-            "agent-delete",
-            i18n::text("agents.delete", cx),
-            ActionLook::Quiet,
-            move |window, cx| ask_to_delete(id, window, cx),
-        );
+        let program = Program::of(card.name.as_str());
+        let is_here = program.is_here(&Ui::global(cx).places);
+        let this = cx.entity().downgrade();
+        let again = move |_: &mut Window, cx: &mut App| {
+            let this = this.clone();
+            let joined = move |_, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, Self::has_joined);
+            };
+            connect::renew(id, program, Rc::new(joined), cx);
+        };
+        let by_hand = move |window: &mut Window, cx: &mut App| {
+            let question = Question {
+                title: i18n::text("agents.new_key_title", cx),
+                text: i18n::text("agents.new_key_text", cx),
+                yes: i18n::text("agents.new_key", cx),
+            };
+            let renew = move |_: &mut Window, cx: &mut App| {
+                let request = AgentRenew { agent_id: id };
+                send(request, cx, |new, window, cx| {
+                    connect::show(&new, None, window, cx);
+                });
+            };
+            confirm::ask(question, renew, window, cx);
+        };
+        let quiet = |id: &'static str, key: &str| (id, i18n::text(key, cx), ActionLook::Quiet);
+        let again = is_here.then(|| {
+            let (id, label, look) = quiet("agent-again", "agents.again");
+            Action::new(id, label, look, again).wide()
+        });
+        let (renew, label, look) = quiet("agent-renew", "agents.new_key");
+        let renew = Action::new(renew, label, look, by_hand);
+        let (delete, label, look) = quiet("agent-delete", "agents.delete");
+        let delete = Action::new(delete, label, look, move |window, cx| {
+            ask_to_delete(id, window, cx);
+        });
         card::foot()
+            .children(again)
             .child(renew.wide())
             .child(delete.icon(Icon::Bin).wide())
     }
@@ -267,7 +295,7 @@ fn give(id: AgentId, rights: Rights, cx: &mut App) {
 }
 
 pub fn ask_to_delete(id: AgentId, window: &mut Window, cx: &mut App) {
-    let Some(card) = Ui::global(cx).agents.read(cx).agent(id) else {
+    let Some(card) = Ui::global(cx).agents.read(cx).agent(id).cloned() else {
         return;
     };
     let question = Question {
@@ -276,7 +304,10 @@ pub fn ask_to_delete(id: AgentId, window: &mut Window, cx: &mut App) {
         yes: i18n::text("agents.delete", cx),
     };
     let delete = move |_: &mut Window, cx: &mut App| {
-        send(AgentDelete { agent_id: id }, cx, |_, _, _| {});
+        let gone = card.clone();
+        send(AgentDelete { agent_id: id }, cx, move |_, _, cx| {
+            connect::forget(&gone, cx);
+        });
     };
     confirm::ask(question, delete, window, cx);
 }
@@ -299,6 +330,7 @@ impl Render for Details {
             ))
             .child(
                 card::body("agent-details")
+                    .children(self.news(&card, cx))
                     .child(Self::modes(&card, cx))
                     .children(Self::areas(&card, cx))
                     .children(Self::allowed(&card, cx)),

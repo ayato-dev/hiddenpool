@@ -1,4 +1,6 @@
-//! What to tell the program with the agent. The key in it is shown only here and only once.
+//! Lets an agent in. One press does all of it: the agent gets its key, and its program finds the
+//! way in its own settings. Whoever wants to do that with their own hands gets the text for it;
+//! the key in it is shown only there and only once.
 
 use std::rc::Rc;
 
@@ -7,30 +9,149 @@ use gpui_kit::{
     App, ClipboardItem, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use hp_domain::command::agents::NewKey;
+use hp_domain::AgentId;
+use hp_domain::agent::{AgentCard, Rights};
+use hp_domain::command::agents::{AgentCreate, AgentRenew, NewKey};
+use hp_domain::profile::AgentName;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::programs::Program;
-use crate::ui::{Ui, card, i18n};
+use super::programs;
+use crate::connect::{ByHand, NotConnected, Program};
+use crate::ui::core_link::send;
+use crate::ui::{Ui, card, i18n, window};
 
-pub fn show(new: &NewKey, window: &mut Window, cx: &mut App) {
+/// What follows when the agent is in: the window about it.
+pub type Joined = Rc<dyn Fn(AgentId, &mut Window, &mut App)>;
+
+/// The agent of this program, when there is one already.
+pub fn known(program: Program, cx: &App) -> Option<AgentCard> {
+    let agents = &Ui::global(cx).agents.read(cx).list().agents;
+    let mut its = agents.iter();
+    its.find(|agent| program != Program::Other && Program::of(agent.name.as_str()) == program)
+        .cloned()
+}
+
+/// Connects the program. An agent it has already gets a new key and keeps its rights.
+pub fn join(program: Program, then: Joined, cx: &mut App) {
+    if let Some(agent) = known(program, cx) {
+        renew(agent.id, program, then, cx);
+        return;
+    }
+    create(program, cx, move |new, _, cx| {
+        write_down(program, new, then, cx);
+    });
+}
+
+/// Another key for the agent, and its program learns it.
+pub fn renew(id: AgentId, program: Program, then: Joined, cx: &mut App) {
+    let request = AgentRenew { agent_id: id };
+    send(request, cx, move |new, _, cx| {
+        write_down(program, new, then, cx);
+    });
+}
+
+/// Lets a new agent in and shows what to tell its program.
+pub fn by_hand(program: Program, cx: &mut App) {
+    create(program, cx, |new, window, cx| show(&new, None, window, cx));
+}
+
+/// The agent is called after its program, with a number when there is one already.
+fn create(
+    program: Program,
+    cx: &mut App,
+    then: impl FnOnce(NewKey, &mut Window, &mut App) + 'static,
+) {
+    let wanted = programs::name(program, cx);
+    let agents = &Ui::global(cx).agents.read(cx).list().agents;
+    let is_taken = |name: &str| {
+        let key = AgentName::new(name).map(|name| name.key());
+        agents.iter().any(|agent| Ok(agent.name.key()) == key)
+    };
+    let numbered = (2..).map(|number| format!("{wanted} {number}"));
+    let mut names = std::iter::once(wanted.to_string()).chain(numbered);
+    let free = names.find(|name| !is_taken(name));
+    let Some(name) = free.and_then(|name| AgentName::new(&name).ok()) else {
+        return;
+    };
+    let request = AgentCreate {
+        name,
+        rights: Rights::default(),
+    };
+    send(request, cx, then);
+}
+
+fn write_down(program: Program, new: NewKey, then: Joined, cx: &mut App) {
+    let ui = Ui::global(cx);
+    let way = programs::way(ui.agents.read(cx).list(), &new.key);
+    let places = ui.places.clone();
+    let work = cx
+        .background_executor()
+        .spawn(async move { program.connect(&places, &way) });
+    cx.spawn(async move |cx| {
+        let done = work.await;
+        cx.update(|cx| {
+            window::with_window(cx, |window, cx| {
+                let trouble = match &done {
+                    Ok(()) => {
+                        then(new.agent.id, window, cx);
+                        return;
+                    }
+                    // Nobody has promised anything about it.
+                    Err(NotConnected::NotHere) => None,
+                    Err(error) => {
+                        tracing::warn!(%error, ?program, "a program is not connected");
+                        let key = match error {
+                            NotConnected::Unreadable(_) => "agents.not_written.unreadable",
+                            _ => "agents.not_written.disk",
+                        };
+                        Some(i18n::text(key, cx))
+                    }
+                };
+                show(&new, trouble, window, cx);
+            });
+        });
+    })
+    .detach();
+}
+
+/// Forgets an agent in the settings of its program.
+pub fn forget(card: &AgentCard, cx: &App) {
+    let program = Program::of(card.name.as_str());
+    let (places, hint) = (Ui::global(cx).places.clone(), card.hint.clone());
+    cx.background_executor()
+        .spawn(async move { program.disconnect(&places, &hint) })
+        .detach();
+}
+
+/// What to put where. `trouble`: why the program could not do it by itself.
+pub fn show(new: &NewKey, trouble: Option<SharedString>, window: &mut Window, cx: &mut App) {
     let name = new.agent.name.to_string();
-    let door = Ui::global(cx).agents.read(cx).list();
-    let recipe = Rc::new(Program::of(&name).recipe(door, &new.key));
+    let ui = Ui::global(cx);
+    let way = programs::way(ui.agents.read(cx).list(), &new.key);
+    let (place, text) = match Program::of(&name).by_hand(&ui.places, &way) {
+        ByHand::Command(text) => (i18n::text("agents.recipe.terminal", cx), text),
+        ByHand::File(file, text) => {
+            let file = file.display().to_string();
+            (
+                i18n::text_with("agents.recipe.file", "file", &file, cx),
+                text,
+            )
+        }
+        ByHand::Words(text) => (i18n::text("agents.recipe.other", cx), text),
+    };
     window.open_dialog(cx, move |dialog, _, cx| {
         let t = tokens(cx);
         let title = i18n::text_with("agents.connect", "name", &name, cx);
-        let place = i18n::text_with(recipe.place, "file", recipe.file.unwrap_or_default(), cx);
-        let copied = Rc::clone(&recipe);
+        let copied = text.clone();
         let copy = Action::new(
             "recipe-copy",
             i18n::text("agents.copy", cx),
             ActionLook::Main,
             move |window, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.text.clone()));
+                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                 let text = i18n::text("agents.copied", cx);
                 toast::show(ToastKind::Info, text, None, window, cx);
             },
@@ -41,12 +162,14 @@ pub fn show(new: &NewKey, window: &mut Window, cx: &mut App) {
             ActionLook::Quiet,
             gpui_kit::Window::close_dialog,
         );
+        let trouble = trouble.clone().map(|trouble| card::words(trouble, cx));
         dialog::titled(dialog, title, metrics::WINDOW_WIDE, cx).child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(14.))
-                .child(card::words(place, cx))
+                .children(trouble)
+                .child(card::words(place.clone(), cx))
                 .child(
                     div()
                         .id("recipe")
@@ -56,7 +179,7 @@ pub fn show(new: &NewKey, window: &mut Window, cx: &mut App) {
                         .rounded(metrics::RADIUS_ROW)
                         .bg(t.bg.field)
                         .text_role(TextRole::Mono)
-                        .child(SharedString::from(recipe.text.clone())),
+                        .child(SharedString::from(text.clone())),
                 )
                 .child(card::words(i18n::text("agents.once", cx), cx))
                 .child(
@@ -81,6 +204,6 @@ pub fn pretend_new_key(window: &mut Window, cx: &mut App) {
         .cloned();
     if let Some(agent) = agent {
         let key = format!("hpmcp_{}", "Xk7Qp2Lm9".repeat(5));
-        show(&NewKey { agent, key }, window, cx);
+        show(&NewKey { agent, key }, None, window, cx);
     }
 }

@@ -60,10 +60,10 @@ fn a_person_lets_an_agent_in_and_shows_it_out(cx: &mut TestAppContext) {
     take_a_free_port(&mut page);
     page.go_to(Section::Agents);
     page.click("add-agent");
-    page.click("agent-cursor");
+    page.click("copy-cursor");
     assert!(page.has_dialog(), "it is told how to connect");
     page.click("recipe-done");
-    page.click("agent-cursor");
+    page.click("copy-cursor");
     page.click("recipe-done");
     let list = page.ask(AgentList {});
     let names: Vec<_> = list
@@ -87,6 +87,47 @@ fn a_person_lets_an_agent_in_and_shows_it_out(cx: &mut TestAppContext) {
     page.press("delete");
     page.click("confirm-yes");
     assert_eq!(page.ask(AgentList {}).agents, []);
+}
+
+#[gpui_kit::test]
+fn one_press_connects_a_program_and_another_takes_it_away(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    let folder = page.home().join(".cursor");
+    std::fs::create_dir_all(&folder).unwrap();
+    let theirs = r#"{ "mcpServers": { "mail": { "command": "mail" } } }"#;
+    std::fs::write(folder.join("mcp.json"), theirs).unwrap();
+    let settings = || std::fs::read_to_string(folder.join("mcp.json")).unwrap();
+
+    page.go_to(Section::Agents);
+    page.click("add-agent");
+    page.click("join-cursor");
+    let list = page.ask(AgentList {});
+    assert_eq!(list.agents.len(), 1);
+    let first = settings();
+    assert!(
+        !page.has_dialog() && first.contains(&list.agents[0].hint),
+        "{first}"
+    );
+    assert!(first.contains(r#""mail": { "command": "mail" }"#));
+
+    // The same agent with another key.
+    page.click("agent-again");
+    let list = page.ask(AgentList {});
+    assert_eq!(list.agents.len(), 1);
+    assert!(settings() != first && settings().contains(&list.agents[0].hint));
+
+    page.click("agent-delete");
+    page.click("confirm-yes");
+    assert!(!settings().contains("hiddenpool") && settings().contains("mail"));
+
+    // What cannot be read is left alone, and the person gets the text.
+    let theirs = "{ // mine\n}";
+    std::fs::write(folder.join("mcp.json"), theirs).unwrap();
+    page.click("add-agent");
+    page.click("join-cursor");
+    assert!(page.has_dialog());
+    assert_eq!(settings(), theirs);
 }
 
 #[gpui_kit::test]

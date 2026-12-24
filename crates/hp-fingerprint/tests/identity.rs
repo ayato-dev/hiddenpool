@@ -201,6 +201,23 @@ fn fonts_a_person_installed_are_not_told() {
 }
 
 #[test]
+fn another_windows_has_the_fonts_the_browser_can_draw() {
+    let fonts = |engine: &EngineId, computer: &Computer| {
+        let identity = generate(engine, DeviceKind::Windows, computer, seed(3), 0);
+        match identity.machine {
+            Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. } => fonts,
+        }
+    };
+    // The letters of Windows come with Camoucat itself, those of a person never show.
+    let brought = fonts(&EngineId::CAMOUCAT, &mac());
+    assert_eq!(brought, fonts(&EngineId::CAMOUCAT, &computer()));
+    assert!(brought.contains(&"Segoe UI".to_owned()));
+    assert!(!brought.contains(&"Company Sans".to_owned()));
+    // AliasMode draws with what is here.
+    assert_eq!(fonts(&EngineId::ALIASMODE, &mac()), ["Arial"]);
+}
+
+#[test]
 fn languages_are_those_of_an_ordinary_browser() {
     let lists: BTreeSet<Vec<String>> = (0..40).map(|n| languages("de-DE", &seed(n))).collect();
     let short = vec!["de-DE".to_owned(), "de".to_owned()];
@@ -228,7 +245,7 @@ fn a_device_is_whole_and_the_browser_can_show_it() {
         .iter()
         .flat_map(|engine| computers.iter().map(move |computer| (engine, computer)));
     for (engine, computer) in pairs {
-        let fits = |kind: &DeviceKind| kind.fits(engine, computer.os.family);
+        let fits = |kind: &DeviceKind| kind.fits(engine);
         for kind in DeviceKind::ALL.into_iter().filter(fits) {
             for number in 0..60 {
                 let draw = || generate(engine, kind, computer, seed(number), 0);
@@ -331,12 +348,15 @@ fn a_device_is_changed_by_hand_within_reason() {
 }
 
 #[test]
-fn a_mac_passes_only_for_macs() {
+fn a_mac_passes_for_every_device() {
     let computer = mac();
     for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
         let this = generate(&engine, DeviceKind::This, &computer, seed(3), 0);
         let offered = choices(&this, &computer);
-        assert_eq!(offered.devices, [DeviceKind::This, DeviceKind::Mac]);
+        let fitting = DeviceKind::ALL
+            .into_iter()
+            .filter(|kind| kind.fits(&engine));
+        assert!(offered.devices.iter().copied().eq(fitting));
         // Nobody has seen a Mac with the screen of a cheap laptop.
         assert!(offered.screens.iter().all(|screen| screen.width >= 1440));
         for kind in [DeviceKind::Windows, DeviceKind::Linux, DeviceKind::Android] {
@@ -344,7 +364,10 @@ fn a_mac_passes_only_for_macs() {
                 device: Some(kind),
                 ..IdentityEdit::default()
             };
-            assert!(edited(&this, &edit, &computer).is_err(), "{kind:?}");
+            let is_offered = offered.devices.contains(&kind);
+            let other = edited(&this, &edit, &computer);
+            assert_eq!(other.is_ok(), is_offered, "{kind:?}");
+            assert_eq!(other.map_or(kind, |other| other.kind()), kind);
         }
         // AliasMode has no way to tell another place, and the real one is nobody's business.
         let edit = IdentityEdit {
@@ -362,23 +385,28 @@ fn a_profile_from_a_computer_with_another_system_is_fitted() {
     let (here, there) = (mac(), computer());
     let engine = EngineId::ALIASMODE;
     let own = |kind| generate(&engine, kind, &there, seed(3), 0);
-    for (kind, becomes) in [
-        (DeviceKind::This, DeviceKind::This),
-        (DeviceKind::Windows, DeviceKind::Mac),
-        (DeviceKind::Android, DeviceKind::Mac),
-    ] {
-        let identity = own(kind);
-        let fitted = grown_into(&identity, &here);
-        let change = ComputerChange::System {
-            own: identity.os.clone(),
-            real: fitted.os.clone(),
-        };
-        assert_eq!(outgrown(&identity, &here), [change], "{kind:?}");
-        assert_eq!(outgrown(&fitted, &here), [], "{kind:?}");
-        assert_eq!((fitted.kind(), fitted.seed), (becomes, identity.seed));
-        assert_eq!(fitted.os.family, OsFamily::Macos);
-        // Where it is stays: sites know the person from there.
-        assert_eq!(fitted.geo, identity.geo);
+    let identity = own(DeviceKind::This);
+    let fitted = grown_into(&identity, &here);
+    let change = ComputerChange::System {
+        own: identity.os.clone(),
+        real: here.os.clone(),
+    };
+    assert_eq!(outgrown(&identity, &here), [change]);
+    assert_eq!(outgrown(&fitted, &here), []);
+    assert_eq!(
+        (fitted.kind(), fitted.seed),
+        (DeviceKind::This, identity.seed)
+    );
+    assert_eq!(fitted.os, here.os);
+    // Where it is stays: sites know the person from there.
+    assert_eq!(fitted.geo, identity.geo);
+    // Another device is the same everywhere, and sites that know it notice nothing.
+    let mut large = here.clone();
+    large.cores = there.cores;
+    large.monitor = there.monitor;
+    for kind in [DeviceKind::Windows, DeviceKind::Linux, DeviceKind::Android] {
+        assert_eq!(outgrown(&own(kind), &large), [], "{kind:?}");
+        assert_eq!(grown_into(&own(kind), &large), own(kind), "{kind:?}");
     }
     // The way back.
     let this = generate(&engine, DeviceKind::This, &here, seed(3), 0);

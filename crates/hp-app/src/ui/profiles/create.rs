@@ -12,7 +12,7 @@ use gpui_kit::{
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
 use hp_domain::command::seals::ProfileSeal;
 use hp_domain::extension::Chosen;
-use hp_domain::identity::{DeviceKind, OsFamily};
+use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{
     EngineId, LaunchMode, LaunchOptions, Note, Picture as ChosenPicture, ProfileKind, ProfileName,
     Tag, numbered_names,
@@ -380,7 +380,7 @@ impl Create {
             Choice::new(engine_name(&engine), chosen, move |_, cx| {
                 this.update(cx, |this, cx| {
                     this.engine = engine.clone();
-                    this.device = this.device.nearest(&engine, OsFamily::HERE);
+                    this.device = this.device.nearest(&engine);
                     cx.notify();
                 });
             })

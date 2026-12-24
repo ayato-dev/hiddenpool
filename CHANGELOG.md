@@ -19,6 +19,5 @@ The first version.
 - Profiles under a password, encrypted on the disk while they are closed.
 - Profiles move to another computer in one file. Cookies go in and out as JSON or `cookies.txt`.
 - Agents work with profiles over MCP, and ask before anything dangerous.
-- For Windows and for Macs with a processor of Apple. On a Mac profiles show this Mac or another
-  one.
+- For Windows and for Macs with a processor of Apple.
 - Copies of the database every day.

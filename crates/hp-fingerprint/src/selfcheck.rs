@@ -3,7 +3,8 @@
 use std::net::IpAddr;
 
 use hp_domain::identity::{
-    Aspect, DeviceKind, Finding, Geolocation, Identity, Machine, Outcome, WebRtc, user_agent,
+    Aspect, DeviceKind, Finding, Geolocation, Identity, Machine, OsFamily, Outcome, WebRtc,
+    user_agent,
 };
 use serde_json::Value;
 
@@ -42,8 +43,8 @@ pub fn compare(
     let platform = page["platform"].as_str().unwrap_or_default();
     let wanted = identity.os.family.platform();
     note(Aspect::System, told(platform == wanted, wanted, platform));
-    if let Some(device) = &identity.device {
-        let wanted = device.gpu.renderer.as_str();
+    if let Some(gpu) = identity.gpu(OsFamily::HERE) {
+        let wanted = gpu.renderer.as_str();
         let shown = seen["gpu"].as_str();
         note(
             Aspect::Gpu,
@@ -95,7 +96,7 @@ pub fn compare(
         let shown = page["zone"].as_str().unwrap_or_default();
         let is_so = current_name(shown) == current_name(&geo.time_zone);
         note(Aspect::TimeZone, told(is_so, &geo.time_zone, shown));
-        let wanted = match geo.geolocation {
+        let wanted = match identity.geolocation(OsFamily::HERE) {
             Geolocation::Blocked => "denied",
             Geolocation::Exit | Geolocation::At(_) => "prompt",
         };
@@ -174,7 +175,7 @@ fn calls(mode: WebRtc, exit: Option<IpAddr>, seen: &Value) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Computer, Device, IdentitySeed, Os, OsFamily};
+    use hp_domain::identity::{Computer, Device, IdentitySeed, Os};
     use hp_domain::profile::EngineId;
     use serde_json::json;
 

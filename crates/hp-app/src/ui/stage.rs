@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use hp_domain::ProfileId;
 use hp_domain::command::transfer::{FileContents, FileProfile};
-use hp_domain::identity::{ComputerChange, DeviceKind, OsFamily, ScreenSize};
+use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::session::LaunchProblem;
 use hp_domain::settings::{Language, Theme};
@@ -505,7 +505,7 @@ fn add_proxy(scene: Scene, window: &mut Window, cx: &mut App) {
 }
 
 fn show_fingerprint(device: DeviceKind, window: &mut Window, cx: &mut App) {
-    let device = device.nearest(&EngineId::ALIASMODE, OsFamily::HERE);
+    let device = device.nearest(&EngineId::ALIASMODE);
     let shell = Root::read(window, cx).view().clone().downcast::<Shell>();
     if let Ok(shell) = shell {
         let screen = shell.read(cx).profiles().clone();

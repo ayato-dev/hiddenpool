@@ -17,9 +17,8 @@ on your disk.
 - **Two browsers: Chrome and Firefox.** To be exact, AliasMode and Camoucat, which are made from
   them. HiddenPool downloads them from their authors and checks the files.
 - **A fingerprint for every profile**: your computer, another one with Windows, a Mac, Linux or a
-  phone with Android. When the program itself runs on a Mac, there are fewer for now: this Mac or
-  another one. Change any value, paste a fingerprint you have, check the result in a real browser.
-  If you like, every start shows another device.
+  phone with Android. Change any value, paste a fingerprint you have, check the result in a real
+  browser. If you like, every start shows another device.
 - **A way online for every profile.** HTTP, HTTPS, SOCKS4, SOCKS5 and Shadowsocks proxies, chains
   of them, WireGuard, AmneziaWG, VLESS, VMess, Trojan, Hysteria 2 and Tor. Links, files and
   subscriptions are read as they are. When the way breaks, the browser is offline: it never goes

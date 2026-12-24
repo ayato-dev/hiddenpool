@@ -68,7 +68,97 @@ const ANDROID_VOICES: [(&str, &str); 12] = [
     ("Spanish Spain", "es_ES"),
 ];
 
-/// What `WebGL` can do on a phone; the engine only takes away from what this computer can do.
+/// What `WebGPU` can do everywhere.
+const FEATURES: [&str; 16] = [
+    "bgra8unorm-storage",
+    "clip-distances",
+    "core-features-and-limits",
+    "depth-clip-control",
+    "depth32float-stencil8",
+    "dual-source-blending",
+    "float32-blendable",
+    "float32-filterable",
+    "indirect-first-instance",
+    "rg11b10ufloat-renderable",
+    "shader-f16",
+    "subgroup-size-control",
+    "subgroups",
+    "texture-component-swizzle",
+    "texture-formats-tier1",
+    "texture-formats-tier2",
+];
+/// Pictures packed for computers, and for phones and the chips of Apple.
+const PACKED: [&str; 2] = ["texture-compression-bc", "texture-compression-bc-sliced-3d"];
+const PACKED_FOR_PHONES: [&str; 2] = ["texture-compression-astc", "texture-compression-etc2"];
+
+/// What `WebGL` can do on a computer with Windows or Linux, and the numbers in which a Mac
+/// differs from it.
+const COMPUTER_EXTENSIONS: [&str; 47] = [
+    "ANGLE_instanced_arrays",
+    "EXT_blend_minmax",
+    "EXT_clip_control",
+    "EXT_color_buffer_float",
+    "EXT_color_buffer_half_float",
+    "EXT_conservative_depth",
+    "EXT_depth_clamp",
+    "EXT_disjoint_timer_query",
+    "EXT_disjoint_timer_query_webgl2",
+    "EXT_float_blend",
+    "EXT_frag_depth",
+    "EXT_polygon_offset_clamp",
+    "EXT_render_snorm",
+    "EXT_sRGB",
+    "EXT_shader_texture_lod",
+    "EXT_texture_compression_bptc",
+    "EXT_texture_compression_rgtc",
+    "EXT_texture_filter_anisotropic",
+    "EXT_texture_mirror_clamp_to_edge",
+    "EXT_texture_norm16",
+    "KHR_parallel_shader_compile",
+    "NV_shader_noperspective_interpolation",
+    "OES_draw_buffers_indexed",
+    "OES_element_index_uint",
+    "OES_fbo_render_mipmap",
+    "OES_sample_variables",
+    "OES_shader_multisample_interpolation",
+    "OES_standard_derivatives",
+    "OES_texture_float",
+    "OES_texture_float_linear",
+    "OES_texture_half_float",
+    "OES_texture_half_float_linear",
+    "OES_vertex_array_object",
+    "OVR_multiview2",
+    "WEBGL_blend_func_extended",
+    "WEBGL_clip_cull_distance",
+    "WEBGL_color_buffer_float",
+    "WEBGL_compressed_texture_s3tc",
+    "WEBGL_compressed_texture_s3tc_srgb",
+    "WEBGL_debug_renderer_info",
+    "WEBGL_depth_texture",
+    "WEBGL_draw_buffers",
+    "WEBGL_lose_context",
+    "WEBGL_multi_draw",
+    "WEBGL_polygon_mode",
+    "WEBGL_provoking_vertex",
+    "WEBGL_stencil_texturing",
+];
+const COMPUTER_LIMITS: [(&str, u32); 12] = [
+    ("ALIASED_POINT_SIZE_RANGE_MAX", 1024),
+    // Of a range the engine takes both ends or none.
+    ("ALIASED_POINT_SIZE_RANGE_MIN", 1),
+    ("MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS", 200_704),
+    ("MAX_COMBINED_UNIFORM_BLOCKS", 24),
+    ("MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS", 212_988),
+    ("MAX_SAMPLES", 8),
+    ("MAX_UNIFORM_BUFFER_BINDINGS", 24),
+    ("MAX_VERTEX_UNIFORM_COMPONENTS", 16_380),
+    ("MAX_VERTEX_UNIFORM_VECTORS", 4095),
+    ("MAX_VIEWPORT_DIMS_HEIGHT", 32_767),
+    ("MAX_VIEWPORT_DIMS_WIDTH", 32_767),
+    ("UNIFORM_BUFFER_OFFSET_ALIGNMENT", 256),
+];
+
+/// The same on a phone; the engine only takes away from what this computer can do.
 const PHONE_EXTENSIONS: [&str; 24] = [
     "ANGLE_instanced_arrays",
     "EXT_blend_minmax",
@@ -179,14 +269,6 @@ fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)>
     let is_phone = device.kind == DeviceKind::Android;
     let mut told = vec![
         ("platform", platform(family, version, &device.model)),
-        (
-            "gpu",
-            json!({
-                "unmasked_vendor": device.gpu.vendor,
-                "unmasked_renderer": device.gpu.renderer,
-            }),
-        ),
-        ("webgpu", json!({ "info": webgpu(&device.gpu) })),
         ("battery", battery(device.battery)),
         ("media", inputs(device)),
         ("speech", json!({ "voices": voices(device.kind) })),
@@ -201,14 +283,59 @@ fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)>
         ),
         ("theme", json!({ "prefers_dark": false })),
     ];
+    told.extend(card(identity, OsFamily::HERE));
     if is_phone {
         told.push(("input", json!({ "pointer_type": "coarse", "hover": false })));
-        told.push(("gl_extensions", json!(PHONE_EXTENSIONS)));
-        if device.gpu.renderer.starts_with("Mali") {
-            told.push(("gl_limits", json!({ "MAX_TEXTURE_SIZE": 8192 })));
-        }
     } else {
         told.push(("keyboard", json!({ "layout_map": keyboard() })));
+    }
+    told
+}
+
+/// The graphics card on a computer with the system `here`.
+fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
+    let Some(gpu) = identity.gpu(here) else {
+        return Vec::new();
+    };
+    let kind = identity.kind();
+    let packed: &[&[&str]] = match kind {
+        DeviceKind::Android => &[&PACKED_FOR_PHONES],
+        DeviceKind::Mac => &[&PACKED, &PACKED_FOR_PHONES],
+        DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => &[&PACKED],
+    };
+    let features: Vec<&str> = FEATURES
+        .iter()
+        .chain(packed.iter().copied().flatten())
+        .copied()
+        .collect();
+    let mut told = vec![
+        (
+            "gpu",
+            json!({ "unmasked_vendor": gpu.vendor, "unmasked_renderer": gpu.renderer }),
+        ),
+        // Without the features the engine passes over the name and tells the real card.
+        (
+            "webgpu",
+            json!({ "info": webgpu(&gpu), "features": features }),
+        ),
+    ];
+    let is_on_mac = here == OsFamily::Macos;
+    let mut extensions: Vec<&str> = match kind {
+        DeviceKind::Android => PHONE_EXTENSIONS.to_vec(),
+        DeviceKind::Windows | DeviceKind::Linux if is_on_mac => COMPUTER_EXTENSIONS.to_vec(),
+        _ => return told,
+    };
+    // It would show the shaders of a page in the language of Apple.
+    extensions.retain(|name| !is_on_mac || *name != "WEBGL_debug_shaders");
+    told.push(("gl_extensions", json!(extensions)));
+    if kind != DeviceKind::Android {
+        let limits: Map<_, _> = COMPUTER_LIMITS
+            .into_iter()
+            .map(|(name, limit)| (name.to_owned(), json!(limit)))
+            .collect();
+        told.push(("gl_limits", Value::Object(limits)));
+    } else if gpu.name().starts_with("Mali") {
+        told.push(("gl_limits", json!({ "MAX_TEXTURE_SIZE": 8192 })));
     }
     told
 }
@@ -459,6 +586,39 @@ mod tests {
         assert_eq!(machine["media"]["videoinput_count"], 2);
         assert_eq!(machine["memory"]["total_bytes"], 8 * GIBIBYTE);
         assert_eq!(machine["locale"]["timezone"], "Europe/Berlin");
+    }
+
+    #[test]
+    fn the_card_of_a_mac_does_not_show_through() {
+        let on = |here, kind, renderer| {
+            let told = card(&device(kind, "", renderer), here);
+            Value::Object(told.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let nvidia = "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)";
+        let has = |list: &Value, name: &str| list.as_array().unwrap().contains(&json!(name));
+        let windows = on(OsFamily::Macos, DeviceKind::Windows, nvidia);
+        assert_eq!(windows["webgpu"]["info"]["architecture"], "ampere");
+        assert!(!has(
+            &windows["webgpu"]["features"],
+            "texture-compression-astc"
+        ));
+        assert!(!has(
+            &windows["gl_extensions"],
+            "WEBGL_compressed_texture_astc"
+        ));
+        assert_eq!(windows["gl_limits"]["ALIASED_POINT_SIZE_RANGE_MAX"], 1024);
+        // On Windows it can do the same by itself.
+        let here = on(OsFamily::Windows, DeviceKind::Windows, nvidia);
+        assert!(here.get("gl_extensions").is_none() && here.get("gl_limits").is_none());
+
+        let phone = on(OsFamily::Macos, DeviceKind::Android, "Mali-G715");
+        let renderer = "ANGLE (ARM, Mali-G715, OpenGL ES 3.2)";
+        assert_eq!(phone["gpu"]["unmasked_renderer"], renderer);
+        assert!(!has(&phone["gl_extensions"], "WEBGL_debug_shaders"));
+        assert_eq!(phone["gl_limits"]["MAX_TEXTURE_SIZE"], 8192);
+        let phone = on(OsFamily::Windows, DeviceKind::Android, "Mali-G715");
+        assert_eq!(phone["gpu"]["unmasked_renderer"], "Mali-G715");
+        assert_eq!(phone["gl_limits"]["MAX_TEXTURE_SIZE"], 8192);
     }
 
     #[test]

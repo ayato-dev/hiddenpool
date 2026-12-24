@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use hp_domain::ProfileId;
 use hp_domain::command::fingerprints::FingerprintOutput;
-use hp_domain::identity::{DeviceKind, Geolocation, IdentityEdit, Machine, WebRtc};
+use hp_domain::identity::{DeviceKind, Geolocation, IdentityEdit, Machine, OsFamily, WebRtc};
 use hp_domain::profile::EngineId;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::{FieldButton, FormRow};
@@ -440,8 +440,7 @@ impl Values<'_> {
     /// Where the person is, for a site that asks. A place of their own is typed.
     fn geolocation(&self) -> AnyElement {
         let cx = self.cx;
-        let geo = self.output.identity.geo.as_ref();
-        let own = geo.map_or_default(|geo| geo.geolocation);
+        let own = self.output.identity.geolocation(OsFamily::HERE);
         let shown = words::geolocation(own, cx);
         if self.is_open || !self.output.choices.geolocation {
             return self.told("geolocation", shown);

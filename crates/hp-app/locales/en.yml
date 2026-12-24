@@ -1819,13 +1819,14 @@ agents:
 # as above.
 on_mac:
   refusals:
-    fingerprint_device: "On a Mac such a device gives itself away at once. Choose “This Mac” or “Mac”."
     fingerprint_own_device: "This Mac shows what it has. Choose another device first."
   device:
     name:
       this: "This Mac"
     about:
+      windows: "A computer with Windows. Firefox does it better: it carries the fonts of Windows along. A strict check may tell the Mac by its processor."
       mac: "Another Mac: its own model, screen and pictures."
+      linux: "A computer with Linux. There are few of them, and a strict check may tell the Mac by its processor."
   settings:
     theme:
       system: "Same as macOS"

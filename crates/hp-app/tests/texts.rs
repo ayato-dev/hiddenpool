@@ -49,9 +49,10 @@ fn a_mac_has_its_own_words_only_for_what_is_there() {
                 placeholders(&texts[stands_for]),
                 "{key}"
             );
-            assert!(!text.contains("Windows"), "{key}");
+            // Where another Windows is offered as a device, it is meant.
+            let is_meant = stands_for.starts_with("device.");
+            assert!(is_meant || !text.contains("Windows"), "{key}");
         }
-        // Where another Windows is offered as a device, it is meant.
         for (key, text) in texts.iter().filter(|(_, text)| text.contains("Windows")) {
             let is_covered = texts.contains_key(&format!("on_mac.{key}"));
             let is_meant = key.starts_with("on_mac.") || key.starts_with("device.");

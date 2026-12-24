@@ -1819,13 +1819,14 @@ agents:
 # as above.
 on_mac:
   refusals:
-    fingerprint_device: "На Mac такое устройство сразу выдаёт себя. Выберите «Этот Mac» или «Mac»."
     fingerprint_own_device: "Этот Mac показывает то, что есть. Сначала выберите другое устройство."
   device:
     name:
       this: "Этот Mac"
     about:
+      windows: "Компьютер с Windows. Точнее выходит в Firefox: он носит шрифты Windows с собой. Строгая проверка может узнать Mac по процессору."
       mac: "Другой Mac: своя модель, свой экран, свой рисунок."
+      linux: "Компьютер с Linux. Таких мало, и строгая проверка может узнать Mac по процессору."
   settings:
     theme:
       system: "Как в macOS"

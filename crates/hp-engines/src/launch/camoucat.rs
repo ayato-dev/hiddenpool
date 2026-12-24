@@ -207,12 +207,45 @@ fn voices(kind: DeviceKind) -> Value {
     voices.collect()
 }
 
+/// What a page of styles would tell of the system behind the browser.
+fn looks(kind: DeviceKind) -> Vec<(String, Value)> {
+    // Behind marked words. On a Mac a person chooses it, so there is no usual one.
+    let marked = match kind {
+        DeviceKind::Mac => None,
+        DeviceKind::Linux => Some("#3584e4"),
+        _ => Some("#0078d7"),
+    };
+    let marked = marked.into_iter().flat_map(|color| {
+        [
+            ("ui.highlight", json!(color)),
+            ("ui.highlighttext", json!("#ffffff")),
+            ("ui.selecteditem", json!(color)),
+            ("ui.selecteditemtext", json!("#ffffff")),
+            // Otherwise the colour a person has given to their Mac.
+            ("widget.non-native-theme.use-theme-accent", json!(false)),
+        ]
+    });
+    // Only the Firefox of a Mac knows this word.
+    let is_mac = kind == DeviceKind::Mac;
+    let smoothing = ("layout.css.osx-font-smoothing.enabled", json!(is_mac));
+    // With a mouse a Mac gives the bar a place of its own, and there it lies over the page.
+    let is_told_here = cfg!(target_os = "macos") && !is_mac;
+    let bar = is_told_here.then(|| ("ui.useOverlayScrollbars", json!(1)));
+    let looks = marked.chain([smoothing]).chain(bar);
+    looks
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+}
+
 /// Preferences that belong to the fingerprint. They are not saved in the profile.
 fn prefs(identity: &Identity, may_ask: bool) -> Map<String, Value> {
     let geo = identity.geo.as_ref();
     let mut prefs = Map::new();
     let answer = if may_ask { ASK } else { BLOCK };
     prefs.insert("permissions.default.geo".to_owned(), json!(answer));
+    if let Some(device) = &identity.device {
+        prefs.extend(looks(device.kind));
+    }
     if let Some(main) = geo.and_then(|geo| geo.languages.first()) {
         prefs.insert("intl.locale.requested".to_owned(), json!(main));
         if let Some((_, region)) = main.split_once('-') {
@@ -426,6 +459,19 @@ mod tests {
         ] {
             assert!(user.contains(line), "no {line}");
         }
+    }
+
+    #[test]
+    fn styles_do_not_tell_of_another_system() {
+        let looks = |kind| Value::Object(looks(kind).into_iter().collect());
+        let smoothing = "layout.css.osx-font-smoothing.enabled";
+        assert_eq!(looks(DeviceKind::Mac), json!({ smoothing: true }));
+        let windows = looks(DeviceKind::Windows);
+        assert_eq!(windows[smoothing], false);
+        assert_eq!(windows["ui.highlight"], "#0078d7");
+        // This computer looks as it does.
+        let prefs = prefs(&identity(machine()), false);
+        assert!(!prefs.contains_key(smoothing));
     }
 
     #[test]

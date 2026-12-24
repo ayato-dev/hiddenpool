@@ -212,6 +212,38 @@ impl Identity {
             .as_ref()
             .map_or(DeviceKind::This, |device| device.kind)
     }
+
+    /// The graphics card sites see on a computer with the system `here`. `None`: the real one.
+    #[must_use]
+    pub fn gpu(&self, here: OsFamily) -> Option<Gpu> {
+        let gpu = &self.device.as_ref()?.gpu;
+        let is_alias = matches!(self.machine, Machine::AliasMode { .. });
+        if here != OsFamily::Macos || !is_alias || gpu.renderer.starts_with("ANGLE (") {
+            return Some(gpu.clone());
+        }
+        // `AliasMode` for a Mac has no `WebGL` for a card with a bare name. Phones that draw
+        // through ANGLE tell theirs this way.
+        let Gpu { vendor, renderer } = gpu;
+        Some(Gpu {
+            vendor: format!("Google Inc. ({vendor})"),
+            renderer: format!("ANGLE ({vendor}, {renderer}, OpenGL ES 3.2)"),
+        })
+    }
+
+    /// Whether the browser can name another place than the real one on a computer with the
+    /// system `here`. `AliasMode` for a Mac cannot: once allowed to answer, it would tell the
+    /// real one.
+    #[must_use]
+    pub fn can_name_places(&self, here: OsFamily) -> bool {
+        here != OsFamily::Macos || !matches!(self.machine, Machine::AliasMode { .. })
+    }
+
+    /// What sites really hear there when they ask where the person is.
+    #[must_use]
+    pub fn geolocation(&self, here: OsFamily) -> Geolocation {
+        let geo = self.geo.as_ref().filter(|_| self.can_name_places(here));
+        geo.map_or(Geolocation::Blocked, |geo| geo.geolocation)
+    }
 }
 
 /// Changes to an identity by hand; a missing one stays as it is.

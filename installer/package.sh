@@ -50,7 +50,8 @@ assets="$root/crates/hp-ui/assets"
 line=$(printf '=%.0s' {1..80})
 {
   cat "$licenses"
-  for text in fonts/OFL.txt icons/LICENSE-LUCIDE.txt logos/LICENSE-DEVICON.txt; do
+  for text in fonts/OFL.txt icons/LICENSE-LUCIDE.txt logos/LICENSE-DEVICON.txt \
+    logos/LICENSE-HERMES.txt logos/LICENSE-OPENCLAW.txt; do
     printf '\n%s\n' "$line"
     cat "$assets/$text"
   done

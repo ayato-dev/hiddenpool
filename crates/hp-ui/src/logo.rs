@@ -40,8 +40,10 @@ logos! {
     Claude = "claude.svg";
     Cursor = "cursor.png";
     Firefox = "firefox.svg";
+    Hermes = "hermes.png";
     Linux = "linux.svg";
     OpenAi = "openai.svg";
+    OpenClaw = "openclaw.svg";
     OpenCode = "opencode.svg";
     Windows = "windows.svg";
 }

@@ -1,9 +1,10 @@
 //! What agents do, in words for people.
 
-use gpui_kit::{App, SharedString};
+use gpui_kit::{App, Hsla, SharedString};
 use hp_domain::ProfileId;
-use hp_domain::agent::{AgentLevel, Ask, Consent, JournalEntry};
+use hp_domain::agent::{Area, Ask, Consent, JournalEntry, Rights, Rule};
 use hp_domain::error::ErrorCode;
+use hp_ui::Tone;
 
 use crate::ui::{Ui, i18n};
 
@@ -12,8 +13,38 @@ pub fn does(command: &str, cx: &App) -> SharedString {
     i18n::text(&format!("agents.does.{command}"), cx)
 }
 
-pub fn level(level: AgentLevel, cx: &App) -> SharedString {
-    i18n::text(&format!("agents.level.{}", level.as_str()), cx)
+pub fn rule(rule: Rule, cx: &App) -> SharedString {
+    i18n::text(&format!("agents.rule.{}", rule.as_str()), cx)
+}
+
+pub fn rule_color(rule: Rule) -> Hsla {
+    let tone = match rule {
+        Rule::Allow => Tone::Mint,
+        Rule::Ask => Tone::Peach,
+        Rule::Deny => Tone::Rose,
+    };
+    tone.color()
+}
+
+/// What an agent may do, in a few words for the list.
+pub fn mode(rights: &Rights, cx: &App) -> SharedString {
+    if let Some(rule) = rights.only_rule() {
+        return i18n::text(&format!("agents.mode.{}", rule.as_str()), cx);
+    }
+    let allowed = i18n::number(rights.count(Rule::Allow), cx);
+    let whole = i18n::number(Area::ALL.len(), cx);
+    let values = [("count", &*allowed), ("whole", &*whole)];
+    i18n::locale(cx).fill("agents.allowed_of", &values).into()
+}
+
+/// The same in a sentence.
+pub fn mode_about(rights: &Rights, cx: &App) -> SharedString {
+    let key = match rights.only_rule() {
+        Some(rule) => rule.as_str(),
+        None if *rights == Rights::default() => "usual",
+        None => "own",
+    };
+    i18n::text(&format!("agents.mode_about.{key}"), cx)
 }
 
 /// "Shop 1, Shop 2 and 3 more".
@@ -45,12 +76,7 @@ pub fn asks_title(ask: &Ask, cx: &App) -> SharedString {
 
 /// "Move profiles to the bin".
 pub fn wants(ask: &Ask, cx: &App) -> SharedString {
-    match ask.command.as_str() {
-        // It is asked about only when there is no proxy.
-        "profile_launch" => does("profile_launch_direct", cx),
-        "profile_update" => does("profile_update_direct", cx),
-        command => does(command, cx),
-    }
+    does(&ask.command, cx)
 }
 
 /// And with what: "Move profiles to the bin: Shop 1".
@@ -100,13 +126,28 @@ mod tests {
     fn whatever_an_agent_does_has_words(cx: &mut gpui_kit::TestAppContext) {
         let mut page = crate::ui::testing::Page::new(cx);
         page.window.update(|_, cx| {
-            let names = CommandName::ALL.iter().filter(|name| name.need().is_some());
+            let names = CommandName::ALL.iter().filter(|name| name.area().is_some());
             for name in names
                 .map(|name| name.as_str())
                 .chain(["profile_launch_direct", "profile_update_direct"])
             {
                 let words = does(name, cx);
                 assert!(!words.contains("agents.does"), "{words}");
+            }
+            for area in Area::ALL {
+                for part in ["area", "area_about"] {
+                    let words = i18n::text(&format!("agents.{part}.{}", area.as_str()), cx);
+                    assert!(!words.contains("agents."), "{words}");
+                }
+            }
+            let own = Rights::all(Rule::Allow).with(Area::Delete, Rule::Deny);
+            for rights in Rule::ALL
+                .map(Rights::all)
+                .into_iter()
+                .chain([own, Rights::default()])
+            {
+                assert!(!mode(&rights, cx).contains("agents."));
+                assert!(!mode_about(&rights, cx).contains("agents."));
             }
         });
     }

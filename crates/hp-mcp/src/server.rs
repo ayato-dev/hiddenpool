@@ -49,8 +49,8 @@ impl<H: Host> ServerHandler for Server<H> {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let guest = self.guest(&context)?;
-        let level = self.host.level(guest).await.ok_or_else(shown_out)?;
-        Ok(ListToolsResult::with_all_items(tools::list(level)))
+        let rights = self.host.rights(guest).await.ok_or_else(shown_out)?;
+        Ok(ListToolsResult::with_all_items(tools::list(&rights)))
     }
 
     async fn call_tool(
@@ -59,7 +59,7 @@ impl<H: Host> ServerHandler for Server<H> {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let guest = self.guest(&context)?;
-        let name = CommandName::parse(&request.name).filter(|name| name.need().is_some());
+        let name = CommandName::parse(&request.name).filter(|name| name.area().is_some());
         let name = name.ok_or_else(|| {
             ErrorData::invalid_params(format!("there is no tool {}", request.name), None)
         })?;

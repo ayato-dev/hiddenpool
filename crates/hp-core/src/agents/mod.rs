@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hp_domain::agent::{
-    AgentCard, AgentLevel, Allowed, Ask, Consent, Door, JournalEntry, Need, Remember,
+    AgentCard, Allowed, Area, Ask, Consent, Door, JournalEntry, Remember, Rights, Rule,
 };
 use hp_domain::command::agents::{
     AgentAnswer, AgentCreate, AgentJournal, AgentListOutput, AgentUpdate, NewKey,
@@ -193,7 +193,7 @@ impl AgentsService {
             });
         }
         let (key, mark) = new_key()?;
-        let agent = agents.create(request.name, request.level, mark).await?;
+        let agent = agents.create(request.name, request.rights, mark).await?;
         if known == 0
             && let Some(core) = self.core()
         {
@@ -214,12 +214,14 @@ impl AgentsService {
         let AgentUpdate {
             agent_id,
             name,
-            level,
+            rights,
             forget,
         } = request;
         let agents = self.inner.store.agents();
-        let card = agents.update(agent_id, name, level, forget).await?;
-        if card.level == AgentLevel::Look {
+        let old = agents.get(agent_id).await?.rights;
+        let card = agents.update(agent_id, name, rights, forget).await?;
+        // It may be in the middle of what it may not do any more.
+        if card.rights.takes_away_from(&old) {
             self.show_out(Some(agent_id));
         }
         self.tell();
@@ -285,35 +287,34 @@ impl AgentsService {
     /// Does what an agent asks for, if it may, and tells what the person has said.
     async fn decide(&self, command: Command, call: &mut Call) -> Result<Value, Refusal> {
         let agent = call.agent.clone();
-        let need = command.need().ok_or_else(|| refused(NOT_FOR_YOU))?;
-        if agent.level == AgentLevel::Look && need > Need::Look {
-            call.error = Some(ErrorCode::NotAllowed);
-            return Err(refused(ONLY_LOOK));
-        }
+        let mut areas = command.areas().ok_or_else(|| refused(NOT_FOR_YOU))?;
         let core = self.core().ok_or_else(|| refused(STOPPED))?;
-        let closes = matches!(command, Command::ProfileStop(_));
-        // Whatever they have not saved there would be lost.
-        let need = if closes && core.is_with_person(&call.profile_ids) {
-            need.max(Need::Consent)
-        } else {
-            need
-        };
+        // Whatever the person has not saved there would be lost.
+        if matches!(command, Command::ProfileStop(_)) && core.is_with_person(&call.profile_ids) {
+            areas.push(Area::Delete);
+        }
+        let rules = areas.into_iter().map(|area| agent.rights.rule(area));
+        // The strictest one counts.
+        let rule = rules.max().unwrap_or(Rule::Ask);
         let caller = Caller::Mcp {
             agent_id: agent.id,
             name: agent.name.to_string(),
         };
-        let is_free = match need {
-            Need::Look | Need::Work => true,
-            Need::Consent if agent.level == AgentLevel::All => true,
-            Need::Consent if is_allowed(&agent, call) => {
+        let is_free = match rule {
+            Rule::Allow => true,
+            Rule::Ask if is_allowed(&agent, call, &command) => {
                 call.consent = Some(Consent::Remembered);
                 true
             }
-            Need::Consent | Need::ConsentEachTime => false,
+            Rule::Ask => false,
+            Rule::Deny => {
+                call.error = Some(ErrorCode::NotAllowed);
+                return Err(refused(FORBIDDEN));
+            }
         };
         call.site = core.site_of(&command, &caller);
         if !is_free {
-            self.ask(&command, need, call).await?;
+            self.ask(&command, call).await?;
             // The word was for the page the person has seen.
             if core.site_of(&command, &caller) != call.site {
                 call.error = Some(ErrorCode::PageProblem);
@@ -341,20 +342,20 @@ impl AgentsService {
         }
     }
 
-    async fn ask(&self, command: &Command, need: Need, call: &mut Call) -> Result<(), Refusal> {
+    async fn ask(&self, command: &Command, call: &mut Call) -> Result<(), Refusal> {
         let now = self.inner.clock.now_ms();
         let lives = i64::try_from(asks::LIVES.as_millis()).unwrap_or(i64::MAX);
         let ask = Ask {
             id: AskId::new(),
             agent_id: call.agent.id,
             agent: call.agent.name.clone(),
-            command: call.name.as_str().to_owned(),
+            command: command.wish(),
             profile_ids: call.profile_ids.clone(),
             site: call.site.clone(),
             params: call.params.clone(),
             asked_at: now,
             until: now + lives,
-            can_remember: need == Need::Consent,
+            can_remember: !call.name.is_final(),
         };
         let wish = format!("{} {}", ask.command, command.params());
         let told = self.inner.asks.ask(ask, wish, &|| self.tell()).await;
@@ -421,9 +422,9 @@ const NOT_FOR_YOU: Words = (
     "NOT_ALLOWED",
     "Only the person can do this, in the window of HiddenPool.",
 );
-const ONLY_LOOK: Words = (
+const FORBIDDEN: Words = (
     "NOT_ALLOWED",
-    "You may look, but not change anything. The person can change that in HiddenPool.",
+    "The person has forbidden you this. They can change that in HiddenPool, on the page of agents.",
 );
 const SHOWN_OUT: Words = (
     "NOT_ALLOWED",
@@ -459,10 +460,11 @@ fn refused((code, message): Words) -> Refusal {
 }
 
 /// Whether the person has said yes for always, with every profile the call is about.
-fn is_allowed(agent: &AgentCard, call: &Call) -> bool {
+fn is_allowed(agent: &AgentCard, call: &Call, command: &Command) -> bool {
+    let wish = command.wish();
     let has = |profile_id| {
         agent.allowed.contains(&Allowed {
-            command: call.name.as_str().to_owned(),
+            command: wish.clone(),
             profile_id,
         })
     };
@@ -492,12 +494,12 @@ impl Host for AgentsService {
             return None;
         }
         let guest = Guest(mark(key).hash);
-        self.level(guest).await.map(|_| guest)
+        self.rights(guest).await.map(|_| guest)
     }
 
-    async fn level(&self, guest: Guest) -> Option<AgentLevel> {
+    async fn rights(&self, guest: Guest) -> Option<Rights> {
         match self.inner.store.agents().with_key(guest.0).await {
-            Ok(agent) => agent.map(|agent| agent.level),
+            Ok(agent) => agent.map(|agent| agent.rights),
             Err(error) => {
                 tracing::error!(%error, "nobody can tell whose key it is");
                 None

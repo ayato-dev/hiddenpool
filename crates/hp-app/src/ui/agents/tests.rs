@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use gpui_kit::TestAppContext;
-use hp_domain::agent::{AgentLevel, Door};
+use hp_domain::agent::{Area, Door, Rights, Rule};
 use hp_domain::command::agents::{AgentCreate, AgentJournal, AgentList, NewKey};
 use hp_domain::command::settings::SettingsGeneralSet;
 use hp_domain::profile::AgentName;
@@ -48,7 +48,7 @@ fn wants_to_empty_the_bin(page: &mut Page, key: String) -> JoinHandle<bool> {
 fn let_in(page: &mut Page, name: &str) -> NewKey {
     let key = page.ask(AgentCreate {
         name: AgentName::new(name).unwrap(),
-        level: AgentLevel::Work,
+        rights: Rights::default(),
     });
     page.settle();
     key
@@ -87,6 +87,30 @@ fn a_person_lets_an_agent_in_and_shows_it_out(cx: &mut TestAppContext) {
     page.press("delete");
     page.click("confirm-yes");
     assert_eq!(page.ask(AgentList {}).agents, []);
+}
+
+#[gpui_kit::test]
+fn a_person_decides_what_an_agent_may_do(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    let_in(&mut page, "Claude Code");
+    page.go_to(Section::Agents);
+    page.press("home");
+    page.press("enter");
+    let rights = |page: &mut Page| page.ask(AgentList {}).agents[0].rights.clone();
+    let modes = ["agent-mode-0", "agent-mode-1", "agent-mode-2"];
+    for (mode, rule) in modes.into_iter().zip(Rule::ALL) {
+        page.click(mode);
+        assert_eq!(rights(&mut page), Rights::all(rule));
+    }
+    // Back to what is advised, and one of them otherwise.
+    page.click("agent-mode-3");
+    assert_eq!(rights(&mut page), Rights::default());
+    page.click("scripts");
+    page.press("end");
+    page.press("enter");
+    let own = Rights::default().with(Area::Scripts, Rule::Deny);
+    assert_eq!(rights(&mut page), own);
 }
 
 #[gpui_kit::test]

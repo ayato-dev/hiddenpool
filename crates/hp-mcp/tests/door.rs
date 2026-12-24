@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hp_domain::agent::{AgentLevel, PortProblem};
+use hp_domain::agent::{Area, PortProblem, Rights, Rule};
 use hp_domain::command::CommandName;
 use hp_mcp::{BridgeError, Door, Guest, Host, Refusal, bridge};
 use hp_platform::pipe::pipe_name;
@@ -24,7 +24,7 @@ const KEY: &str = "hpmcp_right";
 #[derive(Clone)]
 struct Program {
     guest: Guest,
-    level: Arc<Mutex<Option<AgentLevel>>>,
+    rights: Arc<Mutex<Option<Rights>>>,
 }
 
 #[allow(
@@ -36,8 +36,8 @@ impl Host for Program {
         (key == KEY).then_some(self.guest)
     }
 
-    async fn level(&self, _: Guest) -> Option<AgentLevel> {
-        *self.level.lock().unwrap()
+    async fn rights(&self, _: Guest) -> Option<Rights> {
+        self.rights.lock().unwrap().clone()
     }
 
     async fn call(&self, guest: Guest, name: CommandName, params: Value) -> Result<Value, Refusal> {
@@ -73,7 +73,7 @@ async fn open() -> Open {
     let pipe = pipe_name(&own, "mcp");
     let program = Program {
         guest: Guest([7; 32]),
-        level: Arc::new(Mutex::new(Some(AgentLevel::Work))),
+        rights: Arc::new(Mutex::new(Some(Rights::default()))),
     };
     let door = Door::open(program.clone(), port, &pipe, "1.2.3")
         .await
@@ -140,11 +140,11 @@ async fn works(client: &Client, program: &Program) {
         let request = CallToolRequestParams::new(name);
         assert!(client.call_tool(request).await.is_err(), "{name}");
     }
-    *program.level.lock().unwrap() = Some(AgentLevel::Look);
+    *program.rights.lock().unwrap() = Some(Rights::all(Rule::Deny).with(Area::See, Rule::Allow));
     assert!(!names().await.contains(&"page_click".to_owned()));
-    *program.level.lock().unwrap() = None;
+    *program.rights.lock().unwrap() = None;
     assert!(client.list_all_tools().await.is_err());
-    *program.level.lock().unwrap() = Some(AgentLevel::Work);
+    *program.rights.lock().unwrap() = Some(Rights::default());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -212,7 +212,7 @@ async fn a_taken_port_leaves_the_other_door_open() {
     let pipe = pipe_name(&format!("{}-taken", std::process::id()), "mcp");
     let program = Program {
         guest: Guest([7; 32]),
-        level: Arc::new(Mutex::new(Some(AgentLevel::Work))),
+        rights: Arc::new(Mutex::new(Some(Rights::default()))),
     };
     let door = Door::open(program.clone(), port, &pipe, "1").await.unwrap();
     assert_eq!(door.problem, Some(PortProblem::Taken));

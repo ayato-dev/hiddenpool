@@ -7,20 +7,22 @@ use gpui_kit::{
     Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::AgentId;
-use hp_domain::agent::{AgentCard, AgentLevel, Allowed};
+use hp_domain::agent::{AgentCard, Allowed, Area, Rights, Rule};
 use hp_domain::command::agents::{AgentDelete, AgentRenew, AgentUpdate};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::FormRow;
 use hp_ui::components::icon_button::IconButton;
-use hp_ui::{Icon, TextRole, TextStyled as _, tokens};
+use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::programs::Program;
 use super::store::{AgentsStore, Changed};
 use super::{connect, words};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
+use crate::ui::profiles::chosen;
 use crate::ui::{Ui, card, format, i18n};
 
 pub struct Details {
@@ -71,30 +73,107 @@ impl Details {
             )
     }
 
-    fn level(card: &AgentCard, cx: &App) -> impl IntoElement {
+    /// The whole of it at once: everything, nothing, or the person chooses below.
+    fn modes(card: &AgentCard, cx: &App) -> impl IntoElement {
         let id = card.id;
-        let choice = |level: AgentLevel| {
-            let label = words::level(level, cx);
-            Choice::new(label, card.level == level, move |_, cx| {
-                let request = AgentUpdate {
-                    agent_id: id,
-                    name: None,
-                    level: Some(level),
-                    forget: None,
-                };
-                send(request, cx, |_, _, _| {});
+        let own = card.rights.only_rule();
+        let choice = |(name, is_chosen, rights): (&str, bool, Rights)| {
+            let label = i18n::text(&format!("agents.mode.{name}"), cx);
+            Choice::new(label, is_chosen, move |_, cx| {
+                if !is_chosen {
+                    give(id, rights.clone(), cx);
+                }
             })
         };
+        let all = Rule::ALL.map(|rule| (rule.as_str(), own == Some(rule), Rights::all(rule)));
+        let modes = all
+            .into_iter()
+            .chain([("own", own.is_none(), Rights::default())]);
         let name = i18n::text("agents.may", cx);
-        let about = format!("agents.level_about.{}", card.level.as_str());
         div()
             .flex_none()
             .child(
                 div()
                     .flex()
-                    .child(Choices::new("agent-level", name, AgentLevel::ALL.map(choice)).wide()),
+                    .child(Choices::new("agent-mode", name, modes.map(choice)).wide()),
             )
-            .child(card::words(i18n::text(&about, cx), cx).py(px(14.)))
+            .child(card::words(words::mode_about(&card.rights, cx), cx).pt(px(14.)))
+    }
+
+    /// Each kind of things with its rule.
+    fn areas(card: &AgentCard, cx: &App) -> Vec<AnyElement> {
+        const GROUPS: [(&str, &[Area]); 3] = [
+            ("profiles", &[Area::See, Area::Open, Area::Edit]),
+            (
+                "pages",
+                &[
+                    Area::ReadPages,
+                    Area::UsePages,
+                    Area::Scripts,
+                    Area::Cookies,
+                ],
+            ),
+            (
+                "rest",
+                &[Area::Proxies, Area::Direct, Area::Programs, Area::Delete],
+            ),
+        ];
+        let t = tokens(cx);
+        let row = |area: &Area| {
+            let area = *area;
+            let words = |key: &str| i18n::text(&format!("agents.{key}.{}", area.as_str()), cx);
+            let (name, about) = (words("area"), words("area_about"));
+            let (id, rights) = (card.id, card.rights.clone());
+            let present = rights.rule(area);
+            let entries: Entries = Rc::new(move |cx| {
+                let entry = |rule: Rule| {
+                    let rights = rights.clone().with(area, rule);
+                    MenuEntry::item(words::rule(rule, cx), move |_, cx| {
+                        give(id, rights.clone(), cx);
+                    })
+                    .color(words::rule_color(rule))
+                    .chosen(rule == present)
+                };
+                Rule::ALL.into_iter().map(entry).collect()
+            });
+            let shown = chosen(words::rule(present, cx), Some(words::rule_color(present)));
+            let menu = MenuButton::new(area.as_str(), name.clone(), shown, entries);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_role(TextRole::BodyStrong).child(name))
+                        .child(
+                            div()
+                                .text_role(TextRole::Small)
+                                .text_color(t.text.tertiary)
+                                .child(about),
+                        ),
+                )
+                .child(menu.size(px(190.), metrics::CONTROL))
+        };
+        let group = |(name, areas): (&str, &'static [Area])| {
+            let name = i18n::text(&format!("agents.group.{name}"), cx);
+            div()
+                .flex()
+                .flex_none()
+                .flex_col()
+                .gap(px(12.))
+                .pt(px(14.))
+                .child(
+                    div()
+                        .text_role(TextRole::BodyStrong)
+                        .text_color(t.text.secondary)
+                        .child(name),
+                )
+                .children(areas.iter().map(row))
+                .into_any_element()
+        };
+        GROUPS.map(group).into()
     }
 
     /// The words "yes, for always" the person can take back.
@@ -118,7 +197,7 @@ impl Details {
                 let request = AgentUpdate {
                     agent_id: id,
                     name: None,
-                    level: None,
+                    rights: None,
                     forget: Some(taken.clone()),
                 };
                 send(request, cx, |_, _, _| {});
@@ -177,6 +256,16 @@ impl Details {
     }
 }
 
+fn give(id: AgentId, rights: Rights, cx: &mut App) {
+    let request = AgentUpdate {
+        agent_id: id,
+        name: None,
+        rights: Some(rights),
+        forget: None,
+    };
+    send(request, cx, |_, _, _| {});
+}
+
 pub fn ask_to_delete(id: AgentId, window: &mut Window, cx: &mut App) {
     let Some(card) = Ui::global(cx).agents.read(cx).agent(id) else {
         return;
@@ -210,7 +299,8 @@ impl Render for Details {
             ))
             .child(
                 card::body("agent-details")
-                    .child(Self::level(&card, cx))
+                    .child(Self::modes(&card, cx))
+                    .children(Self::areas(&card, cx))
                     .children(Self::allowed(&card, cx)),
             )
             .child(Self::buttons(&card, cx))

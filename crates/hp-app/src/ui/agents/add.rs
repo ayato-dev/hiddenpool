@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     App, Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px, relative,
 };
-use hp_domain::agent::AgentLevel;
+use hp_domain::agent::Rights;
 use hp_domain::command::agents::AgentCreate;
 use hp_domain::profile::AgentName;
 use hp_ui::components::Callback;
@@ -81,7 +81,7 @@ fn let_in(program: Program, cx: &mut App) {
     };
     let request = AgentCreate {
         name,
-        level: AgentLevel::default(),
+        rights: Rights::default(),
     };
     send(request, cx, |new, window, cx| {
         connect::show(&new, window, cx);

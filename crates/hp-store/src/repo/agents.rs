@@ -1,6 +1,6 @@
 //! Agents, what they need not ask about any more, and what they have done.
 
-use hp_domain::agent::{AgentCard, AgentLevel, Allowed, JournalEntry};
+use hp_domain::agent::{AgentCard, Allowed, JournalEntry, Rights};
 use hp_domain::profile::AgentName;
 use hp_domain::{AgentId, ProfileId};
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -12,7 +12,7 @@ use crate::writer::Change;
 
 const TABLE: &str = "agent";
 /// The columns [`card`] reads, in its order.
-const SELECT: &str = "SELECT id, name, level, hint, created_at, last_used_at FROM agent";
+const SELECT: &str = "SELECT id, name, rights, hint, created_at, last_used_at FROM agent";
 /// How long the journal remembers.
 const KEPT_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const MOST_ENTRIES: i64 = 100_000;
@@ -56,7 +56,7 @@ fn card(conn: &Connection, row: &Row<'_>) -> Result<AgentCard, StoreError> {
         allowed: allowed.collect::<Result<_, _>>()?,
         id: id.parse().map_err(bad_row)?,
         name: AgentName::new(&row.get::<_, String>(1)?).map_err(bad_row)?,
-        level: from_text(TABLE, row.get(2)?)?,
+        rights: serde_json::from_str(&row.get::<_, String>(2)?).map_err(bad_row)?,
         hint: row.get(3)?,
         created_at: row.get(4)?,
         last_used_at: row.get(5)?,
@@ -119,7 +119,7 @@ impl AgentsRepo {
     pub async fn create(
         &self,
         name: AgentName,
-        level: AgentLevel,
+        rights: Rights,
         key: KeyMark,
     ) -> Result<AgentCard, StoreError> {
         let now = self.store.now_ms();
@@ -128,13 +128,13 @@ impl AgentsRepo {
                 make_sure_free(conn, &name, "")?;
                 let id = AgentId::new();
                 conn.execute(
-                    "INSERT INTO agent (id, name, name_key, level, key_hash, hint, created_at) \
+                    "INSERT INTO agent (id, name, name_key, rights, key_hash, hint, created_at) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     (
                         id.to_string(),
                         name.as_str(),
                         name.key(),
-                        to_text(TABLE, level)?,
+                        serde_json::to_string(&rights)?,
                         key.hash,
                         key.hint,
                         now,
@@ -149,7 +149,7 @@ impl AgentsRepo {
         &self,
         id: AgentId,
         name: Option<AgentName>,
-        level: Option<AgentLevel>,
+        rights: Option<Rights>,
         forget: Option<Allowed>,
     ) -> Result<AgentCard, StoreError> {
         self.store
@@ -163,10 +163,10 @@ impl AgentsRepo {
                         (&own, name.as_str(), name.key()),
                     )?;
                 }
-                if let Some(level) = level {
+                if let Some(rights) = rights {
                     conn.execute(
-                        "UPDATE agent SET level = ?2 WHERE id = ?1",
-                        (&own, to_text(TABLE, level)?),
+                        "UPDATE agent SET rights = ?2 WHERE id = ?1",
+                        (&own, serde_json::to_string(&rights)?),
                     )?;
                 }
                 if let Some(Allowed {

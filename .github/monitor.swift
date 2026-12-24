@@ -8,6 +8,10 @@ for mode in modes { print(mode.width, mode.height) }
 guard let mode = modes.first(where: { [$0.width, $0.height] == wanted }) else {
     fatalError("there is no such size")
 }
-guard CGDisplaySetDisplayMode(monitor, mode, nil) == .success else {
+// For as long as somebody is signed in: otherwise it ends together with this program.
+var change: CGDisplayConfigRef?
+CGBeginDisplayConfiguration(&change)
+CGConfigureDisplayWithDisplayMode(change, monitor, mode, nil)
+guard CGCompleteDisplayConfiguration(change, .forSession) == .success else {
     fatalError("the size stays as it was")
 }

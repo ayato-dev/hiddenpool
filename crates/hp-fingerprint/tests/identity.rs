@@ -201,6 +201,40 @@ fn fonts_a_person_installed_are_not_told() {
 }
 
 #[test]
+fn no_device_promises_more_cores_than_the_computer_has() {
+    // An old laptop. No Mac and no phone in the lists has so few.
+    let small = Computer {
+        cores: 4,
+        ..computer()
+    };
+    for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+        for kind in DeviceKind::ALL
+            .into_iter()
+            .filter(|kind| kind.fits(&engine))
+        {
+            let identity = generate(&engine, kind, &small, seed(3), 0);
+            assert!(
+                cores_of(&identity).is_none_or(|cores| cores <= 4),
+                "{kind:?}"
+            );
+            assert_eq!(outgrown(&identity, &small), [], "{kind:?}");
+        }
+    }
+    let phone = drawn(&EngineId::ALIASMODE, DeviceKind::Android, 3);
+    let model = IdentityEdit {
+        model: Some("SM-S911B".to_owned()),
+        ..IdentityEdit::default()
+    };
+    let other = edited(&phone, &model, &small).unwrap();
+    assert_eq!(cores_of(&other), Some(4));
+    // One from a larger computer: the browser would show the real number, and not tell.
+    let own = cores_of(&phone).unwrap();
+    let change = ComputerChange::Cores { own, real: 4 };
+    assert_eq!(outgrown(&phone, &small), [change]);
+    assert_eq!(cores_of(&grown_into(&phone, &small)), Some(4));
+}
+
+#[test]
 fn another_windows_has_the_fonts_the_browser_can_draw() {
     let fonts = |engine: &EngineId, computer: &Computer| {
         let identity = generate(engine, DeviceKind::Windows, computer, seed(3), 0);

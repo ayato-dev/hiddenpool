@@ -136,11 +136,12 @@ fn main() {
     if is("Slow") {
         std::thread::sleep(MOMENT * 3);
     }
+    // Long enough to be seen on a busy computer.
     if is("Crashes") {
-        exit_after(MOMENT, 0xC000_0005);
+        exit_after(MOMENT * 4, 0xC000_0005);
     }
     if is("Leaves") {
-        exit_after(MOMENT, 0);
+        exit_after(MOMENT * 4, 0);
     }
     if show_until_closed(is("Stubborn")).is_err() {
         std::process::exit(2);

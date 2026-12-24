@@ -11,7 +11,8 @@
 ; person stay unless /REMOVEDATA is there.
 
 Unicode true
-SetCompressor /SOLID lzma
+; Not /SOLID: that is unpacked under a grey window of NSIS before anything of ours can run.
+SetCompressor lzma
 RequestExecutionLevel user
 ManifestDPIAware true
 

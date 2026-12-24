@@ -2,7 +2,9 @@
 //! through past its server, nothing goes out of the profile any more: until the way is as it
 //! was, or until the person says how to go on.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use hp_domain::ProfileId;
@@ -62,6 +64,10 @@ struct Guard<'a> {
     entrance: &'a Entrance,
     seen: &'a Seen,
     is_tor: bool,
+    /// The first proxy is a program of this computer or of the home network.
+    is_near: bool,
+    /// Addresses the way may show: the one of the start, and others of the same place.
+    known: Mutex<HashSet<IpAddr>>,
 }
 
 impl SessionsService {
@@ -77,16 +83,18 @@ impl SessionsService {
         let parts = &self.inner.parts;
         let way = parts.store.routes().get(entrance.record.route_id).await;
         let way = way.map(|card| card.way);
+        let is_near = match &way {
+            Ok(way) => parts.checks.is_near(way).await,
+            Err(_) => false,
+        };
         let guard = Guard {
             sessions: self,
             id,
             entrance,
             seen,
             is_tor: matches!(way, Ok(Way::Tor(_))),
-        };
-        let is_near = match &way {
-            Ok(way) => parts.checks.is_near(way).await,
-            Err(_) => false,
+            is_near,
+            known: Mutex::new(seen.ip.into_iter().collect()),
         };
         let every = if is_near { LOOKS_OFTEN } else { LOOKS_EVERY };
         let may_lead_elsewhere = if guard.is_straight() {
@@ -106,10 +114,11 @@ impl Guard<'_> {
         let mut next = FIRST_LOOK_IN;
         let mut riddles = 0;
         loop {
+            let mut is_elsewhere = false;
             if !is_unsure {
                 tokio::select! {
                     () = self.entrance.is_in_trouble() => {}
-                    () = self.seems_elsewhere(next, every) => {}
+                    () = self.seems_elsewhere(next, every) => is_elsewhere = true,
                 }
                 next = every;
                 // Its process alone has fallen over, and the computer is where it was.
@@ -118,7 +127,17 @@ impl Guard<'_> {
                     continue;
                 }
             }
-            match self.look_calmly().await {
+            let look = if is_elsewhere {
+                if self.is_near {
+                    // Somebody has switched it off, more likely than not. First shut, then look.
+                    self.entrance.shut().await;
+                    is_unsure = true;
+                }
+                self.look_closely().await
+            } else {
+                self.look_calmly().await
+            };
+            match look {
                 Look::Same => {
                     self.entrance.open_again().await;
                     (is_unsure, riddles) = (false, 0);
@@ -130,7 +149,7 @@ impl Guard<'_> {
                 Look::Unknown => {
                     riddles += 1;
                     // Nothing goes out meanwhile, and that may last for ever.
-                    let is_shut = self.is_straight() || self.entrance.is_unsure();
+                    let is_shut = is_unsure || self.is_straight() || self.entrance.is_unsure();
                     if riddles >= RIDDLES && is_shut && way_out().is_some() {
                         self.cut(CutReason::Moved { place: None }).await;
                         (is_unsure, riddles) = (false, 0);
@@ -169,7 +188,7 @@ impl Guard<'_> {
             // Tor changes its address by itself all the time, but never to ours.
             let is_other = match ip {
                 Some(ip) if self.is_tor => self.own_address().await == Some(ip),
-                Some(ip) => self.seen.ip != Some(ip),
+                Some(ip) => !self.knows(ip),
                 // A silent service is no news, and a broken proxy tells of itself.
                 None => false,
             };
@@ -190,7 +209,6 @@ impl Guard<'_> {
 
     async fn look(&self) -> Look {
         let parts = &self.sessions.inner.parts;
-        let since = parts.clock.now_ms();
         // Most of the time one short question is enough.
         if let Ok(report) = parts.checks.glance(self.entrance).await {
             if let Some(HopProblem { hop, problem }) = report.problem
@@ -199,10 +217,22 @@ impl Guard<'_> {
             {
                 return Look::Broken(CutReason::Proxy { hop, problem });
             }
-            if report.ip().is_some() && report.ip() == self.seen.ip {
+            if report.ip().is_some_and(|ip| self.knows(ip)) {
                 return Look::Same;
             }
         }
+        self.look_closely().await
+    }
+
+    fn knows(&self, ip: IpAddr) -> bool {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        known.contains(&ip)
+    }
+
+    /// Asks several services for the address and where it is.
+    async fn look_closely(&self) -> Look {
+        let parts = &self.sessions.inner.parts;
+        let since = parts.clock.now_ms();
         let report = parts.checks.look(self.entrance, since, self.is_tor).await;
         let (ip, place) = match report {
             Ok(report) => (report.ip(), gate::place_of(&report, &parts.places).await),
@@ -217,8 +247,8 @@ impl Guard<'_> {
             Err(LaunchProblem::ExitChanging) => Look::Broken(CutReason::Moved { place: None }),
             Err(_) => Look::Unknown,
             Ok(place) => {
-                let ip = ip.filter(|ip| self.seen.ip != Some(*ip));
                 // The address is the one it was.
+                let ip = ip.filter(|ip| !self.knows(*ip));
                 let Some(ip) = ip else { return Look::Same };
                 let own = if self.is_straight() {
                     None
@@ -228,6 +258,8 @@ impl Guard<'_> {
                 let is_same = own != Some(ip)
                     && (self.is_tor || is_same_place(self.seen, &place, self.is_straight()));
                 if is_same {
+                    let known = self.known.lock();
+                    known.unwrap_or_else(PoisonError::into_inner).insert(ip);
                     Look::Same
                 } else {
                     Look::Broken(CutReason::Moved { place: Some(place) })

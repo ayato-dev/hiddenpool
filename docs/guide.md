@@ -23,7 +23,8 @@ the program asks whether to change it now: the browser closes and opens again wi
 When a proxy stops working while its profile is open, HiddenPool switches the internet off in it at
 once: nothing goes past the proxy. The same when a proxy lets everything past itself, as Happ, v2ray and
 Clash may do once they are disconnected: the address of a program on this computer is looked at every 5
-seconds, that of others once a minute, while you are on sites. A question appears over all windows:
+seconds, that of others once a minute, while you are on sites. During these few seconds a site may still
+see your real address. A question appears over all windows:
 
 - **Replace the proxy and go on**: choose another one, and the browser opens with the same tabs. The
   language and the time are fitted to the new country.

@@ -42,6 +42,7 @@ uuid = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+hyper = { workspace = true, features = ["server"] }
 rcgen = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }

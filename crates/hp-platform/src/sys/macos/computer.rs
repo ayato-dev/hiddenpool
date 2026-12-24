@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::ffi::CStr;
+use std::net::IpAddr;
 
 use hp_domain::identity::Monitor;
 use objc2_core_foundation::{CFArray, CFRetained, CFString};
@@ -10,6 +11,12 @@ use objc2_core_graphics::{
 };
 use objc2_core_text::CTFontManagerCopyAvailableFontFamilyNames;
 use objc2_foundation::NSTimeZone;
+use system_configuration::core_foundation::array::CFArray as CfArray;
+use system_configuration::core_foundation::base::{CFType, TCFType as _};
+use system_configuration::core_foundation::dictionary::CFDictionary;
+use system_configuration::core_foundation::propertylist::CFPropertyList;
+use system_configuration::core_foundation::string::CFString as CfString;
+use system_configuration::dynamic_store::SCDynamicStoreBuilder;
 
 /// An IANA name such as `Europe/Berlin`.
 #[must_use]
@@ -23,6 +30,83 @@ pub fn memory_gb() -> Option<u16> {
     let bytes = setting(c"hw.memsize")?;
     let bytes = u64::from_ne_bytes(bytes.try_into().ok()?);
     u16::try_from(bytes >> 30).ok()
+}
+
+/// The servers for names of the network service this address belongs to.
+#[must_use]
+pub fn name_servers(own: IpAddr) -> Vec<IpAddr> {
+    let Some(store) = SCDynamicStoreBuilder::new("HiddenPool").build() else {
+        return Vec::new();
+    };
+    // The texts in the list `key` of what is written down there.
+    let texts = |path: &str, key: &str| -> Vec<String> {
+        let told = store.get(CfString::new(path));
+        let told = told.and_then(CFPropertyList::downcast_into::<CFDictionary>);
+        let key = CfString::new(key);
+        let list = told.as_ref().and_then(|told| told.find(key.as_CFTypeRef()));
+        let Some(list) = list else {
+            return Vec::new();
+        };
+        // SAFETY: the value belongs to the dictionary, which is still there.
+        let list = unsafe { CFType::wrap_under_get_rule(*list) };
+        let values = list.downcast::<CfArray>();
+        let values = values.iter().flat_map(CfArray::get_all_values);
+        // SAFETY: the values belong to the list, which is still there.
+        let texts = values.map(|value| unsafe { CFType::wrap_under_get_rule(value) });
+        texts
+            .filter_map(|text| Some(text.downcast::<CfString>()?.to_string()))
+            .collect()
+    };
+    let services = store.get_keys("State:/Network/Service/[^/]+/IPv[46]");
+    let services = services.iter().flat_map(|services| services.iter());
+    let own = own.to_string();
+    let mut its = services
+        .map(|path| path.to_string())
+        .filter(|path| texts(path, "Addresses").contains(&own));
+    let Some(path) = its.next() else {
+        return Vec::new();
+    };
+    let service = path.trim_end_matches(|letter| letter != '/');
+    let servers = texts(&format!("{service}DNS"), "ServerAddresses");
+    servers.iter().filter_map(|ip| ip.parse().ok()).collect()
+}
+
+/// The number of the network adapter this address belongs to.
+#[must_use]
+pub fn adapter_of(ip: IpAddr) -> Option<u32> {
+    let mut list = std::ptr::null_mut();
+    // SAFETY: `list` is writable; the system puts a list of its own there.
+    if unsafe { libc::getifaddrs(&raw mut list) } != 0 {
+        return None;
+    }
+    let (mut next, mut found) = (list, None);
+    // SAFETY: every entry belongs to the list, which is freed only after the loop.
+    while let Some(entry) = unsafe { next.as_ref() } {
+        // SAFETY: an address that is there is as long as its family says.
+        let own = unsafe { entry.ifa_addr.as_ref() }.and_then(|address| unsafe {
+            match i32::from(address.sa_family) {
+                libc::AF_INET => {
+                    let address = entry.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
+                    Some(IpAddr::from(address.sin_addr.s_addr.to_ne_bytes()))
+                }
+                libc::AF_INET6 => {
+                    let address = entry.ifa_addr.cast::<libc::sockaddr_in6>().read_unaligned();
+                    Some(IpAddr::from(address.sin6_addr.s6_addr))
+                }
+                _ => None,
+            }
+        });
+        if own == Some(ip) {
+            // SAFETY: the name ends with a zero and belongs to the list.
+            found = Some(unsafe { libc::if_nametoindex(entry.ifa_name) });
+            break;
+        }
+        next = entry.ifa_next;
+    }
+    // SAFETY: the list came from the call above and is not used any more.
+    unsafe { libc::freeifaddrs(list) };
+    // Zero: there is no such adapter.
+    found.filter(|index| *index != 0)
 }
 
 /// The version of macOS, for example `27.3.1`, and its build.

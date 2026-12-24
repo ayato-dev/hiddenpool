@@ -43,6 +43,8 @@ function Wait-Program {
         if ($LASTEXITCODE -eq 0) { return }
         Start-Sleep -Milliseconds 500
     }
+    Invoke-Program @('cli', 'system_status') 2>&1 | Out-Host
+    Get-ChildItem -Recurse -File (Join-Path $env:HIDDENPOOL_DATA_DIR 'logs') | Get-Content -Tail 60 | Out-Host
     throw 'the program does not start'
 }
 

@@ -436,7 +436,29 @@ stages:
     check: "Check"
     limited: "Limited"
 
+broken:
+  title: "The proxy has stopped working"
+  moved: "The proxy lets everything past itself"
+  own_moved: "This computer has another address"
+  seen_from: "Sites would see another place: %{country}."
+  seen_elsewhere: "Sites would see another address."
+  shut: "The internet is off in these profiles: %{names}."
+  shut_more: "The internet is off in these profiles: %{names} and %{more} more."
+  row: "The proxy does not work, the internet is off"
+  replace: "Replace the proxy and go on"
+  stop: "Close the profiles"
+  direct: "Go on without a proxy"
+  as_it_is: "Go on with this address"
+  direct_hint: "Sites will see the real address of this computer."
+  later: "Decide later"
+  trying: "Looking at it. The browser opens again with the same tabs."
+  now_title: "Change the proxy now?"
+  now_text: "The profile is open through the old proxy. To go on through the new one, the browser closes and opens again with the same tabs."
+  now: "Change now"
+  next_time: "At the next start"
+
 profiles:
+  never_opened: "Never opened"
   sealing: "Encrypting"
   moving: "Saving"
   unsealing: "Decrypting"
@@ -665,6 +687,7 @@ profiles:
     about_disposable: "Every start begins from nothing: a new fingerprint, no sign-ins, no history."
 
 proxies:
+  change: "Proxy: %{name}. Change it"
   one: "Proxy"
   none: "No proxy"
   unknown: "Deleted proxy"
@@ -1272,6 +1295,7 @@ query:
   quote: "A quote is not closed."
 
 refusals:
+  way_broken: "This proxy does not work either. Choose another one."
   transfer_not_one: "There are no HiddenPool profiles in this file."
   transfer_newer: "The file was saved by a newer version of HiddenPool. Update the program."
   transfer_locked: "The file has a password."
@@ -1816,6 +1840,8 @@ agents:
     profile_launch_direct: "Open profiles without a proxy"
     profile_update_direct: "Stop asking about opening without a proxy"
     profile_stop: "Close profiles"
+    profile_reroute: "Send open profiles through another proxy"
+    profile_reroute_direct: "Send open profiles without a proxy"
     profile_hand_over: "Hand a profile over to you"
     profile_wait_for_person: "Wait for you"
     tab_list: "Look at the tabs"

@@ -202,6 +202,14 @@ async fn shoot_beside(
             }
         }
     }
+    for (picks, name) in [(false, "broken-asks"), (true, "broken-picks")] {
+        let name = format!("{name}-{theme}-{language}");
+        if name.contains(wanted)
+            && let Some(opening) = cx.update(|cx| stage::open_broken(picks, cx))
+        {
+            windows.push((name, opening.await?));
+        }
+    }
     for (scale, name) in [(1., "disk-picture"), (2., "disk-picture@2x")] {
         if (theme, language) == ("light", "en") && !wanted.is_empty() && name.contains(wanted) {
             let opening = cx.update(|cx| stage::open_disk_picture(scale, cx));

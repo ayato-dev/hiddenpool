@@ -12,10 +12,10 @@ use hp_domain::route::{FullWay, Hop, HopProblem, NetProblem};
 use hp_ipc::server::{Notices, Service, parse_params, serve, to_value};
 use hp_ipc::worker::{
     AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LARGEST_INIT,
-    LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_NOT_FOUND, LISTENER_OPEN, ListenerClose,
-    ListenerOpen, ListenerOpened, ListenerState, Listeners, MAJOR, MINOR, NOT_READY,
-    PORT_UNAVAILABLE, PROTO, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted,
-    SHUTDOWN, STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
+    LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_NOT_FOUND, LISTENER_OPEN, LISTENER_SHUT,
+    ListenerClose, ListenerOpen, ListenerOpened, ListenerShut, ListenerState, Listeners, MAJOR,
+    MINOR, NOT_READY, PORT_UNAVAILABLE, PROTO, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck,
+    RouteStarted, SHUTDOWN, STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
 };
 use hp_ipc::{RpcError, RpcRequest};
 use hp_platform::net::listen_on_loopback;
@@ -29,7 +29,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::check::{Depth, Probes, check};
+use crate::check::{Depth, Probes, check, glance};
 use crate::here::Here;
 use crate::{Counts, Dialer, Entrance, Limits, Route, Straight, System, Unexplored};
 
@@ -203,6 +203,16 @@ impl Service for Worker {
                 lock(&self.doors).remove(&listener_id);
                 Ok(json!({}))
             }
+            LISTENER_SHUT => {
+                let ListenerShut {
+                    listener_id,
+                    is_shut,
+                } = parse_params(request.params)?;
+                let doors = lock(&self.doors);
+                let door = doors.get(&listener_id).ok_or_else(no_entrance)?;
+                door.entrance.shut(is_shut);
+                Ok(json!({}))
+            }
             STATE_DUMP => {
                 let doors = lock(&self.doors);
                 let listeners = doors.iter().map(|(id, door)| door.state(*id)).collect();
@@ -275,11 +285,14 @@ impl Worker {
     }
 
     async fn check(&self, wanted: RouteCheck) -> Result<Value, RpcError> {
+        let route = self.route()?.apart(wanted.listener_id);
         let depth = match wanted.depth {
+            CheckDepth::Glance => {
+                return to_value(&glance(&route, &self.probes, wanted.now_ms).await);
+            }
             CheckDepth::Launch => Depth::LAUNCH,
             CheckDepth::Full => Depth::FULL,
         };
-        let route = self.route()?.apart(wanted.listener_id);
         to_value(&check(&route, &self.probes, depth, wanted.now_ms).await)
     }
 
@@ -291,7 +304,8 @@ impl Worker {
         let limits = Limits::new(Arc::clone(&self.everywhere));
         let route = self.route()?.apart(wanted.listener_id);
         let stun = self.probes.stun.clone();
-        let entrance = Entrance::open(listener, route, wanted.datagrams, stun, limits);
+        let (datagrams, is_shut) = (wanted.datagrams, wanted.is_shut);
+        let entrance = Entrance::open(listener, route, datagrams, stun, limits, is_shut);
         let entrance = entrance.map_err(taken)?;
         let port = entrance.port();
         let door = Door {
@@ -313,7 +327,7 @@ impl Worker {
         {
             let mut doors = lock(&self.doors);
             let door = doors.get_mut(&listener_id);
-            let door = door.ok_or_else(|| RpcError::new(LISTENER_NOT_FOUND, "no such entrance"))?;
+            let door = door.ok_or_else(no_entrance)?;
             door.holder = Some(holder);
         }
         let process = Process::open(holder.pid)
@@ -380,6 +394,10 @@ impl Worker {
             }
         }
     }
+}
+
+fn no_entrance() -> RpcError {
+    RpcError::new(LISTENER_NOT_FOUND, "no such entrance")
 }
 
 fn no_server(problem: NetProblem) -> RpcError {

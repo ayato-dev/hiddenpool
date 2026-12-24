@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::RouteId;
-use hp_domain::route::{CheckReport, Proxy};
+use hp_domain::route::CheckReport;
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{
     Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, RouteCheck, STATS_TICK,
@@ -55,6 +55,12 @@ pub(super) enum Ask {
     Close {
         listener_id: Uuid,
     },
+    /// Nothing goes through the entrance any more, or everything again.
+    Shut {
+        listener_id: Uuid,
+        is_shut: bool,
+        done: oneshot::Sender<()>,
+    },
     /// The entrance begins anew where this computer is now.
     Reopen {
         listener_id: Uuid,
@@ -81,6 +87,10 @@ enum Event {
 pub(super) struct Way {
     shared: Arc<Shared>,
     route_id: RouteId,
+    /// Tells this way from an older one of the same route.
+    id: Uuid,
+    /// The channel of the process, by which its record is known.
+    pipe: Option<String>,
     asks: mpsc::UnboundedReceiver<Ask>,
     /// For the entrances we give out.
     own: mpsc::WeakUnboundedSender<Ask>,
@@ -92,8 +102,6 @@ pub(super) struct Way {
     is_old: bool,
     /// Where Xray or Tor listens for the process. Pages must not notice it.
     inner_port: Option<u16>,
-    /// For the straight way: the proxy of Windows the process was started with.
-    system_proxy: Option<Proxy>,
     next_beat: Instant,
     idle_since: Instant,
 }
@@ -103,16 +111,20 @@ struct Lease {
     record: EntranceRecord,
     holder: Option<Holder>,
     door: watch::Sender<Door>,
+    /// Nothing may go through, whatever happens to the process.
+    is_shut: bool,
     /// Counted by processes that have fallen over since.
     before: (u64, u64),
 }
 
 impl Way {
-    pub fn start(shared: Arc<Shared>, route_id: RouteId) -> mpsc::UnboundedSender<Ask> {
+    pub fn start(shared: Arc<Shared>, route_id: RouteId, id: Uuid) -> mpsc::UnboundedSender<Ask> {
         let (sender, asks) = mpsc::unbounded_channel();
         let way = Self {
             shared,
             route_id,
+            id,
+            pipe: None,
             asks,
             own: sender.downgrade(),
             link: None,
@@ -121,7 +133,6 @@ impl Way {
             missed: 0,
             is_old: false,
             inner_port: None,
-            system_proxy: None,
             next_beat: Instant::now() + BEAT,
             idle_since: Instant::now(),
         };
@@ -201,6 +212,14 @@ impl Way {
                 self.idle_since = Instant::now();
                 self.renew().await;
             }
+            Ask::Shut {
+                listener_id,
+                is_shut,
+                done,
+            } => {
+                self.shut(listener_id, is_shut).await;
+                let _ = done.send(());
+            }
             Ask::Reopen { listener_id } => self.reopen(listener_id).await,
             Ask::Check { wanted, reply } => match self.linked().await {
                 Ok(link) => {
@@ -229,15 +248,6 @@ impl Way {
 
     /// The process of this route: the one we have, the one from before a crash, or a new one.
     async fn linked(&mut self) -> Result<&Link, LaunchProblem> {
-        if self.route_id == RouteId::DIRECT {
-            let now = self.shared.routes.system_proxy();
-            // A VPN program has been started or ended since.
-            if std::mem::replace(&mut self.system_proxy, now.clone()) != now && self.link.is_some()
-            {
-                self.is_old = true;
-                self.renew().await;
-            }
-        }
         if self.link.is_none() {
             let state = &self.shared.state;
             let known = {
@@ -250,6 +260,7 @@ impl Way {
             let mut link = None;
             if let Some(known) = known {
                 link = Link::find(&known).await;
+                self.pipe = Some(known.pipe_name);
             }
             if link.is_none() {
                 let way = self.shared.routes.full_way(self.route_id).await?;
@@ -259,6 +270,7 @@ impl Way {
                     tracing::error!(%error, route = %self.route_id, "no network process");
                     LaunchProblem::NoNetwork
                 })?;
+                self.pipe = Some(record.pipe_name.clone());
                 state.change(|state| {
                     state
                         .workers
@@ -306,6 +318,7 @@ impl Way {
             port: 0,
             avoid_ports: lock(&self.shared.ports).iter().copied().collect(),
             datagrams,
+            is_shut: false,
         };
         let port = self.linked().await?.open(&wanted).await.map_err(|error| {
             tracing::error!(%error, "no entrance");
@@ -331,10 +344,13 @@ impl Way {
             .iter()
             .any(|open| open.listener_id == record.listener_id && open.port == record.port);
         if !is_open {
-            reopen(link, &record, Some(holder)).await.map_err(|error| {
-                tracing::warn!(%error, "the port of a browser is lost");
-                lost_port(&error)
-            })?;
+            // Where it leads out by now nobody knows yet.
+            reopen(link, &record, Some(holder), true)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "the port of a browser is lost");
+                    lost_port(&error)
+                })?;
         }
         self.promise(record, Some(holder))
     }
@@ -352,10 +368,16 @@ impl Way {
             record,
             holder,
             door,
+            is_shut: false,
             before: (0, 0),
         };
         self.entrances.insert(record.listener_id, lease);
-        Ok(Entrance { record, state, way })
+        Ok(Entrance {
+            record,
+            way_id: self.id,
+            state,
+            way,
+        })
     }
 
     fn free(&self, port: u16) {
@@ -417,9 +439,10 @@ impl Way {
         if let Some(port) = self.inner_port.take() {
             self.free(port);
         }
-        let route = self.route_id;
-        let state = &self.shared.state;
-        state.change(|state| state.workers.retain(|worker| worker.route_id != route));
+        if let Some(pipe) = self.pipe.take() {
+            let state = &self.shared.state;
+            state.change(|state| state.workers.retain(|worker| worker.pipe_name != pipe));
+        }
     }
 
     /// The process is gone. The browsers have no network until another one listens on the same
@@ -432,8 +455,12 @@ impl Way {
             let _ = link.process.terminate();
         }
         self.forget();
+        // Without a proxy the next process goes out from wherever this computer is by then.
+        let is_unsure = self.route_id == RouteId::DIRECT;
         for lease in self.entrances.values_mut() {
+            lease.is_shut |= is_unsure;
             lease.fall();
+            lease.door.send_modify(|door| door.is_unsure |= is_unsure);
         }
         self.shared.tell();
         while !self.entrances.is_empty() {
@@ -456,6 +483,22 @@ impl Way {
         self.shared.tell();
     }
 
+    async fn shut(&mut self, listener_id: Uuid, is_shut: bool) {
+        let Some(lease) = self.entrances.get_mut(&listener_id) else {
+            return;
+        };
+        lease.is_shut = is_shut;
+        lease.door.send_modify(|door| door.is_unsure &= is_shut);
+        let Some((link, _)) = &self.link else { return };
+        if let Err(error) = link.shut(listener_id, is_shut).await {
+            tracing::error!(%error, "an entrance is not shut");
+            if is_shut {
+                // The next process opens it shut.
+                let _ = link.process.terminate();
+            }
+        }
+    }
+
     async fn reopen(&mut self, listener_id: Uuid) {
         let (Some((link, _)), Some(lease)) = (&self.link, self.entrances.get_mut(&listener_id))
         else {
@@ -464,7 +507,7 @@ impl Way {
         // Should it fail, the next one does not open either.
         let _ = link.close(listener_id).await;
         lease.fall();
-        let opened = reopen(link, &lease.record, lease.holder).await;
+        let opened = reopen(link, &lease.record, lease.holder, lease.is_shut).await;
         match opened {
             Ok(()) => lease.door.send_modify(|door| door.state.is_down = false),
             Err(error) => {
@@ -483,13 +526,13 @@ impl Way {
         let leases: Vec<_> = self
             .entrances
             .values()
-            .map(|lease| (lease.record, lease.holder))
+            .map(|lease| (lease.record, lease.holder, lease.is_shut))
             .collect();
-        for (record, holder) in leases {
+        for (record, holder, is_shut) in leases {
             let Some((link, _)) = &self.link else {
                 return false;
             };
-            match reopen(link, &record, holder).await {
+            match reopen(link, &record, holder, is_shut).await {
                 Ok(()) => {
                     if let Some(lease) = self.entrances.get(&record.listener_id) {
                         lease.door.send_modify(|door| door.state.is_down = false);
@@ -547,12 +590,14 @@ async fn reopen(
     link: &Link,
     record: &EntranceRecord,
     holder: Option<Holder>,
+    is_shut: bool,
 ) -> Result<(), IpcError> {
     let wanted = ListenerOpen {
         listener_id: record.listener_id,
         port: record.port,
         avoid_ports: Vec::new(),
         datagrams: record.datagrams,
+        is_shut,
     };
     link.open(&wanted).await?;
     match holder {

@@ -8,8 +8,8 @@ use hp_domain::command::profiles::{GroupList, ProfileList, StageList, TagList, T
 use hp_domain::command::sessions::SessionList;
 use hp_domain::error::CommandError;
 use hp_domain::profile::{Group, ProfileCard, Stage};
-use hp_domain::session::{Hold, NetworkState, Session, SessionState};
-use hp_domain::{GroupId, ProfileId, StageId};
+use hp_domain::session::{Cut, Hold, NetworkState, Session, SessionState};
+use hp_domain::{GroupId, ProfileId, RouteId, StageId};
 
 use crate::ui::core_link::{CoreLink, Turns};
 use crate::ui::sounds::{self, Sound};
@@ -27,6 +27,10 @@ pub struct Lists {
     pub networks: Arc<HashMap<ProfileId, NetworkState>>,
     /// Who works with the pages of the profiles agents can reach.
     pub holds: Arc<HashMap<ProfileId, Hold>>,
+    /// Open profiles nothing goes out of: their proxy has broken off.
+    pub cuts: Arc<HashMap<ProfileId, Cut>>,
+    /// Those that go another way than their own until they close.
+    pub other_ways: Arc<HashMap<ProfileId, RouteId>>,
 }
 
 impl Lists {
@@ -232,6 +236,35 @@ impl ProfilesStore {
         cx.notify();
     }
 
+    /// The proxy of some open profiles has broken off, and another profile goes on without its
+    /// own, for pictures and tests. Tells which proxy it is.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_broken(&mut self, cx: &mut Context<Self>) -> Option<RouteId> {
+        use hp_domain::route::NetProblem;
+        use hp_domain::session::CutReason;
+        let mut cards: Vec<&ProfileCard> = self.lists.profiles.iter().collect();
+        cards.sort_by_key(|card| (!card.pinned, card.name.to_string()));
+        cards.retain(|card| card.route_id != RouteId::DIRECT);
+        let route_id = cards.first()?.route_id;
+        let ids: Vec<ProfileId> = cards.iter().map(|card| card.id).take(6).collect();
+        let (broken, other) = ids.split_at(ids.len() - 1);
+        let cut = Cut {
+            since: 0,
+            route_id,
+            why: CutReason::Proxy {
+                hop: 0,
+                problem: NetProblem::ServerSilent,
+            },
+        };
+        let running = |id: &ProfileId| (*id, SessionState::Running { since: 0 });
+        self.lists.sessions = Arc::new(ids.iter().map(running).collect());
+        self.lists.cuts = Arc::new(broken.iter().map(|id| (*id, cut.clone())).collect());
+        self.lists.other_ways = Arc::new(other.iter().map(|id| (*id, RouteId::DIRECT)).collect());
+        cx.emit(Changed);
+        cx.notify();
+        Some(route_id)
+    }
+
     /// An agent at work, and a profile handed over to the person, for pictures.
     #[cfg(feature = "test-support")]
     pub fn pretend_agents(&mut self, cx: &mut Context<Self>) {
@@ -262,6 +295,8 @@ impl ProfilesStore {
                 sessions,
                 networks,
                 holds,
+                cuts,
+                other_ways,
             } = match answer.await {
                 Ok(sessions) => by_profile(sessions),
                 Err(error) => {
@@ -275,6 +310,8 @@ impl ProfilesStore {
                 this.lists.sessions = sessions;
                 this.lists.networks = networks;
                 this.lists.holds = holds;
+                this.lists.cuts = cuts;
+                this.lists.other_ways = other_ways;
                 if !asked.is_empty() {
                     cx.emit(Asked(asked));
                 }
@@ -318,16 +355,21 @@ struct Doing {
     sessions: ByProfile<SessionState>,
     networks: ByProfile<NetworkState>,
     holds: ByProfile<Hold>,
+    cuts: ByProfile<Cut>,
+    other_ways: ByProfile<RouteId>,
 }
 
 fn by_profile(all: Vec<Session>) -> Doing {
     let (mut sessions, mut networks) = (HashMap::new(), HashMap::new());
     let mut holds = HashMap::new();
+    let (mut cuts, mut other_ways) = (HashMap::new(), HashMap::new());
     for session in all {
         let id = session.profile_id;
         if matches!(session.state, SessionState::Running { .. }) {
             networks.extend(session.network.map(|network| (id, network)));
             holds.extend(session.hold.map(|hold| (id, hold)));
+            cuts.extend(session.cut.map(|cut| (id, cut)));
+            other_ways.extend(session.other_way.map(|way| (id, way)));
         }
         sessions.insert(id, session.state);
     }
@@ -335,6 +377,8 @@ fn by_profile(all: Vec<Session>) -> Doing {
         sessions: Arc::new(sessions),
         networks: Arc::new(networks),
         holds: Arc::new(holds),
+        cuts: Arc::new(cuts),
+        other_ways: Arc::new(other_ways),
     }
 }
 
@@ -355,6 +399,8 @@ async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
         sessions,
         networks,
         holds,
+        cuts,
+        other_ways,
     } = by_profile(sessions.await?);
     Ok(Lists {
         profiles: Arc::new(profiles.await?.items),
@@ -365,6 +411,8 @@ async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
         sessions,
         networks,
         holds,
+        cuts,
+        other_ways,
     })
 }
 

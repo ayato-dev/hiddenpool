@@ -49,7 +49,11 @@ struct Shared {
     routes: RoutesService,
     state: Arc<StateFile>,
     events: broadcast::Sender<CoreEvent>,
-    ways: Mutex<HashMap<RouteId, mpsc::UnboundedSender<Ask>>>,
+    /// The ways new profiles take. One that has been changed since is not here any more, and
+    /// goes on by itself for the browsers that are open on it.
+    ways: Mutex<HashMap<RouteId, (Uuid, mpsc::UnboundedSender<Ask>)>>,
+    /// For the straight way: the proxy of the system it has begun with.
+    system_proxy: Mutex<Option<Proxy>>,
     /// The programs of others that some ways need. They come through the network themselves,
     /// so they are told about a moment later.
     tools: OnceLock<ToolsService>,
@@ -67,6 +71,8 @@ pub(crate) struct NetworkService {
 #[derive(Debug)]
 pub(crate) struct Entrance {
     pub record: EntranceRecord,
+    /// The same for all entrances that lead out together.
+    pub way_id: Uuid,
     state: watch::Receiver<Door>,
     way: mpsc::UnboundedSender<Ask>,
 }
@@ -75,6 +81,8 @@ pub(crate) struct Entrance {
 #[derive(Debug, Clone, Default)]
 struct Door {
     state: NetworkState,
+    /// It is shut until somebody has looked where it leads out now.
+    is_unsure: bool,
     /// The entrance is gone for good.
     lost: Option<LaunchProblem>,
 }
@@ -99,6 +107,7 @@ impl NetworkService {
             state,
             events,
             ways: Mutex::new(HashMap::new()),
+            system_proxy: Mutex::new(None),
             tools: OnceLock::new(),
             ports: Mutex::new(HashSet::new()),
         };
@@ -181,15 +190,26 @@ impl NetworkService {
     /// The route has changed: its process goes on with the old one only for the browsers that
     /// are open now.
     pub fn renew(&self, route_id: RouteId) {
-        if let Some(way) = lock(&self.shared.ways).get(&route_id) {
+        let mut ways = lock(&self.shared.ways);
+        if let Some((_, way)) = ways.remove(&route_id) {
+            // The next process of this route must not be taken for this one.
+            let state = &self.shared.state;
+            state.change(|state| state.workers.retain(|worker| worker.route_id != route_id));
             let _ = way.send(Ask::Renew);
         }
+    }
+
+    /// Whether new profiles would go the same way.
+    pub fn is_current(&self, entrance: &Entrance) -> bool {
+        let ways = lock(&self.shared.ways);
+        let current = ways.get(&entrance.record.route_id);
+        current.is_some_and(|(id, _)| *id == entrance.way_id)
     }
 
     /// Ends the processes nobody needs. The others end after their browsers.
     pub async fn wind_up(&self) {
         let ways: Vec<_> = lock(&self.shared.ways).drain().collect();
-        for (_, way) in ways {
+        for (_, (_, way)) in ways {
             let (done, ended) = oneshot::channel();
             if way.send(Ask::WindUp { done }).is_ok() {
                 // One that is still looking for its server ends by itself a little later.
@@ -206,10 +226,18 @@ impl NetworkService {
     }
 
     fn ask(&self, route_id: RouteId, ask: Ask) {
+        if route_id == RouteId::DIRECT {
+            let now = self.shared.routes.system_proxy();
+            // A VPN program has been started or ended since. Whoever opens now goes with it.
+            if std::mem::replace(&mut *lock(&self.shared.system_proxy), now.clone()) != now {
+                self.renew(route_id);
+            }
+        }
         let mut ways = lock(&self.shared.ways);
-        let way = ways
-            .entry(route_id)
-            .or_insert_with(|| Way::start(Arc::clone(&self.shared), route_id));
+        let (_, way) = ways.entry(route_id).or_insert_with(|| {
+            let id = Uuid::new_v4();
+            (id, Way::start(Arc::clone(&self.shared), route_id, id))
+        });
         let _ = way.send(ask);
     }
 }
@@ -243,23 +271,54 @@ impl Entrance {
         Watch(self.state.clone())
     }
 
-    /// Waits until this computer goes online from elsewhere. Only without a proxy.
-    pub async fn moved(&self) {
-        let has_moved = |door: &Door| {
-            let trouble = door.state.trouble;
-            trouble.is_some_and(|trouble| trouble.problem == NetProblem::Moved)
-        };
-        if self.state.clone().wait_for(has_moved).await.is_err() {
+    /// Everything about the way this very entrance leads out by, but its place.
+    pub async fn check(&self, wanted: RouteCheck) -> Result<CheckReport, LaunchProblem> {
+        let (reply, answer) = oneshot::channel();
+        let _ = self.way.send(Ask::Check { wanted, reply });
+        answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
+    }
+
+    /// Waits until something is wrong with the proxy, this computer goes online from elsewhere,
+    /// or the way has begun anew.
+    pub async fn is_in_trouble(&self) {
+        let is_so = |door: &Door| door.is_unsure || door.state.trouble.is_some();
+        if self.state.clone().wait_for(is_so).await.is_err() {
             // The way is gone, and whoever follows the browser hears of it.
             std::future::pending::<()>().await;
         }
     }
 
-    /// Lets the pages out again, from where this computer is now.
-    pub fn reopen(&self) {
-        let _ = self.way.send(Ask::Reopen {
+    /// Bytes both ways until now.
+    pub fn traffic(&self) -> u64 {
+        let door = self.state.borrow();
+        door.state.up + door.state.down
+    }
+
+    /// From now on nothing goes out, and whatever is open ends.
+    pub async fn shut(&self) {
+        self.set_shut(true).await;
+    }
+
+    /// Lets the pages out again. Without a proxy they go from where this computer is now.
+    pub async fn open_again(&self) {
+        let trouble = self.state.borrow().state.trouble;
+        let has_moved = trouble.is_some_and(|trouble| trouble.problem == NetProblem::Moved);
+        self.set_shut(false).await;
+        if has_moved {
+            let _ = self.way.send(Ask::Reopen {
+                listener_id: self.record.listener_id,
+            });
+        }
+    }
+
+    async fn set_shut(&self, is_shut: bool) {
+        let (done, is_done) = oneshot::channel();
+        let _ = self.way.send(Ask::Shut {
             listener_id: self.record.listener_id,
+            is_shut,
+            done,
         });
+        let _ = is_done.await;
     }
 
     /// Waits until the entrance is gone for good. The browser must not go on then: the port

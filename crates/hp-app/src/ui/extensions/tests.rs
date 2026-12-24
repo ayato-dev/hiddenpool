@@ -149,7 +149,7 @@ fn an_extension_that_may_change_the_proxy_is_asked_about(cx: &mut TestAppContext
         let profiles = Ui::global(cx).profiles.clone();
         let problem = LaunchProblem::ForeignExtensions { names };
         profiles.update(cx, |profiles, cx| profiles.pretend_failed(problem, cx));
-        let button = opening::button(profiles.read(cx).lists().session(id));
+        let button = opening::button(profiles.read(cx).lists().session(id), false);
         opening::press(button.press, vec![id], cx);
     });
     page.window.run_until_parked();

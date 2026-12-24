@@ -1,5 +1,6 @@
 //! The section "Profiles" (07 §3).
 
+pub mod broken;
 mod create;
 mod details;
 mod device;

@@ -17,6 +17,23 @@ The program is the same on Windows and on a Mac; where there is a difference, it
    proxy can be added right there too.
 4. Press **Open** in the row of the profile.
 
+The proxy of a profile is in its row, with a flag. Press it to choose another one. If the profile is open,
+the program asks whether to change it now: the browser closes and opens again with the same tabs.
+
+When a proxy stops working while its profile is open, HiddenPool switches the internet off in it at
+once: nothing goes past the proxy. The same when a proxy lets everything past itself, as Happ, v2ray and
+Clash may do once they are disconnected: the address of a program on this computer is looked at every 5
+seconds, that of others once a minute, while you are on sites. A question appears over all windows:
+
+- **Replace the proxy and go on**: choose another one, and the browser opens with the same tabs. The
+  language and the time are fitted to the new country.
+- **Close the profiles**.
+- **Go on without a proxy**: sites will see your real address. Only until the browser closes: the profile
+  keeps its proxy.
+
+When the proxy comes back by itself, the window goes away and the pages go on. If you close the window, the
+internet stays off, and the row of the profile says **Decide**.
+
 Without a proxy a profile opens as well, but sites see your real address, so the program asks first.
 When the computer has a VPN on, the profile goes through it. It learns where sites are by the same way:
 from the DNS of the VPN, or, when it has none, from Cloudflare, Google or Quad9 through that VPN. Your

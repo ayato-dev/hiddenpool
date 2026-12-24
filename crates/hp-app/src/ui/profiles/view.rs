@@ -6,8 +6,9 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
+use hp_domain::RouteId;
 use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{EngineId, ProfileCard, Tag};
 use hp_domain::query::edit::{filter, has_filter, toggle_filter};
@@ -16,11 +17,11 @@ use hp_ui::components::dot;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::screen::ProfilesScreen;
+use super::screen::{ProfilesScreen, Work};
 use super::store::Lists;
 use super::{browser_of, device, engine_logo, engine_name, entries, label_color};
 use crate::ui::settings_store::SettingsStore;
-use crate::ui::{Ui, format, i18n};
+use crate::ui::{Ui, format, i18n, proxies};
 
 const ORDERS: [(ListOrder, &str); 4] = [
     (ListOrder::Name, "view.by_name"),
@@ -170,11 +171,16 @@ fn saved(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
     Browser,
+    /// A press changes it.
+    Proxy,
     Group,
     Stage,
     Tags,
     Launched,
 }
+
+/// From this room on the columns need not be as narrow as they can.
+const AMPLE: Pixels = px(900.);
 
 impl Column {
     /// Those that fit beside a name one can still read, in the order they stand in. Rows of two
@@ -182,19 +188,21 @@ impl Column {
     pub fn fitting(room: Pixels, dense: bool) -> impl Iterator<Item = Self> {
         let columns = if dense {
             [
-                (Self::Browser, px(700.)),
-                (Self::Group, px(620.)),
+                (Self::Browser, px(760.)),
+                (Self::Proxy, px(620.)),
+                (Self::Group, px(960.)),
                 (Self::Stage, px(0.)),
-                (Self::Tags, px(1180.)),
-                (Self::Launched, px(1020.)),
+                (Self::Tags, px(1360.)),
+                (Self::Launched, px(1160.)),
             ]
         } else {
             [
                 (Self::Browser, px(0.)),
-                (Self::Group, px(860.)),
+                (Self::Proxy, px(620.)),
+                (Self::Group, px(1040.)),
                 (Self::Stage, px(700.)),
-                (Self::Tags, px(1360.)),
-                (Self::Launched, px(1140.)),
+                (Self::Tags, px(1500.)),
+                (Self::Launched, px(1300.)),
             ]
         };
         columns
@@ -203,9 +211,14 @@ impl Column {
             .map(|(column, _)| column)
     }
 
-    fn width(self) -> Pixels {
+    fn width(self, room: Pixels) -> Pixels {
+        let is_ample = room >= AMPLE;
         match self {
+            Self::Browser if !is_ample => px(126.),
+            Self::Proxy if !is_ample => px(148.),
+            Self::Stage if !is_ample => px(96.),
             Self::Browser => px(136.),
+            Self::Proxy => px(200.),
             Self::Stage | Self::Launched => px(140.),
             Self::Group => px(150.),
             Self::Tags => px(170.),
@@ -215,6 +228,7 @@ impl Column {
     fn title(self) -> &'static str {
         match self {
             Self::Browser => "profiles.browser",
+            Self::Proxy => "proxies.one",
             Self::Group => "profiles.group",
             Self::Stage => "profiles.stage",
             Self::Tags => "profiles.tags",
@@ -226,11 +240,19 @@ impl Column {
         match self {
             Self::Stage => Some(ListOrder::Stage),
             Self::Launched => Some(ListOrder::Launched),
-            Self::Browser | Self::Group | Self::Tags => None,
+            Self::Browser | Self::Proxy | Self::Group | Self::Tags => None,
         }
     }
 
-    pub fn cell(self, card: &ProfileCard, lists: &Lists, cx: &App) -> AnyElement {
+    /// `screen` gets the press on the proxy; without one nothing can be changed here.
+    pub fn cell(
+        self,
+        card: &ProfileCard,
+        lists: &Lists,
+        room: Pixels,
+        screen: Option<&Entity<ProfilesScreen>>,
+        cx: &App,
+    ) -> AnyElement {
         let label = |name: String, color| {
             div()
                 .flex()
@@ -243,6 +265,7 @@ impl Column {
         let text = |text: SharedString| div().truncate().child(text).into_any_element();
         let content = match self {
             Self::Browser => (!card.is_locked()).then(|| browser_of(card, cx).into_any_element()),
+            Self::Proxy => (!card.is_locked()).then(|| proxy_of(card, lists, screen, cx)),
             Self::Group => {
                 let group = card.group_id.and_then(|id| lists.group(id));
                 group.map(|group| label(group.name.to_string(), group.color))
@@ -259,13 +282,75 @@ impl Column {
         };
         div()
             .flex_none()
-            .w(self.width())
-            .pr(px(16.))
+            .w(self.width(room))
+            .pr(px(if room >= AMPLE { 16. } else { 8. }))
             .text_role(TextRole::Body)
             .text_color(tokens(cx).text.secondary)
             .children(content)
             .into_any_element()
     }
+}
+
+/// The proxy of a profile with its flag, as a button that changes it.
+fn proxy_of(
+    card: &ProfileCard,
+    lists: &Lists,
+    screen: Option<&Entity<ProfilesScreen>>,
+    cx: &App,
+) -> AnyElement {
+    let t = tokens(cx);
+    let id = card.id;
+    // Until it closes, an open one may go another way than its own.
+    let other = lists.other_ways.get(&id).copied();
+    let route = other.unwrap_or(card.route_id);
+    let sign = if other.is_some() {
+        Glyph::new(Icon::Alert, metrics::ICON_SMALL).into_any_element()
+    } else {
+        let flag = Some(route).filter(|route| *route != RouteId::DIRECT);
+        let flag = flag.and_then(|route| proxies::flag(route, cx));
+        let icon = if route == RouteId::DIRECT {
+            Icon::Door
+        } else {
+            Icon::Globe
+        };
+        flag.unwrap_or_else(|| Glyph::new(icon, metrics::ICON_SMALL).into_any_element())
+    };
+    let name = proxies::words::name(route, cx);
+    let label = i18n::text_with("proxies.change", "name", &name, cx);
+    let proxy = div()
+        .id(SharedString::from(format!("proxy-{id}")))
+        .flex()
+        .max_w_full()
+        .w_full()
+        .h(px(36.))
+        .items_center()
+        .gap(px(8.))
+        .px(px(10.))
+        .rounded(px(12.))
+        .text_role(TextRole::Small)
+        .text_color(if other.is_some() {
+            t.signal.fg
+        } else {
+            t.text.secondary
+        })
+        .child(sign)
+        .child(div().flex_1().min_w_0().truncate().child(name));
+    let Some(screen) = screen.cloned() else {
+        return proxy.into_any_element();
+    };
+    proxy
+        .debug_selector(move || format!("proxy-{id}"))
+        .role(Role::Button)
+        .aria_label(label)
+        .bg(t.bg.hover)
+        .hover(|this| this.bg(t.bg.pressed).text_color(t.text.primary))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            screen.update(cx, |screen, cx| {
+                screen.run(Work::GiveProxy, vec![id], window, cx);
+            });
+        })
+        .into_any_element()
 }
 
 /// The names of the columns. Pressing one puts the list into its order.
@@ -307,7 +392,7 @@ pub fn header(room: Pixels, cx: &App) -> impl IntoElement + use<> {
         .children(Column::fitting(room, true).map(|column| {
             div()
                 .flex_none()
-                .w(column.width())
+                .w(column.width(room))
                 .child(title(column.title(), column.order()))
         }))
         .child(div().flex_none().w(metrics::ROW_ACTION))

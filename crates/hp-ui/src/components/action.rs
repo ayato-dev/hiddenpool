@@ -22,6 +22,8 @@ pub enum ActionLook {
     Quiet,
     /// Everything else, on the ground between the islands.
     Raised,
+    /// It costs the person something, and they should see it before they press.
+    Warning,
 }
 
 /// As wide as its words, unless it is told to fill its parent.
@@ -85,6 +87,12 @@ impl RenderOnce for Action {
             ActionLook::Main => (t.accent.grounds(), t.accent.on),
             ActionLook::Quiet => ([t.bg.field, t.bg.hover, t.bg.pressed], t.text.primary),
             ActionLook::Raised => ([t.bg.island, t.bg.field, t.bg.hover], t.text.primary),
+            ActionLook::Warning => {
+                let ground = t.signal.bg;
+                let over = ground.blend(t.signal.fg.opacity(0.12));
+                let pressed = ground.blend(t.signal.fg.opacity(0.2));
+                ([ground, over, pressed], t.signal.fg)
+            }
         };
         let background = hover.choose(grounds, cx);
         let background = shade(&self.id, "ground", background, window, cx);

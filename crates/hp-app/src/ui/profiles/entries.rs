@@ -250,7 +250,9 @@ impl ProfileMenu<'_> {
 
     fn usual(&self) -> Vec<MenuEntry> {
         let mut entries = if let [card] = self.cards[..] {
-            let button = opening::button(lists(self.cx).session(card.id));
+            let lists = lists(self.cx);
+            let is_cut = lists.cuts.contains_key(&card.id);
+            let button = opening::button(lists.session(card.id), is_cut);
             vec![
                 self.work(button.label, button.icon, Work::Press(button.press)),
                 self.work("profiles.open", Icon::Gear, Work::Open),

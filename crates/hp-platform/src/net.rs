@@ -2,7 +2,7 @@
 //! their port over while they are open.
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket};
 
 use socket2::{Domain, Socket, Type};
 
@@ -18,6 +18,27 @@ pub fn listen_on_loopback(port: u16) -> io::Result<TcpListener> {
 /// A datagram socket on any free port of `127.0.0.1`. It does not block.
 pub fn loopback_datagrams() -> io::Result<UdpSocket> {
     bound(Type::DGRAM, 0).map(Into::into)
+}
+
+/// The address this computer would send from to `to`. Sends nothing: only the system is asked.
+#[must_use]
+pub fn own_address(to: SocketAddr) -> Option<IpAddr> {
+    let any = match to {
+        SocketAddr::V4(_) => IpAddr::from(Ipv4Addr::UNSPECIFIED),
+        SocketAddr::V6(_) => IpAddr::from(Ipv6Addr::UNSPECIFIED),
+    };
+    let socket = UdpSocket::bind((any, 0)).ok()?;
+    socket.connect(to).ok()?;
+    let own = socket.local_addr().ok()?.ip();
+    (!own.is_unspecified()).then_some(own)
+}
+
+/// Whether this computer has a way to the internet at all.
+#[must_use]
+pub fn is_online() -> bool {
+    let four = SocketAddr::from((Ipv4Addr::new(8, 8, 8, 8), 53));
+    let six = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+    own_address(four).is_some() || own_address((six, 53).into()).is_some()
 }
 
 /// Whether both addresses of this computer belong to one network adapter. `false` when nobody

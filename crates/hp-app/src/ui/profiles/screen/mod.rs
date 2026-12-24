@@ -472,7 +472,8 @@ impl ProfilesScreen {
             [id] => lists.profile(id).map(|card| card.route_id),
             _ => None,
         };
-        let give = move |route_ids: Vec<RouteId>, _: &mut Window, cx: &mut App| {
+        let give = move |route_ids: Vec<RouteId>, window: &mut Window, cx: &mut App| {
+            gate::offer_now(&ids, &route_ids, window, cx);
             let request = RouteDistribute {
                 profile_ids: ids.clone(),
                 route_ids,

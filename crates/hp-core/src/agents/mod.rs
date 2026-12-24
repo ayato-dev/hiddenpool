@@ -290,7 +290,11 @@ impl AgentsService {
         let mut areas = command.areas().ok_or_else(|| refused(NOT_FOR_YOU))?;
         let core = self.core().ok_or_else(|| refused(STOPPED))?;
         // Whatever the person has not saved there would be lost.
-        if matches!(command, Command::ProfileStop(_)) && core.is_with_person(&call.profile_ids) {
+        let closes = matches!(
+            command,
+            Command::ProfileStop(_) | Command::ProfileReroute(_)
+        );
+        if closes && core.is_with_person(&call.profile_ids) {
             areas.push(Area::Delete);
         }
         let rules = areas.into_iter().map(|area| agent.rights.rule(area));

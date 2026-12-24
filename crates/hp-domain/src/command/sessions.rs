@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Ack, CommandMeta, Request};
-use crate::id::ProfileId;
+use crate::id::{ProfileId, RouteId};
 use crate::profile::LaunchMode;
 use crate::session::{OnMismatch, Session};
 
@@ -72,5 +72,24 @@ request!(
     ProfileStop,
     "profile_stop",
     CommandMeta::immediate(false),
+    Ack
+);
+
+/// Open profiles go on by another way: through another proxy, or without one. Each browser closes
+/// and opens again with the pages it had, and its fingerprint is fitted to the new place. For
+/// profiles whose proxy has broken off: `session_list` tells of them in `cut`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProfileReroute {
+    pub profile_ids: Vec<ProfileId>,
+    pub route_id: RouteId,
+    /// Only until the browser closes: the profile keeps the proxy it has.
+    #[serde(default)]
+    pub only_now: bool,
+}
+
+request!(
+    ProfileReroute,
+    "profile_reroute",
+    CommandMeta::immediate(false).slow(),
     Ack
 );

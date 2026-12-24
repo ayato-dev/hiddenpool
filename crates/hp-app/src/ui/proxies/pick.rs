@@ -25,8 +25,37 @@ use crate::ui::{Ui, i18n};
 /// Gets the chosen routes: one, or as many as were pasted.
 pub type OnPick = Rc<dyn Fn(Vec<RouteId>, &mut Window, &mut App)>;
 
-/// `current` is marked. The direct way is always offered first.
+/// `current` is marked. The direct way is offered first.
 pub fn open(
+    current: Option<RouteId>,
+    on_pick: impl Fn(Vec<RouteId>, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_among(Offer::Everything, current, on_pick, window, cx);
+}
+
+/// Another proxy in the place of `broken`. Without one the profile would show this computer, and
+/// nobody may get there by a press on `Enter`.
+pub fn open_instead_of(
+    broken: RouteId,
+    on_pick: impl Fn(Vec<RouteId>, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_among(Offer::Others, Some(broken), on_pick, window, cx);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    /// "Without a proxy" and every saved one.
+    Everything,
+    /// The proxies that are not the current one.
+    Others,
+}
+
+fn open_among(
+    offer: Offer,
     current: Option<RouteId>,
     on_pick: impl Fn(Vec<RouteId>, &mut Window, &mut App) + 'static,
     window: &mut Window,
@@ -58,12 +87,7 @@ pub fn open(
                 if let (0, Some(pasted)) = (chosen.section, &confirmed) {
                     add(pasted.list.clone(), Rc::clone(&on_pick), cx);
                 } else if chosen.section == usize::from(has_new) {
-                    let id = if chosen.row == 0 {
-                        Some(RouteId::DIRECT)
-                    } else {
-                        let cards = Ui::global(cx).proxies.read(cx).cards();
-                        cards.get(chosen.row - 1).map(|card| card.id)
-                    };
+                    let id = offered(offer, current, cx).nth(chosen.row);
                     if let Some(id) = id {
                         on_pick(vec![id], window, cx);
                     }
@@ -89,10 +113,12 @@ pub fn open(
             window.close_dialog(cx);
             let on_pick = Rc::clone(&for_new);
             // One window cannot open while the other is still there.
-            window.defer(cx, move |window, cx| add_new(current, on_pick, window, cx));
+            window.defer(cx, move |window, cx| {
+                add_new(offer, current, on_pick, window, cx);
+            });
         });
         dialog::framed(dialog, metrics::WINDOW, cx)
-            .child(command.group(CommandGroup::new().items(saved(current, cx))))
+            .child(command.group(CommandGroup::new().items(saved(offer, current, cx))))
             .child(dialog::foot().child(add.icon(Icon::Plus).wide()))
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
@@ -100,7 +126,13 @@ pub fn open(
 }
 
 /// The window for new ones over the one that asks for a proxy. What was added is chosen.
-fn add_new(current: Option<RouteId>, on_pick: OnPick, window: &mut Window, cx: &mut App) {
+fn add_new(
+    offer: Offer,
+    current: Option<RouteId>,
+    on_pick: OnPick,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let take = move |added: &Added, window: &mut Window, cx: &mut App| {
         let on_pick = Rc::clone(&on_pick);
         match added {
@@ -114,15 +146,23 @@ fn add_new(current: Option<RouteId>, on_pick: OnPick, window: &mut Window, cx: &
                 let on_pick = move |ids, window: &mut Window, cx: &mut App| {
                     on_pick(ids, window, cx);
                 };
-                open(current, on_pick, window, cx);
+                open_among(offer, current, on_pick, window, cx);
             }),
         }
     };
     add::open(take, window, cx);
 }
 
-/// "Without a proxy" and every saved one, in the order of the page.
-fn saved(current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
+/// What can be chosen, in the order of the page.
+fn offered(offer: Offer, current: Option<RouteId>, cx: &App) -> impl Iterator<Item = RouteId> {
+    let direct = (offer == Offer::Everything).then_some(RouteId::DIRECT);
+    let cards = Ui::global(cx).proxies.read(cx).cards().iter();
+    let ids = cards.map(|card| card.id);
+    let ids = ids.filter(move |id| offer == Offer::Everything || Some(*id) != current);
+    direct.into_iter().chain(ids)
+}
+
+fn saved(offer: Offer, current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
     let none = i18n::text("proxies.none", cx);
     let shown = none.clone();
     let is_current = current == Some(RouteId::DIRECT);
@@ -134,8 +174,9 @@ fn saved(current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
             mark.map(IntoElement::into_any_element),
         )
     });
-    let cards = Ui::global(cx).proxies.read(cx).cards().iter();
-    let proxies = cards.map(|card| {
+    let store = Ui::global(cx).proxies.read(cx);
+    let proxies = offered(offer, current, cx).filter_map(|id| store.card(id));
+    let proxies = proxies.map(|card| {
         let name = SharedString::from(card.name.to_string());
         let is_current = current == Some(card.id);
         let (card, shown) = (card.clone(), name.clone());
@@ -165,7 +206,8 @@ fn saved(current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
                 )
             })
     });
-    std::iter::once(direct).chain(proxies).collect()
+    let direct = (offer == Offer::Everything).then_some(direct);
+    direct.into_iter().chain(proxies).collect()
 }
 
 fn row(head: impl IntoElement, name: SharedString, note: Option<AnyElement>) -> impl IntoElement {

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
+use hp_platform::net::own_address;
+
 use crate::dial::{Dialer, System};
 use crate::names::Names;
 
@@ -61,17 +63,6 @@ impl Here {
         let own = own.ok_or(io::ErrorKind::NetworkUnreachable)?;
         Ok((own, 0).into())
     }
-}
-
-fn own_address(to: SocketAddr) -> Option<IpAddr> {
-    let any = match to {
-        SocketAddr::V4(_) => IpAddr::from(Ipv4Addr::UNSPECIFIED),
-        SocketAddr::V6(_) => IpAddr::from(Ipv6Addr::UNSPECIFIED),
-    };
-    let socket = StdUdpSocket::bind((any, 0)).ok()?;
-    socket.connect(to).ok()?;
-    let own = socket.local_addr().ok()?.ip();
-    (!own.is_unspecified()).then_some(own)
 }
 
 impl Dialer for Here {

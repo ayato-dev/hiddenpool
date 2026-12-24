@@ -282,9 +282,12 @@ impl Details {
     /// What is seldom done with the profile, and the one big thing.
     fn foot(&self, session: Option<&SessionState>, cx: &App) -> impl IntoElement + use<> {
         let id = self.id;
-        let button = opening::button(session);
+        let is_cut = self.store.read(cx).lists().cuts.contains_key(&id);
+        let button = opening::button(session, is_cut);
         let look = match button.press {
-            Press::Open | Press::Decide | Press::GetBrowser | Press::Seal => ActionLook::Main,
+            Press::Open | Press::Decide | Press::GetBrowser | Press::Seal | Press::GoOn => {
+                ActionLook::Main
+            }
             Press::Close | Press::End | Press::Wait => ActionLook::Quiet,
         };
         let press = Action::new(
@@ -704,7 +707,8 @@ impl Render for Details {
         }
         let session = self.store.read(cx).lists().session(self.id).cloned();
         let network = self.store.read(cx).lists().network(self.id).cloned();
-        let trouble = opening::trouble(session.as_ref(), network.as_ref(), cx);
+        let is_cut = self.store.read(cx).lists().cuts.contains_key(&self.id);
+        let trouble = opening::trouble(session.as_ref(), network.as_ref(), is_cut, cx);
         let trouble = trouble.map(|trouble| card::alert(trouble, cx));
         let refused = self.problem_of(Field::Name).map(Problem::new);
         let head = card::head(self.head(&card, cx), self.close.clone(), cx);

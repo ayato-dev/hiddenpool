@@ -7,7 +7,7 @@ mod nameless;
 
 use std::io;
 use std::net::TcpListener as StdListener;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hp_domain::route::{HopProblem, NetProblem};
@@ -71,10 +71,13 @@ struct Gate {
     meter: Meter,
     /// What is wrong with a proxy, not with a site, until a connection succeeds.
     trouble: watch::Sender<Option<HopProblem>>,
+    /// Ends whatever goes through. `None`: the entrance is shut.
+    passage: Mutex<Option<CancellationToken>>,
 }
 
 impl Entrance {
     /// Lets connections in at `listener`. `stun`: servers that tell the address of datagrams.
+    /// One that `is_shut` lets nothing through until [`Self::shut`] says otherwise.
     /// Must be called inside a runtime.
     pub fn open(
         listener: StdListener,
@@ -82,6 +85,7 @@ impl Entrance {
         datagrams: bool,
         stun: Vec<Target>,
         limits: Limits,
+        is_shut: bool,
     ) -> io::Result<Self> {
         let port = listener.local_addr()?.port();
         let listener = TcpListener::from_std(listener)?;
@@ -94,6 +98,7 @@ impl Entrance {
             everywhere: limits.everywhere,
             meter: Meter::default(),
             trouble: watch::Sender::new(None),
+            passage: Mutex::new((!is_shut).then(CancellationToken::new)),
         });
         let closing = CancellationToken::new();
         tokio::spawn(let_in(listener, Arc::clone(&gate), closing.clone()));
@@ -106,6 +111,20 @@ impl Entrance {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Lets nothing through from now on, and ends what is open. Or lets through again.
+    pub fn shut(&self, is_shut: bool) {
+        let mut passage = self.gate.passage();
+        if is_shut {
+            if let Some(open) = passage.take() {
+                open.cancel();
+            }
+        } else {
+            passage.get_or_insert_default();
+            // Somebody has looked, and the way is good.
+            self.gate.trouble.send_replace(None);
+        }
     }
 
     /// Everything that went through since the entrance opened.
@@ -131,9 +150,14 @@ async fn let_in(listener: TcpListener, gate: Arc<Gate>, closing: CancellationTok
         };
         match accepted {
             Ok((stream, _)) => {
+                // A browser hears at once that there is no way.
+                let Some(open) = gate.passage().clone() else {
+                    continue;
+                };
                 let (gate, closing) = (Arc::clone(&gate), closing.clone());
                 tokio::spawn(async move {
-                    closing.run_until_cancelled(gate.serve(stream)).await;
+                    let served = open.run_until_cancelled(gate.serve(stream));
+                    closing.run_until_cancelled(served).await;
                 });
             }
             Err(error) => {
@@ -145,6 +169,10 @@ async fn let_in(listener: TcpListener, gate: Arc<Gate>, closing: CancellationTok
 }
 
 impl Gate {
+    fn passage(&self) -> MutexGuard<'_, Option<CancellationToken>> {
+        self.passage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     async fn serve(&self, mut stream: TcpStream) {
         // Whoever does not speak SOCKS5 gets no answer at all: a page that knocks on the ports
         // of this computer must not learn what is here.

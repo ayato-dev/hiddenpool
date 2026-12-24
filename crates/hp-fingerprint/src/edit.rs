@@ -63,11 +63,17 @@ const LANGUAGES: [&str; 62] = [
     "zh-CN", "zh-TW",
 ];
 
-/// What Chromium itself tells of a computer with `real` gigabytes, and all below it. It takes the
-/// nearest power of two, the smaller one from the middle between them.
-pub(crate) fn fitting_memory(real: u16) -> impl Iterator<Item = u16> {
-    let is_told = move |memory: &u16| u32::from(*memory) * 3 < u32::from(real) * 4;
-    MEMORY.into_iter().filter(is_told)
+/// What may be told of a computer with `real` gigabytes. Chromium itself tells the nearest power
+/// of two, so 8 is the truth on a laptop whose graphics card keeps one of them. But a browser
+/// that shows this computer refuses to name a byte more than the system sees, and Windows sees a
+/// little less than 16 GB of 16.
+pub(crate) fn fitting_memory(kind: DeviceKind, real: u16) -> impl Iterator<Item = u16> {
+    let fits = move |memory: &u16| match kind {
+        DeviceKind::This => *memory < real,
+        // The smaller one from the middle between two of them.
+        _ => u32::from(*memory) * 3 < u32::from(real) * 4,
+    };
+    MEMORY.into_iter().filter(fits)
 }
 
 /// The browser the identity belongs to.
@@ -104,7 +110,7 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         Machine::AliasMode { .. } if kind == DeviceKind::Android => vec![2, 4, 8],
         Machine::AliasMode { .. } => {
             let real = computer.memory_gb.unwrap_or_default();
-            fitting_memory(real).collect()
+            fitting_memory(kind, real).collect()
         }
     };
     Choices {
@@ -368,7 +374,9 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
         },
         Some(real),
     ) = (&identity.machine, computer.memory_gb)
-        && fitting_memory(real).last().is_none_or(|most| *own > most)
+        && fitting_memory(identity.kind(), real)
+            .last()
+            .is_none_or(|most| *own > most)
     {
         changes.push(ComputerChange::Memory { own: *own, real });
     }
@@ -415,7 +423,7 @@ pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
             }
             ComputerChange::Memory { real, .. } => {
                 if let Machine::AliasMode { memory, .. } = &mut new.machine {
-                    *memory = fitting_memory(real).last();
+                    *memory = fitting_memory(identity.kind(), real).last();
                 }
             }
             ComputerChange::Screen { real, .. } => {
@@ -473,7 +481,7 @@ mod tests {
         let alias = identity(&EngineId::ALIASMODE, &computer);
         let offered = choices(&alias, &computer);
         assert_eq!(offered.cores, [4, 6, 8, 12]);
-        assert_eq!(offered.memory, [2, 4, 8, 16]);
+        assert_eq!(offered.memory, [2, 4, 8]);
         assert!(offered.time_zones.iter().any(|zone| zone == "Asia/Tokyo"));
         let largest = offered.screens.last().unwrap();
         assert_eq!((largest.width, largest.height), (1920, 1080));
@@ -614,7 +622,7 @@ mod tests {
         let change = ComputerChange::Memory { own: 32, real: 16 };
         assert_eq!(outgrown(&promised, &small), [change]);
         let fitted = grown_into(&promised, &small);
-        let memory = Some(16);
+        let memory = Some(8);
         assert!(matches!(fitted.machine, Machine::AliasMode { memory: own, .. } if own == memory));
         assert_eq!(outgrown(&fitted, &small), []);
     }

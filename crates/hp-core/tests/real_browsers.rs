@@ -609,6 +609,7 @@ async fn aliasmode_passes_for_other_devices() {
                      Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
     let devices = [
         json!({ "device": "windows" }),
+        json!({ "cores": "most", "memory": "most" }),
         json!({ "device": "mac" }),
         json!({ "device": "linux" }),
         json!({ "device": "android" }),

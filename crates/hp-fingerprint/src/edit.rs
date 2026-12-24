@@ -87,12 +87,13 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         screens.extend(monitor.filter(|real| !screens.contains(real)));
     }
     let model = identity.device.as_ref().map(|device| device.model.as_str());
-    let cores = if kind == DeviceKind::Android {
-        vec![8, 9]
+    let common: &[u16] = if kind == DeviceKind::Android {
+        &[8, 9]
     } else {
-        let real = COMMON_CORES.into_iter();
-        real.filter(|cores| *cores <= computer.cores).collect()
+        &COMMON_CORES
     };
+    let real = |cores: &u16| *cores <= computer.cores;
+    let cores = common.iter().copied().filter(real).collect();
     let memory = match identity.machine {
         // Firefox does not tell it.
         Machine::Camoucat { .. } => Vec::new(),
@@ -213,7 +214,7 @@ fn edit_device(
         let phone = (device.kind == DeviceKind::Android)
             .then(|| devices::phone(code, version, device.battery))
             .flatten();
-        crate::take_drawn(new, phone.ok_or(EditProblem::Model)?);
+        crate::take_drawn(new, phone.ok_or(EditProblem::Model)?, computer);
     }
     if let Some(version) = &edit.system {
         let engine = engine_of(new);
@@ -344,10 +345,6 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
         }];
     }
     let mut changes = Vec::new();
-    // A phone has little in common with a computer anyway.
-    if identity.kind() == DeviceKind::Android {
-        return changes;
-    }
     let cores = match identity.machine {
         Machine::Camoucat { cores, .. } => Some(cores),
         Machine::AliasMode { cores, .. } => cores,
@@ -356,6 +353,10 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
     if let Some(own) = cores.filter(|own| *own > computer.cores) {
         let real = computer.cores;
         changes.push(ComputerChange::Cores { own, real });
+    }
+    // A phone has little else in common with a computer.
+    if identity.kind() == DeviceKind::Android {
+        return changes;
     }
     if let (
         Machine::AliasMode {

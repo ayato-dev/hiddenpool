@@ -69,20 +69,22 @@ pub(crate) fn become_device(
         (identity.os, identity.screen, identity.machine) = (own.os, own.screen, own.machine);
         return;
     };
-    take_drawn(identity, drawn);
+    take_drawn(identity, drawn, computer);
     // Nobody has the graphics card it tells of, so its pictures may differ from all others too.
     // Firefox does that by itself.
     identity.noise = *engine == EngineId::ALIASMODE;
 }
 
-pub(crate) fn take_drawn(identity: &mut Identity, drawn: devices::Drawn) {
+pub(crate) fn take_drawn(identity: &mut Identity, drawn: devices::Drawn, computer: &Computer) {
+    // Pages measure how many of them really work, and AliasMode never tells more.
+    let cores = drawn.cores.min(computer.cores);
     identity.machine = match identity.machine {
         Machine::Camoucat { .. } => Machine::Camoucat {
-            cores: drawn.cores,
+            cores,
             fonts: drawn.fonts,
         },
         Machine::AliasMode { .. } => Machine::AliasMode {
-            cores: Some(drawn.cores),
+            cores: Some(cores),
             memory: Some(drawn.memory),
             fonts: drawn.fonts,
         },

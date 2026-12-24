@@ -12,8 +12,9 @@ use super::process::{ids, parent, signal};
 
 /// The layer of ordinary windows; menus, tips and the Dock are above.
 const ORDINARY: i64 = 0;
-/// Browsers keep windows of a few dots for themselves, and theirs for people are never narrower.
-const NARROWEST: f64 = 200.;
+/// Browsers keep windows of a few dots for themselves, and before macOS 27 every program has some
+/// as wide as the monitor for the bar of its menu. Those for people are never smaller than this.
+const SMALLEST: (f64, f64) = (200., 100.);
 
 type Window = CFDictionary<CFString, CFType>;
 
@@ -32,15 +33,16 @@ pub fn has_window(pids: &[u32]) -> bool {
         let number = |key: &CFString| window.get(key)?.downcast_ref::<CFNumber>()?.as_i64();
         // SAFETY: all of them are constants of the system.
         let (layer, owner, place) = unsafe { (kCGWindowLayer, kCGWindowOwnerPID, kCGWindowBounds) };
-        let width = || {
+        let is_for_people = || {
             let place = window.get(place)?.downcast::<CFDictionary>().ok()?;
             // SAFETY: the place of a window is documented as words with numbers.
             let place: CFRetained<CFDictionary<CFString, CFNumber>> =
                 unsafe { CFRetained::cast_unchecked(place) };
-            place.get(&CFString::from_static_str("Width"))?.as_f64()
+            let side = |name| place.get(&CFString::from_static_str(name))?.as_f64();
+            Some(side("Width")? >= SMALLEST.0 && side("Height")? >= SMALLEST.1)
         };
         number(layer) == Some(ORDINARY)
-            && width().is_some_and(|width| width >= NARROWEST)
+            && is_for_people() == Some(true)
             && number(owner)
                 .and_then(|pid| libc::pid_t::try_from(pid).ok())
                 .is_some_and(|pid| pids.contains(&pid))

@@ -13,7 +13,7 @@ use icu_locale::LanguageIdentifier;
 use tzf_rs::DefaultFinder;
 
 use crate::place::current_name;
-use crate::{COMMON_CORES, devices, fonts, languages, stock_fonts};
+use crate::{COMMON_CORES, Draw, devices, fonts, languages, stock_fonts};
 
 /// Every time zone there is, in the order of the alphabet.
 static TIME_ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -101,6 +101,14 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
     };
     let real = |cores: &u16| *cores <= computer.cores;
     let mut cores: Vec<u16> = common.iter().copied().filter(real).collect();
+    let mut gpus = devices::gpus(kind, &engine, computer);
+    // The processor and the card of a Mac come with the model, as those of a phone do.
+    if let Some(device) = identity.device.as_ref().filter(|_| kind == DeviceKind::Mac)
+        && let Some(own) = devices::cores_of_model(kind, &device.model, computer)
+    {
+        cores = vec![own];
+        gpus = vec![device.gpu.clone()];
+    }
     if cores.is_empty() {
         cores.push(computer.cores);
     }
@@ -118,9 +126,9 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
             .into_iter()
             .filter(|kind| kind.fits(&engine))
             .collect(),
-        models: devices::models(kind),
-        systems: devices::systems(kind, model.unwrap_or_default()),
-        gpus: devices::gpus(kind, &engine),
+        models: devices::models(kind, &engine, computer),
+        systems: devices::systems(kind, model.unwrap_or_default(), computer),
+        gpus,
         densities: devices::densities(kind, &engine),
         screens,
         cores,
@@ -209,6 +217,17 @@ pub fn edited(
         }
     }
     edit_place(&mut new, edit, &choices, computer)?;
+    // With another card or processor it is not that model any more.
+    let cores = match new.machine {
+        Machine::Camoucat { cores, .. } => Some(cores),
+        Machine::AliasMode { cores, .. } => cores,
+    };
+    if let Some(device) = &mut new.device
+        && device.kind != DeviceKind::Android
+        && !devices::is_ready(device, cores, &engine, computer)
+    {
+        device.model.clear();
+    }
     Ok(new)
 }
 
@@ -219,17 +238,20 @@ fn edit_device(
     computer: &Computer,
 ) -> Result<(), EditProblem> {
     if let Some(code) = &edit.model {
+        let engine = engine_of(new);
         let device = new.device.as_ref().ok_or(EditProblem::Model)?;
-        let version = Some(new.os.version.as_str());
-        let phone = (device.kind == DeviceKind::Android)
-            .then(|| devices::phone(code, version, device.battery))
-            .flatten();
-        crate::take_drawn(new, phone.ok_or(EditProblem::Model)?, computer);
+        let drawn = if device.kind == DeviceKind::Android {
+            devices::phone(code, Some(new.os.version.as_str()), device.battery)
+        } else {
+            let mut draw = Draw::new(&new.seed, code);
+            devices::model(device.kind, code, &engine, computer, &mut draw)
+        };
+        crate::take_drawn(new, drawn.ok_or(EditProblem::Model)?, computer);
     }
     if let Some(version) = &edit.system {
         let engine = engine_of(new);
         let device = new.device.as_ref().ok_or(EditProblem::System)?;
-        if !devices::systems(device.kind, &device.model).contains(version) {
+        if !devices::systems(device.kind, &device.model, computer).contains(version) {
             return Err(EditProblem::System);
         }
         new.os.version.clone_from(version);

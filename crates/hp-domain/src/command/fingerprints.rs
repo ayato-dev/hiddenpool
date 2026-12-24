@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use super::profiles::Changed;
 use super::{Ack, CommandMeta, Request};
 use crate::id::{HistoryId, ProfileId};
-use crate::identity::{Choices, EditField, Identity, IdentityEdit, ReplacedIdentity, SelfCheck};
+use crate::identity::{
+    Choices, DeviceKind, EditField, Identity, IdentityEdit, Model, ReplacedIdentity, SelfCheck,
+};
+use crate::profile::EngineId;
 use crate::session::LaunchProblem;
 
 /// The fingerprint of a profile: what computer sites see, its history and the last check.
@@ -46,6 +49,32 @@ request!(
     "fingerprint_get",
     CommandMeta::immediate(true),
     FingerprintOutput
+);
+
+/// The ready devices a new profile can pass for on this computer: whole laptops, desktops, Macs and
+/// phones, everything in which fits together. Pass a `code` as `model` to `profile_create`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceModels {
+    /// `aliasmode` or `camoucat`.
+    pub engine: EngineId,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceModelsOutput {
+    pub devices: Vec<ModelsOfDevice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelsOfDevice {
+    pub device: DeviceKind,
+    pub models: Vec<Model>,
+}
+
+request!(
+    DeviceModels,
+    "device_models",
+    CommandMeta::immediate(true),
+    DeviceModelsOutput
 );
 
 /// Gives closed profiles new fingerprints, so that sites see new computers. The old ones stay in

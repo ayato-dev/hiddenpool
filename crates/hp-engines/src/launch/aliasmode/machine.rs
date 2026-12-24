@@ -158,6 +158,21 @@ const COMPUTER_LIMITS: [(&str, u32); 12] = [
     ("UNIFORM_BUFFER_OFFSET_ALIGNMENT", 256),
 ];
 
+/// What only a computer with Windows can do, and what only a Mac has of the numbers. It counts for
+/// Macs with a processor of Intel: those are what such a computer passes for.
+const NOT_ON_MACS: [&str; 1] = ["OVR_multiview2"];
+const MAC_LIMITS: [(&str, u32); 9] = [
+    ("ALIASED_POINT_SIZE_RANGE_MAX", 511),
+    ("ALIASED_POINT_SIZE_RANGE_MIN", 1),
+    ("MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS", 69_632),
+    ("MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS", 69_632),
+    ("MAX_UNIFORM_BUFFER_BINDINGS", 32),
+    ("MAX_VERTEX_UNIFORM_COMPONENTS", 4096),
+    ("MAX_VERTEX_UNIFORM_VECTORS", 1024),
+    ("MAX_VIEWPORT_DIMS_HEIGHT", 16_384),
+    ("MAX_VIEWPORT_DIMS_WIDTH", 16_384),
+];
+
 /// The same on a phone; the engine only takes away from what this computer can do.
 const PHONE_EXTENSIONS: [&str; 24] = [
     "ANGLE_instanced_arrays",
@@ -267,8 +282,10 @@ fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)>
     let family = identity.os.family;
     let version = identity.os.version.as_str();
     let is_phone = device.kind == DeviceKind::Android;
+    // Only a phone tells sites its model.
+    let model = if is_phone { &*device.model } else { "" };
     let mut told = vec![
-        ("platform", platform(family, version, &device.model)),
+        ("platform", platform(device, family, version, model)),
         ("battery", battery(device.battery)),
         ("media", inputs(device)),
         ("speech", json!({ "voices": voices(device.kind) })),
@@ -300,8 +317,8 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
     let kind = identity.kind();
     let packed: &[&[&str]] = match kind {
         DeviceKind::Android => &[&PACKED_FOR_PHONES],
-        DeviceKind::Mac => &[&PACKED, &PACKED_FOR_PHONES],
-        DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => &[&PACKED],
+        DeviceKind::Mac if has_chip_of_apple(&gpu) => &[&PACKED, &PACKED_FOR_PHONES],
+        DeviceKind::Mac | DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => &[&PACKED],
     };
     let features: Vec<&str> = FEATURES
         .iter()
@@ -323,15 +340,26 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
     let mut extensions: Vec<&str> = match kind {
         DeviceKind::Android => PHONE_EXTENSIONS.to_vec(),
         DeviceKind::Windows | DeviceKind::Linux if is_on_mac => COMPUTER_EXTENSIONS.to_vec(),
+        DeviceKind::Mac if !is_on_mac => {
+            let mut some = COMPUTER_EXTENSIONS.to_vec();
+            some.retain(|name| !NOT_ON_MACS.contains(name));
+            some
+        }
         _ => return told,
     };
-    // It would show the shaders of a page in the language of Apple.
-    extensions.retain(|name| !is_on_mac || *name != "WEBGL_debug_shaders");
+    // It would show the shaders of a page in the language of the system here.
+    let speaks_another = is_on_mac || kind == DeviceKind::Mac;
+    extensions.retain(|name| !speaks_another || *name != "WEBGL_debug_shaders");
     told.push(("gl_extensions", json!(extensions)));
     if kind != DeviceKind::Android {
-        let limits: Map<_, _> = COMPUTER_LIMITS
-            .into_iter()
-            .map(|(name, limit)| (name.to_owned(), json!(limit)))
+        let limits: &[(&str, u32)] = if kind == DeviceKind::Mac {
+            &MAC_LIMITS
+        } else {
+            &COMPUTER_LIMITS
+        };
+        let limits: Map<_, _> = limits
+            .iter()
+            .map(|(name, limit)| ((*name).to_owned(), json!(limit)))
             .collect();
         told.push(("gl_limits", Value::Object(limits)));
     } else if gpu.name().starts_with("Mali") {
@@ -341,12 +369,19 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
 }
 
 /// What the headers `Sec-CH-UA-*` tell too.
-fn platform(family: OsFamily, version: &str, model: &str) -> Value {
+fn platform(device: &Device, family: OsFamily, version: &str, model: &str) -> Value {
     let (name, architecture, bitness, version) = match family {
         // The number Windows gives itself inside.
         OsFamily::Windows if version == "10" => ("Windows", "x86", "64", "10.0.0".to_owned()),
         OsFamily::Windows => ("Windows", "x86", "64", "19.0.0".to_owned()),
-        OsFamily::Macos => ("macOS", "arm", "64", format!("{version}.0")),
+        OsFamily::Macos => {
+            let processor = if has_chip_of_apple(&device.gpu) {
+                "arm"
+            } else {
+                "x86"
+            };
+            ("macOS", processor, "64", format!("{version}.0"))
+        }
         OsFamily::Linux => ("Linux", "x86", "64", String::new()),
         OsFamily::Android => ("Android", "", "", format!("{version}.0.0")),
     };
@@ -364,9 +399,14 @@ fn platform(family: OsFamily, version: &str, model: &str) -> Value {
     })
 }
 
+/// Every other Mac has a processor of Intel.
+fn has_chip_of_apple(gpu: &Gpu) -> bool {
+    gpu.renderer.contains("(Apple")
+}
+
 /// The maker and the family of the card, as `GPUAdapterInfo` tells them.
 fn webgpu(gpu: &Gpu) -> Value {
-    const FAMILIES: [(&str, &str, &str); 19] = [
+    const FAMILIES: [(&str, &str, &str); 22] = [
         ("RTX 50", "nvidia", "blackwell"),
         ("RTX 40", "nvidia", "lovelace"),
         ("RTX 30", "nvidia", "ampere"),
@@ -378,8 +418,11 @@ fn webgpu(gpu: &Gpu) -> Value {
         ("RX 7", "amd", "rdna-3"),
         ("RX 6", "amd", "rdna-2"),
         ("RX 5", "amd", "gcn-4"),
+        ("Radeon Pro 53", "amd", "rdna-1"),
+        ("Radeon Pro 55", "amd", "rdna-1"),
         ("Radeon", "amd", "gcn-5"),
         ("Iris(R) Xe", "intel", "gen-12lp"),
+        ("Iris(TM) Plus", "intel", "gen-11"),
         ("UHD Graphics 7", "intel", "gen-12lp"),
         ("Intel", "intel", "gen-9"),
         ("Apple", "apple", "metal-3"),
@@ -416,6 +459,17 @@ fn battery(charge: Option<u8>) -> Value {
 /// Pages learn the names only from a person who lets them listen.
 fn inputs(device: &Device) -> Value {
     let (microphone, speaker) = match device.kind {
+        DeviceKind::Mac if device.model.starts_with("air") => (
+            "MacBook Air Microphone (Built-in)",
+            "MacBook Air Speakers (Built-in)",
+        ),
+        DeviceKind::Mac if device.model.starts_with("imac") => {
+            ("iMac Microphone (Built-in)", "iMac Speakers (Built-in)")
+        }
+        // What stands beside it is plugged in.
+        DeviceKind::Mac if device.model.starts_with("mini") => {
+            ("USB Microphone", "Mac mini Speakers (Built-in)")
+        }
         DeviceKind::Mac => (
             "MacBook Pro Microphone (Built-in)",
             "MacBook Pro Speakers (Built-in)",
@@ -610,6 +664,27 @@ mod tests {
         // On Windows it can do the same by itself.
         let here = on(OsFamily::Windows, DeviceKind::Windows, nvidia);
         assert!(here.get("gl_extensions").is_none() && here.get("gl_limits").is_none());
+
+        // A Mac on another computer has a processor of Intel and nothing of Windows in it.
+        let amd = "ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5300M, Unspecified Version)";
+        let mac = on(OsFamily::Windows, DeviceKind::Mac, amd);
+        assert_eq!(mac["gl_limits"]["ALIASED_POINT_SIZE_RANGE_MAX"], 511);
+        assert!(!has(&mac["gl_extensions"], "WEBGL_debug_shaders"));
+        assert!(!has(&mac["webgpu"]["features"], "texture-compression-astc"));
+        assert_eq!(mac["webgpu"]["info"]["architecture"], "rdna-1");
+        let processor = |renderer| {
+            let identity = device(DeviceKind::Mac, "pro-16-2019", renderer);
+            let told = platform(
+                identity.device.as_ref().unwrap(),
+                OsFamily::Macos,
+                "26.2",
+                "",
+            );
+            (told["architecture"].clone(), told["model"].clone())
+        };
+        assert_eq!(processor(amd), (json!("x86"), json!("")));
+        let apple = "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)";
+        assert_eq!(processor(apple).0, "arm");
 
         let phone = on(OsFamily::Macos, DeviceKind::Android, "Mali-G715");
         let renderer = "ANGLE (ARM, Mali-G715, OpenGL ES 3.2)";

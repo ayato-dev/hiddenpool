@@ -250,7 +250,7 @@ impl Import {
         lines
     }
 
-    fn content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.state {
             State::Reading => {
                 card::words(i18n::text("transfer.import.reading", cx), cx).into_any_element()
@@ -268,7 +268,7 @@ impl Import {
                     .flex()
                     .flex_col()
                     .gap(metrics::PART_SPACE)
-                    .child(dialog::list("file-profiles").children(rows))
+                    .child(dialog::list("file-profiles", window).children(rows))
                     .children(besides)
                     .into_any_element()
             }
@@ -302,10 +302,10 @@ impl Import {
 }
 
 impl Render for Import {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = card::cancel("import-cancel", cx);
         Contents::new()
-            .child(self.content(cx))
+            .child(self.content(window, cx))
             .children(self.problem.clone().map(|text| card::trouble(text, cx)))
             .buttons(std::iter::once(cancel).chain(self.main_action(cx)))
     }

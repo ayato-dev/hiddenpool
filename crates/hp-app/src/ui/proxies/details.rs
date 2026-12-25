@@ -78,7 +78,7 @@ impl Details {
         let (name, address) = (plain(window, cx), plain(window, cx));
         let (port, login) = (plain(window, cx), plain(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let bridges = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10));
+        let bridges = cx.new(|cx| TextArea::state(3, 10, window, cx));
         let mut subscriptions =
             vec![
                 cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {

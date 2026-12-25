@@ -122,8 +122,7 @@ fn ask(id: ProfileId, window: &mut Window, cx: &mut App) {
 impl Load {
     fn new(id: ProfileId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(6, 10)
+            TextArea::state(6, 10, window, cx)
                 .placeholder(r#"[{ "name": "sid", "value": "…", "domain": ".example.com" }]"#)
         });
         Self {

@@ -9,9 +9,9 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Div, ElementId, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled as _, Window, div, point,
-    px,
+    AnyElement, App, BoxShadow, Context, Div, ElementId, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    Styled as _, Window, div, point, px,
 };
 
 use super::Callback;
@@ -378,6 +378,19 @@ impl TextArea {
             state: state.clone(),
             name: name.into(),
         }
+    }
+
+    /// The text of a field that is `least` lines high and grows up to `most` of them.
+    pub fn state(
+        least: usize,
+        most: usize,
+        window: &mut Window,
+        cx: &mut Context<TextareaState>,
+    ) -> TextareaState {
+        TextareaState::new(window, cx)
+            .auto_grow(least, most)
+            // What is longer stops at its ends. On a Mac the kit would pull it past them.
+            .scroll_bounce(false)
     }
 }
 

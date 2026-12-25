@@ -12,14 +12,17 @@ pub fn show(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    window.open_dialog(cx, |dialog, _, cx| {
+    window.open_dialog(cx, |dialog, window, cx| {
         let section = *Ui::global(cx).section.read(cx);
         let here = SHORTCUTS
             .iter()
             .filter(|shortcut| shortcut.works_in(section));
-        let rows: Vec<_> = here.map(|shortcut| row(shortcut, cx)).collect();
+        let rows = dialog::list("shortcuts", window)
+            .gap_0()
+            .max_h(dialog::room(window))
+            .children(here.map(|shortcut| row(shortcut, cx)));
         let title = i18n::text("shortcuts.title", cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).children(rows)
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(rows)
     });
 }
 
@@ -27,6 +30,7 @@ fn row(shortcut: &Shortcut, cx: &App) -> impl IntoElement {
     let t = tokens(cx);
     div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
         .h(px(42.))

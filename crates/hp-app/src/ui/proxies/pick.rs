@@ -4,11 +4,8 @@
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::command::{CommandGroup, CommandItem, CommandState};
-use gpui_kit::{
-    App, AppContext as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window,
-    div,
-};
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem};
+use gpui_kit::{App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div};
 use hp_domain::RouteId;
 use hp_domain::command::routes::{LineResult, RouteCheck, RouteImport};
 use hp_domain::route::{Line, Password, Protocol, Way, parse_list};
@@ -19,8 +16,9 @@ use hp_ui::{Glyph, Icon, metrics, tokens};
 use super::add::{self, Added};
 use super::screen::picture;
 use super::words;
+use crate::ui::choose::{self, SearchList};
 use crate::ui::core_link::send;
-use crate::ui::{Ui, choose, i18n};
+use crate::ui::{Ui, i18n};
 
 /// Gets the chosen routes: one, or as many as were pasted.
 pub type OnPick = Rc<dyn Fn(Vec<RouteId>, &mut Window, &mut App)>;
@@ -65,42 +63,16 @@ fn open_among(
         return;
     }
     let on_pick: OnPick = Rc::new(on_pick);
-    let state = cx.new(|cx| CommandState::new(window, cx));
-    let query = state.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let text = state.read(cx).query(cx);
-        let pasted = pasted(&text);
-        let nothing = i18n::text("proxies.pick.nothing", cx);
-        let (confirmed, for_new) = (pasted.clone(), Rc::clone(&on_pick));
-        let on_pick = Rc::clone(&on_pick);
-        let name = i18n::text("proxies.pick.name", cx);
-        let placeholder = i18n::text("proxies.pick.placeholder", cx);
-        let mut command = choose::command(&state, name, placeholder, nothing, cx).on_confirm(
-            move |chosen, window, cx| {
-                window.close_dialog(cx);
-                let has_new = confirmed.is_some();
-                if let (0, Some(pasted)) = (chosen.section, &confirmed) {
-                    add(pasted.list.clone(), Rc::clone(&on_pick), cx);
-                } else if chosen.section == usize::from(has_new) {
-                    let id = offered(offer, current, cx).nth(chosen.row);
-                    if let Some(id) = id {
-                        on_pick(vec![id], window, cx);
-                    }
-                }
-            },
-        );
-        if let Some(pasted) = &pasted {
-            let label = pasted.label(cx);
-            let shown = label.clone();
-            let item = CommandItem::new()
-                .keywords([text.to_string()])
-                .label(label)
-                .child(move |_, _| {
-                    let plus = Glyph::new(Icon::Plus, metrics::ICON_SMALL).into_any_element();
-                    choose::row(Some(plus), shown.clone(), None)
-                });
-            command = command.group(CommandGroup::new().items([item]));
-        }
+    let list = Rc::new(SearchList::new(window, cx));
+    let search = Rc::clone(&list);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let text = list.query(cx);
+        let proxies = Rc::clone(Ui::global(cx).proxies.read(cx).cards());
+        let made_of = (text.clone(), proxies, i18n::locale(cx));
+        let list = list.show(made_of, window, cx, |list, cx| {
+            fill(list, &text, offer, current, Rc::clone(&on_pick), cx)
+        });
+        let for_new = Rc::clone(&on_pick);
         let add = i18n::text("proxies.add", cx);
         let add = Action::new("pick-add", add, ActionLook::Quiet, move |window, cx| {
             window.close_dialog(cx);
@@ -110,15 +82,52 @@ fn open_among(
                 add_new(offer, current, on_pick, window, cx);
             });
         });
-        let command = command.group(CommandGroup::new().items(saved(offer, current, cx)));
-        dialog::framed(dialog, metrics::WINDOW, cx).child(
-            Contents::new()
-                .child(command)
-                .buttons([add.icon(Icon::Plus)]),
-        )
+        dialog::framed(dialog, metrics::WINDOW, cx)
+            .child(Contents::new().child(list).buttons([add.icon(Icon::Plus)]))
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
-    query.update(cx, |query, cx| query.focus(window, cx));
+    search.focus(window, cx);
+}
+
+/// What `text` itself says comes first, then the saved ones.
+fn fill(
+    mut list: Command,
+    text: &str,
+    offer: Offer,
+    current: Option<RouteId>,
+    on_pick: OnPick,
+    cx: &App,
+) -> Command {
+    let pasted = pasted(text);
+    if let Some(pasted) = &pasted {
+        let label = pasted.label(cx);
+        let shown = label.clone();
+        let item = CommandItem::new()
+            .keywords([text.to_owned()])
+            .label(label)
+            .child(move |_, _| {
+                let plus = Glyph::new(Icon::Plus, metrics::ICON_SMALL).into_any_element();
+                choose::row(Some(plus), shown.clone(), None)
+            });
+        list = list.group(CommandGroup::new().items([item]));
+    }
+    let nothing = i18n::text("proxies.pick.nothing", cx);
+    list.aria_label(i18n::text("proxies.pick.name", cx))
+        .placeholder(i18n::text("proxies.pick.placeholder", cx))
+        .empty(move |_, _, _| nothing.clone())
+        .on_confirm(move |chosen, window, cx| {
+            window.close_dialog(cx);
+            let has_new = pasted.is_some();
+            if let (0, Some(pasted)) = (chosen.section, &pasted) {
+                add(pasted.list.clone(), Rc::clone(&on_pick), cx);
+            } else if chosen.section == usize::from(has_new) {
+                let id = offered(offer, current, cx).nth(chosen.row);
+                if let Some(id) = id {
+                    on_pick(vec![id], window, cx);
+                }
+            }
+        })
+        .group(CommandGroup::new().items(saved(offer, current, cx)))
 }
 
 /// The window for new ones over the one that asks for a proxy. What was added is chosen.

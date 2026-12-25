@@ -18,7 +18,10 @@ use gpui_kit::{
 use super::feedback::{Hover, focus_of, focus_ring};
 use super::{Callback, dot};
 use crate::motion::{arrival, shade};
-use crate::{Glyph, Icon, Logo, LogoPicture, TextRole, TextStyled as _, metrics, tokens};
+use crate::{
+    Device, DevicePicture, Glyph, Icon, Logo, LogoPicture, TextRole, TextStyled as _, metrics,
+    tokens,
+};
 
 const MIN_WIDTH: Pixels = px(260.);
 const MAX_HEIGHT: Pixels = px(620.);
@@ -47,6 +50,7 @@ enum Sign {
     Icon(Icon),
     Color(Hsla),
     Logo(Logo),
+    Device(Device),
 }
 
 #[derive(Clone)]
@@ -111,6 +115,13 @@ impl MenuEntry {
     #[must_use]
     pub fn logo(mut self, logo: Option<Logo>) -> Self {
         self.sign = logo.map(Sign::Logo);
+        self
+    }
+
+    /// The picture of a device before the label.
+    #[must_use]
+    pub fn device(mut self, device: Device) -> Self {
+        self.sign = Some(Sign::Device(device));
         self
     }
 
@@ -422,6 +433,9 @@ fn row(
                 Sign::Icon(icon) => Glyph::new(icon, metrics::ICON).into_any_element(),
                 Sign::Color(color) => dot(color).into_any_element(),
                 Sign::Logo(logo) => LogoPicture::new(logo, metrics::ICON).into_any_element(),
+                Sign::Device(device) => {
+                    DevicePicture::new(device, metrics::DEVICE).into_any_element()
+                }
             }))
     });
     let mark = match (&what, entry.chosen) {

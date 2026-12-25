@@ -1,5 +1,5 @@
 //! The colours of both themes (07 §16.1–16.4). The only place colours are written down, apart
-//! from the pictures of profiles and the marks of browsers.
+//! from the pictures of profiles and of devices and the marks of browsers.
 
 use std::sync::LazyLock;
 
@@ -96,12 +96,6 @@ pub struct Tokens {
     pub good: Signal,
     pub label: Labels,
     is_dark: bool,
-}
-
-impl Tokens {
-    pub(crate) fn is_dark(&self) -> bool {
-        self.is_dark
-    }
 }
 
 /// The colour a section of the program is known by, the same in both themes.

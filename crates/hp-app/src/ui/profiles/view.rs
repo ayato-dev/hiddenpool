@@ -88,11 +88,7 @@ fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
             .collect();
         let devices = DeviceKind::ALL.map(|kind| {
             let name = device::name(kind, cx);
-            let device = entry(name, filter("device", device::key(kind)));
-            match device::logo(kind) {
-                Some(logo) => device.logo(Some(logo)),
-                None => device.icon(device::THIS),
-            }
+            entry(name, filter("device", device::key(kind))).device(device::picture(kind))
         });
         let ready = |entries: Vec<MenuEntry>| -> Entries { Rc::new(move |_| entries.clone()) };
         let settings = settings(cx);

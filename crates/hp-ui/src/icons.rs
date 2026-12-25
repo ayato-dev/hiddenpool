@@ -64,7 +64,6 @@ icons! {
     LockOpen = "lock-open";
     Maximize = "square";
     Minimize = "minus";
-    Monitor = "monitor";
     Moon = "moon";
     More = "ellipsis";
     Next = "chevron-right";
@@ -119,7 +118,6 @@ gpui_kit::assets::icon_assets!(
         Link,
         Lock,
         LockOpen,
-        Monitor,
         Pencil,
         Pin,
         Puzzle,

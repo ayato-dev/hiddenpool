@@ -21,7 +21,9 @@ use hp_ui::components::fold::Fold;
 use hp_ui::components::form::{FieldButton, FormRow, Problem, TextArea, TextField};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
-use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, tokens};
+use hp_ui::{
+    DevicePicture, Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, tokens,
+};
 
 use super::entries::is;
 use super::fingerprint::Fingerprint;
@@ -402,11 +404,11 @@ impl Details {
     ) -> impl IntoElement + use<> {
         let this = cx.entity();
         let shown = self.fingerprint.read(cx).summary(card, cx);
-        let sign = device::sign(card.device, metrics::ICON);
+        let picture = DevicePicture::new(device::picture(card.device), metrics::DEVICE);
         FieldButton::new("profile-fingerprint", shown, move |_, cx| {
             this.update(cx, |this, cx| this.turn_to(Page::Fingerprint, cx));
         })
-        .picture(Some(sign))
+        .picture(Some(picture.into_any_element()))
     }
 
     /// The heading of the page about the fingerprint, with the way back.

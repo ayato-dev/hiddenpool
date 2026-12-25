@@ -1,36 +1,44 @@
 name: release
 
-# A tag such as v0.2.0 makes a draft of a release. Nobody sees it until a person publishes it:
-# docs/release.md.
+# "Run workflow" makes a draft of the version in Cargo.toml. Nobody sees it until a person
+# publishes it, and only then does GitHub put the tag on the commit: docs/release.md.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 # Third-party actions are pinned by full commit SHA (08 §11.6).
 jobs:
-  tag:
+  version:
     runs-on: ubuntu-24.04
+    outputs:
+      number: ${{ steps.version.outputs.number }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: The tag fits the program
+      - name: The version is described and not out yet
+        id: version
         run: |
-          grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-          grep -q "^## ${GITHUB_REF_NAME#v} - [0-9]" CHANGELOG.md
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          grep -q "^## $version - [0-9]" CHANGELOG.md
           grep -q "\"$GITHUB_REPOSITORY\"" crates/hp-domain/src/app_id.rs
+          released="$(git ls-remote origin "refs/tags/v$version")"
+          if [ -n "$released" ]; then
+            echo "::error::Version $version is out already. Raise it in Cargo.toml."
+            exit 1
+          fi
+          echo "number=$version" >> "$GITHUB_OUTPUT"
 
   tests:
-    needs: tag
+    needs: version
     uses: ./.github/workflows/ci.yml
 
   packages:
-    needs: tag
+    needs: version
     uses: ./.github/workflows/package.yml
 
   publish:
-    needs: [tests, packages]
+    needs: [version, tests, packages]
     runs-on: ubuntu-24.04
     # The key is there only for this job, and a person may have to let it go on.
     environment: release
@@ -66,7 +74,7 @@ jobs:
       - name: Draft
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.number }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v start="## $version " 'index($0, start) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --draft --title "HiddenPool $version" --notes-file notes.md dist/*
+          awk -v start="## $VERSION " 'index($0, start) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "HiddenPool $VERSION" --notes-file notes.md dist/*

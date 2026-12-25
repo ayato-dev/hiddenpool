@@ -64,6 +64,11 @@ pub const LOGO_LARGE: Pixels = px(48.);
 /// The line that shows how far something is.
 pub const PROGRESS: Pixels = px(6.);
 
+/// The picture of a device: in a line of words, and where one is chosen. Its pixels are square
+/// at multiples of nine.
+pub const DEVICE: Pixels = px(18.);
+pub const DEVICE_LARGE: Pixels = px(36.);
+
 /// Flags keep their pixels square at multiples of eight.
 pub const FLAG_SMALL: Pixels = px(16.);
 pub const FLAG_ROW: Pixels = px(24.);

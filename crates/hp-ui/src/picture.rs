@@ -10,8 +10,9 @@ use gpui_kit::{
 };
 use sha2::{Digest as _, Sha256};
 
+use crate::pixels::{self, Letters};
 use crate::theme::blend;
-use crate::{pixels, tokens};
+use crate::tokens;
 
 /// Pixels on each side of a picture.
 const SIDE: u8 = 10;
@@ -71,8 +72,7 @@ pub enum Figure {
     Globe,
 }
 
-/// `#` is the body, `+` its shade, `o` is light.
-type Sign = [&'static str; SIDE as usize];
+type Sign = Letters<{ SIDE as usize }>;
 
 impl Figure {
     /// The ears of a beast, or the picture of a thing.
@@ -373,7 +373,7 @@ impl Picture {
     fn part(&self, column: u8, row: u8, awake: bool) -> Option<Part> {
         match self.drawing {
             Drawing::Beast(beast) => beast.part(column, row, awake),
-            Drawing::Sign(sign) => match sign[usize::from(row)].as_bytes()[usize::from(column)] {
+            Drawing::Sign(sign) => match pixels::letter(sign, column, row) {
                 b'#' => Some(Part::Body),
                 b'+' => Some(Part::Shade),
                 b'o' => Some(Part::Light),
@@ -435,7 +435,7 @@ impl RenderOnce for Portrait {
             works,
         } = self;
         let body = picture.color;
-        let shade = blend(gpui_kit::black(), body, 0.18);
+        let shade = pixels::shade(body);
         let color = move |part| match part {
             Part::Body => body,
             Part::Shade => shade,

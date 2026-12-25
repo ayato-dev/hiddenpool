@@ -1,6 +1,7 @@
-//! Logos of other programs, from the ready files of their owners. Never drawn anew, simplified
-//! or painted in other colours: people know a logo at a glance and see at once that it is not
-//! the real one. The names and the logos belong to their owners, see NOTICE.
+//! Logos of browsers and of programs with agents, from the ready files of their owners. Never
+//! drawn anew, simplified or painted in other colours: people know a logo at a glance and see at
+//! once that it is not the real one. Systems have no logos here but pictures of our own, see
+//! `device.rs`. The names and the logos belong to their owners, see NOTICE.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -9,8 +10,6 @@ use gpui_kit::{
     App, Image, ImageFormat, IntoElement, ParentElement as _, Pixels, RenderOnce, Styled as _,
     Window, div, img, px, white,
 };
-
-use crate::tokens;
 
 macro_rules! logos {
     ($($name:ident = $file:literal;)+) => {
@@ -33,29 +32,21 @@ macro_rules! logos {
 }
 
 logos! {
-    Android = "android.svg";
     Antigravity = "antigravity.png";
-    Apple = "apple.svg";
     Chrome = "chrome.svg";
     Claude = "claude.svg";
     Cursor = "cursor.png";
     Firefox = "firefox.svg";
     Hermes = "hermes.png";
-    Linux = "linux.svg";
     OpenAi = "openai.svg";
     OpenClaw = "openclaw.svg";
     OpenCode = "opencode.svg";
-    Windows = "windows.svg";
 }
 
 /// Logos by the pixels on their sides.
 type Drawn = Mutex<HashMap<(Logo, u32), Arc<Image>>>;
 
 impl Logo {
-    fn is_black(self) -> bool {
-        matches!(self, Self::Apple | Self::OpenAi)
-    }
-
     /// The logo for `side` pixels on each side. The drawings say nothing of a size, only of
     /// their proportions, and GPUI draws one as large as its file wants it to be. What is not a
     /// drawing but pixels already is scaled on the screen.
@@ -96,8 +87,8 @@ impl LogoPicture {
         }
     }
 
-    /// On a white plate of `size`, as logos of all kinds beside each other look best. A black one
-    /// gets it in the dark theme by itself: it would be lost there.
+    /// On a white plate of `size`: logos of all kinds beside each other look best so, and a black
+    /// one would be lost in the dark theme.
     #[must_use]
     pub fn plate(mut self) -> Self {
         self.has_plate = true;
@@ -106,8 +97,7 @@ impl LogoPicture {
 }
 
 impl RenderOnce for LogoPicture {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let is_lost = self.logo.is_black() && tokens(cx).is_dark();
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let scale = window.scale_factor();
         let logo = |size: Pixels| {
             // As many pixels as there are on the screen, so that nothing is blurred.
@@ -119,7 +109,7 @@ impl RenderOnce for LogoPicture {
             let side = (size / px(1.) * scale).ceil().max(1.) as u32;
             img(self.logo.image(side)).flex_none().size(size)
         };
-        if !self.has_plate && !is_lost {
+        if !self.has_plate {
             return logo(self.size).into_any_element();
         }
         div()

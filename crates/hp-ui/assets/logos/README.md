@@ -2,7 +2,7 @@
 
 Ready files. The drawings are never changed; only the size of the canvas is taken out of the SVG files,
 so that the program can ask for its own. The names and the logos belong to their owners; here they only tell people
-which program is meant.
+which program is meant. Systems have no logos here: the program draws devices itself, in `src/device.rs`.
 
 | File | Whose | Where the file is from |
 |---|---|---|
@@ -15,7 +15,3 @@ which program is meant.
 | `opencode.svg` | Anomaly | the program OpenCode itself |
 | `hermes.png` | Nous Research | the icon of the program, `NousResearch/hermes-agent` (MIT), made smaller |
 | `openclaw.svg` | OpenClaw | the icon of the program, `openclaw/openclaw` (MIT) |
-| `windows.svg` | Microsoft | Devicon, `windows11-original` (MIT) |
-| `apple.svg` | Apple | Devicon, `apple-original` (MIT) |
-| `android.svg` | Google | Devicon, `android-original` (MIT) |
-| `linux.svg` | Larry Ewing | Devicon, `linux-original` (MIT) |

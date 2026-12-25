@@ -1,9 +1,24 @@
 //! Pictures made of square pixels, painted without blurred edges.
 
-use gpui_kit::{Bounds, Hsla, Pixels, Window, fill, point, px, size};
+use gpui_kit::{Bounds, Hsla, Pixels, Window, black, fill, point, px, size};
+
+use crate::theme::blend;
 
 /// A horizontal run of equal pixels: column, row, length and colour.
 pub(crate) type Run = (u8, u8, u8, Hsla);
+
+/// A picture written in letters, so that the code shows what it draws: `#` is the body, `+`
+/// its shade, `o` is light and `.` is empty.
+pub(crate) type Letters<const SIDE: usize> = [&'static str; SIDE];
+
+pub(crate) fn letter(picture: &[&str], column: u8, row: u8) -> u8 {
+    picture[usize::from(row)].as_bytes()[usize::from(column)]
+}
+
+/// The side of a body the light does not reach.
+pub(crate) fn shade(body: Hsla) -> Hsla {
+    blend(black(), body, 0.18)
+}
 
 /// Paints runs of a picture with `side`×`side` pixels so that it fills `bounds`.
 pub(crate) fn paint(
@@ -44,7 +59,7 @@ pub(crate) fn runs(side: u8, color: impl Fn(u8, u8) -> Option<Hsla>) -> Vec<Run>
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{black, white};
+    use gpui_kit::white;
 
     use super::*;
 

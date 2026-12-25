@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use hp_domain::RouteId;
 use hp_domain::identity::DeviceKind;
@@ -15,6 +15,7 @@ use hp_domain::query::edit::{filter, has_filter, toggle_filter};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_ui::components::dot;
 use hp_ui::components::form;
+use hp_ui::components::list_row::{ListRow, RowField};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -176,49 +177,44 @@ pub enum Column {
     Launched,
 }
 
-/// From this room on the columns need not be as narrow as they can.
-const AMPLE: Pixels = px(900.);
+/// What the name of a profile gets before the columns are given more than they need, and its part
+/// of what is left then.
+const NAME: Pixels = px(190.);
+const NAME_PART: f32 = 1.5;
 
 impl Column {
-    /// Those that fit beside a name one can still read, in the order they stand in. Rows of two
-    /// lines need more room for the name.
-    pub fn fitting(room: Pixels, dense: bool) -> impl Iterator<Item = Self> {
-        let columns = if dense {
-            [
-                (Self::Browser, px(760.)),
-                (Self::Proxy, px(620.)),
-                (Self::Group, px(960.)),
-                (Self::Stage, px(0.)),
-                (Self::Tags, px(1360.)),
-                (Self::Launched, px(1160.)),
-            ]
-        } else {
-            [
-                (Self::Browser, px(0.)),
-                (Self::Proxy, px(620.)),
-                (Self::Group, px(1040.)),
-                (Self::Stage, px(700.)),
-                (Self::Tags, px(1500.)),
-                (Self::Launched, px(1300.)),
-            ]
+    const ALL: [Self; 6] = [
+        Self::Browser,
+        Self::Proxy,
+        Self::Group,
+        Self::Stage,
+        Self::Tags,
+        Self::Launched,
+    ];
+
+    /// The room from which on it stands beside a name one can still read. Rows of two lines need
+    /// more room for the name, and tell under it when the profile was opened.
+    fn needs(self, dense: bool) -> Option<Pixels> {
+        let (one_line, two_lines) = match self {
+            Self::Browser => (760., Some(0.)),
+            Self::Proxy => (620., Some(620.)),
+            Self::Group => (960., Some(1040.)),
+            Self::Stage => (0., Some(780.)),
+            Self::Tags => (1360., Some(1300.)),
+            Self::Launched => (1160., None),
         };
-        columns
-            .into_iter()
-            .filter(move |(_, needs)| room >= *needs)
-            .map(|(column, _)| column)
+        (if dense { Some(one_line) } else { two_lines }).map(px)
     }
 
-    fn width(self, room: Pixels) -> Pixels {
-        let is_ample = room >= AMPLE;
+    /// How wide it is at least, and its part of what is left.
+    fn measures(self) -> (Pixels, f32) {
         match self {
-            Self::Browser if !is_ample => px(126.),
-            Self::Proxy if !is_ample => px(148.),
-            Self::Stage if !is_ample => px(96.),
-            Self::Browser => px(136.),
-            Self::Proxy => px(200.),
-            Self::Stage | Self::Launched => px(140.),
-            Self::Group => px(150.),
-            Self::Tags => px(170.),
+            Self::Browser => (px(136.), 1.5),
+            Self::Proxy => (px(148.), 2.),
+            Self::Group => (px(110.), 1.5),
+            Self::Stage => (px(96.), 1.5),
+            Self::Tags => (px(120.), 2.),
+            Self::Launched => (px(130.), 1.),
         }
     }
 
@@ -241,18 +237,11 @@ impl Column {
         }
     }
 
-    /// `screen` gets the press on the proxy; without one nothing can be changed here.
-    pub fn cell(
-        self,
-        card: &ProfileCard,
-        lists: &Lists,
-        room: Pixels,
-        screen: Option<&Entity<ProfilesScreen>>,
-        cx: &App,
-    ) -> AnyElement {
+    fn content(self, card: &ProfileCard, lists: &Lists, cx: &App) -> Option<AnyElement> {
         let label = |name: String, color| {
             div()
                 .flex()
+                .min_w_0()
                 .items_center()
                 .gap(px(8.))
                 .child(dot(label_color(color, cx)))
@@ -260,9 +249,16 @@ impl Column {
                 .into_any_element()
         };
         let text = |text: SharedString| div().truncate().child(text).into_any_element();
-        let content = match self {
+        match self {
             Self::Browser => (!card.is_locked()).then(|| browser_of(card, cx).into_any_element()),
-            Self::Proxy => (!card.is_locked()).then(|| proxy_of(card, lists, screen, cx)),
+            Self::Proxy => (!card.is_locked()).then(|| {
+                let (picture, name, _) = way_of(card, lists, cx);
+                let name = div().flex_1().min_w_0().truncate().child(name);
+                let way = div().flex().items_center().gap(px(8.));
+                way.child(form::sign(picture))
+                    .child(name)
+                    .into_any_element()
+            }),
             Self::Group => {
                 let group = card.group_id.and_then(|id| lists.group(id));
                 group.map(|group| label(group.name.to_string(), group.color))
@@ -276,82 +272,115 @@ impl Column {
                 Some(text(tags.join(", ").into()))
             }
             Self::Launched => card.last_launch_at.map(|at| text(format::moment(at, cx))),
-        };
-        div()
-            .flex_none()
-            .w(self.width(room))
-            .pr(px(if room >= AMPLE { 16. } else { 8. }))
-            .text_role(TextRole::Body)
-            .text_color(tokens(cx).text.secondary)
-            .children(content)
-            .into_any_element()
+        }
     }
 }
 
-/// The proxy of a profile with its flag, as a button that changes it.
-fn proxy_of(
+/// The columns the list has room for, from left to right, with their widths.
+#[derive(Debug, Clone)]
+pub struct Columns(Vec<(Column, Pixels)>);
+
+impl Columns {
+    /// `tells`: whether a column says anything in these rows. An empty one would only keep the
+    /// others apart. The room nobody needs is shared out, so that it does not gather in one
+    /// place.
+    pub fn fitting(room: Pixels, dense: bool, tells: impl Fn(Column) -> bool) -> Self {
+        let shown = Column::ALL.into_iter().filter(|column| {
+            column.needs(dense).is_some_and(|needs| room >= needs) && tells(*column)
+        });
+        let shown: Vec<Column> = shown.collect();
+        let head = if dense {
+            metrics::ROW_HEAD_DENSE
+        } else {
+            metrics::ROW_HEAD
+        };
+        let (mut left, mut parts) = (room - head - metrics::ROW_ACTION - NAME, NAME_PART);
+        for column in &shown {
+            let (least, part) = column.measures();
+            left -= least;
+            parts += part;
+        }
+        let part_width = left.max(px(0.)) / parts;
+        let measured = shown.into_iter().map(|column| {
+            let (least, part) = column.measures();
+            (column, (least + part_width * part).floor())
+        });
+        Self(measured.collect())
+    }
+
+    pub fn has(&self, column: Column) -> bool {
+        self.0.iter().any(|(shown, _)| *shown == column)
+    }
+
+    /// Puts the values of a profile into its row. `screen` gets the press on the proxy; without
+    /// one nothing can be changed here.
+    pub fn fill(
+        &self,
+        row: ListRow,
+        card: &ProfileCard,
+        lists: &Lists,
+        screen: Option<&Entity<ProfilesScreen>>,
+        cx: &App,
+    ) -> ListRow {
+        self.0.iter().fold(row, |row, (column, width)| {
+            if let (Column::Proxy, Some(screen), false) = (column, screen, card.is_locked()) {
+                return row.field(*width, proxy_field(card, lists, screen.clone(), cx));
+            }
+            row.child(
+                div()
+                    .flex_none()
+                    .w(*width)
+                    .pr(metrics::ROW_VALUE_SPACE)
+                    .text_role(TextRole::Body)
+                    .text_color(tokens(cx).text.secondary)
+                    .children(column.content(card, lists, cx)),
+            )
+        })
+    }
+}
+
+/// The way a profile goes online: its picture, its name and whether it is another one than the
+/// person has chosen. Until it closes, an open profile may go another way than its own.
+fn way_of(card: &ProfileCard, lists: &Lists, cx: &App) -> (AnyElement, SharedString, bool) {
+    let other = lists.other_ways.get(&card.id).copied();
+    let route = other.unwrap_or(card.route_id);
+    let icon = |icon| Glyph::new(icon, metrics::ICON_SMALL).into_any_element();
+    let picture = if other.is_some() {
+        icon(Icon::Alert)
+    } else if route == RouteId::DIRECT {
+        icon(Icon::Door)
+    } else {
+        proxies::flag(route, cx).unwrap_or_else(|| icon(Icon::Globe))
+    };
+    (picture, proxies::words::name(route, cx), other.is_some())
+}
+
+/// The proxy of a profile, as a field that changes it.
+fn proxy_field(
     card: &ProfileCard,
     lists: &Lists,
-    screen: Option<&Entity<ProfilesScreen>>,
+    screen: Entity<ProfilesScreen>,
     cx: &App,
-) -> AnyElement {
-    let t = tokens(cx);
+) -> RowField {
     let id = card.id;
-    // Until it closes, an open one may go another way than its own.
-    let other = lists.other_ways.get(&id).copied();
-    let route = other.unwrap_or(card.route_id);
-    let sign = if other.is_some() {
-        Glyph::new(Icon::Alert, metrics::ICON_SMALL).into_any_element()
-    } else {
-        let flag = Some(route).filter(|route| *route != RouteId::DIRECT);
-        let flag = flag.and_then(|route| proxies::flag(route, cx));
-        let icon = if route == RouteId::DIRECT {
-            Icon::Door
-        } else {
-            Icon::Globe
-        };
-        flag.unwrap_or_else(|| Glyph::new(icon, metrics::ICON_SMALL).into_any_element())
-    };
-    let name = proxies::words::name(route, cx);
+    let (picture, name, is_other) = way_of(card, lists, cx);
     let label = i18n::text_with("proxies.change", "name", &name, cx);
-    let proxy = div()
-        .id(SharedString::from(format!("proxy-{id}")))
-        .flex()
-        .max_w_full()
-        .w_full()
-        .h(px(36.))
-        .items_center()
-        .gap(px(8.))
-        .px(px(10.))
-        .rounded(metrics::RADIUS_SMALL)
-        .text_role(TextRole::Small)
-        .text_color(if other.is_some() {
-            t.signal.fg
-        } else {
-            t.text.secondary
-        })
-        .child(form::sign(sign))
-        .child(div().flex_1().min_w_0().truncate().child(name));
-    let Some(screen) = screen.cloned() else {
-        return proxy.into_any_element();
-    };
-    proxy
-        .debug_selector(move || format!("proxy-{id}"))
-        .role(Role::Button)
-        .aria_label(label)
-        .bg(t.bg.hover)
-        .hover(|this| this.bg(t.bg.pressed).text_color(t.text.primary))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
+    RowField::new(
+        format!("proxy-{id}"),
+        picture,
+        name,
+        label,
+        move |window, cx| {
             screen.update(cx, |screen, cx| {
                 screen.run(Work::GiveProxy, vec![id], window, cx);
             });
-        })
-        .into_any_element()
+        },
+    )
+    .alarming(is_other)
 }
 
 /// The names of the columns. Pressing one puts the list into its order.
-pub fn header(room: Pixels, cx: &App) -> impl IntoElement + use<> {
+pub fn header(columns: &Columns, cx: &App) -> impl IntoElement + use<> {
     let t = tokens(cx);
     let order = settings(cx).order;
     let title = |key: &'static str, sorts: Option<ListOrder>| {
@@ -386,11 +415,42 @@ pub fn header(room: Pixels, cx: &App) -> impl IntoElement + use<> {
                 .pl(metrics::ROW_HEAD_DENSE)
                 .child(title("profiles.name", Some(ListOrder::Name))),
         )
-        .children(Column::fitting(room, true).map(|column| {
+        .children(columns.0.iter().map(|(column, width)| {
             div()
                 .flex_none()
-                .w(column.width(room))
+                .w(*width)
                 .child(title(column.title(), column.order()))
         }))
         .child(div().flex_none().w(metrics::ROW_ACTION))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_can_be_read_beside_the_columns_in_any_room() {
+        for dense in [false, true] {
+            for room in [620_u16, 722, 780, 960, 982, 1040, 1160, 1300, 1622] {
+                let room = px(f32::from(room));
+                let columns = Columns::fitting(room, dense, |_| true);
+                let taken: f32 = columns.0.iter().map(|(_, width)| *width / px(1.)).sum();
+                let name = room - metrics::ROW_HEAD - metrics::ROW_ACTION - px(taken);
+                assert!(name >= px(110.), "{name:?} of {room:?}, dense: {dense}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_that_says_nothing_leaves_its_room_to_the_others() {
+        let room = px(1100.);
+        let all = Columns::fitting(room, false, |_| true);
+        let some = Columns::fitting(room, false, |column| column != Column::Group);
+        assert!(all.has(Column::Group) && !some.has(Column::Group));
+        assert_eq!(some.0.len() + 1, all.0.len());
+        for (column, width) in &some.0 {
+            let (_, before) = all.0.iter().find(|(other, _)| other == column).unwrap();
+            assert!(width > before, "{column:?}");
+        }
+    }
 }

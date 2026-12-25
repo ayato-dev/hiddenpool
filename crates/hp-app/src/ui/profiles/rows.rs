@@ -38,6 +38,8 @@ impl Tab {
 pub struct Rows {
     cards: Arc<Vec<ProfileCard>>,
     order: Vec<usize>,
+    has_groups: bool,
+    has_tags: bool,
 }
 
 /// What the search calls the things of a profile that live on other pages.
@@ -115,7 +117,22 @@ impl Rows {
             let name = natural_key(card.name.as_str());
             (thrown_away, !card.pinned, chosen, name)
         });
-        Self { cards, order }
+        let some = |has: fn(&ProfileCard) -> bool| order.iter().any(|&ix| has(&cards[ix]));
+        Self {
+            has_groups: some(|card| card.group_id.is_some()),
+            has_tags: some(|card| !card.tags.is_empty()),
+            cards,
+            order,
+        }
+    }
+
+    /// Whether any of the profiles is in a group.
+    pub fn has_groups(&self) -> bool {
+        self.has_groups
+    }
+
+    pub fn has_tags(&self) -> bool {
+        self.has_tags
     }
 
     pub fn len(&self) -> usize {

@@ -4,16 +4,17 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement,
-    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
-    div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::Callback;
 use super::check::CheckBox;
 use super::feedback::{Hover, ring};
+use super::form::sign;
 use crate::motion::shade;
-use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
+use crate::{Glyph, Icon, TextRole, TextStyled as _, Tokens, metrics, tokens};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -39,6 +40,108 @@ struct End {
     run: Callback,
 }
 
+/// A value of a row that a press changes. It looks like the button at the end, only quieter.
+pub struct RowField {
+    id: SharedString,
+    picture: AnyElement,
+    value: SharedString,
+    /// What a press does, for a screen reader.
+    name: SharedString,
+    is_alarming: bool,
+    run: Callback,
+}
+
+impl RowField {
+    pub fn new(
+        id: impl Into<SharedString>,
+        picture: impl IntoElement,
+        value: impl Into<SharedString>,
+        name: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            picture: picture.into_any_element(),
+            value: value.into(),
+            name: name.into(),
+            is_alarming: false,
+            run: Rc::new(run),
+        }
+    }
+
+    /// The value is not what the person has chosen.
+    #[must_use]
+    pub fn alarming(mut self, is_alarming: bool) -> Self {
+        self.is_alarming = is_alarming;
+        self
+    }
+
+    fn render(self, is_lit: bool, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = tokens(cx);
+        let id = ElementId::from(self.id.clone());
+        let hover = Hover::of(&id, window, cx);
+        let ground = hover.choose([control_ground(is_lit, t), t.bg.pressed, t.bg.pressed], cx);
+        let ground = shade(&id, "ground", ground, window, cx);
+        let ink = if self.is_alarming {
+            t.signal.fg
+        } else if hover.is_on(cx) {
+            t.text.primary
+        } else {
+            t.text.secondary
+        };
+        let (run, selector) = (self.run, self.id);
+        let field = div()
+            .id(id)
+            .debug_selector(move || selector.to_string())
+            .role(Role::Button)
+            .aria_label(self.name)
+            .flex()
+            .w_full()
+            .h(metrics::CONTROL_SMALL)
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .rounded(metrics::RADIUS_SMALL)
+            .bg(ground)
+            .text_color(ink)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                run(window, cx);
+            })
+            .child(sign(self.picture))
+            .child(div().flex_1().min_w_0().truncate().child(self.value))
+            .child(
+                div()
+                    .text_color(t.text.tertiary)
+                    .child(Glyph::new(Icon::Down, metrics::ICON_SMALL)),
+            );
+        hover.track(field)
+    }
+}
+
+/// The ground of what can be pressed in a row. `is_lit`: the row has a ground of its own, and
+/// there it has to stay seen.
+fn control_ground(is_lit: bool, t: &Tokens) -> Hsla {
+    if is_lit { t.bg.hover } else { t.bg.field }
+}
+
+/// Two lines of a row, or the only one. They lie at the same heights in all its parts.
+pub fn lines(first: impl IntoElement, second: Option<impl IntoElement>) -> Div {
+    let line = || div().flex().items_center().min_w_0().h(metrics::ROW_LINE);
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(metrics::ROW_LINE_SPACE)
+        .child(line().child(first))
+        .children(second.map(|second| line().child(second)))
+}
+
+enum Value {
+    Shown(AnyElement),
+    Field(Pixels, RowField),
+}
+
 #[derive(IntoElement)]
 pub struct ListRow {
     id: SharedString,
@@ -51,7 +154,7 @@ pub struct ListRow {
     dense: bool,
     picture: AnyElement,
     state: RowState,
-    cells: Vec<AnyElement>,
+    values: Vec<Value>,
     end: Option<End>,
     on_click: OnClick,
     on_check: OnClick,
@@ -76,7 +179,7 @@ impl ListRow {
             dense: false,
             picture: picture.into_any_element(),
             state,
-            cells: Vec::new(),
+            values: Vec::new(),
             end: None,
             on_click: Rc::new(on_click),
             on_check: Rc::new(on_check),
@@ -111,6 +214,13 @@ impl ListRow {
     #[must_use]
     pub fn mark(mut self, mark: impl IntoElement) -> Self {
         self.marks.push(mark.into_any_element());
+        self
+    }
+
+    /// A value that a press changes, `width` wide.
+    #[must_use]
+    pub fn field(mut self, width: Pixels, field: RowField) -> Self {
+        self.values.push(Value::Field(width, field));
         self
     }
 
@@ -178,9 +288,7 @@ impl ListRow {
         let t = tokens(cx);
         let hover = Hover::of(id, window, cx);
         let [_, over, pressed] = t.accent.grounds();
-        // There the button has to stay seen.
-        let rest = if is_lit { t.bg.pressed } else { t.bg.field };
-        let ground = hover.choose([rest, over, pressed], cx);
+        let ground = hover.choose([control_ground(is_lit, t), over, pressed], cx);
         let ink = if hover.is_on(cx) {
             t.accent.on
         } else {
@@ -196,8 +304,8 @@ impl ListRow {
             .flex()
             .flex_none()
             .h(metrics::CONTROL_SMALL)
-            .w(metrics::ROW_ACTION - px(12.))
-            .mr(px(12.))
+            .w(metrics::ROW_ACTION - metrics::ROW_ACTION_SPACE)
+            .mr(metrics::ROW_ACTION_SPACE)
             .items_center()
             .justify_center()
             .gap(px(9.))
@@ -219,7 +327,7 @@ impl ListRow {
 /// Children are the values between the name and the end.
 impl ParentElement for ListRow {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.cells.extend(elements);
+        self.values.extend(elements.into_iter().map(Value::Shown));
     }
 }
 
@@ -236,6 +344,19 @@ impl RenderOnce for ListRow {
             .end
             .take()
             .map(|end| Self::tail(end, &end_id, is_lit, window, cx));
+        let values: Vec<AnyElement> = std::mem::take(&mut self.values)
+            .into_iter()
+            .map(|value| match value {
+                Value::Shown(element) => element,
+                Value::Field(width, field) => div()
+                    .flex_none()
+                    .w(width)
+                    .pr(metrics::ROW_VALUE_SPACE)
+                    .text_role(TextRole::Body)
+                    .child(field.render(is_lit, window, cx))
+                    .into_any_element(),
+            })
+            .collect();
         let color = if self.troubled {
             t.signal.fg
         } else {
@@ -249,7 +370,7 @@ impl RenderOnce for ListRow {
         let (beside_name, below_name) = match (self.dense, self.troubled) {
             (true, true) => (Some(detail.flex_1()), None),
             (true, false) => (None, None),
-            (false, _) => (None, Some(detail.mt(px(2.)))),
+            (false, _) => (None, Some(detail)),
         };
         let ground = if is_lit {
             t.bg.field
@@ -278,24 +399,23 @@ impl RenderOnce for ListRow {
             .on_click(move |event, window, cx| on_click(event, window, cx))
             .child(head)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .pr(px(16.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_role(TextRole::Name)
-                            .text_color(t.text.primary)
-                            .child(div().truncate().child(self.name))
-                            .children(self.marks)
-                            .children(beside_name),
-                    )
-                    .children(below_name),
+                lines(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_role(TextRole::Name)
+                        .text_color(t.text.primary)
+                        .child(div().truncate().child(self.name))
+                        .children(self.marks)
+                        .children(beside_name),
+                    below_name,
+                )
+                .flex_1()
+                .pr(metrics::ROW_VALUE_SPACE),
             )
-            .children(self.cells)
+            .children(values)
             .children(tail)
             .children(ring);
         hover.track(row)

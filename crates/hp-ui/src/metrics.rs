@@ -45,8 +45,14 @@ pub const ROW_HEADER: Pixels = px(36.);
 /// The place of the picture of a row.
 pub const ROW_HEAD: Pixels = px(76.);
 pub const ROW_HEAD_DENSE: Pixels = px(60.);
-/// The button at the end of a row.
+/// The button at the end of a row, with the space after it.
 pub const ROW_ACTION: Pixels = px(148.);
+pub const ROW_ACTION_SPACE: Pixels = px(12.);
+/// One of the two lines of a row, and the space between them.
+pub const ROW_LINE: Pixels = px(20.);
+pub const ROW_LINE_SPACE: Pixels = px(2.);
+/// Between two values of a row.
+pub const ROW_VALUE_SPACE: Pixels = px(16.);
 
 /// Space inside an island and inside a window.
 pub const ISLAND_SPACE: Pixels = px(8.);

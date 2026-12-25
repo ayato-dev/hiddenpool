@@ -64,7 +64,7 @@ pub fn button(state: Option<&SessionState>, is_cut: bool) -> Button {
             (Press::Open, Icon::Download, "profiles.get_browser")
         }
         Some(SessionState::Failed(LaunchProblem::Damaged)) => {
-            (Press::GetBrowser, Icon::Download, "profiles.get_browser")
+            (Press::GetBrowser, Icon::Refresh, "engines.repair")
         }
         Some(SessionState::Failed(
             LaunchProblem::Geo(_)

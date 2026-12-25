@@ -1665,14 +1665,14 @@ GPL, LGPL и AGPL в списке разрешённых нет. У `arti-client
 
 ## 11. Релизный CI на GitHub Actions
 
-**Что есть (24.12.2026).** `ci.yml` проверяет код и гоняет тесты на `windows-2025` и `macos-26`, `browsers.yml` по просьбе ставит оба браузера самой программой и смотрит на них глазами страниц, `package.yml` на каждое изменение в `main` собирает установщик и образ, ставит, запускает и удаляет их на чистых машинах; файлы лежат на странице прогона две недели. `release.yml` по метке `v*` зовёт оба и складывает черновик выпуска. Пока в `UPDATE_KEYS` нет ключа, список версий не подписывается и не выкладывается.
+**Что есть (24.12.2026).** `ci.yml` проверяет код и гоняет тесты на `windows-2025` и `macos-26`, `browsers.yml` по просьбе ставит оба браузера самой программой и смотрит на них глазами страниц, `package.yml` на каждое изменение в `main` собирает установщик и образ, ставит, запускает и удаляет их на чистых машинах; файлы лежат на странице прогона две недели. `release.yml` по кнопке зовёт `ci.yml` и `package.yml` и складывает черновик выпуска. Пока в `UPDATE_KEYS` нет ключа, список версий не подписывается и не выкладывается.
 
 ### 11.1 Workflows
 
 | Файл | Когда | Что делает |
 |---|---|---|
 | `ci.yml` | pull request и push в `main` | проверки качества, тесты, лицензии; проверка индекса при изменении `index/**` |
-| `release.yml` | тег `v*` | сборка, тесты, упаковка, подпись (заглушка), контрольные суммы, манифест, черновик релиза |
+| `release.yml` | вручную; тег `v*` ставит публикация черновика | сборка, тесты, упаковка, подпись (заглушка), контрольные суммы, манифест, черновик релиза |
 | `nightly.yml` | каждую ночь | смоук-тесты реальных движков на Windows (состав задаёт 02-engines), `cargo deny check advisories` |
 | `publish-index.yml` | push в `main` с изменением `index/**` | подпись индекса и публикация на GitHub Pages (окружение `index`) |
 | `index-watch.yml` | раз в неделю | pull request с новыми версиями апстримов (8.5) |
@@ -1697,7 +1697,7 @@ GPL, LGPL и AGPL в списке разрешённых нет. У `arti-client
 
 ### 11.3 release.yml
 
-1. **build** (`windows-2025`): checkout; установка WinFsp (11.1); `cargo xtask release-check --tag $GITHUB_REF_NAME` (тег совпадает с версией workspace, в `CHANGELOG.md` есть раздел версии, `migrations.lock` дополнен, в PATCH-релизе нет новых миграций, в `hp-domain::app_id::GITHUB_REPO` нет заглушки, если тег не `-beta.N`, 7.1; `NOTICE` на месте); fmt, clippy, nextest, deny; `cargo about` и `cargo xtask licenses`; поиск `fxc.exe` в Windows SDK и `GPUI_FXC_PATH`; `cargo build --release --locked -p hp-app` с `HP_LICENSES_JSON`, `HP_GIT_SHA`, `SOURCE_DATE_EPOCH`; проверка таблицы импорта (6.7); `hiddenpool.exe --version`; артефакт `exe-unsigned`.
+1. **build** (`windows-2025`): checkout; установка WinFsp (11.1); `cargo xtask release-check` (тега с версией workspace ещё нет, в `CHANGELOG.md` есть раздел версии, `migrations.lock` дополнен, в PATCH-релизе нет новых миграций, в `hp-domain::app_id::GITHUB_REPO` нет заглушки, если версия не `-beta.N`, 7.1; `NOTICE` на месте); fmt, clippy, nextest, deny; `cargo about` и `cargo xtask licenses`; поиск `fxc.exe` в Windows SDK и `GPUI_FXC_PATH`; `cargo build --release --locked -p hp-app` с `HP_LICENSES_JSON`, `HP_GIT_SHA`, `SOURCE_DATE_EPOCH`; проверка таблицы импорта (6.7); `hiddenpool.exe --version`; артефакт `exe-unsigned`.
 2. **sign-exe**: заглушка (11.4), передаёт артефакт дальше.
 3. **package** (`windows-2025`): `cargo packager --release --formats nsis` со своим шаблоном; `cargo xtask portable-zip`; тест установщика на раннере: `setup.exe /S`, проверка файлов, ярлыка, записи в `HKCU\…\Uninstall`, `hiddenpool.exe --version`, установка поверх, `uninstall.exe /S` с проверкой, что данные остались, повторная установка и `uninstall.exe /S /REMOVEDATA` с проверкой, что данных нет; запуск портативной сборки с `--version` и проверкой, что появилась папка `data\`.
 4. **sign-installer**: заглушка.

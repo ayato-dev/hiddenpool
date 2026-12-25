@@ -3,7 +3,7 @@
 //! by their ends and without points and lines: `navigator.userAgent`, `navigator:user_agent`.
 
 use hp_domain::identity::{
-    Computer, DeviceKind, EditField, Geolocation, Gpu, Identity, IdentityEdit, Machine,
+    Computer, DeviceKind, DeviceParts, EditField, Geolocation, Gpu, Identity, IdentityEdit,
     ReadProblem, ScreenSize, user_agent,
 };
 use hp_domain::profile::EngineId;
@@ -11,17 +11,15 @@ use hp_domain::route::Point;
 use serde_json::Value;
 
 use crate::devices;
-use crate::edit::{choices, edited, engine_of};
+use crate::edit::{edited, engine_of};
+use crate::offer::limits;
 
 /// Nobody has a fingerprint longer than this.
 const LONGEST: usize = 1 << 20;
 
-/// What the text tells, before anybody has asked whether it fits.
+/// What the text of another program tells, before anybody has asked whether it fits.
 #[derive(Default)]
 struct Told {
-    kind: Option<DeviceKind>,
-    system: Option<String>,
-    noise: Option<bool>,
     agent: Option<String>,
     model: Option<String>,
     gpu_vendor: Option<String>,
@@ -39,8 +37,6 @@ struct Told {
     time_zone: Option<String>,
     latitude: Option<f64>,
     longitude: Option<f64>,
-    geolocation: Option<Geolocation>,
-    webrtc: Option<hp_domain::identity::WebRtc>,
 }
 
 /// The change that makes the identity what the text tells, as far as this browser and this
@@ -54,29 +50,83 @@ pub fn read(
     if text.is_empty() || text.len() > LONGEST {
         return Err(ReadProblem::Nothing);
     }
-    let mut told = Told::default();
-    match serde_json::from_str::<Value>(text) {
+    let of_agent = |agent: &str| DeviceParts {
+        user_agent: Some(agent.to_owned()),
+        ..DeviceParts::default()
+    };
+    let mut wish: IdentityEdit = match serde_json::from_str::<Value>(text) {
         // Some programs keep a fingerprint as a text inside of another.
         Ok(Value::String(inner)) => match serde_json::from_str(&inner) {
-            Ok(value) => told.hear_all(&value),
-            Err(_) => told.agent = Some(inner),
+            Ok(value) => wish_of(&value),
+            Err(_) => of_agent(&inner).into(),
         },
-        Ok(value) => told.hear_all(&value),
-        Err(_) if text.starts_with("Mozilla/") => told.agent = Some(text.to_owned()),
+        Ok(value) => wish_of(&value),
+        Err(_) if text.starts_with("Mozilla/") => of_agent(text).into(),
         Err(_) => return Err(ReadProblem::Nothing),
-    }
-    if told.is_empty() {
+    };
+    if is_nothing(&wish) {
         return Err(ReadProblem::Nothing);
     }
-    let kind = match (told.kind, &told.agent) {
-        (Some(kind), _) => Some(kind),
-        (None, Some(agent)) => Some(kind_of(agent)?),
-        (None, None) => None,
-    };
-    if kind == Some(DeviceKind::Iphone) && !DeviceKind::Iphone.fits(&engine_of(identity)) {
+    let parts = &mut wish.parts;
+    if let (None, Some(agent)) = (parts.device, &parts.user_agent) {
+        parts.device = Some(kind_of(agent)?);
+    }
+    if parts.device == Some(DeviceKind::Iphone) && !DeviceKind::Iphone.fits(&engine_of(identity)) {
         return Err(ReadProblem::Iphone);
     }
-    Ok(fit(told, kind, identity, computer))
+    Ok(fit(wish, identity, computer))
+}
+
+/// The identity with the device of a preset, as far as this computer can show it.
+#[must_use]
+pub fn taken_over(parts: &DeviceParts, identity: &Identity, computer: &Computer) -> Identity {
+    let (edit, _) = fit(parts.clone().into(), identity, computer);
+    // Every step on the way has fitted already.
+    edited(identity, &edit, computer).unwrap_or_else(|_| identity.clone())
+}
+
+/// Whether nobody could tell what device or place it is about.
+fn is_nothing(wish: &IdentityEdit) -> bool {
+    let parts = &wish.parts;
+    parts.device.is_none()
+        && parts.user_agent.is_none()
+        && parts.gpu.is_none()
+        && parts.cores.is_none()
+        && parts.screen.is_none()
+        && wish.time_zone.is_none()
+        && wish.language.is_none()
+}
+
+fn wish_of(value: &Value) -> IdentityEdit {
+    let own = value.get("identity").unwrap_or(value);
+    if let Ok(identity) = serde_json::from_value::<Identity>(own.clone()) {
+        return wish_of_our_own(identity);
+    }
+    let mut told = Told::default();
+    told.hear("", value);
+    told.wish()
+}
+
+/// Everything but the seed: with that the two profiles would be twins.
+fn wish_of_our_own(identity: Identity) -> IdentityEdit {
+    let mut parts = identity.parts();
+    // What the browser decides by itself is nothing to bring along.
+    parts.cores = parts.cores.filter(|cores| *cores != 0);
+    parts.memory = parts.memory.filter(|memory| *memory != 0);
+    parts.user_agent = parts.user_agent.filter(|agent| !agent.is_empty());
+    let mut wish = IdentityEdit {
+        webrtc: Some(identity.webrtc),
+        ..parts.into()
+    };
+    // Where it goes online from belongs to its proxy, unless the person has chosen it.
+    if let Some(geo) = identity.geo {
+        wish.geolocation = Some(geo.geolocation);
+        if identity.has_own_place {
+            wish.language = geo.languages.into_iter().next();
+            wish.time_zone = Some(geo.time_zone);
+        }
+    }
+    wish
 }
 
 fn kind_of(agent: &str) -> Result<DeviceKind, ReadProblem> {
@@ -121,168 +171,138 @@ impl Trial<'_> {
 }
 
 fn fit(
-    told: Told,
-    kind: Option<DeviceKind>,
+    wish: IdentityEdit,
     identity: &Identity,
     computer: &Computer,
 ) -> (IdentityEdit, Vec<EditField>) {
     let engine = engine_of(identity);
+    let is_chrome = engine == EngineId::ALIASMODE;
     let mut trial = Trial {
         identity,
         computer,
         edit: IdentityEdit::default(),
         left_out: Vec::new(),
     };
-    if let Some(kind) = kind {
-        trial.put(EditField::Device, |edit| edit.device = Some(kind));
+    let parts = wish.parts;
+    if let Some(kind) = parts.device {
+        trial.put(EditField::Device, |edit| edit.parts.device = Some(kind));
     }
     let kind = trial.so_far().kind();
-    let known = devices::models(kind, &engine, computer);
-    let is_known = |model: &String| known.iter().any(|known| known.code == *model);
-    let is_ours = |model: &String| kind == DeviceKind::Android || is_known(model);
-    if let Some(model) = told.model.filter(is_ours) {
-        trial.put(EditField::Model, |edit| edit.model = Some(model));
+    let is_ours = |model: &String| {
+        kind == DeviceKind::Android || devices::known(kind, model, computer).is_some()
+    };
+    if let Some(model) = parts.model.filter(is_ours) {
+        trial.put(EditField::Model, |edit| edit.parts.model = Some(model));
     }
-    if let Some(system) = told.system.filter(|system| !system.is_empty()) {
-        trial.put(EditField::System, |edit| edit.system = Some(system));
+    if let Some(system) = parts.system.filter(|system| !system.is_empty()) {
+        trial.put(EditField::System, |edit| edit.parts.system = Some(system));
     }
-    if let Some(agent) = told.agent {
+    if let Some(agent) = parts.user_agent {
         // The usual words need not be kept: they grow older with the browser by themselves.
         let os = trial.so_far().os;
         let usual = user_agent(None, &os, &engine, "0");
         let is_usual = user_agent(Some(&agent), &os, &engine, "0") == usual;
         if !is_usual {
-            trial.put(EditField::UserAgent, |edit| edit.user_agent = Some(agent));
+            trial.put(EditField::UserAgent, |edit| {
+                edit.parts.user_agent = Some(agent);
+            });
         }
     }
-    if let Some(renderer) = told.gpu_renderer {
-        let vendor = told.gpu_vendor.unwrap_or_default();
-        let gpu = devices::fitting_gpu(&Gpu { vendor, renderer }, kind, &engine, computer);
-        match gpu {
+    if let Some(gpu) = parts.gpu {
+        match devices::fitting_gpu(&gpu, kind, &engine, computer) {
             Some(gpu) => {
-                trial.put(EditField::Gpu, |edit| edit.gpu = Some(gpu));
+                trial.put(EditField::Gpu, |edit| edit.parts.gpu = Some(gpu));
             }
             None => trial.left_out.push(EditField::Gpu),
         }
     }
-    let offered = choices(&trial.so_far(), computer);
+    let limits = limits(&trial.so_far(), computer);
     // A computer cannot do more than it has; the nearest it can do is better than nothing.
     let nearest = |wanted: u16, offered: &[u16]| {
         let below = offered.iter().rev().find(|offered| **offered <= wanted);
-        below.or(offered.first()).copied().unwrap_or(wanted)
+        // Nothing means that the browser decides.
+        let nearest = below.or(offered.first()).filter(|_| wanted != 0);
+        nearest.copied().unwrap_or(wanted)
     };
-    if let Some(cores) = told.cores {
-        let cores = nearest(cores, &offered.cores);
-        trial.put(EditField::Cores, |edit| edit.cores = Some(cores));
+    if let Some(cores) = parts.cores {
+        let cores = nearest(cores, &limits.cores);
+        trial.put(EditField::Cores, |edit| edit.parts.cores = Some(cores));
     }
-    if let Some(memory) = told.memory.filter(|_| engine == EngineId::ALIASMODE) {
-        let memory = nearest(memory, &offered.memory);
-        trial.put(EditField::Memory, |edit| edit.memory = Some(memory));
+    if let Some(memory) = parts.memory.filter(|_| is_chrome) {
+        let memory = nearest(memory, &limits.memory);
+        trial.put(EditField::Memory, |edit| edit.parts.memory = Some(memory));
     }
-    if let (Some(width), Some(height)) = (told.width, told.height) {
-        let screen = ScreenSize { width, height };
-        trial.put(EditField::Screen, |edit| edit.screen = Some(screen));
+    if let Some(screen) = parts.screen {
+        trial.put(EditField::Screen, |edit| edit.parts.screen = Some(screen));
     }
-    if let Some(density) = told.density {
-        trial.put(EditField::Density, |edit| edit.density = Some(density));
-    }
-    if let Some(battery) = told.battery {
-        trial.put(EditField::Battery, |edit| edit.battery = Some(battery));
-    }
-    if let Some(cameras) = told.cameras {
-        trial.put(EditField::Cameras, |edit| edit.cameras = Some(cameras));
-    }
-    if let Some(count) = told.microphones {
-        trial.put(EditField::Microphones, |edit| {
-            edit.microphones = Some(count);
+    if let Some(density) = parts.density {
+        trial.put(EditField::Density, |edit| {
+            edit.parts.density = Some(density);
         });
     }
-    if let Some(noise) = told.noise.filter(|_| engine == EngineId::ALIASMODE) {
-        trial.edit.noise = Some(noise);
+    if let Some(battery) = parts.battery {
+        trial.put(EditField::Battery, |edit| {
+            edit.parts.battery = Some(battery);
+        });
     }
-    fit_place(&mut trial, told.language, told.region, told.time_zone);
-    let point = told.latitude.zip(told.longitude);
-    let point = point
-        .map(|(latitude, longitude)| Geolocation::At(Point::from_degrees(latitude, longitude)));
-    if let Some(answer) = told.geolocation.or(point) {
+    if let Some(cameras) = parts.cameras {
+        trial.put(EditField::Cameras, |edit| {
+            edit.parts.cameras = Some(cameras);
+        });
+    }
+    if let Some(count) = parts.microphones {
+        trial.put(EditField::Microphones, |edit| {
+            edit.parts.microphones = Some(count);
+        });
+    }
+    trial.edit.parts.noise = parts.noise.filter(|_| is_chrome);
+    if let Some(language) = wish.language {
+        trial.put(EditField::Language, |edit| edit.language = Some(language));
+    }
+    if let Some(zone) = wish.time_zone {
+        trial.put(EditField::TimeZone, |edit| edit.time_zone = Some(zone));
+    }
+    if let Some(answer) = wish.geolocation {
         trial.put(EditField::Geolocation, |edit| {
             edit.geolocation = Some(answer);
         });
     }
-    if let Some(webrtc) = told.webrtc {
+    if let Some(webrtc) = wish.webrtc {
         trial.put(EditField::WebRtc, |edit| edit.webrtc = Some(webrtc));
     }
     (trial.edit, trial.left_out)
 }
 
-fn fit_place(
-    trial: &mut Trial<'_>,
-    language: Option<String>,
-    region: Option<String>,
-    time_zone: Option<String>,
-) {
-    if let Some(language) = language {
-        let whole = match region {
-            Some(region) if !language.contains('-') => format!("{language}-{region}"),
-            _ => language,
-        };
-        trial.put(EditField::Language, |edit| edit.language = Some(whole));
-    }
-    if let Some(zone) = time_zone {
-        trial.put(EditField::TimeZone, |edit| edit.time_zone = Some(zone));
-    }
-}
-
 impl Told {
-    fn is_empty(&self) -> bool {
-        self.kind.is_none()
-            && self.agent.is_none()
-            && self.gpu_renderer.is_none()
-            && self.cores.is_none()
-            && self.width.is_none()
-            && self.time_zone.is_none()
-            && self.language.is_none()
-    }
-
-    fn hear_all(&mut self, value: &Value) {
-        let own = value.get("identity").unwrap_or(value);
-        if let Ok(identity) = serde_json::from_value::<Identity>(own.clone()) {
-            self.hear_our_own(identity);
-        } else {
-            self.hear("", value);
-        }
-    }
-
-    /// Everything but the seed: with that the two profiles would be twins.
-    fn hear_our_own(&mut self, identity: Identity) {
-        self.kind = Some(identity.kind());
-        self.noise = Some(identity.noise);
-        self.agent = identity.user_agent;
-        self.webrtc = Some(identity.webrtc);
-        if let Some(screen) = identity.screen {
-            (self.width, self.height) = (Some(screen.width), Some(screen.height));
-        }
-        match identity.machine {
-            Machine::Camoucat { cores, .. } => self.cores = Some(cores),
-            Machine::AliasMode { cores, memory, .. } => (self.cores, self.memory) = (cores, memory),
-        }
-        if let Some(device) = identity.device {
-            self.system = Some(identity.os.version);
-            self.model = Some(device.model).filter(|model| !model.is_empty());
-            self.gpu_vendor = Some(device.gpu.vendor);
-            self.gpu_renderer = Some(device.gpu.renderer);
-            self.density = Some(device.density);
-            self.battery = Some(device.battery.unwrap_or(0));
-            self.cameras = Some(device.cameras);
-            self.microphones = Some(device.microphones);
-        }
-        // Where it goes online from belongs to its proxy, unless the person has chosen it.
-        if let Some(geo) = identity.geo {
-            self.geolocation = Some(geo.geolocation);
-            if identity.has_own_place {
-                self.language = geo.languages.into_iter().next();
-                self.time_zone = Some(geo.time_zone);
-            }
+    fn wish(self) -> IdentityEdit {
+        let vendor = self.gpu_vendor.unwrap_or_default();
+        let point = self.latitude.zip(self.longitude);
+        let point = point
+            .map(|(latitude, longitude)| Geolocation::At(Point::from_degrees(latitude, longitude)));
+        let parts = DeviceParts {
+            model: self.model,
+            gpu: self.gpu_renderer.map(|renderer| Gpu { vendor, renderer }),
+            cores: self.cores,
+            memory: self.memory,
+            screen: self
+                .width
+                .zip(self.height)
+                .map(|(width, height)| ScreenSize { width, height }),
+            density: self.density,
+            battery: self.battery,
+            cameras: self.cameras,
+            microphones: self.microphones,
+            user_agent: self.agent,
+            ..DeviceParts::default()
+        };
+        IdentityEdit {
+            language: self.language.map(|language| match self.region {
+                Some(region) if !language.contains('-') => format!("{language}-{region}"),
+                _ => language,
+            }),
+            time_zone: self.time_zone,
+            geolocation: point,
+            ..parts.into()
         }
     }
 
@@ -399,7 +419,7 @@ impl Told {
 mod tests {
     use std::collections::BTreeSet;
 
-    use hp_domain::identity::{IdentitySeed, Monitor, Os, OsFamily, WebRtc};
+    use hp_domain::identity::{IdentitySeed, Machine, Monitor, Os, OsFamily, WebRtc};
     use serde_json::json;
 
     use super::*;
@@ -452,7 +472,7 @@ mod tests {
         let phone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15";
         let own = profile(&EngineId::ALIASMODE, DeviceKind::This, 1);
         let (edit, _) = read(phone, &own, &computer()).unwrap();
-        assert_eq!(edit.device, Some(DeviceKind::Iphone));
+        assert_eq!(edit.parts.device, Some(DeviceKind::Iphone));
         let fox = profile(&EngineId::CAMOUCAT, DeviceKind::This, 1);
         assert_eq!(
             read(phone, &fox, &computer()).unwrap_err(),

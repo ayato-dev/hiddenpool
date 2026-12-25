@@ -34,7 +34,7 @@ use super::opening::{self, Press};
 use super::rows::{Names, Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::view;
-use super::{entries, fingerprint, gate, password, send};
+use super::{entries, fingerprint, gate, password, presets, send};
 use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
 use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
@@ -70,6 +70,8 @@ pub enum Work {
     Pin(bool),
     CopyId,
     NewFingerprint,
+    /// The device of a preset.
+    Preset,
     GiveProxy,
     Extensions,
     Password(password::Work),
@@ -228,6 +230,17 @@ impl ProfilesScreen {
             .id;
         self.show_details(id, Door::Fingerprint, window, cx);
         Some(id)
+    }
+
+    /// The window for a new profile, to do something in it for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_create(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Create> {
+        self.show_create(window, cx);
+        self.create.clone()
     }
 
     /// Nothing is here yet, so there is nothing to look for either.
@@ -452,7 +465,8 @@ impl ProfilesScreen {
                 let text = i18n::text("profiles.id_copied", cx);
                 toast::show(ToastKind::Info, text, None, window, cx);
             }
-            Work::NewFingerprint => fingerprint::renew(ids, window, cx),
+            Work::NewFingerprint => fingerprint::renew(&ids, window, cx),
+            Work::Preset => presets::choose_for(ids, window, cx),
             Work::GiveProxy => self.give_proxy(ids, window, cx),
             Work::Extensions => extensions::for_profiles(ids, window, cx),
             Work::Password(work) => password::run(work, ids, window, cx),

@@ -18,6 +18,7 @@ pub use repo::agents::{AgentsRepo, KeyMark};
 pub use repo::extensions::{ExtensionsRepo, Stored, Version};
 pub use repo::identities::IdentitiesRepo;
 pub use repo::labels::{GroupsRepo, StagesRepo};
+pub use repo::presets::PresetsRepo;
 pub use repo::profiles::ProfilesRepo;
 pub use repo::routes::{NewRoute, RouteEdit, RoutesRepo};
 pub use repo::seals::{PackedSeal, SealRow, SealsRepo, Unlocked, Written};

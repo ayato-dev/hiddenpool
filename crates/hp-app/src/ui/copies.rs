@@ -42,6 +42,7 @@ fn show(copies: &[Copy], window: &mut Window, cx: &mut App) {
             value: copy.name.clone(),
             label: name(copy, cx),
             sign: Some(Sign::Icon(Icon::Undo)),
+            note: None,
         })
         .collect();
     let shown = offers.clone();
@@ -54,7 +55,7 @@ fn show(copies: &[Copy], window: &mut Window, cx: &mut App) {
         });
     };
     let placeholder = i18n::text("copies.which", cx);
-    choose::open(placeholder, offers, None, ask, window, cx);
+    choose::open(placeholder, offers, ask, window, cx);
 }
 
 /// A few copies for a picture.

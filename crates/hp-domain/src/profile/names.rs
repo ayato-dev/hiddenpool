@@ -61,6 +61,8 @@ names! {
     GroupName, up to 100;
     /// Unique among the stages without regard to case.
     StageName, up to 40;
+    /// Unique among the presets without regard to case.
+    PresetName, up to 100;
     /// Unique among the proxies without regard to case.
     RouteName, up to 100;
     /// Unique among the agents without regard to case.

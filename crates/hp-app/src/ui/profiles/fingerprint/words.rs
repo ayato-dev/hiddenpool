@@ -105,30 +105,31 @@ pub fn noise(noise: bool, cx: &App) -> SharedString {
 
 /// The names of the changes and what they change to, in the order of the page.
 pub fn changes(edit: &IdentityEdit, cx: &App) -> Vec<(SharedString, SharedString)> {
+    let parts = &edit.parts;
     let mut lines = Vec::new();
     let mut say = |key: &str, value: Option<SharedString>| {
         lines.extend(value.map(|value| (text(key, cx), value)));
     };
-    say("device", edit.device.map(|kind| device::name(kind, cx)));
-    say("model", edit.model.clone().map(Into::into));
-    say("system", edit.system.clone().map(Into::into));
-    say("agent", edit.user_agent.clone().map(Into::into));
-    let gpu = edit.gpu.as_ref().map(|gpu| gpu.name().to_owned().into());
+    say("device", parts.device.map(|kind| device::name(kind, cx)));
+    say("model", parts.model.clone().map(Into::into));
+    say("system", parts.system.clone().map(Into::into));
+    say("agent", parts.user_agent.clone().map(Into::into));
+    let gpu = parts.gpu.as_ref().map(|gpu| gpu.name().to_owned().into());
     say("gpu", gpu);
-    say("cpu", edit.cores.map(|count| cores(count, cx)));
-    say("memory", edit.memory.map(|count| gigabytes(count, cx)));
-    say("screen", edit.screen.map(size));
-    say("density", edit.density.map(|value| density(value, cx)));
-    let charge = edit.battery.map(|charge| (charge != 0).then_some(charge));
+    say("cpu", parts.cores.map(|count| cores(count, cx)));
+    say("memory", parts.memory.map(|count| gigabytes(count, cx)));
+    say("screen", parts.screen.map(size));
+    say("density", parts.density.map(|value| density(value, cx)));
+    let charge = parts.battery.map(|charge| (charge != 0).then_some(charge));
     say("battery", charge.map(|charge| battery(charge, cx)));
-    say("cameras", edit.cameras.map(|cameras| count(cameras, cx)));
-    say("microphones", edit.microphones.map(|some| count(some, cx)));
+    say("cameras", parts.cameras.map(|cameras| count(cameras, cx)));
+    say("microphones", parts.microphones.map(|some| count(some, cx)));
     let tag = edit.language.as_deref();
     say("languages", tag.map(|tag| language(tag, cx)));
     say("time_zone", edit.time_zone.as_deref().map(time_zone));
     let answer = edit.geolocation;
     say("geolocation", answer.map(|answer| geolocation(answer, cx)));
-    say("noise", edit.noise.map(|own| noise(own, cx)));
+    say("noise", parts.noise.map(|own| noise(own, cx)));
     say("webrtc", edit.webrtc.map(|mode| webrtc(mode, cx)));
     lines
 }

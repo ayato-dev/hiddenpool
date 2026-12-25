@@ -1,15 +1,17 @@
-//! Profiles, groups, stages and tags as the core has them. Lives as long as the program.
+//! Profiles, groups, stages, tags and presets as the core has them. Lives as long as the program.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::{App, Context, EventEmitter};
+use hp_domain::command::fingerprints::PresetList;
 use hp_domain::command::profiles::{GroupList, ProfileList, StageList, TagList, TagUse};
 use hp_domain::command::sessions::SessionList;
 use hp_domain::error::CommandError;
-use hp_domain::profile::{Group, ProfileCard, Stage};
+use hp_domain::identity::Preset;
+use hp_domain::profile::{EngineId, Group, ProfileCard, Stage};
 use hp_domain::session::{Cut, Hold, NetworkState, Session, SessionState};
-use hp_domain::{GroupId, ProfileId, RouteId, StageId};
+use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
 use crate::ui::core_link::{CoreLink, Turns};
 use crate::ui::sounds::{self, Sound};
@@ -22,6 +24,8 @@ pub struct Lists {
     pub groups: Arc<Vec<Group>>,
     pub stages: Arc<Vec<Stage>>,
     pub tags: Vec<TagUse>,
+    /// Devices the person has put aside.
+    pub presets: Arc<Vec<Preset>>,
     /// Profiles that are not simply closed.
     pub sessions: Arc<HashMap<ProfileId, SessionState>>,
     pub networks: Arc<HashMap<ProfileId, NetworkState>>,
@@ -40,6 +44,17 @@ impl Lists {
 
     pub fn stage(&self, id: StageId) -> Option<&Stage> {
         self.stages.iter().find(|stage| stage.id == id)
+    }
+
+    pub fn preset(&self, id: PresetId) -> Option<&Preset> {
+        self.presets.iter().find(|preset| preset.id == id)
+    }
+
+    /// The presets for this browser.
+    pub fn presets_for(&self, engine: &EngineId) -> impl Iterator<Item = &Preset> {
+        self.presets
+            .iter()
+            .filter(move |preset| preset.engine == *engine)
     }
 
     /// What the profile is doing; nothing when it is simply closed.
@@ -170,6 +185,45 @@ impl ProfilesStore {
     ) {
         let first = self.lists.profiles.iter().map(|card| card.id).take(1);
         self.lists.sessions = Arc::new(first.zip([SessionState::Failed(problem)]).collect());
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Three devices put aside, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_presets(&mut self, cx: &mut Context<Self>) {
+        use hp_domain::identity::{DeviceKind, DeviceParts, Gpu};
+        use hp_domain::profile::PresetName;
+
+        let preset = |(name, device, card, cores, memory): (&str, _, &str, _, _)| {
+            Some(Preset {
+                id: PresetId::new(),
+                name: PresetName::new(name).ok()?,
+                engine: EngineId::ALIASMODE,
+                parts: DeviceParts {
+                    device: Some(device),
+                    gpu: Some(Gpu {
+                        vendor: String::new(),
+                        renderer: card.to_owned(),
+                    }),
+                    cores: Some(cores),
+                    memory: Some(memory),
+                    ..DeviceParts::default()
+                },
+            })
+        };
+        let presets = [
+            (
+                "Shop",
+                DeviceKind::Windows,
+                "NVIDIA GeForce RTX 4060",
+                12,
+                16,
+            ),
+            ("Ads", DeviceKind::Mac, "Apple M3", 8, 16),
+            ("Phone", DeviceKind::Android, "Adreno (TM) 740", 8, 8),
+        ];
+        self.lists.presets = Arc::new(presets.into_iter().filter_map(preset).collect());
         cx.emit(Changed);
         cx.notify();
     }
@@ -390,11 +444,12 @@ async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
             in_trash,
         })
     };
-    // All six run at once; only the waiting is one after another.
+    // All of them run at once; only the waiting is one after another.
     let (profiles, bin) = (list(false), list(true));
     let groups = core.call(GroupList {});
     let stages = core.call(StageList {});
     let tags = core.call(TagList {});
+    let presets = core.call(PresetList {});
     let sessions = core.call(SessionList {});
     let Doing {
         sessions,
@@ -409,6 +464,7 @@ async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
         groups: Arc::new(groups.await?),
         stages: Arc::new(stages.await?),
         tags: tags.await?,
+        presets: Arc::new(presets.await?),
         sessions,
         networks,
         holds,

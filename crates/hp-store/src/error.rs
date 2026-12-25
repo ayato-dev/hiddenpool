@@ -73,6 +73,8 @@ pub enum StoreError {
     KindIsFinal,
     #[error("this fingerprint is not in the history any more")]
     HistoryGone,
+    #[error("there is no such preset any more")]
+    PresetGone,
     #[error("route {0} does not exist")]
     RouteNotFound(RouteId),
     #[error("there is no subscription {0}")]
@@ -138,6 +140,7 @@ impl HasErrorCode for StoreError {
             | Self::RouteIsBuiltIn
             | Self::BadChain
             | Self::HistoryGone
+            | Self::PresetGone
             | Self::CopyGone => ErrorCode::ValidationError,
             Self::ProfileNotFound(_) => ErrorCode::ProfileNotFound,
             Self::ProfileInTrash(_) => ErrorCode::ProfileInTrash,
@@ -164,6 +167,7 @@ impl HasErrorCode for StoreError {
             Self::TooManyTags => Some("too_many_tags"),
             Self::KindIsFinal => Some("kind_is_final"),
             Self::HistoryGone => Some("history_gone"),
+            Self::PresetGone => Some("preset_gone"),
             Self::BadChain => Some("bad_chain"),
             _ => None,
         }

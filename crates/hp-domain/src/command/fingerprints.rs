@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use super::profiles::Changed;
 use super::{Ack, CommandMeta, Request};
-use crate::id::{HistoryId, ProfileId};
+use crate::id::{HistoryId, PresetId, ProfileId};
 use crate::identity::{
-    Choices, DeviceKind, EditField, Identity, IdentityEdit, Model, ReplacedIdentity, SelfCheck,
+    Choices, DeviceKind, DeviceParts, EditField, Identity, IdentityEdit, Model, Preset,
+    ReplacedIdentity, SelfCheck,
 };
-use crate::profile::EngineId;
+use crate::profile::{EngineId, PresetName};
 use crate::session::LaunchProblem;
 
 /// The fingerprint of a profile: what computer sites see, its history and the last check.
@@ -52,7 +53,8 @@ request!(
 );
 
 /// The ready devices a new profile can pass for on this computer: whole laptops, desktops, Macs and
-/// phones, everything in which fits together. Pass a `code` as `model` to `profile_create`.
+/// phones, everything in which fits together. Pass the `device` and a `code` as `model` to
+/// `profile_create`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceModels {
     /// `aliasmode` or `camoucat`.
@@ -75,6 +77,116 @@ request!(
     "device_models",
     CommandMeta::immediate(true),
     DeviceModelsOutput
+);
+
+/// Puts a device together out of its parts and changes nothing. Takes one step at a time: begin with
+/// the `device`, and then change what `choices` offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceBuild {
+    /// `aliasmode` or `camoucat`.
+    pub engine: EngineId,
+    /// The `parts` of the last answer.
+    #[serde(default)]
+    pub so_far: DeviceParts,
+    /// The next step. Whatever does not go with it any more gives way to the nearest that does.
+    #[serde(flatten)]
+    pub change: DeviceParts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceBuildOutput {
+    /// The whole device: for the next step, for `profile_create` and for `preset_create`.
+    pub parts: DeviceParts,
+    /// The same as a fingerprint. Every profile gets a seed of its own instead of this one.
+    pub identity: Identity,
+    /// What each part may be changed to.
+    pub choices: Choices,
+}
+
+request!(
+    DeviceBuild,
+    "device_build",
+    CommandMeta::immediate(true),
+    DeviceBuildOutput
+);
+
+/// The devices the person has put aside. Pass an `id` as `preset_id` to `profile_create` or to
+/// `preset_apply`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PresetList {}
+
+request!(
+    PresetList,
+    "preset_list",
+    CommandMeta::immediate(true),
+    Vec<Preset>
+);
+
+/// Puts a device aside under a name: that of a profile, or one described here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PresetCreate {
+    pub name: PresetName,
+    /// The profile whose device it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<ProfileId>,
+    /// Without a profile: the browser the device is for, `aliasmode` or `camoucat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<EngineId>,
+    /// Without a profile: the device, as `device_build` answers. With one: what is different.
+    #[serde(flatten)]
+    pub parts: DeviceParts,
+}
+
+request!(
+    PresetCreate,
+    "preset_create",
+    CommandMeta::immediate(false),
+    Preset
+);
+
+/// Gives a preset another name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PresetRename {
+    pub preset_id: PresetId,
+    pub name: PresetName,
+}
+
+request!(
+    PresetRename,
+    "preset_rename",
+    CommandMeta::immediate(false),
+    Preset
+);
+
+/// Removes a preset. The profiles that have its device keep it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PresetDelete {
+    pub preset_id: PresetId,
+}
+
+request!(
+    PresetDelete,
+    "preset_delete",
+    CommandMeta {
+        dangerous: true,
+        ..CommandMeta::immediate(false)
+    },
+    Ack
+);
+
+/// Gives closed profiles the device of a preset, as far as this computer can show it. They have to
+/// have the browser of the preset. The fingerprints before go to the history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PresetApply {
+    pub preset_id: PresetId,
+    pub profile_ids: Vec<ProfileId>,
+}
+
+request!(
+    PresetApply,
+    "preset_apply",
+    CommandMeta::immediate(false),
+    Changed
 );
 
 /// Gives closed profiles new fingerprints, so that sites see new computers. The old ones stay in

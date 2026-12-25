@@ -272,23 +272,18 @@ impl IdentitiesRepo {
             .await
     }
 
-    /// Gives every one of the profiles its new identity, or none of them.
-    pub async fn regenerate(
+    /// Gives every one of the profiles its new identity, or none of them. The present ones go to
+    /// the history.
+    pub async fn replace_all(
         &self,
         identities: Vec<(ProfileId, Identity)>,
+        reason: ReplaceReason,
     ) -> Result<usize, StoreError> {
         let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
                 for (profile, identity) in &identities {
-                    replace(
-                        conn,
-                        &keys,
-                        *profile,
-                        identity,
-                        ReplaceReason::Regenerate,
-                        now,
-                    )?;
+                    replace(conn, &keys, *profile, identity, reason, now)?;
                 }
                 let changes = changed(identities.iter().map(|(profile, _)| *profile));
                 Ok((identities.len(), changes))

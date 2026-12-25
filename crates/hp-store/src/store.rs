@@ -16,6 +16,7 @@ use crate::repo::agents::AgentsRepo;
 use crate::repo::extensions::ExtensionsRepo;
 use crate::repo::identities::IdentitiesRepo;
 use crate::repo::labels::{GroupsRepo, StagesRepo};
+use crate::repo::presets::PresetsRepo;
 use crate::repo::profiles::ProfilesRepo;
 use crate::repo::routes::RoutesRepo;
 use crate::repo::seals::{Keyring, SealsRepo};
@@ -111,6 +112,11 @@ impl Store {
     #[must_use]
     pub fn identities(&self) -> IdentitiesRepo {
         IdentitiesRepo::new(self.clone())
+    }
+
+    #[must_use]
+    pub fn presets(&self) -> PresetsRepo {
+        PresetsRepo::new(self.clone())
     }
 
     #[must_use]

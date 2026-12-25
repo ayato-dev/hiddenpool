@@ -15,6 +15,6 @@ pub use launch::{
     LAUNCH_SCHEMA, LaunchMode, LaunchOptions, MAX_START_PAGES, StartPage, StartPageProblem,
     Startup, WindowSize,
 };
-pub use names::{AgentName, GroupName, Note, ProfileName, RouteName, StageName, Tag};
+pub use names::{AgentName, GroupName, Note, PresetName, ProfileName, RouteName, StageName, Tag};
 pub use numbering::numbered_names;
 pub use picture::{Picture, Shape};

@@ -311,6 +311,16 @@ impl ProfileMenu<'_> {
         entries
     }
 
+    /// Whether there is a preset that fits all of the profiles.
+    fn has_presets(&self) -> bool {
+        let Some((first, others)) = self.cards.split_first() else {
+            return false;
+        };
+        let is_common = others.iter().all(|card| card.engine == first.engine);
+        let mut presets = lists(self.cx).presets_for(&first.engine);
+        is_common && presets.next().is_some()
+    }
+
     /// What is seldom needed: a list of its own behind "More".
     fn rare(&self) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
@@ -329,12 +339,13 @@ impl ProfileMenu<'_> {
             copy = copy.label(label).keys(None);
             entries.push(copy);
         }
+        let label = "profiles.fingerprint.new";
+        entries.push(self.work(label, Icon::Refresh, Work::NewFingerprint));
+        if self.has_presets() {
+            let label = "profiles.fingerprint.preset.apply";
+            entries.push(self.work(label, Icon::Bookmark, Work::Preset));
+        }
         entries.extend([
-            self.work(
-                "profiles.fingerprint.new",
-                Icon::Refresh,
-                Work::NewFingerprint,
-            ),
             self.work("profiles.copy_id", Icon::Id, Work::CopyId),
             MenuEntry::separator(),
         ]);

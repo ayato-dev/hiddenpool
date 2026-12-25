@@ -84,7 +84,7 @@ fn names_are_unique_and_match_the_request_constants() {
         "password": "a", "old": "a", "new": "b", "source": "a", "extension_id": id, "extension_ids": [id], "set_id": id,
         "agent_id": id, "ask_id": id, "is_allowed": true, "remember": "no", "limit": 1,
         "tab_id": "t1", "direction": "back", "keys": "Enter", "options": [], "accept": true,
-        "script": "", "reason": "a", "is_taken": true,
+        "script": "", "reason": "a", "is_taken": true, "preset_id": id,
         "path": "C:/a",
     });
     for n in CommandName::ALL {

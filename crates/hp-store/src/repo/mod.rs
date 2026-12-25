@@ -4,6 +4,7 @@ pub mod agents;
 pub mod extensions;
 pub mod identities;
 pub mod labels;
+pub mod presets;
 pub mod profiles;
 pub mod routes;
 pub mod seals;

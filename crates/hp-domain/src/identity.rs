@@ -5,6 +5,7 @@
 //! and the sound of this computer never pass through here.
 
 mod device;
+mod parts;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -19,6 +20,7 @@ use crate::route::Point;
 pub use device::{
     AgentProblem, Device, DeviceKind, Gpu, Model, PhoneView, device_of_agent, user_agent,
 };
+pub use parts::{DeviceParts, Preset};
 
 /// The version of the JSON of [`Identity`].
 pub const IDENTITY_SCHEMA: u32 = 1;
@@ -251,14 +253,8 @@ impl Identity {
 /// Changes to an identity by hand; a missing one stays as it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IdentityEdit {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub screen: Option<ScreenSize>,
-    /// 0: as the browser decides.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cores: Option<u16>,
-    /// 0: as the browser decides.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory: Option<u16>,
+    #[serde(flatten)]
+    pub parts: DeviceParts,
     /// The main language: `de-DE`. The rest of the list follows from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -271,33 +267,15 @@ pub struct IdentityEdit {
     pub geolocation: Option<Geolocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webrtc: Option<WebRtc>,
-    /// Another device. The other changes are made to it then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device: Option<DeviceKind>,
-    /// Of a phone. Its screen, graphics card, processor and memory come with it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// The version of the system.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
-    /// Not of this computer: it shows its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gpu: Option<Gpu>,
-    /// In ten-thousandths: 12500 is 125 %.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub density: Option<u16>,
-    /// The charge in percent; 0: it has no battery.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub battery: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cameras: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub microphones: Option<u8>,
-    /// Empty: what such a browser says by itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub user_agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub noise: Option<bool>,
+}
+
+impl From<DeviceParts> for IdentityEdit {
+    fn from(parts: DeviceParts) -> Self {
+        Self {
+            parts,
+            ..Self::default()
+        }
+    }
 }
 
 /// The parts of an [`IdentityEdit`].
@@ -322,14 +300,18 @@ pub enum EditField {
     WebRtc,
 }
 
-/// What an identity may be changed to on this computer. What is empty cannot be chosen.
+/// What an identity may be changed to on this computer: values that go with the others it has. What
+/// is empty cannot be chosen.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Choices {
     pub devices: Vec<DeviceKind>,
     pub models: Vec<Model>,
     pub systems: Vec<String>,
+    /// Those sold with the present processor.
     pub gpus: Vec<Gpu>,
+    /// Those sold with others: the processor changes together with the card.
+    pub other_gpus: Vec<Gpu>,
     pub densities: Vec<u16>,
     pub screens: Vec<ScreenSize>,
     pub cores: Vec<u16>,
@@ -375,6 +357,8 @@ pub enum EditProblem {
     AgentDevice,
     #[error("this browser draws differently at every start by itself")]
     Noise,
+    #[error("the preset is for another browser")]
+    Browser,
 }
 
 /// Why no fingerprint could be read out of a text.

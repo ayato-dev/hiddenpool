@@ -1,6 +1,6 @@
 //! The window that creates profiles (07 §3.10): the browser, the name and the proxy in sight,
-//! the rest behind one button. It lives as long as the page, so what was typed is still there
-//! when the window opens again.
+//! the rest behind one button, and a page of its own to put a device together. It lives as long as
+//! the page of the profiles, so what was typed is still there when the window opens again.
 
 use std::rc::Rc;
 
@@ -9,11 +9,11 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Window, div, px,
 };
-use hp_domain::command::fingerprints::{DeviceModels, DeviceModelsOutput};
+use hp_domain::command::fingerprints::{DeviceModels, ModelsOfDevice};
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
 use hp_domain::command::seals::ProfileSeal;
 use hp_domain::extension::Chosen;
-use hp_domain::identity::DeviceKind;
+use hp_domain::identity::{DeviceKind, DeviceParts, Model, Preset};
 use hp_domain::profile::{
     EngineId, LaunchMode, LaunchOptions, Note, Picture as ChosenPicture, ProfileCard, ProfileKind,
     ProfileName, Tag, numbered_names,
@@ -25,20 +25,27 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::fold::Fold;
 use hp_ui::components::form::{FieldButton, FormRow, TextField};
+use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::MenuButton;
-use hp_ui::{LogoPicture, Picture, Portrait, TextRole, TextStyled as _, metrics, motion, tokens};
+use hp_ui::{
+    Icon, LogoPicture, Picture, Portrait, TextRole, TextStyled as _, metrics, motion, tokens,
+};
 
+use super::build::{Build, Built};
 use super::details::{chosen, parse_tags};
 use super::entries::is;
+use super::models::{self, Pick};
 use super::store::ProfilesStore;
 use super::{
-    device, engine_logo, engine_name, entries, explain_text, figure, label_color, password, picture,
+    device, engine_logo, engine_name, entries, explain_text, figure, label_color, password,
+    picture, presets,
 };
-use crate::ui::choose::{self, Offer};
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, card, engines, i18n, window};
 
+/// The key of the name of the page where a device is put together.
+const BUILD: &str = "profiles.fingerprint.build";
 const ENGINES: [EngineId; 2] = [EngineId::ALIASMODE, EngineId::CAMOUCAT];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +61,20 @@ enum Wanted {
     /// The first of the list, whatever it is when the profile is created.
     First,
     Chosen(Option<StageId>),
+}
+
+/// What the new profile passes for.
+#[derive(Debug, Clone)]
+enum Device {
+    Listed(Pick),
+    /// Put together by the person.
+    Own(Box<DeviceParts>),
+}
+
+/// The page where a device is put together, over the usual one.
+struct BuildPage {
+    build: Entity<Build>,
+    _done: Subscription,
 }
 
 /// The first of the profiles that were created.
@@ -72,11 +93,12 @@ pub struct Create {
     engine: EngineId,
     /// The browser the window has suggested; the person's own choice is never replaced.
     suggested_engine: EngineId,
-    device: DeviceKind,
-    /// The code of a ready device; `None`: one is drawn.
-    model: Option<String>,
+    /// The kind of the `device`.
+    kind_of_device: DeviceKind,
+    device: Device,
+    build: Option<BuildPage>,
     /// The ready devices for the browser.
-    models: DeviceModelsOutput,
+    models: Vec<ModelsOfDevice>,
     /// Every start shows another device.
     is_fresh: bool,
     picture: Option<ChosenPicture>,
@@ -126,9 +148,10 @@ impl Create {
             stage: Wanted::First,
             engine: EngineId::ALIASMODE,
             suggested_engine: EngineId::ALIASMODE,
-            device: DeviceKind::This,
-            model: None,
-            models: DeviceModelsOutput::default(),
+            kind_of_device: DeviceKind::This,
+            device: Device::Listed(Pick::Any),
+            build: None,
+            models: Vec::new(),
             is_fresh: false,
             picture: None,
             kind: ProfileKind::Persistent,
@@ -157,7 +180,7 @@ impl Create {
             let _ = this.update(cx, |this, cx| {
                 // The person may have changed their mind about the browser meanwhile.
                 if this.engine == engine {
-                    this.models = models;
+                    this.models = models.devices;
                     cx.notify();
                 }
             });
@@ -170,6 +193,7 @@ impl Create {
         if group.is_some() {
             self.group = group;
         }
+        self.build = None;
         self.suggest_engine(cx);
         let typed = self.name.read(cx).value();
         if typed.trim().is_empty() || *typed == *self.suggested {
@@ -196,9 +220,9 @@ impl Create {
     }
 
     fn choose_engine(&mut self, engine: EngineId, cx: &mut Context<Self>) {
-        self.device = self.device.nearest(&engine);
+        self.kind_of_device = self.kind_of_device.nearest(&engine);
         self.engine = engine;
-        self.model = None;
+        self.device = Device::Listed(Pick::Any);
         self.read_models(cx);
         cx.notify();
     }
@@ -245,8 +269,8 @@ impl Create {
             count,
             engine: self.engine.clone(),
             engine_version: None,
-            device: self.device,
-            model: self.model.clone(),
+            preset_id: self.preset(cx).map(|preset| preset.id),
+            parts: self.parts(),
             group_id: self.group.filter(|id| lists.group(*id).is_some()),
             stage_id: match self.stage {
                 Wanted::Chosen(Some(id)) if lists.stage(id).is_some() => Some(Some(id)),
@@ -451,13 +475,14 @@ impl Create {
         let this = cx.entity();
         let choose = move |kind, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
-                this.device = kind;
-                this.model = None;
+                this.kind_of_device = kind;
+                this.device = Device::Listed(Pick::Any);
                 cx.notify();
             });
         };
-        let tiles = device::tiles("new-device", &self.engine, self.device, choose, cx);
-        let about = card::words(device::about(self.device, cx), cx);
+        let kind = self.kind_of_device;
+        let tiles = device::tiles("new-device", &self.engine, kind, choose, cx);
+        let about = card::words(device::about(kind, cx), cx);
         div()
             .flex()
             .flex_none()
@@ -467,50 +492,147 @@ impl Create {
             .child(div().flex().child(tiles))
             .child(about.text_role(TextRole::Small))
             .children(self.model_field(cx))
+            .child(self.build_field(cx))
     }
 
     /// Which laptop, desktop, Mac or phone it is, or whichever comes.
     fn model_field(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let known = self.models.devices.iter();
-        let known = known.clone().find(|of| of.device == self.device)?;
-        let any = i18n::text("profiles.any_model", cx);
-        let chosen = self.model.as_ref().and_then(|code| {
-            let model = known.models.iter().find(|model| model.code == *code)?;
-            Some(SharedString::from(model.name.clone()))
-        });
+        let known = self.known_models();
+        if !models::has_some(known, &self.engine, cx) {
+            return None;
+        }
+        let shown = match &self.device {
+            Device::Listed(pick) => models::name(pick, known, cx),
+            Device::Own(_) => Some(i18n::text(BUILD, cx)),
+        };
+        let shown = shown.unwrap_or_else(|| i18n::text("profiles.any_model", cx));
+        let this = cx.entity();
+        let press = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.choose_model(window, cx));
+        };
         let name = i18n::text("profiles.fingerprint.model", cx);
-        let offers = known.models.iter().map(|model| Offer {
-            value: model.code.clone(),
-            label: model.name.clone().into(),
-            sign: None,
+        Some(FormRow::new(name).child(FieldButton::new("new-model", shown, press)))
+    }
+
+    fn known_models(&self) -> &[Model] {
+        let mut kinds = self.models.iter();
+        let known = kinds.find(|of| of.device == self.kind_of_device);
+        known.map_or(&[], |of| &of.models)
+    }
+
+    pub fn choose_model(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        let pick = move |pick, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.pick(pick, cx));
+        };
+        let current = match &self.device {
+            Device::Listed(pick) => Some(pick),
+            Device::Own(_) => None,
+        };
+        let known = self.known_models();
+        models::open(known, &self.engine, current, true, pick, window, cx);
+    }
+
+    /// As if its tile had been pressed, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_device(&mut self, kind: DeviceKind, cx: &mut Context<Self>) {
+        self.kind_of_device = kind;
+        cx.notify();
+    }
+
+    fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        self.device = Device::Listed(pick);
+        let of_preset = self.preset(cx).and_then(|preset| preset.parts.device);
+        self.kind_of_device = of_preset.unwrap_or(self.kind_of_device);
+        cx.notify();
+    }
+
+    /// The chosen preset, if nobody has deleted it since.
+    fn preset<'a>(&self, cx: &'a App) -> Option<&'a Preset> {
+        match self.device {
+            Device::Listed(Pick::Preset(id)) => entries::lists(cx).preset(id),
+            _ => None,
+        }
+    }
+
+    /// What is known of the device without a preset.
+    fn parts(&self) -> DeviceParts {
+        let of_kind = DeviceParts {
+            device: Some(self.kind_of_device),
+            ..DeviceParts::default()
+        };
+        match &self.device {
+            Device::Own(parts) => (**parts).clone(),
+            Device::Listed(Pick::Model(code)) => DeviceParts {
+                model: Some(code.clone()),
+                ..of_kind
+            },
+            Device::Listed(Pick::Any | Pick::Preset(_)) => of_kind,
+        }
+    }
+
+    /// The way to a device of one's own, and what is in it.
+    fn build_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let label = match self.device {
+            Device::Own(_) => i18n::text("profiles.fingerprint.build_edit", cx),
+            Device::Listed(_) => i18n::text(BUILD, cx),
+        };
+        let press = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, Self::open_build);
+        };
+        let button = Action::new("new-build", label, ActionLook::Quiet, press);
+        let inside = match &self.device {
+            Device::Own(parts) => Some(&**parts),
+            Device::Listed(_) => self.preset(cx).map(|preset| &preset.parts),
+        };
+        let inside = inside.map(|parts| presets::summary(parts, cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap(metrics::LINE_SPACE)
+            .children(inside.map(|words| {
+                // Below the words in the field with the model.
+                let words = card::words(words, cx).text_role(TextRole::Small);
+                words.pl(metrics::FORM_NAME + metrics::FIELD_SPACE)
+            }))
+            .child(div().flex().child(button.icon(Icon::Chip).wide()))
+    }
+
+    /// Goes on from the device that is chosen now.
+    pub fn open_build(&mut self, cx: &mut Context<Self>) {
+        let of_preset = self.preset(cx).map(|preset| preset.parts.clone());
+        let so_far = of_preset.unwrap_or_else(|| self.parts());
+        let engine = self.engine.clone();
+        let build = cx.new(|cx| Build::new(engine, so_far, cx));
+        let done = cx.subscribe(&build, |this, _, built: &Built, cx| {
+            this.kind_of_device = built.0.device.unwrap_or_default();
+            this.device = Device::Own(Box::new(built.0.clone()));
+            this.build = None;
+            cx.notify();
         });
-        let whichever = Offer {
-            value: String::new(),
-            label: any.clone(),
-            sign: None,
-        };
-        let offers: Vec<Offer> = std::iter::once(whichever).chain(offers).collect();
-        let (this, title) = (cx.entity(), name.clone());
-        let current = self.model.clone().unwrap_or_default();
-        let press = move |window: &mut Window, cx: &mut gpui_kit::App| {
-            let this = this.clone();
-            let choose = move |code: String, _: &mut Window, cx: &mut gpui_kit::App| {
-                this.update(cx, |this, cx| {
-                    this.model = Some(code).filter(|code| !code.is_empty());
-                    cx.notify();
-                });
-            };
-            choose::open(
-                title.clone(),
-                offers.clone(),
-                Some(current.clone()),
-                choose,
-                window,
-                cx,
-            );
-        };
-        let field = FieldButton::new("new-model", chosen.unwrap_or(any), press);
-        Some(FormRow::new(name).child(field))
+        self.build = Some(BuildPage { build, _done: done });
+        cx.notify();
+    }
+
+    /// The heading of the page where a device is put together, with the way back.
+    fn head_of_build(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        let back = i18n::text("card.back", cx);
+        let back = IconButton::new("build-return", Icon::Back, back, move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.build = None;
+                cx.notify();
+            });
+        });
+        let title = card::title(i18n::text(BUILD, cx));
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(back.small())
+            .child(title);
+        card::head(title, Rc::clone(&self.close), cx)
     }
 
     /// Whether the fingerprint stays or is another one at every start.
@@ -659,6 +781,17 @@ impl Create {
 
 impl Render for Create {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(page) = &self.build {
+            let build = page.build.clone();
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(self.head_of_build(cx))
+                .child(build)
+                .into_any_element();
+        }
         let (this, toggled) = (cx.entity(), cx.entity());
         let count = self.wanted_count(cx).unwrap_or(1);
         let press = if count == 1 {
@@ -713,5 +846,6 @@ impl Render for Create {
                     .wide(),
                 ),
             )
+            .into_any_element()
     }
 }

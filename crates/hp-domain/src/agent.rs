@@ -266,7 +266,8 @@ impl CommandName {
             | Self::EngineRemove
             | Self::GroupDelete
             | Self::StageDelete
-            | Self::TagDelete => Area::Delete,
+            | Self::TagDelete
+            | Self::PresetDelete => Area::Delete,
             _ if self.meta().read_only => Area::See,
             _ => Area::Edit,
         })

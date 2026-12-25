@@ -1,6 +1,7 @@
 //! The section "Profiles" (07 §3).
 
 pub mod broken;
+mod build;
 mod create;
 mod details;
 mod device;
@@ -8,11 +9,13 @@ pub mod entries;
 mod fingerprint;
 pub mod gate;
 mod labels;
+mod models;
 pub mod opening;
 pub mod password;
 #[cfg(all(test, feature = "test-support"))]
 mod password_tests;
 mod picture;
+mod presets;
 mod rows;
 mod screen;
 mod store;
@@ -34,6 +37,8 @@ use super::section::Section;
 use super::{Ui, i18n};
 
 pub use details::chosen;
+#[cfg(feature = "test-support")]
+pub use presets::edit as edit_presets;
 pub use screen::ProfilesScreen;
 #[cfg(feature = "test-support")]
 pub use screen::ask_to_purge;
@@ -57,6 +62,15 @@ pub fn pretend_paste(window: &mut gpui_kit::Window, cx: &mut App) {
     let id = entries::lists(cx).profiles.first().map(|card| card.id);
     if let Some(id) = id {
         fingerprint::pretend_paste(id, window, cx);
+    }
+}
+
+/// The window that gives a preset its name.
+#[cfg(feature = "test-support")]
+pub fn pretend_preset(window: &mut gpui_kit::Window, cx: &mut App) {
+    let id = entries::lists(cx).profiles.first().map(|card| card.id);
+    if let Some(id) = id {
+        presets::save(presets::Source::Profile(id), window, cx);
     }
 }
 

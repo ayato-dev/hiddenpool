@@ -111,11 +111,13 @@ impl Gpu {
     }
 }
 
-/// A phone people can buy.
+/// A device people can buy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Model {
-    /// What its browser tells sites: `SM-S911B`.
+    /// Of a phone with Android, what its browser tells sites: `SM-S911B`.
     pub code: String,
+    /// Those of one maker, or of one family of Macs, stand together: `Samsung`, `MacBook Air`.
+    pub maker: String,
     /// `Samsung Galaxy S23`.
     pub name: String,
 }

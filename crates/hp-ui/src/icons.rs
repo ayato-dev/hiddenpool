@@ -35,7 +35,9 @@ icons! {
     Alert = "triangle-alert";
     Back = "chevron-left";
     Bin = "trash";
+    Bookmark = "bookmark";
     Check = "check";
+    Chip = "cpu";
     Close = "x";
     Compass = "compass";
     Cookie = "cookie";
@@ -99,11 +101,13 @@ gpui_kit::assets::icon_assets!(
     [
         AppWindow,
         ArrowDownUp,
+        Bookmark,
         ChevronLeft,
         ChevronRight,
         ClipboardPaste,
         Compass,
         Cookie,
+        Cpu,
         DoorOpen,
         Download,
         ExternalLink,

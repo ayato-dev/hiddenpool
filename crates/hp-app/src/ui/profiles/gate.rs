@@ -347,7 +347,7 @@ fn change_row(change: &ComputerChange, cx: &App) -> AnyElement {
             ("screen", size(own), size(real))
         }
         ComputerChange::System { own, real } => {
-            let name = |os| fingerprint::system(os).to_string();
+            let name = |os| fingerprint::words::system(os).to_string();
             ("system", name(own), name(real))
         }
     };

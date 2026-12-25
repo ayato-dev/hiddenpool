@@ -29,6 +29,6 @@ pub use clock::{Clock, SystemClock};
 pub use error::{CommandError, ErrorCode, HasErrorCode, UserMessage};
 pub use id::{
     AgentId, AskId, ErrorId, ExtensionId, ExtensionSetId, GroupId, HistoryId, OperationId,
-    ParseIdError, ProfileId, RequestId, RouteId, StageId, SubscriptionId,
+    ParseIdError, PresetId, ProfileId, RequestId, RouteId, StageId, SubscriptionId,
 };
 pub use secret::Secret;

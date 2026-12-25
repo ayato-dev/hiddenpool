@@ -18,6 +18,7 @@ use hp_ui::components::form::{Problem, TextArea};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
+use super::parts::part;
 use super::words::{changes, text};
 use crate::ui::{Ui, card, window};
 
@@ -34,14 +35,6 @@ pub enum Purpose {
 }
 
 impl Purpose {
-    pub fn id(&self) -> &'static str {
-        match self {
-            Self::Whole => "fingerprint-paste",
-            Self::Agent { .. } => "fingerprint-agent",
-            Self::Point(_) => "fingerprint-point",
-        }
-    }
-
     fn key(&self) -> &'static str {
         match self {
             Self::Whole => "paste",
@@ -174,10 +167,7 @@ impl Typed {
             // The core says what is wrong with it when it is saved.
             Purpose::Agent { .. } => {
                 self.found = Some(FingerprintReadOutput {
-                    edit: IdentityEdit {
-                        user_agent: Some(written),
-                        ..IdentityEdit::default()
-                    },
+                    edit: of_agent(written),
                     left_out: Vec::new(),
                 });
             }
@@ -283,6 +273,10 @@ impl Typed {
     }
 }
 
+fn of_agent(words: String) -> IdentityEdit {
+    part(|parts| parts.user_agent = Some(words))
+}
+
 fn named(field: EditField, cx: &App) -> SharedString {
     text(
         match field {
@@ -331,10 +325,7 @@ impl Render for Typed {
                 text("agent_usual", cx),
                 ActionLook::Quiet,
                 move |window, cx| {
-                    let edit = IdentityEdit {
-                        user_agent: Some(String::new()),
-                        ..IdentityEdit::default()
-                    };
+                    let edit = of_agent(String::new());
                     this.update(cx, |this, cx| this.save(edit, window, cx));
                 },
             )

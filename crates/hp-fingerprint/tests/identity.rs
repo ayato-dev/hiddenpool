@@ -1,14 +1,16 @@
 //! What a seed and a computer make of a profile.
+#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use hp_domain::identity::{
-    Computer, ComputerChange, DeviceKind, Geolocation, Identity, IdentityEdit, IdentitySeed,
-    Machine, Monitor, Os, OsFamily, ScreenSize, device_of_agent, user_agent,
+    Computer, ComputerChange, DeviceKind, DeviceParts, Geolocation, Identity, IdentityEdit,
+    IdentitySeed, Machine, Monitor, Os, OsFamily, ScreenSize, device_of_agent, user_agent,
 };
 use hp_domain::profile::EngineId;
 use hp_fingerprint::{
-    Draw, choices, edited, generate, grown_into, languages, outgrown, stock_fonts,
+    Draw, built, choices, edited, generate, grown_into, languages, outgrown, stock_fonts,
+    taken_over,
 };
 
 /// What the seed 07…07 draws for its hardware, worked out by a separate implementation of
@@ -69,6 +71,24 @@ fn cores_of(identity: &Identity) -> Option<u16> {
         Machine::Camoucat { cores, .. } => Some(cores),
         Machine::AliasMode { cores, .. } => cores,
     }
+}
+
+fn of_kind(kind: DeviceKind) -> IdentityEdit {
+    let device = Some(kind);
+    DeviceParts {
+        device,
+        ..DeviceParts::default()
+    }
+    .into()
+}
+
+fn of_model(code: &str) -> IdentityEdit {
+    let model = Some(code.to_owned());
+    DeviceParts {
+        model,
+        ..DeviceParts::default()
+    }
+    .into()
 }
 
 #[test]
@@ -228,11 +248,7 @@ fn no_device_promises_more_cores_than_the_computer_has() {
         }
     }
     let phone = drawn(&EngineId::ALIASMODE, DeviceKind::Android, 3);
-    let model = IdentityEdit {
-        model: Some("SM-S911B".to_owned()),
-        ..IdentityEdit::default()
-    };
-    let other = edited(&phone, &model, &small).unwrap();
+    let other = edited(&phone, &of_model("SM-S911B"), &small).unwrap();
     assert_eq!(cores_of(&other), Some(4));
     // One from a larger computer: the browser would show the real number, and not tell.
     let own = cores_of(&phone).unwrap();
@@ -268,7 +284,10 @@ fn no_browser_tells_more_memory_than_it_can() {
                 assert!(memory_of(&identity).unwrap() <= told, "{kind:?} on {real}");
                 assert_eq!(outgrown(&identity, &computer), [], "{kind:?} on {real}");
                 let offered = choices(&identity, &computer).memory;
-                assert_eq!(offered.last(), Some(&told), "{kind:?} on {real}");
+                let most = *offered.last().unwrap();
+                // Nobody sells a Mac of the first years with so much.
+                let is_most = most == told || kind == DeviceKind::Mac && most < told;
+                assert!(is_most, "{kind:?} on {real}: {offered:?}");
             }
         }
         let this = generate(&engine, DeviceKind::This, &computer, seed(3), 0);
@@ -373,7 +392,8 @@ fn a_mac_has_the_processor_of_this_computer() {
                 let has_chip = device.gpu.renderer.contains("Apple");
                 assert_eq!(has_chip, is_apple, "{}", device.gpu.renderer);
                 let offered = choices(&identity, &computer);
-                assert_eq!(offered.cores, [cores_of(&identity).unwrap()]);
+                assert!(offered.cores.contains(&cores_of(&identity).unwrap()));
+                assert!(offered.cores.len() < 3, "{:?}", offered.cores);
                 assert_eq!(offered.gpus, std::slice::from_ref(&device.gpu));
                 assert!(offered.systems.contains(&identity.os.version));
             }
@@ -386,23 +406,12 @@ fn a_model_brings_everything_with_it() {
     let edit = |edit: &str| serde_json::from_str::<IdentityEdit>(edit).unwrap();
     let this = drawn(&EngineId::ALIASMODE, DeviceKind::This, 3);
     for kind in [DeviceKind::Windows, DeviceKind::Mac, DeviceKind::Linux] {
-        let other = edited(
-            &this,
-            &IdentityEdit {
-                device: Some(kind),
-                ..IdentityEdit::default()
-            },
-            &computer(),
-        );
+        let other = edited(&this, &of_kind(kind), &computer());
         let other = other.unwrap();
         let models = choices(&other, &computer()).models;
         assert!(models.len() > 3, "{kind:?}");
         for model in models {
-            let change = IdentityEdit {
-                model: Some(model.code.clone()),
-                ..IdentityEdit::default()
-            };
-            let chosen = edited(&other, &change, &computer()).unwrap();
+            let chosen = edited(&other, &of_model(&model.code), &computer()).unwrap();
             let device = chosen.device.as_ref().unwrap();
             assert_eq!((&device.model, device.kind), (&model.code, kind));
             assert_eq!(outgrown(&chosen, &computer()), [], "{}", model.name);
@@ -419,6 +428,250 @@ fn a_model_brings_everything_with_it() {
     assert_eq!(charged.device.unwrap().model, "tuf-f15");
     let faster = edited(&laptop, &edit(r#"{ "cores": 16 }"#), &computer()).unwrap();
     assert_eq!(faster.device.unwrap().model, "");
+}
+
+/// A computer that can carry every model there is.
+fn large(own: Computer) -> Computer {
+    Computer {
+        cores: 32,
+        memory_gb: Some(64),
+        monitor: Some(Monitor {
+            width: 3840,
+            height: 2160,
+            scale_percent: 100,
+        }),
+        ..own
+    }
+}
+
+fn memory_of(identity: &Identity) -> Option<u16> {
+    match identity.machine {
+        Machine::AliasMode { memory, .. } => memory,
+        Machine::Camoucat { .. } => None,
+    }
+}
+
+/// Everything a device has is among what it may have beside the rest.
+fn agrees_with_itself(identity: &Identity, computer: &Computer) {
+    let offered = choices(identity, computer);
+    let device = identity.device.as_ref().unwrap();
+    let told = format!("{identity:?}, {offered:?}");
+    assert!(offered.gpus.contains(&device.gpu), "{told}");
+    let cores = cores_of(identity).unwrap();
+    assert!(offered.cores.contains(&cores), "{told}");
+    if let Some(memory) = memory_of(identity) {
+        assert!(offered.memory.contains(&memory), "{told}");
+    }
+    let screen = identity.screen.unwrap();
+    assert!(offered.screens.contains(&screen), "{told}");
+    let densities = &offered.densities;
+    assert!(
+        densities.is_empty() || densities.contains(&device.density),
+        "{told}"
+    );
+    assert_eq!(outgrown(identity, computer), [], "{told}");
+}
+
+#[test]
+fn every_model_agrees_with_itself() {
+    for computer in [large(computer()), large(mac())] {
+        for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+            let this = generate(&engine, DeviceKind::This, &computer, seed(3), 0);
+            for kind in DeviceKind::ALL {
+                if kind == DeviceKind::This || !kind.fits(&engine) {
+                    continue;
+                }
+                let other = edited(&this, &of_kind(kind), &computer).unwrap();
+                let models = choices(&other, &computer).models;
+                let least = match kind {
+                    DeviceKind::Windows => 150,
+                    DeviceKind::Linux if engine == EngineId::ALIASMODE => 50,
+                    DeviceKind::Android => 90,
+                    _ => 15,
+                };
+                assert!(models.len() >= least, "{kind:?}: {}", models.len());
+                for model in models {
+                    let chosen = edited(&other, &of_model(&model.code), &computer).unwrap();
+                    let device = chosen.device.as_ref().unwrap();
+                    assert_eq!(device.model, model.code);
+                    assert!(model.name.starts_with(&model.maker), "{}", model.name);
+                    agrees_with_itself(&chosen, &computer);
+                }
+            }
+        }
+    }
+}
+
+/// Laptops come with a scale that needs a larger monitor than that of a `MacBook`.
+#[test]
+fn a_small_monitor_shows_laptops_at_a_larger_scale() {
+    let small = Computer {
+        cores: 8,
+        memory_gb: Some(16),
+        monitor: Some(Monitor {
+            width: 2940,
+            height: 1912,
+            scale_percent: 200,
+        }),
+        ..mac()
+    };
+    let engine = EngineId::ALIASMODE;
+    let blank = built(
+        &engine,
+        &DeviceParts::default(),
+        &of_kind(DeviceKind::Windows).parts,
+        &small,
+    );
+    let blank = blank.unwrap();
+    let models = choices(&blank, &small).models;
+    assert!(models.len() > 30, "{}", models.len());
+    for model in models {
+        let chosen = edited(&blank, &of_model(&model.code), &small).unwrap();
+        agrees_with_itself(&chosen, &small);
+        assert_eq!(chosen.device.unwrap().model, model.code);
+    }
+}
+
+/// Whatever a person presses, one thing after the other, the device stays one people have.
+#[test]
+fn a_device_put_together_step_by_step_agrees_with_itself() {
+    let small = Computer {
+        cores: 8,
+        memory_gb: Some(8),
+        ..mac()
+    };
+    let kinds = [DeviceKind::Windows, DeviceKind::Linux, DeviceKind::Mac];
+    for computer in [computer(), large(computer()), small] {
+        for (kind, number) in kinds
+            .iter()
+            .flat_map(|kind| (0..12).map(move |n| (*kind, n)))
+        {
+            let mut draw = Draw::new(&seed(number), "steps");
+            let engine = EngineId::ALIASMODE;
+            let start = of_kind(kind).parts;
+            let mut device = built(&engine, &DeviceParts::default(), &start, &computer).unwrap();
+            for _ in 0..25 {
+                let offered = choices(&device, &computer);
+                let mut step = DeviceParts::default();
+                match draw.below(6) {
+                    0 => step.gpu = offered.gpus.get(draw.below(offered.gpus.len())).cloned(),
+                    1 => {
+                        let others = &offered.other_gpus;
+                        step.gpu = others.get(draw.below(others.len())).cloned();
+                    }
+                    2 => {
+                        let cores = &offered.cores;
+                        step.cores = cores.get(draw.below(cores.len())).copied();
+                    }
+                    3 => {
+                        let memory = &offered.memory;
+                        step.memory = memory.get(draw.below(memory.len())).copied();
+                    }
+                    4 => {
+                        let screens = &offered.screens;
+                        step.screen = screens.get(draw.below(screens.len())).copied();
+                    }
+                    _ => {
+                        let densities = &offered.densities;
+                        step.density = densities.get(draw.below(densities.len())).copied();
+                    }
+                }
+                device = built(&engine, &device.parts(), &step, &computer).unwrap();
+                agrees_with_itself(&device, &computer);
+                let own = device.device.as_ref().unwrap();
+                assert!(step.gpu.is_none_or(|gpu| gpu == own.gpu));
+                assert!(
+                    step.cores
+                        .is_none_or(|cores| cores_of(&device) == Some(cores))
+                );
+                assert!(
+                    step.memory
+                        .is_none_or(|size| memory_of(&device) == Some(size))
+                );
+                assert!(
+                    step.screen
+                        .is_none_or(|screen| device.screen == Some(screen))
+                );
+                assert!(step.density.is_none_or(|density| own.density == density));
+            }
+        }
+    }
+}
+
+#[test]
+fn one_part_moves_the_others() {
+    let change = |identity: &Identity, edit: &str| {
+        let edit: IdentityEdit = serde_json::from_str(edit).unwrap();
+        edited(identity, &edit, &computer()).unwrap()
+    };
+    let this = drawn(&EngineId::ALIASMODE, DeviceKind::This, 3);
+    let laptop = change(
+        &this,
+        r#"{ "device": "windows", "model": "latitude-5480" }"#,
+    );
+    let gpus = choices(&laptop, &computer()).other_gpus;
+    let card = gpus
+        .iter()
+        .find(|gpu| gpu.name() == "NVIDIA GeForce RTX 4070");
+    let card = serde_json::json!({ "gpu": card.unwrap() }).to_string();
+    let tower = change(&laptop, &card);
+    let device = tower.device.as_ref().unwrap();
+    assert_eq!((device.battery, &*device.model), (None, ""));
+    assert_eq!((cores_of(&tower), memory_of(&tower)), (Some(12), Some(8)));
+    // Monitors on desks show as much at this scale too, so there is no need to change it.
+    assert_eq!((device.density, tower.screen), (12_500, laptop.screen));
+    // A small processor of old needs another card.
+    let old = change(&tower, r#"{ "cores": 4 }"#);
+    let name = old.device.as_ref().unwrap().gpu.name().to_owned();
+    assert!(name.contains("GTX"), "{name}");
+    // The same screen shows less at a larger scale.
+    let laptop = change(
+        &this,
+        r#"{ "device": "windows", "model": "thinkpad-t480" }"#,
+    );
+    let larger = change(&laptop, r#"{ "density": 15000 }"#);
+    let size = larger.screen.unwrap();
+    assert_eq!((size.width, size.height), (1280, 720));
+    // What is told together stays together, whatever anybody thinks of it.
+    let odd = r#"{ "cores": 16, "screen": { "width": 1600, "height": 900 }, "density": 20000 }"#;
+    let odd = change(&laptop, odd);
+    assert_eq!(
+        (cores_of(&odd), odd.screen.unwrap().width),
+        (Some(16), 1600)
+    );
+}
+
+#[test]
+fn a_device_is_taken_over_whole() {
+    for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+        for kind in DeviceKind::ALL
+            .into_iter()
+            .filter(|kind| kind.fits(&engine))
+        {
+            for number in 0..20 {
+                let source = drawn(&engine, kind, number);
+                let other = drawn(&engine, DeviceKind::ALL[usize::from(number) % 4], 99);
+                let copy = taken_over(&source.parts(), &other, &computer());
+                assert_eq!(copy.device, source.device);
+                assert_eq!((&copy.os, copy.screen), (&source.os, source.screen));
+                assert_eq!((&copy.machine, copy.noise), (&source.machine, source.noise));
+                assert_eq!((copy.seed, &copy.geo), (other.seed, &other.geo));
+            }
+        }
+    }
+    // A smaller computer shows what it can.
+    let small = Computer {
+        cores: 8,
+        memory_gb: Some(8),
+        ..computer()
+    };
+    let this = generate(&EngineId::ALIASMODE, DeviceKind::This, &small, seed(1), 0);
+    let source = drawn(&EngineId::ALIASMODE, DeviceKind::This, 1);
+    let source = edited(&source, &of_kind(DeviceKind::Windows), &computer()).unwrap();
+    let source = edited(&source, &of_model("legion-5-pro"), &computer()).unwrap();
+    let copy = taken_over(&source.parts(), &this, &small);
+    assert_eq!((cores_of(&copy), memory_of(&copy)), (Some(8), Some(8)));
+    assert_eq!(copy.kind(), DeviceKind::Windows);
 }
 
 #[test]
@@ -500,12 +753,8 @@ fn a_mac_passes_for_every_device() {
         // Nobody has seen a Mac with the screen of a cheap laptop.
         assert!(offered.screens.iter().all(|screen| screen.width >= 1440));
         for kind in [DeviceKind::Windows, DeviceKind::Linux, DeviceKind::Android] {
-            let edit = IdentityEdit {
-                device: Some(kind),
-                ..IdentityEdit::default()
-            };
             let is_offered = offered.devices.contains(&kind);
-            let other = edited(&this, &edit, &computer);
+            let other = edited(&this, &of_kind(kind), &computer);
             assert_eq!(other.is_ok(), is_offered, "{kind:?}");
             assert_eq!(other.map_or(kind, |other| other.kind()), kind);
         }

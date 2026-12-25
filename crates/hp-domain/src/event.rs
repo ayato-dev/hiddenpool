@@ -61,7 +61,7 @@ pub enum CoreEvent {
     SettingsChanged {
         revision: u64,
     },
-    /// Profiles, groups, stages or tags are not what they were.
+    /// Profiles, groups, stages, tags or presets are not what they were.
     ProfilesChanged {
         revision: u64,
     },

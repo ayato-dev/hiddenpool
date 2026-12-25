@@ -22,8 +22,8 @@ pub const MAC_SCALES: [u16; 2] = [10_000, 20_000];
 /// Those this computer can pass for.
 fn fitting_ready(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<&'static Ready> {
     let is_chrome = *engine == EngineId::ALIASMODE;
-    let real_memory = computer.memory_gb.unwrap_or(16);
-    let can_tell: Vec<u16> = fitting_memory(kind, real_memory).collect();
+    let can_tell = fitting_memory(kind, computer);
+    let most = fits::common(computer.cores);
     let fits = |ready: &&Ready| {
         // A phone has little in common with a computer, and is shown with less.
         if kind.is_phone() {
@@ -32,7 +32,7 @@ fn fitting_ready(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Ve
         // In Firefox any of them may stand beside another monitor.
         let has_screen = !is_chrome || shown_here(ready, kind, computer).is_some();
         let has_memory = !is_chrome || ready.memory.iter().any(|size| can_tell.contains(size));
-        ready.cores.iter().any(|cores| *cores <= computer.cores)
+        ready.cores.iter().any(|cores| *cores <= most)
             && has_screen
             && has_memory
             && ready_gpu(ready, kind, engine, computer).is_some()
@@ -260,11 +260,15 @@ pub fn is_within(screen: ScreenSize, computer: &Computer) -> bool {
     real.is_none_or(|real| screen.width <= real.width && screen.height <= real.height)
 }
 
-/// The screens of such devices that this computer can show.
+/// The screens of such devices that this computer can show, the smallest first. A monitor smaller
+/// than any of them shows itself.
 pub fn screens(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<ScreenSize> {
     let mut screens = all_screens(kind, engine, computer);
     // The window of a phone is smaller than any monitor.
     screens.retain(|screen| kind.is_phone() || is_within(*screen, computer));
+    if screens.is_empty() {
+        screens.extend(computer.monitor.map(Monitor::css_size));
+    }
     screens
 }
 
@@ -316,12 +320,9 @@ fn one<T: Copy>(items: &[T], draw: &mut Draw) -> Option<T> {
     items.get(draw.below(items.len())).copied()
 }
 
-/// The largest screen this computer can show, or the smallest there is when its monitor is smaller
-/// than any of them.
+/// The largest screen this computer can show.
 fn largest(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Option<ScreenSize> {
-    let fitting = screens(kind, engine, computer);
-    let all = || all_screens(kind, engine, computer).first().copied();
-    fitting.last().copied().or_else(all)
+    screens(kind, engine, computer).pop()
 }
 
 /// Firefox shows how dense the real screen is, so whatever the device is, this is a monitor beside
@@ -339,7 +340,7 @@ fn monitor_beside(
         .filter(|screen| screen.width >= 1600);
     let large: Vec<ScreenSize> = large.collect();
     let from = if large.is_empty() { &fitting } else { &large };
-    let screen = one(from, draw).or_else(|| largest(kind, engine, computer))?;
+    let screen = one(from, draw)?;
     let percent = computer
         .monitor
         .map_or(100, |monitor| monitor.scale_percent);
@@ -369,15 +370,13 @@ fn whole(
     let versions = systems(kind, ready.code, computer);
     let version = versions.get(draw.below(versions.len())).cloned();
     let version = version.unwrap_or_default();
-    let real_memory = computer.memory_gb.unwrap_or(16);
-    let can_tell: Vec<u16> = fitting_memory(kind, real_memory).collect();
+    let can_tell = fitting_memory(kind, computer);
     let is_told = |size: &u16| kind.is_phone() || can_tell.contains(size);
     let sold: Vec<u16> = ready.memory.iter().copied().filter(is_told).collect();
-    // An old computer has less than any of them.
-    let most = || can_tell.last().copied().unwrap_or(4);
     let memory = match ready.memory {
         [] => 0,
-        _ => one(&sold, draw).unwrap_or_else(most),
+        // An old computer has less than any of them.
+        _ => one(&sold, draw).or(can_tell.last().copied())?,
     };
     let shown = if *engine != EngineId::ALIASMODE {
         monitor_beside(kind, engine, computer, draw)?
@@ -442,25 +441,23 @@ fn put_together(
     let version = version.unwrap_or_default();
     let named_as = if is_chrome { kind } else { DeviceKind::Windows };
     let cards: Vec<(_, Gpu)> = fits::cards(named_as).collect();
-    let can_be = cards
-        .iter()
-        .filter(|(card, _)| card.cores.0 <= computer.cores);
+    let can_be = cards.iter().filter(|(card, _)| card.fits(computer.cores));
     let can_be: Vec<_> = can_be.collect();
-    let (card, gpu) = one(&can_be, draw).or(cards.first())?;
+    let (card, gpu) = one(&can_be, draw)?;
     let gpu = fitting_gpu(gpu, kind, engine, computer)?;
     let sold = COMMON_CORES.into_iter();
     let sold = sold.filter(|cores| card.goes_with(*cores) && *cores <= computer.cores);
     let sold: Vec<u16> = sold.collect();
     let cores = one(&sold, draw).unwrap_or(computer.cores);
     // Nobody knows it: what most computers have.
-    let memory: Vec<u16> = fitting_memory(kind, computer.memory_gb.unwrap_or(16)).collect();
+    let memory = fitting_memory(kind, computer);
     let least = fits::least_memory(cores);
     let enough: Vec<u16> = memory
         .iter()
         .copied()
         .filter(|size| *size >= least)
         .collect();
-    let memory = one(&enough, draw).or(memory.last().copied()).unwrap_or(4);
+    let memory = one(&enough, draw).or(memory.last().copied())?;
     let shown = if is_chrome {
         // Few people have a small monitor on the desk.
         let is_likely = |shown: &Shown| card.is_in_laptops || shown.width >= 1600;

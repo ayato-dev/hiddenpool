@@ -1,88 +1,232 @@
+<div align="center">
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
-  <img alt="The window of HiddenPool with a list of profiles" src="docs/images/light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/pool-dark.svg">
+  <img alt="HiddenPool" src="docs/media/pool-light.svg" width="880">
 </picture>
 
-# HiddenPool
+<h3>Browser profile manager for Windows and macOS</h3>
 
+Every profile has its own fingerprint, proxy and cookies.<br>
+You don't need an account, your data stays on your disk, and there is no profile limit.
+
+<a href="https://github.com/ayato-dev/hiddenpool/releases/latest"><img alt="Version" src="docs/media/badge-version.svg" height="28"></a>
+<a href="#windows"><img alt="Windows 10, 11" src="docs/media/badge-windows.svg" height="28"></a>
+<a href="#macos"><img alt="macOS 13+" src="docs/media/badge-macos.svg" height="28"></a>
+<a href="#building-from-source"><img alt="Rust, GPUI" src="docs/media/badge-rust.svg" height="28"></a>
+<a href="#agents"><img alt="MCP: Claude, Cursor, Codex" src="docs/media/badge-mcp.svg" height="28"></a>
+<a href="#license"><img alt="License: MIT, Apache 2.0" src="docs/media/badge-license.svg" height="28"></a>
+
+<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/windows-en-dark.svg"><img alt="Download for Windows" src="docs/media/windows-en-light.svg" height="64"></picture></a>
+&nbsp;
+<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-macos-arm64.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/macos-en-dark.svg"><img alt="Download for macOS" src="docs/media/macos-en-light.svg" height="64"></picture></a>
+
+[Portable version](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-portable.zip) &nbsp;•&nbsp;
+[All files and versions](https://github.com/ayato-dev/hiddenpool/releases) &nbsp;•&nbsp;
+[Guide](docs/guide.md) &nbsp;•&nbsp;
 [По-русски](README.ru.md)
 
-HiddenPool opens many browsers on one computer, and to sites each of them looks like a computer of
-its own: another fingerprint, another address, other cookies. It is one native program for Windows
-and macOS, written in Rust. There is no account, no cloud and no limit on profiles. Everything stays
-on your disk.
+</div>
 
-## What it does
+<br>
 
-- **Two browsers: Chrome and Firefox.** To be exact, AliasMode and Camoucat, which are made from
-  them. HiddenPool downloads them from their authors and checks the files.
-- **A fingerprint for every profile**: your computer, another one with Windows, a Mac, Linux or a
-  phone with Android. Change any value, paste a fingerprint you have, check the result in a real
-  browser. If you like, every start shows another device.
-- **A way online for every profile.** HTTP, HTTPS, SOCKS4, SOCKS5 and Shadowsocks proxies, chains
-  of them, WireGuard, AmneziaWG, VLESS, VMess, Trojan, Hysteria 2 and Tor. Links, files and
-  subscriptions are read as they are. When the way breaks, the browser is offline: it never goes
-  around.
-- **Extensions** from the Chrome Web Store, addons.mozilla.org, a file or a folder, given to
-  profiles one by one or in sets.
-- **Passwords for profiles.** The data of the browser are encrypted while the profile is closed.
-- **One file to move.** Profiles go to another computer with their sign-ins, under a password.
-  Cookies go in and out as JSON or `cookies.txt`.
-- **Agents.** Claude, Cursor, ChatGPT Codex, Antigravity, OpenCode and others work with the profiles over
-  a local MCP server. One press connects them.
-  They ask you before anything dangerous, and everything they do is in a journal.
+<a href="docs/media/demo.mp4"><img alt="Video: creating a profile, opening it, looking at its fingerprint and proxy" src="docs/media/demo.webp" width="100%"></a>
 
-## Install
+<div align="center"><sub>Click the picture to open the full-size video.</sub></div>
+
+## Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### <img src="docs/media/tile-fingerprint.svg" width="32" align="top" alt=""> Fingerprints
+
+Windows, Mac, Linux, Android or iPhone. Start from a ready-made model, change any value, paste a fingerprint from another app, or get a new one on every launch.
+
+</td>
+<td width="50%" valign="top">
+
+### <img src="docs/media/tile-proxy.svg" width="32" align="top" alt=""> Proxies and VPN
+
+HTTP, HTTPS, SOCKS4, SOCKS5, Shadowsocks, and chains of them. WireGuard, AmneziaWG, VLESS, VMess, Trojan, Hysteria 2 and Tor. Paste a link, a `.conf` file or a subscription and the fields fill in.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### <img src="docs/media/tile-extensions.svg" width="32" align="top" alt=""> Extensions
+
+From the Chrome Web Store, addons.mozilla.org, a file or a folder. Assign them one by one or in sets; updates are automatic.
+
+</td>
+<td valign="top">
+
+### <img src="docs/media/tile-password.svg" width="32" align="top" alt=""> Profile passwords
+
+Cookies, history and settings are encrypted while the profile is closed. `Ctrl+Shift+L` locks every protected profile.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### <img src="docs/media/tile-agents.svg" width="32" align="top" alt=""> Agents
+
+Claude, Cursor, Codex and other apps can drive profiles through a local MCP server. Each agent has its own permissions, and everything it does is logged.
+
+</td>
+<td valign="top">
+
+### <img src="docs/media/tile-transfer.svg" width="32" align="top" alt=""> Moving profiles
+
+Take profiles to another computer in one password-protected file, still signed in. Import and export cookies as JSON or `cookies.txt`.
+
+</td>
+</tr>
+</table>
+
+## When a proxy goes down
+
+Each profile has its own network process, and the browser has no other way online. If the proxy stops responding, pages stop loading and a window on top of everything asks what to do next.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/broken-dark.webp">
+  <img alt="A window asking what to do: the proxy is down and the profiles are offline" src="docs/media/broken-light.webp" width="560">
+</picture>
+
+```mermaid
+flowchart LR
+  A[Profile 1] --> N1[Network process 1] --> P1[Proxy, Berlin] --> S((Sites))
+  B[Profile 2] --> N2[Network process 2] --> P2[WireGuard, Warsaw] --> S
+  C[Profile 3] --> N3[Network process 3] -. proxy is down .-x S
+```
+
+There is one catch. When a local client such as Happ, v2ray or Clash disconnects, it may start passing traffic straight through. HiddenPool notices because the external IP changes. It checks local proxies every 5 seconds and remote ones once a minute, so a site may see your real address for a few seconds. The [guide](docs/guide.md#if-a-proxy-stops-working) has the details.
+
+## Fingerprints
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/fingerprint-dark.webp">
+  <img alt="Fingerprint window: device, model, graphics card, screen, language" src="docs/media/fingerprint-light.webp" width="100%">
+</picture>
+
+HiddenPool runs two browsers: [AliasMode](https://github.com/aliasmode/aliasmode-chromium), built from Chromium, and [Camoucat](https://github.com/daijro/camoufox), built from Firefox. Both change the fingerprint inside the engine instead of injecting a script into the page. HiddenPool downloads them from their authors' GitHub and verifies the checksums.
+
+Results from 22 December 2026 on Windows 11, going online through a VPN in a data center:
+
+| Checker | AliasMode 159 | Camoucat 159 |
+|---|---|---|
+| CreepJS | headless 0%, stealth 0% | headless 0%, stealth 0% |
+| BrowserScan | 100%, no bot detected | 100%, no bot detected |
+| IPHey | Trustworthy | Trustworthy |
+| Pixelscan | no masking found, proxy detected | no masking found, proxy detected |
+| BrowserLeaks, WebRTC and DNS | exit address only | exit address only |
+
+Pixelscan recognized the proxy by its data center address. That depends on your proxy, not on the browser. The [full report](docs/bench/2026-12-22-aliasmode-159-camoucat-159.md) is in Russian.
+
+## Installation
 
 ### Windows
 
-Windows 10 22H2 or newer, 64-bit. Take the installer or the portable folder from
-[Releases](../../releases). The installer asks for no administrator rights.
+Windows 10 22H2 or newer, 64-bit. No administrator rights needed.
 
-The program is not signed with a certificate for Windows yet, so SmartScreen warns about an unknown
-publisher, and Smart App Control does not let it start at all. To be sure that the file is ours,
-compare it with `SHA256SUMS.txt` of the release:
+1. Download the [installer](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-setup.exe) or the [portable archive](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-portable.zip).
+2. HiddenPool has no code-signing certificate yet, so SmartScreen shows a warning. Click **More info**, then **Run anyway**.
+
+If Smart App Control is on, Windows will block HiddenPool, and there is no way to add an exception.
+
+### macOS
+
+A Mac with Apple silicon (M1 or newer) and macOS 13 or newer.
+
+1. Download the [`.dmg`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-macos-arm64.dmg), open it and drag HiddenPool to Applications.
+2. The app is not notarized by Apple, so macOS blocks the first launch. Click **Done**, open **System Settings** → **Privacy & Security**, scroll down and click **Open Anyway**. You only need to do this once.
+
+<details>
+<summary><b>Verifying the download</b></summary>
+
+<br>
+
+Compare the hash of the file with its line in [`SHA256SUMS.txt`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/SHA256SUMS.txt):
 
 ```powershell
 Get-FileHash .\HiddenPool-0.1.0-windows-x64-setup.exe
 ```
 
-### macOS
-
-A Mac with an Apple processor (M1 or newer) and macOS 13 or newer. Take the `.dmg` file from
-[Releases](../../releases), open it and drag HiddenPool to Applications.
-
-Apple has not checked the program, so macOS does not let it in the first time. Press **Done**, open
-**System Settings**, **Privacy & Security**, and press **Open Anyway** at the bottom of the page.
-Once is enough. To compare the file with `SHA256SUMS.txt`:
-
 ```sh
 shasum -a 256 ~/Downloads/HiddenPool-0.1.0-macos-arm64.dmg
 ```
 
-The [guide](docs/guide.md) tells the rest: the first profile, proxies, passwords, agents, the
-command line, and how to remove everything again.
-
-## Build
-
-Rust comes by itself through `rust-toolchain.toml`. Windows also needs the C++ build tools of Visual
-Studio and a Windows SDK; for a Mac `xcode-select --install` is enough.
+`SHA256SUMS.txt` itself is signed with [minisign](https://jedisct1.github.io/minisign/). Put [`SHA256SUMS.txt.minisig`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/SHA256SUMS.txt.minisig) next to it and run:
 
 ```sh
-cargo run -p hp-app
-cargo nextest run --workspace --all-features
+minisign -V -P RWQuJ9w7oPwNTZjlAvXqL5IXtH37Ik7WTrMoaRUd3HVdGl86CkAm1n92 -m SHA256SUMS.txt
 ```
 
-How the code is laid out and what a change needs is in [CONTRIBUTING.md](CONTRIBUTING.md). The
-design is in [docs/specs](docs/specs/2026-12-13-hiddenpool-design.md), in
-Russian.
+HiddenPool checks its own updates with the same key and won't install one without a valid signature.
 
-## For what
+</details>
 
-HiddenPool is for people who keep several accounts, test sites from different countries or do not
-want to be followed from site to site. Rules of sites and laws of your country are yours to keep.
+## Your first profile
+
+1. **Proxies.** Click **Add proxy** and paste the whole line, for example `socks5://login:password@198.51.100.5:1080`. The fields fill in from it.
+2. **Profiles.** Click **New profile** and choose a browser, a device and a proxy. Language and time zone follow the proxy's country.
+3. If the browser isn't there yet, HiddenPool offers to download it: about 200 MB for Chrome, 1.3 GB for Firefox.
+4. Click **Open** next to the profile.
+
+The [guide](docs/guide.md) covers fingerprints, passwords, moving profiles, cookies and uninstalling.
+
+## Agents
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/agent-dark.webp">
+  <img alt="Claude Code asking for permission to run a script on a page" src="docs/media/agent-light.webp" width="100%">
+</picture>
+
+HiddenPool adds itself to the settings of Claude Code, Claude Desktop, Cursor, ChatGPT Codex, Antigravity, OpenCode, Hermes and OpenClaw. For any other MCP client it shows the address and the key to paste.
+
+After that you can write to the agent in plain language:
+
+> Open the "Berlin store" profile, look at the new orders and put them in a table.
+
+By default an agent opens profiles and works on pages by itself, but asks you before it deletes anything, runs a script, exports cookies or changes a proxy. You can change these rules for each agent. No setting lets an agent see profile or proxy passwords.
+
+## Command line
+
+```powershell
+hiddenpool-console cli --list
+hiddenpool-console cli profile_list
+hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
+```
+
+On a Mac the app itself takes the same commands: `/Applications/HiddenPool.app/Contents/MacOS/hiddenpool cli profile_list`.
+
+## Limitations
+
+- There are no builds for Linux or Intel Macs.
+- iPhone is Chrome presenting itself as Safari. A strict check will tell them apart, so pick another device for accounts that matter.
+- Your own system renders the fonts, so a strict check may notice a profile that claims a different OS. A profile with the same OS as yours stands out least.
+- There is no cloud sync and no team access. Profiles move as files.
+- A forgotten profile password can't be recovered.
+
+## Building from source
+
+`rustup` picks the right Rust version from `rust-toolchain.toml`. On Windows you also need the Visual Studio C++ Build Tools and a Windows SDK; on a Mac, `xcode-select --install`.
+
+```sh
+git clone https://github.com/ayato-dev/hiddenpool
+cd hiddenpool
+cargo run -p hp-app
+```
+
+The interface is built with [GPUI](https://www.gpui.rs) and has no Electron or web view inside. [CONTRIBUTING.md](CONTRIBUTING.md) explains the code layout and how to send a change. The [design spec](docs/specs/2026-12-13-hiddenpool-design.md) is in Russian.
+
+Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you like. The browsers have licenses of
-their own: AliasMode is GPL-3.0, Camoucat is MPL-2.0. The rest is in [NOTICE](NOTICE).
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your choice. The browsers come under their own licenses: AliasMode under GPL-3.0, Camoucat under MPL-2.0. The other components are listed in [NOTICE](NOTICE).
+
+You are responsible for following the rules of the sites you use and the laws of your country.

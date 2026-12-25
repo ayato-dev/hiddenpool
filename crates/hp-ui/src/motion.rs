@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::base::{Easing, Presence, Transition, transition};
+use gpui_kit::base::{Easing, Presence, Timing, Transition, transition};
 use gpui_kit::{App, ElementId, Hsla, Styled, Window, px};
 
 /// The pointer and a press.
@@ -11,7 +11,7 @@ pub(crate) const FAST: Duration = Duration::from_millis(120);
 /// What changes beside them: a tab, a switch, a tick.
 pub(crate) const CALM: Duration = Duration::from_millis(220);
 /// What fills the window: a page, a window in the middle.
-const SLOW: Duration = Duration::from_millis(320);
+pub(crate) const SLOW: Duration = Duration::from_millis(320);
 
 const CURVE: Easing = Easing::CubicBezier {
     x1: 0.2,
@@ -46,11 +46,39 @@ pub(crate) fn travel(
     transition((id.clone(), channel), target, pace(CALM), window, cx)
 }
 
+/// [`travel`] for what changes a whole window, such as the height of a part of it.
+#[must_use]
+pub fn stride(
+    id: impl Into<ElementId>,
+    channel: &'static str,
+    target: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    transition((id.into(), channel), target, pace(SLOW), window, cx)
+}
+
+/// The way from 0 to 1 along the curve, `elapsed` after its start. For things that keep the
+/// time themselves, because many of them move together.
+pub(crate) fn way(elapsed: Duration, duration: Duration) -> f32 {
+    let timing = Timing::new(duration).ease(CURVE);
+    timing.sample(elapsed).directed_progress
+}
+
+/// The height of a hop, `elapsed` after it has begun: up to 1 and down to 0, as things fly.
+pub(crate) fn hop(elapsed: Duration, duration: Duration) -> f32 {
+    let passed = Timing::new(duration).sample(elapsed).directed_progress;
+    4. * passed * (1. - passed)
+}
+
+fn arrival_id(id: impl Into<ElementId>) -> ElementId {
+    ElementId::NamedChild(std::sync::Arc::new(id.into()), "arrival".into())
+}
+
 /// How far an element that has just come is: from 0 to 1.
 #[must_use]
 pub fn arrival(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> f32 {
-    let id = ElementId::NamedChild(std::sync::Arc::new(id.into()), "arrival".into());
-    Presence::new(id, true)
+    Presence::new(arrival_id(id), true)
         .transition(pace(SLOW))
         .sample(window, cx)
         .progress
@@ -69,4 +97,38 @@ pub fn arrive<E: Styled>(
         .relative()
         .top(px(10. * (1. - arrived)))
         .opacity(arrived)
+}
+
+/// Lets an element that has gone fade out where it stood. `id` is the one it has arrived with.
+/// `None`: there is nothing left of it.
+#[must_use]
+pub fn leave<E: Styled>(
+    element: E,
+    id: impl Into<ElementId>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<E> {
+    let left = Presence::new(arrival_id(id), false)
+        .transition(pace(FAST))
+        .sample(window, cx);
+    left.should_render().then(|| element.opacity(left.progress))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hop_starts_and_ends_on_the_ground() {
+        let hop = |millis| hop(Duration::from_millis(millis), Duration::from_millis(300));
+        assert_eq!([0, 150, 300, 900].map(hop), [0., 1., 0., 0.]);
+        assert!(hop(75) > 0.7 && hop(75) < 0.8);
+    }
+
+    #[test]
+    fn a_way_is_walked_once() {
+        let way = |millis| way(Duration::from_millis(millis), CALM);
+        assert_eq!([0, 220, 900].map(way), [0., 1., 1.]);
+        assert!(way(60) > 0.5, "most of it at the beginning");
+    }
 }

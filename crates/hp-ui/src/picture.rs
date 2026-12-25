@@ -370,6 +370,11 @@ impl Picture {
         Self { drawing, color }
     }
 
+    #[cfg(test)]
+    pub(crate) fn color(&self) -> Hsla {
+        self.color
+    }
+
     fn part(&self, column: u8, row: u8, awake: bool) -> Option<Part> {
         match self.drawing {
             Drawing::Beast(beast) => beast.part(column, row, awake),
@@ -486,6 +491,8 @@ impl RenderOnce for Portrait {
 #[derive(Debug, IntoElement)]
 pub struct Mark {
     size: Pixels,
+    awake: bool,
+    looks_right: bool,
 }
 
 impl Mark {
@@ -496,7 +503,23 @@ impl Mark {
     /// Sizes that are multiples of ten keep the pixels square.
     #[must_use]
     pub fn new(size: Pixels) -> Self {
-        Self { size }
+        Self {
+            size,
+            awake: true,
+            looks_right: false,
+        }
+    }
+
+    #[must_use]
+    pub fn awake(mut self, awake: bool) -> Self {
+        self.awake = awake;
+        self
+    }
+
+    #[must_use]
+    pub fn looks_right(mut self, looks_right: bool) -> Self {
+        self.looks_right = looks_right;
+        self
     }
 
     /// The colour of a part as `0xRRGGBB`. The mask has none of its own: it follows the theme.
@@ -538,11 +561,15 @@ impl Mark {
 impl RenderOnce for Mark {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let mask = tokens(cx).text.primary;
+        let beast = Beast {
+            looks_right: self.looks_right,
+            ..Beast::MARK
+        };
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
                 let runs = pixels::runs(SIDE, |column, row| {
-                    let part = Beast::MARK.part(column, row, true)?;
+                    let part = beast.part(column, row, self.awake)?;
                     Some(Self::hex(part).map_or(mask, |hex| rgb(hex).into()))
                 });
                 pixels::paint(bounds, SIDE, runs, window);

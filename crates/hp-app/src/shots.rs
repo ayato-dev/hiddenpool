@@ -23,6 +23,8 @@ use crate::ui::{self, Start, StartupNotes};
 /// Enough frames for the core to answer and for every animation to end.
 const FRAMES: u8 = 7;
 const FRAME: Duration = Duration::from_millis(60);
+/// The same for the windows without the core: a wave has to go through the whole pool.
+const FRAMES_BESIDE: u8 = 25;
 
 /// Writes one PNG for each scene, theme and language into `folder`; only those with `wanted` in
 /// their names, such as `profiles-light-ru`. `data` is an empty folder for the core.
@@ -194,7 +196,7 @@ async fn shoot_beside(
     let mut windows = Vec::new();
     #[cfg(windows)]
     for (is_removal, name) in [(false, "setup"), (true, "removal")] {
-        for moment in ["asks", "waits", "works", "done", "failed"] {
+        for moment in ["asks", "waits", "works-30", "works-70", "done", "failed"] {
             let name = format!("{name}-{moment}-{theme}-{language}");
             if name.contains(wanted) {
                 let opening = cx.update(|cx| stage::open_setup(moment, is_removal, cx));
@@ -217,7 +219,7 @@ async fn shoot_beside(
         }
     }
     for (name, window) in windows {
-        for _ in 0..FRAMES {
+        for _ in 0..FRAMES_BESIDE {
             cx.update(|cx| stage::draw_beside(window, cx));
             cx.background_executor().timer(FRAME).await;
         }

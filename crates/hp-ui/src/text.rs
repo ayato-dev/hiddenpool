@@ -1,6 +1,8 @@
 //! Text roles (07 §16.8). Sizes and weights are never written next to the text itself.
 
-use gpui_kit::{FontWeight, Styled, px};
+use std::sync::{Arc, LazyLock};
+
+use gpui_kit::{FontFeatures, FontWeight, Styled, px};
 
 use crate::theme::{MONO_FONT, UI_FONT};
 
@@ -43,6 +45,14 @@ pub trait TextStyled: Styled + Sized {
             .text_size(px(size))
             .line_height(px(line))
             .font_weight(weight)
+    }
+
+    /// Digits of one width, for a number that runs: nothing round it trembles.
+    #[must_use]
+    fn even_digits(self) -> Self {
+        static EVEN: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])));
+        self.font_features(EVEN.clone())
     }
 }
 

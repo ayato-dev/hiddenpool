@@ -75,53 +75,68 @@ window:
   close: "Close"
 
 setup:
-  asks:
-    title: "HiddenPool"
-    text: "Many browsers on one computer, each with a face of its own."
-    "yes": "Install"
+  install:
+    asks:
+      title: "Install HiddenPool"
+      text: "Version %{version}"
+      "yes": "Install"
+    waits:
+      title: "Close HiddenPool to continue"
+      text: "The installation will then start automatically."
+    works:
+      title: "Installing HiddenPool"
+    done:
+      title: "Installation complete"
+      text: "A shortcut has been added to the Start menu."
+    failed:
+      title: "Could not install HiddenPool"
+      text: "Error code: %{code}. Close HiddenPool and try again."
   update:
-    title: "A new version of HiddenPool"
-    text: "It takes the place of the one before. The profiles and the settings stay."
-    "yes": "Update"
-  waits:
-    title: "HiddenPool is open"
-    text: "Close it, and the installation goes on by itself."
-  works:
-    title: "The pool is waking up"
-    text: "A few more seconds."
-  done:
-    title: "Everybody is here"
-    text: "HiddenPool is installed. Its shortcut is in the Start menu."
-    "yes": "Open HiddenPool"
-  failed:
-    title: "It could not be installed"
-    text: "The installer has stopped with the code %{code}. Close HiddenPool if it is open and try again."
+    asks:
+      title: "Update HiddenPool"
+      text: "Version %{version}. Your profiles and settings will be kept."
+      "yes": "Update"
+    waits:
+      title: "Close HiddenPool to continue"
+      text: "The update will then start automatically."
+    works:
+      title: "Updating HiddenPool"
+    done:
+      title: "Update complete"
+      text: "Version %{version} is installed."
+    failed:
+      title: "Could not update HiddenPool"
+      text: "Error code: %{code}. Close HiddenPool and try again."
+  percent: "%{count}%"
+  start: "Launch HiddenPool"
   again: "Try again"
-  other_folder: "Another folder"
-  folder_taken: "This folder holds the data of HiddenPool. Choose another one."
+  change_folder: "Change folder"
+  folder_taken: "This folder contains HiddenPool data. Choose another folder."
 
 removal:
   asks:
-    title: "Remove HiddenPool?"
-    text: "The program goes. The profiles, the proxies and the settings stay on your disk."
-    "yes": "Remove"
-  with_data: "Also delete profiles, proxies, settings and browsers for good"
+    title: "Uninstall HiddenPool"
+    text: "Your profiles, proxies and settings will stay on this computer."
+    text_with_data: "The program and all its data will be permanently deleted."
+    "yes": "Uninstall"
+  with_data: "Also delete profiles, proxies, settings and browsers"
+  for_good: "They cannot be recovered"
   waits:
-    title: "HiddenPool is open"
-    text: "Close it, and the removal goes on by itself."
+    title: "Close HiddenPool to continue"
+    text: "The removal will then start automatically."
   works:
-    title: "The pool falls asleep"
-    text: "A few more seconds."
+    title: "Uninstalling HiddenPool"
   done:
-    title: "HiddenPool is removed"
-    text: "You can come back any time: just install it again."
-    "yes": "Close"
+    title: "HiddenPool has been uninstalled"
+    text: "Your profiles, proxies and settings are still on this computer."
+    text_with_data: "Profiles, proxies, settings and browsers have been deleted too."
   partly:
-    title: "The program is removed"
-    text: "Some of the data could not be deleted: a browser may still be open. They are in the folder HiddenPool inside AppData\\Local."
+    title: "Uninstalled, but some data is left"
+    text: "A browser may still be open. Close it and delete this folder manually:\n%{folder}"
   failed:
-    title: "It could not be removed"
-    text: "The removal has stopped with the code %{code}. Close HiddenPool if it is open and try again."
+    title: "Could not uninstall HiddenPool"
+    text: "Error code: %{code}. Close HiddenPool and try again."
+  close: "Close"
 
 settings:
   look: "Appearance"

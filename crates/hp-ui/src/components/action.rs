@@ -1,17 +1,18 @@
 //! The buttons of HiddenPool (07 §19): words, and an icon before them.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Window, div, px,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div, px, relative,
 };
 
 use super::Callback;
 use super::feedback::{Hover, focus_of, focus_ring};
-use crate::motion::shade;
+use crate::motion::{shade, stride, travel};
 use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,52 @@ pub enum ActionLook {
     Warning,
 }
 
+/// The line a button becomes while its work goes on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorkLine {
+    /// The work goes on now. Before and after that the button is a button.
+    pub is_shown: bool,
+    /// How much is done, from 0 to 1. `None`: nobody can tell.
+    pub share: Option<f32>,
+}
+
+impl WorkLine {
+    /// It stands alone in its window, so it is thicker than other lines.
+    const HEIGHT: Pixels = px(10.);
+
+    /// How much of the button `id` has become a line, from 0 to 1.
+    fn progress(self, id: &ElementId, window: &mut Window, cx: &mut App) -> f32 {
+        let target = if self.is_shown { 1. } else { 0. };
+        stride(id.clone(), "line", target, window, cx)
+    }
+
+    /// What is done, or a piece that wanders along the line when nobody can tell.
+    fn filling(
+        self,
+        id: &ElementId,
+        radius: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        const PIECE: f32 = 0.3;
+        const WAY: Duration = Duration::from_millis(1500);
+        let ink = tokens(cx).accent.fill;
+        let filling = div().absolute().top_0().h_full().rounded(radius).bg(ink);
+        let Some(share) = self.share else {
+            return filling
+                .w(relative(PIECE))
+                .with_animation("wanders", Animation::new(WAY).repeat(), |piece, passed| {
+                    // There and back, slower at the ends.
+                    let place = 0.5 - 0.5 * (passed * std::f32::consts::TAU).cos();
+                    piece.left(relative(place * (1. - PIECE)))
+                })
+                .into_any_element();
+        };
+        let share = travel(id, "share", share, window, cx);
+        filling.left_0().w(relative(share)).into_any_element()
+    }
+}
+
 /// As wide as its words, unless it is told to fill its parent.
 #[derive(IntoElement)]
 pub struct Action {
@@ -35,6 +82,7 @@ pub struct Action {
     look: ActionLook,
     small: bool,
     wide: bool,
+    line: Option<WorkLine>,
     on_press: Callback,
 }
 
@@ -52,6 +100,7 @@ impl Action {
             look,
             small: false,
             wide: false,
+            line: None,
             on_press: Rc::new(on_press),
         }
     }
@@ -76,6 +125,14 @@ impl Action {
         self.wide = true;
         self
     }
+
+    /// Shows its own work: the button shrinks to a line that fills up, and grows back when the
+    /// work is over. Its parent keeps the height for it.
+    #[must_use]
+    pub fn line(mut self, line: WorkLine) -> Self {
+        self.line = Some(line);
+        self
+    }
 }
 
 impl RenderOnce for Action {
@@ -94,19 +151,34 @@ impl RenderOnce for Action {
                 ([ground, over, pressed], t.signal.fg)
             }
         };
-        let background = hover.choose(grounds, cx);
-        let background = shade(&self.id, "ground", background, window, cx);
         let (height, side, radius) = if self.small {
             (metrics::CONTROL_SMALL, px(14.), px(12.))
         } else {
             (metrics::CONTROL, px(20.), metrics::RADIUS)
         };
+        let is_line = self.line.is_some_and(|line| line.is_shown);
+        let lineness = self
+            .line
+            .map_or(0., |line| line.progress(&self.id, window, cx));
+        let height = height + (WorkLine::HEIGHT - height) * lineness;
+        let radius = radius.min(height / 2.);
+        let filling = self
+            .line
+            .filter(|_| lineness > 0.)
+            .map(|line| line.filling(&self.id, radius, window, cx));
+        let background = if is_line {
+            t.bg.hover
+        } else {
+            hover.choose(grounds, cx)
+        };
+        let background = shade(&self.id, "ground", background, window, cx);
         let ring = focus_ring(&focus, radius, window, cx);
         let on_press = self.on_press;
         let name = self.id.to_string();
         hover
             .track(Button::new(self.id).track_focus(&focus))
             .accessibility_label(self.label.clone())
+            .disabled(is_line)
             .on_click(move |_, window, cx| on_press(window, cx))
             .relative()
             .h(height)
@@ -119,6 +191,7 @@ impl RenderOnce for Action {
                     this.flex_none()
                 }
             })
+            .children(filling)
             .child(
                 div()
                     // How a test finds what to press; nothing outside the tests.
@@ -132,6 +205,10 @@ impl RenderOnce for Action {
                     .whitespace_nowrap()
                     .text_role(TextRole::BodyStrong)
                     .text_color(text)
+                    // Gone before the line is too thin for words.
+                    .when(lineness > 0., |this| {
+                        this.opacity((1. - 2.5 * lineness).max(0.))
+                    })
                     .children(self.icon.map(|icon| Glyph::new(icon, px(18.))))
                     .child(self.label),
             )

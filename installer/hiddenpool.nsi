@@ -2,7 +2,7 @@
 ;
 ;   makensis -DVERSION=0.1.0 -DSOURCE=<folder with the program> -DOUTPUT=<file> hiddenpool.nsi
 ;
-; A person sees the window of the program itself (crates/hp-app/src/ui/setup.rs), which starts
+; A person sees the window of the program itself (crates/hp-app/src/ui/setup), which starts
 ; this file once more to do the work in silence. The pages below are for a computer on which that
 ; window does not open.
 ;
@@ -30,7 +30,7 @@ ManifestDPIAware true
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 ; What the program answers when it runs, see crates/hp-app/src/uninstall.rs.
 !define RUNS 3
-; What it answers when it could not open its window, see crates/hp-app/src/ui/setup.rs.
+; What it answers when it could not open its window, see crates/hp-app/src/ui/setup/mod.rs.
 !define NO_WINDOW 70
 ; Windows 10 22H2.
 !define OLDEST_WINDOWS 19045
@@ -43,7 +43,7 @@ BrandingText " "
 
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${PRODUCT}"
-VIAddVersionKey "FileDescription" "${PRODUCT}"
+VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "CompanyName" "HiddenPool contributors"
@@ -65,20 +65,22 @@ UninstPage custom un.AskAboutData un.HearAboutData
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Russian"
 
-LangString OldWindows ${LANG_ENGLISH} "HiddenPool needs Windows 10 22H2 or newer, 64-bit."
-LangString OldWindows ${LANG_RUSSIAN} "Для HiddenPool нужна Windows 10 22H2 или новее, 64-разрядная."
-LangString DataFolder ${LANG_ENGLISH} "This folder is taken by the data of HiddenPool. Choose another one."
-LangString DataFolder ${LANG_RUSSIAN} "Эта папка занята данными HiddenPool. Выберите другую."
-LangString IsRunning ${LANG_ENGLISH} "HiddenPool is running. Quit it and press Retry."
-LangString IsRunning ${LANG_RUSSIAN} "HiddenPool запущен. Выключите его и нажмите «Повторить»."
-LangString RemoveTitle ${LANG_ENGLISH} "Remove HiddenPool"
+LangString OldWindows ${LANG_ENGLISH} "HiddenPool requires 64-bit Windows 10 22H2 or later."
+LangString OldWindows ${LANG_RUSSIAN} "Для HiddenPool нужна 64-разрядная Windows 10 22H2 или новее."
+LangString DataFolder ${LANG_ENGLISH} "This folder contains HiddenPool data. Choose another folder."
+LangString DataFolder ${LANG_RUSSIAN} "В этой папке хранятся данные HiddenPool. Выберите другую папку."
+LangString IsRunning ${LANG_ENGLISH} "HiddenPool is running. Close it and click Retry."
+LangString IsRunning ${LANG_RUSSIAN} "HiddenPool запущен. Закройте его и нажмите «Повтор»."
+LangString RemoveTitle ${LANG_ENGLISH} "Uninstall HiddenPool"
 LangString RemoveTitle ${LANG_RUSSIAN} "Удаление HiddenPool"
-LangString RemoveText ${LANG_ENGLISH} "The program goes. Your data stay unless you decide otherwise."
-LangString RemoveText ${LANG_RUSSIAN} "Программа удалится. Ваши данные останутся, если вы не решите иначе."
-LangString RemoveData ${LANG_ENGLISH} "Also delete profiles, proxies, settings and browsers for good"
-LangString RemoveData ${LANG_RUSSIAN} "Удалить навсегда и профили, прокси, настройки и браузеры"
-LangString SomeStay ${LANG_ENGLISH} "Some of the data could not be deleted: a browser may still be open. They are in this folder:$\n$LOCALAPPDATA\HiddenPool"
-LangString SomeStay ${LANG_RUSSIAN} "Часть данных удалить не удалось: возможно, ещё открыт браузер. Они лежат в этой папке:$\n$LOCALAPPDATA\HiddenPool"
+LangString RemoveText ${LANG_ENGLISH} "You can keep your data or delete it together with the program."
+LangString RemoveText ${LANG_RUSSIAN} "Данные можно оставить или удалить вместе с программой."
+LangString RemoveData ${LANG_ENGLISH} "Also delete profiles, proxies, settings and browsers"
+LangString RemoveData ${LANG_RUSSIAN} "Удалить также профили, прокси, настройки и браузеры"
+LangString ForGood ${LANG_ENGLISH} "They cannot be recovered."
+LangString ForGood ${LANG_RUSSIAN} "Восстановить их будет невозможно."
+LangString SomeStay ${LANG_ENGLISH} "Some data could not be deleted. A browser may still be open. Close it and delete this folder manually:$\n$LOCALAPPDATA\HiddenPool"
+LangString SomeStay ${LANG_RUSSIAN} "Не удалось удалить часть данных. Возможно, ещё открыт браузер. Закройте его и удалите папку вручную:$\n$LOCALAPPDATA\HiddenPool"
 
 Var RemovesData
 Var DataBox
@@ -132,8 +134,10 @@ Function .onInit
   ${Else}
     InitPluginsDir
     File "/oname=$PLUGINSDIR\${EXE}" "${SOURCE}\${EXE}"
+    ; What the files of the only section take, in KB: the window shows how much is there already.
+    SectionGetSize 0 $1
     ClearErrors
-    ExecWait '"$PLUGINSDIR\${EXE}" setup-window --installer "$EXEPATH" --folder "$INSTDIR"' $0
+    ExecWait '"$PLUGINSDIR\${EXE}" setup-window --installer "$EXEPATH" --folder "$INSTDIR" --size $1' $0
     ${IfNot} ${Errors}
     ${AndIf} $0 <> ${NO_WINDOW}
       SetErrorLevel $0
@@ -237,6 +241,8 @@ Function un.AskAboutData
   Pop $0
   ${NSD_CreateCheckbox} 0 8u 100% 14u "$(RemoveData)"
   Pop $DataBox
+  ${NSD_CreateLabel} 12u 24u 100% 12u "$(ForGood)"
+  Pop $0
   nsDialogs::Show
 FunctionEnd
 

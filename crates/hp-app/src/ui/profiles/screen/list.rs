@@ -24,7 +24,7 @@ use crate::ui::list_page::{chosen_bar, island};
 use crate::ui::profiles::opening::{self, Press};
 use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::store::{ProfilesStore, Reading};
-use crate::ui::profiles::view::{self, Column};
+use crate::ui::profiles::view::{self, Column, Columns};
 use crate::ui::profiles::{self, entries};
 use crate::ui::{format, i18n, proxies, window};
 
@@ -37,13 +37,14 @@ impl ProfilesScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let header =
-            (view::settings(cx).dense && !self.rows.is_empty()).then(|| view::header(room, cx));
+        let dense = view::settings(cx).dense;
         let is_empty = self.rows.is_empty();
+        let columns = Columns::fitting(room, dense, |column| self.tells(column));
+        let header = (dense && !is_empty).then(|| view::header(&columns, cx));
         let content = if is_empty {
             self.nothing(cx)
         } else {
-            self.rows(room, cx).into_any_element()
+            self.rows(columns, dense, cx).into_any_element()
         };
         let chosen = self.chosen_bar(window, cx);
         div()
@@ -97,7 +98,21 @@ impl ProfilesScreen {
             .children(chosen)
     }
 
-    fn rows(&self, room: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Whether a column says anything that is not the same in every row.
+    fn tells(&self, column: Column) -> bool {
+        match column {
+            Column::Group => self.rows.has_groups() && !matches!(self.tab, Tab::Group(_)),
+            Column::Tags => self.rows.has_tags(),
+            Column::Browser | Column::Proxy | Column::Stage | Column::Launched => true,
+        }
+    }
+
+    fn rows(
+        &self,
+        columns: Columns,
+        dense: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         uniform_list(
             "profiles",
             self.rows.len(),
@@ -114,7 +129,7 @@ impl ProfilesScreen {
                             open: open == Some(card.id),
                             under_cursor: keyboard && this.selection.cursor() == Some(card.id),
                         };
-                        this.row(&card, state, room, cx)
+                        this.row(&card, state, &columns, dense, cx)
                     })
                     .collect::<Vec<_>>()
             }),
@@ -127,7 +142,8 @@ impl ProfilesScreen {
         &self,
         card: &ProfileCard,
         state: RowState,
-        room: Pixels,
+        columns: &Columns,
+        dense: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -136,7 +152,6 @@ impl ProfilesScreen {
         let lists = self.lists(cx);
         let id_text = id.to_string();
         let session = lists.session(id);
-        let dense = view::settings(cx).dense;
         let works = matches!(session, Some(SessionState::Running { .. }));
         let size = if dense {
             metrics::PICTURE_SMALL
@@ -146,12 +161,7 @@ impl ProfilesScreen {
         let portrait = Portrait::new(profiles::picture(card, cx), size).works(works);
         let is_cut = lists.cuts.contains_key(&id);
         let button = opening::button(session, is_cut);
-        let columns: Vec<Column> = Column::fitting(room, dense).collect();
-        let tells_proxy = columns.contains(&Column::Proxy);
-        // In the tab of a group every row would say the same.
-        let is_told = |column: &Column| {
-            dense || *column != Column::Group || !matches!(self.tab, Tab::Group(_))
-        };
+        let tells_proxy = columns.has(Column::Proxy);
         // A flag in the list means a proxy.
         let proxy_flag = Some(card.route_id).filter(|route| *route != RouteId::DIRECT);
         let proxy_flag = proxy_flag.filter(|_| !tells_proxy);
@@ -165,7 +175,7 @@ impl ProfilesScreen {
                     proxies::words::name(card.route_id, cx)
                 } else if let Some(group) = card
                     .group_id
-                    .filter(|_| is_told(&Column::Group) && !columns.contains(&Column::Group))
+                    .filter(|_| self.tells(Column::Group) && !columns.has(Column::Group))
                 {
                     // What tells one from another best where there is little room.
                     let group = lists.group(group);
@@ -215,13 +225,8 @@ impl ProfilesScreen {
                     .child(Glyph::new(Icon::Pin, metrics::ICON_SMALL)),
             )
         });
-        let columns = columns.into_iter().filter(is_told);
         let screen = (self.tab != Tab::Bin).then_some(&this);
-        let row = row.children(
-            columns
-                .map(|column| column.cell(card, lists, room, screen, cx))
-                .collect::<Vec<_>>(),
-        );
+        let row = columns.fill(row, card, lists, screen, cx);
         let row = if self.tab == Tab::Bin {
             row.end(
                 Icon::Undo,

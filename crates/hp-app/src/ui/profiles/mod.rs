@@ -21,9 +21,9 @@ mod tests;
 mod view;
 
 use gpui_kit::{App, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, px};
-use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Shape};
 use hp_domain::text::TextProblem;
+use hp_ui::components::list_row::lines;
 use hp_ui::theme::Labels;
 use hp_ui::{
     DevicePicture, Figure, Logo, LogoPicture, Picture, TextRole, TextStyled as _, metrics, tokens,
@@ -123,28 +123,23 @@ pub fn engine_logo(engine: &EngineId) -> Option<Logo> {
 /// The browser and, under it, the device it passes for.
 pub fn browser_of(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
     let kind = card.device;
-    let device = (kind != DeviceKind::This).then(|| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .text_role(TextRole::Small)
-            .text_color(tokens(cx).text.tertiary)
-            .child(DevicePicture::new(device::picture(kind), metrics::DEVICE))
-            .child(div().truncate().child(device::name(kind, cx)))
-    });
+    let device = div()
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(px(5.))
+        .text_role(TextRole::Small)
+        .text_color(tokens(cx).text.tertiary)
+        .child(DevicePicture::new(device::picture(kind), metrics::DEVICE))
+        .child(div().truncate().child(device::name(kind, cx)));
+    let name = div().truncate().child(engine_name(&card.engine));
     div()
         .flex()
         .min_w_0()
         .items_center()
         .gap(px(10.))
         .children(engine_logo(&card.engine).map(|logo| LogoPicture::new(logo, metrics::LOGO)))
-        .child(
-            div()
-                .min_w_0()
-                .child(div().truncate().child(engine_name(&card.engine)))
-                .children(device),
-        )
+        .child(lines(name, Some(device)))
 }
 
 /// The logo and the name of the browser, side by side.

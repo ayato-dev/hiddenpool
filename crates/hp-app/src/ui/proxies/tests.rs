@@ -352,6 +352,8 @@ fn a_question_has_one_left_edge_and_one_right_edge(cx: &mut TestAppContext) {
     page.create("Shop", 1);
     let id = page.profile("Shop").id;
     page.in_window(move |_, cx| opening::press(opening::Press::Open, vec![id], cx));
+    // The browser comes first: it is not here yet.
+    page.click("browser-yes");
     let mut bounds = |id: &'static str| page.window.debug_bounds(id).unwrap();
     let window = bounds("dialog-0");
     let row = bounds("gate-never-again");

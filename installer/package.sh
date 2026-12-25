@@ -45,13 +45,12 @@ sed -e "s/@VERSION@/$version/" -e "s/@SYSTEM@/$system/" -e "s/@IDENTIFIER@/$iden
 plutil -lint -s "$app/Contents/Info.plist"
 cp -R "$root/installer/macos/ru.lproj" "$root/crates/hp-app/resources/hiddenpool.icns" "$resources/"
 cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$root/NOTICE" "$resources/"
-# The libraries, then what is not a library: the typeface, the icons and the logos of systems.
+# The libraries, then what is not a library: the typeface, the icons and the logos of programs.
 assets="$root/crates/hp-ui/assets"
 line=$(printf '=%.0s' {1..80})
 {
   cat "$licenses"
-  for text in fonts/OFL.txt icons/LICENSE-LUCIDE.txt logos/LICENSE-DEVICON.txt \
-    logos/LICENSE-HERMES.txt logos/LICENSE-OPENCLAW.txt; do
+  for text in fonts/OFL.txt icons/LICENSE-LUCIDE.txt logos/LICENSE-HERMES.txt logos/LICENSE-OPENCLAW.txt; do
     printf '\n%s\n' "$line"
     cat "$assets/$text"
   done

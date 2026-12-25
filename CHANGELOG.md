@@ -3,29 +3,27 @@
 This file follows [Keep a Changelog](https://keepachangelog.com), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.2.0 - 2026-12-25
 
 ### Added
 
-- HiddenPool offers to download a missing browser after a profile is created and when one is opened.
-  Profiles that wait for the download open by themselves.
+- HiddenPool offers to download a missing browser when you create or open a profile.
+- About 400 device models instead of 73, grouped by maker, with a search.
+- Custom configurations: build a device from its system, processor, graphics card, memory and screen.
+- Presets: save a device under a name and give it to new or existing profiles.
 - An animated installer for Windows that shows real progress.
-- About 400 device models instead of 73, grouped by maker and searchable. The list shows those your
-  computer can handle.
-- Custom configurations: a device is built from its system, processor, graphics card, memory and screen.
-- Presets: a device is saved under a name and given to new or existing profiles.
 
 ### Changed
 
-- Texts of the program and of the installer are rewritten.
-- Windows, Mac, Linux, Android and iPhone have pictures in one style.
-- The profile list uses the full width, and the proxy of a profile looks like the button it is.
+- The texts of the program and of the installer are rewritten.
+- Windows, Mac, Linux, Android and iPhone have icons in one style.
+- The profile list uses the full width, and the proxy in a row looks like the button it is.
 - Dialogs, forms and lists are aligned to the same edges.
 
 ### Fixed
 
 - The list no longer offers to download a browser that is already installed.
-- Lists with a search no longer jump while they are scrolled, and on a Mac they stop at their ends.
+- Lists with a search no longer jump while scrolling, and on a Mac they stop at their ends.
 
 ## 0.1.0 - 2026-12-25
 

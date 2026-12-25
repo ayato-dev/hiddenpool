@@ -15,6 +15,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, anchored, black, canvas, deferred, div, point, px,
 };
 
+use super::action::ActionLook;
 use super::feedback::{Hover, focus_of, focus_ring};
 use super::{Callback, dot};
 use crate::motion::{arrival, shade};
@@ -371,8 +372,8 @@ fn opened(
         .flex_col()
         .min_w(MIN_WIDTH)
         .max_h(MAX_HEIGHT.min(screen.height - MARGIN * 2.))
-        .p(px(8.))
-        .rounded(px(18.))
+        .p(metrics::ISLAND_SPACE)
+        .rounded(metrics::RADIUS_SMALL + metrics::ISLAND_SPACE)
         .bg(t.bg.pop())
         .shadow(vec![BoxShadow {
             color: black().opacity(0.28),
@@ -461,7 +462,7 @@ fn row(
         .items_center()
         .gap(px(12.))
         .px(px(12.))
-        .rounded(px(12.))
+        .rounded(metrics::RADIUS_SMALL)
         .text_role(role)
         .text_color(ink)
         .whitespace_nowrap()
@@ -613,11 +614,12 @@ impl RenderOnce for MenuButton {
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
         let ring = focus_ring(&focus, metrics::RADIUS, window, cx);
-        let grounds = if self.raised {
-            [t.bg.island, t.bg.field, t.bg.hover]
+        let look = if self.raised {
+            ActionLook::Raised
         } else {
-            [t.bg.field, t.bg.hover, t.bg.pressed]
+            ActionLook::Quiet
         };
+        let grounds = look.grounds(t);
         // While its menu is open, the button is held.
         let ground = if shown.is_some() {
             grounds[2]
@@ -647,7 +649,7 @@ impl RenderOnce for MenuButton {
             .text_color(t.text.primary)
             .map(|this| {
                 if has_words {
-                    this.px(px(14.))
+                    this.px(metrics::FIELD_SPACE)
                 } else {
                     this.justify_center()
                         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))

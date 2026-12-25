@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{RouteCheck, RouteUpdate};
@@ -23,7 +23,7 @@ use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormRow, TextArea, TextField, Value};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, metrics};
 
 use super::entries::{self, PROTOCOLS, same_kind};
 use super::screen::picture;
@@ -356,7 +356,6 @@ impl Details {
     }
 
     fn head(&self, card: &RouteCard, cx: &App) -> impl IntoElement {
-        let t = tokens(cx);
         let checking = self.store.read(cx).is_checking(self.id);
         let state = match &card.last_check {
             _ if checking => i18n::text("proxies.checking", cx),
@@ -368,31 +367,8 @@ impl Details {
             ),
             None => i18n::text("proxies.never_checked", cx),
         };
-        let name = i18n::text("profiles.name", cx);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .child(picture(card, metrics::FLAG_LARGE))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .child(TextField::new(&self.name, name).heading()),
-                    )
-                    .child(
-                        div()
-                            .px(px(14.))
-                            .pt(px(6.))
-                            .truncate()
-                            .text_role(TextRole::Small)
-                            .text_color(t.text.tertiary)
-                            .child(state),
-                    ),
-            )
+        let name = TextField::new(&self.name, i18n::text("profiles.name", cx));
+        card::subject_field(picture(card, metrics::FLAG_LARGE), name, state, cx)
     }
 
     /// The fields of a single proxy.

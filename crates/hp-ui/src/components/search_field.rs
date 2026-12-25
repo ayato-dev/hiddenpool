@@ -49,7 +49,7 @@ impl RenderOnce for SearchField {
             .gap(px(4.))
             .pl(px(16.))
             .pr(px(6.))
-            .rounded(metrics::RADIUS_ROW)
+            .rounded(metrics::RADIUS)
             .bg(t.bg.island)
             .text_color(if focused {
                 t.text.primary
@@ -61,7 +61,7 @@ impl RenderOnce for SearchField {
                     color: t.accent.fill.opacity(0.22),
                     offset: point(px(0.), px(0.)),
                     blur_radius: px(0.),
-                    spread_radius: px(3.),
+                    spread_radius: metrics::GLOW,
                     inset: false,
                 }])
             })

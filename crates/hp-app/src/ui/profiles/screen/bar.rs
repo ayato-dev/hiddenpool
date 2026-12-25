@@ -204,14 +204,16 @@ impl ProfilesScreen {
             let press = move |window: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| this.end_search(window, cx));
             };
-            bar.child(search.without_cross())
-                .child(IconButton::new("end-search", Icon::Close, end, press).raised())
+            bar.child(search.without_cross()).child(
+                IconButton::new("end-search", Icon::Close, end, press).look(ActionLook::Raised),
+            )
         } else if narrow {
             let press = move |window: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| this.focus_search(window, cx));
             };
-            bar.child(self.tabs(cx))
-                .child(IconButton::new("search", Icon::Search, name, press).raised())
+            bar.child(self.tabs(cx)).child(
+                IconButton::new("search", Icon::Search, name, press).look(ActionLook::Raised),
+            )
         } else {
             bar.child(self.tabs(cx))
                 .child(div().flex().flex_none().w(px(250.)).child(search))

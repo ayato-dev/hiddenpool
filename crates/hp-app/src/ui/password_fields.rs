@@ -131,7 +131,7 @@ impl Render for PasswordFields {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(metrics::LINE_SPACE)
             .children(rows)
             .children(hint)
     }

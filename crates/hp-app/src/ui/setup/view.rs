@@ -137,7 +137,7 @@ impl Setup {
         let other = Action::new(
             "setup-folder",
             i18n::text("setup.change_folder", cx),
-            ActionLook::Raised,
+            ActionLook::Nested,
             move |window, cx| this.update(cx, |_, cx| Self::choose_folder(window, cx)),
         );
         let line = div()
@@ -145,9 +145,9 @@ impl Setup {
             .items_center()
             .h(px(FOLDER_HEIGHT))
             .gap(px(12.))
-            .pl(px(16.))
-            .pr(px(4.))
-            .rounded(metrics::RADIUS_ROW)
+            .pl(metrics::FIELD_SPACE)
+            .pr(metrics::TRACK_SPACE)
+            .rounded(metrics::RADIUS)
             .bg(t.bg.field)
             .child(
                 div()
@@ -161,8 +161,8 @@ impl Setup {
             .child(other.small());
         let problem = self.problem.clone().map(|problem| {
             div()
-                .pt(px(8.))
-                .pl(px(16.))
+                .pt(metrics::LINE_SPACE)
+                .pl(metrics::FIELD_SPACE)
                 .text_role(TextRole::Small)
                 .text_color(t.signal.fg)
                 .child(problem)

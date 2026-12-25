@@ -4,9 +4,10 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, ParentElement as _, Styled as _, Window, div, px};
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog;
-use hp_ui::{Mark, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::dialog::{self, Contents};
+use hp_ui::{Mark, metrics};
 
+use super::card::words;
 use super::{Ui, i18n};
 
 pub fn ask(window: &mut Window, cx: &mut App) {
@@ -15,27 +16,18 @@ pub fn ask(window: &mut Window, cx: &mut App) {
     }
     window.open_dialog(cx, |dialog, _, cx| {
         let title = i18n::text("closing.title", cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(metrics::WINDOW_SPACE)
-                    .child(Mark::new(px(80.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_role(TextRole::Body)
-                            .text_color(tokens(cx).text.secondary)
-                            .child(i18n::text("closing.about", cx)),
-                    ),
-            )
-            .child(
-                dialog::foot()
-                    .child(answer(false, cx))
-                    .child(answer(true, cx)),
-            )
+        let about = words(i18n::text("closing.about", cx), cx);
+        let about = div()
+            .flex()
+            .items_center()
+            .gap(metrics::WINDOW_SPACE)
+            .child(Mark::new(px(80.)))
+            .child(about.flex_1().min_w_0());
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(
+            Contents::new()
+                .child(about)
+                .buttons([false, true].map(|keep_working| answer(keep_working, cx))),
+        )
     });
 }
 
@@ -57,5 +49,4 @@ fn answer(keep_working: bool, cx: &App) -> Action {
             super::quit(cx);
         }
     })
-    .wide()
 }

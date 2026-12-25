@@ -6,7 +6,7 @@ use std::path::Path;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Window, div,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::seals::ProfileSeal;
@@ -15,7 +15,7 @@ use hp_domain::route::Password;
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::metrics;
 
@@ -213,20 +213,12 @@ impl Render for Export {
                 this.update(cx, |this, cx| this.go_on(window, cx));
             },
         );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
+        Contents::new()
             .child(div().flex().child(self.choices(cx)))
             .child(card::words(i18n::text(about, cx), cx))
             .children(self.is_whole.then(|| self.fields.clone()))
             .children(warning.map(|text| card::trouble(text, cx)))
             .children(self.problem.clone().map(|text| card::trouble(text, cx)))
-            .child(
-                dialog::foot()
-                    .pt(px(8.))
-                    .child(card::cancel("export-cancel", cx))
-                    .child(go_on.wide()),
-            )
+            .buttons([card::cancel("export-cancel", cx), go_on])
     }
 }

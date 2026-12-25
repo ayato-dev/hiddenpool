@@ -441,7 +441,7 @@ impl Fields {
                 let press = move |window: &mut Window, cx: &mut App| {
                     this.update(cx, |_, cx| Self::choose_file(window, cx));
                 };
-                let button = Action::new("new-from-file", label, ActionLook::Raised, press);
+                let button = Action::new("new-from-file", label, ActionLook::Nested, press);
                 ("file", button.icon(Icon::Folder))
             }
             kind => {
@@ -451,7 +451,7 @@ impl Fields {
                     let text = text.unwrap_or_default();
                     this.update(cx, |this, cx| this.take_text(&text, window, cx));
                 };
-                let button = Action::new("new-from-line", label, ActionLook::Raised, press);
+                let button = Action::new("new-from-line", label, ActionLook::Nested, press);
                 let key = match kind.group() {
                     Group::Proxy => "line",
                     _ => "link",
@@ -465,7 +465,7 @@ impl Fields {
             .flex_none()
             .items_center()
             .gap(px(14.))
-            .pl(px(16.))
+            .pl(metrics::FIELD_SPACE)
             .pr(px(10.))
             .py(px(10.))
             .rounded(metrics::RADIUS)

@@ -8,7 +8,7 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window,
-    div, px,
+    div,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::cookies::{CookieExport, CookieImport, CookieImportOutput};
@@ -16,7 +16,7 @@ use hp_domain::cookie::{CookieFormat, parse_cookies};
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::{FormRow, TextArea};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics};
@@ -204,7 +204,7 @@ impl Load {
         let label = i18n::text("cookies.replace", cx);
         CheckRow::new(
             "cookies-replace",
-            label.clone(),
+            label,
             self.replace,
             move |is_on, _, cx| {
                 this.update(cx, |this, cx| {
@@ -213,7 +213,6 @@ impl Load {
                 });
             },
         )
-        .child(div().flex_1().text_role(TextRole::Body).child(label))
     }
 }
 
@@ -254,7 +253,10 @@ impl Render for Load {
                 }
             });
         });
-        let name = i18n::text("cookies.paste", cx);
+        let (name, hint) = (
+            i18n::text("cookies.paste", cx),
+            i18n::text("cookies.hint", cx),
+        );
         div()
             .id("cookies")
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
@@ -262,23 +264,18 @@ impl Render for Load {
                     this.load(Source::File(Path::to_path_buf(path)), window, cx);
                 }
             }))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
             .child(
-                FormRow::new(name.clone())
-                    .stacked()
-                    .problem(self.problem.clone())
-                    .child(TextArea::new(&self.text, name)),
-            )
-            .child(div().flex().child(file.wide()))
-            .child(div().mx(px(-14.)).child(self.replace_row(cx)))
-            .child(card::words(i18n::text("cookies.hint", cx), cx).text_role(TextRole::Small))
-            .child(
-                dialog::foot()
-                    .pt(px(8.))
-                    .child(card::cancel("cookies-cancel", cx))
-                    .child(load.wide()),
+                Contents::new()
+                    .child(
+                        FormRow::new(name.clone())
+                            .stacked()
+                            .problem(self.problem.clone())
+                            .child(TextArea::new(&self.text, name)),
+                    )
+                    .child(div().flex().child(file.wide()))
+                    .child(self.replace_row(cx))
+                    .child(card::words(hint, cx).text_role(TextRole::Small))
+                    .buttons([card::cancel("cookies-cancel", cx), load]),
             )
     }
 }

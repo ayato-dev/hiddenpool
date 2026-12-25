@@ -167,19 +167,19 @@ impl ListRow {
             .into_any_element()
     }
 
-    /// `is_near`: the pointer is somewhere in the row.
+    /// `is_lit`: the row lies on a ground of its own.
     fn tail(
         end: End,
         id: &ElementId,
-        is_near: bool,
+        is_lit: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let t = tokens(cx);
         let hover = Hover::of(id, window, cx);
         let [_, over, pressed] = t.accent.grounds();
-        // On the ground of a row under the pointer the button has to stay seen.
-        let rest = if is_near { t.bg.pressed } else { t.bg.field };
+        // There the button has to stay seen.
+        let rest = if is_lit { t.bg.pressed } else { t.bg.field };
         let ground = hover.choose([rest, over, pressed], cx);
         let ink = if hover.is_on(cx) {
             t.accent.on
@@ -201,7 +201,7 @@ impl ListRow {
             .items_center()
             .justify_center()
             .gap(px(9.))
-            .rounded(px(12.))
+            .rounded(metrics::RADIUS_SMALL)
             .bg(ground)
             .whitespace_nowrap()
             .text_role(TextRole::BodyStrong)
@@ -228,14 +228,14 @@ impl RenderOnce for ListRow {
         let t = tokens(cx);
         let id = self.part("row");
         let hover = Hover::of(&id, window, cx);
-        let over = hover.is_on(cx);
         let state = self.state;
+        let is_lit = hover.is_on(cx) || state.open || state.checked;
         let head = self.head(window, cx);
         let end_id = self.part("end");
         let tail = self
             .end
             .take()
-            .map(|end| Self::tail(end, &end_id, over, window, cx));
+            .map(|end| Self::tail(end, &end_id, is_lit, window, cx));
         let color = if self.troubled {
             t.signal.fg
         } else {
@@ -251,7 +251,7 @@ impl RenderOnce for ListRow {
             (true, false) => (None, None),
             (false, _) => (None, Some(detail.mt(px(2.)))),
         };
-        let ground = if over || state.open || state.checked {
+        let ground = if is_lit {
             t.bg.field
         } else {
             t.bg.field.opacity(0.)

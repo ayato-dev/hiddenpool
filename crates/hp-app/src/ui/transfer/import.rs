@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
+    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::transfer::{
@@ -17,7 +16,7 @@ use hp_domain::error::CommandError;
 use hp_domain::route::Password;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
@@ -268,15 +267,8 @@ impl Import {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .id("file-profiles")
-                            .max_h(px(340.))
-                            .mx(px(-10.))
-                            .overflow_y_scroll()
-                            .children(rows),
-                    )
+                    .gap(metrics::PART_SPACE)
+                    .child(dialog::list("file-profiles").children(rows))
                     .children(besides)
                     .into_any_element()
             }
@@ -311,18 +303,11 @@ impl Import {
 
 impl Render for Import {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
+        let cancel = card::cancel("import-cancel", cx);
+        Contents::new()
             .child(self.content(cx))
             .children(self.problem.clone().map(|text| card::trouble(text, cx)))
-            .child(
-                dialog::foot()
-                    .pt(px(8.))
-                    .child(card::cancel("import-cancel", cx))
-                    .children(self.main_action(cx).map(Action::wide)),
-            )
+            .buttons(std::iter::once(cancel).chain(self.main_action(cx)))
     }
 }
 

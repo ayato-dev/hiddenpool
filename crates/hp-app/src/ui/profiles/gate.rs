@@ -3,8 +3,8 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Entity, IntoElement, ParentElement as _, Styled as _, Window,
-    div, px,
+    AnyElement, App, AppContext as _, Div, Entity, IntoElement as _, ParentElement as _,
+    Styled as _, Window, div,
 };
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
@@ -16,9 +16,9 @@ use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::FormRow;
-use hp_ui::{TextRole, TextStyled as _, metrics};
+use hp_ui::metrics;
 
 use super::{entries, fingerprint, password, send};
 use crate::ui::card::{cancel, words};
@@ -109,14 +109,9 @@ fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bo
     send(request, cx, |_, _, _| {});
 }
 
-/// The answers at the bottom of a question. The best one is the last.
-fn answers(answers: Vec<Action>) -> impl IntoElement {
-    dialog::foot().children(answers.into_iter().map(Action::wide))
-}
-
 /// The rows of what has changed, one below the other.
-fn rows(rows: Vec<AnyElement>) -> impl IntoElement {
-    div().flex().flex_col().pt(px(6.)).children(rows)
+fn rows(rows: Vec<AnyElement>) -> Option<Div> {
+    (!rows.is_empty()).then(|| div().flex().flex_col().children(rows))
 }
 
 fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
@@ -158,22 +153,22 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
             )
         };
         let toggled = never_again.clone();
-        let label = i18n::text_counted("gate.direct.never_again", bare.len(), cx);
         let change = move |is_on: bool, window: &mut Window, cx: &mut App| {
             toggled.update(cx, |on, _| *on = is_on);
             window.refresh();
         };
         let remember = CheckRow::new(
             "gate-never-again",
-            label.clone(),
+            i18n::text_counted("gate.direct.never_again", bare.len(), cx),
             *never_again.read(cx),
             change,
+        );
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(
+            Contents::new()
+                .child(words(i18n::text("gate.direct.text", cx), cx))
+                .child(remember)
+                .buttons([cancel("gate-cancel", cx), yes, choose]),
         )
-        .child(div().text_role(TextRole::Body).child(label));
-        dialog::titled(dialog, title, metrics::WINDOW, cx)
-            .child(words(i18n::text("gate.direct.text", cx), cx))
-            .child(div().mx(px(-14.)).child(remember))
-            .child(answers(vec![cancel("gate-cancel", cx), yes, choose]))
     });
 }
 
@@ -223,9 +218,11 @@ pub fn offer_now(ids: &[ProfileId], routes: &[RouteId], window: &mut Window, cx:
                     send(request.clone(), cx, |_, _, _| {});
                 },
             );
-            dialog::titled(dialog, text("broken.now_title"), metrics::WINDOW, cx)
-                .child(words(text("broken.now_text"), cx))
-                .child(dialog::foot().child(later.wide()).child(now.wide()))
+            dialog::titled(dialog, text("broken.now_title"), metrics::WINDOW, cx).child(
+                Contents::new()
+                    .child(words(text("broken.now_text"), cx))
+                    .buttons([later, now]),
+            )
         });
     });
 }
@@ -332,10 +329,12 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
             },
         );
         let title = i18n::text("gate.computer.title", cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx)
-            .child(words(i18n::text("gate.computer.text", cx), cx))
-            .child(rows(changed))
-            .child(answers(vec![cancel("gate-cancel", cx), fit]))
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(
+            Contents::new()
+                .child(words(i18n::text("gate.computer.text", cx), cx))
+                .children(rows(changed))
+                .buttons([cancel("gate-cancel", cx), fit]),
+        )
     });
 }
 
@@ -394,7 +393,7 @@ pub fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
                 go(ids.clone(), wish, true, cx);
             })
         };
-        let buttons = vec![
+        let buttons = [
             cancel("gate-cancel", cx),
             answer(
                 "gate-as-is",
@@ -409,10 +408,12 @@ pub fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
                 OnMismatch::Fit,
             ),
         ];
-        dialog::titled(dialog, title, metrics::WINDOW, cx)
-            .child(words(about, cx))
-            .child(rows(differs))
-            .child(answers(buttons))
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(
+            Contents::new()
+                .child(words(about, cx))
+                .children(rows(differs))
+                .buttons(buttons),
+        )
     });
 }
 

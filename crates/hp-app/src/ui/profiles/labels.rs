@@ -4,9 +4,8 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::command::profiles::{
     GroupCreate, GroupDelete, GroupUpdate, StageCreate, StageDelete, StageUpdate,
@@ -16,7 +15,7 @@ use hp_domain::profile::{GroupName, LabelColor, StageName};
 use hp_domain::text::TextProblem;
 use hp_domain::{GroupId, StageId};
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::dot;
 use hp_ui::components::form::{Problem, TextField};
 use hp_ui::components::icon_button::IconButton;
@@ -313,7 +312,6 @@ impl Labels {
                 };
                 this.update(cx, |this, cx| this.edit(id, &edit, cx));
             })
-            .small()
             .enabled(to.is_some())
         };
         let below = (ix + 1 < self.rows.len()).then_some(ix + 1);
@@ -322,7 +320,7 @@ impl Labels {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .gap(metrics::LINE_SPACE)
             .child(
                 MenuButton::new(
                     key("color"),
@@ -344,15 +342,12 @@ impl Labels {
             )
             .child(mover("up", Icon::Up, "form.up", ix.checked_sub(1)))
             .child(mover("down", Icon::Down, "form.down", below))
-            .child(
-                IconButton::new(
-                    key("delete"),
-                    Icon::Bin,
-                    i18n::text("form.delete", cx),
-                    move |window, cx| delete(id, &name, used, window, cx),
-                )
-                .small(),
-            )
+            .child(IconButton::new(
+                key("delete"),
+                Icon::Bin,
+                i18n::text("form.delete", cx),
+                move |window, cx| delete(id, &name, used, window, cx),
+            ))
     }
 }
 
@@ -402,29 +397,14 @@ impl Render for Labels {
         let add = Action::new("add-label", add, ActionLook::Main, move |window, cx| {
             this.update(cx, |this, cx| this.add(window, cx));
         });
-        div()
-            .child(
-                div()
-                    .id("labels")
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .max_h(px(420.))
-                    // The glow round a field needs some room.
-                    .p(px(4.))
-                    .m(px(-4.))
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
-            .children(
-                self.problem
-                    .clone()
-                    .map(|problem| div().pt(px(12.)).child(Problem::new(problem))),
-            )
-            .child(
-                dialog::foot()
-                    .child(TextField::new(&self.new, i18n::text("form.name", cx)))
-                    .child(add.icon(Icon::Plus)),
-            )
+        let new = div()
+            .flex()
+            .gap(metrics::GAP)
+            .child(TextField::new(&self.new, i18n::text("form.name", cx)))
+            .child(add.icon(Icon::Plus));
+        Contents::new()
+            .child(dialog::list("labels").children(rows))
+            .children(self.problem.clone().map(Problem::new))
+            .child(new)
     }
 }

@@ -64,6 +64,8 @@ impl Add {
         };
         let by_hand = i18n::text("agents.by_hand", cx);
         let copy = move |_: &mut Window, cx: &mut App| connect::by_hand(program, cx);
+        // As wide in every row, whatever is written on it.
+        let main = |button: Action| div().flex().w(px(180.)).child(button.small().wide());
         let buttons = if is_here {
             let label = if is_known {
                 "agents.again"
@@ -71,7 +73,7 @@ impl Add {
                 "agents.join"
             };
             let look = if is_known {
-                ActionLook::Quiet
+                ActionLook::Nested
             } else {
                 ActionLook::Main
             };
@@ -80,16 +82,20 @@ impl Add {
                 connect::join(program, Rc::clone(&joined), cx);
             });
             div()
-                .child(IconButton::new(copy_id, Icon::Copy, by_hand, copy).small())
-                .child(join.small())
+                .child(
+                    IconButton::new(copy_id, Icon::Copy, by_hand, copy)
+                        .small()
+                        .look(ActionLook::Nested),
+                )
+                .child(main(join))
         } else {
             let copy = Action::new(
                 copy_id,
                 i18n::text("agents.copy", cx),
-                ActionLook::Quiet,
+                ActionLook::Nested,
                 copy,
             );
-            div().child(copy.icon(Icon::Copy).small())
+            div().child(main(copy.icon(Icon::Copy)))
         };
         let words = div()
             .flex_1()
@@ -111,7 +117,7 @@ impl Add {
             .items_center()
             .gap(px(14.))
             .h(metrics::ROW)
-            .px(px(14.))
+            .px(metrics::FIELD_SPACE)
             .rounded(metrics::RADIUS_ROW)
             .bg(t.bg.field)
             .child(programs::picture(program, metrics::TILE))
@@ -137,8 +143,14 @@ impl Render for Add {
             .child(
                 card::body("agent-programs")
                     .child(card::words(i18n::text("agents.add_hint", cx), cx).pb(px(10.)))
-                    .child(div().flex().flex_col().gap(px(8.)).children(rows)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(metrics::LINE_SPACE)
+                            .children(rows),
+                    ),
             )
-            .child(div().flex_none().h(px(22.)))
+            .child(card::end())
     }
 }

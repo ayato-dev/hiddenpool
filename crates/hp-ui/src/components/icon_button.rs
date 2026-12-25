@@ -8,10 +8,11 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use super::Callback;
+use super::action::ActionLook;
 use super::feedback::{Hover, focus_of, focus_ring};
 use crate::motion::shade;
 use crate::{Glyph, Icon, metrics, tokens};
@@ -22,7 +23,7 @@ pub struct IconButton {
     icon: Icon,
     name: SharedString,
     small: bool,
-    raised: bool,
+    look: ActionLook,
     enabled: bool,
     tab_index: isize,
     on_press: Callback,
@@ -40,7 +41,7 @@ impl IconButton {
             icon,
             name: name.into(),
             small: false,
-            raised: false,
+            look: ActionLook::Quiet,
             enabled: true,
             tab_index: 0,
             on_press: Rc::new(on_press),
@@ -61,10 +62,10 @@ impl IconButton {
         self
     }
 
-    /// On the ground between the islands.
+    /// Where it lies, if that is not an island.
     #[must_use]
-    pub fn raised(mut self) -> Self {
-        self.raised = true;
+    pub fn look(mut self, look: ActionLook) -> Self {
+        self.look = look;
         self
     }
 
@@ -81,11 +82,7 @@ impl RenderOnce for IconButton {
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
         let lit = self.enabled && hover.is_on(cx);
-        let grounds = if self.raised {
-            [t.bg.island, t.bg.field, t.bg.hover]
-        } else {
-            [t.bg.field, t.bg.hover, t.bg.pressed]
-        };
+        let grounds = self.look.grounds(t);
         let ground = if self.enabled {
             hover.choose(grounds, cx)
         } else {
@@ -99,7 +96,7 @@ impl RenderOnce for IconButton {
         };
         let ink = shade(&self.id, "ink", ink, window, cx);
         let (side, radius) = if self.small {
-            (metrics::CONTROL_SMALL, px(12.))
+            (metrics::CONTROL_SMALL, metrics::RADIUS_SMALL)
         } else {
             (metrics::CONTROL, metrics::RADIUS)
         };

@@ -7,14 +7,14 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     App, ClipboardItem, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, px,
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Rights};
 use hp_domain::command::agents::{AgentCreate, AgentRenew, NewKey};
 use hp_domain::profile::AgentName;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -143,7 +143,6 @@ pub fn show(new: &NewKey, trouble: Option<SharedString>, window: &mut Window, cx
         ByHand::Words(text) => (i18n::text("agents.recipe.other", cx), text),
     };
     window.open_dialog(cx, move |dialog, _, cx| {
-        let t = tokens(cx);
         let title = i18n::text_with("agents.connect", "name", &name, cx);
         let copied = text.clone();
         let copy = Action::new(
@@ -164,30 +163,19 @@ pub fn show(new: &NewKey, trouble: Option<SharedString>, window: &mut Window, cx
         );
         let trouble = trouble.clone().map(|trouble| card::words(trouble, cx));
         dialog::titled(dialog, title, metrics::WINDOW_WIDE, cx).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(14.))
+            Contents::new()
                 .children(trouble)
                 .child(card::words(place.clone(), cx))
                 .child(
-                    div()
+                    card::note(text.clone(), cx)
                         .id("recipe")
                         .max_h(px(260.))
                         .overflow_y_scroll()
-                        .p(px(18.))
-                        .rounded(metrics::RADIUS_ROW)
-                        .bg(t.bg.field)
                         .text_role(TextRole::Mono)
-                        .child(SharedString::from(text.clone())),
+                        .text_color(tokens(cx).text.primary),
                 )
                 .child(card::words(i18n::text("agents.once", cx), cx))
-                .child(
-                    dialog::foot()
-                        .pt(px(8.))
-                        .child(done)
-                        .child(copy.icon(Icon::Copy).wide()),
-                ),
+                .buttons([done, copy.icon(Icon::Copy)]),
         )
     });
 }

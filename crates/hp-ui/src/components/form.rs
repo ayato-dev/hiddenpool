@@ -10,7 +10,8 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, BoxShadow, Div, ElementId, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement, RenderOnce, SharedString, Styled as _, Window, div, point, px,
+    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled as _, Window, div, point,
+    px,
 };
 
 use super::Callback;
@@ -84,7 +85,8 @@ impl RenderOnce for FormRow {
             .flex_none()
             .map(|this| {
                 if stacked {
-                    this.child(name.pb(px(8.))).children(self.value)
+                    this.child(name.pb(metrics::LINE_SPACE))
+                        .children(self.value)
                 } else {
                     this.child(
                         div()
@@ -151,10 +153,21 @@ impl RenderOnce for Value {
             .flex()
             .flex_1()
             .min_w_0()
-            .px(px(14.))
+            .px(metrics::FIELD_SPACE)
             .text_role(TextRole::Body)
             .child(div().truncate().child(self.0))
     }
+}
+
+/// The place of a picture before the words of a value. It is the same for a flag, a logo and a
+/// dot, so the words after them stand one below the other.
+pub fn sign(picture: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .w(metrics::SIGN)
+        .justify_center()
+        .child(picture)
 }
 
 /// A value that opens something to change it.
@@ -209,10 +222,10 @@ impl RenderOnce for FieldButton {
             .h(metrics::CONTROL)
             .items_center()
             .gap(px(10.))
-            .px(px(14.))
+            .px(metrics::FIELD_SPACE)
             .rounded(metrics::RADIUS)
             .bg(ground)
-            .children(self.picture)
+            .children(self.picture.map(sign))
             .child(
                 div()
                     // How a test finds what to press; nothing outside the tests.
@@ -247,7 +260,7 @@ fn field(focused: bool, cx: &App) -> Div {
                 color: t.accent.fill.opacity(0.22),
                 offset: point(px(0.), px(0.)),
                 blur_radius: px(0.),
-                spread_radius: px(3.),
+                spread_radius: metrics::GLOW,
                 inset: false,
             }])
         })
@@ -318,16 +331,20 @@ impl RenderOnce for TextField {
             let press = move |window: &mut Window, cx: &mut App| {
                 state.update(cx, |state, cx| state.set_masked(!is_masked, window, cx));
             };
-            IconButton::new(id, icon, name, press).small().last()
+            let eye = IconButton::new(id, icon, name, press).small().last();
+            // As far from the end of the field as from its top and bottom.
+            div()
+                .pr((metrics::CONTROL - metrics::CONTROL_SMALL) / 2.)
+                .child(eye)
         });
         field(focused, cx)
             .h(metrics::CONTROL)
             .items_center()
-            .px(px(4.))
             .child(
                 Input::new(&self.state)
                     .large()
                     .appearance(false)
+                    .px(metrics::FIELD_SPACE)
                     .aria_label(self.name)
                     .when_some(self.on_paste, |this, take| {
                         this.on_paste(move |item, window, cx| {
@@ -343,6 +360,10 @@ impl RenderOnce for TextField {
             .children(eye)
     }
 }
+
+/// What gpui-kit leaves round several lines of text by itself.
+const KIT_SIDE: Pixels = px(10.);
+const KIT_TOP: Pixels = px(8.);
 
 /// Several lines of text; grows with them.
 #[derive(Debug, IntoElement)]
@@ -363,11 +384,14 @@ impl TextArea {
 impl RenderOnce for TextArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focused = self.state.focus_handle(cx).is_focused(window);
-        field(focused, cx).p(px(6.)).child(
-            Textarea::new(&self.state)
-                .appearance(false)
-                .aria_label(self.name)
-                .text_role(TextRole::Body),
-        )
+        field(focused, cx)
+            .px(metrics::FIELD_SPACE - KIT_SIDE)
+            .py(metrics::FIELD_TOP - KIT_TOP)
+            .child(
+                Textarea::new(&self.state)
+                    .appearance(false)
+                    .aria_label(self.name)
+                    .text_role(TextRole::Body),
+            )
     }
 }

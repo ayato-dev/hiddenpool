@@ -74,14 +74,14 @@ impl Subscriptions {
         };
         let button = |what: &str, label: &str, press| {
             let id = SharedString::from(format!("{what}-{id}"));
-            Action::new(id, i18n::text(label, cx), ActionLook::Raised, press).small()
+            Action::new(id, i18n::text(label, cx), ActionLook::Nested, press).small()
         };
         div()
             .flex()
             .flex_col()
             .flex_none()
             .gap(px(4.))
-            .p(px(18.))
+            .p(metrics::FIELD_SPACE)
             .rounded(metrics::RADIUS_ROW)
             .bg(t.bg.field)
             .child(
@@ -172,6 +172,6 @@ impl Render for Subscriptions {
             .min_h_0()
             .child(card::head(title, Rc::clone(&self.close), cx))
             .child(card::body("subscriptions").children(blocks))
-            .child(div().flex_none().h(px(22.)))
+            .child(card::end())
     }
 }

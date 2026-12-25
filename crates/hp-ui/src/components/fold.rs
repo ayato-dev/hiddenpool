@@ -63,7 +63,7 @@ impl RenderOnce for Fold {
             .h(metrics::CONTROL)
             .items_center()
             .gap(px(12.))
-            .px(px(16.))
+            .px(metrics::FIELD_SPACE)
             .rounded(metrics::RADIUS)
             .bg(ground)
             .text_role(TextRole::Body)
@@ -86,7 +86,7 @@ impl RenderOnce for Fold {
                 div()
                     .flex_none()
                     .text_color(t.text.tertiary)
-                    .child(Glyph::new(icon, metrics::ICON)),
+                    .child(Glyph::new(icon, metrics::ICON_SMALL)),
             )
             .children(ring)
     }

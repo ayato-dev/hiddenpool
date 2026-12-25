@@ -19,7 +19,7 @@ use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::switch::Switch;
 use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
+use hp_ui::{Icon, Tone, metrics};
 use serde_json::json;
 
 use super::add::Add;
@@ -34,7 +34,7 @@ use crate::ui::actions::is_delete;
 use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::list_page::island;
+use crate::ui::list_page::{island, value};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::Step;
@@ -525,16 +525,6 @@ fn ask_to_clear(window: &mut Window, cx: &mut App) {
     };
     let clear = |_: &mut Window, cx: &mut App| send(AgentJournalClear {}, cx, |_, _, _| {});
     confirm::ask(question, clear, window, cx);
-}
-
-fn value(text: gpui_kit::SharedString, width: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
-    div()
-        .flex_none()
-        .w(width)
-        .pr(px(16.))
-        .text_role(TextRole::Body)
-        .text_color(tokens(cx).text.secondary)
-        .child(div().truncate().child(text))
 }
 
 /// What the cross of an open window does.

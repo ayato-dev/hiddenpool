@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    Subscription, Window,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::seals::{
@@ -18,9 +18,9 @@ use hp_domain::route::Password;
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{TextRole, TextStyled as _, metrics};
+use hp_ui::metrics;
 
 use super::{entries, gate, send};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
@@ -337,7 +337,7 @@ impl Form {
         let label = i18n::text("password.understand", cx);
         CheckRow::new(
             "password-understand",
-            label.clone(),
+            label,
             self.understands,
             move |is_on, _, cx| {
                 this.update(cx, |this, cx| {
@@ -347,7 +347,6 @@ impl Form {
                 });
             },
         )
-        .child(div().flex_1().text_role(TextRole::Body).child(label))
     }
 }
 
@@ -370,19 +369,11 @@ impl Render for Form {
                 this.update(cx, |this, cx| this.submit(window, cx));
             },
         );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
+        Contents::new()
             .children(about.map(|text| card::words(text, cx)))
             .child(self.fields.clone())
-            .children(understand.map(|row| div().mx(px(-14.)).child(row)))
+            .children(understand)
             .children(self.problem.clone().map(|text| card::trouble(text, cx)))
-            .child(
-                dialog::foot()
-                    .pt(px(8.))
-                    .child(card::cancel("password-cancel", cx))
-                    .child(yes.wide()),
-            )
+            .buttons([card::cancel("password-cancel", cx), yes])
     }
 }

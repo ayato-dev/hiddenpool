@@ -42,7 +42,7 @@ use crate::ui::actions::{
 use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{chosen_bar, island};
+use crate::ui::list_page::{chosen_bar, island, value};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::{Selection, Step};
@@ -774,16 +774,6 @@ pub(super) fn picture(card: &RouteCard, height: gpui_kit::Pixels) -> AnyElement 
             .size(metrics::TILE_SMALL)
             .into_any_element(),
     }
-}
-
-fn value(text: SharedString, width: gpui_kit::Pixels, cx: &App) -> impl IntoElement {
-    div()
-        .flex_none()
-        .w(width)
-        .pr(px(16.))
-        .text_role(TextRole::Body)
-        .text_color(tokens(cx).text.secondary)
-        .child(div().truncate().child(text))
 }
 
 /// Whom the places come from.

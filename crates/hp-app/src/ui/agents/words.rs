@@ -74,12 +74,12 @@ pub fn asks_title(ask: &Ask, cx: &App) -> SharedString {
     i18n::text_with("agents.asks", "name", ask.agent.as_str(), cx)
 }
 
-/// "Move profiles to the bin".
+/// "Move profiles to Trash".
 pub fn wants(ask: &Ask, cx: &App) -> SharedString {
     does(&ask.command, cx)
 }
 
-/// And with what: "Move profiles to the bin: Shop 1".
+/// And with what: "Move profiles to Trash: Shop 1".
 pub fn asks_about(ask: &Ask, cx: &App) -> SharedString {
     let does = wants(ask, cx);
     let about = [

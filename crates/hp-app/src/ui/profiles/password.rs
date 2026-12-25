@@ -109,6 +109,15 @@ impl Purpose {
         }
     }
 
+    /// What the person should know before going on.
+    fn about(&self) -> Option<&'static str> {
+        match self {
+            Self::Give | Self::New(_) => Some("password.give.about"),
+            Self::Take => Some("password.take.about"),
+            Self::Unlock { .. } | Self::Change => None,
+        }
+    }
+
     /// The names of its fields, from the first to the last.
     fn fields(&self) -> &'static [&'static str] {
         match self {
@@ -346,7 +355,7 @@ impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let key = self.purpose.key();
-        let about = (key != "unlock").then(|| i18n::text(&format!("password.{key}.about"), cx));
+        let about = self.purpose.about().map(|key| i18n::text(key, cx));
         let understand = self.purpose.warns().then(|| self.understand(cx));
         let label = if self.is_busy {
             i18n::text("password.busy", cx)

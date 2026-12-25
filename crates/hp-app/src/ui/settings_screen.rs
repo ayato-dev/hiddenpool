@@ -505,14 +505,13 @@ impl Render for SettingsScreen {
         } else {
             div().children(rows)
         };
-        let about = Some(i18n::text("settings.about_page", cx));
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .gap(metrics::GAP)
-            .child(page_head(Section::Settings, about, cx).child(search))
+            .child(page_head(Section::Settings, None, cx).child(search))
             .child(div().flex().flex_none().child(parts))
             .child(
                 div()

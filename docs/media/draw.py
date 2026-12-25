@@ -207,25 +207,33 @@ def pool(theme):
     return document(width, height, "".join(out), "HiddenPool", style)
 
 
-def logo(name, size, x, y):
-    text = (ASSETS / f"logos/{name}.svg").read_text()
-    text = re.sub(r"<\?xml.*?\?>|<!--.*?-->", "", text, flags=re.S).strip()
-    return text.replace("<svg", f'<svg x="{x:g}" y="{y:g}" width="{size}" height="{size}"', 1)
+def letters(name):
+    """A device as device.rs draws it: its rows of letters and the colour of its body."""
+    source = (ASSETS.parent / "src/device.rs").read_text()
+    picture, body = re.search(rf"Self::{name} => \(&(\w+), 0x(\w+)\)", source).groups()
+    rows = re.search(rf"const {picture}: Drawing = \[(.*?)\];", source, re.S).group(1)
+    return re.findall(r'"([^"]+)"', rows), body.replace("_", "")
 
 
-def button(theme, system, title, hint):
+def device(name, size, x, y):
+    rows, body = letters(name)
+    colors = {"#": body, "+": blend("000000", body, 0.18), "o": blend("FFFFFF", body, 0.8)}
+    return "".join(
+        f'<path fill="#{color}" d="{cells(places, size, x, y)}"/>'
+        for letter, color in colors.items()
+        if (places := {(c, r) for r, row in enumerate(rows) for c, at in enumerate(row) if at == letter})
+    )
+
+
+def button(theme, picture, title, hint):
     """The main action of the program: black, and white in the dark theme."""
     dark = theme == "dark"
     ground, text, second = ("F5F5F5", "121212", "5B5B5B") if dark else ("121212", "FFFFFF", "B4B4B4")
-    height, start = 64, 66 if system else 24
+    height, start = 64, 74
     wide = max(SEMI.width(title, 18), MEDIUM.width(hint, 13))
     width = math.ceil((start + wide + 26) / 4) * 4
     out = [f'<path fill="#{ground}" d="{stairs(width, height)}"/>']
-    if system == "apple" and not dark:
-        out.append('<rect x="20" y="16" width="32" height="32" rx="10" fill="#FFF"/>')
-        out.append(logo(system, 20, 26, 22))
-    elif system:
-        out.append(logo(system, 28, 22, 18))
+    out.append(device(picture, 4, 22, 14))
     out.append(f'<path fill="#{text}" d="{SEMI.path(title, 18, start, 29)}"/>')
     out.append(f'<path fill="#{second}" d="{MEDIUM.path(hint, 13, start, 48)}"/>')
     return document(width, height, "".join(out), f"{title}. {hint}")
@@ -266,11 +274,11 @@ def tile(name):
 
 
 BUTTONS = {
-    "windows": ("windows", {
+    "windows": ("Windows", {
         "en": ("Download for Windows", "Windows 10 22H2 or newer, 64-bit"),
         "ru": ("Скачать для Windows", "Windows 10 22H2 и новее, 64 бита"),
     }),
-    "macos": ("apple", {
+    "macos": ("Mac", {
         "en": ("Download for macOS", "macOS 13 or newer, M1 or newer"),
         "ru": ("Скачать для macOS", "macOS 13 и новее, M1 и новее"),
     }),
@@ -282,10 +290,10 @@ def main():
         (HERE / f"tile-{name}.svg").write_text(tile(name))
     for theme in THEMES:
         (HERE / f"pool-{theme}.svg").write_text(pool(theme))
-        for name, (system, languages) in BUTTONS.items():
+        for name, (picture, languages) in BUTTONS.items():
             for language, (title, hint) in languages.items():
-                picture = button(theme, system, title, hint)
-                (HERE / f"{name}-{language}-{theme}.svg").write_text(picture)
+                drawn = button(theme, picture, title, hint)
+                (HERE / f"{name}-{language}-{theme}.svg").write_text(drawn)
 
 
 if __name__ == "__main__":

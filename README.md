@@ -42,7 +42,7 @@ You don't need an account, your data stays on your disk, and there is no profile
 
 ### <img src="docs/media/tile-fingerprint.svg" width="32" align="top" alt=""> Fingerprints
 
-Windows, Mac, Linux, Android or iPhone. Start from a ready-made model, change any value, paste a fingerprint from another app, or get a new one on every launch.
+Windows, Mac, Linux, Android or iPhone. Pick one of hundreds of ready-made models, build a device from its parts and save it as a preset, paste a fingerprint from another app, or get a new one on every launch.
 
 </td>
 <td width="50%" valign="top">

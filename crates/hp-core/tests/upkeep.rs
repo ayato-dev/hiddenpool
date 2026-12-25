@@ -142,7 +142,8 @@ impl Author {
         files.push((name.to_owned(), content.to_vec()));
     }
 
-    /// Signs a version whose package has this content.
+    /// Signs a version whose package has this content. The list is for both systems, as it is
+    /// in a release, and each has other packages.
     fn publish(&self, version: &str, package: &[u8], keys: &KeyPair) {
         let hash = Sha256::digest(package);
         let hash = hp_crypto::digits(&hash);
@@ -153,9 +154,12 @@ impl Author {
         let list = json!({
             "schema": 1, "product": "hiddenpool", "version": version,
             "released_at": "2026-12-22T12:00:00Z", "notes_url": "https://example.test/notes",
-            "artifacts": { hp_engines::PLATFORM: {
-                "installer": about("setup.exe"), "portable": about("portable.zip"),
-            } },
+            "artifacts": {
+                "windows-x64": {
+                    "installer": about("setup.exe"), "portable": about("portable.zip"),
+                },
+                "macos-arm64": { "portable": about("portable.zip") },
+            },
         });
         let list = list.to_string();
         let signature = minisign::sign(None, &keys.sk, Cursor::new(&list), None, None);

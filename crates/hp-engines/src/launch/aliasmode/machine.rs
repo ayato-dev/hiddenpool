@@ -409,36 +409,124 @@ fn has_chip_of_apple(gpu: &Gpu) -> bool {
     gpu.renderer.contains("(Apple")
 }
 
+/// The cards of one maker whose numbers begin with the same digits are one family.
+struct Numbers {
+    /// As in the words of the card.
+    maker: &'static str,
+    /// The digits that tell the family.
+    mask: u16,
+    families: &'static [(&'static str, &'static [u16])],
+}
+
+/// Out of `gpu_info.json` of Dawn, the `WebGPU` of Chromium.
+const NUMBERS: [Numbers; 4] = [
+    Numbers {
+        maker: "NVIDIA",
+        mask: 0xFF00,
+        families: &[
+            ("kepler", &[0x0F00, 0x1000, 0x1100, 0x1200]),
+            ("maxwell", &[0x1300, 0x1400, 0x1600, 0x1700]),
+            ("pascal", &[0x1500, 0x1B00, 0x1C00, 0x1D00]),
+            ("turing", &[0x1E00, 0x1F00, 0x2100]),
+            ("ampere", &[0x2000, 0x2200, 0x2400, 0x2500]),
+            ("lovelace", &[0x2600, 0x2700, 0x2800]),
+            ("blackwell", &[0x2B00, 0x2C00, 0x2D00, 0x2F00]),
+        ],
+    },
+    // Two of a kind among others.
+    Numbers {
+        maker: "AMD",
+        mask: 0xFFFF,
+        families: &[("gcn-5", &[0x1636, 0x1638])],
+    },
+    Numbers {
+        maker: "AMD",
+        mask: 0xFFF0,
+        families: &[
+            ("gcn-4", &[0x67C0, 0x67D0, 0x67E0, 0x67F0, 0x6980, 0x6990]),
+            ("gcn-5", &[0x66A0, 0x6860, 0x6870, 0x69A0, 0x15D0]),
+            ("rdna-1", &[0x7310, 0x7340, 0x7360]),
+            (
+                "rdna-2",
+                &[
+                    0x73A0, 0x73B0, 0x73D0, 0x73E0, 0x73F0, 0x7420, 0x7430, 0x15E0, 0x1640, 0x1680,
+                ],
+            ),
+            (
+                "rdna-3",
+                &[
+                    0x7440, 0x7450, 0x7470, 0x7480, 0x1500, 0x15B0, 0x15C0, 0x1900,
+                ],
+            ),
+            ("rdna-4", &[0x7550, 0x7590]),
+        ],
+    },
+    Numbers {
+        maker: "Intel",
+        mask: 0xFF00,
+        families: &[
+            ("gen-8", &[0x1600, 0x2200]),
+            ("gen-9", &[0x1900, 0x3100, 0x3E00, 0x5900, 0x5A00, 0x9B00]),
+            ("gen-11", &[0x4500, 0x4E00, 0x8A00]),
+            ("gen-12lp", &[0x4600, 0x4900, 0x4C00, 0x9A00, 0xA700]),
+        ],
+    },
+];
+
+/// For cards whose words have no number in them.
+const NAMES: [(&str, &str, &str); 30] = [
+    ("RTX 50", "nvidia", "blackwell"),
+    ("RTX 40", "nvidia", "lovelace"),
+    ("RTX 30", "nvidia", "ampere"),
+    ("RTX 20", "nvidia", "turing"),
+    ("GTX 16", "nvidia", "turing"),
+    ("GTX 10", "nvidia", "pascal"),
+    ("NVIDIA", "nvidia", ""),
+    ("RX 9", "amd", "rdna-4"),
+    ("RX 7", "amd", "rdna-3"),
+    ("RX 6", "amd", "rdna-2"),
+    ("RX 5", "amd", "gcn-4"),
+    ("Radeon Pro 5300", "amd", "rdna-1"),
+    ("Radeon Pro 5500", "amd", "rdna-1"),
+    ("Radeon Pro 5700", "amd", "rdna-1"),
+    ("Radeon Pro 5", "amd", "gcn-4"),
+    ("Radeon", "amd", "gcn-5"),
+    ("Xe Graphics", "intel", "gen-12lp"),
+    ("Plus Graphics 6", "intel", "gen-9"),
+    ("Iris(TM) Plus", "intel", "gen-11"),
+    ("UHD Graphics 7", "intel", "gen-12lp"),
+    ("Intel", "intel", "gen-9"),
+    ("Apple", "apple", "metal-3"),
+    ("Adreno (TM) 8", "qualcomm", "adreno-8xx"),
+    ("Adreno (TM) 7", "qualcomm", "adreno-7xx"),
+    ("Adreno", "qualcomm", "adreno-6xx"),
+    ("Mali-G51", "arm", "bifrost"),
+    ("Mali-G52", "arm", "bifrost"),
+    ("Mali-G72", "arm", "bifrost"),
+    ("Mali-G76", "arm", "bifrost"),
+    ("Mali", "arm", "valhall"),
+];
+
+/// `ANGLE (AMD, AMD Radeon RX 6600 (0x000073FF) Direct3D11 …`: the family behind the number.
+fn family_by_number(renderer: &str) -> Option<&'static str> {
+    let (maker, card) = renderer.strip_prefix("ANGLE (")?.split_once(", ")?;
+    let (digits, _) = card.split_once("(0x")?.1.split_once(')')?;
+    let number = u16::from_str_radix(digits.trim_start_matches('0'), 16).ok()?;
+    let mut of_maker = NUMBERS.iter().filter(|numbers| numbers.maker == maker);
+    of_maker.find_map(|numbers| {
+        let first = number & numbers.mask;
+        let mut families = numbers.families.iter();
+        let family = families.find(|(_, known)| known.contains(&first));
+        family.map(|(family, _)| *family)
+    })
+}
+
 /// The maker and the family of the card, as `GPUAdapterInfo` tells them.
 fn webgpu(gpu: &Gpu) -> Value {
-    const FAMILIES: [(&str, &str, &str); 22] = [
-        ("RTX 50", "nvidia", "blackwell"),
-        ("RTX 40", "nvidia", "lovelace"),
-        ("RTX 30", "nvidia", "ampere"),
-        ("RTX 20", "nvidia", "turing"),
-        ("GTX 16", "nvidia", "turing"),
-        ("GTX 10", "nvidia", "pascal"),
-        ("NVIDIA", "nvidia", ""),
-        ("RX 9", "amd", "rdna-4"),
-        ("RX 7", "amd", "rdna-3"),
-        ("RX 6", "amd", "rdna-2"),
-        ("RX 5", "amd", "gcn-4"),
-        ("Radeon Pro 53", "amd", "rdna-1"),
-        ("Radeon Pro 55", "amd", "rdna-1"),
-        ("Radeon", "amd", "gcn-5"),
-        ("Iris(R) Xe", "intel", "gen-12lp"),
-        ("Iris(TM) Plus", "intel", "gen-11"),
-        ("UHD Graphics 7", "intel", "gen-12lp"),
-        ("Intel", "intel", "gen-9"),
-        ("Apple", "apple", "metal-3"),
-        ("Adreno (TM) 7", "qualcomm", "adreno-7xx"),
-        ("Adreno", "qualcomm", "adreno-6xx"),
-        ("Mali", "arm", "valhall"),
-    ];
-    let known = FAMILIES
-        .iter()
-        .find(|(words, _, _)| gpu.name().contains(words));
-    let (vendor, family) = known.map_or(("", ""), |(_, vendor, family)| (*vendor, *family));
+    let mut known = NAMES.iter();
+    let known = known.find(|(words, _, _)| gpu.name().contains(words));
+    let (vendor, by_name) = known.map_or(("", ""), |(_, vendor, family)| (*vendor, *family));
+    let family = family_by_number(&gpu.renderer).unwrap_or(by_name);
     let subgroup = if vendor == "intel" { 8 } else { 32 };
     json!({
         "vendor": vendor,
@@ -474,6 +562,9 @@ fn inputs(device: &Device) -> Value {
         // What stands beside it is plugged in.
         DeviceKind::Mac if device.model.starts_with("mini") => {
             ("USB Microphone", "Mac mini Speakers (Built-in)")
+        }
+        DeviceKind::Mac if device.model.starts_with("studio") => {
+            ("USB Microphone", "Mac Studio Speakers (Built-in)")
         }
         DeviceKind::Mac => (
             "MacBook Pro Microphone (Built-in)",
@@ -700,6 +791,60 @@ mod tests {
         let phone = on(OsFamily::Windows, DeviceKind::Android, "Mali-G715");
         assert_eq!(phone["gpu"]["unmasked_renderer"], "Mali-G715");
         assert_eq!(phone["gl_limits"]["MAX_TEXTURE_SIZE"], 8192);
+    }
+
+    #[test]
+    fn a_card_is_of_the_family_its_number_says() {
+        let family = |renderer: &str| {
+            let renderer = renderer.to_owned();
+            let vendor = String::new();
+            let told = webgpu(&Gpu { vendor, renderer });
+            let word = |key: &str| told[key].as_str().unwrap().to_owned();
+            (word("vendor"), word("architecture"))
+        };
+        for (renderer, vendor, architecture) in [
+            // One name for processors of three generations.
+            (
+                "ANGLE (Intel, Intel(R) UHD Graphics (0x00009B41) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                "intel",
+                "gen-9",
+            ),
+            (
+                "ANGLE (Intel, Intel(R) UHD Graphics (0x00009A78) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                "intel",
+                "gen-12lp",
+            ),
+            (
+                "ANGLE (AMD, AMD Radeon(TM) Graphics (0x00001638) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                "amd",
+                "gcn-5",
+            ),
+            (
+                "ANGLE (AMD, AMD Radeon RX 5700 XT (0x0000731F) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+                "amd",
+                "rdna-1",
+            ),
+            (
+                "ANGLE (NVIDIA, Vulkan 1.4.312 (NVIDIA NVIDIA GeForce GTX 970 (0x000013C2)), NVIDIA)",
+                "nvidia",
+                "maxwell",
+            ),
+            (
+                "ANGLE (Intel, Mesa Intel(R) Xe Graphics (TGL GT2), OpenGL 4.6)",
+                "intel",
+                "gen-12lp",
+            ),
+            (
+                "ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 555X, Unspecified Version)",
+                "amd",
+                "gcn-4",
+            ),
+            ("Adreno (TM) 830", "qualcomm", "adreno-8xx"),
+            ("Mali-G52 MC2", "arm", "bifrost"),
+        ] {
+            let told = (vendor.to_owned(), architecture.to_owned());
+            assert_eq!(family(renderer), told, "{renderer}");
+        }
     }
 
     #[test]

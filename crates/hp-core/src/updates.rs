@@ -107,7 +107,8 @@ struct List {
     product: String,
     version: String,
     notes_url: String,
-    artifacts: BTreeMap<String, Packages>,
+    /// By system. Another one has packages of its own, so only what is for this one is read.
+    artifacts: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -277,10 +278,11 @@ impl UpdatesService {
         let beside = format!("{address}.minisig");
         let signature = self.load(&beside, LARGEST_LIST).await?;
         check_signature(&list, &signature, &parts.source.keys)?;
-        let list: List = serde_json::from_slice(&list).map_err(|error| {
+        let senseless = |error: serde_json::Error| {
             tracing::warn!(%error, "the list of versions makes no sense");
             UpdateProblem::Damaged
-        })?;
+        };
+        let list: List = serde_json::from_slice(&list).map_err(senseless)?;
         if list.schema != SCHEMA || list.product != "hiddenpool" {
             return Err(UpdateProblem::Damaged);
         }
@@ -290,10 +292,11 @@ impl UpdatesService {
         }
         let packages = list.artifacts.get(PLATFORM);
         let packages = packages.ok_or(UpdateProblem::NoPackage)?;
+        let packages = Packages::deserialize(packages).map_err(senseless)?;
         let package = match self.0.kind {
             #[cfg(windows)]
-            Some(Kind::Installed) => &packages.installer,
-            _ => &packages.portable,
+            Some(Kind::Installed) => packages.installer,
+            _ => packages.portable,
         };
         Ok(Some(Found {
             release: Release {
@@ -301,7 +304,7 @@ impl UpdatesService {
                 notes: list.notes_url,
                 size: package.size,
             },
-            package: package.clone(),
+            package,
         }))
     }
 

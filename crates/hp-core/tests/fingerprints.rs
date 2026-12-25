@@ -155,6 +155,131 @@ async fn a_profile_can_be_another_device_at_every_start() {
     assert!(shown["identity"]["device"].is_null());
 }
 
+async fn refusal(core: &TestCore, name: &str, params: Value) -> String {
+    match core.dispatch(ui_env(name, params)).await {
+        Err(error) => format!("{error:?}"),
+        Ok(reply) => panic!("{name}: {reply:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_is_put_together_put_aside_and_given_out() {
+    let core = test_core().await;
+    // Step by step: a laptop, and then a card nobody puts into one.
+    let start = json!({ "engine": "aliasmode", "device": "windows", "model": "thinkpad-t480" });
+    let laptop = ask(&core, "device_build", start.clone()).await;
+    assert_eq!(laptop, ask(&core, "device_build", start).await);
+    assert_eq!(laptop["parts"]["cores"], 8);
+    let mut gpus = laptop["choices"]["gpus"].as_array().unwrap().iter();
+    let is_wanted = |gpu: &&Value| gpu["renderer"].as_str().unwrap().contains("GTX 1080 (");
+    let gpu = gpus.find(is_wanted).unwrap();
+    let step = json!({ "engine": "aliasmode", "so_far": laptop["parts"], "gpu": gpu });
+    let tower = ask(&core, "device_build", step).await;
+    assert_eq!(tower["identity"]["device"]["gpu"], *gpu);
+    assert_eq!(
+        (&tower["parts"]["battery"], &tower["parts"]["model"]),
+        (&json!(0), &Value::Null)
+    );
+
+    let mut preset = tower["parts"].clone();
+    preset["name"] = json!("Tower");
+    assert!(
+        refusal(&core, "preset_create", preset.clone())
+            .await
+            .contains("engine")
+    );
+    preset["engine"] = json!("aliasmode");
+    let preset = ask(&core, "preset_create", preset).await;
+    assert_eq!(preset["parts"], tower["parts"]);
+    assert_eq!(ask(&core, "preset_list", json!({})).await, json!([preset]));
+
+    // Two profiles are the same computer, and nobody takes one for the other.
+    let get = async |id: &Value| {
+        let shown = ask(&core, "fingerprint_get", json!({ "profile_id": id })).await;
+        shown["identity"].clone()
+    };
+    let two =
+        json!({ "name": "Shop", "count": 2, "engine": "aliasmode", "preset_id": preset["id"] });
+    let two = ask(&core, "profile_create", two).await["profiles"].take();
+    let (one, other) = (get(&two[0]["id"]).await, get(&two[1]["id"]).await);
+    assert_eq!(two[0]["device"], "windows");
+    assert_eq!(
+        (&one["device"], &one["machine"]),
+        (&other["device"], &other["machine"])
+    );
+    assert_eq!(one["device"], tower["identity"]["device"]);
+    assert_ne!(one["seed"], other["seed"]);
+    // A preset with something changed in it.
+    let changed =
+        json!({ "name": "Less", "engine": "aliasmode", "preset_id": preset["id"], "memory": 8 });
+    let changed = ask(&core, "profile_create", changed).await["profiles"][0]["id"].take();
+    assert_eq!(get(&changed).await["machine"]["memory"], 8);
+
+    // From a profile, and to others.
+    let phone = json!({ "name": "Phone", "engine": "aliasmode", "device": "android" });
+    let phone = ask(&core, "profile_create", phone).await["profiles"][0]["id"].take();
+    let from = json!({ "name": "My phone", "profile_id": phone });
+    let mine = ask(&core, "preset_create", from).await;
+    let ids = json!([two[0]["id"], two[1]["id"]]);
+    let give = json!({ "preset_id": mine["id"], "profile_ids": ids });
+    assert_eq!(ask(&core, "preset_apply", give).await["count"], 2);
+    let shown = ask(
+        &core,
+        "fingerprint_get",
+        json!({ "profile_id": two[0]["id"] }),
+    )
+    .await;
+    let given = &shown["identity"];
+    assert_eq!(given["device"], get(&phone).await["device"]);
+    assert_eq!(given["seed"], one["seed"]);
+    assert_eq!(shown["history"][0]["reason"], "edit");
+
+    // Another browser has other words for the same card.
+    let fox = json!({ "name": "Fox", "engine": "camoucat", "preset_id": preset["id"] });
+    assert!(
+        refusal(&core, "profile_create", fox)
+            .await
+            .contains("fingerprint_browser")
+    );
+    let fox = json!({ "name": "Fox", "engine": "camoucat" });
+    let fox = ask(&core, "profile_create", fox).await["profiles"][0]["id"].take();
+    let give = json!({ "preset_id": preset["id"], "profile_ids": [phone, fox] });
+    assert!(
+        refusal(&core, "preset_apply", give)
+            .await
+            .contains("fingerprint_browser")
+    );
+
+    let rename = |name: &str| json!({ "preset_id": mine["id"], "name": name });
+    assert!(
+        refusal(&core, "preset_rename", rename("tower"))
+            .await
+            .contains("name_taken")
+    );
+    let renamed = ask(&core, "preset_rename", rename("Old phone")).await;
+    assert_eq!(
+        (&renamed["name"], &renamed["parts"]),
+        (&json!("Old phone"), &mine["parts"])
+    );
+    ask(&core, "preset_delete", json!({ "preset_id": mine["id"] })).await;
+    assert!(
+        refusal(&core, "preset_rename", rename("A"))
+            .await
+            .contains("preset_gone")
+    );
+    assert_eq!(get(&phone).await["device"], device_of(&mine));
+}
+
+/// The device of a preset in the form a fingerprint has it.
+fn device_of(preset: &Value) -> Value {
+    let parts = &preset["parts"];
+    json!({
+        "kind": parts["device"], "model": parts["model"], "gpu": parts["gpu"],
+        "density": parts["density"], "battery": parts["battery"],
+        "cameras": parts["cameras"], "microphones": parts["microphones"],
+    })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fingerprint_brought_from_elsewhere_is_read_and_applied() {
     let core = test_core().await;

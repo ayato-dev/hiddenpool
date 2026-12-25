@@ -344,6 +344,7 @@ pub fn give(gift: Gift, window: &mut Window, cx: &mut App) {
             value: ix.to_string(),
             label: label.clone(),
             sign: Some(*sign),
+            note: None,
         });
     let offers = offers.collect();
     let placeholder = i18n::text("extensions.for_whom", cx);
@@ -367,7 +368,7 @@ pub fn give(gift: Gift, window: &mut Window, cx: &mut App) {
             toast::show(ToastKind::Info, text, Some(undo), window, cx);
         });
     };
-    choose::open(placeholder, offers, None, choose, window, cx);
+    choose::open(placeholder, offers, choose, window, cx);
 }
 
 fn undo_button(before: Vec<ProfileCard>, cx: &App) -> (SharedString, Callback) {

@@ -3,9 +3,10 @@
 //! another one: drawn, pasted, or an old one again.
 
 mod checkup;
+pub mod parts;
 mod typed;
 mod values;
-mod words;
+pub mod words;
 
 use std::rc::Rc;
 
@@ -17,8 +18,9 @@ use hp_domain::ProfileId;
 use hp_domain::command::fingerprints::{
     FingerprintGet, FingerprintOutput, FingerprintRegenerate, FingerprintRestore, FingerprintUpdate,
 };
-use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
-use hp_domain::identity::{DeviceKind, IdentityEdit, IdentitySeed};
+use hp_domain::command::profiles::{Changed as Count, ProfilePatch, ProfileUpdate};
+use hp_domain::command::{Command, Request};
+use hp_domain::identity::{Choices, DeviceKind, IdentitySeed};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
 use hp_domain::session::SessionState;
 use hp_ui::components::Callback;
@@ -28,13 +30,15 @@ use hp_ui::components::switch::Switch;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
+use super::models::{self, Pick};
+use super::presets::Source;
 use super::store::Changed;
-use super::{device, entries, send};
+use super::{device, entries, presets, send};
 use crate::ui::confirm::{self, Question};
 use crate::ui::{Ui, card, format, i18n};
+use parts::{Parts, Save, Take, part};
 use typed::Purpose;
-use values::{Save, Values};
-pub use words::system;
+use values::Values;
 use words::text;
 
 #[cfg(all(test, feature = "test-support"))]
@@ -42,9 +46,26 @@ pub use checkup::checkup;
 #[cfg(feature = "test-support")]
 pub use typed::pretend as pretend_paste;
 
+/// What the core has told. The rows and the buttons take it along instead of copying it with every
+/// picture.
+#[derive(Clone)]
+struct Shown {
+    output: Rc<FingerprintOutput>,
+    /// Taken out of the `output`.
+    choices: Rc<Choices>,
+}
+
+impl From<FingerprintOutput> for Shown {
+    fn from(mut output: FingerprintOutput) -> Self {
+        let choices = Rc::new(std::mem::take(&mut output.choices));
+        let output = Rc::new(output);
+        Self { output, choices }
+    }
+}
+
 pub struct Fingerprint {
     id: ProfileId,
-    shown: Option<FingerprintOutput>,
+    shown: Option<Shown>,
     _subscription: Subscription,
 }
 
@@ -70,7 +91,7 @@ impl Fingerprint {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.shown = Some(output);
+                this.shown = Some(output.into());
                 cx.notify();
             });
         })
@@ -80,11 +101,11 @@ impl Fingerprint {
     /// The device in a few words, for the row that leads here.
     pub fn summary(&self, card: &ProfileCard, cx: &App) -> SharedString {
         let kind = device::name(card.device, cx);
-        let device = self.shown.as_ref().and_then(|output| {
-            let device = output.identity.device.as_ref()?;
-            let models = &output.choices.models;
-            let model = models.iter().find(|model| model.code == device.model);
-            let name = model.map_or_else(|| device.gpu.name(), |model| &model.name);
+        let device = self.shown.as_ref().and_then(|shown| {
+            let device = shown.output.identity.device.as_ref()?;
+            let model = Pick::Model(device.model.clone());
+            let model = models::name(&model, &shown.choices.models, cx);
+            let name = model.unwrap_or_else(|| device.gpu.name().to_owned().into());
             Some(format!("{kind}, {name}").into())
         });
         if card.has_new_fingerprint_each_time() {
@@ -116,32 +137,38 @@ impl Fingerprint {
     }
 
     /// The ways to another fingerprint.
-    fn ways(&self, output: &FingerprintOutput, is_open: bool, cx: &App) -> AnyElement {
+    fn ways(&self, output: &Rc<FingerprintOutput>, is_open: bool, cx: &App) -> AnyElement {
         let id = self.id;
         let quiet = |id: &'static str, key: &str, icon, press: Callback| {
             let press = move |window: &mut Window, cx: &mut App| press(window, cx);
             let action = Action::new(id, text(key, cx), ActionLook::Quiet, press);
             action.icon(icon).wide()
         };
-        let whole = copy_of(output);
+        let whole = Rc::clone(output);
         let copy = quiet(
             "fingerprint-copy",
             "copy",
             Icon::Copy,
             Rc::new(move |window, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(whole.clone()));
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_of(&whole)));
                 tell("profiles.fingerprint.copied", window, cx);
             }),
         );
+        let preset = quiet(
+            "fingerprint-preset",
+            "preset.save",
+            Icon::Bookmark,
+            Rc::new(move |window, cx| presets::save(Source::Profile(id), window, cx)),
+        );
         let row = || div().flex().flex_none().gap(metrics::GAP);
         if is_open {
-            return row().child(copy).into_any_element();
+            return row().child(preset).child(copy).into_any_element();
         }
         let new = quiet(
             "fingerprint-new",
             "another",
             Icon::Refresh,
-            Rc::new(move |window, cx| renew(vec![id], window, cx)),
+            Rc::new(move |window, cx| renew(&[id], window, cx)),
         );
         let paste = quiet(
             "fingerprint-paste",
@@ -149,20 +176,18 @@ impl Fingerprint {
             Icon::Paste,
             Rc::new(move |window, cx| typed::open(id, Purpose::Whole, window, cx)),
         );
-        let ways = row().child(new).child(paste).child(copy);
-        if output.history.is_empty() {
-            return ways.into_any_element();
-        }
-        let back = text("back", cx);
-        let words = div().text_role(TextRole::BodyStrong).child(back.clone());
-        let back = MenuButton::new("fingerprint-back", back, words, self.history(output));
+        let back = (!output.history.is_empty()).then(|| {
+            let back = text("back", cx);
+            let words = div().text_role(TextRole::BodyStrong).child(back.clone());
+            MenuButton::new("fingerprint-back", back, words, self.history(output))
+        });
         div()
             .flex()
             .flex_none()
             .flex_col()
             .gap(metrics::GAP)
-            .child(ways)
-            .child(row().child(back))
+            .child(row().child(new).child(paste).child(copy))
+            .child(row().child(preset).children(back))
             .into_any_element()
     }
 
@@ -224,10 +249,7 @@ impl Fingerprint {
                 if kind == present {
                     return;
                 }
-                let edit = IdentityEdit {
-                    device: Some(kind),
-                    ..IdentityEdit::default()
-                };
+                let edit = part(|parts| parts.device = Some(kind));
                 let save = Rc::clone(&save);
                 let run = move |window: &mut Window, cx: &mut App| save(edit.clone(), window, cx);
                 if known {
@@ -256,10 +278,20 @@ impl Fingerprint {
             let request = FingerprintUpdate { profile_id, edit };
             send(request, cx, move |shown, _, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.shown = Some(shown);
+                    this.shown = Some(shown.into());
                     cx.notify();
                 });
             });
+        })
+    }
+
+    /// Another device from the list.
+    fn take(&self, save: &Save) -> Take {
+        let (id, save) = (self.id, Rc::clone(save));
+        Rc::new(move |pick, window, cx| match pick {
+            Pick::Any => {}
+            Pick::Model(code) => save(part(|parts| parts.model = Some(code)), window, cx),
+            Pick::Preset(preset) => presets::give(preset, &[id], window, cx),
         })
     }
 }
@@ -291,18 +323,26 @@ fn another(count: usize, cx: &App) -> Question {
     }
 }
 
-/// Gives the profiles new fingerprints. Asks first when sites already know one of them.
-pub fn renew(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
+/// Gives the profiles new fingerprints.
+pub fn renew(ids: &[ProfileId], window: &mut Window, cx: &mut App) {
+    let request = FingerprintRegenerate {
+        profile_ids: ids.to_vec(),
+    };
+    change(ids, request, window, cx);
+}
+
+/// Changes the fingerprints of profiles. Asks first when sites already know one of them.
+pub fn change<R>(ids: &[ProfileId], request: R, window: &mut Window, cx: &mut App)
+where
+    R: Request<Output = Count> + Into<Command> + Clone,
+{
     let known = entries::lists(cx)
         .profiles
         .iter()
         .any(|card| card.last_launch_at.is_some() && ids.contains(&card.id));
     let count = ids.len();
     let run = move |_: &mut Window, cx: &mut App| {
-        let request = FingerprintRegenerate {
-            profile_ids: ids.clone(),
-        };
-        send(request, cx, |changed, window, cx| {
+        send(request.clone(), cx, |changed, window, cx| {
             let text = i18n::text_counted("profiles.fingerprint.changed", changed.count, cx);
             toast::show(ToastKind::Info, text, None, window, cx);
         });
@@ -320,34 +360,42 @@ impl Render for Fingerprint {
         let lists = entries::lists(cx);
         let is_open = lists.session(self.id).is_some_and(SessionState::is_active);
         let card = lists.profile(self.id).cloned();
-        let (Some(card), Some(output)) = (card, self.shown.clone()) else {
+        let (Some(card), Some(shown)) = (card, self.shown.clone()) else {
             return div().into_any_element();
         };
+        let output = &shown.output;
         let save = self.save(cx);
         let mut parts = Self::devices(&card, &save, is_open, cx);
         // Before the values: a result below the edge of the window would go unnoticed.
-        parts.extend(checkup::findings(&output, cx));
+        parts.extend(checkup::findings(output, cx));
         // A disposable profile has a new one each time anyway.
         if card.kind == ProfileKind::Persistent {
             parts.push(self.each_time(&card, cx));
         }
         let values = Values {
             id: self.id,
-            output: &output,
+            user_agent: &output.user_agent,
             is_open,
-            is_fleeting: card.has_new_fingerprint_each_time(),
-            save,
-            cx,
+            parts: Parts {
+                engine: &card.engine,
+                identity: &output.identity,
+                choices: &shown.choices,
+                // The next start draws another device: its values are not worth changing.
+                is_fixed: is_open || card.has_new_fingerprint_each_time(),
+                take: self.take(&save),
+                save,
+                cx,
+            },
         };
         let groups = values.groups();
-        parts.push(self.ways(&output, is_open, cx));
+        parts.push(self.ways(output, is_open, cx));
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(card::body("fingerprint").children(parts).children(groups))
-            .child(card::foot().child(checkup::button(self.id, &output, cx)))
+            .child(card::foot().child(checkup::button(self.id, output, cx)))
             .into_any_element()
     }
 }

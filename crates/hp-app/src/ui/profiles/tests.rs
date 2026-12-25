@@ -7,7 +7,6 @@
 
 use gpui_kit::component::Root;
 use gpui_kit::{TestAppContext, VisualTestContext, px, size};
-use hp_domain::RouteId;
 use hp_domain::command::engines::{EngineCancel, EngineList};
 use hp_domain::command::fingerprints::{
     Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
@@ -18,8 +17,10 @@ use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{EngineId, GroupName, LabelColor, Shape, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
+use hp_domain::{ProfileId, RouteId};
 
 use super::broken::Broken;
+use super::screen::Work;
 use super::{ProfilesStore, gate, labels, opening};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
@@ -539,6 +540,90 @@ fn a_new_profile_passes_for_the_device_that_was_pressed(cx: &mut TestAppContext)
     assert_eq!(fox.next().unwrap().device, DeviceKind::This);
 }
 
+fn gpu_of(page: &mut Page, id: ProfileId) -> String {
+    let shown = page.ask(FingerprintGet { profile_id: id });
+    shown.identity.device.unwrap().gpu.name().to_owned()
+}
+
+#[gpui_kit::test]
+fn a_device_put_together_by_hand_becomes_a_profile_and_a_preset(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.window.simulate_resize(size(px(1280.), px(1400.)));
+    page.press("secondary-n");
+    page.click("new-build");
+    page.click("build-device-1");
+    page.click("fingerprint-gpu");
+    page.write("1050 Ti");
+    page.press("enter");
+    page.click("build-preset");
+    page.write("Old one");
+    page.press("enter");
+    assert!(!page.has_dialog());
+    let presets = page.lists().presets;
+    assert_eq!(presets[0].name.as_str(), "Old one");
+    page.click("build-done");
+    // The way back leads to the usual page with the device in it.
+    assert!(page.window.debug_bounds("build-done").is_none());
+    page.click("create");
+    let first = page.lists().profiles[0].clone();
+    assert_eq!(first.device, DeviceKind::Windows);
+    let card = "NVIDIA GeForce GTX 1050 Ti";
+    assert_eq!(gpu_of(&mut page, first.id), card);
+
+    // The next one gets it from the list.
+    page.press("escape");
+    page.press("secondary-n");
+    page.click("new-device-0");
+    page.click("new-model");
+    page.write("Old one");
+    page.press("enter");
+    page.click("create");
+    let made = page.lists().profiles.clone();
+    let second = made.iter().find(|made| made.id != first.id).unwrap();
+    assert_eq!(gpu_of(&mut page, second.id), card);
+}
+
+#[gpui_kit::test]
+fn a_preset_is_given_renamed_and_deleted(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let source = page.create("Source", 1).remove(0);
+    let others = page.create("Shop", 2);
+    page.window.simulate_resize(size(px(1280.), px(1800.)));
+    let screen = page.screen();
+    let run = |page: &mut Page, work, ids| {
+        page.window.update(|window, cx| {
+            screen.update(cx, |screen, cx| screen.run(work, ids, window, cx));
+        });
+        page.settle();
+    };
+    run(&mut page, Work::Fingerprint, vec![source.id]);
+    page.click("fingerprint-device-4");
+    page.click("fingerprint-preset");
+    page.write("Phone");
+    page.press("enter");
+    let preset = page.lists().presets[0].clone();
+    assert_eq!(preset.parts.device, Some(DeviceKind::Android));
+    page.press("escape");
+
+    let ids: Vec<ProfileId> = others.iter().map(|card| card.id).collect();
+    run(&mut page, Work::Preset, ids.clone());
+    page.press("enter");
+    let gpu = preset.parts.gpu.unwrap();
+    for id in ids {
+        assert_eq!(gpu_of(&mut page, id), gpu.name());
+    }
+
+    page.window.update(super::presets::edit);
+    page.settle();
+    page.click(format!("rename-{}", preset.id).leak());
+    page.write("Old phone");
+    page.press("enter");
+    assert_eq!(page.lists().presets[0].name.as_str(), "Old phone");
+    page.click(format!("delete-{}", preset.id).leak());
+    page.click("confirm-yes");
+    assert!(page.lists().presets.is_empty());
+}
+
 #[gpui_kit::test]
 fn the_page_of_the_fingerprint_changes_the_device_and_the_habit(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
@@ -558,10 +643,10 @@ fn the_page_of_the_fingerprint_changes_the_device_and_the_habit(cx: &mut TestApp
     page.click("fingerprint-fresh");
     assert!(card(&mut page).launch.new_fingerprint);
     // Its values will not live to the next start, so there is nothing to change them with.
-    assert!(page.window.debug_bounds("fingerprint-system").is_none());
+    assert!(page.window.debug_bounds("fingerprint-battery").is_none());
     page.click("fingerprint-fresh");
     assert!(!card(&mut page).launch.new_fingerprint);
-    assert!(page.window.debug_bounds("fingerprint-system").is_some());
+    assert!(page.window.debug_bounds("fingerprint-battery").is_some());
 
     page.click("fingerprint-return");
     assert!(page.window.debug_bounds("profile-press").is_some());

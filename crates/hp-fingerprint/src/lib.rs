@@ -5,17 +5,21 @@
 //! would give the person away, such as rare fonts, is left out. A profile that passes for
 //! another device gets all of it from [`devices`].
 
+mod catalogue;
 mod devices;
 mod draw;
 mod edit;
+mod fits;
 mod fonts;
 mod geo;
 mod languages;
+mod offer;
 mod place;
 mod read;
 #[cfg(feature = "test-support")]
 pub mod sample;
 mod selfcheck;
+mod settle;
 
 use hp_domain::identity::{
     Computer, DeviceKind, Geo, Geolocation, Identity, IdentitySeed, Machine, WebRtc,
@@ -24,16 +28,17 @@ use hp_domain::profile::EngineId;
 
 pub use devices::models;
 pub use draw::Draw;
-pub use edit::{choices, edited, grown_into, outgrown};
+pub use edit::{built, edited, grown_into, outgrown};
 pub use fonts::stock_fonts;
 pub use geo::{GeoBase, GeoError};
 pub use languages::languages;
+pub use offer::choices;
 pub use place::{agreed, around, fitted, main_language, question};
-pub use read::read;
+pub use read::{read, taken_over};
 pub use selfcheck::{compare, probe};
 
 /// Changes when the same seed begins to give another identity.
-pub const DATA_VERSION: &str = "base-1";
+pub const DATA_VERSION: &str = "base-2";
 
 /// Numbers of cores that ordinary computers have (04 §7.2, R8).
 const COMMON_CORES: [u16; 8] = [4, 6, 8, 12, 16, 20, 24, 32];

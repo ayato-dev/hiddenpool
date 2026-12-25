@@ -61,7 +61,9 @@ async fn create(store: &Store) -> ProfileCard {
     let new: ProfileCreate = serde_json::from_value(new).unwrap();
     let version = "159.0".to_owned();
     let made = store.profiles();
-    let made = made.create(new, version, || identity("Secret/Zone")).await;
+    let made = made
+        .create(new, version, vec![identity("Secret/Zone")])
+        .await;
     made.unwrap().remove(0)
 }
 

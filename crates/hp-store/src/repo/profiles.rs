@@ -531,13 +531,12 @@ impl ProfilesRepo {
         self.store.read(move |conn| get(conn, &keys, id)).await
     }
 
-    /// Creates all the profiles the request asks for, or none. `identity` is asked once for
-    /// each of them.
+    /// Creates a profile for each of the `identities`, or none.
     pub async fn create(
         &self,
         request: ProfileCreate,
         engine_version: String,
-        identity: impl Fn() -> Identity + Send + 'static,
+        identities: Vec<Identity>,
     ) -> Result<Vec<ProfileCard>, StoreError> {
         let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
@@ -546,13 +545,12 @@ impl ProfilesRepo {
                     Some(chosen) => chosen,
                     None => first_stage(conn)?,
                 };
-                let names = if request.count == 1 {
+                let names = if identities.len() == 1 {
                     vec![request.name]
                 } else {
                     let taken = names_in_use(conn)?;
-                    let count = usize::try_from(request.count).unwrap_or(usize::MAX);
                     numbered_names(&request.name, taken.iter().map(String::as_str))
-                        .take(count)
+                        .take(identities.len())
                         .collect()
                 };
                 let tags = distinct(request.tags)?;
@@ -560,7 +558,8 @@ impl ProfilesRepo {
                 let cards: Vec<ProfileCard> = names
                     .into_iter()
                     .zip(routes)
-                    .map(|(name, route_id)| ProfileCard {
+                    .zip(&identities)
+                    .map(|((name, route_id), identity)| ProfileCard {
                         id: ProfileId::new(),
                         name,
                         group_id: request.group_id,
@@ -571,7 +570,7 @@ impl ProfilesRepo {
                         picture: request.picture,
                         engine: request.engine.clone(),
                         engine_version: engine_version.clone(),
-                        device: request.device,
+                        device: identity.kind(),
                         route_id,
                         extensions: request.extensions.clone(),
                         kind: request.kind,
@@ -586,10 +585,10 @@ impl ProfilesRepo {
                         seal: None,
                     })
                     .collect();
-                for card in &cards {
+                for (card, identity) in cards.iter().zip(&identities) {
                     check_links(conn, card, None)?;
                     insert_card(conn, &keys, card)?;
-                    identities::write(conn, card.id, &identity(), now)?;
+                    identities::write(conn, card.id, identity, now)?;
                 }
                 let changes = changed(cards.iter().map(|card| card.id));
                 Ok((cards, changes))

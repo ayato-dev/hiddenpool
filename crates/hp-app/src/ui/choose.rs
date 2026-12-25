@@ -9,7 +9,9 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Div, Entity, Hsla, IntoElement as _, ParentElement as _,
     Pixels, SharedString, Styled as _, Window, div, px,
 };
-use hp_ui::components::{dialog, dot};
+use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::dialog::{self, Contents};
+use hp_ui::components::{Callback, dot};
 use hp_ui::{
     Glyph, Icon, Picture, Portrait, TextRole, TextStyled as _, ThemeMode, metrics, theme, tokens,
 };
@@ -23,6 +25,37 @@ pub struct Offer {
     pub value: String,
     pub label: SharedString,
     pub sign: Option<Sign>,
+    /// A word at the end of the row that tells offers of several kinds apart.
+    pub note: Option<SharedString>,
+}
+
+/// Offers that stand together.
+#[derive(Debug, Clone)]
+pub struct Section {
+    /// `None`: there is only one kind of them.
+    pub title: Option<SharedString>,
+    pub offers: Vec<Offer>,
+}
+
+/// The button under a list. It closes the list first.
+#[derive(Clone)]
+pub struct Foot {
+    pub label: SharedString,
+    pub icon: Icon,
+    pub run: Callback,
+}
+
+impl Foot {
+    fn button(self) -> Action {
+        let Self { label, icon, run } = self;
+        let press = move |window: &mut Window, cx: &mut App| {
+            window.close_dialog(cx);
+            let run = Rc::clone(&run);
+            // One window cannot open while the other is still there.
+            window.defer(cx, move |window, cx| run(window, cx));
+        };
+        Action::new("choose-foot", label, ActionLook::Quiet, press).icon(icon)
+    }
 }
 
 /// What stands before an offer.
@@ -153,11 +186,25 @@ pub fn mark() -> AnyElement {
     Glyph::new(Icon::Check, metrics::ICON_SMALL).into_any_element()
 }
 
-/// Shows the offers in their order; `current` is marked.
+/// Shows the offers in their order.
 pub fn open(
     placeholder: SharedString,
     offers: Vec<Offer>,
-    current: Option<String>,
+    on_choose: impl Fn(String, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title = None;
+    let all = vec![Section { title, offers }];
+    open_sections(placeholder, all, None, None, on_choose, window, cx);
+}
+
+/// The same with a heading over each section and a button under all of them; `current` is marked.
+pub fn open_sections(
+    placeholder: SharedString,
+    sections: Vec<Section>,
+    foot: Option<Foot>,
+    current: Option<&str>,
     on_choose: impl Fn(String, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -165,39 +212,64 @@ pub fn open(
     if window.has_active_dialog(cx) {
         return;
     }
-    let (offers, on_choose) = (Rc::new(offers), Rc::new(on_choose));
+    let current = current.map(str::to_owned);
+    let (sections, on_choose) = (Rc::new(sections), Rc::new(on_choose));
     let list = Rc::new(SearchList::new(window, cx));
     let search = Rc::clone(&list);
     let fill = move |list: Command, cx: &App| {
         let nothing = i18n::text("proxies.pick.nothing", cx);
-        let (chosen_from, on_choose) = (Rc::clone(&offers), Rc::clone(&on_choose));
-        let items = offers.iter().map(|offer| {
-            let is_current = current.as_ref() == Some(&offer.value);
-            let (shown, sign) = (offer.label.clone(), offer.sign);
-            CommandItem::new()
-                .keywords([offer.value.clone()])
-                .label(offer.label.clone())
-                .child(move |_, cx| {
-                    let sign = sign.map(|sign| sign.show(cx));
-                    row(sign, shown.clone(), is_current.then(mark))
-                })
-        });
-        list.aria_label(placeholder.clone())
+        let (chosen_from, on_choose) = (Rc::clone(&sections), Rc::clone(&on_choose));
+        let list = list
+            .aria_label(placeholder.clone())
             .placeholder(placeholder.clone())
             .empty(move |_, _, _| nothing.clone())
             .on_confirm(move |chosen, window, cx| {
                 window.close_dialog(cx);
-                if let Some(offer) = chosen_from.get(chosen.row) {
+                let section = chosen_from.get(chosen.section);
+                let offer = section.and_then(|section| section.offers.get(chosen.row));
+                if let Some(offer) = offer {
                     on_choose(offer.value.clone(), window, cx);
                 }
+            });
+        sections.iter().fold(list, |list, section| {
+            let offers = section.offers.iter();
+            let items = offers.map(|offer| item(offer, current.as_ref() == Some(&offer.value)));
+            let group = CommandGroup::new().items(items);
+            list.group(match &section.title {
+                Some(title) => group.label(title.clone()),
+                None => group,
             })
-            .group(CommandGroup::new().items(items))
+        })
     };
     window.open_dialog(cx, move |dialog, window, cx| {
-        dialog::framed(dialog, metrics::WINDOW, cx).child(list.show((), window, cx, &fill))
+        let list = list.show((), window, cx, &fill);
+        let foot = foot.clone().map(Foot::button);
+        dialog::framed(dialog, metrics::WINDOW, cx).child(Contents::new().child(list).buttons(foot))
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     search.focus(window, cx);
+}
+
+fn item(offer: &Offer, is_current: bool) -> CommandItem {
+    let Offer {
+        value,
+        label,
+        sign,
+        note,
+    } = offer.clone();
+    CommandItem::new()
+        .keywords([value])
+        .label(label.clone())
+        .child(move |_, cx| {
+            let sign = sign.map(|sign| sign.show(cx));
+            let note = note.clone().map(|note| {
+                let quiet = div().text_color(tokens(cx).text.tertiary);
+                quiet.child(note).into_any_element()
+            });
+            // What tells it from the others gives way to the mark.
+            let end = if is_current { Some(mark()) } else { note };
+            row(sign, label.clone(), end)
+        })
 }
 
 #[cfg(all(test, feature = "test-support"))]

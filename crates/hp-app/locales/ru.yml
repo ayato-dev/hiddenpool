@@ -702,6 +702,20 @@ profiles:
         driven: "Автоматизация"
         gpu: "Видеокарта (WebGL)"
         touch: "Сенсорный экран"
+    build: "Своя конфигурация"
+    build_edit: "Изменить конфигурацию"
+    other_gpus: "С другим процессором"
+    preset:
+      mine: "Мои пресеты"
+      none: "Пресетов нет."
+      save: "Сохранить как пресет"
+      yes: "Сохранить"
+      saved: "Пресет сохранён."
+      rename: "Переименовать"
+      edit: "Изменить пресеты"
+      apply: "Применить пресет"
+      delete_title: "Удалить пресет «%{name}»?"
+      delete_text: "Профили с этим устройством не изменятся."
   kind:
     title: "Тип профиля"
     persistent: "Обычный"
@@ -1404,6 +1418,8 @@ refusals:
   subscription_too_large: "Ответ сервера подписки слишком большой."
   subscription_nothing: "В подписке нет ни одного сервера."
   too_many_lines: "За один раз можно вставить не более 10\u00a0000 строк."
+  preset_gone: "Этот пресет удалён."
+  fingerprint_browser: "Пресет создан для другого браузера."
 
 start:
   not_writable: "Нет доступа для записи в папку %{path}. Проверьте права или запустите HiddenPool из другой папки."
@@ -1913,6 +1929,12 @@ agents:
     tag_list: "Посмотреть теги"
     tag_rename: "Переименовать тег"
     tag_delete: "Удалить тег"
+    device_build: "Собрать конфигурацию устройства"
+    preset_list: "Посмотреть пресеты"
+    preset_create: "Сохранить пресет"
+    preset_rename: "Переименовать пресет"
+    preset_delete: "Удалить пресет"
+    preset_apply: "Применить пресет к профилям"
 
 # What is said about the computer of the person, in other words for a Mac. The names are the same
 # as above.

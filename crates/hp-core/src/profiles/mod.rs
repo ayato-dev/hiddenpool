@@ -1,6 +1,7 @@
 //! Profiles, the bin, groups, stages and tags (07 §3, 08 §5): what the commands do.
 
 mod folders;
+mod presets;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -149,26 +150,31 @@ impl ProfilesService {
             Some(version) => version.clone(),
             None => self.recommended(&request.engine)?,
         };
-        let computer = self.read_computer().await?;
-        let (engine, device) = (request.engine.clone(), request.device);
-        if !device.fits(&engine) {
+        let preset = match request.preset_id {
+            Some(id) => Some(self.preset_for(id, &request.engine).await?.parts),
+            None => None,
+        };
+        let of_preset = preset.as_ref().and_then(|parts| parts.device);
+        let kind = request.parts.device.or(of_preset).unwrap_or_default();
+        if !kind.fits(&request.engine) {
             return Err(EditProblem::Device.into());
         }
-        let known = hp_fingerprint::models(device, &engine, &computer);
-        let is_known = |code: &String| known.iter().any(|model| model.code == *code);
-        if !request.model.as_ref().is_none_or(is_known) {
-            return Err(EditProblem::Model.into());
-        }
-        let model = IdentityEdit {
-            model: request.model.clone(),
-            ..IdentityEdit::default()
-        };
+        let computer = self.read_computer().await?;
         let generate = self.generator(computer.clone());
+        let (engine, count) = (request.engine.clone(), request.count);
+        let edit = IdentityEdit::from(request.parts.clone());
         let make = move || {
-            let drawn = generate(&engine, device);
-            hp_fingerprint::edited(&drawn, &model, &computer).unwrap_or(drawn)
+            let drawn = generate(&engine, kind);
+            let whole = match &preset {
+                Some(parts) => hp_fingerprint::taken_over(parts, &drawn, &computer),
+                None => drawn,
+            };
+            hp_fingerprint::edited(&whole, &edit, &computer)
         };
-        let profiles = self.store.profiles().create(request, version, make).await?;
+        let make_all = move || (0..count).map(|_| make()).collect::<Result<_, _>>();
+        let identities = tokio::task::spawn_blocking(make_all).await??;
+        let rows = self.store.profiles();
+        let profiles = rows.create(request, version, identities).await?;
         Ok(ProfilesOutput { profiles })
     }
 
@@ -317,7 +323,9 @@ impl ProfilesService {
             }
             identities.push((id, new));
         }
-        let count = self.store.identities().regenerate(identities).await?;
+        let rows = self.store.identities();
+        let reason = ReplaceReason::Regenerate;
+        let count = rows.replace_all(identities, reason).await?;
         Ok(Changed { count })
     }
 

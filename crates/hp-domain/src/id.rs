@@ -94,6 +94,11 @@ uuid_id!(
     Uuid::new_v4()
 );
 uuid_id!(
+    /// Identifies a preset of a device (random, v4).
+    PresetId,
+    Uuid::new_v4()
+);
+uuid_id!(
     /// Identifies a route (random, v4), the built-in [`RouteId::DIRECT`] aside.
     RouteId,
     Uuid::new_v4()

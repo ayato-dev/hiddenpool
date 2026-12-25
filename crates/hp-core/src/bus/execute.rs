@@ -8,7 +8,7 @@ use hp_domain::command::app::AppAutostartSet;
 use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EnginePause, EngineRemove,
 };
-use hp_domain::command::fingerprints::FingerprintOutput;
+use hp_domain::command::fingerprints::{FingerprintOutput, PresetRename};
 use hp_domain::command::profiles::{
     Changed, GroupCreate, ProfilesOutput, StageCreate, StageDelete, TagRename,
 };
@@ -459,6 +459,21 @@ impl Core {
                 answer(shown).await
             }
             Command::DeviceModels(request) => answer(profiles.models(&request.engine)).await,
+            Command::DeviceBuild(request) => answer(profiles.build_device(request)).await,
+            Command::PresetList(_) => answer(store.presets().list()).await,
+            Command::PresetCreate(request) => self.change(profiles.create_preset(request)).await,
+            Command::PresetRename(PresetRename { preset_id, name }) => {
+                self.change(store.presets().rename(preset_id, name)).await
+            }
+            Command::PresetDelete(request) => {
+                let presets = store.presets();
+                let deleted = presets.delete(request.preset_id);
+                self.change(async { deleted.await.map(|()| Ack {}) }).await
+            }
+            Command::PresetApply(request) => {
+                closed(&request.profile_ids)?;
+                self.change(profiles.apply_preset(request)).await
+            }
             Command::FingerprintRead(request) => answer(profiles.read_fingerprint(request)).await,
             Command::FingerprintCheck(request) => {
                 let begun = self.inner.sessions.check_fingerprint(request.profile_id);

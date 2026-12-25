@@ -5,8 +5,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{CommandMeta, Request};
 use crate::extension::Chosen;
-use crate::id::{GroupId, ProfileId, RouteId, StageId};
-use crate::identity::DeviceKind;
+use crate::id::{GroupId, PresetId, ProfileId, RouteId, StageId};
+use crate::identity::DeviceParts;
 use crate::profile::{
     EngineId, Group, GroupName, LabelColor, LaunchMode, LaunchOptions, Note, Picture, ProfileCard,
     ProfileKind, ProfileName, Stage, StageName, Tag,
@@ -75,13 +75,14 @@ pub struct ProfileCreate {
     /// Without it: the recommended version.
     #[serde(default)]
     pub engine_version: Option<String>,
-    /// Which device sites see: `this` computer, another one with `windows`, a `mac`, `linux`, or
-    /// a phone with `android` or an `iphone` (only `aliasmode`).
-    #[serde(default)]
-    pub device: DeviceKind,
-    /// The code of a ready device from `device_models`. Without it one is drawn.
+    /// The device sites see: that of a preset from `preset_list`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub preset_id: Option<PresetId>,
+    /// The `device`: `this` computer, which is what it is without a word, another one with
+    /// `windows`, a `mac`, `linux`, or a phone with `android` or an `iphone` (only `aliasmode`).
+    /// What is not told of it is drawn.
+    #[serde(flatten)]
+    pub parts: DeviceParts,
     #[serde(default)]
     pub group_id: Option<GroupId>,
     /// Missing: the first stage of the list; `null`: no stage.

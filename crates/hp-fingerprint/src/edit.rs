@@ -1,22 +1,24 @@
 //! Changing a fingerprint by hand (04 §10.2), and what no longer fits after the computer has
-//! changed (04 §4.3). Only values that ordinary computers have and this one can carry are
-//! offered, so nobody has to know the rules between them.
+//! changed (04 §4.3).
 
 use std::sync::LazyLock;
 
 use hp_domain::identity::{
-    Choices, Computer, ComputerChange, DeviceKind, EditProblem, Geo, Geolocation, Identity,
-    IdentityEdit, MAX_INPUTS, Machine, Os, OsFamily, ScreenSize, WebRtc, device_of_agent,
+    Computer, ComputerChange, DeviceKind, DeviceParts, EditProblem, Geo, Geolocation, Identity,
+    IdentityEdit, IdentitySeed, MAX_INPUTS, Machine, Os, OsFamily, ScreenSize, WebRtc,
+    device_of_agent,
 };
 use hp_domain::profile::EngineId;
 use icu_locale::LanguageIdentifier;
 use tzf_rs::DefaultFinder;
 
+use crate::offer::{fitting_memory, limits};
 use crate::place::current_name;
+use crate::settle::settle;
 use crate::{COMMON_CORES, Draw, devices, fonts, languages, stock_fonts};
 
 /// Every time zone there is, in the order of the alphabet.
-static TIME_ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
+pub(crate) static TIME_ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let mut time_zones: Vec<String> = DefaultFinder::new()
         .timezonenames()
         .into_iter()
@@ -33,49 +35,6 @@ pub(crate) fn is_time_zone(name: &str) -> bool {
     TIME_ZONES.iter().any(|zone| current_name(zone) == name)
 }
 
-/// Screens people have, in CSS pixels, the largest last.
-pub(crate) const SCREENS: [(u32, u32); 14] = [
-    (1280, 720),
-    (1280, 800),
-    (1366, 768),
-    (1440, 900),
-    (1536, 864),
-    (1600, 900),
-    (1680, 1050),
-    (1920, 1080),
-    (1920, 1200),
-    (2048, 1152),
-    (2560, 1080),
-    (2560, 1440),
-    (3440, 1440),
-    (3840, 2160),
-];
-/// What Chromium tells of the memory, in gigabytes. More is told as the last one.
-const MEMORY: [u16; 5] = [2, 4, 8, 16, 32];
-/// The languages browsers are used in most, by what a site sees.
-const LANGUAGES: [&str; 62] = [
-    "ar-AE", "ar-EG", "ar-SA", "az-AZ", "be-BY", "bg-BG", "ca-ES", "cs-CZ", "da-DK", "de-AT",
-    "de-CH", "de-DE", "el-GR", "en-AU", "en-CA", "en-GB", "en-IE", "en-IN", "en-US", "es-AR",
-    "es-CL", "es-CO", "es-ES", "es-MX", "et-EE", "fa-IR", "fi-FI", "fr-BE", "fr-CA", "fr-CH",
-    "fr-FR", "he-IL", "hi-IN", "hr-HR", "hu-HU", "hy-AM", "id-ID", "it-IT", "ja-JP", "ka-GE",
-    "kk-KZ", "ko-KR", "lt-LT", "lv-LV", "ms-MY", "nb-NO", "nl-BE", "nl-NL", "pl-PL", "pt-BR",
-    "pt-PT", "ro-RO", "ru-RU", "sk-SK", "sr-RS", "sv-SE", "th-TH", "tr-TR", "uk-UA", "vi-VN",
-    "zh-CN", "zh-TW",
-];
-
-/// What may be told of a computer with `real` gigabytes. Chromium itself tells the nearest power
-/// of two, so 8 is the truth on a laptop whose graphics card keeps one of them. But a browser
-/// that shows this computer refuses to name a byte more than the system sees, and Windows sees a
-/// little less than 16 GB of 16.
-pub(crate) fn fitting_memory(kind: DeviceKind, real: u16) -> impl Iterator<Item = u16> {
-    let fits = move |memory: &u16| match kind {
-        DeviceKind::This => *memory < real,
-        // The smaller one from the middle between two of them.
-        _ => u32::from(*memory) * 3 < u32::from(real) * 4,
-    };
-    MEMORY.into_iter().filter(fits)
-}
-
 /// The browser the identity belongs to.
 pub(crate) fn engine_of(identity: &Identity) -> EngineId {
     match identity.machine {
@@ -84,63 +43,33 @@ pub(crate) fn engine_of(identity: &Identity) -> EngineId {
     }
 }
 
-/// What the fingerprint may be changed to on this computer.
-#[must_use]
-pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
-    let (kind, engine) = (identity.kind(), engine_of(identity));
-    let mut screens = devices::screens(kind, &engine, computer);
-    if kind == DeviceKind::This {
-        let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
-        screens.extend(monitor.filter(|real| !screens.contains(real)));
-    }
-    let model = identity.device.as_ref().map(|device| device.model.as_str());
-    let common: &[u16] = match kind {
-        DeviceKind::Android => &[8, 9],
-        DeviceKind::Iphone => &[4],
-        _ => &COMMON_CORES,
-    };
-    let real = |cores: &u16| *cores <= computer.cores;
-    let mut cores: Vec<u16> = common.iter().copied().filter(real).collect();
-    let mut gpus = devices::gpus(kind, &engine, computer);
-    // The processor and the card of a Mac come with the model, as those of a phone do.
-    if let Some(device) = identity.device.as_ref().filter(|_| kind == DeviceKind::Mac)
-        && let Some(own) = devices::cores_of_model(kind, &device.model, computer)
-    {
-        cores = vec![own];
-        gpus = vec![device.gpu.clone()];
-    }
-    if cores.is_empty() {
-        cores.push(computer.cores);
-    }
-    let memory = match identity.machine {
-        // Firefox does not tell it.
-        Machine::Camoucat { .. } => Vec::new(),
-        Machine::AliasMode { .. } if kind == DeviceKind::Iphone => Vec::new(),
-        Machine::AliasMode { .. } if kind == DeviceKind::Android => vec![2, 4, 8],
-        Machine::AliasMode { .. } => {
-            let real = computer.memory_gb.unwrap_or_default();
-            fitting_memory(kind, real).collect()
-        }
-    };
-    Choices {
-        devices: DeviceKind::ALL
-            .into_iter()
-            .filter(|kind| kind.fits(&engine))
-            .collect(),
-        models: devices::models(kind, &engine, computer),
-        systems: devices::systems(kind, model.unwrap_or_default(), computer),
-        gpus,
-        densities: devices::densities(kind, &engine),
-        screens,
-        cores,
-        memory,
-        languages: LANGUAGES.map(str::to_owned).to_vec(),
-        time_zones: TIME_ZONES.clone(),
-        geolocation: identity.can_name_places(computer.os.family),
+/// `None`: the browser decides.
+pub(crate) fn cores_of(identity: &Identity) -> Option<u16> {
+    match identity.machine {
+        Machine::Camoucat { cores, .. } => Some(cores),
+        Machine::AliasMode { cores, .. } => cores,
     }
 }
 
-/// The identity with the changes, if they fit this computer and each other.
+/// A device without a profile, put together step by step. The same steps give the same device.
+pub fn built(
+    engine: &EngineId,
+    so_far: &DeviceParts,
+    change: &DeviceParts,
+    computer: &Computer,
+) -> Result<Identity, EditProblem> {
+    let kind = so_far.device.unwrap_or_default();
+    if !kind.fits(engine) {
+        return Err(EditProblem::Device);
+    }
+    let nobody = IdentitySeed::from_bytes([0; 16]);
+    let blank = crate::generate(engine, kind, computer, nobody, 0);
+    let begun = edited(&blank, &so_far.clone().into(), computer)?;
+    edited(&begun, &change.clone().into(), computer)
+}
+
+/// The identity with the changes, if they fit this computer. The parts of the device they do not name
+/// move to the nearest that go with those they do.
 pub fn edited(
     identity: &Identity,
     edit: &IdentityEdit,
@@ -148,7 +77,8 @@ pub fn edited(
 ) -> Result<Identity, EditProblem> {
     let mut new = identity.clone();
     let engine = engine_of(identity);
-    if let Some(kind) = edit.device {
+    let parts = &edit.parts;
+    if let Some(kind) = parts.device {
         if !kind.fits(&engine) {
             return Err(EditProblem::Device);
         }
@@ -157,16 +87,18 @@ pub fn edited(
             crate::become_device(&mut new, &engine, kind, computer);
         }
     }
-    edit_device(&mut new, edit, computer)?;
-    let choices = choices(&new, computer);
-    if let Some(screen) = edit.screen {
-        if !choices.screens.contains(&screen) && !is_likely(screen, new.kind(), computer) {
+    take_model(&mut new, parts, computer)?;
+    let whole = new.clone();
+    edit_outside(&mut new, parts)?;
+    let limits = limits(&new, computer);
+    if let Some(screen) = parts.screen {
+        if !limits.screens.contains(&screen) && !is_likely(screen, new.kind(), computer) {
             return Err(EditProblem::Screen);
         }
         new.screen = Some(screen);
     }
-    if let Some(wanted) = edit.cores {
-        if wanted != 0 && !choices.cores.contains(&wanted) {
+    if let Some(wanted) = parts.cores {
+        if wanted != 0 && !limits.cores.contains(&wanted) {
             return Err(EditProblem::Cores);
         }
         // It has something that would draw them instead only as this computer.
@@ -179,7 +111,7 @@ pub fn edited(
             _ => return Err(EditProblem::Cores),
         }
     }
-    if let Some(wanted) = edit.memory {
+    if let Some(wanted) = parts.memory {
         let is_told = new.device.is_some();
         let Machine::AliasMode { memory, .. } = &mut new.machine else {
             return Err(EditProblem::Memory);
@@ -187,7 +119,7 @@ pub fn edited(
         let is_known = if wanted == 0 {
             !is_told
         } else {
-            choices.memory.contains(&wanted)
+            limits.memory.contains(&wanted)
         };
         if !is_known {
             return Err(EditProblem::Memory);
@@ -200,14 +132,14 @@ pub fn edited(
         }
         new.webrtc = webrtc;
     }
-    if let Some(noise) = edit.noise {
+    if let Some(noise) = parts.noise {
         // Firefox draws differently at every start by itself.
         if matches!(new.machine, Machine::Camoucat { .. }) {
             return Err(EditProblem::Noise);
         }
         new.noise = noise;
     }
-    if let Some(agent) = edit.user_agent.as_deref().map(str::trim) {
+    if let Some(agent) = parts.user_agent.as_deref().map(str::trim) {
         if agent.is_empty() {
             new.user_agent = None;
         } else {
@@ -217,12 +149,10 @@ pub fn edited(
             new.user_agent = Some(agent.to_owned());
         }
     }
-    edit_place(&mut new, edit, &choices, computer)?;
+    edit_place(&mut new, edit, computer)?;
+    settle(&mut new, parts, &whole, computer);
     // With another card or processor it is not that model any more.
-    let cores = match new.machine {
-        Machine::Camoucat { cores, .. } => Some(cores),
-        Machine::AliasMode { cores, .. } => cores,
-    };
+    let cores = cores_of(&new);
     if let Some(device) = &mut new.device
         && !device.kind.is_phone()
         && !devices::is_ready(device, cores, &engine, computer)
@@ -232,30 +162,20 @@ pub fn edited(
     Ok(new)
 }
 
-/// What only a device that is not this computer has.
-fn edit_device(
+/// Another model, and another version of its system.
+fn take_model(
     new: &mut Identity,
-    edit: &IdentityEdit,
+    parts: &DeviceParts,
     computer: &Computer,
 ) -> Result<(), EditProblem> {
-    if let Some(code) = &edit.model {
-        let engine = engine_of(new);
-        let device = new.device.as_ref().ok_or(EditProblem::Model)?;
-        let drawn = if device.kind.is_phone() {
-            devices::phone(
-                device.kind,
-                code,
-                Some(new.os.version.as_str()),
-                device.battery,
-            )
-        } else {
-            let mut draw = Draw::new(&new.seed, code);
-            devices::model(device.kind, code, &engine, computer, &mut draw)
-        };
+    let engine = engine_of(new);
+    if let Some(code) = &parts.model {
+        let kind = new.kind();
+        let mut draw = Draw::new(&new.seed, code);
+        let drawn = devices::model(kind, code, &engine, computer, &mut draw);
         crate::take_drawn(new, drawn.ok_or(EditProblem::Model)?, computer);
     }
-    if let Some(version) = &edit.system {
-        let engine = engine_of(new);
+    if let Some(version) = &parts.system {
         let device = new.device.as_ref().ok_or(EditProblem::System)?;
         if !devices::systems(device.kind, &device.model, computer).contains(version) {
             return Err(EditProblem::System);
@@ -268,25 +188,30 @@ fn edit_device(
             *fonts = fonts::device_fonts(device.kind, version, &engine, computer);
         }
     }
+    Ok(())
+}
+
+/// What only a device that is not this computer has.
+fn edit_outside(new: &mut Identity, parts: &DeviceParts) -> Result<(), EditProblem> {
     let Some(device) = &mut new.device else {
         // This computer shows its own.
-        let has_inputs = [edit.battery, edit.cameras, edit.microphones];
-        return match edit {
-            IdentityEdit { gpu: Some(_), .. } => Err(EditProblem::Gpu),
-            IdentityEdit {
+        let has_inputs = [parts.battery, parts.cameras, parts.microphones];
+        return match parts {
+            DeviceParts { gpu: Some(_), .. } => Err(EditProblem::Gpu),
+            DeviceParts {
                 density: Some(_), ..
             } => Err(EditProblem::Density),
             _ if has_inputs.iter().any(Option::is_some) => Err(EditProblem::Inputs),
             _ => Ok(()),
         };
     };
-    if let Some(gpu) = &edit.gpu {
+    if let Some(gpu) = &parts.gpu {
         if !gpu.is_sane() {
             return Err(EditProblem::Gpu);
         }
         device.gpu.clone_from(gpu);
     }
-    if let Some(density) = edit.density {
+    if let Some(density) = parts.density {
         let is_told = matches!(new.machine, Machine::AliasMode { .. });
         if !is_told || !(10_000..=40_000).contains(&density) {
             return Err(EditProblem::Density);
@@ -294,15 +219,15 @@ fn edit_device(
         device.density = density;
     }
     for (count, own) in [
-        (edit.cameras, &mut device.cameras),
-        (edit.microphones, &mut device.microphones),
+        (parts.cameras, &mut device.cameras),
+        (parts.microphones, &mut device.microphones),
     ] {
         *own = match count {
             Some(count) if count > MAX_INPUTS => return Err(EditProblem::Inputs),
             count => count.unwrap_or(*own),
         };
     }
-    if let Some(charge) = edit.battery {
+    if let Some(charge) = parts.battery {
         if charge > 100 {
             return Err(EditProblem::Inputs);
         }
@@ -316,16 +241,13 @@ fn is_likely(screen: ScreenSize, kind: DeviceKind, computer: &Computer) -> bool 
     if kind.is_phone() {
         return (320..=480).contains(&screen.width) && (560..=1100).contains(&screen.height);
     }
-    let monitor = computer.monitor.map(hp_domain::identity::Monitor::css_size);
-    let fits =
-        monitor.is_none_or(|real| screen.width <= real.width && screen.height <= real.height);
+    let fits = devices::is_within(screen, computer);
     fits && (1024..=7680).contains(&screen.width) && (600..=4320).contains(&screen.height)
 }
 
 fn edit_place(
     new: &mut Identity,
     edit: &IdentityEdit,
-    choices: &Choices,
     computer: &Computer,
 ) -> Result<(), EditProblem> {
     if edit.language.is_some() || edit.time_zone.is_some() {
@@ -358,13 +280,13 @@ fn edit_place(
         geo.languages = languages(language, &new.seed);
     }
     if let Some(zone) = &edit.time_zone {
-        if !choices.time_zones.contains(zone) {
+        if !TIME_ZONES.contains(zone) {
             return Err(EditProblem::TimeZone);
         }
         geo.time_zone.clone_from(zone);
     }
     if let Some(geolocation) = edit.geolocation {
-        if geolocation != Geolocation::Blocked && !choices.geolocation {
+        if geolocation != Geolocation::Blocked && !new.can_name_places(computer.os.family) {
             return Err(EditProblem::Geolocation);
         }
         geo.geolocation = geolocation;
@@ -383,12 +305,8 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
         }];
     }
     let mut changes = Vec::new();
-    let cores = match identity.machine {
-        Machine::Camoucat { cores, .. } => Some(cores),
-        Machine::AliasMode { cores, .. } => cores,
-    };
     // Sites measure how many of them really work.
-    if let Some(own) = cores.filter(|own| *own > computer.cores) {
+    if let Some(own) = cores_of(identity).filter(|own| *own > computer.cores) {
         let real = computer.cores;
         changes.push(ComputerChange::Cores { own, real });
     }
@@ -478,6 +396,7 @@ mod tests {
     use hp_domain::profile::EngineId;
 
     use super::*;
+    use crate::choices;
 
     fn computer(cores: u16, width: u32, height: u32) -> Computer {
         Computer {
@@ -514,51 +433,50 @@ mod tests {
         let largest = offered.screens.last().unwrap();
         assert_eq!((largest.width, largest.height), (1920, 1080));
 
-        let edit = IdentityEdit {
+        let parts = DeviceParts {
             cores: Some(8),
             memory: Some(4),
             screen: Some(ScreenSize {
                 width: 1366,
                 height: 768,
             }),
-            ..IdentityEdit::default()
+            ..DeviceParts::default()
         };
-        let new = edited(&alias, &edit, &computer).unwrap();
+        let new = edited(&alias, &parts.clone().into(), &computer).unwrap();
         let machine = Machine::AliasMode {
             cores: Some(8),
             memory: Some(4),
             fonts: Vec::new(),
         };
-        assert_eq!((new.machine, new.screen), (machine, edit.screen));
+        assert_eq!((new.machine, new.screen), (machine, parts.screen));
         assert_eq!((new.seed, new.geo), (alias.seed, alias.geo.clone()));
 
         let bad = |edit: IdentityEdit| edited(&alias, &edit, &computer).unwrap_err();
         let nothing = IdentityEdit::default;
-        assert_eq!(
-            bad(IdentityEdit {
-                cores: Some(16),
-                ..nothing()
-            }),
-            EditProblem::Cores
-        );
-        assert_eq!(
-            bad(IdentityEdit {
-                memory: Some(3),
-                ..nothing()
-            }),
-            EditProblem::Memory
-        );
         let screen = Some(ScreenSize {
             width: 2560,
             height: 1440,
         });
-        assert_eq!(
-            bad(IdentityEdit {
-                screen,
-                ..nothing()
-            }),
-            EditProblem::Screen
-        );
+        let none = DeviceParts::default;
+        for (parts, problem) in [
+            (
+                DeviceParts {
+                    cores: Some(16),
+                    ..none()
+                },
+                EditProblem::Cores,
+            ),
+            (
+                DeviceParts {
+                    memory: Some(3),
+                    ..none()
+                },
+                EditProblem::Memory,
+            ),
+            (DeviceParts { screen, ..none() }, EditProblem::Screen),
+        ] {
+            assert_eq!(bad(parts.into()), problem);
+        }
         let webrtc = Some(WebRtc::Off);
         assert_eq!(
             bad(IdentityEdit {
@@ -614,10 +532,11 @@ mod tests {
     #[test]
     fn a_smaller_computer_is_noticed_and_fitted() {
         let large = computer(24, 2560, 1440);
-        let edit = IdentityEdit {
+        let edit = DeviceParts {
             cores: Some(24),
-            ..IdentityEdit::default()
-        };
+            ..DeviceParts::default()
+        }
+        .into();
         let promised = edited(&identity(&EngineId::CAMOUCAT, &large), &edit, &large).unwrap();
         assert_eq!(outgrown(&promised, &large), []);
 
@@ -641,10 +560,11 @@ mod tests {
             memory_gb: Some(64),
             ..small.clone()
         };
-        let edit = IdentityEdit {
+        let edit = DeviceParts {
             memory: Some(32),
-            ..IdentityEdit::default()
-        };
+            ..DeviceParts::default()
+        }
+        .into();
         let promised = edited(&identity(&EngineId::ALIASMODE, &large), &edit, &large).unwrap();
         assert_eq!(outgrown(&promised, &large), []);
         let change = ComputerChange::Memory { own: 32, real: 16 };

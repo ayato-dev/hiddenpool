@@ -19,6 +19,7 @@ use hp_domain::settings::{Language, Theme};
 use hp_domain::update::{Release, UpdateState};
 
 use super::extensions::ExtensionsScreen;
+use super::profiles::ProfilesScreen;
 use super::proxies::ProxiesScreen;
 use super::section::Section;
 use super::settings_screen::{Part, show_part};
@@ -51,6 +52,10 @@ pub enum Scene {
     ProfilesDense,
     ProfileCreate,
     ProfileCreateMac,
+    ProfileCreateModels,
+    ProfileCreateBuild,
+    Presets,
+    PresetSave,
     ProfilePicture,
     Groups,
     Proxies,
@@ -141,6 +146,10 @@ impl Scene {
             Self::ProfilesDense,
             Self::ProfileCreate,
             Self::ProfileCreateMac,
+            Self::ProfileCreateModels,
+            Self::ProfileCreateBuild,
+            Self::Presets,
+            Self::PresetSave,
             Self::ProfilePicture,
             Self::Groups,
             Self::Proxies,
@@ -444,17 +453,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         | Scene::ImportLocked
         | Scene::FileAtWork
         | Scene::CookiesLoad => files(scene, window, cx),
-        Scene::UpdateThere => {
-            let release = Release {
-                version: "0.2.0".to_owned(),
-                notes: "https://example.test".to_owned(),
-                size: 1,
-            };
-            let updates = Ui::global(cx).updates.clone();
-            updates.update(cx, |updates, cx| {
-                updates.pretend(UpdateState::Available { release }, cx);
-            });
-        }
+        Scene::UpdateThere => offer_update(cx),
         Scene::CopiesList => super::copies::pretend(window, cx),
         Scene::ProfilesPointed => {
             let right = window.viewport_size().width - px(90.);
@@ -464,7 +463,11 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::ProfileMenu => right_click(point(px(560.), px(330.)), window, cx),
         Scene::ProfilesNotFound => super::profiles::show_with("name", "no such", cx),
         Scene::ProfileCreate => press(&["secondary-n"], window, cx),
-        Scene::ProfileCreateMac => press(&NEW_MAC, window, cx),
+        Scene::ProfileCreateMac
+        | Scene::ProfileCreateModels
+        | Scene::ProfileCreateBuild
+        | Scene::Presets
+        | Scene::PresetSave => devices(scene, window, cx),
         Scene::ProfilePicture => super::profiles::pretend_picture(window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
         Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
@@ -474,6 +477,18 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         #[cfg(target_os = "macos")]
         Scene::RemovalQuestion => super::removal::ask(window, cx),
     }
+}
+
+fn offer_update(cx: &mut App) {
+    let release = Release {
+        version: "0.2.0".to_owned(),
+        notes: "https://example.test".to_owned(),
+        size: 1,
+    };
+    let updates = Ui::global(cx).updates.clone();
+    updates.update(cx, |updates, cx| {
+        updates.pretend(UpdateState::Available { release }, cx);
+    });
 }
 
 fn on_proxies(
@@ -528,17 +543,46 @@ fn smaller_computer() -> LaunchProblem {
     LaunchProblem::Computer { changes }
 }
 
-/// From the name of the new profile back to its device, and there two to the right.
-const NEW_MAC: [&str; 6] = ["secondary-n", "shift-tab", "tab", "tab", "right", "right"];
+/// Devices to choose from, one put together by hand, and those put aside.
+fn devices(scene: Scene, window: &mut Window, cx: &mut App) {
+    let profiles = Ui::global(cx).profiles.clone();
+    profiles.update(cx, super::profiles::ProfilesStore::pretend_presets);
+    match scene {
+        Scene::Presets => super::profiles::edit_presets(window, cx),
+        Scene::PresetSave => super::profiles::pretend_preset(window, cx),
+        _ => on_profiles(window, cx, |screen, window, cx| {
+            let create = screen.pretend_create(window, cx);
+            create.update(cx, |create, cx| match scene {
+                Scene::ProfileCreateModels => {
+                    create.pretend_device(DeviceKind::Windows, cx);
+                    create.choose_model(window, cx);
+                }
+                Scene::ProfileCreateBuild => {
+                    create.pretend_device(DeviceKind::Windows, cx);
+                    create.open_build(cx);
+                }
+                _ => create.pretend_device(DeviceKind::Mac, cx),
+            });
+        }),
+    }
+}
 
 fn show_fingerprint(device: DeviceKind, window: &mut Window, cx: &mut App) {
     let device = device.nearest(&EngineId::ALIASMODE);
+    on_profiles(window, cx, |screen, window, cx| {
+        screen.pretend_fingerprint(device, window, cx);
+    });
+}
+
+fn on_profiles(
+    window: &mut Window,
+    cx: &mut App,
+    act: impl FnOnce(&mut ProfilesScreen, &mut Window, &mut Context<ProfilesScreen>),
+) {
     let shell = Root::read(window, cx).view().clone().downcast::<Shell>();
     if let Ok(shell) = shell {
         let screen = shell.read(cx).profiles().clone();
-        screen.update(cx, |screen, cx| {
-            screen.pretend_fingerprint(device, window, cx)
-        });
+        screen.update(cx, |screen, cx| act(screen, window, cx));
     }
 }
 

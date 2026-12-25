@@ -7,8 +7,8 @@ use hp_domain::command::profiles::{
     GroupUpdate, ProfileBulkUpdate, ProfileCreate, ProfilePatch, ProfileUpdate, StageUpdate,
 };
 use hp_domain::identity::{
-    Device, DeviceKind, Geo, Geolocation, Gpu, Identity, IdentitySeed, Machine, Os, OsFamily,
-    ReplaceReason, WebRtc,
+    Device, DeviceKind, DeviceParts, Geo, Geolocation, Gpu, Identity, IdentitySeed, Machine, Os,
+    OsFamily, ReplaceReason, WebRtc,
 };
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, Note, Picture, ProfileCard, ProfileKind, ProfileName, Shape,
@@ -17,6 +17,8 @@ use hp_domain::profile::{
 use hp_domain::{ErrorCode, GroupId, HasErrorCode as _, ProfileId, SystemClock};
 use hp_store::{Store, StoreError};
 use tempfile::TempDir;
+
+const REGENERATE: ReplaceReason = ReplaceReason::Regenerate;
 
 async fn new_store() -> (TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -32,8 +34,8 @@ fn request(name: &str, count: u32) -> ProfileCreate {
         count,
         engine: EngineId::ALIASMODE,
         engine_version: None,
-        device: DeviceKind::This,
-        model: None,
+        preset_id: None,
+        parts: DeviceParts::default(),
         group_id: None,
         stage_id: None,
         pinned: false,
@@ -50,9 +52,10 @@ fn request(name: &str, count: u32) -> ProfileCreate {
 
 async fn create(store: &Store, request: ProfileCreate) -> Vec<ProfileCard> {
     let version = "159.0".to_owned();
+    let identities = (0..request.count).map(|_| identity("Europe/Berlin"));
     store
         .profiles()
-        .create(request, version, || identity("Europe/Berlin"))
+        .create(request, version, identities.collect())
         .await
         .unwrap()
 }
@@ -165,7 +168,7 @@ async fn an_unknown_group_creates_nothing() {
                 ..request("A", 3)
             },
             "1".to_owned(),
-            || identity("UTC"),
+            vec![identity("UTC")],
         )
         .await
         .unwrap_err();
@@ -497,7 +500,7 @@ async fn every_profile_has_its_own_identity_and_keeps_the_last_five() {
     let new: Vec<Identity> = (0..7).map(|n| identity(&format!("Etc/{n}"))).collect();
     for new in &new {
         let count = identities
-            .regenerate(vec![(cards[0].id, new.clone())])
+            .replace_all(vec![(cards[0].id, new.clone())], REGENERATE)
             .await
             .unwrap();
         assert_eq!(count, 1);
@@ -533,7 +536,7 @@ async fn an_identity_comes_back_only_to_its_own_profile() {
     let cards = create(&store, request("Shop", 2)).await;
     let identities = store.identities();
     identities
-        .regenerate(vec![(cards[0].id, identity("UTC"))])
+        .replace_all(vec![(cards[0].id, identity("UTC"))], REGENERATE)
         .await
         .unwrap();
     let (present, history) = identities.get(cards[0].id).await.unwrap();
@@ -544,10 +547,13 @@ async fn an_identity_comes_back_only_to_its_own_profile() {
     // One missing profile leaves the others as they were.
     let missing = ProfileId::new();
     let failed = identities
-        .regenerate(vec![
-            (cards[0].id, identity("Etc/1")),
-            (missing, identity("Etc/2")),
-        ])
+        .replace_all(
+            vec![
+                (cards[0].id, identity("Etc/1")),
+                (missing, identity("Etc/2")),
+            ],
+            REGENERATE,
+        )
         .await;
     assert!(
         matches!(failed, Err(StoreError::ProfileNotFound(id)) if id == missing),
@@ -578,7 +584,10 @@ async fn a_card_tells_which_device_its_fingerprint_shows() {
         ..identity("UTC")
     };
     let identities = store.identities();
-    identities.regenerate(vec![(id, phone)]).await.unwrap();
+    identities
+        .replace_all(vec![(id, phone)], REGENERATE)
+        .await
+        .unwrap();
     assert_eq!(device().await, DeviceKind::Android);
     let (_, history) = identities.get(id).await.unwrap();
     identities.restore(id, history[0].id).await.unwrap();

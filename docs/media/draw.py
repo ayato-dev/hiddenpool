@@ -1,4 +1,4 @@
-"""Draws the vector pictures of the README: the pool, the download buttons and the section tiles.
+"""Draws the vector pictures of the README: the pool, the buttons, the badges and the tiles of sections.
 
     pip install fonttools
     python docs/media/draw.py
@@ -239,6 +239,28 @@ def button(theme, picture, title, hint):
     return document(width, height, "".join(out), f"{title}. {hint}")
 
 
+def badge(name, value, color):
+    """What something is on the left, what it says on the right in the colour of a section."""
+    size, height, space = 13, 28, 12
+    middle = math.ceil((SEMI.width(name, size) + 2 * space) / 4) * 4
+    width = middle + math.ceil((SEMI.width(value, size) + 2 * space) / 4) * 4
+    label = f"{name}: {value}"
+    clip = f'<clipPath id="c"><path d="{stairs(width, height)}"/></clipPath>'
+    body = (
+        f'{clip}<g clip-path="url(#c)"><path fill="#2B2B2B" d="M0 0h{middle}v{height}H0z"/>'
+        f'<path fill="#{color}" d="M{middle} 0H{width}v{height}H{middle}z"/></g>'
+        f'<path fill="#F5F5F5" d="{SEMI.path(name, size, space, 18.5)}"/>'
+        f'<path fill="#131313" d="{SEMI.path(value, size, middle + space, 18.5)}"/>'
+    )
+    return document(width, height, body, label)
+
+
+def version():
+    """The one in Cargo.toml: that of the release the buttons lead to."""
+    manifest = (ASSETS.parent.parent.parent / "Cargo.toml").read_text()
+    return re.search(r'^version = "(.+?)"', manifest, re.M).group(1)
+
+
 TILES = {  # Colours of the sections, icons of Lucide (ISC license).
     "fingerprint": ("BDA8FF", """<path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/>
         <path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/>
@@ -285,7 +307,21 @@ BUTTONS = {
 }
 
 
+BADGES = {  # The name in English and in Russian, the value and the colour.
+    "version": ("Version", "Версия", version(), "FFD21F"),
+    "windows": ("Windows", "Windows", "10, 11", "7CC7FF"),
+    "macos": ("macOS", "macOS", "13+", "BDA8FF"),
+    "rust": ("Rust", "Rust", "GPUI", "FF9DB5"),
+    "mcp": ("MCP", "MCP", "Claude, Cursor, Codex", "5FE3D2"),
+    "license": ("License", "Лицензия", "MIT, Apache 2.0", "75E08C"),
+}
+
+
 def main():
+    for name, (english, russian, value, color) in BADGES.items():
+        (HERE / f"badge-{name}.svg").write_text(badge(english, value, color))
+        if russian != english:
+            (HERE / f"badge-{name}.ru.svg").write_text(badge(russian, value, color))
     for name in TILES:
         (HERE / f"tile-{name}.svg").write_text(tile(name))
     for theme in THEMES:

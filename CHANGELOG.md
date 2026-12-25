@@ -3,6 +3,25 @@
 This file follows [Keep a Changelog](https://keepachangelog.com), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Added
+
+- HiddenPool offers to download a missing browser after a profile is created and when one is opened.
+  Profiles that wait for the download open by themselves.
+- An animated installer for Windows that shows real progress.
+
+### Changed
+
+- Texts of the program and of the installer are rewritten.
+- Windows, Mac, Linux, Android and iPhone have pictures in one style.
+- The profile list uses the full width, and the proxy of a profile looks like the button it is.
+- Dialogs, forms and lists are aligned to the same edges.
+
+### Fixed
+
+- The list no longer offers to download a browser that is already installed.
+
 ## 0.1.0 - 2026-12-25
 
 First release, for Windows and for Macs with Apple silicon.

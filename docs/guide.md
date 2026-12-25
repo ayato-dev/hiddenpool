@@ -19,10 +19,12 @@ HiddenPool works the same way on Windows and macOS; differences are noted where 
 
 ## Your first profile
 
-1. On the **Browsers** page, download Chrome or Firefox. Chrome is about 200 MB and works for most people; Firefox is 1.3 GB. Under these names you get AliasMode and Camoucat, builds of Chromium and Firefox that can change their fingerprint.
-2. On the **Proxies** page, click **Add proxy** and enter the address, port, login and password. You can also paste a whole line, a link or a VPN file, and the fields fill in. VPNs and Tor are added in the same window; subscriptions and long lists go under **List**.
-3. On the **Profiles** page, click **New profile**, choose a browser, a device and a proxy, then click **Create**.
-4. Click **Open** next to the profile.
+1. On the **Proxies** page, click **Add proxy** and enter the address, port, login and password. You can also paste a whole line, a link or a VPN file, and the fields fill in. VPNs and Tor are added in the same window; subscriptions and long lists go under **List**.
+2. On the **Profiles** page, click **New profile**, choose a browser, a device and a proxy, then click **Create**.
+3. If the browser isn't on your computer yet, HiddenPool offers to download it. Chrome is about 200 MB and works for most people; Firefox is 1.3 GB.
+4. Click **Open** next to the profile. If the browser is still downloading, the profile opens by itself when the download is done.
+
+Under the names Chrome and Firefox, HiddenPool runs AliasMode and Camoucat, builds of Chromium and Firefox that can change their fingerprint. You manage them on the **Browsers** page.
 
 The row of a profile shows its proxy with a country flag. Click it to pick another one. If the profile is open, HiddenPool offers to apply the change right away: the browser restarts and keeps its tabs.
 

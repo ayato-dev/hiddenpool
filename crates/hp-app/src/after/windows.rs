@@ -38,7 +38,12 @@ fn put(from: &Path, into: &Path) -> io::Result<()> {
         }
         Ok(())
     })();
-    if done.is_err() {
+    if done.is_ok() {
+        // The program that runs stays until `tidy`.
+        for old in moved.iter().filter_map(|(_, old)| old.as_ref()) {
+            let _ = fs::remove_file(old);
+        }
+    } else {
         for (place, old) in moved.into_iter().rev() {
             let _ = fs::remove_file(&place);
             if let Some(old) = old
@@ -90,6 +95,8 @@ mod tests {
             (&new, "NOTICE", "new"),
             (&own, "hiddenpool.exe", "old"),
             (&own, "hiddenpool.exe.old", "older"),
+            (&own, "NOTICE", "old"),
+            (&own, "notes.old", "of the person"),
             (&own, "portable.flag", ""),
         ] {
             fs::write(folder.path().join(name), text).unwrap();
@@ -98,11 +105,26 @@ mod tests {
         replace(new.path(), &own.path().join("hiddenpool.exe")).unwrap();
         assert_eq!(read(own.path(), "hiddenpool.exe").unwrap(), "new");
         assert_eq!(read(own.path(), "NOTICE").unwrap(), "new");
-        assert_eq!(read(own.path(), "hiddenpool.exe.old").unwrap(), "old");
-        assert!(own.path().join("portable.flag").exists() && own.path().join("data").exists());
+        // Nothing of the old version is left, and what is not ours is there.
+        let names = || {
+            let entries = fs::read_dir(own.path()).unwrap();
+            let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<_> = names.collect();
+            names.sort();
+            names
+        };
+        let whole = [
+            "NOTICE",
+            "data",
+            "hiddenpool.exe",
+            "notes.old",
+            "portable.flag",
+        ];
+        assert_eq!(names(), whole);
+        // Windows keeps a program that runs. The next start takes it away.
+        fs::write(own.path().join("hiddenpool.exe.old"), "old").unwrap();
         tidy(&own.path().join("hiddenpool.exe"));
-        assert_eq!(read(own.path(), "hiddenpool.exe.old"), None);
-        assert_eq!(read(own.path(), "hiddenpool.exe").unwrap(), "new");
+        assert_eq!(names(), whole);
     }
 
     #[test]

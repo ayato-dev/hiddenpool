@@ -1,43 +1,50 @@
 # Contributing
 
-## The code
+## Code layout
 
-| Crate | What is in it |
+| Crate | Contents |
 |---|---|
-| `hp-domain` | Types and rules without any work: profiles, proxies, commands, events |
-| `hp-core` | What the program does: one command bus for the window, the command line and agents |
-| `hp-app` | The program itself: the window (GPUI), the tray, `hiddenpool cli` and `hiddenpool mcp` |
-| `hp-ui` | Colours, type and components of the window |
-| `hp-net` | The process that is the network of one profile |
-| `hp-engines` | Downloads of the browsers and how they are started |
-| `hp-fingerprint` | Fingerprints: made, changed and checked |
-| `hp-automation` | Pages of open browsers: CDP and Juggler |
-| `hp-mcp` | The door for agents |
-| `hp-extensions` | Packages of extensions |
-| `hp-store` | The database |
+| `hp-domain` | Types and rules with no I/O: profiles, proxies, commands, events |
+| `hp-core` | Application logic behind a single command bus, shared by the window, the command line and agents |
+| `hp-app` | The app itself: the GPUI window, the tray icon, `hiddenpool cli` and `hiddenpool mcp` |
+| `hp-ui` | Design tokens, typography and UI components |
+| `hp-net` | The network process that runs next to each open profile |
+| `hp-engines` | Downloading and launching the browsers |
+| `hp-fingerprint` | Generating, editing and checking fingerprints |
+| `hp-automation` | Controlling pages in open browsers over CDP and Juggler |
+| `hp-mcp` | The MCP server for agents |
+| `hp-extensions` | Extension packages |
+| `hp-store` | The SQLite database |
 | `hp-crypto` | Encryption of secrets, profiles and files |
-| `hp-ipc` | The channel between the program and its helpers |
-| `hp-platform` | What Windows and macOS do each in its own way; the only crate with `unsafe` |
+| `hp-ipc` | The channel between the app and its helper processes |
+| `hp-platform` | Everything specific to Windows or macOS. The only crate that may use `unsafe` |
 
-A command is a struct in `hp-domain::command`. The window, the command line and agents call the same
-one, and the comments on its fields are what agents read.
+Every command is a struct in `hp-domain::command`. The window, the command line and agents all call the
+same ones. The doc comments on the fields double as the descriptions agents see.
 
-## A change
+## Before you send a change
 
-```powershell
+```sh
 cargo fmt --all
 cargo clippy --workspace --all-features --all-targets -- -D warnings
 cargo nextest run --workspace --all-features
 cargo deny --all-features check
 ```
 
-- Tests never go to the internet. Those that open a real browser are marked `ignored` and tell how to
-  run them.
-- Every text of the window is in both files of `crates/hp-app/locales`. A test compares them.
-- `cargo run -p hp-app --example shots --all-features -- <folder> 1000 800` draws every page into
-  pictures without opening a window. Look at both themes after a change of the window.
-- An error of a person is told in plain words and says what to do next.
-- Do not look into the code of Donut Browser or of other programs under the AGPL while you work on
-  this one: ideas are free, code is not.
+- Tests never use the internet. Tests that launch a real browser are marked `ignored`; the comment at the
+  top of the file explains how to run them.
+- Interface texts live in `crates/hp-app/locales`, in both `en.yml` and `ru.yml`. A test checks that the
+  two files have the same keys. Write them the way a system dialog would: short, neutral, no jokes.
+- An error message says what happened and what to do about it.
+- After changing the interface, render every page to PNG and look at both themes:
 
-By sending a change you offer it under the same two licenses as the project.
+  ```sh
+  cargo run -p hp-app --example shots --all-features -- target/shots 1000 800
+  ```
+
+- The pictures in the README come from `docs/media/draw.py`. Run it again if you change the logo, the
+  colors or the buttons.
+- Don't read the source of Donut Browser or other AGPL projects while working on HiddenPool. Ideas are
+  fine, code is not.
+
+By contributing you agree to license your work under both licenses of the project, MIT and Apache 2.0.

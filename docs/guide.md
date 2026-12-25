@@ -2,148 +2,132 @@
 
 [По-русски](guide.ru.md)
 
-The program is the same on Windows and on a Mac; where there is a difference, it is said. On a Mac press
-`Cmd` instead of `Ctrl`.
+HiddenPool works the same way on Windows and macOS; differences are noted where they matter. On a Mac, use `Cmd` instead of `Ctrl`.
 
-## The first profile
+- [Your first profile](#your-first-profile)
+- [If a proxy stops working](#if-a-proxy-stops-working)
+- [Going without a proxy, or through a VPN](#going-without-a-proxy-or-through-a-vpn)
+- [Fingerprints](#fingerprints)
+- [Profile passwords](#profile-passwords)
+- [Moving to another computer](#moving-to-another-computer)
+- [Cookies](#cookies)
+- [Agents](#agents)
+- [Command line](#command-line)
+- [Where your data is stored](#where-your-data-is-stored)
+- [Updating and uninstalling](#updating-and-uninstalling)
+- [Troubleshooting](#troubleshooting)
 
-1. Open **Browsers** and download Chrome or Firefox. Chrome is good for almost everybody and takes
-   about 200 MB, Firefox takes 1.3 GB. One of them is enough to begin. These are not the usual Chrome
-   and Firefox but AliasMode and Camoucat, made from them: sites see a usual browser on another computer.
-2. Open **Proxies**, press **Add a proxy** and fill in the fields: the address, the port, the login and
-   the password. A VPN and Tor are added there as well. A whole line, a link or a file of a VPN can be
-   pasted, and the fields fill themselves. Many proxies at once and subscriptions go to **A list**.
-3. On **Profiles** press **New profile**, choose the browser and the proxy and press **Create**. A new
-   proxy can be added right there too.
-4. Press **Open** in the row of the profile.
+## Your first profile
 
-The proxy of a profile is in its row, with a flag. Press it to choose another one. If the profile is open,
-the program asks whether to change it now: the browser closes and opens again with the same tabs.
+1. On the **Browsers** page, download Chrome or Firefox. Chrome is about 200 MB and works for most people; Firefox is 1.3 GB. Under these names you get AliasMode and Camoucat, builds of Chromium and Firefox that can change their fingerprint.
+2. On the **Proxies** page, click **Add proxy** and enter the address, port, login and password. You can also paste a whole line, a link or a VPN file, and the fields fill in. VPNs and Tor are added in the same window; subscriptions and long lists go under **List**.
+3. On the **Profiles** page, click **New profile**, choose a browser, a device and a proxy, then click **Create**.
+4. Click **Open** next to the profile.
 
-When a proxy stops working while its profile is open, HiddenPool switches the internet off in it at
-once: nothing goes past the proxy. The same when a proxy lets everything past itself, as Happ, v2ray and
-Clash may do once they are disconnected: the address of a program on this computer is looked at every 5
-seconds, that of others once a minute, while you are on sites. During these few seconds a site may still
-see your real address. A question appears over all windows:
+The row of a profile shows its proxy with a country flag. Click it to pick another one. If the profile is open, HiddenPool offers to apply the change right away: the browser restarts and keeps its tabs.
 
-- **Replace the proxy and go on**: choose another one, and the browser opens with the same tabs. The
-  language and the time are fitted to the new country.
-- **Close the profiles**.
-- **Go on without a proxy**: sites will see your real address. Only until the browser closes: the profile
-  keeps its proxy.
+Every profile has a picture that makes it easier to spot in the list. To change the drawing or the color, open the profile and click the picture.
 
-When the proxy comes back by itself, the window goes away and the pages go on. If you close the window, the
-internet stays off, and the row of the profile says **Decide**.
+## If a proxy stops working
 
-Without a proxy a profile opens as well, but sites see your real address, so the program asks first.
-When the computer has a VPN on, the profile goes through it. It learns where sites are by the same way:
-from the DNS of the VPN, or, when it has none, from Cloudflare, Google or Quad9 through that VPN. Your
-provider learns nothing of them.
+HiddenPool immediately cuts off internet access in every open profile that uses the proxy. A window on top of everything else asks what to do:
 
-Every profile has a picture of its own, to be known at a glance. Press it in the window of the profile
-to choose another drawing and colour.
+- **Change proxy.** The browser restarts with the same tabs. Language and time zone are adjusted to the new country.
+- **Close profiles.**
+- **Continue without a proxy.** Sites will see the real IP address of your computer. This lasts until the browser is closed and does not change the profile's settings.
 
-## The fingerprint
+If the proxy comes back, the window closes and pages continue loading. If you close the window without answering, the profile stays offline and its row shows a **Fix** button.
 
-A profile gets its fingerprint when it is created, and the language and the time follow the country of
-the proxy. When you create a profile, choose which device sites see:
+### When a proxy passes traffic straight through
 
-- **This PC**, or **This Mac**: the real graphics card and screen of your computer. The least conspicuous look, but such
-  profiles resemble each other. To tell them apart, set "Pictures and sound" to "Different in every
-  profile".
-- **Windows**: another computer, a different one in every profile.
-- **Mac** and **Linux**: the same with another system. On a computer with Intel or AMD it is a Mac of
-  Intel, on a Mac of Apple a Mac of Apple: sites know a processor by how it counts.
-- **Android**: a phone with a narrow screen, and the mouse is a finger. Only Chrome can do it.
-- **iPhone**: only with Chrome too. Sites see Safari on an iPhone: its User-Agent, screen and graphics card.
-  Inside it is still Chrome and not Safari, and a strict check finds the difference. Take another device for
-  accounts that matter.
+This happens when a local client (Happ, v2ray, Clash) loses its server but keeps accepting connections. HiddenPool notices because the external IP address changes. It checks local proxies every 5 seconds and others once a minute, and only while you are using sites. Until the check runs, a site may see your real address.
 
-Your computer draws the letters on the screen, so a strict check may notice another system: a Mac, Linux
-or a phone on Windows, and Windows, Linux or a phone on a Mac. Ordinary sites do not check that far. The
-least conspicuous device is one with the system you have.
+## Going without a proxy, or through a VPN
 
-When the program itself runs on a Mac, take Firefox for Windows and Linux: it carries their typefaces
-along, and Chrome on a Mac has none of them. One thing cannot be hidden in either: a processor of Apple
-counts a little differently.
+You can open a profile without a proxy. Sites will see the IP address of your computer, so HiddenPool asks for confirmation first. In the settings, under **Network**, you can turn this question off or block such profiles from opening.
 
-Click the profile, then the row "Fingerprint". There you can:
+If your computer is connected to a VPN, profiles without a proxy go through it. So do their DNS queries: they go to the VPN's own DNS server or, if it has none, to Cloudflare, Google or Quad9 through the VPN. Your provider doesn't see them.
 
-- choose a whole model: a MacBook, a laptop, a desktop or a phone, everything in which fits together;
-- change the device and any value: the User-Agent, the graphics card, the processor, the memory, the
-  screen, the battery, the language, the time, a place on the map;
-- paste a fingerprint: from another program, one copied here, or only a User-Agent;
-- switch "New at every start" on: sites see another device each time, and you stay signed in;
-- bring one of the last five back.
+## Fingerprints
 
-"Check what sites see" opens this browser aside and compares what sites really see.
+A fingerprint is created together with the profile, and its language and time zone follow the country of the proxy. When you create a profile, choose a device:
 
-Leave the fingerprint of a profile alone once you have used it: to sites it would be another device.
+| Device | What sites see | Keep in mind |
+|---|---|---|
+| Real | The graphics card and screen of your computer | Raises the fewest questions, but such profiles look alike. To tell them apart, set **Canvas and audio** to **Noise, unique to each profile** |
+| Windows | Another computer, different for every profile | |
+| Mac | Another Mac: an Intel one if your computer has an Intel or AMD processor, an Apple silicon one on a Mac with Apple silicon | Sites can recognize a processor by how it computes, so you can't choose the other kind |
+| Linux | Another computer running Linux | Few visitors use it |
+| Android | A phone with a narrow screen; the mouse acts as touch | Chrome only |
+| iPhone | Safari on an iPhone: its User-Agent, screen and graphics card | Chrome only. The engine is still Chromium, and strict checks will detect that. Avoid it for important accounts |
 
-## A password
+Fonts are rendered by your own operating system. If a profile claims to run a different one, a strict check may notice. Ordinary sites don't look that closely, but a profile with the same system as yours stands out least.
 
-**Protect with a password** in the menu of a profile encrypts its cookies, history and settings.
-Without the password only the name and the group can be seen. Nobody can bring a forgotten one back,
-and neither can the program.
+On a Mac, Firefox is the better choice for Windows and Linux profiles because it ships with the fonts of those systems; Chrome on a Mac doesn't have them. A strict check can recognize an Apple processor in both browsers.
 
-When you leave the computer, press `Ctrl+Shift+L`, on a Mac `Cmd+Shift+L`: every profile with a password is locked.
+### Changing a fingerprint
 
-## Another computer
+Open the profile and click the **Fingerprint** row. There you can:
 
-**Save to a file** in the menu of a profile offers two kinds of files:
+- pick a ready-made model: a laptop, a desktop, a MacBook or a phone;
+- change any value: User-Agent, graphics card, processor, memory, resolution, battery, language, time zone, coordinates;
+- paste a fingerprint from another program, or just a User-Agent;
+- turn on **New fingerprint on every launch**: sites see a different device each time, and cookies are kept;
+- restore one of the last five fingerprints.
 
-- **Everything**: with the sign-ins, the history and the passwords of the proxies. Such a file needs a
-  password.
-- **Only settings**: without sign-ins and passwords. You can give it to somebody else.
+**Check fingerprint** runs the browser in the background and compares the settings with what sites really see.
 
-Close the profiles first: the data of an open browser cannot be taken, and such a profile is saved
-without its sign-ins.
+Don't change the fingerprint of a profile that is already signed in somewhere. To the site it looks like a new device.
 
-On the other computer press **More** next to **New profile**, then **Add profiles from a file**, or
-`Ctrl+O`, or drop the file onto the window. A profile that is there already does not come a second time:
-two profiles with one fingerprint would tie your accounts together.
+## Profile passwords
 
-Profiles move between Windows and a Mac too, with their sign-ins. **Windows**, **Mac**, **Linux** and
-**Android** stay the same device to sites. **This PC** is another computer in the new place: the program
-says so at the first start and offers to fit the fingerprint.
+**Protect with password** in the profile menu encrypts its cookies, history and settings. Without the password only the name and the group are visible. A forgotten password can't be recovered.
+
+`Ctrl+Shift+L` (`Cmd+Shift+L` on a Mac) locks every profile that has a password.
+
+## Moving to another computer
+
+1. Close the profiles. Browser data can't be read while a profile is open, so it would be saved without its sign-ins.
+2. In the profile menu choose **Export to file** and select what to save:
+   - **All data**: sign-ins, history and proxy passwords. This file is protected with a password.
+   - **Settings only**: no sign-ins or passwords. You can give this file to someone else.
+3. On the other computer, press `Ctrl+O` or drop the file onto the HiddenPool window.
+
+A profile that already exists there is not added again: sites could link two profiles with the same fingerprint.
+
+Profiles move between Windows and macOS too, and stay signed in. Windows, Mac, Linux, Android and iPhone profiles remain the same device to sites. A profile with the **Real** device takes on the hardware of the new computer; HiddenPool offers to update its fingerprint the first time you open it.
 
 ## Cookies
 
-**Load cookies** and **Save cookies** are in the menu of a profile. JSON from extensions and other
-antidetect browsers and `cookies.txt` will do. The profile has to be closed: the program opens its
-browser aside for a moment.
+**Import cookies** and **Export cookies** are in the profile menu. HiddenPool reads `cookies.txt` and the JSON that extensions and other antidetect browsers produce. The profile has to be closed: its browser is started in the background for a moment.
 
-A file with cookies is as good as a password: anybody can sign in with it.
+A cookie file gives access to accounts without a password. Don't share it with anyone you don't trust.
 
 ## Agents
 
-On **Agents** switch the door on and press **Let an agent in**. There are the programs HiddenPool sets
-up by itself: Claude (Claude Code and Claude Desktop at once), Cursor, ChatGPT Codex, Antigravity,
-OpenCode, Hermes and OpenClaw.
+On the **Agents** page, click **Add agent**. HiddenPool can set up Claude Code, Claude Desktop, Cursor, ChatGPT Codex, Antigravity, OpenCode, Hermes and OpenClaw for you.
 
-- **Connect**: HiddenPool writes itself into the settings of the program. What others have written there
-  stays as it was. Start the program anew, and the agent is ready.
-- **Copy**: the same by hand. HiddenPool shows the text and where to paste it. Any other program that
-  speaks MCP is connected this way too. The key can be seen once.
+- **Connect.** HiddenPool adds itself to the program's settings and leaves the rest untouched. Restart the program afterwards.
+- **Copy settings.** HiddenPool shows the text and where to paste it. Any other program with MCP support is connected this way. The key is shown only once.
 
-**Show out** in the window of an agent takes its key away and HiddenPool out of the settings of the program.
+### Permissions
 
-What an agent may do is up to you. Press the agent: there are four modes at the top.
+Click an agent to choose its mode:
 
-- **All allowed**: it does everything without questions, even deletes for good and takes cookies.
-- **Ask about all**: it asks before every step. **Always** in your answer ends the question.
-- **All forbidden**: it is connected but can do nothing.
-- **Custom**: how every new agent begins. It works by itself and asks before anything dangerous:
-  deleting, scripts, cookies, extensions, another proxy, going online without a proxy.
+| Mode | What the agent does |
+|---|---|
+| Full access | Does everything without asking, including permanent deletion and cookie export |
+| Always ask | Asks before every action. Answering **Always** stops the question for that action |
+| No access | Is connected but can't do anything |
+| Custom | Works on its own and asks before anything dangerous. Every new agent starts in this mode |
 
-Below are eleven lines, each with a rule of its own: **Allowed**, **Ask me** or **Forbidden**.
+In **Custom** mode, dangerous actions are deleting, scripts, cookies, installing extensions, changing proxies and going online without a proxy. You can set a rule for each of the eleven kinds of action: **Allowed**, **Ask** or **Blocked**.
 
-An agent never sees passwords of profiles and proxies. **Take over** in the window of a profile stops an
-agent at once, **Stop the agents** stops all of them.
+An agent can't see profile or proxy passwords in any mode. **Take control** in the profile window pauses agents in that profile; **Turn off agent access** stops all of them. **Disconnect** in the agent's window deletes its key and removes HiddenPool from the settings of its program.
 
-## The command line
+## Command line
 
-`hiddenpool-console.exe` lies beside the program and talks to the one that is running.
+On Windows, `hiddenpool-console.exe` sits next to the program and sends commands to the running HiddenPool.
 
 ```powershell
 hiddenpool-console cli --list
@@ -151,49 +135,44 @@ hiddenpool-console cli profile_list
 hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 ```
 
-Dangerous commands need `--yes`. In the old PowerShell 5 quotes inside JSON are written as `\"`.
+Dangerous commands need the `--yes` flag. In PowerShell 5, escape quotes inside JSON as `\"`.
 
-A Mac has no second file, the program itself understands the commands:
+On a Mac, the program itself takes the commands:
 
 ```sh
 /Applications/HiddenPool.app/Contents/MacOS/hiddenpool cli profile_list
 ```
 
-## Where the data are
+## Where your data is stored
 
-Usually in `%LOCALAPPDATA%\HiddenPool`, in the folder `data` beside a portable copy, and on a Mac in
-`~/Library/Application Support/HiddenPool`. Another folder can be named at the start:
-`hiddenpool --data-dir D:\HiddenPool`. The settings open them: **Storage**.
-
-Once a day the program copies its database: profiles, proxies and settings, without the data of the
-browsers. A copy comes back in the settings: **Storage**, **Bring back what was**. When the database is
-damaged, the program offers the latest copy as it starts.
-
-The passwords of proxies are encrypted with a key that Windows keeps, or the keychain of a Mac. When the
-folder is simply copied to another computer, neither these passwords nor the cookies of profiles with
-Chrome open there. Use a file with profiles for that.
-
-## Updates
-
-When there is a new version, a bar appears above the page. **Update** downloads it, checks the
-signature and installs it as soon as all browsers are closed.
-
-## Removing it
-
-**Windows.** Remove HiddenPool in the settings of Windows. Your data stay on the disk unless you tick that
-they go as well. A portable copy is gone together with its folder.
-
-**Mac.** Press **Remove** in the settings, **About**. The program goes to the Trash. Your data stay unless
-you tick that they are erased as well. Dragging the program to the Trash works too, but then the data and
-the key to the passwords stay on the Mac.
-
-## When something is wrong
-
-| What you see | What to do |
+| Installation | Folder |
 |---|---|
-| Windows does not let the program start | It has no certificate yet. SmartScreen: **More info**, **Run anyway**. There is no such way around Smart App Control |
-| macOS does not let the program start | Apple has not checked it. Press **Done**, then **System Settings**, **Privacy & Security**, **Open Anyway** at the bottom |
-| HiddenPool asks to be dragged to Applications | It was opened right from the `.dmg` file. Drag it to Applications and open it there |
-| A profile does not open | Its row tells why |
-| A proxy does not answer | Press **Check** on **Proxies**: the program tells at which step it stopped |
-| Somebody asks for details | Settings, **Diagnostics**, **Details for support**. There are no passwords and no names of profiles in them |
+| Windows | `%LOCALAPPDATA%\HiddenPool` |
+| Portable version | `data` next to the program |
+| macOS | `~/Library/Application Support/HiddenPool` |
+
+You can open the folder from the settings, under **Storage**. To use a different one, name it at launch: `hiddenpool --data-dir D:\HiddenPool`.
+
+Once a day HiddenPool backs up its database: profiles, proxies and settings, but not browser data such as cookies and history. Restore a backup from the same **Storage** page. If the database is damaged, HiddenPool offers the latest backup at startup.
+
+Proxy passwords are encrypted with a key kept by Windows or by the macOS keychain. If you simply copy the folder to another computer, neither the proxy passwords nor the cookies of Chrome profiles will open there. [Export the profiles](#moving-to-another-computer) instead.
+
+## Updating and uninstalling
+
+When a new version is out, a bar with an **Update** button appears at the top of the window. HiddenPool downloads the update, verifies its signature and installs it once all browsers are closed.
+
+**Uninstalling on Windows.** Remove HiddenPool in Windows Settings. Your profiles and settings stay on the disk unless you choose to delete them. For the portable version, delete its folder.
+
+**Uninstalling on macOS.** Open the settings, go to **About** and click **Remove**. The program moves to the Trash; your data stays unless you choose to delete it. If you just drag the program to the Trash, the data and the password key stay on the Mac.
+
+## Troubleshooting
+
+| Problem | Solution |
+|---|---|
+| SmartScreen blocks the program | Click **More info**, then **Run anyway**. HiddenPool has no code-signing certificate yet |
+| Smart App Control blocks the program | There is no way to add an exception. HiddenPool runs only with Smart App Control turned off |
+| macOS won't open the program | Click **Done**, then go to **System Settings** → **Privacy & Security** and click **Open Anyway** at the bottom |
+| HiddenPool asks to be moved to Applications | It was opened from inside the `.dmg` file. Drag it to Applications and open it there |
+| A profile won't open | The reason is shown in its row |
+| A proxy doesn't respond | Click **Check** on the **Proxies** page to see which step failed |
+| Support asks for details | Settings, **Diagnostics**, **Support information**. It contains no passwords or profile names |

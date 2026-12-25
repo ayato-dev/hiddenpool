@@ -162,6 +162,18 @@ pub async fn core_with_stores(stores: Stores) -> TestCore {
     core
 }
 
+/// A core that downloads the browsers of this list.
+pub async fn core_with_index(index: EngineIndex) -> TestCore {
+    let around = Around {
+        index,
+        ..Around::default()
+    };
+    let core = start_anew(around).await;
+    put_base(core.dir.path(), &[HOME]);
+    core.computer_is_at(HOME.ip).await;
+    core
+}
+
 /// The next start of the program on the same computer.
 pub async fn core_after(dir: TempDir, keychain: Arc<MemoryKeychain>) -> TestCore {
     let env = portable_env(dir.path());

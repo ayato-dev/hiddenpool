@@ -4,6 +4,7 @@
 use gpui_kit::{App, TestAppContext, Window};
 use hp_domain::command::profiles::ProfileUpdate;
 use hp_domain::command::routes::RouteImport;
+use hp_domain::command::sessions::ProfileStop;
 use hp_domain::profile::ProfileCard;
 use hp_domain::route::{PasswordState, Protocol, RouteCard, Way};
 use hp_domain::session::{LaunchProblem, SessionState};
@@ -352,17 +353,28 @@ fn a_profile_without_a_proxy_asks_before_it_opens(cx: &mut TestAppContext) {
     let open = |page: &mut Page| {
         page.in_window(move |_, cx| opening::press(opening::Press::Open, vec![id], cx));
     };
+    let close = |page: &mut Page| {
+        page.ask(ProfileStop {
+            profile_ids: vec![id],
+            force: false,
+        });
+    };
     open(&mut page);
+    // Its browser is the first question, and nobody brings it in this test: that is as far as
+    // the profile gets.
+    page.click("browser-yes");
     assert!(page.has_dialog());
     assert_eq!(state(&mut page), None, "nothing starts before the answer");
     page.click("gate-never-again");
     page.click("gate-direct");
-    // There is no browser in this test, and that is as far as it gets.
-    let missing = Some(SessionState::Failed(LaunchProblem::NotInstalled));
-    assert_eq!(state(&mut page), missing);
+    let waits = Some(SessionState::AwaitsBrowser);
+    assert_eq!(state(&mut page), waits);
     assert!(page.profile("Shop").skip_direct_prompt);
+    close(&mut page);
     open(&mut page);
     assert!(!page.has_dialog(), "it was asked not to ask");
+    assert_eq!(state(&mut page), waits);
+    close(&mut page);
 
     let patch = json!({ "profile_id": id, "patch": { "skip_direct_prompt": false } });
     page.ask(serde_json::from_value::<ProfileUpdate>(patch).unwrap());

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::EngineId;
 use hp_platform::process::is_run_from;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::index::{EngineIndex, IndexEntry, IndexFile};
@@ -161,6 +161,7 @@ struct Inner {
     jobs: Mutex<HashMap<Key, Job>>,
     told: Mutex<Instant>,
     on_change: Box<dyn Fn() + Send + Sync>,
+    ended: watch::Sender<()>,
 }
 
 /// A cheap handle; clones share one state. Its methods need a tokio runtime.
@@ -195,6 +196,7 @@ impl Packages {
                 jobs: Mutex::new(HashMap::new()),
                 told: Mutex::new(Instant::now()),
                 on_change: Box::new(on_change),
+                ended: watch::Sender::new(()),
             }),
         }
     }
@@ -272,6 +274,19 @@ impl Packages {
 
     fn job_state(&self, key: &Key) -> Option<EngineState> {
         self.jobs().get(key).map(|job| job.state)
+    }
+
+    /// Whether something is going on with the version.
+    #[must_use]
+    pub fn is_busy(&self, engine: &EngineId, version: &str) -> bool {
+        let state = self.job_state(&(engine.clone(), version.to_owned()));
+        state.is_some_and(EngineState::is_busy)
+    }
+
+    /// Hears of every end of the work with a version, a good or a bad one.
+    #[must_use]
+    pub fn ends(&self) -> watch::Receiver<()> {
+        self.inner.ended.subscribe()
     }
 
     /// The program of an installed version, if it is the one that was installed. Reads the
@@ -592,6 +607,7 @@ impl Packages {
             let _ = tokio::fs::remove_file(self.part(key)).await;
         }
         self.tell();
+        self.inner.ended.send_replace(());
     }
 
     fn set(&self, key: &Key, state: EngineState) {

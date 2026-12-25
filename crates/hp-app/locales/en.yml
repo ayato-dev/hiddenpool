@@ -374,6 +374,16 @@ engines:
     proxy: "The proxy for downloads is not responding. Check it or choose another one in Settings."
     damaged: "Files are damaged or missing."
 
+missing_browser:
+  size: "Download size: %{size}."
+  short: "Not downloaded, %{size}"
+  needed: "The profile does not open without this browser."
+  opens_one: "The profile opens after the download."
+  opens_few: "%{count}\u00a0profiles open after the download."
+  opens_many: "%{count}\u00a0profiles open after the download."
+  later: "Later"
+  on_its_way: "Downloading"
+
 confirm:
   cancel: "Cancel"
 

@@ -240,6 +240,7 @@ impl Core {
     fn look_after_itself(&self) {
         // Browsers that are still open from the last time come before everything else.
         self.inner.sessions.find_again();
+        self.inner.sessions.follow_browsers();
         self.inner.sessions.seal_what_is_left();
         self.inner.subscriptions.keep_fresh();
         self.inner.extensions.keep_fresh();

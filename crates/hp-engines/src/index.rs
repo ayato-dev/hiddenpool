@@ -155,6 +155,7 @@ impl EngineIndex {
     }
 
     /// Both engines with versions that exist nowhere: `AliasMode` 159.0 and Camoucat 158.0.
+    /// Nobody answers where they are to be downloaded from.
     #[cfg(feature = "test-support")]
     pub fn sample() -> Result<Self, IndexError> {
         let entry = |id: &str, name: &str, version: &str| {
@@ -163,7 +164,7 @@ impl EngineIndex {
                 "browser_version": version, "recommended": true, "license": "MIT",
                 "source_url": "https://example.invalid/source",
                 "platforms": { PLATFORM: {
-                    "url": "https://example.invalid/browser.zip", "size": 1000,
+                    "url": "http://127.0.0.1:1/browser.zip", "size": 1000,
                     "sha256": "0".repeat(64), "archive_root": "", "executable": "browser.exe",
                     "unpacked_size": 2000, "entries": 1,
                 } },

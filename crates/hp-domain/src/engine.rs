@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::profile::EngineId;
+use crate::profile::{EngineId, ProfileCard};
 
 /// Why a version is not installed, or not fit for use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -58,6 +58,16 @@ impl EngineState {
             Self::Queued | Self::Downloading { .. } | Self::Checking | Self::Unpacking { .. }
         )
     }
+
+    /// The version is not here, and nobody brings it: whoever needs it has to ask for it.
+    #[must_use]
+    pub fn is_missing(self) -> bool {
+        match self {
+            Self::Available | Self::Paused { .. } => true,
+            Self::Failed(problem) => problem != InstallProblem::Damaged,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -78,4 +88,12 @@ pub struct EngineVersion {
     pub profiles: usize,
     #[serde(flatten)]
     pub state: EngineState,
+}
+
+impl EngineVersion {
+    /// Whether the profile opens in this version.
+    #[must_use]
+    pub fn is_of(&self, card: &ProfileCard) -> bool {
+        self.engine == card.engine && self.version == card.engine_version
+    }
 }

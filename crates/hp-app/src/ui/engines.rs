@@ -1,5 +1,8 @@
 //! The section "Browsers" (07 §6): which versions there are, and getting them.
 
+use std::rc::Rc;
+
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
@@ -10,8 +13,9 @@ use hp_domain::command::engines::{
 };
 use hp_domain::command::{Command, Request};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
-use hp_domain::profile::EngineId;
+use hp_domain::profile::{EngineId, ProfileCard};
 use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::dialog;
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::setting_row::{Note, SettingRow};
@@ -19,6 +23,7 @@ use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, LogoPicture, Tone, metrics, tokens};
 
+use super::card::words;
 use super::confirm::{self, Question};
 use super::core_link::{self, CoreLink, Turns};
 use super::format::share;
@@ -127,6 +132,19 @@ pub fn pretend(cx: &mut App) {
     });
 }
 
+/// Something has happened to this browser, for pictures and tests.
+#[cfg(feature = "test-support")]
+pub fn pretend_state(engine: &EngineId, state: EngineState, cx: &mut App) {
+    let store = Ui::global(cx).engines.clone();
+    store.update(cx, |store, cx| {
+        let mut versions = store.versions.iter_mut();
+        if let Some(version) = versions.find(|version| version.engine == *engine) {
+            version.state = state;
+        }
+        cx.notify();
+    });
+}
+
 /// `Camoucat 159`: the part of the version people know.
 fn name(version: &EngineVersion) -> SharedString {
     let major = version
@@ -177,19 +195,82 @@ fn install(version: &EngineVersion) -> EngineInstall {
 
 /// Begins the first download. The archive of Camoucat needs a word before it.
 fn download(version: &EngineVersion, window: &mut Window, cx: &mut App) {
-    let request = install(version);
-    if version.engine != EngineId::CAMOUCAT {
-        send(request, cx);
-        return;
+    if version.engine == EngineId::CAMOUCAT {
+        offer(version.clone(), None, |_, _, _| {}, window, cx);
+    } else {
+        send(install(version), cx);
     }
-    let size = i18n::file_size(version.installed_size, cx);
-    let question = Question {
-        title: i18n::text_with("engines.ask", "name", &name(version), cx),
-        text: i18n::text_with("engines.ask_fonts", "size", &size, cx),
-        yes: i18n::text("engines.ask_yes", cx),
+}
+
+/// The browsers these profiles cannot open without and nobody is bringing.
+pub fn missing_for(cards: &[&ProfileCard], cx: &App) -> Vec<EngineVersion> {
+    let is_wanted = |version: &&EngineVersion| {
+        version.state.is_missing() && cards.iter().any(|card| version.is_of(card))
     };
-    let run = move |_: &mut Window, cx: &mut App| send(request.clone(), cx);
-    confirm::ask(question, run, window, cx);
+    let versions = &Ui::global(cx).engines.read(cx).versions;
+    versions.iter().filter(is_wanted).cloned().collect()
+}
+
+/// What to know before a missing browser is downloaded, or why it is only halfway here.
+fn about_download(version: &EngineVersion, cx: &App) -> Vec<SharedString> {
+    if version.state != EngineState::Available {
+        return vec![tell(version, cx)];
+    }
+    let sized = |key: &str, size: u64| i18n::text_with(key, "size", &i18n::file_size(size, cx), cx);
+    let mut about = vec![sized("missing_browser.size", version.download_size)];
+    if version.engine == EngineId::CAMOUCAT {
+        about.push(sized("engines.ask_fonts", version.installed_size));
+    }
+    about
+}
+
+/// Asks whether to download a missing browser or to go on with it. `why` tells what it is
+/// wanted for; `then` hears whether it is on its way now.
+pub fn offer(
+    version: EngineVersion,
+    why: Option<SharedString>,
+    then: impl Fn(bool, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let then = Rc::new(then);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let about = about_download(&version, cx).into_iter().chain(why.clone());
+        let later = {
+            let then = Rc::clone(&then);
+            let label = i18n::text("missing_browser.later", cx);
+            Action::new(
+                "browser-later",
+                label,
+                ActionLook::Quiet,
+                move |window, cx| {
+                    window.close_dialog(cx);
+                    then(false, window, cx);
+                },
+            )
+        };
+        let yes = {
+            let (then, request) = (Rc::clone(&then), install(&version));
+            let label = match version.state {
+                EngineState::Paused { .. } => "engines.go_on",
+                EngineState::Failed(_) => "engines.again",
+                _ => "engines.ask_yes",
+            };
+            let label = i18n::text(label, cx);
+            Action::new("browser-yes", label, ActionLook::Main, move |window, cx| {
+                window.close_dialog(cx);
+                let then = Rc::clone(&then);
+                core_link::send(request.clone(), cx, move |_, window, cx| {
+                    then(true, window, cx);
+                });
+            })
+        };
+        let title = i18n::text_with("engines.ask", "name", &name(&version), cx);
+        let about = about.map(|line| words(line, cx));
+        dialog::titled(dialog, title, metrics::WINDOW, cx)
+            .child(div().flex().flex_col().gap(metrics::GAP).children(about))
+            .child(dialog::foot().child(later.wide()).child(yes.wide()))
+    });
 }
 
 fn ask_to_remove(version: &EngineVersion, window: &mut Window, cx: &mut App) {
@@ -236,16 +317,40 @@ fn installed_entries(version: &EngineVersion) -> Entries {
     })
 }
 
-/// The version of Chromium or Firefox inside. Without a `version` it is the one new profiles
-/// get.
-pub fn browser_version(engine: &EngineId, version: Option<&str>, cx: &App) -> Option<String> {
+/// Without a `version` it is the one new profiles get.
+fn find<'a>(engine: &EngineId, version: Option<&str>, cx: &'a App) -> Option<&'a EngineVersion> {
     let versions = &Ui::global(cx).engines.read(cx).versions;
     let mut of_engine = versions.iter().filter(|known| known.engine == *engine);
-    let wanted = of_engine.find(|known| match version {
+    of_engine.find(|known| match version {
         Some(version) => known.version == version,
         None => known.recommended,
-    });
-    wanted.map(|known| known.browser_version.clone())
+    })
+}
+
+/// The version of Chromium or Firefox inside.
+pub fn browser_version(engine: &EngineId, version: Option<&str>, cx: &App) -> Option<String> {
+    find(engine, version, cx).map(|known| known.browser_version.clone())
+}
+
+/// Whether new profiles would open at once.
+pub fn is_installed(engine: &EngineId, cx: &App) -> bool {
+    find(engine, None, cx).is_some_and(|version| version.state == EngineState::Installed)
+}
+
+/// What new profiles would have to wait for: a download still to begin, or how far it is.
+pub fn waits_for(engine: &EngineId, cx: &App) -> Option<SharedString> {
+    let version = find(engine, None, cx)?;
+    if version.state.is_missing() {
+        let size = i18n::file_size(version.download_size, cx);
+        return Some(i18n::text_with("missing_browser.short", "size", &size, cx));
+    }
+    tell_work(version, cx)
+}
+
+/// How far the browser of the profile is.
+pub fn progress_for(card: &ProfileCard, cx: &App) -> Option<SharedString> {
+    let version = find(&card.engine, Some(&card.engine_version), cx)?;
+    tell_work(version, cx)
 }
 
 pub fn explain(problem: InstallProblem, cx: &App) -> SharedString {
@@ -264,15 +369,15 @@ pub fn explain(problem: InstallProblem, cx: &App) -> SharedString {
     i18n::text(key, cx)
 }
 
-/// The second line of a version.
-fn note(version: &EngineVersion, cx: &App) -> Note {
+/// What there is to say about a version.
+fn tell(version: &EngineVersion, cx: &App) -> SharedString {
     let of_total = |key: &str, done: u64| {
         let done = i18n::file_size(done, cx);
         let total = i18n::file_size(version.download_size, cx);
         let values = [("done", &*done), ("total", &*total)];
         SharedString::from(i18n::locale(cx).fill(key, &values))
     };
-    Note::Plain(match version.state {
+    match version.state {
         EngineState::Available => {
             let values = [("name", &*version.name), ("browser", &*version.based_on)];
             i18n::locale(cx).fill("engines.based_on", &values).into()
@@ -292,8 +397,21 @@ fn note(version: &EngineVersion, cx: &App) -> Note {
             ];
             i18n::locale(cx).fill("engines.installed", &values).into()
         }
-        EngineState::Failed(problem) => return Note::Problem(explain(problem, cx)),
-    })
+        EngineState::Failed(problem) => explain(problem, cx),
+    }
+}
+
+fn tell_work(version: &EngineVersion, cx: &App) -> Option<SharedString> {
+    version.state.is_busy().then(|| tell(version, cx))
+}
+
+/// The second line of a version.
+fn note(version: &EngineVersion, cx: &App) -> Note {
+    let text = tell(version, cx);
+    match version.state {
+        EngineState::Failed(_) => Note::Problem(text),
+        _ => Note::Plain(text),
+    }
 }
 
 pub fn progress(version: &EngineVersion) -> Option<f32> {

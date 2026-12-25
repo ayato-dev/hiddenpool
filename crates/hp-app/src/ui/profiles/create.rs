@@ -15,11 +15,11 @@ use hp_domain::command::seals::ProfileSeal;
 use hp_domain::extension::Chosen;
 use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{
-    EngineId, LaunchMode, LaunchOptions, Note, Picture as ChosenPicture, ProfileKind, ProfileName,
-    Tag, numbered_names,
+    EngineId, LaunchMode, LaunchOptions, Note, Picture as ChosenPicture, ProfileCard, ProfileKind,
+    ProfileName, Tag, numbered_names,
 };
 use hp_domain::route::Password;
-use hp_domain::{GroupId, ProfileId, RouteId, StageId};
+use hp_domain::{GroupId, RouteId, StageId};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
@@ -37,7 +37,7 @@ use super::{
 use crate::ui::choose::{self, Offer};
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
-use crate::ui::{Ui, card, i18n, window};
+use crate::ui::{Ui, card, engines, i18n, window};
 
 const ENGINES: [EngineId; 2] = [EngineId::ALIASMODE, EngineId::CAMOUCAT];
 
@@ -57,7 +57,7 @@ enum Wanted {
 }
 
 /// The first of the profiles that were created.
-pub struct Created(pub ProfileId);
+pub struct Created(pub ProfileCard);
 
 pub struct Create {
     close: Callback,
@@ -70,6 +70,8 @@ pub struct Create {
     group: Option<GroupId>,
     stage: Wanted,
     engine: EngineId,
+    /// The browser the window has suggested; the person's own choice is never replaced.
+    suggested_engine: EngineId,
     device: DeviceKind,
     /// The code of a ready device; `None`: one is drawn.
     model: Option<String>,
@@ -123,6 +125,7 @@ impl Create {
             group: None,
             stage: Wanted::First,
             engine: EngineId::ALIASMODE,
+            suggested_engine: EngineId::ALIASMODE,
             device: DeviceKind::This,
             model: None,
             models: DeviceModelsOutput::default(),
@@ -167,6 +170,7 @@ impl Create {
         if group.is_some() {
             self.group = group;
         }
+        self.suggest_engine(cx);
         let typed = self.name.read(cx).value();
         if typed.trim().is_empty() || *typed == *self.suggested {
             self.suggest_name(window, cx);
@@ -175,6 +179,28 @@ impl Create {
             name.focus(window, cx);
             name.select_all(window, cx);
         });
+    }
+
+    /// The only browser that is here already.
+    fn suggest_engine(&mut self, cx: &mut Context<Self>) {
+        let mut here = ENGINES
+            .into_iter()
+            .filter(|engine| engines::is_installed(engine, cx));
+        if let (Some(only), None) = (here.next(), here.next())
+            && self.engine == self.suggested_engine
+            && self.engine != only
+        {
+            self.suggested_engine = only.clone();
+            self.choose_engine(only, cx);
+        }
+    }
+
+    fn choose_engine(&mut self, engine: EngineId, cx: &mut Context<Self>) {
+        self.device = self.device.nearest(&engine);
+        self.engine = engine;
+        self.model = None;
+        self.read_models(cx);
+        cx.notify();
     }
 
     /// The next free number after the name of the group or after "Profile".
@@ -281,8 +307,8 @@ impl Create {
                             };
                             super::send(request, cx, |_, _, _| {});
                         }
-                        if let Some(card) = created.profiles.first() {
-                            cx.emit(Created(card.id));
+                        if let Some(card) = created.profiles.into_iter().next() {
+                            cx.emit(Created(card));
                         }
                     }
                     Err(error) => {
@@ -404,22 +430,19 @@ impl Create {
             let this = this.clone();
             let chosen = engine == self.engine;
             let logo = engine_logo(&engine);
-            let note = if engine == EngineId::ALIASMODE {
-                "profiles.about_chrome"
-            } else {
-                "profiles.about_firefox"
-            };
+            let note = engines::waits_for(&engine, cx).unwrap_or_else(|| {
+                let key = if engine == EngineId::ALIASMODE {
+                    "profiles.about_chrome"
+                } else {
+                    "profiles.about_firefox"
+                };
+                i18n::text(key, cx)
+            });
             Choice::new(engine_name(&engine), chosen, move |_, cx| {
-                this.update(cx, |this, cx| {
-                    this.engine = engine.clone();
-                    this.device = this.device.nearest(&engine);
-                    this.model = None;
-                    this.read_models(cx);
-                    cx.notify();
-                });
+                this.update(cx, |this, cx| this.choose_engine(engine.clone(), cx));
             })
             .picture(div().children(logo.map(|logo| LogoPicture::new(logo, metrics::LOGO_LARGE))))
-            .note(i18n::text(note, cx))
+            .note(note)
         });
         Choices::new("new-engine", i18n::text("profiles.browser", cx), answers).wide()
     }

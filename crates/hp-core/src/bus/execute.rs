@@ -189,7 +189,7 @@ impl Core {
                 if matches!(caller, Caller::Mcp { .. }) {
                     request.launch_mode.get_or_insert(LaunchMode::Managed);
                 }
-                answer(sessions.launch(request)).await
+                answer(sessions.launch(request, caller)).await
             }
             Command::ProfileReroute(request) => {
                 // The profiles may have got another proxy.

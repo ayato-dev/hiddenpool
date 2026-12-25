@@ -71,7 +71,7 @@ On a Mac, Firefox is the better choice for Windows and Linux profiles because it
 
 Open the profile and click the **Fingerprint** row. There you can:
 
-- pick a ready-made model: a laptop, a desktop, a MacBook or a phone;
+- pick a ready-made model (a laptop, a desktop, a MacBook or a phone) or a preset of your own;
 - change any value: User-Agent, graphics card, processor, memory, resolution, battery, language, time zone, coordinates;
 - paste a fingerprint from another program, or just a User-Agent;
 - turn on **New fingerprint on every launch**: sites see a different device each time, and cookies are kept;
@@ -80,6 +80,18 @@ Open the profile and click the **Fingerprint** row. There you can:
 **Check fingerprint** runs the browser in the background and compares the settings with what sites really see.
 
 Don't change the fingerprint of a profile that is already signed in somewhere. To the site it looks like a new device.
+
+### Custom configurations and presets
+
+If no model fits, build the device yourself. In the new profile window, click **Custom configuration**, choose the system, processor, graphics card, memory, resolution and scale, then click **Apply**. HiddenPool offers only parts that are sold together and that your computer can handle: change the graphics card, and the processor and memory adjust to it.
+
+To use the device again, click **Save as preset** in the configuration or on the fingerprint page. A preset stores the device only; every profile keeps its own language, time zone and proxy.
+
+- For a new profile, choose the preset in the **Model** field. Your presets are at the top of the list.
+- For existing profiles, open the menu of one or several and choose **More** → **Apply a preset**.
+- To rename or delete a preset, click **Edit presets** in the same list of models. Profiles with that device stay as they are.
+
+A preset works only in the browser it was made for: Chrome and Firefox name the same graphics card differently.
 
 ## Profile passwords
 

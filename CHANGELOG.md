@@ -10,6 +10,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - HiddenPool offers to download a missing browser after a profile is created and when one is opened.
   Profiles that wait for the download open by themselves.
 - An animated installer for Windows that shows real progress.
+- About 400 device models instead of 73, grouped by maker and searchable. The list shows those your
+  computer can handle.
+- Custom configurations: a device is built from its system, processor, graphics card, memory and screen.
+- Presets: a device is saved under a name and given to new or existing profiles.
 
 ### Changed
 
@@ -21,6 +25,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 ### Fixed
 
 - The list no longer offers to download a browser that is already installed.
+- Lists with a search no longer jump while they are scrolled, and on a Mac they stop at their ends.
 
 ## 0.1.0 - 2026-12-25
 

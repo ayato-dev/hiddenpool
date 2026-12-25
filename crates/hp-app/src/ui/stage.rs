@@ -780,10 +780,13 @@ pub fn open_setup(
     let work = if is_removal {
         Work::Remove { folder }
     } else {
-        let installer = std::path::PathBuf::new();
-        Work::Install { installer, folder }
+        Work::Install {
+            installer: std::path::PathBuf::new(),
+            folder,
+            size: Some(1),
+        }
     };
-    open_beside(SIZE, cx, move |_| Setup::pretend(work, moment))
+    open_beside(SIZE, cx, move |cx| Setup::pretend(work, moment, cx))
 }
 
 /// What lies behind the icons in the disk image for a Mac.

@@ -44,9 +44,17 @@ pub fn run() -> ExitCode {
         Some(Command::InstanceStatus) => uninstall::status(args),
         Some(Command::UninstallCleanup { remove_data }) => uninstall::clean_up(args, *remove_data),
         #[cfg(windows)]
-        Some(Command::SetupWindow { installer, folder }) => {
-            let (installer, folder) = (installer.clone(), folder.clone());
-            show_setup(args, Work::Install { installer, folder })
+        Some(Command::SetupWindow {
+            installer,
+            folder,
+            size,
+        }) => {
+            let work = Work::Install {
+                installer: installer.clone(),
+                folder: folder.clone(),
+                size: size.map(|size| size * 1024),
+            };
+            show_setup(args, work)
         }
         #[cfg(windows)]
         Some(Command::RemovalWindow { folder }) => {

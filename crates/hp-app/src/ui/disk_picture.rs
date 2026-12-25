@@ -67,12 +67,12 @@ impl Render for DiskPicture {
             .child(
                 div()
                     .absolute()
-                    .top(self.scaled(34.))
+                    .top(self.scaled(16.))
                     .left_0()
                     .right_0()
                     .flex()
                     .justify_center()
-                    .child(Pool::new(1.).size(self.scaled(40.))),
+                    .child(Pool::new(1.).still().size(self.scaled(32.))),
             )
             .child(self.arrow(cx))
     }

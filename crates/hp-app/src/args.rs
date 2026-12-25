@@ -52,6 +52,9 @@ pub enum Command {
         installer: PathBuf,
         #[arg(long)]
         folder: PathBuf,
+        /// How much it is going to write there, in KB.
+        #[arg(long)]
+        size: Option<u64>,
     },
     /// The same for taking the program away.
     #[cfg(windows)]

@@ -15,7 +15,7 @@ use hp_domain::command::{Command, Request};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::setting_row::{Note, SettingRow};
@@ -267,9 +267,8 @@ pub fn offer(
         };
         let title = i18n::text_with("engines.ask", "name", &name(&version), cx);
         let about = about.map(|line| words(line, cx));
-        dialog::titled(dialog, title, metrics::WINDOW, cx)
-            .child(div().flex().flex_col().gap(metrics::GAP).children(about))
-            .child(dialog::foot().child(later.wide()).child(yes.wide()))
+        let contents = Contents::new().children(about).buttons([later, yes]);
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(contents)
     });
 }
 

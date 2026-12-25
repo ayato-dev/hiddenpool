@@ -43,7 +43,7 @@ use crate::ui::extensions;
 use crate::ui::proxies::pick;
 use crate::ui::selection::{Selection, Step};
 use crate::ui::transfer;
-use crate::ui::{Ui, i18n, window};
+use crate::ui::{Ui, engines, i18n, window};
 
 /// The search waits this long for the next letter.
 const TYPING: Duration = Duration::from_millis(120);
@@ -125,6 +125,7 @@ impl ProfilesScreen {
         let wanted = Ui::global(cx).wanted_profiles.clone();
         let proxies = Ui::global(cx).proxies.clone();
         let extensions = Ui::global(cx).extensions.clone();
+        let engines = Ui::global(cx).engines.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("profiles.search", cx)));
         let close = closer(cx);
@@ -143,6 +144,8 @@ impl ProfilesScreen {
             // The flags of the rows are those of their proxies.
             cx.observe(&proxies, |this, _, cx| this.choose_rows(cx)),
             cx.observe(&extensions, |this, _, cx| this.choose_rows(cx)),
+            // Profiles may wait for their browser, and a new one tells how far it is.
+            cx.observe(&engines, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.typing = cx.spawn(async move |this, cx| {
@@ -153,11 +156,12 @@ impl ProfilesScreen {
                 }
             }),
             cx.subscribe_in(&create, window, |this, _, event: &Created, window, cx| {
-                this.awaited = Some(event.0);
+                let Created(card) = event;
+                this.awaited = Some(card.id);
                 // Ready for the next `Ctrl+N` or for a start with the keyboard.
                 this.close_card(window, cx);
-                this.selection.put_cursor(event.0);
-                tell_about_new(event.0, window, cx);
+                this.selection.put_cursor(card.id);
+                tell_about_new(card, window, cx);
             }),
             cx.observe_in(&settings, window, |this, _, window, cx| {
                 // The language may have changed, and the field keeps its own copy of the text.
@@ -763,8 +767,15 @@ fn closer(cx: &mut Context<ProfilesScreen>) -> Callback {
     })
 }
 
-/// Says that the profile is there and offers the next step.
-fn tell_about_new(id: ProfileId, window: &mut Window, cx: &mut App) {
+/// Says that the profile is there and offers the next step: to open it, or to download its
+/// browser first.
+fn tell_about_new(card: &ProfileCard, window: &mut Window, cx: &mut App) {
+    if let Some(version) = engines::missing_for(&[card], cx).pop() {
+        let why = i18n::text("missing_browser.needed", cx);
+        engines::offer(version, Some(why), |_, _, _| {}, window, cx);
+        return;
+    }
+    let id = card.id;
     let open: Callback = Rc::new(move |_, cx| opening::press(Press::Open, vec![id], cx));
     let open = (i18n::text("profiles.launch", cx), open);
     let text = i18n::text("profiles.made", cx);

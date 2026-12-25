@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use hp_domain::ProfileId;
 use hp_domain::command::transfer::{FileContents, FileProfile};
+use hp_domain::engine::EngineState;
 use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::session::LaunchProblem;
@@ -70,6 +71,7 @@ pub enum Scene {
     TorDetails,
     Subscriptions,
     SubscriptionAdd,
+    BrowserQuestion,
     DirectQuestion,
     PlaceQuestion,
     ComputerQuestion,
@@ -159,6 +161,7 @@ impl Scene {
             Self::TorDetails,
             Self::Subscriptions,
             Self::SubscriptionAdd,
+            Self::BrowserQuestion,
             Self::DirectQuestion,
             Self::PlaceQuestion,
             Self::ComputerQuestion,
@@ -384,6 +387,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             screen.pretend_paste("https://sub.example.net/s/4f1c", window, cx);
         }),
         Scene::ProxyPick => super::proxies::pick::open(None, |_, _, _| {}, window, cx),
+        Scene::BrowserQuestion => super::profiles::gate::open_for_pictures(cx),
         Scene::DirectQuestion | Scene::PlaceQuestion => {
             let profiles = Ui::global(cx).profiles.clone();
             profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
@@ -421,6 +425,10 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             ask_about(LaunchProblem::ForeignExtensions { names }, window, cx);
         }
         Scene::ProfilesOpen => {
+            let coming = EngineState::Downloading { done: 97_000_000 };
+            for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+                super::engines::pretend_state(&engine, coming, cx);
+            }
             let profiles = Ui::global(cx).profiles.clone();
             profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
             press(&["home", "down", "enter"], window, cx);

@@ -8,10 +8,12 @@
 use gpui_kit::component::Root;
 use gpui_kit::{TestAppContext, VisualTestContext, px, size};
 use hp_domain::RouteId;
+use hp_domain::command::engines::{EngineCancel, EngineList};
 use hp_domain::command::fingerprints::{
     Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
 };
-use hp_domain::command::profiles::{GroupCreate, ProfileTrash, StageCreate};
+use hp_domain::command::profiles::{GroupCreate, ProfileClone, ProfileTrash, StageCreate};
+use hp_domain::engine::EngineState;
 use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{EngineId, GroupName, LabelColor, Shape, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
@@ -21,8 +23,8 @@ use super::broken::Broken;
 use super::{ProfilesStore, gate, labels, opening};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
+use crate::ui::engines;
 use crate::ui::proxies::pick;
-use crate::ui::section::Section;
 use crate::ui::testing::Page;
 
 #[gpui_kit::test]
@@ -33,10 +35,13 @@ fn a_profile_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
     page.write("Shop");
     page.press("enter");
     assert_eq!(page.names(), ["Shop"]);
+    // Its browser is not here, and that is the next question.
+    page.press("escape");
 
     // Untouched, the suggestion is the name.
     page.press("secondary-n");
     page.press("enter");
+    page.press("escape");
     page.press("secondary-n");
     page.press("enter");
     assert_eq!(page.names(), ["Shop", "Профиль 1", "Профиль 2"]);
@@ -302,29 +307,114 @@ fn a_new_fingerprint_is_shown_and_can_be_taken_back(cx: &mut TestAppContext) {
     assert_eq!(seed(&mut page).0, first);
 }
 
+/// The state of the only browser the profiles of these tests need.
+fn browser(page: &mut Page) -> EngineState {
+    page.ask(EngineList {})[0].state
+}
+
 #[gpui_kit::test]
-fn a_profile_without_a_browser_says_so_and_leads_to_the_browsers(cx: &mut TestAppContext) {
+fn a_new_profile_offers_to_download_its_browser(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
-    page.create("Shop", 1);
-    let id = page.lists().profiles[0].id;
+    page.press("secondary-n");
+    page.press("enter");
+    page.click("browser-later");
+    assert_eq!(browser(&mut page), EngineState::Available);
+
+    page.press("secondary-n");
+    page.press("enter");
+    page.click("browser-yes");
+    assert!(browser(&mut page).is_busy());
+    assert!(!page.has_dialog());
+
+    // It is on its way: there is nothing to ask about.
+    page.press("secondary-n");
+    page.press("enter");
+    assert!(!page.has_dialog());
+    let lists = page.lists();
+    assert_eq!(lists.profiles.len(), 3);
+    assert_eq!(lists.open_count(), 0, "nobody has pressed \"Open\"");
+}
+
+#[gpui_kit::test]
+fn a_missing_browser_is_asked_about_once_and_waited_for(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 2);
+    let states = |page: &mut Page| {
+        let lists = page.lists();
+        let ids = lists.profiles.iter().map(|card| card.id);
+        ids.map(|id| lists.session(id).cloned()).collect::<Vec<_>>()
+    };
     page.press("home");
+    page.press("secondary-a");
     page.press("secondary-enter");
-    // It has no proxy either, and that is the first question.
+    page.click("browser-later");
+    assert!(!page.has_dialog());
+    assert_eq!(states(&mut page), [None, None]);
+    assert_eq!(browser(&mut page), EngineState::Available);
+
+    page.press("secondary-enter");
+    page.click("browser-yes");
+    // They have no proxy either, and that is the next question.
     page.click("gate-direct");
-    let missing = SessionState::Failed(LaunchProblem::NotInstalled);
-    assert_eq!(page.lists().session(id), Some(&missing));
+    assert!(!page.has_dialog());
+    let waits = Some(SessionState::AwaitsBrowser);
+    assert_eq!(states(&mut page), [waits.clone(), waits.clone()]);
+    let card = page.lists().profiles[0].clone();
     page.window.update(|_, cx| {
-        let session = Ui::global(cx)
-            .profiles
-            .read(cx)
-            .lists()
-            .session(id)
-            .cloned();
-        let button = opening::button(session.as_ref(), false);
-        assert!(opening::trouble(session.as_ref(), None, false, cx).is_some());
-        opening::press(button.press, vec![id], cx);
-        assert_eq!(*Ui::global(cx).section.read(cx), Section::Engines);
+        assert_eq!(
+            opening::button(waits.as_ref(), false).press,
+            opening::Press::Close
+        );
+        assert!(opening::waits_for(&card, waits.as_ref(), cx).is_some());
     });
+
+    // The person has changed their mind about the download.
+    page.ask(EngineCancel {
+        engine: card.engine.clone(),
+        version: card.engine_version.clone(),
+    });
+    let missing = Some(SessionState::Failed(LaunchProblem::NotInstalled));
+    assert_eq!(states(&mut page), [missing.clone(), missing.clone()]);
+    page.window.update(|_, cx| {
+        assert!(opening::trouble(missing.as_ref(), None, false, cx).is_some());
+        let button = opening::button(missing.as_ref(), false);
+        opening::press(button.press, vec![card.id], cx);
+    });
+    page.settle();
+    page.click("browser-later");
+}
+
+#[gpui_kit::test]
+fn a_browser_that_is_put_off_does_not_keep_the_others(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let chrome = page.create("Shop", 1).remove(0);
+    let fox = page.ask(ProfileClone {
+        profile_id: chrome.id,
+        name: chrome.name.clone(),
+        engine: Some(EngineId::CAMOUCAT),
+        kind: None,
+    });
+    page.press("home");
+    page.press("secondary-a");
+    page.press("secondary-enter");
+    page.click("browser-later");
+    page.click("browser-yes");
+    page.click("gate-direct");
+    assert!(!page.has_dialog());
+    let lists = page.lists();
+    let states = [chrome.id, fox.id].map(|id| lists.session(id));
+    assert_eq!(states, [Some(&SessionState::AwaitsBrowser), None]);
+}
+
+#[gpui_kit::test]
+fn the_only_browser_that_is_here_is_suggested(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.window.update(|_, cx| {
+        engines::pretend_state(&EngineId::CAMOUCAT, EngineState::Installed, cx);
+    });
+    page.press("secondary-n");
+    page.press("enter");
+    assert_eq!(page.lists().profiles[0].engine, EngineId::CAMOUCAT);
 }
 
 #[gpui_kit::test]

@@ -6,6 +6,7 @@ use hp_domain::ProfileId;
 use hp_domain::command::seals::ProfileLock;
 use hp_domain::command::sessions::ProfileStop;
 use hp_domain::geo::GeoBaseState;
+use hp_domain::profile::ProfileCard;
 use hp_domain::session::{Hold, LaunchProblem, NetworkState, SealProblem, SessionState};
 use hp_ui::Icon;
 
@@ -21,7 +22,7 @@ pub enum Press {
     Close,
     /// The browser does not listen: end it.
     End,
-    /// There is no browser yet.
+    /// The files of its browser are damaged: they are put right among the browsers.
     GetBrowser,
     /// The fingerprint and the proxy tell of different places.
     Decide,
@@ -48,6 +49,9 @@ pub fn button(state: Option<&SessionState>, is_cut: bool) -> Button {
         Some(SessionState::Running { .. }) if is_cut => {
             (Press::GoOn, Icon::Alert, "profiles.decide")
         }
+        Some(SessionState::AwaitsBrowser) => {
+            (Press::Close, Icon::Close, "missing_browser.on_its_way")
+        }
         Some(SessionState::Queued) => (Press::Close, Icon::Close, "profiles.queued"),
         Some(SessionState::Starting) => (Press::Close, Icon::Close, "profiles.starting"),
         Some(SessionState::Running { .. }) => (Press::Close, Icon::Stop, "profiles.close"),
@@ -55,7 +59,11 @@ pub fn button(state: Option<&SessionState>, is_cut: bool) -> Button {
             (Press::Close, Icon::Stop, "profiles.closing")
         }
         Some(SessionState::Closing { stuck: true }) => (Press::End, Icon::Close, "profiles.end"),
-        Some(SessionState::Failed(LaunchProblem::NotInstalled | LaunchProblem::Damaged)) => {
+        // Whoever opens it is asked whether to download the browser.
+        Some(SessionState::Failed(LaunchProblem::NotInstalled)) => {
+            (Press::Open, Icon::Download, "profiles.get_browser")
+        }
+        Some(SessionState::Failed(LaunchProblem::Damaged)) => {
             (Press::GetBrowser, Icon::Download, "profiles.get_browser")
         }
         Some(SessionState::Failed(
@@ -123,10 +131,16 @@ fn seal_again(profile_ids: Vec<ProfileId>, cx: &mut App) {
     }
 }
 
-/// What keeps a profile that is being opened: the first one needs the map of addresses.
-pub fn waits_for(state: Option<&SessionState>, cx: &App) -> Option<SharedString> {
+/// What keeps a profile that is being opened: its browser, or the map of addresses the first
+/// one needs.
+pub fn waits_for(
+    card: &ProfileCard,
+    state: Option<&SessionState>,
+    cx: &App,
+) -> Option<SharedString> {
     let places = Ui::global(cx).proxies.read(cx).places();
     match (state, places) {
+        (Some(SessionState::AwaitsBrowser), _) => engines::progress_for(card, cx),
         (Some(SessionState::Starting), GeoBaseState::Downloading { done, total }) if *total > 0 => {
             let (done, total) = (i18n::file_size(*done, cx), i18n::file_size(*total, cx));
             let values = [("done", &*done), ("total", &*total)];
@@ -370,12 +384,13 @@ mod tests {
         let failed = |problem| Some(SessionState::Failed(problem));
         for (state, expected) in [
             (None, Press::Open),
+            (Some(SessionState::AwaitsBrowser), Press::Close),
             (Some(SessionState::Queued), Press::Close),
             (Some(SessionState::Starting), Press::Close),
             (Some(SessionState::Running { since: 0 }), Press::Close),
             (Some(SessionState::Closing { stuck: false }), Press::Close),
             (Some(SessionState::Closing { stuck: true }), Press::End),
-            (failed(LaunchProblem::NotInstalled), Press::GetBrowser),
+            (failed(LaunchProblem::NotInstalled), Press::Open),
             (failed(LaunchProblem::Damaged), Press::GetBrowser),
             (failed(LaunchProblem::NoWindow), Press::Open),
         ] {

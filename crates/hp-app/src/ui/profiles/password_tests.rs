@@ -6,7 +6,7 @@ use hp_domain::ProfileId;
 use hp_domain::command::seals::{ProfileLock, ProfileSeal};
 use hp_domain::profile::ProfileCard;
 use hp_domain::route::Password;
-use hp_domain::session::{LaunchProblem, SessionState};
+use hp_domain::session::SessionState;
 
 use super::password::{self, Work};
 use crate::ui::Ui;
@@ -98,10 +98,11 @@ fn a_locked_profile_asks_for_its_password_and_opens(cx: &mut TestAppContext) {
     page.write(PASSWORD);
     page.press("enter");
     assert!(!page.card(id).is_locked());
-    // It has no proxy either, and that is the next question.
+    // It has neither a browser nor a proxy, and those are the next questions.
+    page.click("browser-yes");
     page.click("gate-direct");
-    let missing = SessionState::Failed(LaunchProblem::NotInstalled);
-    assert_eq!(page.lists().session(id), Some(&missing));
+    let waits = SessionState::AwaitsBrowser;
+    assert_eq!(page.lists().session(id), Some(&waits));
 }
 
 #[gpui_kit::test]

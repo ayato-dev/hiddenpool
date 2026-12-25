@@ -209,6 +209,7 @@ impl ProfilesStore {
         let states = [
             SessionState::Running { since: 0 },
             SessionState::Failed(LaunchProblem::NotInstalled),
+            SessionState::AwaitsBrowser,
             SessionState::Failed(LaunchProblem::Geo(Box::new(question))),
             SessionState::Starting,
             SessionState::Queued,
@@ -334,7 +335,7 @@ impl ProfilesStore {
     fn hear(&self, new: &HashMap<ProfileId, SessionState>, cx: &mut App) {
         let waited = |id: &ProfileId| {
             let old = self.lists.sessions.get(id);
-            matches!(old, Some(SessionState::Starting | SessionState::Queued))
+            old.is_some_and(SessionState::is_opening)
         };
         let mut ended = new.iter().filter(|(id, _)| waited(id));
         let sound = ended.find_map(|(_, state)| match state {

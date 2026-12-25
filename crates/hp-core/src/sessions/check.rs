@@ -105,7 +105,7 @@ impl SessionsService {
         Ok((stranger, done.await?))
     }
 
-    fn tell_of_check(&self) {
+    pub(super) fn tell_of_check(&self) {
         let parts = &self.inner.parts;
         let revision = parts.profiles.bump();
         // No subscriber is not an error: events are for whoever listens.

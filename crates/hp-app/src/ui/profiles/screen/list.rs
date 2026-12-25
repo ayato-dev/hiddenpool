@@ -156,7 +156,7 @@ impl ProfilesScreen {
         let proxy_flag = Some(card.route_id).filter(|route| *route != RouteId::DIRECT);
         let proxy_flag = proxy_flag.filter(|_| !tells_proxy);
         let proxy_flag = proxy_flag.and_then(|route| proxies::flag(route, cx));
-        let detail = opening::waits_for(session, cx)
+        let detail = opening::waits_for(card, session, cx)
             .or_else(|| opening::held_by(lists.holds.get(&id), cx))
             .unwrap_or_else(|| {
                 if card.is_locked() {

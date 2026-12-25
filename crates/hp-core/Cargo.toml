@@ -66,6 +66,10 @@ name = "sessions"
 required-features = ["test-support"]
 
 [[test]]
+name = "browsers"
+required-features = ["test-support"]
+
+[[test]]
 name = "bus"
 required-features = ["test-support"]
 

@@ -7,6 +7,7 @@ mod cookies;
 mod gate;
 mod guard;
 mod held;
+mod needed;
 mod ready;
 mod sealed;
 
@@ -87,6 +88,10 @@ impl Purpose {
 }
 
 /// What a person wants from an open profile.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four wishes that have nothing to do with each other"
+)]
 #[derive(Debug, Clone, Default)]
 struct Wishes {
     close: CancellationToken,
@@ -97,6 +102,8 @@ struct Wishes {
     allow_direct: bool,
     remove_foreign: bool,
     purpose: Purpose,
+    /// Do not fail while the browser is on its way.
+    awaits_browser: bool,
     /// `None`: as the profile says.
     launch_mode: Option<LaunchMode>,
     /// The way until the browser closes. `None`: that of the profile.
@@ -198,8 +205,13 @@ impl SessionsService {
             .collect()
     }
 
-    /// Tells how the profiles are after `wait_s`, or at once.
-    pub async fn launch(&self, request: ProfileLaunch) -> Result<Vec<Session>, CoreError> {
+    /// Tells how the profiles are after `wait_s`, or at once. The person in the window sees how
+    /// far a browser is and waits for it; everybody else is told at once that it is not there.
+    pub async fn launch(
+        &self,
+        request: ProfileLaunch,
+        caller: &Caller,
+    ) -> Result<Vec<Session>, CoreError> {
         let ProfileLaunch {
             profile_ids: ids,
             on_geo_mismatch,
@@ -227,6 +239,7 @@ impl SessionsService {
                 remove_foreign,
                 allow_direct,
                 launch_mode,
+                awaits_browser: *caller == Caller::Ui,
                 ..Wishes::default()
             };
             {
@@ -499,6 +512,12 @@ impl SessionsService {
 
     /// From the queue to the end of the browser.
     async fn open(&self, id: ProfileId, wishes: &Wishes) -> Result<(), LaunchProblem> {
+        if wishes.awaits_browser {
+            tokio::select! {
+                awaited = self.await_browser(id, wishes) => awaited?,
+                () = wishes.close.cancelled() => return Ok(()),
+            }
+        }
         let limits = self.inner.parts.settings.view().await.file.limits;
         let slots = || async { Semaphore::new(limits.parallel_launches as usize) };
         let slots = self.inner.slots.get_or_init(slots).await;

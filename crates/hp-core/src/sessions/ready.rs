@@ -50,7 +50,7 @@ impl Ready {
     }
 }
 
-struct Program {
+pub(super) struct Program {
     executable: PathBuf,
     browser_version: String,
 }
@@ -66,7 +66,7 @@ pub struct Surroundings {
 }
 
 /// For what nobody has foreseen: the log knows more.
-fn internal<E: Display>(id: ProfileId) -> impl FnOnce(E) -> LaunchProblem {
+pub(super) fn internal<E: Display>(id: ProfileId) -> impl FnOnce(E) -> LaunchProblem {
     move |error| {
         tracing::error!(profile = %id, %error, "cannot get a profile ready");
         LaunchProblem::Internal
@@ -123,7 +123,11 @@ impl Parts {
     }
 
     /// Without a proxy sites see the address of this computer.
-    async fn may_open(&self, card: &ProfileCard, wishes: &Wishes) -> Result<(), LaunchProblem> {
+    pub(super) async fn may_open(
+        &self,
+        card: &ProfileCard,
+        wishes: &Wishes,
+    ) -> Result<(), LaunchProblem> {
         if card.route_id != RouteId::DIRECT || wishes.allow_direct || card.skip_direct_prompt {
             return Ok(());
         }
@@ -134,7 +138,11 @@ impl Parts {
         }
     }
 
-    async fn program(&self, card: &ProfileCard, wishes: &Wishes) -> Result<Program, LaunchProblem> {
+    pub(super) async fn program(
+        &self,
+        card: &ProfileCard,
+        wishes: &Wishes,
+    ) -> Result<Program, LaunchProblem> {
         let (packages, folder) = (self.packages.clone(), self.folders.path(card.id));
         let (engine, version) = (card.engine.clone(), card.engine_version.clone());
         let has_data = wishes.purpose.has_data();

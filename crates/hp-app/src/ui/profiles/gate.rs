@@ -1,5 +1,5 @@
-//! Questions before a profile goes online (07 §12): without a proxy, or with a fingerprint
-//! that tells of another place than the proxy does.
+//! Questions before a profile goes online (07 §12): without its browser, without a proxy, or
+//! with a fingerprint that tells of another place than the proxy does.
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
+use hp_domain::engine::EngineVersion;
 use hp_domain::identity::{ComputerChange, ScreenSize};
 use hp_domain::profile::ProfileCard;
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch, SessionState};
@@ -24,11 +25,11 @@ use crate::ui::card::{cancel, words};
 use crate::ui::confirm::{self, Question};
 use crate::ui::proxies::{self, pick};
 use crate::ui::settings_store::SettingsStore;
-use crate::ui::{i18n, window};
+use crate::ui::{engines, i18n, window};
 
-/// Opens the profiles; asks first about those that would show this computer to sites.
+/// Opens the profiles; asks first about browsers that are not here and about those that would
+/// show this computer to sites.
 pub fn launch(profile_ids: Vec<ProfileId>, cx: &mut App) {
-    let asks = SettingsStore::db(cx).launch_direct_policy == DirectPolicy::Ask;
     let lists = entries::lists(cx);
     let is_locked = |id: &&ProfileId| lists.profile(**id).is_some_and(ProfileCard::is_locked);
     let locked: Vec<ProfileId> = profile_ids.iter().filter(is_locked).copied().collect();
@@ -40,6 +41,44 @@ pub fn launch(profile_ids: Vec<ProfileId>, cx: &mut App) {
         });
         return;
     }
+    let cards: Vec<&ProfileCard> = profile_ids
+        .iter()
+        .filter_map(|id| lists.profile(*id))
+        .collect();
+    let missing = engines::missing_for(&cards, cx);
+    ask_about_browsers(profile_ids, missing, cx);
+}
+
+/// One question for each browser, however many profiles need it. Those whose browser is not
+/// going to come stay closed.
+fn ask_about_browsers(profile_ids: Vec<ProfileId>, mut missing: Vec<EngineVersion>, cx: &mut App) {
+    let Some(version) = missing.pop() else {
+        ask_about_way(profile_ids, cx);
+        return;
+    };
+    // Whoever has pressed something holds the window until the press is over.
+    cx.defer(|cx| {
+        window::with_window(cx, |window, cx| {
+            let lists = entries::lists(cx);
+            let needs = |id: &ProfileId| lists.profile(*id).is_some_and(|card| version.is_of(card));
+            let (waiting, others): (Vec<_>, Vec<_>) = profile_ids.iter().copied().partition(needs);
+            let why = i18n::text_counted("missing_browser.opens", waiting.len(), cx);
+            let then = move |is_coming: bool, _: &mut Window, cx: &mut App| {
+                let ids = if is_coming { &profile_ids } else { &others };
+                ask_about_browsers(ids.clone(), missing.clone(), cx);
+            };
+            engines::offer(version, Some(why), then, window, cx);
+        });
+    });
+}
+
+/// Without a proxy sites see this computer.
+fn ask_about_way(profile_ids: Vec<ProfileId>, cx: &mut App) {
+    if profile_ids.is_empty() {
+        return;
+    }
+    let asks = SettingsStore::db(cx).launch_direct_policy == DirectPolicy::Ask;
+    let lists = entries::lists(cx);
     let open = |id: &ProfileId| lists.session(*id).is_some_and(SessionState::is_active);
     let bare = profile_ids.iter().filter(|id| !open(id)).filter(|id| {
         let card = lists.profile(**id);
@@ -390,6 +429,13 @@ fn differences(question: &GeoQuestion, cx: &App) -> Vec<AnyElement> {
         row("profiles.fingerprint.languages", &question.language),
     ];
     rows.into_iter().flatten().collect()
+}
+
+/// A profile without its browser is about to open.
+#[cfg(feature = "test-support")]
+pub fn open_for_pictures(cx: &mut App) {
+    let ids = entries::lists(cx).profiles.iter().map(|card| card.id);
+    launch(ids.take(1).collect(), cx);
 }
 
 /// Asks about the first profile there is something to ask about.

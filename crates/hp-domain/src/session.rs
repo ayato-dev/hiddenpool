@@ -79,6 +79,14 @@ pub enum LaunchProblem {
     Internal,
 }
 
+impl LaunchProblem {
+    /// Only the browser of the profile is not in order.
+    #[must_use]
+    pub fn is_about_browser(&self) -> bool {
+        matches!(self, Self::NotInstalled | Self::Damaged)
+    }
+}
+
 /// Why the data of a profile with a password stay as they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +155,9 @@ pub struct Difference {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SessionState {
+    /// Opens as soon as its browser is downloaded and in order: `engine_list` tells how far
+    /// that is.
+    AwaitsBrowser,
     /// Waits until fewer browsers are starting.
     Queued,
     Starting,
@@ -186,14 +197,19 @@ impl SessionState {
     /// It is not open yet, but will be soon.
     #[must_use]
     pub fn is_opening(&self) -> bool {
-        matches!(self, Self::Queued | Self::Starting | Self::Unsealing { .. })
+        matches!(
+            self,
+            Self::AwaitsBrowser | Self::Queued | Self::Starting | Self::Unsealing { .. }
+        )
     }
 
     /// What the search calls it.
     #[must_use]
     pub fn run_state(&self) -> RunState {
         match self {
-            Self::Queued | Self::Starting | Self::Unsealing { .. } => RunState::Starting,
+            Self::AwaitsBrowser | Self::Queued | Self::Starting | Self::Unsealing { .. } => {
+                RunState::Starting
+            }
             Self::Running { .. }
             | Self::Closing { .. }
             | Self::Sealing { .. }

@@ -116,11 +116,11 @@ impl Sets {
         };
         let button = |what: &str, label: &str, press: Press| {
             let id = SharedString::from(format!("{what}-{id}"));
-            Action::new(id, i18n::text(label, cx), ActionLook::Raised, press).small()
+            Action::new(id, i18n::text(label, cx), ActionLook::Nested, press).small()
         };
         div()
             .flex_none()
-            .p(px(18.))
+            .p(metrics::FIELD_SPACE)
             .rounded(metrics::RADIUS_ROW)
             .bg(t.bg.field)
             .child(

@@ -13,7 +13,7 @@ use hp_domain::command::fingerprints::{FingerprintRead, FingerprintReadOutput, F
 use hp_domain::identity::{EditField, Geolocation, IdentityEdit};
 use hp_domain::route::Point;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::{Problem, TextArea};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
@@ -263,8 +263,8 @@ impl Typed {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .px(px(16.))
-            .py(px(12.))
+            .px(metrics::FIELD_SPACE)
+            .py(metrics::FIELD_TOP)
             .rounded(metrics::RADIUS)
             .bg(t.bg.field)
             .children(lines);
@@ -343,21 +343,13 @@ impl Render for Typed {
         let key = self.purpose.key();
         let name = text(&format!("{key}_title"), cx);
         let about = text(&format!("{key}_about"), cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
+        let cancel = card::cancel("typed-cancel", cx);
+        Contents::new()
             .child(card::words(about, cx).text_role(TextRole::Small))
             .child(div().flex().child(TextArea::new(&self.text, name)))
             .children(self.problem.clone().map(Problem::new))
             .children(self.understood(cx))
-            .child(
-                dialog::foot()
-                    .pt(px(8.))
-                    .child(card::cancel("typed-cancel", cx))
-                    .children(usual)
-                    .child(save.wide()),
-            )
+            .buttons([Some(cancel), usual, Some(save)].into_iter().flatten())
     }
 }
 

@@ -11,7 +11,7 @@ use hp_domain::settings::Theme;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::line_button::LineButton;
-use hp_ui::components::places::{Place, Places, PlacesLook};
+use hp_ui::components::places::{Place, Places, PlacesLook, menu_line};
 use hp_ui::components::toast::{self, ToastAnnouncer, ToastKind};
 use hp_ui::components::window_bar::drags_window;
 #[cfg(not(target_os = "macos"))]
@@ -195,14 +195,9 @@ impl Shell {
             .bg(t.bg.island)
             .children(has_traffic_lights.then(|| drags_window(div()).h(metrics::TRAFFIC_LIGHTS)))
             .child(
-                drags_window(div())
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(8.))
+                drags_window(menu_line(Mark::new(px(30.))))
                     .pt(px(6.))
                     .pb(px(20.))
-                    .child(Mark::new(px(30.)))
                     .child(div().text_role(TextRole::Heading).child("HiddenPool")),
             )
             .child(sections)

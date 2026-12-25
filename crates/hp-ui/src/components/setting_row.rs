@@ -80,7 +80,7 @@ impl RenderOnce for SettingRow {
             .min_h(metrics::ROW)
             .items_center()
             .gap(px(16.))
-            .px(px(14.))
+            .px(metrics::FIELD_SPACE)
             .py(px(12.))
             .text_color(t.text.primary)
             .child(self.sign)
@@ -113,6 +113,15 @@ impl RenderOnce for SettingRow {
                             )
                     })),
             )
-            .children(self.control)
+            .when(!self.control.is_empty(), |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(metrics::GAP)
+                        .children(self.control),
+                )
+            })
     }
 }

@@ -7,7 +7,7 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::{App, ParentElement as _, SharedString, Window};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::metrics;
 
 use super::card::words;
@@ -29,31 +29,23 @@ pub fn ask(
     let on_yes: Callback = Rc::new(on_yes);
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_yes = Rc::clone(&on_yes);
+        let no = Action::new(
+            "confirm-no",
+            i18n::text("confirm.cancel", cx),
+            ActionLook::Main,
+            WindowExt::close_dialog,
+        );
+        let yes = Action::new(
+            "confirm-yes",
+            question.yes.clone(),
+            ActionLook::Quiet,
+            move |window, cx| {
+                window.close_dialog(cx);
+                on_yes(window, cx);
+            },
+        );
+        let contents = Contents::new().child(words(question.text.clone(), cx));
         dialog::titled(dialog, question.title.clone(), metrics::WINDOW, cx)
-            .child(words(question.text.clone(), cx))
-            .child(
-                dialog::foot()
-                    .child(
-                        Action::new(
-                            "confirm-no",
-                            i18n::text("confirm.cancel", cx),
-                            ActionLook::Main,
-                            WindowExt::close_dialog,
-                        )
-                        .wide(),
-                    )
-                    .child(
-                        Action::new(
-                            "confirm-yes",
-                            question.yes.clone(),
-                            ActionLook::Quiet,
-                            move |window, cx| {
-                                window.close_dialog(cx);
-                                on_yes(window, cx);
-                            },
-                        )
-                        .wide(),
-                    ),
-            )
+            .child(contents.buttons([no, yes]))
     });
 }

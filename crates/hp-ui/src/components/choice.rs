@@ -72,7 +72,7 @@ impl Choice {
         let radius = if is_card {
             metrics::RADIUS_ROW
         } else {
-            px(12.)
+            metrics::RADIUS_SMALL
         };
         let ring = focus_ring(&focus, radius, window, cx);
         let ground = if is_card {
@@ -207,8 +207,8 @@ impl RenderOnce for Choices {
         let cards = self.answers.iter().any(|answer| answer.picture.is_some());
         let slide = Slide::of(&ElementId::from(id.clone()), window, cx);
         let chosen = self.answers.iter().position(|answer| answer.chosen);
-        let mark = slide.mark(chosen.filter(|_| !cards), px(4.), window, cx);
-        let mark = mark.map(|mark| mark.rounded(px(12.)).bg(tokens(cx).bg.chosen));
+        let mark = slide.mark(chosen.filter(|_| !cards), metrics::TRACK_SPACE, window, cx);
+        let mark = mark.map(|mark| mark.rounded(metrics::RADIUS_SMALL).bg(tokens(cx).bg.chosen));
         let row = Row {
             has_mark: mark.is_some(),
             side: if self.tight { px(6.) } else { px(16.) },
@@ -235,9 +235,9 @@ impl RenderOnce for Choices {
                     this.gap(metrics::GAP)
                 } else {
                     this.h(metrics::CONTROL)
-                        .p(px(4.))
+                        .p(metrics::TRACK_SPACE)
                         .gap(px(3.))
-                        .rounded(metrics::RADIUS_ROW)
+                        .rounded(metrics::RADIUS)
                         .bg(tokens(cx).bg.hover)
                 }
             })

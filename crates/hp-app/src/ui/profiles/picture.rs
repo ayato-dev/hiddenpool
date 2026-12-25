@@ -6,11 +6,11 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use hp_domain::profile::{LabelColor, Picture as Chosen, Shape};
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::gallery::{Exhibit, Gallery};
 use hp_ui::{Picture, Portrait, metrics};
 
@@ -52,7 +52,8 @@ pub fn open(
             let choose = choose.clone();
             Exhibit::new(
                 name,
-                Portrait::new(picture, px(64.)),
+                Portrait::new(picture, metrics::PICTURE_OFFERED),
+                Portrait::radius(metrics::PICTURE_OFFERED),
                 is_present,
                 move |window, cx| choose(Some(Chosen { shape, color }), window, cx),
             )
@@ -61,12 +62,13 @@ pub fn open(
             let shape = present.get().map_or(Shape::Cat, |chosen| chosen.shape);
             let is_present = present.get().is_some_and(|chosen| chosen.color == color);
             let name = i18n::text(&format!("color.{}", color.as_str()), cx);
+            let radius = metrics::CONTROL_SMALL / 2.;
             let sample = div()
-                .size(px(28.))
-                .rounded(px(14.))
+                .size(metrics::CONTROL_SMALL)
+                .rounded(radius)
                 .bg(label_color(color, cx));
             let choose = choose.clone();
-            Exhibit::new(name, sample, is_present, move |window, cx| {
+            Exhibit::new(name, sample, radius, is_present, move |window, cx| {
                 choose(Some(Chosen { shape, color }), window, cx);
             })
         });
@@ -90,10 +92,12 @@ pub fn open(
         let title = i18n::text("picture.title", cx);
         let shapes = Gallery::new("shapes", title.clone(), shapes);
         let colors = Gallery::new("colors", i18n::text("picture.color", cx), colors);
-        dialog::titled(dialog, title, metrics::WINDOW, cx)
-            .child(div().mx(px(-12.)).child(shapes))
-            .child(div().mx(px(-12.)).pt(px(10.)).child(colors))
-            .child(dialog::foot().child(own).child(done.wide()))
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(
+            Contents::new()
+                .child(shapes)
+                .child(colors)
+                .buttons([own, done]),
+        )
     });
 }
 

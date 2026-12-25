@@ -3,13 +3,13 @@
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::i18n;
@@ -46,17 +46,13 @@ pub fn open(
     let on_tick: Rc<OnTick> = Rc::new(on_tick);
     window.open_dialog(cx, move |dialog, _, cx| {
         let t = tokens(cx);
-        let mut list = div()
-            .id("ticks")
-            .max_h(px(440.))
-            .mx(px(-8.))
-            .overflow_y_scroll();
-        for part in parts(cx) {
+        let mut list = dialog::list("ticks");
+        for (ix, part) in parts(cx).into_iter().enumerate() {
             list = list.children(part.title.map(|title| {
                 div()
-                    .px(px(14.))
-                    .pt(px(14.))
-                    .pb(px(6.))
+                    .flex_none()
+                    // Nearer to its own lines than to those before it.
+                    .when(ix > 0, |this| this.pt(metrics::LINE_SPACE))
                     .text_role(TextRole::Small)
                     .text_color(t.text.tertiary)
                     .child(title)
@@ -72,8 +68,7 @@ pub fn open(
             Window::close_dialog,
         );
         dialog::titled(dialog, title.clone(), metrics::WINDOW, cx)
-            .child(list)
-            .child(dialog::foot().child(done.wide()))
+            .child(Contents::new().child(list).buttons([done]))
     });
 }
 
@@ -90,8 +85,13 @@ fn row(line: Line, on_tick: Rc<OnTick>, cx: &App) -> impl IntoElement {
         window.refresh();
     };
     let words = div()
+        .flex()
+        .flex_col()
         .flex_1()
         .min_w_0()
+        // A line without a detail is as high as the others.
+        .min_h(px(40.))
+        .justify_center()
         .child(
             div()
                 .truncate()

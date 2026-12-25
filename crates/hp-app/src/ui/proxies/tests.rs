@@ -9,6 +9,7 @@ use hp_domain::profile::ProfileCard;
 use hp_domain::route::{PasswordState, Protocol, RouteCard, Way};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::DirectPolicy;
+use hp_ui::metrics;
 use serde_json::json;
 
 use super::pick;
@@ -342,6 +343,27 @@ fn proxies_pasted_into_the_choice_are_given_out_one_by_one(cx: &mut TestAppConte
     assert_ne!(first, route(&mut page, "Shop 2"));
     assert_eq!(first, route(&mut page, "Shop 3"), "the third starts over");
     assert_ne!(first, hp_domain::RouteId::DIRECT);
+}
+
+/// The frame of a window, its row to tick and its buttons, as they are drawn.
+#[gpui_kit::test]
+fn a_question_has_one_left_edge_and_one_right_edge(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let id = page.profile("Shop").id;
+    page.in_window(move |_, cx| opening::press(opening::Press::Open, vec![id], cx));
+    let mut bounds = |id: &'static str| page.window.debug_bounds(id).unwrap();
+    let window = bounds("dialog-0");
+    let row = bounds("gate-never-again");
+    let (first, last) = (bounds("gate-cancel"), bounds("gate-choose"));
+    let space = metrics::WINDOW_SPACE;
+    assert_eq!(window.size.width, metrics::WINDOW);
+    for (left, right) in [(row, row), (first, last)] {
+        assert_eq!(left.left() - window.left(), space);
+        assert_eq!(window.right() - right.right(), space);
+    }
+    assert_eq!(first.top() - row.bottom(), metrics::FOOT_SPACE);
+    assert_eq!(window.bottom() - last.bottom(), space);
 }
 
 #[gpui_kit::test]

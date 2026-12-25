@@ -4,13 +4,13 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, Context, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div, px,
+    Window, div,
 };
 use hp_domain::agent::JournalEntry;
 use hp_domain::command::agents::AgentJournal;
 use hp_ui::components::Callback;
 use hp_ui::components::form::FormRow;
-use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{TextRole, TextStyled as _};
 
 use super::words;
 use crate::ui::core_link::Turns;
@@ -113,7 +113,6 @@ pub struct Entry {
 
 impl Render for Entry {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let entry = &self.entry;
         let row = |key: &str, value: Option<SharedString>| {
             value.map(|value| FormRow::told(i18n::text(key, cx), value))
@@ -131,16 +130,7 @@ impl Render for Entry {
             row("agents.took", (entry.took_ms >= 1000).then_some(took)),
         ];
         let params = readable(&entry.params);
-        let params = (!params.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .p(px(16.))
-                .rounded(metrics::RADIUS)
-                .bg(t.bg.field)
-                .text_role(TextRole::Mono)
-                .text_color(t.text.secondary)
-                .child(SharedString::from(params))
-        });
+        let params = (!params.is_empty()).then(|| card::note(params, cx).text_role(TextRole::Mono));
         let title = card::title(words::does(&entry.command, cx));
         div()
             .flex()
@@ -153,7 +143,7 @@ impl Render for Entry {
                     .children(rows.into_iter().flatten())
                     .children(params),
             )
-            .child(div().flex_none().h(px(22.)))
+            .child(card::end())
     }
 }
 

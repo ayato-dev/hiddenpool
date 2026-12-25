@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::AgentId;
@@ -11,7 +11,6 @@ use hp_domain::agent::{AgentCard, Allowed, Area, Rights, Rule};
 use hp_domain::command::agents::{AgentDelete, AgentRenew, AgentUpdate};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::banner::Banner;
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::FormRow;
 use hp_ui::components::icon_button::IconButton;
@@ -61,33 +60,15 @@ impl Details {
     }
 
     /// Its program reads its settings only at the start.
-    fn news(&self, card: &AgentCard, cx: &App) -> Option<Banner> {
+    fn news(&self, card: &AgentCard, cx: &App) -> Option<Div> {
         let program = programs::name(Program::of(card.name.as_str()), cx);
         let text = i18n::text_with("agents.ready", "name", &program, cx);
-        let banner = Banner::new("agent-ready", text).calm(Icon::Check);
-        self.is_fresh.then_some(banner)
+        self.is_fresh.then(|| card::note(text, cx))
     }
 
     fn head(card: &AgentCard, cx: &App) -> impl IntoElement {
-        let t = tokens(cx);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .child(programs::picture(Program::of(card.name.as_str()), px(56.)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(card::title(card.name.to_string()).line_clamp(2))
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .text_role(TextRole::Small)
-                            .text_color(t.text.tertiary)
-                            .child(last_seen(card, cx)),
-                    ),
-            )
+        let picture = programs::picture(Program::of(card.name.as_str()), px(56.));
+        card::subject(picture, card.name.to_string(), last_seen(card, cx), cx)
     }
 
     /// The whole of it at once: everything, nothing, or the person chooses below.
@@ -222,7 +203,7 @@ impl Details {
             div()
                 .flex()
                 .items_center()
-                .h(px(48.))
+                .h(metrics::CONTROL)
                 .child(div().flex_1().min_w_0().truncate().child(text))
                 .child(
                     IconButton::new(

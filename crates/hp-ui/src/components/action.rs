@@ -6,14 +6,15 @@ use std::time::Duration;
 use gpui_kit::base::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Window, div,
+    px, relative,
 };
 
 use super::Callback;
-use super::feedback::{Hover, focus_of, focus_ring};
+use super::feedback::{Grounds, Hover, focus_of, focus_ring};
 use crate::motion::{shade, stride, travel};
-use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
+use crate::{Glyph, Icon, TextRole, TextStyled as _, Tokens, metrics, tokens};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionLook {
@@ -23,8 +24,34 @@ pub enum ActionLook {
     Quiet,
     /// Everything else, on the ground between the islands.
     Raised,
+    /// Everything else, on something that has the ground of a field itself.
+    Nested,
     /// It costs the person something, and they should see it before they press.
     Warning,
+}
+
+impl ActionLook {
+    /// Left alone, under the pointer and pressed.
+    pub(super) fn grounds(self, t: &Tokens) -> Grounds {
+        match self {
+            Self::Main => t.accent.grounds(),
+            Self::Quiet => [t.bg.field, t.bg.hover, t.bg.pressed],
+            Self::Raised => [t.bg.island, t.bg.field, t.bg.hover],
+            Self::Nested => [t.bg.island, t.bg.hover, t.bg.pressed],
+            Self::Warning => {
+                let over = |share| t.signal.bg.blend(t.signal.fg.opacity(share));
+                [t.signal.bg, over(0.12), over(0.2)]
+            }
+        }
+    }
+
+    fn ink(self, t: &Tokens) -> Hsla {
+        match self {
+            Self::Main => t.accent.on,
+            Self::Quiet | Self::Raised | Self::Nested => t.text.primary,
+            Self::Warning => t.signal.fg,
+        }
+    }
 }
 
 /// The line a button becomes while its work goes on.
@@ -140,19 +167,12 @@ impl RenderOnce for Action {
         let t = tokens(cx);
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
-        let (grounds, text) = match self.look {
-            ActionLook::Main => (t.accent.grounds(), t.accent.on),
-            ActionLook::Quiet => ([t.bg.field, t.bg.hover, t.bg.pressed], t.text.primary),
-            ActionLook::Raised => ([t.bg.island, t.bg.field, t.bg.hover], t.text.primary),
-            ActionLook::Warning => {
-                let ground = t.signal.bg;
-                let over = ground.blend(t.signal.fg.opacity(0.12));
-                let pressed = ground.blend(t.signal.fg.opacity(0.2));
-                ([ground, over, pressed], t.signal.fg)
-            }
-        };
         let (height, side, radius) = if self.small {
-            (metrics::CONTROL_SMALL, px(14.), px(12.))
+            (
+                metrics::CONTROL_SMALL,
+                metrics::FIELD_SPACE,
+                metrics::RADIUS_SMALL,
+            )
         } else {
             (metrics::CONTROL, px(20.), metrics::RADIUS)
         };
@@ -169,7 +189,7 @@ impl RenderOnce for Action {
         let background = if is_line {
             t.bg.hover
         } else {
-            hover.choose(grounds, cx)
+            hover.choose(self.look.grounds(t), cx)
         };
         let background = shade(&self.id, "ground", background, window, cx);
         let ring = focus_ring(&focus, radius, window, cx);
@@ -204,7 +224,7 @@ impl RenderOnce for Action {
                     .px(side)
                     .whitespace_nowrap()
                     .text_role(TextRole::BodyStrong)
-                    .text_color(text)
+                    .text_color(self.look.ink(t))
                     // Gone before the line is too thin for words.
                     .when(lineness > 0., |this| {
                         this.opacity((1. - 2.5 * lineness).max(0.))

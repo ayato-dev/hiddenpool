@@ -14,6 +14,7 @@ use hp_domain::profile::{EngineId, ProfileCard, Tag};
 use hp_domain::query::edit::{filter, has_filter, toggle_filter};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_ui::components::dot;
+use hp_ui::components::form;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -322,14 +323,14 @@ fn proxy_of(
         .items_center()
         .gap(px(8.))
         .px(px(10.))
-        .rounded(px(12.))
+        .rounded(metrics::RADIUS_SMALL)
         .text_role(TextRole::Small)
         .text_color(if other.is_some() {
             t.signal.fg
         } else {
             t.text.secondary
         })
-        .child(sign)
+        .child(form::sign(sign))
         .child(div().flex_1().min_w_0().truncate().child(name));
     let Some(screen) = screen.cloned() else {
         return proxy.into_any_element();

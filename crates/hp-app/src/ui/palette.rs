@@ -1,18 +1,15 @@
 //! The command palette (07 §9): type what you want, in any keyboard layout.
 
-use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::{Sizable as _, WindowExt as _};
-use gpui_kit::{
-    Action, App, AppContext as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Window, div, px,
-};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::command::{CommandGroup, CommandItem, CommandState};
+use gpui_kit::{Action, App, AppContext as _, IntoElement, ParentElement as _, Window};
 use hp_ui::components::dialog;
 use hp_ui::components::tile::Tile;
-use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
+use hp_ui::{Icon, Tone, metrics};
 
 use super::actions::{CopyReport, SHORTCUTS, ShowShortcuts, StopAgents, SwitchTheme, open};
-use super::i18n;
 use super::section::Section;
+use super::{choose, i18n};
 
 /// Something the palette can do.
 struct Entry {
@@ -57,15 +54,10 @@ pub fn show(window: &mut Window, cx: &mut App) {
     let query = state.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let nothing = i18n::text("palette.nothing", cx);
-        let command = Command::new(&state)
-            .large()
-            .bordered(false)
-            .bg(tokens(cx).bg.island)
-            .placeholder(i18n::text("palette.placeholder", cx))
-            .aria_label(i18n::text("palette.name", cx))
-            .max_h(px(480.))
-            .empty(move |_, _, _| nothing.clone())
-            .on_confirm(|chosen, window, cx| {
+        let name = i18n::text("palette.name", cx);
+        let placeholder = i18n::text("palette.placeholder", cx);
+        let command = choose::command(&state, name, placeholder, nothing, cx).on_confirm(
+            |chosen, window, cx| {
                 window.close_dialog(cx);
                 let [go_to, actions] = groups();
                 let group = if chosen.section == 0 {
@@ -76,7 +68,8 @@ pub fn show(window: &mut Window, cx: &mut App) {
                 if let Some(entry) = group.into_iter().nth(chosen.row) {
                     window.dispatch_action(entry.action, cx);
                 }
-            });
+            },
+        );
         let command = groups()
             .into_iter()
             .fold(command, |command, (heading, entries)| {
@@ -100,28 +93,15 @@ fn item(entry: &Entry, cx: &App) -> CommandItem {
         .iter()
         .find(|shortcut| shortcut.runs(&*entry.action))
         .map(super::actions::Shortcut::label);
-    let (shown, sign) = (title.clone(), entry.sign);
+    let (shown, (icon, tone)) = (title.clone(), entry.sign);
     CommandItem::new()
         .keywords([other_layout(&title)])
         .label(title)
-        .child(move |_, _| row(shown.clone(), sign, keys.clone()))
-}
-
-fn row(
-    title: SharedString,
-    (icon, tone): (Icon, Tone),
-    keys: Option<SharedString>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .w_full()
-        .h(px(40.))
-        .items_center()
-        .gap(px(12.))
-        .pr(px(10.))
-        .child(Tile::new(icon, tone).size(px(32.)))
-        .child(div().flex_1().text_role(TextRole::Body).child(title))
-        .children(keys.map(|keys| div().text_role(TextRole::Caption).child(keys)))
+        .child(move |_, _| {
+            let tile = Tile::new(icon, tone).size(metrics::TILE_SMALL);
+            let keys = keys.clone().map(IntoElement::into_any_element);
+            choose::row(Some(tile.into_any_element()), shown.clone(), keys)
+        })
 }
 
 const LATIN: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.";

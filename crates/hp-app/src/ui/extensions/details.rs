@@ -15,7 +15,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::FormRow;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics};
 
 use super::choice::{self, Gift};
 use super::store::{Changed, ExtensionsStore};
@@ -48,27 +48,10 @@ impl Details {
     }
 
     fn head(card: &ExtensionCard, cx: &App) -> impl IntoElement {
-        let t = tokens(cx);
         let at = format::moment(card.updated_at, cx);
         let updated = i18n::text_with("extensions.updated", "at", &at, cx);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .child(words::picture(card, metrics::FLAG_LARGE))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(card::title(words::name(card, cx)).line_clamp(2))
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .text_role(TextRole::Small)
-                            .text_color(t.text.tertiary)
-                            .child(updated),
-                    ),
-            )
+        let picture = words::picture(card, metrics::FLAG_LARGE);
+        card::subject(picture, words::name(card, cx), updated, cx)
     }
 
     /// A new version wants more than the person has agreed to.
@@ -113,14 +96,14 @@ impl Details {
         ];
         let rights = words::rights(&card.description.rights, cx);
         if !rights.is_empty() {
-            let lines = rights
-                .into_iter()
-                .map(|right| div().pb(px(6.)).child(right));
             let lines = div()
-                .px(px(14.))
-                .py(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .px(metrics::FIELD_SPACE)
+                .py(metrics::FIELD_TOP)
                 .text_role(TextRole::Body)
-                .children(lines);
+                .children(rights);
             let row = FormRow::new(i18n::text("extensions.may", cx));
             rows.push(row.child(lines).into_any_element());
         }

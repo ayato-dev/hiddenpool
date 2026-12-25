@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionCheckUpdates, ExtensionUpdates};
@@ -19,7 +19,7 @@ use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, LogoPicture, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, LogoPicture, metrics};
 
 use super::add::{Add, Added};
 use super::choice::{self, Gift};
@@ -30,7 +30,7 @@ use super::words;
 use crate::ui::actions::{EXTENSIONS, NewExtension, is_delete};
 use crate::ui::card::card;
 use crate::ui::core_link::send;
-use crate::ui::list_page::island;
+use crate::ui::list_page::{island, value};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::Step;
@@ -259,7 +259,7 @@ impl ExtensionsScreen {
         .when_some(logo, |row, logo| {
             row.mark(LogoPicture::new(logo, metrics::ICON_SMALL))
         })
-        .when_some(used, |row, used| row.child(value(used, cx)))
+        .when_some(used, |row, used| row.child(value(used, px(150.), cx)))
         .end(
             Icon::Plus,
             i18n::text("extensions.give_short", cx),
@@ -354,16 +354,6 @@ impl ExtensionsScreen {
             .flex_col()
             .child(content)
     }
-}
-
-fn value(text: SharedString, cx: &App) -> impl IntoElement {
-    div()
-        .flex_none()
-        .w(px(150.))
-        .pr(px(16.))
-        .text_role(TextRole::Body)
-        .text_color(tokens(cx).text.secondary)
-        .child(div().truncate().child(text))
 }
 
 /// Looks for newer versions of everything and says what has come of it.

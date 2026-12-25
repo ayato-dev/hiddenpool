@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use super::feedback::{Hover, focus_of, focus_ring};
 use crate::motion::shade;
-use crate::{Glyph, Icon, metrics, tokens};
+use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 /// Only the picture: the row around it is what one presses.
 #[derive(Debug, IntoElement)]
@@ -48,7 +48,8 @@ impl RenderOnce for CheckBox {
 
 type OnChange = Box<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// A press anywhere on it changes its box, and so does the space bar.
+/// A press anywhere on it changes its box, and so does the space bar. It lies on a ground of
+/// its own like a field, so that its edges are seen before the pointer is over it.
 #[derive(IntoElement)]
 pub struct CheckRow {
     id: ElementId,
@@ -60,7 +61,7 @@ pub struct CheckRow {
 }
 
 impl CheckRow {
-    /// `name` is what a screen reader calls the row.
+    /// `name` is what a screen reader calls the row. A row without children shows it as well.
     pub fn new(
         id: impl Into<ElementId>,
         name: impl Into<SharedString>,
@@ -95,8 +96,8 @@ impl RenderOnce for CheckRow {
         let t = tokens(cx);
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
-        let ring = focus_ring(&focus, metrics::RADIUS_ROW, window, cx);
-        let grounds = [t.bg.field.opacity(0.), t.bg.field, t.bg.hover];
+        let ring = focus_ring(&focus, metrics::RADIUS, window, cx);
+        let grounds = [t.bg.field, t.bg.hover, t.bg.pressed];
         let ground = if self.enabled {
             hover.choose(grounds, cx)
         } else {
@@ -105,6 +106,13 @@ impl RenderOnce for CheckRow {
         let ground = shade(&self.id, "ground", ground, window, cx);
         let on_change = self.on_change;
         let selector = self.id.to_string();
+        let words = self.children.is_empty().then(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_role(TextRole::Body)
+                .child(self.name.clone())
+        });
         let row = Checkbox::new(self.id)
             .checked(self.checked)
             .disabled(!self.enabled)
@@ -116,8 +124,9 @@ impl RenderOnce for CheckRow {
         hover
             .track(row)
             .relative()
+            .flex_none()
             .w_full()
-            .rounded(metrics::RADIUS_ROW)
+            .rounded(metrics::RADIUS)
             .bg(ground)
             .child(
                 div()
@@ -125,13 +134,14 @@ impl RenderOnce for CheckRow {
                     .debug_selector(move || selector)
                     .flex()
                     .items_center()
-                    .gap(px(14.))
+                    .gap(metrics::FIELD_SPACE)
                     .w_full()
-                    .min_h(px(60.))
-                    .px(px(14.))
+                    .min_h(metrics::CONTROL)
+                    .px(metrics::FIELD_SPACE)
                     .py(px(8.))
                     .when(!self.enabled, |this| this.opacity(0.5))
                     .child(CheckBox::new(self.checked))
+                    .children(words)
                     .children(self.children),
             )
             .children(ring)

@@ -56,6 +56,23 @@ pub struct Places {
     on_open: OnOpen,
 }
 
+/// What stands in a line of the menu: the sign in the middle of a place as wide as a tile,
+/// whatever its own size is, so that the words after it stand one below the other.
+pub fn menu_line(sign: impl IntoElement) -> Div {
+    let sign = div()
+        .flex()
+        .flex_none()
+        .w(metrics::TILE_SMALL)
+        .justify_center()
+        .child(sign);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .px(metrics::ISLAND_SPACE)
+        .child(sign)
+}
+
 impl Places {
     /// `name` is what a screen reader calls the list. `focus` belongs to the current place, so
     /// whoever holds it can bring the keyboard here.
@@ -163,7 +180,11 @@ impl RenderOnce for Places {
             self.mark(window, cx)
         } else {
             let mark = slide.mark(self.current, px(0.), window, cx);
-            mark.map(|mark| mark.rounded(px(12.)).bg(t.bg.hover).into_any_element())
+            mark.map(|mark| {
+                mark.rounded(metrics::RADIUS_SMALL)
+                    .bg(t.bg.hover)
+                    .into_any_element()
+            })
         };
         let is_marked = mark.is_some();
         let places: Vec<AnyElement> = self
@@ -212,8 +233,8 @@ impl RenderOnce for Places {
             .flex()
             .min_w_0()
             .h(metrics::CONTROL)
-            .p(px(4.))
-            .rounded(metrics::RADIUS_ROW)
+            .p(metrics::TRACK_SPACE)
+            .rounded(metrics::RADIUS)
             .bg(t.bg.island)
             .child(
                 list.relative()
@@ -276,18 +297,14 @@ impl Places {
             });
         let place = if self.look == PlacesLook::Menu {
             let count = item.count.clone().map(|count| badge(count, cx));
-            place
-                .h(metrics::MENU_ROW)
-                .gap(px(12.))
-                .pl(px(8.))
-                .pr(px(12.))
-                .rounded(metrics::RADIUS_ROW)
-                .text_role(TextRole::Name)
-                .children(item.sign.map(|(icon, tone)| {
-                    Tile::new(icon, tone)
-                        .size(metrics::TILE_SMALL)
-                        .full(current)
-                }))
+            let tile = item.sign.map(|(icon, tone)| {
+                Tile::new(icon, tone)
+                    .size(metrics::TILE_SMALL)
+                    .full(current)
+            });
+            let line = menu_line(div().children(tile))
+                .flex_1()
+                .min_w_0()
                 .child(
                     div()
                         .flex_1()
@@ -295,14 +312,19 @@ impl Places {
                         .truncate()
                         .child(item.label.clone()),
                 )
-                .children(count)
+                .children(count);
+            place
+                .h(metrics::MENU_ROW)
+                .rounded(metrics::RADIUS_ROW)
+                .text_role(TextRole::Name)
+                .child(line)
                 .children(focus_ring(focus, metrics::RADIUS_ROW, window, cx))
         } else {
             place
                 .h_full()
                 .gap(px(8.))
                 .px(px(14.))
-                .rounded(px(12.))
+                .rounded(metrics::RADIUS_SMALL)
                 .text_role(TextRole::Body)
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
@@ -314,7 +336,7 @@ impl Places {
                         .text_color(t.text.tertiary)
                         .child(count)
                 }))
-                .children(focus_ring(focus, px(12.), window, cx))
+                .children(focus_ring(focus, metrics::RADIUS_SMALL, window, cx))
         };
         hover.track(place)
     }

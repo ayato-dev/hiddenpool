@@ -3,24 +3,24 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::{Sizable as _, WindowExt as _};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::command::{CommandGroup, CommandItem, CommandState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Window, div, px,
+    App, AppContext as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window,
+    div,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{LineResult, RouteCheck, RouteImport};
 use hp_domain::route::{Line, Password, Protocol, Way, parse_list};
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog;
-use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::components::dialog::{self, Contents};
+use hp_ui::{Glyph, Icon, metrics, tokens};
 
 use super::add::{self, Added};
 use super::screen::picture;
 use super::words;
 use crate::ui::core_link::send;
-use crate::ui::{Ui, i18n};
+use crate::ui::{Ui, choose, i18n};
 
 /// Gets the chosen routes: one, or as many as were pasted.
 pub type OnPick = Rc<dyn Fn(Vec<RouteId>, &mut Window, &mut App)>;
@@ -73,15 +73,10 @@ fn open_among(
         let nothing = i18n::text("proxies.pick.nothing", cx);
         let (confirmed, for_new) = (pasted.clone(), Rc::clone(&on_pick));
         let on_pick = Rc::clone(&on_pick);
-        let mut command = Command::new(&state)
-            .large()
-            .bordered(false)
-            .bg(tokens(cx).bg.island)
-            .placeholder(i18n::text("proxies.pick.placeholder", cx))
-            .aria_label(i18n::text("proxies.pick.name", cx))
-            .max_h(px(480.))
-            .empty(move |_, _, _| nothing.clone())
-            .on_confirm(move |chosen, window, cx| {
+        let name = i18n::text("proxies.pick.name", cx);
+        let placeholder = i18n::text("proxies.pick.placeholder", cx);
+        let mut command = choose::command(&state, name, placeholder, nothing, cx).on_confirm(
+            move |chosen, window, cx| {
                 window.close_dialog(cx);
                 let has_new = confirmed.is_some();
                 if let (0, Some(pasted)) = (chosen.section, &confirmed) {
@@ -92,7 +87,8 @@ fn open_among(
                         on_pick(vec![id], window, cx);
                     }
                 }
-            });
+            },
+        );
         if let Some(pasted) = &pasted {
             let label = pasted.label(cx);
             let shown = label.clone();
@@ -100,11 +96,8 @@ fn open_among(
                 .keywords([text.to_string()])
                 .label(label)
                 .child(move |_, _| {
-                    row(
-                        Glyph::new(Icon::Plus, metrics::ICON_SMALL),
-                        shown.clone(),
-                        None,
-                    )
+                    let plus = Glyph::new(Icon::Plus, metrics::ICON_SMALL).into_any_element();
+                    choose::row(Some(plus), shown.clone(), None)
                 });
             command = command.group(CommandGroup::new().items([item]));
         }
@@ -117,9 +110,12 @@ fn open_among(
                 add_new(offer, current, on_pick, window, cx);
             });
         });
-        dialog::framed(dialog, metrics::WINDOW, cx)
-            .child(command.group(CommandGroup::new().items(saved(offer, current, cx))))
-            .child(dialog::foot().child(add.icon(Icon::Plus).wide()))
+        let command = command.group(CommandGroup::new().items(saved(offer, current, cx)));
+        dialog::framed(dialog, metrics::WINDOW, cx).child(
+            Contents::new()
+                .child(command)
+                .buttons([add.icon(Icon::Plus)]),
+        )
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     query.update(cx, |query, cx| query.focus(window, cx));
@@ -167,12 +163,8 @@ fn saved(offer: Offer, current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
     let shown = none.clone();
     let is_current = current == Some(RouteId::DIRECT);
     let direct = CommandItem::new().label(none).child(move |_, _| {
-        let mark = is_current.then(|| Glyph::new(Icon::Check, metrics::ICON_SMALL));
-        row(
-            Glyph::new(Icon::Door, metrics::ICON),
-            shown.clone(),
-            mark.map(IntoElement::into_any_element),
-        )
+        let door = Glyph::new(Icon::Door, metrics::ICON).into_any_element();
+        choose::row(Some(door), shown.clone(), is_current.then(choose::mark))
     });
     let store = Ui::global(cx).proxies.read(cx);
     let proxies = offered(offer, current, cx).filter_map(|id| store.card(id));
@@ -186,55 +178,21 @@ fn saved(offer: Offer, current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
             .child(move |_, cx| {
                 let trouble = card.last_check.as_ref().is_some_and(|last| !last.works());
                 let note = if is_current {
-                    Glyph::new(Icon::Check, metrics::ICON_SMALL).into_any_element()
+                    choose::mark()
                 } else if trouble {
                     div()
                         .text_color(tokens(cx).signal.fg)
                         .child(Glyph::new(Icon::Alert, metrics::ICON_SMALL))
                         .into_any_element()
                 } else {
-                    let kind = words::kind(&card, cx);
-                    div()
-                        .text_role(TextRole::Caption)
-                        .child(kind)
-                        .into_any_element()
+                    words::kind(&card, cx).into_any_element()
                 };
-                row(
-                    picture(&card, metrics::FLAG_SMALL),
-                    shown.clone(),
-                    Some(note),
-                )
+                let sign = picture(&card, metrics::FLAG_SMALL);
+                choose::row(Some(sign), shown.clone(), Some(note))
             })
     });
     let direct = (offer == Offer::Everything).then_some(direct);
     direct.into_iter().chain(proxies).collect()
-}
-
-fn row(head: impl IntoElement, name: SharedString, note: Option<AnyElement>) -> impl IntoElement {
-    div()
-        .flex()
-        .w_full()
-        .h(px(44.))
-        .items_center()
-        .gap(px(12.))
-        .px(px(10.))
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .w(px(28.))
-                .justify_center()
-                .child(head),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_role(TextRole::Body)
-                .child(name),
-        )
-        .children(note)
 }
 
 /// Proxies found in the text of the search.

@@ -462,8 +462,8 @@ impl Create {
             .flex()
             .flex_none()
             .flex_col()
-            .gap(px(8.))
-            .pb(px(8.))
+            .gap(metrics::LINE_SPACE)
+            .pb(metrics::LINE_SPACE)
             .child(div().flex().child(tiles))
             .child(about.text_role(TextRole::Small))
             .children(self.model_field(cx))
@@ -580,7 +580,7 @@ impl Create {
         };
         let present = self.picture;
         picture::button(
-            Portrait::new(shown, metrics::PICTURE),
+            Portrait::new(shown, metrics::CONTROL),
             cx,
             move |window, cx| {
                 let this = this.clone();
@@ -636,7 +636,7 @@ impl Create {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(metrics::LINE_SPACE)
             .child(
                 FormRow::new(count.clone())
                     .problem(self.problem_of(Field::Count))

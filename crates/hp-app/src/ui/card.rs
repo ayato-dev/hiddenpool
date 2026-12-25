@@ -6,6 +6,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, SharedString, Window, div, px};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::form::TextField;
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::middle::Middle;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
@@ -31,8 +32,8 @@ pub fn head(title: impl IntoElement, close: Callback, cx: &App) -> Div {
         .items_center()
         .gap(px(14.))
         .px(metrics::WINDOW_SPACE)
-        .pt(px(22.))
-        .pb(px(16.))
+        .pt(metrics::WINDOW_SPACE)
+        .pb(metrics::TITLE_SPACE - metrics::GLOW)
         .child(div().flex_1().min_w_0().child(title))
         .child(close_button(close, cx))
 }
@@ -40,6 +41,54 @@ pub fn head(title: impl IntoElement, close: Callback, cx: &App) -> Div {
 /// A heading of words alone.
 pub fn title(text: impl Into<SharedString>) -> Div {
     div().text_role(TextRole::Panel).child(text.into())
+}
+
+/// A heading that tells what the window is about: its picture, its name and a line below.
+pub fn subject(
+    picture: impl IntoElement,
+    name: impl Into<SharedString>,
+    about: SharedString,
+    cx: &App,
+) -> Div {
+    let name = title(name).line_clamp(2);
+    beside(picture, name, subtitle(about, cx))
+}
+
+/// The same with a name that can be changed in its place.
+pub fn subject_field(
+    picture: impl IntoElement,
+    name: TextField,
+    about: SharedString,
+    cx: &App,
+) -> Div {
+    // The line stands below the words in the field, not below its edge.
+    let about = subtitle(about, cx).px(metrics::FIELD_SPACE);
+    beside(picture, div().flex().child(name.heading()), about)
+}
+
+fn beside(picture: impl IntoElement, name: Div, about: Div) -> Div {
+    let words = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(4.))
+        .child(name)
+        .child(about);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(16.))
+        .child(picture)
+        .child(words)
+}
+
+fn subtitle(text: SharedString, cx: &App) -> Div {
+    div()
+        .truncate()
+        .text_role(TextRole::Small)
+        .text_color(tokens(cx).text.tertiary)
+        .child(text)
 }
 
 fn close_button(close: Callback, cx: &App) -> impl IntoElement {
@@ -59,10 +108,10 @@ pub fn body(id: &'static str) -> gpui_kit::Stateful<Div> {
         .flex_col()
         .flex_1()
         .min_h_0()
-        .gap(px(8.))
+        .gap(metrics::LINE_SPACE)
         .px(metrics::WINDOW_SPACE)
-        // The glow round a field needs some room.
-        .py(px(4.))
+        // What scrolls is cut at its edges, and the glow round a field lies beyond them.
+        .py(metrics::GLOW)
         .overflow_y_scroll()
 }
 
@@ -73,8 +122,13 @@ pub fn foot() -> Div {
         .flex_none()
         .gap(metrics::GAP)
         .px(metrics::WINDOW_SPACE)
-        .pt(px(18.))
-        .pb(px(24.))
+        .pt(metrics::FOOT_SPACE - metrics::GLOW)
+        .pb(metrics::WINDOW_SPACE)
+}
+
+/// The end of a window without buttons.
+pub fn end() -> Div {
+    div().flex_none().h(metrics::WINDOW_SPACE - metrics::GLOW)
 }
 
 /// A few sentences in a window or in a question.
@@ -106,8 +160,8 @@ pub fn alert(text: impl Into<SharedString>, cx: &App) -> Div {
 pub fn note(text: impl Into<SharedString>, cx: &App) -> Div {
     words(text, cx)
         .flex_none()
-        .px(px(16.))
-        .py(px(12.))
+        .px(metrics::FIELD_SPACE)
+        .py(metrics::FIELD_TOP)
         .rounded(metrics::RADIUS)
         .bg(tokens(cx).bg.field)
 }

@@ -22,7 +22,6 @@ pub fn page_head(section: Section, about: Option<SharedString>, cx: &App) -> Div
         .flex_none()
         .items_center()
         .gap(metrics::GAP)
-        .pl(px(6.))
         .pb(px(8.))
         .child(Tile::new(icon, tone).size(metrics::TILE_LARGE).full(true))
         .child(

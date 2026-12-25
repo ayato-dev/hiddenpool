@@ -410,6 +410,12 @@ impl Portrait {
         }
     }
 
+    /// How round the corners of a plate of this size are.
+    #[must_use]
+    pub fn radius(size: Pixels) -> Pixels {
+        size * 0.3
+    }
+
     /// Opens the eyes of a beast.
     #[must_use]
     pub fn awake(mut self, awake: bool) -> Self {
@@ -456,7 +462,7 @@ impl RenderOnce for Portrait {
             .size(size)
             .items_center()
             .justify_center()
-            .rounded(size * 0.3)
+            .rounded(Self::radius(size))
             .bg(blend(body, t.bg.island, 0.2))
             .child(
                 canvas(

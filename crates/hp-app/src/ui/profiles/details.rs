@@ -18,7 +18,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::dot;
 use hp_ui::components::fold::Fold;
-use hp_ui::components::form::{FieldButton, FormRow, Problem, TextArea, TextField};
+use hp_ui::components::form::{FieldButton, FormRow, Problem, TextArea, TextField, sign};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::{
@@ -313,7 +313,6 @@ impl Details {
 
     /// The picture and the name, both of which can be changed right here.
     fn head(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = tokens(cx);
         let session = self.store.read(cx).lists().session(self.id);
         let works = matches!(session, Some(SessionState::Running { .. }));
         let last_launch = match card.last_launch_at {
@@ -340,28 +339,8 @@ impl Details {
             })
             .into_any_element()
         };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(16.))
-            .child(portrait)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().flex().child(
-                        TextField::new(&self.name, i18n::text("profiles.name", cx)).heading(),
-                    ))
-                    .child(
-                        div()
-                            .px(px(14.))
-                            .pt(px(6.))
-                            .truncate()
-                            .text_role(TextRole::Small)
-                            .text_color(t.text.tertiary)
-                            .child(last_launch),
-                    ),
-            )
+        let name = TextField::new(&self.name, i18n::text("profiles.name", cx));
+        card::subject_field(portrait, name, last_launch, cx)
     }
 
     fn group_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
@@ -418,22 +397,8 @@ impl Details {
         let back = IconButton::new("fingerprint-return", Icon::Back, back, move |_, cx| {
             this.update(cx, |this, cx| this.turn_to(Page::Main, cx));
         });
-        let name = self.name(cx);
         let title = i18n::text("profiles.fingerprint.title", cx);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .child(back.small())
-            .child(
-                div().flex_1().min_w_0().child(card::title(title)).child(
-                    div()
-                        .truncate()
-                        .text_role(TextRole::Small)
-                        .text_color(tokens(cx).text.tertiary)
-                        .child(name),
-                ),
-            )
+        card::subject(back.small(), title, self.name(cx), cx)
     }
 
     /// The extensions of the profile. A press opens the list to tick them.
@@ -509,7 +474,7 @@ impl Details {
                 .items_center()
                 .gap(px(12.))
                 .py(px(8.))
-                .pl(px(16.))
+                .pl(metrics::FIELD_SPACE)
                 .pr(px(8.))
                 .rounded(metrics::RADIUS_ROW)
                 .bg(ground)
@@ -601,7 +566,7 @@ pub fn chosen(name: SharedString, color: Option<gpui_kit::Hsla>) -> impl IntoEle
         .items_center()
         .gap(px(10.))
         .text_role(TextRole::Body)
-        .children(color.map(dot))
+        .children(color.map(|color| sign(dot(color))))
         .child(div().truncate().child(name))
 }
 
@@ -640,7 +605,7 @@ impl Details {
         let group = self.group_field(card, cx).into_any_element();
         let fingerprint = self.fingerprint_field(card, cx).into_any_element();
         let tags = text("profiles.tags", cx);
-        let browser = div().px(px(14.)).child(browser(&card.engine));
+        let browser = div().px(metrics::FIELD_SPACE).child(browser(&card.engine));
         vec![
             row("profiles.browser", browser.into_any_element(), cx),
             row(
@@ -671,7 +636,7 @@ impl Details {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(metrics::LINE_SPACE)
             .child(extensions)
             .children(Self::password_row(card, cx))
             .children(Self::lets_in(card, cx))

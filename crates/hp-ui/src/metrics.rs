@@ -24,10 +24,22 @@ pub const CAPTION_BUTTON: Pixels = px(44.);
 /// A button or a field, and a small one.
 pub const CONTROL: Pixels = px(48.);
 pub const CONTROL_SMALL: Pixels = px(40.);
+/// From the side of a field, or of anything else with words on a ground of its own, to the
+/// words: they begin on one line in whatever lies one below the other.
+pub const FIELD_SPACE: Pixels = px(14.);
+/// From its top to the first line. A ground with one line of words is as high as a field.
+pub const FIELD_TOP: Pixels = px(13.);
+/// Round the answers in a row with a ground of their own. With it their corners go along
+/// with those of the row.
+pub const TRACK_SPACE: Pixels = px(4.);
+/// The glow round a field with the keyboard. A list that scrolls leaves room for it.
+pub const GLOW: Pixels = px(3.);
 
 /// A row of a list, and one of a single line.
 pub const ROW: Pixels = px(72.);
 pub const ROW_DENSE: Pixels = px(52.);
+/// A bar over the page: a message, or what to do with the chosen rows.
+pub const BAR: Pixels = px(64.);
 /// The names of the columns above the rows.
 pub const ROW_HEADER: Pixels = px(36.);
 /// The place of the picture of a row.
@@ -40,10 +52,22 @@ pub const ROW_ACTION: Pixels = px(148.);
 pub const ISLAND_SPACE: Pixels = px(8.);
 pub const WINDOW_SPACE: Pixels = px(26.);
 
+/// From top to bottom in a window: below its heading, between its parts, between the lines of
+/// one part, above its buttons.
+pub const TITLE_SPACE: Pixels = px(16.);
+pub const PART_SPACE: Pixels = px(14.);
+pub const LINE_SPACE: Pixels = px(8.);
+pub const FOOT_SPACE: Pixels = px(22.);
+/// How high a list in a window is before it scrolls.
+pub const WINDOW_LIST: Pixels = px(460.);
+
 /// Windows in the middle of the screen.
 pub const WINDOW: Pixels = px(600.);
 pub const WINDOW_WIDE: Pixels = px(760.);
 pub const TOAST: Pixels = px(400.);
+
+/// The place of a picture before the words of a value: as wide as the widest of them, a flag.
+pub const SIGN: Pixels = px(24.);
 
 /// The names in a form, so that the values line up, and the values themselves.
 pub const FORM_NAME: Pixels = px(140.);
@@ -78,3 +102,5 @@ pub const FLAG_LARGE: Pixels = px(48.);
 pub const PICTURE_SMALL: Pixels = px(36.);
 pub const PICTURE: Pixels = px(50.);
 pub const PICTURE_LARGE: Pixels = px(88.);
+/// Where one is chosen: six of them fill a window from edge to edge.
+pub const PICTURE_OFFERED: Pixels = px(78.);

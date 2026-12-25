@@ -15,13 +15,13 @@ use hp_domain::{AskId, ProfileId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::choice::{Choice, Choices};
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::FormRow;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{journal, words};
 use crate::ui::core_link::send;
-use crate::ui::{Ui, i18n};
+use crate::ui::{Ui, card, i18n};
 
 /// Whatever waits for the person: the oldest question, and the profiles handed over to them.
 pub fn bars(cx: &App) -> Vec<Banner> {
@@ -128,7 +128,6 @@ fn answer(ask_id: AskId, is_allowed: bool, remember: Remember, cx: &mut App) {
 pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
     let remember: Entity<Remember> = cx.new(|_| Remember::No);
     window.open_dialog(cx, move |dialog, _, cx| {
-        let t = tokens(cx);
         let row = |key: &str, value: Option<SharedString>| {
             value.map(|value| FormRow::told(i18n::text(key, cx), value))
         };
@@ -136,21 +135,19 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
             row("section.profiles", words::profiles(&ask.profile_ids, cx)),
             row("agents.site", ask.site.clone().map(Into::into)),
         ];
+        let rows: Vec<FormRow> = rows.into_iter().flatten().collect();
         // The text of a script is what the person says yes to.
         let params = match ask.params["script"].as_str() {
             Some(script) => script.to_owned(),
             None => journal::readable(&ask.params.to_string()),
         };
         let params = (!params.is_empty()).then(|| {
-            div()
+            card::note(params, cx)
                 .id("ask-params")
                 .max_h(px(220.))
                 .overflow_y_scroll()
-                .p(px(16.))
-                .rounded(metrics::RADIUS)
-                .bg(t.bg.field)
                 .text_role(TextRole::Mono)
-                .child(SharedString::from(params))
+                .text_color(tokens(cx).text.primary)
         });
         let id = ask.id;
         let answers = [
@@ -164,22 +161,18 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
                 let remember = *remember.read(cx);
                 answer(id, is_allowed, remember, cx);
             })
-            .wide()
         });
         dialog::titled(dialog, words::asks_title(&ask, cx), metrics::WINDOW, cx).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
+            Contents::new()
                 .child(
                     div()
                         .text_role(TextRole::Name)
                         .child(words::wants(&ask, cx)),
                 )
-                .child(div().children(rows.into_iter().flatten()))
+                .children((!rows.is_empty()).then(|| div().children(rows)))
                 .children(params)
                 .children(ask.can_remember.then(|| how_long(&ask, &remember, cx)))
-                .child(dialog::foot().pt(px(8.)).children(answers)),
+                .buttons(answers),
         )
     });
 }

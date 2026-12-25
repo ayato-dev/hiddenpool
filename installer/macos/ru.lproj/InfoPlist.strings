@@ -1,5 +1,5 @@
-"NSCameraUsageDescription" = "Сайт в одном из профилей просит камеру.";
-"NSMicrophoneUsageDescription" = "Сайт в одном из профилей просит микрофон.";
-"NSLocationUsageDescription" = "Сайт в одном из профилей хочет знать, где вы.";
-"NSBluetoothAlwaysUsageDescription" = "Сайт в одном из профилей просит Bluetooth.";
-"NSLocalNetworkUsageDescription" = "Нужно, только если прокси или сайт находятся в вашей домашней сети.";
+"NSCameraUsageDescription" = "Сайт в одном из профилей запрашивает доступ к камере.";
+"NSMicrophoneUsageDescription" = "Сайт в одном из профилей запрашивает доступ к микрофону.";
+"NSLocationUsageDescription" = "Сайт в одном из профилей запрашивает вашу геопозицию.";
+"NSBluetoothAlwaysUsageDescription" = "Сайт в одном из профилей запрашивает доступ к Bluetooth.";
+"NSLocalNetworkUsageDescription" = "Требуется, только если прокси или сайт находится в локальной сети.";

@@ -385,12 +385,7 @@ impl Render for EnginesScreen {
                 .progress(progress(version))
                 .children(controls(version, nothing_yet && ix == 0, cx))
         });
-        let about = if nothing_yet {
-            "engines.none"
-        } else {
-            "engines.about_page"
-        };
-        let about = Some(i18n::text(about, cx));
+        let about = nothing_yet.then(|| i18n::text("engines.none", cx));
         div()
             .flex()
             .flex_col()

@@ -246,7 +246,10 @@ fn a_refused_change_keeps_the_old_value_and_is_explained(cx: &mut TestAppContext
         assert_eq!(SettingsStore::read(cx).ui.theme, Theme::Light);
         let settings = Ui::global(cx).settings.read(cx);
         let refusal = settings.refusal(Setting::Theme).unwrap();
-        assert_eq!(window::explain(refusal, cx), "Не получилось сохранить.");
+        assert_eq!(
+            window::explain(refusal, cx),
+            "Ошибка чтения или записи данных."
+        );
         assert!(settings.refusal(Setting::Language).is_none());
     });
 }

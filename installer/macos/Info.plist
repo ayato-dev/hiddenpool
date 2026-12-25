@@ -43,10 +43,10 @@
 	<key>NSMicrophoneUsageDescription</key>
 	<string>A site in one of your profiles wants to use the microphone.</string>
 	<key>NSLocationUsageDescription</key>
-	<string>A site in one of your profiles wants to know where you are.</string>
+	<string>A site in one of your profiles wants to use your location.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>A site in one of your profiles wants to use Bluetooth.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Needed only if your proxy or a site is in your home network.</string>
+	<string>Required only if a proxy or a site is on your local network.</string>
 </dict>
 </plist>

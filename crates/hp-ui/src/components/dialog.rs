@@ -87,15 +87,23 @@ impl RenderOnce for Contents {
     }
 }
 
+/// How high what scrolls in a dialog may be, so that the dialog itself fits into the window. The
+/// kit scrolls one that does not fit; on a Mac it would then take the wheel from the list in it
+/// and pull the whole dialog past its ends.
+#[must_use]
+pub fn room(window: &Window) -> Pixels {
+    window.viewport_size().height - metrics::DIALOG_REST
+}
+
 /// Lines one below the other, which scroll when there are many of them.
 #[must_use]
-pub fn list(id: impl Into<ElementId>) -> Stateful<Div> {
+pub fn list(id: impl Into<ElementId>, window: &Window) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .flex_col()
         .gap(metrics::LINE_SPACE)
-        .max_h(metrics::WINDOW_LIST)
+        .max_h(metrics::WINDOW_LIST.min(room(window)))
         // What scrolls is cut at its edges, and the glow round a field lies beyond them.
         .p(metrics::GLOW)
         .m(-metrics::GLOW)

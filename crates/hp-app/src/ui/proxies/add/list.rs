@@ -56,8 +56,7 @@ impl EventEmitter<Added> for List {}
 impl List {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(8, 16)
+            TextArea::state(8, 16, window, cx)
                 .placeholder("198.51.100.4:1080:login:password\nsocks5://login:password@host:1080")
         });
         Self {

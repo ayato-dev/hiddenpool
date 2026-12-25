@@ -44,9 +44,9 @@ pub fn open(
         return;
     }
     let on_tick: Rc<OnTick> = Rc::new(on_tick);
-    window.open_dialog(cx, move |dialog, _, cx| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let t = tokens(cx);
-        let mut list = dialog::list("ticks");
+        let mut list = dialog::list("ticks", window);
         for (ix, part) in parts(cx).into_iter().enumerate() {
             list = list.children(part.title.map(|title| {
                 div()
@@ -109,4 +109,51 @@ fn row(line: Line, on_tick: Rc<OnTick>, cx: &App) -> impl IntoElement {
         .enabled(line.is_enabled)
         .child(line.picture)
         .child(words)
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+    use gpui_kit::{Bounds, Pixels, ScrollDelta, ScrollEvent, TestAppContext, point, size};
+
+    use super::*;
+    use crate::ui::testing::Page;
+
+    /// The first line, and the button under the list.
+    fn places(page: &mut Page) -> [Bounds<Pixels>; 2] {
+        // What was moving when it was last drawn has come to its place by now.
+        page.window.update(|window, _| window.refresh());
+        page.window.run_until_parked();
+        ["tick-0", "ticks-done"].map(|name| page.window.debug_bounds(name).unwrap())
+    }
+
+    #[gpui_kit::test]
+    fn in_a_low_window_only_the_list_scrolls(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.window.simulate_resize(size(px(960.), px(600.)));
+        page.window.update(|window, cx| {
+            let line = |ix: usize| Line {
+                id: ix.to_string().into(),
+                label: "Notes".into(),
+                detail: None,
+                picture: div().into_any_element(),
+                is_on: false,
+                is_enabled: true,
+            };
+            let parts = move |_: &App| {
+                let lines = (0..20).map(line).collect();
+                vec![Part { title: None, lines }]
+            };
+            open("Extensions".into(), parts, |_, _, _, _| {}, window, cx);
+        });
+        page.settle();
+        let [line, done] = places(&mut page);
+        page.window.simulate_event(ScrollEvent {
+            position: line.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+            ..ScrollEvent::default()
+        });
+        assert_eq!(places(&mut page), [line - point(px(0.), px(30.)), done]);
+    }
 }

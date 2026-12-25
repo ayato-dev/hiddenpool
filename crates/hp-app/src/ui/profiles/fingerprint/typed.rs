@@ -132,9 +132,8 @@ impl Typed {
         };
         let present = purpose.present();
         let text = cx.new(|cx| {
-            let state = TextareaState::new(window, cx);
-            let state = state.auto_grow(least, most).placeholder(hint);
-            state.default_value(present)
+            let state = TextArea::state(least, most, window, cx);
+            state.placeholder(hint).default_value(present)
         });
         Self {
             _subscription: cx.subscribe_in(&text, window, |this, _, event, window, cx| {

@@ -1,6 +1,7 @@
 //! Proxies as the core has them. Lives as long as the program.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui_kit::{Context, EventEmitter};
 use hp_domain::command::routes::{RouteList, RouteListOutput};
@@ -27,8 +28,9 @@ pub enum Reading {
 
 pub struct ProxiesStore {
     core: CoreLink,
-    /// Without the direct way, by name as people count.
-    cards: Vec<RouteCard>,
+    /// Without the direct way, by name as people count. Shared, so that whoever shows them sees
+    /// at once that they are still the same.
+    cards: Rc<Vec<RouteCard>>,
     /// Tells where this computer itself goes online from.
     direct: Option<RouteCard>,
     checking: HashSet<RouteId>,
@@ -50,7 +52,7 @@ impl ProxiesStore {
     pub fn new(core: CoreLink, cx: &mut Context<Self>) -> Self {
         let mut store = Self {
             core,
-            cards: Vec::new(),
+            cards: Rc::default(),
             direct: None,
             checking: HashSet::new(),
             places: GeoBaseState::Missing,
@@ -65,7 +67,7 @@ impl ProxiesStore {
         store
     }
 
-    pub fn cards(&self) -> &[RouteCard] {
+    pub fn cards(&self) -> &Rc<Vec<RouteCard>> {
         &self.cards
     }
 
@@ -165,7 +167,7 @@ impl ProxiesStore {
             answer.items.into_iter().partition(RouteCard::is_built_in);
         self.direct = direct.into_iter().next();
         cards.sort_by_cached_key(|card| natural_key(card.name.as_str()));
-        self.cards = cards;
+        self.cards = Rc::new(cards);
         self.checking = answer.checking.into_iter().collect();
         self.places = answer.places;
         self.programs = answer.programs;
@@ -194,7 +196,7 @@ impl ProxiesStore {
     /// As it is on the first day, for pictures.
     #[cfg(feature = "test-support")]
     pub fn pretend_nothing(&mut self, cx: &mut Context<Self>) {
-        self.cards = Vec::new();
+        self.cards = Rc::default();
         cx.emit(Changed);
         cx.notify();
     }
@@ -214,16 +216,12 @@ impl ProxiesStore {
         });
         let known = [subscription, broken].map(serde_json::from_value::<SubscriptionCard>);
         self.subscriptions = known.into_iter().filter_map(Result::ok).collect();
-        self.cards = servers();
-        for (card, report) in self
-            .cards
-            .iter_mut()
-            .skip(1)
-            .zip(sample().into_iter().skip(1))
-        {
+        let mut cards = servers();
+        for (card, report) in cards.iter_mut().zip(sample()).skip(1) {
             card.subscription = self.subscriptions.first().map(|known| known.id);
             card.last_check = report;
         }
+        self.cards = Rc::new(cards);
         self.checking.clear();
         let xray = serde_json::json!({
             "engine": "xray", "name": "Xray", "based_on": "", "version": "1",
@@ -239,7 +237,7 @@ impl ProxiesStore {
     /// Shows every state of a proxy there is, for pictures.
     #[cfg(feature = "test-support")]
     pub fn pretend(&mut self, cx: &mut Context<Self>) {
-        for (card, report) in self.cards.iter_mut().zip(sample()) {
+        for (card, report) in Rc::make_mut(&mut self.cards).iter_mut().zip(sample()) {
             card.last_check = report.map(|report| CheckReport {
                 checked_at: card.created_at,
                 ..report

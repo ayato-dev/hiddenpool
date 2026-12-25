@@ -388,7 +388,7 @@ fn delete(id: Id, name: &str, used: usize, window: &mut Window, cx: &mut App) {
 }
 
 impl Render for Labels {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let rows: Vec<_> = (0..self.rows.len())
             .map(|ix| self.row_element(ix, cx).into_any_element())
@@ -403,7 +403,7 @@ impl Render for Labels {
             .child(TextField::new(&self.new, i18n::text("form.name", cx)))
             .child(add.icon(Icon::Plus));
         Contents::new()
-            .child(dialog::list("labels").children(rows))
+            .child(dialog::list("labels", window).children(rows))
             .children(self.problem.clone().map(Problem::new))
             .child(new)
     }

@@ -81,7 +81,7 @@ impl Details {
         let tags = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::text("profiles.tags_hint", cx))
         });
-        let note = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 12));
+        let note = cx.new(|cx| TextArea::state(3, 12, window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.fill(window, cx);

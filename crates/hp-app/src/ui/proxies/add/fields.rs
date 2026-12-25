@@ -62,7 +62,7 @@ impl Fields {
         let texts: Vec<_> = tall
             .into_iter()
             .map(|slot| {
-                let state = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8));
+                let state = cx.new(|cx| TextArea::state(3, 8, window, cx));
                 (slot, state)
             })
             .collect();

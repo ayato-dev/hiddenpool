@@ -71,6 +71,9 @@ pub const WINDOW_LIST: Pixels = px(460.);
 pub const WINDOW: Pixels = px(600.);
 pub const WINDOW_WIDE: Pixels = px(760.);
 pub const TOAST: Pixels = px(400.);
+/// What a dialog needs besides the list in it: the space round it and at its edges, the heading
+/// or the search, and the buttons.
+pub const DIALOG_REST: Pixels = px(200.);
 
 /// The place of a picture before the words of a value: as wide as the widest of them, a flag.
 pub const SIGN: Pixels = px(24.);

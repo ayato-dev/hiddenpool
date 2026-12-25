@@ -1,15 +1,18 @@
 //! The command palette (07 §9): type what you want, in any keyboard layout.
 
+use std::rc::Rc;
+
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::command::{CommandGroup, CommandItem, CommandState};
-use gpui_kit::{Action, App, AppContext as _, IntoElement, ParentElement as _, Window};
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem};
+use gpui_kit::{Action, App, IntoElement, ParentElement as _, Window};
 use hp_ui::components::dialog;
 use hp_ui::components::tile::Tile;
 use hp_ui::{Icon, Tone, metrics};
 
 use super::actions::{CopyReport, SHORTCUTS, ShowShortcuts, StopAgents, SwitchTheme, open};
+use super::choose::{self, SearchList};
+use super::i18n;
 use super::section::Section;
-use super::{choose, i18n};
 
 /// Something the palette can do.
 struct Entry {
@@ -50,39 +53,41 @@ pub fn show(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let state = cx.new(|cx| CommandState::new(window, cx));
-    let query = state.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let nothing = i18n::text("palette.nothing", cx);
-        let name = i18n::text("palette.name", cx);
-        let placeholder = i18n::text("palette.placeholder", cx);
-        let command = choose::command(&state, name, placeholder, nothing, cx).on_confirm(
-            |chosen, window, cx| {
-                window.close_dialog(cx);
-                let [go_to, actions] = groups();
-                let group = if chosen.section == 0 {
-                    go_to.1
-                } else {
-                    actions.1
-                };
-                if let Some(entry) = group.into_iter().nth(chosen.row) {
-                    window.dispatch_action(entry.action, cx);
-                }
-            },
-        );
-        let command = groups()
-            .into_iter()
-            .fold(command, |command, (heading, entries)| {
-                command.group(
-                    CommandGroup::new()
-                        .label(i18n::text(heading, cx))
-                        .items(entries.iter().map(|entry| item(entry, cx))),
-                )
-            });
-        dialog::framed(dialog, metrics::WINDOW, cx).child(command)
+    let list = Rc::new(SearchList::new(window, cx));
+    let search = Rc::clone(&list);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let list = list.show(i18n::locale(cx), window, cx, fill);
+        dialog::framed(dialog, metrics::WINDOW, cx).child(list)
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
-    query.update(cx, |query, cx| query.focus(window, cx));
+    search.focus(window, cx);
+}
+
+fn fill(list: Command, cx: &App) -> Command {
+    let nothing = i18n::text("palette.nothing", cx);
+    let list = list
+        .aria_label(i18n::text("palette.name", cx))
+        .placeholder(i18n::text("palette.placeholder", cx))
+        .empty(move |_, _, _| nothing.clone())
+        .on_confirm(|chosen, window, cx| {
+            window.close_dialog(cx);
+            let [go_to, actions] = groups();
+            let group = if chosen.section == 0 {
+                go_to.1
+            } else {
+                actions.1
+            };
+            if let Some(entry) = group.into_iter().nth(chosen.row) {
+                window.dispatch_action(entry.action, cx);
+            }
+        });
+    groups().into_iter().fold(list, |list, (heading, entries)| {
+        list.group(
+            CommandGroup::new()
+                .label(i18n::text(heading, cx))
+                .items(entries.iter().map(|entry| item(entry, cx))),
+        )
+    })
 }
 
 fn item(entry: &Entry, cx: &App) -> CommandItem {

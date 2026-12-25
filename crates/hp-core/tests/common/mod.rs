@@ -137,6 +137,8 @@ pub async fn core_with_updates(updates: UpdateSource, mark: &str) -> TestCore {
     let exe = place.join("program.exe");
     std::fs::copy(&env.exe, &exe).unwrap();
     std::fs::write(place.join(mark), "").unwrap();
+    // This version has come as an update as well.
+    std::fs::create_dir_all(dir.path().join("updates/1.2.3")).unwrap();
     env.exe = exe;
     let around = Around {
         updates,

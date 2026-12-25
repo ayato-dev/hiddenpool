@@ -199,6 +199,8 @@ impl UpdatesService {
         if self.0.kind.is_none() {
             return;
         }
+        // What this version has come from. An installer that still runs goes at the next start.
+        let _ = std::fs::remove_dir_all(self.folder());
         let this = self.clone();
         tokio::spawn(async move {
             let mut pause = FIRST_LOOK_IN;
@@ -386,10 +388,15 @@ impl UpdatesService {
         Ok(())
     }
 
+    /// Where a newer version waits for its turn.
+    fn folder(&self) -> PathBuf {
+        self.0.parts.env.roots.data.join("updates")
+    }
+
     /// The package on the disk, checked and ready to take the place of this program.
     async fn bring(&self, found: &Found) -> Result<AfterQuit, UpdateProblem> {
         let Found { release, package } = found;
-        let folder = self.0.parts.env.roots.data.join("updates");
+        let folder = self.folder();
         let bytes = self.load(&package.url, LARGEST_PACKAGE).await?;
         if bytes.len() as u64 != package.size || !is_hash(&package.sha256, &bytes) {
             return Err(UpdateProblem::Damaged);

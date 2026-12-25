@@ -270,6 +270,8 @@ async fn a_newer_version_comes_when_the_browsers_are_closed() {
 async fn a_portable_copy_gets_its_files() {
     let author = Author::new().await;
     let core = core_with_updates(author.source(), "portable.flag").await;
+    // What the present one has come from is not needed any more.
+    assert!(!core.dir.path().join("updates").exists());
     let package = archive("HiddenPool/hiddenpool.exe", "new program");
     author.publish("99.0.0", &package, &author.keys);
     ask(&core, "update_check", json!({})).await;

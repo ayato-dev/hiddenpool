@@ -13,6 +13,8 @@ use crate::{COMMON_CORES, devices, fits};
 
 /// What Chromium tells of the memory, in gigabytes. More is told as the last one.
 const MEMORY: [u16; 5] = [2, 4, 8, 16, 32];
+/// Where the system does not say.
+const USUAL_MEMORY: u16 = 16;
 /// On a phone never more than this.
 const MEMORY_OF_PHONES: [u16; 3] = [2, 4, 8];
 /// The languages browsers are used in most, by what a site sees.
@@ -26,17 +28,23 @@ const LANGUAGES: [&str; 62] = [
     "zh-CN", "zh-TW",
 ];
 
-/// What may be told of a computer with `real` gigabytes. Chromium itself tells the nearest power
-/// of two, so 8 is the truth on a laptop whose graphics card keeps one of them. But a browser
-/// that shows this computer refuses to name a byte more than the system sees, and Windows sees a
-/// little less than 16 GB of 16.
-pub(crate) fn fitting_memory(kind: DeviceKind, real: u16) -> impl Iterator<Item = u16> {
-    let fits = move |memory: &u16| match kind {
-        DeviceKind::This => *memory < real,
-        // The smaller one from the middle between two of them.
-        _ => u32::from(*memory) * 3 < u32::from(real) * 4,
-    };
-    MEMORY.into_iter().filter(fits)
+/// What may be told of the memory of this computer. Chromium itself tells the nearest power of two,
+/// so 8 is the truth on a laptop whose graphics card keeps one of them. But a browser that shows
+/// this computer refuses to name a byte more than the system sees, and Windows sees a little less
+/// than 16 GB of 16. Another device always has something to tell.
+pub(crate) fn fitting_memory(kind: DeviceKind, computer: &Computer) -> Vec<u16> {
+    if kind == DeviceKind::This {
+        let real = computer.memory_gb.unwrap_or_default();
+        return MEMORY.into_iter().filter(|size| *size < real).collect();
+    }
+    let real = u32::from(computer.memory_gb.unwrap_or(USUAL_MEMORY));
+    // The smaller one from the middle between two of them.
+    let fits = |size: &u16| u32::from(*size) * 3 < real * 4;
+    let mut fitting: Vec<u16> = MEMORY.into_iter().filter(fits).collect();
+    if fitting.is_empty() {
+        fitting.push(MEMORY[0]);
+    }
+    fitting
 }
 
 /// The Mac or the phone it is: their parts are not sold apart.
@@ -83,7 +91,7 @@ pub(crate) fn limits(identity: &Identity, computer: &Computer) -> Limits {
         Machine::AliasMode { .. } => match kind {
             DeviceKind::Iphone => Vec::new(),
             DeviceKind::Android => MEMORY_OF_PHONES.to_vec(),
-            _ => fitting_memory(kind, computer.memory_gb.unwrap_or_default()).collect(),
+            _ => fitting_memory(kind, computer),
         },
     };
     Limits {
@@ -135,7 +143,7 @@ impl Offer {
         let kind = device.kind;
         let own = fits::card_of(&device.gpu, kind);
         let is_in_laptops = own.map(|card| card.is_in_laptops);
-        let carried = fits::cards(kind).filter(|(card, _)| card.cores.0 <= computer.cores);
+        let carried = fits::cards(kind).filter(|(card, _)| card.fits(computer.cores));
         let mut carried: Vec<_> = carried.collect();
         // Of the cards with one name only the first is shown: its own, then one for such a computer.
         carried.sort_by_key(|(card, gpu)| {

@@ -51,7 +51,8 @@ pub(crate) fn cores_of(identity: &Identity) -> Option<u16> {
     }
 }
 
-/// A device without a profile, put together step by step. The same steps give the same device.
+/// A device without a profile, put together step by step. The same steps give the same device. What
+/// there is `so_far` may come from a stronger computer; this one goes on from what it can show of it.
 pub fn built(
     engine: &EngineId,
     so_far: &DeviceParts,
@@ -64,7 +65,7 @@ pub fn built(
     }
     let nobody = IdentitySeed::from_bytes([0; 16]);
     let blank = crate::generate(engine, kind, computer, nobody, 0);
-    let begun = edited(&blank, &so_far.clone().into(), computer)?;
+    let begun = crate::taken_over(so_far, &blank, computer);
     edited(&begun, &change.clone().into(), computer)
 }
 
@@ -320,9 +321,9 @@ pub fn outgrown(identity: &Identity, computer: &Computer) -> Vec<ComputerChange>
         },
         Some(real),
     ) = (&identity.machine, computer.memory_gb)
-        && fitting_memory(identity.kind(), real)
+        && fitting_memory(identity.kind(), computer)
             .last()
-            .is_none_or(|most| *own > most)
+            .is_none_or(|most| own > most)
     {
         changes.push(ComputerChange::Memory { own: *own, real });
     }
@@ -367,9 +368,9 @@ pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
                     Machine::AliasMode { cores, .. } => *cores = Some(fitting),
                 }
             }
-            ComputerChange::Memory { real, .. } => {
+            ComputerChange::Memory { .. } => {
                 if let Machine::AliasMode { memory, .. } = &mut new.machine {
-                    *memory = fitting_memory(identity.kind(), real).last();
+                    *memory = fitting_memory(identity.kind(), computer).last().copied();
                 }
             }
             ComputerChange::Screen { real, .. } => {

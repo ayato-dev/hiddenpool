@@ -4,6 +4,7 @@
 
 use hp_domain::identity::{DeviceKind, Gpu, ScreenSize};
 
+use crate::COMMON_CORES;
 use crate::catalogue::{CARDS, Card, NVIDIA, PANELS, Panel, Shown};
 
 /// `NVIDIA GeForce RTX 3060` in the words of Chrome on a computer of the `kind`. `None`: it has no
@@ -50,8 +51,19 @@ pub fn card_of(gpu: &Gpu, kind: DeviceKind) -> Option<&'static Card> {
 
 impl Card {
     pub fn goes_with(&self, cores: u16) -> bool {
-        (self.cores.0..=self.cores.1).contains(&cores)
+        (self.cores.0..=self.cores.1).contains(&common(cores))
     }
+
+    /// Whether some processor it goes with is no faster than one with so many `cores`.
+    pub fn fits(&self, cores: u16) -> bool {
+        self.cores.0 <= common(cores)
+    }
+}
+
+/// The processor to look for company with. A rented server often has fewer cores than any computer
+/// that is sold; it is taken for the weakest of those, else nothing would go with it.
+pub fn common(cores: u16) -> u16 {
+    cores.max(COMMON_CORES[0])
 }
 
 /// Nobody sells a processor like that with less, in gigabytes.

@@ -541,7 +541,26 @@ fn a_device_put_together_step_by_step_agrees_with_itself() {
         ..mac()
     };
     let kinds = [DeviceKind::Windows, DeviceKind::Linux, DeviceKind::Mac];
-    for computer in [computer(), large(computer()), small] {
+    // A rented server: few cores, and a monitor nobody has.
+    let server = |own: Computer, cores, memory, width, height| Computer {
+        cores,
+        memory_gb: Some(memory),
+        monitor: Some(Monitor {
+            width,
+            height,
+            scale_percent: 100,
+        }),
+        ..own
+    };
+    let computers = [
+        computer(),
+        large(computer()),
+        small,
+        server(computer(), 4, 16, 1024, 768),
+        server(mac(), 3, 7, 1920, 1080),
+        server(computer(), 2, 1, 800, 600),
+    ];
+    for computer in computers {
         for (kind, number) in kinds
             .iter()
             .flat_map(|kind| (0..12).map(move |n| (*kind, n)))
@@ -641,6 +660,62 @@ fn one_part_moves_the_others() {
     );
 }
 
+/// A person goes on from what was drawn for them, and the presets keep it: it may never be refused.
+#[test]
+fn a_drawn_device_is_accepted_back_on_any_computer() {
+    let monitors = [
+        None,
+        Some((800, 600, 100)),
+        Some((1024, 768, 100)),
+        Some((1366, 768, 125)),
+        Some((1920, 1080, 100)),
+        Some((2560, 1600, 200)),
+    ];
+    let monitors = monitors.map(|monitor| {
+        monitor.map(|(width, height, scale_percent)| Monitor {
+            width,
+            height,
+            scale_percent,
+        })
+    });
+    for own in [computer(), mac()] {
+        for cores in [1, 3, 4, 7, 16] {
+            for memory_gb in [None, Some(1), Some(7), Some(32)] {
+                for monitor in monitors {
+                    let computer = Computer {
+                        cores,
+                        memory_gb,
+                        monitor,
+                        ..own.clone()
+                    };
+                    goes_on_from_what_was_drawn(&computer);
+                }
+            }
+        }
+    }
+}
+
+fn goes_on_from_what_was_drawn(computer: &Computer) {
+    let nothing = DeviceParts::default();
+    for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+        for kind in DeviceKind::ALL {
+            if !kind.fits(&engine) {
+                continue;
+            }
+            for number in 0..4 {
+                let drawn = generate(&engine, kind, computer, seed(number), 0);
+                // Neither as a step of its own nor as what there is so far.
+                let checked = edited(&drawn, &drawn.parts().into(), computer);
+                let checked = checked.map(|identity| identity.parts());
+                assert_eq!(checked, Ok(drawn.parts()), "{computer:?}");
+                let built = built(&engine, &drawn.parts(), &nothing, computer);
+                let built = built.map(|identity| identity.parts());
+                assert_eq!(built, Ok(drawn.parts()), "{computer:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_device_is_taken_over_whole() {
     for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
@@ -672,6 +747,10 @@ fn a_device_is_taken_over_whole() {
     let copy = taken_over(&source.parts(), &this, &small);
     assert_eq!((cores_of(&copy), memory_of(&copy)), (Some(8), Some(8)));
     assert_eq!(copy.kind(), DeviceKind::Windows);
+    // And a person goes on from there.
+    let nothing = DeviceParts::default();
+    let further = built(&EngineId::ALIASMODE, &source.parts(), &nothing, &small).unwrap();
+    assert_eq!(further.parts(), copy.parts());
 }
 
 #[test]

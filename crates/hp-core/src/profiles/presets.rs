@@ -37,8 +37,11 @@ impl ProfilesService {
             (Some(id), _) => self.device_of(id, parts).await?,
             (None, Some(engine)) => {
                 let computer = self.read_computer().await?;
-                let nothing = DeviceParts::default();
-                let device = hp_fingerprint::built(&engine, &parts, &nothing, &computer)?;
+                let blank = DeviceParts {
+                    device: parts.device,
+                    ..DeviceParts::default()
+                };
+                let device = hp_fingerprint::built(&engine, &blank, &parts, &computer)?;
                 (engine, device.parts())
             }
             (None, None) => {

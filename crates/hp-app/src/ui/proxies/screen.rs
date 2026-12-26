@@ -249,7 +249,7 @@ impl ProxiesScreen {
     }
 
     fn show_details(&mut self, id: RouteId, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = entries::proxies(&cx.entity(), vec![id]);
+        let menu = entries::proxies(&cx.entity(), move |_| vec![id]);
         let close = closer(cx);
         let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
         self.opened = Some(Opened::Details(details));
@@ -714,12 +714,14 @@ impl ProxiesScreen {
             )
         };
         // The menu is about the chosen rows if this one is among them.
-        let ids = if state.checked {
-            self.selection.targets(&self.rows)
-        } else {
-            vec![id]
-        };
-        let menu = entries::proxies(&this, ids);
+        let (screen, is_chosen) = (this.clone(), state.checked);
+        let menu = entries::proxies(&this, move |cx| {
+            if is_chosen {
+                screen.read(cx).targets()
+            } else {
+                vec![id]
+            }
+        });
         context_menu(SharedString::from(format!("menu-{id}")), row, menu).into_any_element()
     }
 
@@ -762,12 +764,13 @@ impl ProxiesScreen {
             return None;
         }
         let this = cx.entity();
-        let ids = self.selection.targets(&self.rows);
+        let chosen = self.rows.iter().filter(|id| self.selection.contains(**id));
+        let count = chosen.count();
         let work = |id: &'static str, label: &str, icon: Icon, work: Work| {
-            let (this, ids) = (this.clone(), ids.clone());
+            let this = this.clone();
             let label = i18n::text(label, cx);
             let press = move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.run(work, ids.clone(), window, cx));
+                this.update(cx, |this, cx| this.run_on_targets(work, window, cx));
             };
             Action::new(id, label, ActionLook::Quiet, press)
                 .icon(icon)
@@ -775,7 +778,8 @@ impl ProxiesScreen {
         };
         let more = i18n::text("profiles.more", cx);
         let words = div().text_role(TextRole::BodyStrong).child(more.clone());
-        let entries = entries::proxies(&this, ids.clone());
+        let screen = this.clone();
+        let entries = entries::proxies(&this, move |cx| screen.read(cx).targets());
         let more = MenuButton::new("chosen-proxies-more", more, words, entries)
             .size(px(136.), metrics::CONTROL);
         let buttons = [
@@ -784,7 +788,7 @@ impl ProxiesScreen {
             work("chosen-delete", "proxies.delete", Icon::Bin, Work::Delete),
         ];
         let clear = move |_: &mut Window, cx: &mut App| this.update(cx, Self::choose_none);
-        Some(chosen_bar(ids.len(), buttons, clear, window, cx))
+        Some(chosen_bar(count, buttons, clear, window, cx))
     }
 }
 

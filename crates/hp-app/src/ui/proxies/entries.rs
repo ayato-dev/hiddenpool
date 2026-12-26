@@ -124,10 +124,15 @@ pub fn bridges(
     })
 }
 
-/// What can be done with these proxies. One proxy gets a few entries more.
-pub fn proxies(screen: &Entity<ProxiesScreen>, ids: Vec<RouteId>) -> Entries {
+/// What can be done with these proxies. One proxy gets a few entries more. `ids` is asked only
+/// while the menu is open: a list has one for every row.
+pub fn proxies(
+    screen: &Entity<ProxiesScreen>,
+    ids: impl Fn(&App) -> Vec<RouteId> + 'static,
+) -> Entries {
     let screen = screen.clone();
     Rc::new(move |cx| {
+        let ids = ids(cx);
         let store = Ui::global(cx).proxies.read(cx);
         let work = |label: &str, icon: Icon, work: Work| {
             let (screen, ids) = (screen.clone(), ids.clone());

@@ -248,12 +248,14 @@ impl ProfilesScreen {
             })
         };
         // The menu is about the chosen rows if this one is among them.
-        let ids = if state.checked {
-            self.selection.targets(&self.ids())
-        } else {
-            vec![id]
-        };
-        let menu = entries::profiles(&cx.entity(), ids);
+        let (screen, is_chosen) = (cx.entity(), state.checked);
+        let menu = entries::profiles(&cx.entity(), move |cx| {
+            if is_chosen {
+                screen.read(cx).targets()
+            } else {
+                vec![id]
+            }
+        });
         context_menu(SharedString::from(format!("menu-{id}")), row, menu).into_any_element()
     }
 
@@ -298,16 +300,15 @@ impl ProfilesScreen {
             return None;
         }
         let this = cx.entity();
-        let ids = self.selection.targets(&self.ids());
         let lists = self.lists(cx);
-        let all_open = ids
-            .iter()
-            .all(|id| lists.session(*id).is_some_and(SessionState::is_active));
+        let is_open = |id| lists.session(id).is_some_and(SessionState::is_active);
+        let chosen = || self.rows.ids().filter(|id| self.selection.contains(*id));
+        let (count, all_open) = (chosen().count(), chosen().all(is_open));
         let work = |id: &'static str, label: &str, icon: Icon, work: Work| {
-            let (this, ids) = (this.clone(), ids.clone());
+            let this = this.clone();
             let run = move |window: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| {
-                    this.run(work.clone(), ids.clone(), window, cx);
+                    this.run_on_targets(work.clone(), window, cx);
                 });
             };
             Action::new(id, i18n::text(label, cx), ActionLook::Quiet, run).icon(icon)
@@ -331,7 +332,8 @@ impl ProfilesScreen {
             };
             let more = i18n::text("profiles.more", cx);
             let words = div().text_role(TextRole::BodyStrong).child(more.clone());
-            let entries = entries::profiles(&this, ids.clone());
+            let screen = this.clone();
+            let entries = entries::profiles(&this, move |cx| screen.read(cx).targets());
             // On a narrow page it is among the changes.
             let proxy = (window.viewport_size().width >= px(1060.)).then(|| {
                 work("chosen-proxy", "proxies.one", Icon::Globe, Work::GiveProxy).into_any_element()
@@ -346,6 +348,6 @@ impl ProfilesScreen {
             std::iter::once(press).chain(proxy).chain(rest).collect()
         };
         let clear = move |_: &mut Window, cx: &mut App| this.update(cx, Self::choose_none);
-        Some(chosen_bar(ids.len(), buttons, clear, window, cx))
+        Some(chosen_bar(count, buttons, clear, window, cx))
     }
 }

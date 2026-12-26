@@ -11,10 +11,14 @@ use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileCreate, ProfilePatc
 use hp_domain::identity::{
     Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, WebRtc,
 };
-use hp_domain::profile::{GroupName, LabelColor, ProfileCard, ProfileName, StageName, Tag};
+use hp_domain::profile::{
+    GroupName, LabelColor, ProfileCard, ProfileName, RouteName, StageName, Tag,
+};
+use hp_domain::route::{Line, Password, Protocol, parse_line};
+use hp_domain::subscription::Usage;
 use hp_domain::{ProfileId, SystemClock};
 use hp_platform::test_support::MemoryKeychain;
-use hp_store::{Store, StoreError, Unlocked, Vault, Written};
+use hp_store::{Fetched, Store, StoreError, Unlocked, Vault, Written};
 use serde_json::json;
 
 const WRITTEN: Written = Written {
@@ -234,6 +238,41 @@ async fn an_unlocked_profile_goes_on_when_its_stage_is_deleted() {
     profiles.update(patch(id, change)).await.unwrap();
     assert_eq!(stages.delete(old, Some(next)).await.unwrap(), 1);
     assert_eq!(profiles.get(id).await.unwrap().stage_id, Some(next));
+}
+
+/// Neither does it tell the proxy.
+#[tokio::test]
+async fn a_server_an_unlocked_profile_goes_through_outlives_its_subscription() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let vault = Vault::new(store.clone(), Arc::new(MemoryKeychain::default()), "0123");
+    let servers = ["http://1.1.1.1:80#Used", "http://2.2.2.2:80#Free"].into_iter();
+    let servers = servers.filter_map(|line| match parse_line(line, &Protocol::Unknown) {
+        Line::Proxy(listed) => Some(listed.into()),
+        _ => None,
+    });
+    let fetched = Fetched {
+        refresh_hours: 6,
+        usage: Usage::default(),
+        servers: servers.collect(),
+    };
+    let (name, host) = (RouteName::new("Provider").unwrap(), "sub.example".into());
+    let address = Password::new("https://sub.example/a".into());
+    let (subscriptions, key) = (store.subscriptions(), vault.key().await.unwrap());
+    let provider = subscriptions.add(name, host, address, fetched, key).await;
+    let cards = store.routes().list().await.unwrap();
+    let used = cards.iter().find(|card| card.name.as_str() == "Used");
+    let used = used.unwrap().id;
+
+    let id = create(&store).await.id;
+    seal(&store, id).await;
+    let change = patch(id, json!({ "route_id": used }));
+    store.profiles().update(change).await.unwrap();
+    subscriptions.delete(provider.unwrap().id).await.unwrap();
+    let left = store.routes().list().await.unwrap();
+    let mut left: Vec<_> = left.iter().map(|card| card.name.as_str()).collect();
+    left.sort_unstable();
+    assert_eq!(left, ["Direct", "Used"]);
 }
 
 #[tokio::test]

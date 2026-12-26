@@ -1,12 +1,12 @@
 //! Subscriptions and the routes that came with them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use hp_domain::profile::RouteName;
 use hp_domain::route::{Listed, Password};
 use hp_domain::subscription::{FetchProblem, SubscriptionCard, Usage};
-use hp_domain::{Secret, SubscriptionId};
+use hp_domain::{RouteId, Secret, SubscriptionId};
 use rusqlite::{Connection, Row};
 
 use super::routes::{self, NewRoute};
@@ -162,15 +162,17 @@ impl SubscriptionsRepo {
 
     /// Removes the servers nobody uses together with it. The others belong to the person now.
     pub async fn delete(&self, id: SubscriptionId) -> Result<(), StoreError> {
+        let keys = self.store.keys().clone();
         self.store
             .write_bulk(move |conn| {
                 get(conn, id)?;
                 let id = id.to_string();
+                let used = routes::users(conn, &keys)?.into_iter();
+                let used: HashSet<RouteId> = used.map(|(route, _)| route).collect();
                 conn.execute(
                     "DELETE FROM route WHERE subscription_id = ?1 \
-                     AND NOT EXISTS (SELECT 1 FROM profile WHERE route_id = route.id) \
-                     AND NOT EXISTS (SELECT 1 FROM route_hop WHERE hop_id = route.id)",
-                    [&id],
+                     AND id NOT IN (SELECT value FROM json_each(?2))",
+                    (&id, serde_json::to_string(&used)?),
                 )?;
                 conn.execute(
                     "UPDATE route SET is_gone = 0 WHERE subscription_id = ?1",

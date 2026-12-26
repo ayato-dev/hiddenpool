@@ -74,8 +74,6 @@ pub enum CoreError {
     EnginePinned,
     #[error(transparent)]
     Proxy(#[from] ProxyProblem),
-    #[error("the program itself goes online through this proxy")]
-    ProgramGoesThrough,
     /// A value of a request is outside its limits; `reason` is for the caller's own words.
     #[error("{field}: {reason}")]
     Invalid {
@@ -109,7 +107,6 @@ impl HasErrorCode for CoreError {
             }
             Self::SettingsFile { .. } => ErrorCode::StorageError,
             Self::ProfileRunning => ErrorCode::ProfileRunning,
-            Self::ProgramGoesThrough => ErrorCode::RouteInUse,
             Self::EnginePinned | Self::Packages(PackagesError::InUse { .. }) => {
                 ErrorCode::EngineInUse
             }
@@ -125,7 +122,6 @@ impl HasErrorCode for CoreError {
         match self {
             Self::Store(e) => e.reason(),
             Self::Invalid { reason, .. } => Some(reason),
-            Self::ProgramGoesThrough => Some("program_goes_through"),
             Self::Tunnel(TunnelProblem::Key) | Self::Server(ServerProblem::Key) => Some("vpn_key"),
             Self::Tunnel(_) | Self::Server(_) => Some("vpn_settings"),
             Self::Fingerprint(problem) => Some(match problem {

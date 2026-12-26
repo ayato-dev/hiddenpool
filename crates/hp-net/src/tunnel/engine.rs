@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use boringtun::noise::{Tunn, TunnResult};
 use boringtun::x25519::{PublicKey, StaticSecret};
+use futures::StreamExt as _;
+use futures::future::BoxFuture;
+use futures::stream::FuturesUnordered;
 use hp_domain::host::Host;
 use hp_domain::route::tunnel::{Net, Tunnel, TunnelKeys};
 use socket2::SockRef;
@@ -16,8 +19,8 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use super::mask::Wardrobe;
 use super::stack::Stack;
-use crate::Dialer;
 use crate::dial::{self, Miss};
+use crate::{Dialer, Target};
 
 /// The clock of `WireGuard`.
 const TICK: Duration = Duration::from_millis(250);
@@ -35,11 +38,20 @@ const AFTER_ERROR: Duration = Duration::from_millis(10);
 /// One server.
 struct Line {
     core: Tunn,
-    host: Host,
+    /// As it was written down.
+    server: Target,
+    /// Where it is now.
     address: SocketAddr,
     looked_up: Instant,
     allowed: Vec<Net>,
     wardrobe: Option<Wardrobe>,
+}
+
+impl Line {
+    fn has_shaken_hands(&self) -> bool {
+        let last = self.core.time_since_last_handshake();
+        last.is_some_and(|last| last < DEAD_AFTER)
+    }
 }
 
 pub struct Engine {
@@ -51,6 +63,8 @@ pub struct Engine {
     six: Option<UdpSocket>,
     /// Whether some server has answered lately.
     is_alive: watch::Sender<bool>,
+    /// Servers that are being looked up again. The others go on meanwhile.
+    searches: FuturesUnordered<BoxFuture<'static, (usize, Result<SocketAddr, Miss>)>>,
     buffer: Vec<u8>,
 }
 
@@ -66,24 +80,28 @@ impl Engine {
         let own = PublicKey::from(&private).to_bytes();
         let mut lines = Vec::new();
         for (ix, peer) in (0..).zip(&tunnel.peers) {
-            let address = look_up(&*dialer, &peer.host, peer.port.get()).await?;
+            let server = Target {
+                host: peer.host.clone(),
+                port: peer.port.get(),
+            };
+            let address = dial::server(&*dialer, &server).await?;
             let shared = keys.shared.get(lines.len()).and_then(Option::as_ref);
-            let server = peer.public_key.0;
+            let public = peer.public_key.0;
             let mask = tunnel.mask.clone();
             lines.push(Line {
                 core: Tunn::new(
                     private.clone(),
-                    PublicKey::from(server),
+                    PublicKey::from(public),
                     shared.map(|key| *key.expose()),
                     (peer.keepalive > 0).then_some(peer.keepalive),
                     ix,
                     None,
                 ),
-                host: peer.host.clone(),
+                server,
                 address,
                 looked_up: Instant::now(),
                 allowed: peer.allowed.clone(),
-                wardrobe: mask.map(|mask| Wardrobe::new(mask, &server, &own)),
+                wardrobe: mask.map(|mask| Wardrobe::new(mask, &public, &own)),
             });
         }
         let mut engine = Self {
@@ -92,6 +110,7 @@ impl Engine {
             six: None,
             lines,
             is_alive,
+            searches: FuturesUnordered::new(),
             buffer: vec![0; LARGEST],
             dialer,
         };
@@ -133,6 +152,7 @@ impl Engine {
                 received = receive(self.six.as_ref(), &mut six) => {
                     self.take(received, &mut six, false).await;
                 }
+                Some((ix, found)) = self.searches.next() => self.meet_again(ix, found).await,
                 () = stack.stirred() => {}
                 () = sleep_until(again) => {}
             }
@@ -238,10 +258,7 @@ impl Engine {
     }
 
     fn has_shaken_hands(&self) -> bool {
-        self.lines.iter().any(|line| {
-            let last = line.core.time_since_last_handshake();
-            last.is_some_and(|last| last < DEAD_AFTER)
-        })
+        self.lines.iter().any(Line::has_shaken_hands)
     }
 
     async fn greet(&mut self, ix: usize) {
@@ -266,26 +283,29 @@ impl Engine {
         let is_alive = self.has_shaken_hands();
         self.is_alive
             .send_if_modified(|known| std::mem::replace(known, is_alive) != is_alive);
-        if !is_alive {
-            self.look_again().await;
-        }
+        self.look_again();
     }
 
-    /// The server may have moved.
-    async fn look_again(&mut self) {
-        for ix in 0..self.lines.len() {
-            let line = &mut self.lines[ix];
-            if line.looked_up.elapsed() < LOOK_AGAIN || matches!(line.host, Host::Ip(_)) {
+    /// A server that is silent may have moved.
+    fn look_again(&mut self) {
+        for (ix, line) in self.lines.iter_mut().enumerate() {
+            let is_known = line.has_shaken_hands() || matches!(line.server.host, Host::Ip(_));
+            if is_known || line.looked_up.elapsed() < LOOK_AGAIN {
                 continue;
             }
             line.looked_up = Instant::now();
-            let port = line.address.port();
-            if let Ok(address) = look_up(&*self.dialer, &line.host, port).await {
-                line.address = address;
-            }
-            let _ = self.open_sockets().await;
-            self.greet(ix).await;
+            let (dialer, server) = (Arc::clone(&self.dialer), line.server.clone());
+            let search = async move { (ix, dial::server(&*dialer, &server).await) };
+            self.searches.push(Box::pin(search));
         }
+    }
+
+    async fn meet_again(&mut self, ix: usize, found: Result<SocketAddr, Miss>) {
+        if let Ok(address) = found {
+            self.lines[ix].address = address;
+        }
+        let _ = self.open_sockets().await;
+        self.greet(ix).await;
     }
 
     /// Seals a packet of the stack and sends it to the server that leads there. A packet for
@@ -352,10 +372,4 @@ async fn receive(socket: Option<&UdpSocket>, buffer: &mut [u8]) -> io::Result<(u
         Some(socket) => socket.recv_from(buffer).await,
         None => std::future::pending().await,
     }
-}
-
-async fn look_up(dialer: &dyn Dialer, host: &Host, port: u16) -> Result<SocketAddr, Miss> {
-    let found = dial::addresses(dialer, host, |_| true).await?;
-    let first = found.first().ok_or(Miss::NotFound)?;
-    Ok(SocketAddr::new(*first, port))
 }

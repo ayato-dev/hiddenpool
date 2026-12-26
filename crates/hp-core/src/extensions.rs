@@ -543,23 +543,14 @@ impl ExtensionsService {
             name: new.name,
             extensions: new.extension_ids,
         };
-        self.inner.store.extensions().put_set(set.clone()).await?;
+        let sets = self.inner.store.extensions();
+        sets.create_set(set.clone()).await?;
         self.tell();
         Ok(set)
     }
 
     pub async fn update_set(&self, change: ExtensionSetUpdate) -> Result<ExtensionSet, CoreError> {
-        let ExtensionSetUpdate {
-            set_id,
-            name,
-            extension_ids,
-        } = change;
-        let sets = self.inner.store.extensions().sets().await?;
-        let set = sets.into_iter().find(|set| set.id == set_id);
-        let mut set = set.ok_or(hp_store::StoreError::ExtensionSetNotFound(set_id))?;
-        set.name = name.unwrap_or(set.name);
-        set.extensions = extension_ids.unwrap_or(set.extensions);
-        self.inner.store.extensions().put_set(set.clone()).await?;
+        let set = self.inner.store.extensions().update_set(change).await?;
         self.tell();
         Ok(set)
     }

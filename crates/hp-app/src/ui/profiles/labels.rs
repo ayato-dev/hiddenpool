@@ -5,12 +5,12 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Task, Window, div, px,
 };
 use hp_domain::command::profiles::{
     GroupCreate, GroupDelete, GroupUpdate, StageCreate, StageDelete, StageUpdate,
 };
-use hp_domain::error::CommandError;
+use hp_domain::command::{Command, Request};
 use hp_domain::profile::{GroupName, LabelColor, StageName};
 use hp_domain::text::TextProblem;
 use hp_domain::{GroupId, StageId};
@@ -64,6 +64,8 @@ struct Labels {
     rows: Vec<Row>,
     /// The name of the next one.
     new: Entity<InputState>,
+    /// The core is adding it; a second press must not add another.
+    is_adding: bool,
     problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -128,6 +130,7 @@ impl Labels {
             cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.fill(window, cx);
             }),
+            cx.on_release(Self::save_the_rest),
             cx.subscribe_in(&new, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.add(window, cx);
@@ -139,6 +142,7 @@ impl Labels {
             store,
             rows: Vec::new(),
             new,
+            is_adding: false,
             problem: None,
             _subscriptions: subscriptions,
         };
@@ -207,39 +211,64 @@ impl Labels {
         self.edit(id, &edit, cx);
     }
 
+    /// The dialog goes away together with the field the person was typing in, and not always tells
+    /// the field that it has been left.
+    fn save_the_rest(&mut self, cx: &mut App) {
+        for row in &self.rows {
+            let name = row.name.read(cx).value();
+            if name.trim() == row.saved_name {
+                continue;
+            }
+            match row.id {
+                Id::Group(id) => {
+                    if let Ok(name) = GroupName::new(&name) {
+                        send(group_update(id, Some(name)), cx, |_, _, _| {});
+                    }
+                }
+                Id::Stage(id) => {
+                    if let Ok(name) = StageName::new(&name) {
+                        send(stage_update(id, Some(name)), cx, |_, _, _| {});
+                    }
+                }
+            }
+        }
+    }
+
     fn edit(&mut self, id: Id, edit: &Edit<'_>, cx: &mut Context<Self>) {
         let Edit { name, color, order } = *edit;
-        let refused = |problem: TextProblem| explain_text(problem, "form.name_empty", cx);
-        match id {
-            Id::Group(group_id) => match name.map(GroupName::new).transpose() {
-                Ok(name) => self.call(
-                    GroupUpdate {
-                        group_id,
-                        name,
-                        color,
-                        order,
-                    },
-                    cx,
-                ),
-                Err(problem) => self.problem = Some(refused(problem)),
-            },
-            Id::Stage(stage_id) => match name.map(StageName::new).transpose() {
-                Ok(name) => self.call(
-                    StageUpdate {
-                        stage_id,
-                        name,
-                        color,
-                        order,
-                    },
-                    cx,
-                ),
-                Err(problem) => self.problem = Some(refused(problem)),
-            },
+        let sent = match id {
+            Id::Group(id) => name.map(GroupName::new).transpose().map(|name| {
+                let request = GroupUpdate {
+                    color,
+                    order,
+                    ..group_update(id, name)
+                };
+                self.call(request, cx)
+            }),
+            Id::Stage(id) => name.map(StageName::new).transpose().map(|name| {
+                let request = StageUpdate {
+                    color,
+                    order,
+                    ..stage_update(id, name)
+                };
+                self.call(request, cx)
+            }),
+        };
+        match sent {
+            Ok(answer) => answer.detach(),
+            Err(problem) => self.refuse(problem, cx),
         }
+    }
+
+    fn refuse(&mut self, problem: TextProblem, cx: &mut Context<Self>) {
+        self.problem = Some(explain_text(problem, "form.name_empty", cx));
         cx.notify();
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_adding {
+            return;
+        }
         let name = self.new.read(cx).value();
         if name.trim().is_empty() {
             self.new.update(cx, |field, cx| field.focus(window, cx));
@@ -250,43 +279,50 @@ impl Labels {
             .into_iter()
             .find(|color| self.rows.iter().all(|row| row.color != *color))
             .unwrap_or_default();
-        let refused = |problem: TextProblem| explain_text(problem, "form.name_empty", cx);
-        match self.list {
-            List::Groups => match GroupName::new(&name) {
-                Ok(name) => self.call(GroupCreate { name, color }, cx),
-                Err(problem) => {
-                    self.problem = Some(refused(problem));
-                    return cx.notify();
+        let sent = match self.list {
+            List::Groups => {
+                GroupName::new(&name).map(|name| self.call(GroupCreate { name, color }, cx))
+            }
+            List::Stages => {
+                StageName::new(&name).map(|name| self.call(StageCreate { name, color }, cx))
+            }
+        };
+        let answer = match sent {
+            Ok(answer) => answer,
+            Err(problem) => return self.refuse(problem, cx),
+        };
+        self.is_adding = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let is_added = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.is_adding = false;
+                if is_added {
+                    this.new
+                        .update(cx, |field, cx| field.set_value("", window, cx));
                 }
-            },
-            List::Stages => match StageName::new(&name) {
-                Ok(name) => self.call(StageCreate { name, color }, cx),
-                Err(problem) => {
-                    self.problem = Some(refused(problem));
-                    return cx.notify();
-                }
-            },
-        }
-        self.new
-            .update(cx, |field, cx| field.set_value("", window, cx));
+            });
+        })
+        .detach();
     }
 
-    /// Sends a change; a refusal is shown under the list.
-    fn call<R>(&mut self, request: R, cx: &mut Context<Self>)
+    /// Sends a change; a refusal is shown under the list. Ends with whether the core has agreed.
+    fn call<R>(&mut self, request: R, cx: &mut Context<Self>) -> Task<bool>
     where
-        R: hp_domain::command::Request + Into<hp_domain::command::Command>,
+        R: Request + Into<Command>,
     {
         self.problem = None;
+        cx.notify();
         let answer = Ui::global(cx).core.call(request);
         cx.spawn(async move |this, cx| {
-            let refused: Option<CommandError> = answer.await.err();
+            let refused = answer.await.err();
+            let is_done = refused.is_none();
             // The dialog may be closed by now.
             let _ = this.update(cx, |this, cx| {
                 this.problem = refused.map(|error| window::explain(&error, cx));
                 cx.notify();
             });
+            is_done
         })
-        .detach();
     }
 
     fn row_element(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -348,6 +384,24 @@ impl Labels {
                 i18n::text("form.delete", cx),
                 move |window, cx| delete(id, &name, used, window, cx),
             ))
+    }
+}
+
+fn group_update(group_id: GroupId, name: Option<GroupName>) -> GroupUpdate {
+    GroupUpdate {
+        group_id,
+        name,
+        color: None,
+        order: None,
+    }
+}
+
+fn stage_update(stage_id: StageId, name: Option<StageName>) -> StageUpdate {
+    StageUpdate {
+        stage_id,
+        name,
+        color: None,
+        order: None,
     }
 }
 

@@ -219,6 +219,10 @@ fn a_copy_has_a_name_of_its_own(cx: &mut TestAppContext) {
     page.press("home");
     page.press("secondary-d");
     assert_eq!(page.names(), ["Shop", "Shop копия"]);
+    // Its name is ready to be written over.
+    page.write("Store");
+    page.press("enter");
+    assert_eq!(page.names(), ["Shop", "Store"]);
 }
 
 #[gpui_kit::test]
@@ -249,8 +253,35 @@ fn a_group_is_added_in_its_dialog_and_deleted_groups_leave_the_panel(cx: &mut Te
     page.press("enter");
     let groups = page.lists().groups;
     assert_eq!(groups.len(), 1, "the same name in another case");
+    // What was refused is still there to be corrected.
+    page.write(" 2");
+    page.press("enter");
+    let groups = page.lists().groups;
+    assert_eq!(groups[1].name.as_str(), "shop 2");
     page.press("escape");
     assert!(!page.has_dialog());
+}
+
+/// Without animations a dialog goes at once, and its fields do not hear that they were left.
+#[gpui_kit::test]
+fn a_renamed_group_is_saved_when_the_dialog_is_closed(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.window.update(|_, cx| cx.set_reduce_motion(true));
+    page.ask(GroupCreate {
+        name: GroupName::new("Shop").unwrap(),
+        color: LabelColor::Blue,
+    });
+    page.window
+        .update(|window, cx| labels::open(labels::List::Groups, window, cx));
+    page.settle();
+    // From the field for a new one by the button that deletes to the name of the only group.
+    page.press("shift-tab");
+    page.press("shift-tab");
+    page.press("secondary-a");
+    page.write("Store");
+    page.press("escape");
+    assert!(!page.has_dialog());
+    assert_eq!(page.lists().groups[0].name.as_str(), "Store");
 }
 
 /// The answer comes when the dialog it belongs to is on its way out and another one is open.

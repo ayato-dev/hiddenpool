@@ -101,15 +101,12 @@ impl Asks {
             _ => Answer::None,
         };
         match told {
-            // One word is for one call.
-            Answer::Yes | Answer::No => {
-                let mut all = self.all();
-                all.retain(|other| other.ask.id != pending.ask.id);
-                if told == Answer::Yes {
-                    Told::Yes
-                } else {
-                    Told::No
-                }
+            // One word is for one call: the same call beside this one may have had it.
+            Answer::Yes if self.take(pending.ask.id) => Told::Yes,
+            Answer::Yes => Told::NotYet,
+            Answer::No => {
+                self.take(pending.ask.id);
+                Told::No
             }
             Answer::None if pending.until <= Instant::now() => {
                 changed();
@@ -117,6 +114,13 @@ impl Asks {
             }
             Answer::None => Told::NotYet,
         }
+    }
+
+    /// Takes a question away together with its answer. `false`: it is gone already.
+    fn take(&self, id: AskId) -> bool {
+        let mut all = self.all();
+        let place = all.iter().position(|pending| pending.ask.id == id);
+        place.map(|place| all.remove(place)).is_some()
     }
 
     /// `None`: nobody waits for this any more.
@@ -187,6 +191,21 @@ mod tests {
         assert_eq!(again().await, Told::Yes);
         assert_eq!(again().await, Told::NotYet);
         assert_ne!(asks.open()[0].id, open[0].id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_word_is_for_one_of_two_calls() {
+        for (word, wanted) in [(true, [Told::Yes, Told::NotYet]), (false, [Told::No; 2])] {
+            let (asks, agent) = (Asks::default(), AgentId::new());
+            let call = || asks.ask(ask(agent), "a".to_owned(), &|| {});
+            let answers = async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                asks.answer(asks.open()[0].id, word)
+            };
+            let (first, second, _) = tokio::join!(call(), call(), answers);
+            assert_eq!([first, second], wanted);
+            assert_eq!(asks.open(), []);
+        }
     }
 
     #[tokio::test(start_paused = true)]

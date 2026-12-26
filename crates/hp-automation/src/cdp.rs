@@ -537,7 +537,7 @@ pub async fn follow(
             _ => {}
         }
     }
-    tabs.clear();
+    tabs.close();
 }
 
 /// A tab is shown to others when it can be worked with.

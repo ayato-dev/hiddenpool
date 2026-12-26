@@ -281,7 +281,7 @@ fn edit_place(
         geo.languages = languages(language, &new.seed);
     }
     if let Some(zone) = &edit.time_zone {
-        if !TIME_ZONES.contains(zone) {
+        if !is_time_zone(zone) {
             return Err(EditProblem::TimeZone);
         }
         geo.time_zone.clone_from(zone);
@@ -504,6 +504,15 @@ mod tests {
             }),
             EditProblem::TimeZone
         );
+        // Other programs and the browsers themselves go on using the names of old.
+        for zone in ["Asia/Calcutta", "Europe/Kiev"] {
+            let edit = IdentityEdit {
+                time_zone: Some(zone.to_owned()),
+                ..nothing()
+            };
+            let own = edited(&alias, &edit, &computer).unwrap();
+            assert_eq!(own.geo.unwrap().time_zone, zone);
+        }
     }
 
     #[test]

@@ -185,6 +185,30 @@ async fn app_quit_closes_store_and_fires_shutdown() {
     assert!(finished);
 }
 
+/// What is half done is taken back before the database closes.
+#[tokio::test]
+async fn app_quit_breaks_off_what_goes_on_and_waits_for_it() {
+    let core = test_core().await;
+    let (op, token) = core.registry().start("test", &Caller::Ui).await.unwrap();
+    let copy = json!({ "name": "daily/none.db" });
+    let refused = core.dispatch(ui_env("backup_restore", copy)).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::Busy);
+    let Reply::Started(quit) = core.dispatch(ui_env("app_quit", json!({}))).await.unwrap() else {
+        panic!("expected Started");
+    };
+    token.cancelled().await;
+    let late = core.wait(quit.op_id, Duration::from_millis(300)).await;
+    assert_eq!(late.unwrap_err().code, ErrorCode::Timeout);
+    core.dispatch(ui_env("group_create", json!({ "name": "Last" })))
+        .await
+        .unwrap();
+    core.registry()
+        .finish(op, OperationOutcome::Cancelled)
+        .await;
+    let ended = core.wait(quit.op_id, Duration::from_secs(5)).await;
+    assert!(matches!(ended, Ok(OperationOutcome::Succeeded(_))));
+}
+
 #[tokio::test]
 async fn second_app_quit_joins_the_running_one() {
     let core = test_core().await;

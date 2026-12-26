@@ -22,6 +22,8 @@ const MAX_ENTRIES: usize = 20_000;
 /// At most 10 progress events per second and operation.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const MAILBOX: usize = 1024;
+/// At the end of the program an operation has this long to take back what it has half done.
+const ENDS_IN: Duration = Duration::from_secs(30);
 
 /// Why `wait` returned without an outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +135,34 @@ impl OperationRegistry {
     /// Every operation still in the registry, oldest first.
     pub async fn list(&self) -> Vec<OperationInfo> {
         self.ask(Msg::List).await.unwrap_or_default()
+    }
+
+    async fn running(&self) -> Vec<OperationId> {
+        let mut all = self.list().await;
+        all.retain(|info| info.state == OperationState::Running);
+        all.into_iter().map(|info| info.op_id).collect()
+    }
+
+    /// Whether anything goes on.
+    pub async fn is_busy(&self) -> bool {
+        !self.running().await.is_empty()
+    }
+
+    /// Breaks off everything but `last`, the end of the program itself, and waits until it is
+    /// over.
+    pub(crate) async fn wind_up(&self, last: OperationId) {
+        let mut running = self.running().await;
+        running.retain(|op| *op != last);
+        for op in &running {
+            self.cancel(*op).await;
+        }
+        let deadline = Instant::now() + ENDS_IN;
+        for op in running {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if self.wait(op, left).await == Err(WaitError::Timeout) {
+                tracing::warn!(op_id = %op, "an operation does not end");
+            }
+        }
     }
 
     pub async fn wait(

@@ -13,6 +13,8 @@ use super::{BadHop, Ready, Route};
 use crate::dial::Dialer;
 use crate::{Stream, Target};
 
+/// For a connection through the proxies that are known already.
+const REACHED_IN: Duration = Duration::from_secs(20);
 /// For the whole talk after the connection is there.
 const TELLS: Duration = Duration::from_secs(5);
 /// Offers to come in with and without a password.
@@ -64,12 +66,17 @@ impl Route {
 
     /// Asks from behind the proxies that are known already.
     async fn kind_of(&self, server: &Target) -> Result<Option<Protocol>, HopProblem> {
-        let stream = self.beyond_the_proxies(server).await?;
-        if let Some([5, _]) = first_word(stream, &SOCKS5_HELLO).await {
+        let reach = async || {
+            let reached = timeout(REACHED_IN, self.beyond_the_proxies(server)).await;
+            reached.unwrap_or(Err(HopProblem {
+                hop: self.hops.len(),
+                problem: NetProblem::ServerSilent,
+            }))
+        };
+        if let Some([5, _]) = first_word(reach().await?, &SOCKS5_HELLO).await {
             return Ok(Some(Protocol::Socks5));
         }
-        let stream = self.beyond_the_proxies(server).await?;
-        let answer = first_word(stream, HTTP_HELLO).await;
+        let answer = first_word(reach().await?, HTTP_HELLO).await;
         Ok((answer == Some(*b"HTTP/1.")).then_some(Protocol::Http))
     }
 }

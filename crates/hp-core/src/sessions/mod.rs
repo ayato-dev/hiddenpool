@@ -31,7 +31,7 @@ use hp_domain::session::{
 };
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_engines::{Hands, Packages};
-use hp_platform::process::{SpawnError, spawn, spawn_with_channel};
+use hp_platform::process::{Process, SpawnError, spawn, spawn_with_channel};
 use hp_store::Store;
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -443,12 +443,8 @@ impl SessionsService {
     }
 
     /// Follows the browsers that have outlived a crash of the program. Call once at the start.
-    pub fn find_again(&self) {
-        let records = self.inner.parts.state.state().sessions.clone();
-        for record in records {
-            let Some(process) = record.process.find() else {
-                continue;
-            };
+    pub fn find_again(&self, still_open: Vec<(SessionRecord, Process)>) {
+        for (record, process) in still_open {
             let (id, wishes) = (record.profile_id, Wishes::default());
             let (entrance, seen) = (record.entrance, record.seen.clone());
             let other_way = record.is_other_way.then_some(entrance.route_id);

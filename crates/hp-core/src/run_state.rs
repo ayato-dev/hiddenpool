@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hp_domain::{ProfileId, RouteId};
-use hp_platform::process::Identity;
+use hp_platform::process::{Identity, Process};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -71,11 +71,11 @@ impl StateFile {
         }
     }
 
-    /// The profiles whose browser has outlived the program.
-    pub fn still_open(&self) -> Vec<ProfileId> {
+    /// The browsers that have outlived the program. Look once: they may end at any moment.
+    pub fn still_open(&self) -> Vec<(SessionRecord, Process)> {
         let records = self.state().sessions.clone().into_iter();
-        let records = records.filter(|record| record.process.find().is_some());
-        records.map(|record| record.profile_id).collect()
+        let found = records.filter_map(|record| Some((record.process.find()?, record)));
+        found.map(|(process, record)| (record, process)).collect()
     }
 
     pub fn state(&self) -> MutexGuard<'_, RunState> {

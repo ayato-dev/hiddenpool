@@ -1,18 +1,17 @@
 //! Names are looked up inside the tunnel, never by the system: whoever runs the network of this
 //! computer must not learn where the profile goes (03 §6.1).
 
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use hickory_proto::op::Message;
-use hickory_proto::rr::RecordType;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::time::timeout;
 
-use super::random;
 use super::stack::Stack;
-use crate::names::{Answer, Known, answer, question};
+use crate::Stream;
+use crate::names::{Known, LARGEST, Network, Search, read};
 
 const PORT: u16 = 53;
 /// Asked when the tunnel names no servers of its own.
@@ -21,101 +20,77 @@ const USUAL: [IpAddr; 2] = [
     IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)),
 ];
 const ANSWERS: Duration = Duration::from_secs(2);
-const TRIES: usize = 2;
-const LONGEST: usize = 4096;
+
+/// Nobody has said whether there is such a name.
+pub struct Silence;
 
 pub struct Names {
     stack: Arc<Stack>,
-    servers: Vec<IpAddr>,
-    kinds: Vec<RecordType>,
+    servers: Vec<SocketAddr>,
+    has_six: bool,
     known: Known,
 }
 
 impl Names {
     /// `reaches` tells whether the tunnel leads to an address.
     pub fn new(stack: Arc<Stack>, own: &[IpAddr], reaches: impl Fn(IpAddr) -> bool) -> Self {
-        let within = |servers: &[IpAddr]| -> Vec<IpAddr> {
-            servers
-                .iter()
-                .copied()
-                .filter(|server| reaches(*server))
-                .collect()
+        let within = |servers: &[IpAddr]| -> Vec<SocketAddr> {
+            let servers = servers.iter().filter(|server| reaches(**server));
+            servers.map(|server| (*server, PORT).into()).collect()
         };
         let mut servers = within(own);
         if servers.is_empty() {
             servers = within(&USUAL);
         }
-        let mut kinds = vec![RecordType::A];
-        // Any address of the internet will do to ask about IPv6.
-        if reaches([0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111].into()) {
-            kinds.push(RecordType::AAAA);
-        }
         Self {
             stack,
             servers,
-            kinds,
+            // Any address of the internet will do to ask about IPv6.
+            has_six: reaches([0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111].into()),
             known: Known::default(),
         }
     }
 
     /// The addresses of a name, IPv4 first. Empty when there is no such name.
-    pub async fn look_up(&self, name: &str) -> Vec<IpAddr> {
+    pub async fn look_up(&self, name: &str) -> Result<Vec<IpAddr>, Silence> {
         if let Some(found) = self.known.get(name) {
-            return found;
+            return Ok(found);
         }
-        let asked = self
-            .kinds
-            .iter()
-            .map(|kind| self.ask_everybody(name, *kind));
-        let answers = futures::future::join_all(asked).await;
-        self.known.put(name, answers.into_iter().flatten())
+        let Some(mut search) = Search::new(name, self.has_six) else {
+            return Ok(Vec::new());
+        };
+        let asked = search.ask_servers(&self.stack, &self.servers, ANSWERS);
+        if asked.await {
+            Ok(self.known.put(name, search))
+        } else {
+            Err(Silence)
+        }
     }
+}
 
-    async fn ask_everybody(&self, name: &str, kind: RecordType) -> Option<Answer> {
-        for _ in 0..TRIES {
-            for server in &self.servers {
-                let server = SocketAddr::new(*server, PORT);
-                let asked = timeout(ANSWERS, self.ask(server, name, kind)).await;
-                if let Ok(Some(answer)) = asked {
-                    return Some(answer);
+impl Network for Arc<Stack> {
+    fn write<'a>(
+        &'a self,
+        server: SocketAddr,
+        id: u16,
+        question: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<Message>> {
+        Box::pin(async move {
+            let letters = self.datagrams()?;
+            letters.send(server, question);
+            let mut buffer = vec![0; LARGEST];
+            loop {
+                let (length, from) = letters.receive(&mut buffer).await;
+                if from == server
+                    && let Some(message) = read(id, &buffer[..length])
+                {
+                    return Ok(message);
                 }
             }
-        }
-        None
+        })
     }
 
-    async fn ask(&self, server: SocketAddr, name: &str, kind: RecordType) -> Option<Answer> {
-        let id = u16::from_le_bytes(random());
-        let question = question(id, name, kind)?;
-
-        let letters = self.stack.datagrams().ok()?;
-        letters.send(server, &question);
-        let mut buffer = vec![0; LONGEST];
-        let mut message = loop {
-            let (length, from) = letters.receive(&mut buffer).await;
-            let message = Message::from_vec(&buffer[..length]).ok();
-            // Anybody may send a datagram; only the answer to this question counts.
-            if let Some(message) = message
-                && from == server
-                && message.metadata.id == id
-            {
-                break message;
-            }
-        };
-        if message.metadata.truncation {
-            message = self.ask_at_length(server, &question).await?;
-        }
-        answer(&message)
-    }
-
-    /// Over TCP, where an answer may have any length.
-    async fn ask_at_length(&self, server: SocketAddr, question: &[u8]) -> Option<Message> {
-        let mut connection = self.stack.connect(server).await.ok()?;
-        let length = u16::try_from(question.len()).ok()?;
-        connection.write_all(&length.to_be_bytes()).await.ok()?;
-        connection.write_all(question).await.ok()?;
-        let mut answer = vec![0; connection.read_u16().await.ok()?.into()];
-        connection.read_exact(&mut answer).await.ok()?;
-        Message::from_vec(&answer).ok()
+    fn call(&self, server: SocketAddr) -> BoxFuture<'_, io::Result<Stream>> {
+        Box::pin(async move { Ok(Box::new(self.connect(server).await?) as Stream) })
     }
 }

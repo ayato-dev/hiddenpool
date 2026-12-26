@@ -20,7 +20,7 @@ use tokio::time::timeout;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use self::engine::Engine;
-use self::names::Names;
+use self::names::{Names, Silence};
 use self::stack::{Letters, Stack};
 use crate::dial::{self, Miss};
 use crate::{Dialer, Stream, Target, policy};
@@ -79,7 +79,10 @@ impl Tunnel {
     async fn find(&self, host: &Host) -> Result<Vec<IpAddr>, NetProblem> {
         let mut found = match host {
             Host::Ip(ip) => vec![*ip],
-            Host::Name(name) => self.names.look_up(name).await,
+            Host::Name(name) => {
+                let found = self.names.look_up(name).await;
+                found.map_err(|Silence| self.blame(NetProblem::SiteSilent))?
+            }
         };
         if found.is_empty() {
             return Err(self.blame(NetProblem::SiteNotFound));

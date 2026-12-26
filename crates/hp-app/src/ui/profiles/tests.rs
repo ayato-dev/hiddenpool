@@ -5,6 +5,9 @@
     reason = "test helpers outside #[test] functions"
 )]
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use hp_domain::command::engines::{EngineCancel, EngineList};
@@ -15,13 +18,13 @@ use hp_domain::command::profiles::{GroupCreate, ProfileClone, ProfileTrash, Stag
 use hp_domain::engine::EngineState;
 use hp_domain::identity::{Computer, DeviceKind, Monitor};
 use hp_domain::profile::{EngineId, GroupName, LabelColor, Shape, StageName};
-use hp_domain::session::{LaunchProblem, SessionState};
+use hp_domain::session::{LaunchProblem, NetworkState, Session, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
 
 use super::broken::Broken;
 use super::screen::Work;
-use super::{ProfilesStore, gate, labels, opening};
+use super::{Changed, ProfilesStore, gate, labels, opening};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
 use crate::ui::engines;
@@ -174,6 +177,26 @@ impl Page {
         self.window.simulate_click(button, Modifiers::default());
         self.settle();
     }
+
+    /// As if the core had told what its profiles are doing.
+    fn hear(&mut self, sessions: Vec<Session>) {
+        self.window.update(|_, cx| {
+            let profiles = Ui::global(cx).profiles.clone();
+            profiles.update(cx, |profiles, cx| profiles.take_sessions(sessions, cx));
+        });
+        self.settle();
+    }
+}
+
+fn session(profile_id: ProfileId, state: SessionState) -> Session {
+    Session {
+        profile_id,
+        state,
+        network: None,
+        cut: None,
+        other_way: None,
+        hold: None,
+    }
 }
 
 #[gpui_kit::test]
@@ -195,6 +218,37 @@ fn the_button_of_a_toast_takes_back_what_the_toast_tells_of(cx: &mut TestAppCont
     assert_eq!(pinned(&mut page), 1);
     page.press("secondary-z");
     assert_eq!(pinned(&mut page), 0);
+}
+
+/// The traffic of an open profile changes every second, and nothing is searched or read for that.
+#[gpui_kit::test]
+fn traffic_changes_no_list(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let heard = Rc::new(Cell::new((0, 0)));
+    let (changed, noticed) = (Rc::clone(&heard), Rc::clone(&heard));
+    let _subscriptions = page.window.update(|_, cx| {
+        let profiles = Ui::global(cx).profiles.clone();
+        let count = |heard: &Cell<(usize, usize)>, lists, any| {
+            let (before, all) = heard.get();
+            heard.set((before + lists, all + any));
+        };
+        [
+            cx.subscribe(&profiles, move |_, _: &Changed, _| count(&changed, 1, 0)),
+            cx.observe(&profiles, move |_, _| count(&noticed, 0, 1)),
+        ]
+    });
+    let with_traffic = |down| Session {
+        network: Some(NetworkState {
+            down,
+            ..NetworkState::default()
+        }),
+        ..session(id, SessionState::Running { since: 0 })
+    };
+    for (down, expected) in [(0, (1, 1)), (1000, (1, 2)), (1000, (1, 2))] {
+        page.hear(vec![with_traffic(down)]);
+        assert_eq!(heard.get(), expected);
+    }
 }
 
 #[gpui_kit::test]

@@ -3,28 +3,21 @@
 use std::collections::HashMap;
 
 use gpui_kit::{App, Context, EventEmitter};
-use hp_domain::command::extensions::{ExtensionList, ExtensionListOutput};
-use hp_domain::error::CommandError;
+use hp_domain::command::extensions::{ExtensionList, ExtensionListOutput, ExtensionSetUpdate};
 use hp_domain::extension::{ExtensionCard, ExtensionSet};
 use hp_domain::text::natural_key;
 use hp_domain::{ExtensionId, ExtensionSetId};
 
 use super::words;
-use crate::ui::core_link::{CoreLink, Turns};
-
-/// Whether the list can be shown.
-pub enum Reading {
-    First,
-    Done,
-    Failed(CommandError),
-}
+use crate::ui::core_link::CoreLink;
+use crate::ui::profiles::exchange::{self, Edits, Reading, Reads};
 
 pub struct ExtensionsStore {
     core: CoreLink,
     /// By name as people count.
     library: ExtensionListOutput,
-    reading: Reading,
-    turns: Turns,
+    reads: Reads,
+    edits: Edits,
 }
 
 /// The library or a set has changed.
@@ -37,8 +30,8 @@ impl ExtensionsStore {
         let mut store = Self {
             core,
             library: ExtensionListOutput::default(),
-            reading: Reading::First,
-            turns: Turns::default(),
+            reads: Reads::default(),
+            edits: Edits::default(),
         };
         store.refresh(cx);
         store
@@ -73,12 +66,53 @@ impl ExtensionsStore {
     }
 
     pub fn reading(&self) -> &Reading {
-        &self.reading
+        self.reads.reading()
+    }
+
+    /// Takes in cards the core has just answered with, before the next reading: a window about a
+    /// new extension opens at once.
+    pub fn learn(&mut self, cards: Vec<ExtensionCard>, cx: &mut Context<Self>) {
+        let mut library = std::mem::take(&mut self.library);
+        for card in cards {
+            library.extensions.retain(|known| known.id != card.id);
+            library.extensions.push(card);
+        }
+        self.know(library, cx);
+    }
+
+    /// The same with a set.
+    pub fn learn_set(&mut self, set: ExtensionSet, cx: &mut Context<Self>) {
+        let mut library = std::mem::take(&mut self.library);
+        library.sets.retain(|known| known.id != set.id);
+        library.sets.push(set);
+        self.know(library, cx);
+    }
+
+    /// Puts an extension into a set or takes it out.
+    pub fn tick(&self, set: ExtensionSetId, id: ExtensionId, is_on: bool, cx: &mut Context<Self>) {
+        let request = move |this: &Self| {
+            let mut inside = this.set(set)?.extensions.clone();
+            inside.retain(|known| *known != id);
+            inside.extend(is_on.then_some(id));
+            Some(ExtensionSetUpdate {
+                set_id: set,
+                name: None,
+                extension_ids: Some(inside),
+            })
+        };
+        exchange::tell(self.edits.make(request, Self::learn_set, cx), cx);
+    }
+
+    fn know(&mut self, library: ExtensionListOutput, cx: &mut Context<Self>) {
+        self.take(library);
+        self.reads.learn();
+        cx.emit(Changed);
+        cx.notify();
     }
 
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.turns.begin() {
+        if !self.reads.begin() {
             return;
         }
         let answer = self.core.call(ExtensionList {});
@@ -86,16 +120,12 @@ impl ExtensionsStore {
             let answer = answer.await;
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
-                match answer {
-                    Ok(library) => this.take(library),
-                    Err(error) => {
-                        tracing::error!(%error, "cannot read the extensions");
-                        this.reading = Reading::Failed(error);
-                    }
+                if let Some(library) = this.reads.take(answer, "extensions") {
+                    this.take(library);
                 }
                 cx.emit(Changed);
                 cx.notify();
-                if this.turns.end() {
+                if this.reads.end() {
                     this.refresh(cx);
                 }
             });
@@ -109,7 +139,6 @@ impl ExtensionsStore {
         let key = |set: &ExtensionSet| natural_key(set.name.as_str());
         library.sets.sort_by_cached_key(key);
         self.library = library;
-        self.reading = Reading::Done;
     }
 
     /// A library with everything that can happen to an extension, for pictures.

@@ -3,8 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Context, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div,
+    App, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
 use hp_domain::agent::JournalEntry;
 use hp_domain::command::agents::AgentJournal;
@@ -13,7 +12,7 @@ use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::{TextRole, TextStyled as _};
 
 use super::words;
-use crate::ui::core_link::Turns;
+use crate::ui::profiles::exchange::{Reading, Reads};
 use crate::ui::{Ui, card, format, i18n};
 
 /// As many are read at once.
@@ -24,27 +23,24 @@ const PAGE: u32 = 100;
 pub struct Journal {
     pub entries: Vec<JournalEntry>,
     pub has_more: bool,
-    /// The first answer has come.
-    pub is_read: bool,
-    turns: Turns,
+    reads: Reads,
 }
 
-/// There is something new to show.
-pub struct Read;
-
-impl EventEmitter<Read> for Journal {}
-
 impl Journal {
+    pub fn reading(&self) -> &Reading {
+        self.reads.reading()
+    }
+
     /// Reads the latest ones again. Older ones that are on the screen stay.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.turns.begin() {
+        if self.reads.begin() {
             Self::read(None, cx);
         }
     }
 
     pub fn read_older(&mut self, cx: &mut Context<Self>) {
         let last = self.entries.last().map(|entry| entry.id);
-        if last.is_some() && self.turns.begin() {
+        if last.is_some() && self.reads.begin() {
             Self::read(last, cx);
         }
     }
@@ -59,14 +55,11 @@ impl Journal {
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
-                match answer {
-                    Ok(entries) => this.take(before.is_some(), entries),
-                    Err(error) => tracing::error!(%error, "cannot read the journal of agents"),
+                if let Some(entries) = this.reads.take(answer, "journal of agents") {
+                    this.take(before.is_some(), entries);
                 }
-                this.is_read = true;
-                cx.emit(Read);
                 cx.notify();
-                if this.turns.end() {
+                if this.reads.end() {
                     this.refresh(cx);
                 }
             });

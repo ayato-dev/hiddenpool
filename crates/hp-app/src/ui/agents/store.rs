@@ -3,28 +3,21 @@
 use std::collections::HashSet;
 
 use gpui_kit::{Context, EventEmitter, SystemNotification};
-use hp_domain::agent::{AgentCard, Ask, Door};
-use hp_domain::command::agents::{AgentList, AgentListOutput};
-use hp_domain::error::CommandError;
+use hp_domain::agent::{AgentCard, Ask, Door, Rights};
+use hp_domain::command::agents::{AgentList, AgentListOutput, AgentUpdate};
 use hp_domain::{AgentId, AskId};
 
 use super::words;
-use crate::ui::core_link::{CoreLink, Turns};
+use crate::ui::core_link::CoreLink;
+use crate::ui::profiles::exchange::{self, Edits, Reading, Reads};
 use crate::ui::sounds::{self, Sound};
 use crate::ui::{Ui, window};
-
-/// Whether the list can be shown.
-pub enum Reading {
-    First,
-    Done,
-    Failed(CommandError),
-}
 
 pub struct AgentsStore {
     core: CoreLink,
     list: AgentListOutput,
-    reading: Reading,
-    turns: Turns,
+    reads: Reads,
+    edits: Edits,
     /// The questions the person has heard of.
     heard: HashSet<AskId>,
 }
@@ -46,8 +39,8 @@ impl AgentsStore {
                 agents: Vec::new(),
                 asks: Vec::new(),
             },
-            reading: Reading::First,
-            turns: Turns::default(),
+            reads: Reads::default(),
+            edits: Edits::default(),
             heard: HashSet::new(),
         };
         store.refresh(cx);
@@ -67,12 +60,45 @@ impl AgentsStore {
     }
 
     pub fn reading(&self) -> &Reading {
-        &self.reading
+        self.reads.reading()
+    }
+
+    /// Takes in an agent the core has just answered with, before the next reading: the window
+    /// about a new one opens at once.
+    pub fn learn(&mut self, card: AgentCard, cx: &mut Context<Self>) {
+        let agents = &mut self.list.agents;
+        match agents.iter_mut().find(|known| known.id == card.id) {
+            Some(known) => *known = card,
+            None => agents.push(card),
+        }
+        self.reads.learn();
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Changes what an agent may do. `change` gets the rights the changes before this one have
+    /// left.
+    pub fn give(
+        &self,
+        id: AgentId,
+        change: impl FnOnce(Rights) -> Rights + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let request = move |this: &Self| {
+            let rights = change(this.agent(id)?.rights.clone());
+            Some(AgentUpdate {
+                agent_id: id,
+                name: None,
+                rights: Some(rights),
+                forget: None,
+            })
+        };
+        exchange::tell(self.edits.make(request, Self::learn, cx), cx);
     }
 
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.turns.begin() {
+        if !self.reads.begin() {
             return;
         }
         let answer = self.core.call(AgentList {});
@@ -80,16 +106,12 @@ impl AgentsStore {
             let answer = answer.await;
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
-                match answer {
-                    Ok(list) => this.take(list, cx),
-                    Err(error) => {
-                        tracing::error!(%error, "cannot read the agents");
-                        this.reading = Reading::Failed(error);
-                    }
+                if let Some(list) = this.reads.take(answer, "agents") {
+                    this.take(list, cx);
                 }
                 cx.emit(Changed);
                 cx.notify();
-                if this.turns.end() {
+                if this.reads.end() {
                     this.refresh(cx);
                 }
             });
@@ -104,7 +126,6 @@ impl AgentsStore {
         }
         self.heard = list.asks.iter().map(|ask| ask.id).collect();
         self.list = list;
-        self.reading = Reading::Done;
     }
 
     /// Two agents, a question and a taken port, for pictures.
@@ -138,7 +159,6 @@ impl AgentsStore {
         });
         if let Ok(list) = serde_json::from_value(list) {
             self.list = list;
-            self.reading = Reading::Done;
         }
         cx.emit(Changed);
         cx.notify();

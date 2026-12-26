@@ -27,7 +27,7 @@ use super::connect::Joined;
 use super::details::{Details, ask_to_delete, last_seen};
 use super::journal::{self, Entry, Journal};
 use super::programs;
-use super::store::{AgentsStore, Changed, Reading};
+use super::store::{AgentsStore, Changed};
 use super::words;
 use crate::connect::Program;
 use crate::ui::actions::is_delete;
@@ -207,7 +207,6 @@ impl AgentsScreen {
         self.opened = None;
         self.journal.update(cx, |journal, cx| {
             journal.entries = serde_json::from_value(json!(entries)).unwrap_or_default();
-            journal.is_read = true;
             cx.notify();
         });
         cx.notify();
@@ -430,36 +429,29 @@ impl AgentsScreen {
     fn nothing(&self, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity();
         if self.view == View::Journal {
-            if !self.journal.read(cx).is_read {
-                return div().flex_1().into_any_element();
-            }
-            return EmptyState::new(i18n::text("agents.journal_empty", cx), "").into_any_element();
+            let journal = self.journal.clone();
+            let again = move |cx: &mut App| journal.update(cx, Journal::refresh);
+            let reading = self.journal.read(cx).reading();
+            let instead = reading.instead("agents.journal_failed", again, cx);
+            return instead.unwrap_or_else(|| {
+                EmptyState::new(i18n::text("agents.journal_empty", cx), "").into_any_element()
+            });
         }
-        match self.store.read(cx).reading() {
-            // The answer takes a moment; a flash of words would only distract.
-            Reading::First => div().flex_1().into_any_element(),
-            Reading::Failed(error) => {
-                let store = self.store.clone();
-                let title = i18n::text("agents.failed", cx);
-                EmptyState::new(title, window::explain(error, cx))
-                    .action(
-                        Icon::Undo,
-                        i18n::text("profiles.try_again", cx),
-                        move |_, cx| {
-                            store.update(cx, AgentsStore::refresh);
-                        },
-                    )
-                    .into_any_element()
-            }
-            Reading::Done => EmptyState::new(
-                i18n::text("empty.agents", cx),
-                i18n::text("empty.agents_hint", cx),
-            )
-            .action(Icon::Plus, i18n::text("agents.add", cx), move |_, cx| {
-                this.update(cx, Self::show_add);
+        let store = self.store.clone();
+        let again = move |cx: &mut App| store.update(cx, AgentsStore::refresh);
+        let reading = self.store.read(cx).reading();
+        reading
+            .instead("agents.failed", again, cx)
+            .unwrap_or_else(|| {
+                EmptyState::new(
+                    i18n::text("empty.agents", cx),
+                    i18n::text("empty.agents_hint", cx),
+                )
+                .action(Icon::Plus, i18n::text("agents.add", cx), move |_, cx| {
+                    this.update(cx, Self::show_add);
+                })
+                .into_any_element()
             })
-            .into_any_element(),
-        }
     }
 
     fn list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

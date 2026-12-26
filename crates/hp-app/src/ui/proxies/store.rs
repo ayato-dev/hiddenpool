@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui_kit::{Context, EventEmitter};
-use hp_domain::command::routes::{RouteList, RouteListOutput};
+use gpui_kit::{Context, EventEmitter, Task};
+use hp_domain::command::routes::{RouteList, RouteListOutput, RouteUpdate};
 use hp_domain::command::subscriptions::SubscriptionList;
 use hp_domain::engine::{EngineState, EngineVersion};
 use hp_domain::error::CommandError;
@@ -16,15 +16,9 @@ use hp_domain::subscription::SubscriptionCard;
 use hp_domain::text::natural_key;
 use hp_domain::{RouteId, SubscriptionId};
 
-use crate::ui::core_link::{CoreLink, Turns};
+use crate::ui::core_link::CoreLink;
+use crate::ui::profiles::exchange::{Edits, Reading, Reads};
 use crate::ui::sounds::{self, Sound};
-
-/// Whether the list can be shown.
-pub enum Reading {
-    First,
-    Done,
-    Failed(CommandError),
-}
 
 pub struct ProxiesStore {
     core: CoreLink,
@@ -39,8 +33,8 @@ pub struct ProxiesStore {
     subscriptions: Vec<SubscriptionCard>,
     refreshing: HashSet<SubscriptionId>,
     passwords_readable: bool,
-    reading: Reading,
-    turns: Turns,
+    reads: Reads,
+    edits: Edits,
 }
 
 /// The proxies have changed.
@@ -60,8 +54,8 @@ impl ProxiesStore {
             subscriptions: Vec::new(),
             refreshing: HashSet::new(),
             passwords_readable: true,
-            reading: Reading::First,
-            turns: Turns::default(),
+            reads: Reads::default(),
+            edits: Edits::default(),
         };
         store.refresh(cx);
         store
@@ -120,12 +114,47 @@ impl ProxiesStore {
     }
 
     pub fn reading(&self) -> &Reading {
-        &self.reading
+        self.reads.reading()
+    }
+
+    /// Takes in a card the core has just answered with, before the next reading: a window about
+    /// a new proxy opens at once.
+    pub fn learn(&mut self, card: RouteCard, cx: &mut Context<Self>) {
+        let cards = Rc::make_mut(&mut self.cards);
+        match cards.iter_mut().find(|known| known.id == card.id) {
+            Some(known) => *known = card,
+            None => cards.push(card),
+        }
+        in_order(cards);
+        self.reads.learn();
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// The same with a new subscription.
+    pub fn learn_subscription(&mut self, card: SubscriptionCard, cx: &mut Context<Self>) {
+        self.subscriptions.retain(|known| known.id != card.id);
+        self.subscriptions.push(card);
+        self.reads.learn();
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Changes a proxy. `edit` gets it as the changes before this one have left it, and gives
+    /// `None` when there is nothing to change.
+    pub fn edit(
+        &self,
+        id: RouteId,
+        edit: impl FnOnce(&RouteCard) -> Option<RouteUpdate> + 'static,
+        cx: &Context<Self>,
+    ) -> Task<Result<(), CommandError>> {
+        let request = move |this: &Self| edit(this.card(id)?);
+        self.edits.make(request, Self::learn, cx)
     }
 
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.turns.begin() {
+        if !self.reads.begin() {
             return;
         }
         let answer = self.core.call(RouteList {});
@@ -133,28 +162,23 @@ impl ProxiesStore {
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let subscriptions = subscriptions.await;
+            if let Err(error) = &subscriptions {
+                tracing::error!(%error, "cannot read the subscriptions");
+            }
+            let answer = answer.map(|routes| (routes, subscriptions.ok()));
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
-                match answer {
-                    Ok(answer) => {
-                        this.hear(&answer, cx);
-                        this.take(answer);
+                if let Some((routes, subscriptions)) = this.reads.take(answer, "proxies") {
+                    this.hear(&routes, cx);
+                    this.take(routes);
+                    if let Some(all) = subscriptions {
+                        this.subscriptions = all.items;
+                        this.refreshing = all.refreshing.into_iter().collect();
                     }
-                    Err(error) => {
-                        tracing::error!(%error, "cannot read the proxies");
-                        this.reading = Reading::Failed(error);
-                    }
-                }
-                match subscriptions {
-                    Ok(answer) => {
-                        this.subscriptions = answer.items;
-                        this.refreshing = answer.refreshing.into_iter().collect();
-                    }
-                    Err(error) => tracing::error!(%error, "cannot read the subscriptions"),
                 }
                 cx.emit(Changed);
                 cx.notify();
-                if this.turns.end() {
+                if this.reads.end() {
                     this.refresh(cx);
                 }
             });
@@ -166,13 +190,12 @@ impl ProxiesStore {
         let (direct, mut cards): (Vec<_>, Vec<_>) =
             answer.items.into_iter().partition(RouteCard::is_built_in);
         self.direct = direct.into_iter().next();
-        cards.sort_by_cached_key(|card| natural_key(card.name.as_str()));
+        in_order(&mut cards);
         self.cards = Rc::new(cards);
         self.checking = answer.checking.into_iter().collect();
         self.places = answer.places;
         self.programs = answer.programs;
         self.passwords_readable = answer.passwords_readable;
-        self.reading = Reading::Done;
     }
 
     /// Whoever waits for the last check may look elsewhere.
@@ -256,6 +279,11 @@ impl ProxiesStore {
         cx.emit(Changed);
         cx.notify();
     }
+}
+
+/// By name as people count.
+fn in_order(cards: &mut [RouteCard]) {
+    cards.sort_by_cached_key(|card| natural_key(card.name.as_str()));
 }
 
 /// VPN servers of every kind with a subscription, for pictures.

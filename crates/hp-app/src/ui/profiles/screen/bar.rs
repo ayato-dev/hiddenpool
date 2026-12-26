@@ -101,36 +101,27 @@ impl ProfilesScreen {
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lists = self.lists(cx);
-        let count_in = |tab: Tab| {
-            let count = lists.profiles.iter().filter(|card| match tab {
-                Tab::Group(id) => card.group_id == Some(id),
-                Tab::Loose => card.group_id.is_none(),
-                Tab::All | Tab::Bin => true,
-            });
-            i18n::number(count.count(), cx).into()
-        };
-        let place = |label: SharedString, count: SharedString| Place {
+        let place = |label: SharedString, count: usize| Place {
             label,
-            count: Some(count),
+            count: Some(i18n::number(count, cx).into()),
             ..Place::default()
         };
-        let mut tabs = vec![(
-            Tab::All,
-            place(i18n::text("profiles.all", cx), count_in(Tab::All)),
-        )];
+        let profiles = &lists.profiles;
+        let all = i18n::text("profiles.all", cx);
+        let mut tabs = vec![(Tab::All, place(all, profiles.len()))];
         for group in lists.groups.iter() {
-            let tab = Tab::Group(group.id);
-            let mut place = place(group.name.to_string().into(), count_in(tab));
+            let count = profiles.count_in(Some(group.id));
+            let mut place = place(group.name.to_string().into(), count);
             place.color = Some(label_color(group.color, cx));
-            tabs.push((tab, place));
+            tabs.push((Tab::Group(group.id), place));
         }
         if !lists.groups.is_empty() {
             let label = i18n::text("groups.none", cx);
-            tabs.push((Tab::Loose, place(label, count_in(Tab::Loose))));
+            tabs.push((Tab::Loose, place(label, profiles.count_in(None))));
         }
         if !lists.bin.is_empty() || self.tab == Tab::Bin {
-            let count = i18n::number(lists.bin.len(), cx).into();
-            tabs.push((Tab::Bin, place(i18n::text("profiles.bin", cx), count)));
+            let label = i18n::text("profiles.bin", cx);
+            tabs.push((Tab::Bin, place(label, lists.bin.len())));
         }
         let current = tabs.iter().position(|(tab, _)| *tab == self.tab);
         let (tabs, places): (Vec<Tab>, Vec<Place>) = tabs.into_iter().unzip();

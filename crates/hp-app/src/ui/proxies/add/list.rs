@@ -10,11 +10,12 @@ use gpui_kit::{
     ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task,
     Window, div, px,
 };
+use hp_domain::RouteId;
 use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteImport};
 use hp_domain::command::subscriptions::SubscriptionAdd;
 use hp_domain::error::CommandError;
 use hp_domain::profile::RouteName;
-use hp_domain::route::{ConfProblem, Password, Protocol, is_conf};
+use hp_domain::route::{Password, Protocol, is_conf};
 use hp_domain::subscription::address_of;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
@@ -32,14 +33,14 @@ use url::Url;
 const TYPING: Duration = Duration::from_millis(150);
 /// Bad lines shown one by one; the rest are only counted.
 const SHOWN_PROBLEMS: usize = 6;
-enum FileProblem {
-    Unreadable,
-    Bad(ConfProblem),
-    Refused(CommandError),
-}
+
+/// The name of a file and what the core has understood of it: nothing when it is no list at all.
+type Read = (String, Result<Vec<ImportedLine>, CommandError>);
 
 pub struct List {
     text: Entity<TextareaState>,
+    /// The address of one, when nothing else is pasted.
+    subscription: Option<Url>,
     /// The kind of the lines that do not name one.
     protocol: Protocol,
     unclear: Option<Reading>,
@@ -66,6 +67,7 @@ impl List {
                 }
             })],
             text,
+            subscription: None,
             protocol: Protocol::Unknown,
             unclear: None,
             lines: Vec::new(),
@@ -109,16 +111,17 @@ impl List {
         }
         self.busy = true;
         self.problem = None;
+        cx.notify();
         let core = Ui::global(cx).core.clone();
         let protocol = self.protocol.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let (mut added, mut problems) = (Vec::new(), Vec::new());
+            let mut read = Vec::new();
             for file in files {
-                let path = file.clone();
-                let text = cx.background_spawn(async move { read_text(&path) }).await;
-                let name = file.file_stem().unwrap_or_default().to_string_lossy();
+                let name = file.file_stem().unwrap_or_default();
+                let name = name.to_string_lossy().into_owned();
+                let text = cx.background_spawn(async move { read_text(&file) }).await;
                 let Some(text) = text else {
-                    problems.push((name.into_owned(), FileProblem::Unreadable));
+                    read.push((name, Ok(Vec::new())));
                     continue;
                 };
                 let request = RouteImport {
@@ -128,36 +131,22 @@ impl List {
                     unclear: Some(Reading::AddressFirst),
                     dry_run: false,
                 };
-                match core.call(request).await {
-                    Ok(done) => {
-                        for line in done.lines {
-                            match line.result {
-                                LineResult::New { route_id, .. } => added.extend(route_id),
-                                LineResult::BadFile(problem) => {
-                                    problems.push((name.to_string(), FileProblem::Bad(problem)));
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        problems.push((name.into_owned(), FileProblem::Refused(error)));
-                    }
-                }
+                let lines = core.call(request).await.map(|done| done.lines);
+                read.push((name, lines));
             }
             let _ = this.update_in(cx, |this, _, cx| {
                 this.busy = false;
-                this.problem = problems.first().map(|(name, problem)| {
-                    let problem = match problem {
-                        FileProblem::Unreadable => i18n::text("proxies.file.unreadable", cx),
-                        FileProblem::Bad(problem) => words::file_problem(problem, cx),
-                        FileProblem::Refused(error) => window::explain(error, cx),
-                    };
-                    let values = [("name", &**name), ("problem", &*problem)];
-                    i18n::locale(cx).fill("proxies.file.at", &values).into()
-                });
-                if !added.is_empty() {
+                let lines = read.iter().filter_map(|(_, lines)| lines.as_ref().ok());
+                let added: Vec<_> = lines.flatten().filter_map(added).collect();
+                let problem = problem_of(&read, !added.is_empty(), cx);
+                if added.is_empty() {
+                    this.problem = problem;
+                } else {
                     cx.emit(Added::Proxies(added));
+                    // Its place in the window goes with the window.
+                    if let Some(problem) = problem {
+                        cx.defer(move |cx| window::tell_error(&problem, cx));
+                    }
                 }
                 cx.notify();
             });
@@ -177,7 +166,8 @@ impl List {
 
     fn read_soon(&mut self, cx: &mut Context<Self>) {
         self.problem = None;
-        if self.subscription(cx).is_some() {
+        self.subscription = address_of(&self.text.read(cx).value());
+        if self.subscription.is_some() {
             self.lines = Vec::new();
             self.reading = Task::ready(());
             cx.notify();
@@ -206,9 +196,13 @@ impl List {
         cx.notify();
     }
 
-    /// The address of a subscription, when nothing else is pasted.
-    fn subscription(&self, cx: &App) -> Option<Url> {
-        address_of(&self.text.read(cx).value())
+    /// Everything in it has been added.
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.text
+            .update(cx, |text, cx| text.set_value("", window, cx));
+        self.subscription = None;
+        self.lines = Vec::new();
+        self.unclear = None;
     }
 
     fn subscribe(&mut self, url: &Url, window: &mut Window, cx: &mut Context<Self>) {
@@ -223,9 +217,10 @@ impl List {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match answer {
-                    Ok(_) => {
-                        this.text
-                            .update(cx, |text, cx| text.set_value("", window, cx));
+                    Ok(card) => {
+                        this.clear(window, cx);
+                        let proxies = Ui::global(cx).proxies.clone();
+                        proxies.update(cx, |proxies, cx| proxies.learn_subscription(card, cx));
                         cx.emit(Added::Subscription);
                     }
                     Err(error) => this.problem = Some(window::explain(&error, cx)),
@@ -237,22 +232,17 @@ impl List {
         cx.notify();
     }
 
-    fn count(&self, wanted: impl Fn(&LineResult) -> bool) -> usize {
-        self.lines
-            .iter()
-            .filter(|line| wanted(&line.result))
-            .count()
-    }
-
     fn new_ones(&self) -> usize {
-        self.count(|result| matches!(result, LineResult::New { .. }))
+        count(&self.lines, |result| {
+            matches!(result, LineResult::New { .. })
+        })
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
-        if let Some(url) = self.subscription(cx) {
+        if let Some(url) = self.subscription.clone() {
             self.subscribe(&url, window, cx);
             return;
         }
@@ -267,14 +257,8 @@ impl List {
                 this.busy = false;
                 match answer {
                     Ok(done) => {
-                        this.text
-                            .update(cx, |text, cx| text.set_value("", window, cx));
-                        this.lines = Vec::new();
-                        this.unclear = None;
-                        let added = done.lines.iter().filter_map(|line| match &line.result {
-                            LineResult::New { route_id, .. } => *route_id,
-                            _ => None,
-                        });
+                        this.clear(window, cx);
+                        let added = done.lines.iter().filter_map(added);
                         cx.emit(Added::Proxies(added.collect()));
                     }
                     Err(error) => this.problem = Some(window::explain(&error, cx)),
@@ -313,7 +297,7 @@ impl List {
     /// `1.1.1.1:80:2.2.2.2:90` may be read in two ways, and only the person knows in which.
     fn question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let is_asked = self.unclear.is_some()
-            || self.count(|result| matches!(result, LineResult::Unclear)) > 0;
+            || count(&self.lines, |result| matches!(result, LineResult::Unclear)) > 0;
         if !is_asked {
             return None;
         }
@@ -344,51 +328,83 @@ impl List {
                 .into_any_element(),
         )
     }
+}
 
-    /// What will not be added, and why.
-    fn left_out(&self, cx: &App) -> Vec<AnyElement> {
-        let mut lines = Vec::new();
-        let known = self.count(|result| {
-            matches!(
-                result,
-                LineResult::Known { .. } | LineResult::Repeated { .. }
-            )
-        });
-        if known > 0 {
-            let text = i18n::text_counted("proxies.already_here", known, cx);
-            lines.push(card::words(text, cx).into_any_element());
-        }
-        let file = self.lines.iter().find_map(|line| match &line.result {
-            LineResult::BadFile(problem) => Some(words::file_problem(problem, cx)),
-            _ => None,
-        });
-        lines.extend(file.map(|text| card::trouble(text, cx).into_any_element()));
-        let bad = self.lines.iter().filter_map(|line| match &line.result {
-            LineResult::Bad(problem) => Some((line.line, problem)),
-            _ => None,
-        });
-        let bad: Vec<_> = bad.collect();
-        for (number, problem) in bad.iter().take(SHOWN_PROBLEMS) {
-            let (number, problem) = (number.to_string(), words::line_problem(problem, cx));
-            let values = [("number", &*number), ("problem", &*problem)];
-            let text = i18n::locale(cx).fill("proxies.line.at", &values);
-            lines.push(card::trouble(text, cx).into_any_element());
-        }
-        if bad.len() > SHOWN_PROBLEMS {
-            let more = bad.len() - SHOWN_PROBLEMS;
-            let text = i18n::text_counted("proxies.line.more", more, cx);
-            lines.push(card::trouble(text, cx).into_any_element());
-        }
-        lines
+fn count(lines: &[ImportedLine], wanted: impl Fn(&LineResult) -> bool) -> usize {
+    let lines = lines.iter().filter(|line| wanted(&line.result));
+    lines.count()
+}
+
+fn added(line: &ImportedLine) -> Option<RouteId> {
+    match &line.result {
+        LineResult::New { route_id, .. } => *route_id,
+        _ => None,
     }
+}
+
+/// What is not added of a list, and why. `true`: something is wrong with it.
+fn left_out(lines: &[ImportedLine], cx: &App) -> Vec<(SharedString, bool)> {
+    let mut told = Vec::new();
+    let known = count(lines, |result| {
+        matches!(
+            result,
+            LineResult::Known { .. } | LineResult::Repeated { .. }
+        )
+    });
+    if known > 0 {
+        let text = i18n::text_counted("proxies.already_here", known, cx);
+        told.push((text, false));
+    }
+    let file = lines.iter().find_map(|line| match &line.result {
+        LineResult::BadFile(problem) => Some(words::file_problem(problem, cx)),
+        _ => None,
+    });
+    told.extend(file.map(|text| (text, true)));
+    let bad = lines.iter().filter_map(|line| match &line.result {
+        LineResult::Bad(problem) => Some((line.line, problem)),
+        _ => None,
+    });
+    let bad: Vec<_> = bad.collect();
+    for (number, problem) in bad.iter().take(SHOWN_PROBLEMS) {
+        let (number, problem) = (number.to_string(), words::line_problem(problem, cx));
+        let values = [("number", &*number), ("problem", &*problem)];
+        let text = i18n::locale(cx).fill("proxies.line.at", &values);
+        told.push((text.into(), true));
+    }
+    if bad.len() > SHOWN_PROBLEMS {
+        let more = bad.len() - SHOWN_PROBLEMS;
+        told.push((i18n::text_counted("proxies.line.more", more, cx), true));
+    }
+    told
+}
+
+/// What there is to say about files, a line for each thing. Those that were there before are worth
+/// a word only when nothing new `has_come`.
+fn problem_of(files: &[Read], has_come: bool, cx: &App) -> Option<SharedString> {
+    let mut told = Vec::new();
+    for (name, lines) in files {
+        let problems = match lines {
+            Ok(lines) if lines.is_empty() => vec![i18n::text("proxies.file.unreadable", cx)],
+            Ok(lines) => {
+                let problems = left_out(lines, cx).into_iter();
+                let problems = problems.filter(|(_, is_wrong)| *is_wrong || !has_come);
+                problems.map(|(text, _)| text).collect()
+            }
+            Err(error) => vec![window::explain(error, cx)],
+        };
+        for problem in problems {
+            let values = [("name", &**name), ("problem", &*problem)];
+            told.push(i18n::locale(cx).fill("proxies.file.at", &values));
+        }
+    }
+    (!told.is_empty()).then(|| told.join("\n").into())
 }
 
 impl Render for List {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let count = self.new_ones();
-        let subscription = self.subscription(cx);
-        let is_subscription = subscription.is_some();
+        let is_subscription = self.subscription.is_some();
         let press = if self.busy {
             i18n::text("proxies.adding", cx)
         } else if is_subscription {
@@ -414,13 +430,22 @@ impl Render for List {
             },
         )
         .icon(Icon::Folder);
-        let about = subscription.map(|url| {
+        let about = self.subscription.as_ref().map(|url| {
             let mut told = vec![card::note(i18n::text("proxies.subs.is", cx), cx)];
             if url.scheme() == "http" {
                 told.push(card::alert(i18n::text("proxies.subs.open", cx), cx));
             }
             div().flex().flex_col().gap(px(8.)).children(told)
         });
+        let left_out = left_out(&self.lines, cx).into_iter();
+        let left_out = left_out.map(|(text, is_wrong)| {
+            if is_wrong {
+                card::trouble(text, cx)
+            } else {
+                card::words(text, cx)
+            }
+        });
+        let left_out: Vec<_> = left_out.collect();
         let paste = i18n::text("proxies.paste", cx);
         let add = Action::new("add-pasted", press, look, move |window, cx| {
             this.update(cx, |this, cx| this.add(window, cx));
@@ -450,8 +475,44 @@ impl Render for List {
                             .then(|| FormRow::new(i18n::text("proxies.kind", cx), self.kinds(cx))),
                     )
                     .children(question)
-                    .children(self.left_out(cx)),
+                    .children(left_out),
             )
             .child(card::foot(cx).child(add.wide()))
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::ui::testing::Page;
+
+    #[gpui_kit::test]
+    fn every_file_that_gave_nothing_is_told_of(cx: &mut TestAppContext) {
+        let known = LineResult::Repeated { of_line: 1 };
+        let bad = LineResult::Bad(hp_domain::route::LineProblem::Form);
+        let files = |results: Vec<LineResult>| {
+            let lines = results.into_iter().zip(1..);
+            let lines = lines.map(|(result, line)| ImportedLine { line, result });
+            vec![
+                ("list".to_owned(), Ok(lines.collect())),
+                ("empty".to_owned(), Ok(Vec::new())),
+            ]
+        };
+        let files = files(vec![known, bad]);
+        let mut page = Page::new(cx);
+        page.window.update(|_, cx| {
+            let told = |has_come| {
+                let text = problem_of(&files, has_come, cx).unwrap();
+                text.lines().map(str::to_owned).collect::<Vec<_>>()
+            };
+            let all = told(false);
+            assert_eq!(all.len(), 3, "{all:?}");
+            assert!(all[..2].iter().all(|line| line.starts_with("list. ")));
+            // When something has come, those that were there before are no news.
+            assert_eq!(told(true), all[1..]);
+            assert_eq!(problem_of(&[], true, cx), None);
+        });
     }
 }

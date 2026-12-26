@@ -378,20 +378,16 @@ impl ProxiesScreen {
             yes: i18n::text("proxies.delete", cx),
         };
         let this = cx.weak_entity();
-        let delete = move |window: &mut Window, cx: &mut App| {
-            let ids = ids.clone();
-            let _ = this.update(cx, |this, cx| {
-                if this.open_proxy(cx).is_some_and(|open| ids.contains(&open)) {
-                    this.close_card(window, cx);
-                }
-                this.selection.clear();
-            });
+        let delete = move |_: &mut Window, cx: &mut App| {
             // Such a profile asks before it goes online without a proxy.
             let request = RouteDelete {
-                route_ids: ids,
+                route_ids: ids.clone(),
                 reassign_to: Some(RouteId::DIRECT),
             };
-            send(request, cx, |_, _, _| {});
+            let this = this.clone();
+            send(request, cx, move |_, _, cx| {
+                let _ = this.update(cx, Self::choose_none);
+            });
         };
         confirm::ask(question, delete, window, cx);
     }
@@ -443,8 +439,7 @@ impl ProxiesScreen {
                 return;
             }
             "escape" => {
-                self.selection.clear();
-                cx.notify();
+                self.choose_none(cx);
                 cx.stop_propagation();
                 return;
             }
@@ -461,9 +456,18 @@ impl ProxiesScreen {
         cx.stop_propagation();
     }
 
+    fn choose_none(&mut self, cx: &mut Context<Self>) {
+        self.selection.clear();
+        cx.notify();
+    }
+
+    /// The chosen proxies, or the one under the cursor.
+    fn targets(&self) -> Vec<RouteId> {
+        self.selection.targets(&self.rows)
+    }
+
     fn run_on_targets(&mut self, work: Work, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selection.targets(&self.rows);
-        self.run(work, ids, window, cx);
+        self.run(work, self.targets(), window, cx);
     }
 
     /// How many proxies there are, and the button for new ones.
@@ -779,12 +783,7 @@ impl ProxiesScreen {
             more.into_any_element(),
             work("chosen-delete", "proxies.delete", Icon::Bin, Work::Delete),
         ];
-        let clear = move |_: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| {
-                this.selection.clear();
-                cx.notify();
-            });
-        };
+        let clear = move |_: &mut Window, cx: &mut App| this.update(cx, Self::choose_none);
         Some(chosen_bar(ids.len(), buttons, clear, window, cx))
     }
 }

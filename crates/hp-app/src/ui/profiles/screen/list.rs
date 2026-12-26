@@ -345,12 +345,7 @@ impl ProfilesScreen {
             ];
             std::iter::once(press).chain(proxy).chain(rest).collect()
         };
-        let clear = move |_: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| {
-                this.selection.clear();
-                cx.notify();
-            });
-        };
+        let clear = move |_: &mut Window, cx: &mut App| this.update(cx, Self::choose_none);
         Some(chosen_bar(ids.len(), buttons, clear, window, cx))
     }
 }

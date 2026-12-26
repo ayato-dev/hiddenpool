@@ -14,6 +14,7 @@ use tokio_util::codec::{FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::frame::MAX_FRAME_LEN;
 use crate::rpc::MAX_IN_FLIGHT;
 use crate::{FrameCodec, RpcError, RpcRequest, RpcResponse};
 
@@ -43,12 +44,11 @@ pub struct Notices {
 }
 
 impl Notices {
-    /// `false` when the client is gone or does not keep up with what it is told.
+    /// `false` when the client is gone or does not keep up with what it is told, or when there
+    /// is too much to tell at once.
     pub fn tell(&self, method: &str, params: Value) -> bool {
-        match serde_json::to_vec(&RpcRequest::notification(method, params)) {
-            Ok(frame) => self.frames.try_send(frame.into()).is_ok(),
-            Err(_) => false,
-        }
+        let notice = frame(&RpcRequest::notification(method, params));
+        notice.is_some_and(|notice| self.frames.try_send(notice).is_ok())
     }
 
     #[must_use]
@@ -66,8 +66,19 @@ pub fn to_value<T: Serialize>(value: &T) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(|e| RpcError::new(RpcError::INTERNAL_ERROR, e.to_string()))
 }
 
+/// `None`: it is longer than a frame may be.
+fn frame(message: &impl Serialize) -> Option<Bytes> {
+    let bytes = serde_json::to_vec(message).ok()?;
+    (bytes.len() <= MAX_FRAME_LEN).then(|| bytes.into())
+}
+
+/// Whoever has asked hears why there is no answer instead of waiting for it.
 fn encode(response: &RpcResponse) -> Option<Bytes> {
-    serde_json::to_vec(response).ok().map(Bytes::from)
+    frame(response).or_else(|| {
+        tracing::error!("an answer is longer than a frame");
+        let error = RpcError::new(RpcError::INTERNAL_ERROR, "the answer is too long");
+        frame(&RpcResponse::err(response.id, error))
+    })
 }
 
 /// Serves one connection until it closes. Requests run on `tracker`, several at a time.

@@ -1,11 +1,11 @@
 //! Reading and writing `settings.toml` (01 §13): a damaged file never stops the start.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use hp_domain::Clock;
 use hp_domain::clock::format_utc_compact;
 use hp_domain::settings::{Correction, FileSettings};
+use hp_platform::files;
 
 use crate::error::CoreError;
 
@@ -97,13 +97,5 @@ pub fn save_file_settings(path: &Path, settings: &FileSettings) -> Result<(), Co
         source,
     };
     let text = toml::to_string_pretty(settings)?;
-    let name = path
-        .file_name()
-        .map_or_else(|| "settings.toml".into(), |n| n.to_string_lossy());
-    let temp = path.with_file_name(format!("{name}.tmp"));
-    let mut file = std::fs::File::create(&temp).map_err(io_error)?;
-    file.write_all(text.as_bytes()).map_err(io_error)?;
-    file.sync_all().map_err(io_error)?;
-    drop(file);
-    std::fs::rename(&temp, path).map_err(io_error)
+    files::replace(path, text.as_bytes()).map_err(io_error)
 }

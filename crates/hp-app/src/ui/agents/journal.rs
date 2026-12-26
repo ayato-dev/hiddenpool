@@ -9,7 +9,7 @@ use gpui_kit::{
 use hp_domain::agent::JournalEntry;
 use hp_domain::command::agents::AgentJournal;
 use hp_ui::components::Callback;
-use hp_ui::components::form::FormRow;
+use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::{TextRole, TextStyled as _};
 
 use super::words;
@@ -140,10 +140,10 @@ impl Render for Entry {
             .child(card::head(title, Rc::clone(&self.close), cx))
             .child(
                 card::body("agent-entry")
-                    .children(rows.into_iter().flatten())
+                    .child(FormGroup::new(rows.into_iter().flatten()))
                     .children(params),
             )
-            .child(card::end())
+            .child(card::end(cx))
     }
 }
 

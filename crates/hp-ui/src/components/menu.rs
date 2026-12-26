@@ -6,30 +6,34 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::base::Button;
+use gpui_kit::base::actions::{Cancel, Confirm};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Bounds, BoxShadow, Context, Div, ElementId, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    Point, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, anchored, black, canvas, deferred, div, point, px,
+    Anchor, AnyElement, App, Bounds, BoxShadow, Context, Div, Edges, ElementId, Entity,
+    FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString, Size,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, black, canvas,
+    deferred, div, point, px,
 };
 
 use super::action::ActionLook;
 use super::feedback::{Hover, focus_of, focus_ring};
-use super::{Callback, dot};
+use super::form::{Field, Place, arrow};
+use super::{Callback, MENU_LAYER, dot};
 use crate::motion::{arrival, shade};
-use crate::{
-    Device, DevicePicture, Glyph, Icon, Logo, LogoPicture, TextRole, TextStyled as _, metrics,
-    tokens,
-};
+use crate::{Glyph, Icon, Logo, LogoPicture, TextRole, TextStyled as _, metrics, tokens};
 
 const MIN_WIDTH: Pixels = px(260.);
+/// A longer name is cut.
+const MAX_WIDTH: Pixels = px(420.);
 const MAX_HEIGHT: Pixels = px(620.);
 /// Between a menu and the edge of the window.
 const MARGIN: Pixels = px(8.);
 /// Between a menu and its button.
 const GAP: Pixels = px(6.);
+/// From the side of a line to its words.
+const LINE_SIDE: Pixels = px(12.);
 
 /// Makes the entries each time the menu is drawn, so they are never out of date.
 pub type Entries = Rc<dyn Fn(&App) -> Vec<MenuEntry>>;
@@ -51,7 +55,6 @@ enum Sign {
     Icon(Icon),
     Color(Hsla),
     Logo(Logo),
-    Device(Device),
 }
 
 #[derive(Clone)]
@@ -119,13 +122,6 @@ impl MenuEntry {
         self
     }
 
-    /// The picture of a device before the label.
-    #[must_use]
-    pub fn device(mut self, device: Device) -> Self {
-        self.sign = Some(Sign::Device(device));
-        self
-    }
-
     /// The shortcut that does the same.
     #[must_use]
     pub fn keys(mut self, keys: Option<SharedString>) -> Self {
@@ -155,8 +151,8 @@ impl MenuEntry {
 
 /// A menu that may be open.
 struct Menu {
-    /// Where its corner is while it is open.
-    at: Option<Point<Pixels>>,
+    /// What it belongs to while it is open. It lies below that, or above where there is no room.
+    beside: Option<Bounds<Pixels>>,
     /// The lists the person has gone into, by their places in the lists before them.
     path: Vec<usize>,
     /// The line the pointer or the keyboard is on.
@@ -174,6 +170,21 @@ struct Line {
     press: Press,
 }
 
+impl Line {
+    fn height(&self) -> Pixels {
+        if self.is_space() {
+            px(10.)
+        } else {
+            metrics::CONTROL_SMALL
+        }
+    }
+
+    /// It only keeps its neighbours apart.
+    fn is_space(&self) -> bool {
+        self.entry.label.is_empty()
+    }
+}
+
 #[derive(Clone)]
 enum Press {
     Back,
@@ -188,11 +199,11 @@ impl Menu {
             let focus = cx.focus_handle();
             // The keyboard has gone elsewhere, or the person to another program.
             let left = cx.on_blur(&focus, window, |this: &mut Self, _, cx| {
-                this.at = None;
+                this.beside = None;
                 cx.notify();
             });
             Self {
-                at: None,
+                beside: None,
                 path: Vec::new(),
                 cursor: None,
                 focus,
@@ -203,17 +214,23 @@ impl Menu {
         })
     }
 
-    fn open(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.at = Some(at);
+    fn open(&mut self, beside: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.beside = Some(beside);
         self.path.clear();
-        self.cursor = None;
+        self.begin(None);
         self.before = window.focused(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
+    /// Shows a list from its first line.
+    fn begin(&mut self, cursor: Option<usize>) {
+        self.cursor = cursor;
+        self.scroll.set_offset(Point::default());
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.at = None;
+        self.beside = None;
         if let Some(before) = self.before.take() {
             window.focus(&before, cx);
         }
@@ -257,13 +274,13 @@ fn press(menu: &Entity<Menu>, what: &Press, window: &mut Window, cx: &mut App) {
         Press::Nothing => {}
         Press::Back => menu.update(cx, |menu, cx| {
             menu.path.pop();
-            menu.cursor = None;
+            menu.begin(None);
             cx.notify();
         }),
         Press::Into(ix) => menu.update(cx, |menu, cx| {
             menu.path.push(*ix);
             // Whoever came with the keyboard goes on with it.
-            menu.cursor = window.last_input_was_keyboard().then_some(0);
+            menu.begin(window.last_input_was_keyboard().then_some(0));
             cx.notify();
         }),
         Press::Run(run) => {
@@ -289,14 +306,7 @@ fn step(key: &str, from: Option<usize>, stops: &[usize]) -> Option<usize> {
     }
 }
 
-fn on_key(
-    menu: &Entity<Menu>,
-    presses: &[Press],
-    event: &KeyDownEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let key = event.keystroke.key.as_str();
+fn on_key(menu: &Entity<Menu>, presses: &[Press], key: &str, window: &mut Window, cx: &mut App) {
     let stops: Vec<usize> = (0..presses.len())
         .filter(|&ix| !matches!(presses[ix], Press::Nothing))
         .collect();
@@ -325,7 +335,8 @@ fn on_key(
     cx.stop_propagation();
 }
 
-/// The menu itself, above everything else, while it is open.
+/// The menu itself while it is open. It lies above the page and above every window, also above
+/// one that was opened over another.
 fn opened(
     id: &ElementId,
     name: Option<SharedString>,
@@ -334,11 +345,11 @@ fn opened(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    let (at, cursor, focus, scroll, depth) = {
+    let (place, cursor, focus, scroll, depth) = {
         let menu = menu.read(cx);
         let depth = menu.path.len();
         (
-            menu.at?,
+            menu.beside?,
             menu.cursor,
             menu.focus.clone(),
             menu.scroll.clone(),
@@ -348,6 +359,7 @@ fn opened(
     let lines = menu.read(cx).lines(entries, cx);
     let presses: Vec<Press> = lines.iter().map(|line| line.press.clone()).collect();
     let has_signs = lines.iter().any(|line| line.entry.sign.is_some());
+    let height = lines.iter().map(Line::height).sum::<Pixels>();
     let rows: Vec<AnyElement> = lines
         .into_iter()
         .enumerate()
@@ -355,14 +367,32 @@ fn opened(
         .collect();
     let t = tokens(cx);
     let screen = window.viewport_size();
+    let most = MAX_HEIGHT.min(screen.height - MARGIN * 2.);
+    let height = (height + metrics::ISLAND_SPACE * 2.).min(most);
+    let fits_below = place.bottom() + height + MARGIN <= screen.height;
+    let (corner, at) = if fits_below || place.top() - height < MARGIN {
+        (Anchor::TopLeft, place.bottom_left())
+    } else {
+        (Anchor::BottomLeft, place.origin)
+    };
     let arrived = arrival((id.clone(), format!("menu-{depth}")), window, cx);
-    let keys = menu.clone();
+    // In a dialog the kit takes these two keys for its own answers before anybody hears of them.
+    let (keys, presses) = (menu.clone(), Rc::<[Press]>::from(presses));
+    let answer = |key: &'static str| {
+        let (menu, presses) = (menu.clone(), Rc::clone(&presses));
+        move |window: &mut Window, cx: &mut App| on_key(&menu, &presses, key, window, cx)
+    };
+    let (cancel, confirm) = (answer("escape"), answer("enter"));
     let panel = div()
         .id("menu")
         .role(Role::Menu)
         .when_some(name, gpui_kit::Stateful::aria_label)
         .track_focus(&focus)
-        .on_key_down(move |event, window, cx| on_key(&keys, &presses, event, window, cx))
+        .on_action(move |_: &Cancel, window, cx| cancel(window, cx))
+        .on_action(move |_: &Confirm, window, cx| confirm(window, cx))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            on_key(&keys, &presses, &event.keystroke.key, window, cx);
+        })
         // A press inside is not a press beside it.
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         .relative()
@@ -371,10 +401,11 @@ fn opened(
         .flex()
         .flex_col()
         .min_w(MIN_WIDTH)
-        .max_h(MAX_HEIGHT.min(screen.height - MARGIN * 2.))
+        .max_w(MAX_WIDTH)
+        .max_h(most)
         .p(metrics::ISLAND_SPACE)
         .rounded(metrics::RADIUS_SMALL + metrics::ISLAND_SPACE)
-        .bg(t.bg.pop())
+        .bg(t.bg.pop().0)
         .shadow(vec![BoxShadow {
             color: black().opacity(0.28),
             offset: point(px(0.), px(14.)),
@@ -397,12 +428,13 @@ fn opened(
         })
         .child(
             anchored()
+                .anchor(corner)
                 .position(at)
                 .snap_to_window_with_margin(MARGIN)
                 .child(panel),
         );
     let over = anchored().position(point(px(0.), px(0.))).child(ground);
-    Some(deferred(over).with_priority(1).into_any_element())
+    Some(deferred(over).with_priority(MENU_LAYER).into_any_element())
 }
 
 fn row(
@@ -414,10 +446,11 @@ fn row(
     cx: &App,
 ) -> AnyElement {
     let t = tokens(cx);
-    let Line { entry, press: what } = line;
-    if entry.label.is_empty() {
-        return div().flex_none().h(px(10.)).into_any_element();
+    let height = line.height();
+    if line.is_space() {
+        return div().flex_none().h(height).into_any_element();
     }
+    let Line { entry, press: what } = line;
     let ink = if entry.danger {
         t.signal.fg
     } else {
@@ -434,9 +467,6 @@ fn row(
                 Sign::Icon(icon) => Glyph::new(icon, metrics::ICON).into_any_element(),
                 Sign::Color(color) => dot(color).into_any_element(),
                 Sign::Logo(logo) => LogoPicture::new(logo, metrics::ICON).into_any_element(),
-                Sign::Device(device) => {
-                    DevicePicture::new(device, metrics::DEVICE).into_any_element()
-                }
             }))
     });
     let mark = match (&what, entry.chosen) {
@@ -453,20 +483,21 @@ fn row(
     let (hovered, pressed) = (menu.clone(), menu.clone());
     div()
         .id(ix)
+        // How a test finds what to press; nothing outside the tests.
+        .debug_selector(move || format!("menu-{ix}"))
         .role(Role::MenuItem)
         .aria_label(entry.label.clone())
         .aria_selected(entry.chosen)
         .flex()
         .flex_none()
-        .h(metrics::CONTROL_SMALL)
+        .h(height)
         .items_center()
         .gap(px(12.))
-        .px(px(12.))
+        .px(LINE_SIDE)
         .rounded(metrics::RADIUS_SMALL)
         .text_role(role)
         .text_color(ink)
-        .whitespace_nowrap()
-        .when(under_cursor, |this| this.bg(t.bg.hover))
+        .when(under_cursor, |this| this.bg(t.bg.pop().1))
         .when(!can_press, |this| this.opacity(0.45))
         .when(can_press, |this| {
             this.on_hover(move |&over, window, cx| {
@@ -482,7 +513,7 @@ fn row(
             .on_click(move |_, window, cx| press(&pressed, &what, window, cx))
         })
         .children(sign)
-        .child(div().flex_1().child(entry.label))
+        .child(div().flex_1().min_w_0().truncate().child(entry.label))
         .children(entry.keys.map(|keys| {
             div()
                 .pl(px(24.))
@@ -534,7 +565,8 @@ impl RenderOnce for ContextMenu {
         div()
             .id(self.id)
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                menu.update(cx, |menu, cx| menu.open(event.position, window, cx));
+                let pointer = Bounds::new(event.position, Size::default());
+                menu.update(cx, |menu, cx| menu.open(pointer, window, cx));
                 cx.stop_propagation();
             })
             .child(self.element)
@@ -542,7 +574,8 @@ impl RenderOnce for ContextMenu {
     }
 }
 
-/// A button that opens a menu below itself. By default it is the value of a form row.
+/// A button that opens a menu below itself. It is as wide as what it stands in, unless it is
+/// told otherwise.
 #[derive(IntoElement)]
 pub struct MenuButton {
     id: ElementId,
@@ -550,8 +583,9 @@ pub struct MenuButton {
     content: AnyElement,
     arrow: bool,
     raised: bool,
-    width: Pixels,
+    width: Option<Pixels>,
     height: Pixels,
+    place: Place,
     entries: Entries,
 }
 
@@ -569,15 +603,16 @@ impl MenuButton {
             content: content.into_any_element(),
             arrow: true,
             raised: false,
-            width: metrics::FORM_VALUE,
+            width: None,
             height: metrics::CONTROL,
+            place: Place::default(),
             entries,
         }
     }
 
     #[must_use]
     pub fn size(mut self, width: Pixels, height: Pixels) -> Self {
-        self.width = width;
+        self.width = Some(width);
         self.height = height;
         self
     }
@@ -599,21 +634,30 @@ impl MenuButton {
     ) -> Self {
         Self {
             arrow: false,
-            width: metrics::CONTROL,
+            width: Some(metrics::CONTROL),
             ..Self::new(id, name, Glyph::new(icon, metrics::ICON), entries)
         }
+    }
+}
+
+impl Field for MenuButton {
+    fn placed(mut self, place: Place) -> AnyElement {
+        self.place = place;
+        self.into_any_element()
     }
 }
 
 impl RenderOnce for MenuButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
+        let mut in_line = self.place;
         let menu = Menu::of(&self.id, window, cx);
         let name = self.name.clone();
         let shown = opened(&self.id, Some(name), &menu, &self.entries, window, cx);
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
         let ring = focus_ring(&focus, metrics::RADIUS, window, cx);
+        let ring = ring.map(|ring| in_line.edge.round(ring));
         let look = if self.raised {
             ActionLook::Raised
         } else {
@@ -621,7 +665,8 @@ impl RenderOnce for MenuButton {
         };
         let grounds = look.grounds(t);
         // While its menu is open, the button is held.
-        let ground = if shown.is_some() {
+        let is_open = shown.is_some();
+        let ground = if is_open {
             grounds[2]
         } else {
             hover.choose(grounds, cx)
@@ -632,44 +677,52 @@ impl RenderOnce for MenuButton {
         let place = place(&bounds);
         let selector = self.id.to_string();
         let (hint, has_words) = (self.name.clone(), self.arrow);
-        let button = Button::new(self.id)
+        // The words of the menu stand below the words of the value.
+        let words = in_line.indent() - metrics::ISLAND_SPACE - LINE_SIDE;
+        let left = if in_line.has_name() { words } else { px(0.) };
+        let end = in_line.end(metrics::FIELD_SPACE);
+        let button = in_line
+            .edge
+            .round(Button::new(self.id))
             .accessibility_label(self.name)
             .track_focus(&focus)
             .on_click(move |_, window, cx| {
-                let at = bounds.get().bottom_left() + point(px(0.), GAP);
-                menu.update(cx, |menu, cx| menu.open(at, window, cx));
+                let mut beside = bounds.get().extend(Edges {
+                    top: GAP,
+                    bottom: GAP,
+                    ..Edges::default()
+                });
+                beside.origin.x += left;
+                menu.update(cx, |menu, cx| menu.open(beside, window, cx));
             })
             .relative()
             .flex()
             .size_full()
             .items_center()
-            .gap(px(10.))
-            .rounded(metrics::RADIUS)
             .bg(ground)
             .text_color(t.text.primary)
             .map(|this| {
                 if has_words {
                     this.px(metrics::FIELD_SPACE)
                 } else {
-                    this.justify_center()
-                        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                    // Under an open menu the hint would lie over its lines.
+                    this.justify_center().when(!is_open, |this| {
+                        this.tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+                    })
                 }
             })
+            .children(in_line.name(cx))
             .child(content(self.content, selector))
-            .when(has_words, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .ml_auto()
-                        .text_color(t.text.tertiary)
-                        .child(Glyph::new(Icon::Down, metrics::ICON_SMALL)),
-                )
-            })
+            .when(has_words, |this| this.child(arrow(cx).ml_auto()))
+            .children(end)
             .children(ring);
         div()
             .relative()
             .flex_none()
-            .w(self.width)
+            .map(|this| match self.width {
+                Some(width) => this.w(width),
+                None => this.w_full(),
+            })
             .h(self.height)
             .child(place)
             .child(hover.track(button))

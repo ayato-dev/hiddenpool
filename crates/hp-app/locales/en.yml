@@ -35,13 +35,10 @@ device:
     linux: "Linux"
     android: "Android"
     iphone: "iPhone"
-  about:
-    this: "The graphics card and screen are not spoofed. Such profiles look alike."
-    windows: "The graphics card, screen, processor and memory are spoofed."
-    mac: "Intel Mac. Strict checks may detect the spoofed system."
-    linux: "An uncommon OS. Strict checks may detect the spoofed system."
-    android: "The mouse acts as touch. Strict checks may detect the spoofed system."
-    iphone: "Sites see Safari, but the engine is still Chromium. Strict checks will detect the spoofed system."
+  risk:
+    system: "Strict checks may detect the spoofed system."
+    letters: "Firefox does this better: it includes Windows fonts."
+    engine: "Sites see Safari, but the engine is still Chromium."
 
 picture:
   title: "Profile avatar"
@@ -625,9 +622,6 @@ profiles:
     noise_firefox: "Firefox noise, new on every launch"
     each_time: "%{device}, new on every launch"
     fresh: "New fingerprint on every launch"
-    fresh_about: "Sites see a different device each time. Cookies are kept, but sites may ask you to sign in again."
-    stays: "Permanent"
-    changes: "New every time"
     another: "Change"
     paste: "Paste"
     paste_title: "Paste fingerprint"
@@ -750,12 +744,10 @@ proxies:
   any_kind: "Auto"
   paste_all: "Paste"
   about:
-    any: "The type is detected during the check. SOCKS5 and HTTP are supported."
     line: "Fill in the fields from a proxy string"
     link: "Fill in the fields from a VPN link"
     file: "Fill in the fields from a .conf file"
-    tor: "Sites see the IP address of a Tor exit node. Pages open more slowly, and some sites block Tor. The Tor program is downloaded automatically, no account is needed."
-    bridges: "Bridges are needed only if Tor is blocked in your network."
+    tor: "Slower than usual. Some sites block Tor."
   slot:
     name: "Name"
     host: "Address"
@@ -1939,11 +1931,6 @@ agents:
 # What is said about the computer of the person, in other words for a Mac. The names are the same
 # as above.
 on_mac:
-  device:
-    about:
-      windows: "Firefox is recommended, it includes Windows fonts. Strict checks may detect the spoofed system by the processor."
-      mac: "The graphics card, screen, processor and memory are spoofed."
-      linux: "An uncommon OS. Strict checks may detect the spoofed system by the processor."
   settings:
     autostart:
       title: "Open at login"

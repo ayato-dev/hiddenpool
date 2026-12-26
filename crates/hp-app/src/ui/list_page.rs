@@ -1,6 +1,8 @@
 //! What the pages with a list have in common: the island of the rows and the bar about the
 //! chosen ones.
 
+use std::collections::HashSet;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Div, Pixels, SharedString, Window, div, px};
 use hp_ui::components::icon_button::IconButton;
@@ -20,15 +22,14 @@ pub fn island(cx: &App) -> Div {
         .bg(tokens(cx).bg.island)
 }
 
-/// A value of a row, as wide as the values of the same kind in the other rows.
-pub fn value(text: SharedString, width: Pixels, cx: &App) -> Div {
-    div()
-        .flex_none()
-        .w(width)
-        .pr(px(16.))
-        .text_role(TextRole::Body)
-        .text_color(tokens(cx).text.secondary)
-        .child(div().truncate().child(text))
+/// The width of a column: as wide as the widest value in it, so that the room between the columns
+/// is the same for the eye as well. The values of a list repeat; each is measured once.
+pub fn widest(values: impl IntoIterator<Item = SharedString>, window: &Window) -> Pixels {
+    let values: HashSet<_> = values.into_iter().collect();
+    let widths = values
+        .into_iter()
+        .map(|value| TextRole::Body.width(value, window));
+    widths.fold(px(0.), Pixels::max)
 }
 
 /// How many rows are chosen, what can be done with them, and the way to choose none.

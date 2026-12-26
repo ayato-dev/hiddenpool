@@ -4,10 +4,10 @@
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Focusable as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div, px,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
 };
 use hp_domain::route::Password;
-use hp_ui::components::form::{FormRow, TextField};
+use hp_ui::components::form::{FormGroup, FormRow, TextField};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -99,10 +99,10 @@ impl PasswordFields {
         };
         let this = cx.entity();
         let label = i18n::text(label, cx);
-        let eye = IconButton::new("password-eye", icon, label, move |window, cx| {
+        IconButton::new("password-eye", icon, label, move |window, cx| {
             this.update(cx, |this, cx| this.show(window, cx));
-        });
-        div().ml(px(8.)).child(eye)
+        })
+        .small()
     }
 }
 
@@ -114,11 +114,8 @@ impl Render for PasswordFields {
         for (ix, (name, field)) in self.fields.iter().enumerate() {
             is_typing |= field.focus_handle(cx).is_focused(window);
             let name = i18n::text(name, cx);
-            rows.push(
-                FormRow::new(name.clone())
-                    .child(TextField::new(field, name))
-                    .children((ix == 0).then(|| self.eye(cx))),
-            );
+            let row = FormRow::new(name.clone(), TextField::new(field, name));
+            rows.push(if ix == 0 { row.end(self.eye(cx)) } else { row });
         }
         let caps = is_typing && window.capslock().on;
         let hint = caps.then(|| {
@@ -132,7 +129,7 @@ impl Render for PasswordFields {
             .flex()
             .flex_col()
             .gap(metrics::LINE_SPACE)
-            .children(rows)
+            .child(FormGroup::new(rows))
             .children(hint)
     }
 }

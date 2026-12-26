@@ -136,7 +136,6 @@ impl Add {
                 });
             })
             .picture(tile(icon, tone))
-            .small()
         });
         let this = cx.entity();
         let label = i18n::text("proxies.what.list", cx);
@@ -146,8 +145,7 @@ impl Add {
                 cx.notify();
             });
         })
-        .picture(tile(Icon::Rows, Tone::Peach))
-        .small();
+        .picture(tile(Icon::Rows, Tone::Peach));
         let name = i18n::text("proxies.new", cx);
         let tiles = Choices::new("new-proxy-what", name, of_group.into_iter().chain([list]));
         tiles.wide()

@@ -53,12 +53,14 @@ icons! {
     Funnel = "sliders-horizontal";
     Gear = "settings";
     Globe = "globe";
+    Grid = "grid-2x2";
     Hourglass = "hourglass";
     Id = "hash";
     Info = "info";
     Journal = "scroll-text";
     Key = "key-round";
     Keyboard = "keyboard";
+    Laptop = "laptop";
     Language = "languages";
     License = "scale";
     Link = "link";
@@ -66,6 +68,7 @@ icons! {
     LockOpen = "lock-open";
     Maximize = "square";
     Minimize = "minus";
+    Monitor = "monitor";
     Moon = "moon";
     More = "ellipsis";
     Next = "chevron-right";
@@ -89,6 +92,7 @@ icons! {
     Stop = "square";
     Sun = "sun";
     Tag = "tag";
+    Terminal = "square-terminal";
     Undo = "undo-2";
     Up = "chevron-up";
     Users = "users";
@@ -114,14 +118,17 @@ gpui_kit::assets::icon_assets!(
         FileDown,
         FingerprintPattern,
         Flag,
+        Grid2x2,
         Hash,
         Hourglass,
         KeyRound,
         Keyboard,
         Languages,
+        Laptop,
         Link,
         Lock,
         LockOpen,
+        Monitor,
         Pencil,
         Pin,
         Puzzle,
@@ -131,6 +138,7 @@ gpui_kit::assets::icon_assets!(
         ScrollText,
         SlidersHorizontal,
         Smartphone,
+        SquareTerminal,
         Tag,
         Trash,
         Users,

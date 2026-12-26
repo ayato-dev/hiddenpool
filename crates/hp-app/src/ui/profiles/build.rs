@@ -10,8 +10,9 @@ use gpui_kit::{
 use hp_domain::command::fingerprints::{DeviceBuild, DeviceBuildOutput};
 use hp_domain::identity::{Choices, DeviceParts, Identity, IdentityEdit};
 use hp_domain::profile::EngineId;
+use hp_ui::Icon;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics};
+use hp_ui::components::form::FormGroup;
 
 use super::fingerprint::parts::{Parts, Save, Take, part};
 use super::fingerprint::words::text;
@@ -149,7 +150,9 @@ impl Render for Build {
                 this.update(cx, |_, cx| cx.emit(Built(parts)));
             },
         );
-        let about = card::words(device::about(kind, cx), cx);
+        let risk = device::risk(kind, &self.engine, cx);
+        let device = rows.model().into_iter().chain([rows.system()]);
+        let hardware = FormGroup::new(rows.hardware()).titled(text("group_hardware", cx));
         div()
             .flex()
             .flex_col()
@@ -158,18 +161,12 @@ impl Render for Build {
             .child(
                 card::body("build")
                     .child(div().flex().flex_none().child(tiles))
-                    .child(
-                        about
-                            .flex_none()
-                            .pb(metrics::LINE_SPACE)
-                            .text_role(TextRole::Small),
-                    )
-                    .children(rows.model())
-                    .child(rows.system())
-                    .children(rows.hardware()),
+                    .children(risk.map(|risk| card::hint(risk, cx)))
+                    .child(FormGroup::new(device))
+                    .child(hardware),
             )
             .child(
-                card::foot()
+                card::foot(cx)
                     .child(keep.icon(Icon::Bookmark).wide())
                     .child(done.wide()),
             )

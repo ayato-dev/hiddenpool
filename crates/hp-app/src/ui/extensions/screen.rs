@@ -1,13 +1,14 @@
 //! The page with the library: the search, the list and the window about one extension.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionCheckUpdates, ExtensionUpdates};
@@ -30,7 +31,7 @@ use super::words;
 use crate::ui::actions::{EXTENSIONS, NewExtension, is_delete};
 use crate::ui::card::card;
 use crate::ui::core_link::send;
-use crate::ui::list_page::{island, value};
+use crate::ui::list_page::{island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::Step;
@@ -222,7 +223,7 @@ impl ExtensionsScreen {
         card: &ExtensionCard,
         keyboard: bool,
         // In how many profiles it is, if there is room to tell.
-        used: Option<usize>,
+        used: Option<(Pixels, SharedString)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (id, this) = (card.id, cx.entity());
@@ -245,7 +246,6 @@ impl ExtensionsScreen {
         let (on_click, on_picture) = (show.clone(), show);
         let logo = words::logo(card.description.family);
         let detail = card.description.version.clone();
-        let used = used.map(|count| words::used(count, cx));
         ListRow::new(
             id.to_string(),
             words::name(card, cx),
@@ -259,7 +259,7 @@ impl ExtensionsScreen {
         .when_some(logo, |row, logo| {
             row.mark(LogoPicture::new(logo, metrics::ICON_SMALL))
         })
-        .when_some(used, |row, used| row.child(value(used, px(150.), cx)))
+        .when_some(used, |row, (width, used)| row.told(width, used))
         .end(
             Icon::Plus,
             i18n::text("extensions.give_short", cx),
@@ -326,10 +326,15 @@ impl ExtensionsScreen {
         let content = if cards.is_empty() {
             self.nothing(cx)
         } else {
-            let uses = room.then(|| uses(cx));
+            let uses = room.then(|| {
+                let uses = uses(cx);
+                let used = |id| words::used(uses.get(id).copied().unwrap_or(0), cx);
+                let words: HashMap<_, _> = self.rows.iter().map(|id| (*id, used(id))).collect();
+                (widest(words.values().cloned(), window), words)
+            });
             let used = |id| {
-                uses.as_ref()
-                    .map(|uses| uses.get(&id).copied().unwrap_or(0))
+                let (width, words) = uses.as_ref()?;
+                Some((*width, words.get(&id)?.clone()))
             };
             let rows = cards.iter().enumerate();
             let rows: Vec<_> = rows

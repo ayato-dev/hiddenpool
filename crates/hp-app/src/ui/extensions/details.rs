@@ -12,10 +12,10 @@ use hp_domain::command::extensions::{ExtensionAcceptUpdate, ExtensionDelete};
 use hp_domain::extension::ExtensionCard;
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::form::FormRow;
+use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics};
+use hp_ui::{Icon, metrics};
 
 use super::choice::{self, Gift};
 use super::store::{Changed, ExtensionsStore};
@@ -81,11 +81,10 @@ impl Details {
         )
     }
 
-    fn rows(card: &ExtensionCard, count: usize, cx: &App) -> Vec<AnyElement> {
-        let row = |key: &str, value: SharedString| {
-            FormRow::told(i18n::text(key, cx), value).into_any_element()
-        };
-        let mut rows = vec![
+    /// What it is, and what it may do.
+    fn about(card: &ExtensionCard, count: usize, cx: &App) -> Vec<FormGroup> {
+        let row = |key: &str, value: SharedString| FormRow::told(i18n::text(key, cx), value);
+        let is = FormGroup::new([
             row("profiles.browser", words::browser(card.description.family)),
             row(
                 "extensions.version",
@@ -93,21 +92,11 @@ impl Details {
             ),
             row("extensions.origin", words::origin(card, cx)),
             row("section.profiles", words::used(count, cx)),
-        ];
-        let rights = words::rights(&card.description.rights, cx);
-        if !rights.is_empty() {
-            let lines = div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .px(metrics::FIELD_SPACE)
-                .py(metrics::FIELD_TOP)
-                .text_role(TextRole::Body)
-                .children(rights);
-            let row = FormRow::new(i18n::text("extensions.may", cx));
-            rows.push(row.child(lines).into_any_element());
-        }
-        rows
+        ]);
+        let rights = words::rights(&card.description.rights, cx).into_iter();
+        let may = FormGroup::some(rights.map(FormRow::said));
+        let may = may.map(|may| may.titled(i18n::text("extensions.may", cx)));
+        std::iter::once(is).chain(may).collect()
     }
 
     /// What is seldom done with an extension.
@@ -180,7 +169,7 @@ impl Render for Details {
         let count = uses(cx).get(&id).copied().unwrap_or(0);
         let trouble = words::trouble_in_full(&card, cx);
         let about = card.description.about.in_language(i18n::locale(cx).code());
-        let about = (!about.is_empty()).then(|| card::words(about.to_owned(), cx).pb(px(8.)));
+        let about = (!about.is_empty()).then(|| card::words(about.to_owned(), cx).flex_none());
         let more = MenuButton::icon(
             "extension-more",
             i18n::text("card.more", cx),
@@ -211,9 +200,13 @@ impl Render for Details {
                     .children(Self::question(&card, cx))
                     .children(trouble.map(|text| card::alert(text, cx)))
                     .children(about)
-                    .children(Self::rows(&card, count, cx)),
+                    .children(Self::about(&card, count, cx)),
             )
-            .child(card::foot().child(more).child(give.icon(Icon::Plus).wide()))
+            .child(
+                card::foot(cx)
+                    .child(more)
+                    .child(give.icon(Icon::Plus).wide()),
+            )
             .into_any_element()
     }
 }

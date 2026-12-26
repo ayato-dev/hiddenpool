@@ -172,6 +172,6 @@ impl Render for Subscriptions {
             .min_h_0()
             .child(card::head(title, Rc::clone(&self.close), cx))
             .child(card::body("subscriptions").children(blocks))
-            .child(card::end())
+            .child(card::end(cx))
     }
 }

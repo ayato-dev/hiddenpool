@@ -550,8 +550,8 @@ fn a_device_put_together_by_hand_becomes_a_profile_and_a_preset(cx: &mut TestApp
     let mut page = Page::new(cx);
     page.window.simulate_resize(size(px(1280.), px(1400.)));
     page.press("secondary-n");
-    page.click("new-build");
-    page.click("build-device-1");
+    page.click("new-device-1");
+    page.choose("new-model", "choose-foot-0");
     page.click("fingerprint-gpu");
     page.write("1050 Ti");
     page.press("enter");
@@ -598,7 +598,7 @@ fn a_preset_is_given_renamed_and_deleted(cx: &mut TestAppContext) {
     };
     run(&mut page, Work::Fingerprint, vec![source.id]);
     page.click("fingerprint-device-4");
-    page.click("fingerprint-preset");
+    page.choose("fingerprint-more", "menu-2");
     page.write("Phone");
     page.press("enter");
     let preset = page.lists().presets[0].clone();
@@ -660,7 +660,7 @@ fn a_pasted_user_agent_becomes_the_device(cx: &mut TestAppContext) {
     page.press("home");
     page.press("enter");
     page.click("profile-fingerprint");
-    page.click("fingerprint-paste");
+    page.choose("fingerprint-more", "menu-1");
     page.write("Mozilla/5.0 (Linux; Android 10; K) Chrome/150.0.0.0 Mobile Safari/537.36");
     page.settle();
     page.click("typed-save");
@@ -668,7 +668,7 @@ fn a_pasted_user_agent_becomes_the_device(cx: &mut TestAppContext) {
     assert_eq!(page.lists().profiles[0].device, DeviceKind::Android);
 
     // Nothing is understood, so nothing can be applied.
-    page.click("fingerprint-paste");
+    page.choose("fingerprint-more", "menu-1");
     page.write("hello");
     page.settle();
     page.click("typed-save");

@@ -2,7 +2,7 @@
 
 Ready files. The drawings are never changed; only the size of the canvas is taken out of the SVG files,
 so that the program can ask for its own. The names and the logos belong to their owners; here they only tell people
-which program is meant. Systems have no logos here: the program draws devices itself, in `src/device.rs`.
+which program is meant. Systems have no logos here: a device is shown by an icon.
 
 | File | Whose | Where the file is from |
 |---|---|---|

@@ -18,7 +18,7 @@ use hp_domain::route::{LineProblem, is_conf};
 use hp_domain::subscription::address_of;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
-use hp_ui::components::form::{FormRow, TextArea, TextField};
+use hp_ui::components::form::{FormGroup, FormRow, TextArea, TextField};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -434,7 +434,7 @@ impl Fields {
         let this = cx.entity();
         let (key, button) = match self.draft.kind {
             Kind::Tor => {
-                return card::note(i18n::text("proxies.about.tor", cx), cx).into_any_element();
+                return card::hint(i18n::text("proxies.about.tor", cx), cx).into_any_element();
             }
             kind if kind.is_tunnel() => {
                 let label = i18n::text("proxies.file.choose", cx);
@@ -482,26 +482,17 @@ impl Fields {
             .into_any_element()
     }
 
-    fn small(text: SharedString, cx: &App) -> AnyElement {
-        div()
-            .flex_none()
-            .text_role(TextRole::Small)
-            .text_color(tokens(cx).text.tertiary)
-            .child(text)
-            .into_any_element()
-    }
-
     /// A field to write in.
-    fn field(&self, slot: Slot, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn field(&self, slot: Slot, cx: &mut Context<Self>) -> Option<FormRow> {
         let name = i18n::text(&format!("proxies.slot.{}", self.key(slot)), cx);
         let problem = self.problem.as_ref().filter(|(at, _)| *at == slot);
-        let row = FormRow::new(name.clone()).problem(problem.map(|(_, text)| text.clone()));
+        let problem = problem.map(|(_, text)| text.clone());
         if let Some((_, state)) = self.texts.iter().find(|(at, _)| *at == slot) {
-            let row = row.stacked().child(TextArea::new(state, name));
-            return Some(row.into_any_element());
+            let row = FormRow::new(name.clone(), TextArea::new(state, name));
+            return Some(row.stacked().problem(problem));
         }
         let (_, state) = self.lines.iter().find(|(at, _)| *at == slot)?;
-        let mut field = TextField::new(state, name);
+        let mut field = TextField::new(state, name.clone());
         if slot.is_secret() {
             let names = ["password.show", "password.hide"];
             field = field.secret(names.map(|name| i18n::text(name, cx)));
@@ -513,7 +504,7 @@ impl Fields {
                 this.update(cx, |this, cx| this.take_paste(text, window, cx))
             });
         }
-        Some(row.child(field).into_any_element())
+        Some(FormRow::new(name, field).problem(problem))
     }
 
     fn menu(
@@ -522,13 +513,13 @@ impl Fields {
         value: SharedString,
         entries: Entries,
         cx: &App,
-    ) -> AnyElement {
+    ) -> FormRow {
         let name = i18n::text(name, cx);
         let button = MenuButton::new(id, name.clone(), chosen(value, None), entries);
-        FormRow::new(name).child(button).into_any_element()
+        FormRow::new(name, button)
     }
 
-    fn cipher(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn cipher(&self, cx: &mut Context<Self>) -> FormRow {
         let this = cx.entity();
         let present = self.draft.cipher;
         let entries = entries::ciphers(present, move |cipher, _, cx| {
@@ -540,7 +531,7 @@ impl Fields {
         Self::menu("new-cipher", "proxies.cipher", value, entries, cx)
     }
 
-    fn transport(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn transport(&self, cx: &mut Context<Self>) -> FormRow {
         let this = cx.entity();
         let (present, offered) = (self.draft.transport, self.draft.transports());
         let entries: Entries = Rc::new(move |_| {
@@ -560,7 +551,7 @@ impl Fields {
         Self::menu("new-transport", "proxies.transport", value, entries, cx)
     }
 
-    fn shield(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn shield(&self, cx: &mut Context<Self>) -> FormRow {
         let answers = self.draft.shields().iter().map(|&shield| {
             let this = cx.entity();
             let label = match shield {
@@ -576,8 +567,7 @@ impl Fields {
         });
         let answers: Vec<_> = answers.collect();
         let name = i18n::text("proxies.shield.title", cx);
-        let choices = Choices::new("new-shield", name.clone(), answers).wide();
-        FormRow::new(name).child(choices).into_any_element()
+        FormRow::new(name.clone(), Choices::new("new-shield", name, answers))
     }
 
     /// Two answers to one question.
@@ -588,7 +578,7 @@ impl Fields {
         is_second: bool,
         choose: fn(&mut Draft, bool),
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> FormRow {
         let answers = [(false, first), (true, second)].map(|(answer, label)| {
             let this = cx.entity();
             Choice::new(i18n::text(label, cx), answer == is_second, move |_, cx| {
@@ -598,12 +588,11 @@ impl Fields {
             })
         });
         let name = i18n::text(title, cx);
-        let choices = Choices::new(id, name.clone(), answers).wide();
-        FormRow::new(name).child(choices).into_any_element()
+        FormRow::new(name.clone(), Choices::new(id, name, answers))
     }
 
     /// Where to come out of Tor, and how to come in.
-    fn tor(&self, cx: &mut Context<Self>) -> [AnyElement; 3] {
+    fn tor(&self, cx: &mut Context<Self>) -> [FormRow; 2] {
         let tor = &self.draft.tor;
         let this = cx.entity();
         let countries = entries::countries(tor.country.clone(), move |country, _, cx| {
@@ -637,15 +626,11 @@ impl Fields {
                 bridges,
                 cx,
             ),
-            div()
-                .pl(metrics::FORM_NAME)
-                .child(Self::small(i18n::text("proxies.about.bridges", cx), cx))
-                .into_any_element(),
         ]
     }
 
     /// Everything to fill in and to choose, in the order a provider tells it.
-    fn rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn rows(&self, cx: &mut Context<Self>) -> Vec<FormRow> {
         let mut rows = Vec::new();
         if self.draft.kind == Kind::Tor {
             rows.extend(self.tor(cx));
@@ -695,8 +680,6 @@ impl Render for Fields {
         let add = Action::new("add-proxy", press, ActionLook::Main, move |window, cx| {
             this.update(cx, |this, cx| this.add(window, cx));
         });
-        let any = (self.draft.kind == Kind::Any)
-            .then(|| Self::small(i18n::text("proxies.about.any", cx), cx));
         div()
             .flex()
             .flex_col()
@@ -705,10 +688,9 @@ impl Render for Fields {
             .child(
                 card::body("new-proxy-fields")
                     .children(self.kinds(cx))
-                    .children(any)
                     .child(self.about(cx))
-                    .children(self.rows(cx)),
+                    .child(FormGroup::new(self.rows(cx))),
             )
-            .child(card::foot().child(add.wide()))
+            .child(card::foot(cx).child(add.wide()))
     }
 }

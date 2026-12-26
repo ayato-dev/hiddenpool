@@ -16,7 +16,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::dialog::{self, Contents};
-use hp_ui::components::form::FormRow;
+use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{journal, words};
@@ -135,7 +135,7 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
             row("section.profiles", words::profiles(&ask.profile_ids, cx)),
             row("agents.site", ask.site.clone().map(Into::into)),
         ];
-        let rows: Vec<FormRow> = rows.into_iter().flatten().collect();
+        let rows = FormGroup::some(rows.into_iter().flatten());
         // The text of a script is what the person says yes to.
         let params = match ask.params["script"].as_str() {
             Some(script) => script.to_owned(),
@@ -169,7 +169,7 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
                         .text_role(TextRole::Name)
                         .child(words::wants(&ask, cx)),
                 )
-                .children((!rows.is_empty()).then(|| div().children(rows)))
+                .children(rows)
                 .children(params)
                 .children(ask.can_remember.then(|| how_long(&ask, &remember, cx)))
                 .buttons(answers),

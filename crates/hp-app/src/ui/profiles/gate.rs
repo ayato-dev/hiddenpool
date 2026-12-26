@@ -2,10 +2,7 @@
 //! with a fingerprint that tells of another place than the proxy does.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{
-    AnyElement, App, AppContext as _, Div, Entity, IntoElement as _, ParentElement as _,
-    Styled as _, Window, div,
-};
+use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window};
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::engine::EngineVersion;
@@ -17,7 +14,7 @@ use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog::{self, Contents};
-use hp_ui::components::form::FormRow;
+use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::metrics;
 
 use super::{entries, fingerprint, password, send};
@@ -107,11 +104,6 @@ fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bo
         ..ProfileLaunch::default()
     };
     send(request, cx, |_, _, _| {});
-}
-
-/// The rows of what has changed, one below the other.
-fn rows(rows: Vec<AnyElement>) -> Option<Div> {
-    (!rows.is_empty()).then(|| div().flex().flex_col().children(rows))
 }
 
 fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
@@ -332,13 +324,13 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
         dialog::titled(dialog, title, metrics::WINDOW, cx).child(
             Contents::new()
                 .child(words(i18n::text("gate.computer.text", cx), cx))
-                .children(rows(changed))
+                .children(FormGroup::some(changed))
                 .buttons([cancel("gate-cancel", cx), fit]),
         )
     });
 }
 
-fn change_row(change: &ComputerChange, cx: &App) -> AnyElement {
+fn change_row(change: &ComputerChange, cx: &App) -> FormRow {
     let (key, own, wanted) = match change {
         ComputerChange::Cores { own, real } => ("cpu", own.to_string(), real.to_string()),
         ComputerChange::Memory { own, real } => ("memory", own.to_string(), real.to_string()),
@@ -354,7 +346,7 @@ fn change_row(change: &ComputerChange, cx: &App) -> AnyElement {
     let values = [("own", &*own), ("wanted", &*wanted)];
     let text = i18n::locale(cx).fill("gate.place.change", &values);
     let name = i18n::text(&format!("profiles.fingerprint.{key}"), cx);
-    FormRow::told(name, text).into_any_element()
+    FormRow::told(name, text)
 }
 
 /// Asks what to do with profiles whose fingerprint tells of another place.
@@ -411,19 +403,19 @@ pub fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
         dialog::titled(dialog, title, metrics::WINDOW, cx).child(
             Contents::new()
                 .child(words(about, cx))
-                .children(rows(differs))
+                .children(FormGroup::some(differs))
                 .buttons(buttons),
         )
     });
 }
 
-fn differences(question: &GeoQuestion, cx: &App) -> Vec<AnyElement> {
+fn differences(question: &GeoQuestion, cx: &App) -> Vec<FormRow> {
     let row = |key: &str, difference: &Option<Difference>| {
         let Difference { own, wanted } = difference.as_ref()?;
         let own = own.clone().unwrap_or_else(|| "?".to_owned());
         let values = [("own", &*own), ("wanted", &**wanted)];
         let text = i18n::locale(cx).fill("gate.place.change", &values);
-        Some(FormRow::told(i18n::text(key, cx), text).into_any_element())
+        Some(FormRow::told(i18n::text(key, cx), text))
     };
     let rows = [
         row("profiles.fingerprint.time_zone", &question.time_zone),

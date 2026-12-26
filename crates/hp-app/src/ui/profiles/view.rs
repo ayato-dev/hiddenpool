@@ -6,22 +6,25 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use hp_domain::RouteId;
 use hp_domain::identity::DeviceKind;
-use hp_domain::profile::{EngineId, ProfileCard, Tag};
+use hp_domain::profile::{ProfileCard, Tag};
 use hp_domain::query::edit::{filter, has_filter, toggle_filter};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
-use hp_ui::components::dot;
 use hp_ui::components::form;
 use hp_ui::components::list_row::{ListRow, RowField};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
+use hp_ui::components::{DOT, dot};
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
+use super::rows::Rows;
 use super::screen::{ProfilesScreen, Work};
 use super::store::Lists;
-use super::{browser_of, device, engine_logo, engine_name, entries, label_color};
+use super::{
+    BROWSER_SPACE, ENGINES, browser_of, device, engine_logo, engine_name, entries, label_color,
+};
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::{Ui, format, i18n, proxies};
 
@@ -81,7 +84,7 @@ fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
                 entry(tag.clone().into(), filter("tag", &tag))
             })
             .collect();
-        let browsers: Vec<MenuEntry> = [EngineId::ALIASMODE, EngineId::CAMOUCAT]
+        let browsers: Vec<MenuEntry> = ENGINES
             .iter()
             .map(|engine| {
                 entry(engine_name(engine), filter("engine", engine.as_str()))
@@ -90,7 +93,7 @@ fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
             .collect();
         let devices = DeviceKind::ALL.map(|kind| {
             let name = device::name(kind, cx);
-            entry(name, filter("device", device::key(kind))).device(device::picture(kind))
+            entry(name, filter("device", device::key(kind))).icon(device::icon(kind))
         });
         let ready = |entries: Vec<MenuEntry>| -> Entries { Rc::new(move |_| entries.clone()) };
         let settings = settings(cx);
@@ -177,10 +180,16 @@ pub enum Column {
     Launched,
 }
 
-/// What the name of a profile gets before the columns are given more than they need, and its part
-/// of what is left then.
-const NAME: Pixels = px(190.);
-const NAME_PART: f32 = 1.5;
+/// The room of a name: enough to tell one from another, and enough to read it.
+const NAME: [Pixels; 2] = [px(150.), px(280.)];
+/// The room of a proxy.
+const PROXY: [Pixels; 2] = [px(148.), px(240.)];
+/// The most room between two values. The least is [`metrics::ROW_VALUE_SPACE`].
+const SPACE: Pixels = px(72.);
+/// The most room of a word the person has thought of.
+const LABEL: Pixels = px(150.);
+/// Between the dot of a label and its name.
+const DOT_SPACE: Pixels = px(8.);
 
 impl Column {
     const ALL: [Self; 6] = [
@@ -192,29 +201,68 @@ impl Column {
         Self::Launched,
     ];
 
-    /// The room from which on it stands beside a name one can still read. Rows of two lines need
-    /// more room for the name, and tell under it when the profile was opened.
-    fn needs(self, dense: bool) -> Option<Pixels> {
-        let (one_line, two_lines) = match self {
-            Self::Browser => (760., Some(0.)),
-            Self::Proxy => (620., Some(620.)),
-            Self::Group => (960., Some(1040.)),
-            Self::Stage => (0., Some(780.)),
-            Self::Tags => (1360., Some(1300.)),
-            Self::Launched => (1160., None),
-        };
-        (if dense { Some(one_line) } else { two_lines }).map(px)
+    /// Which columns go first when there is little room. Rows of two lines tell under the name
+    /// when the profile was opened.
+    fn by_worth(dense: bool) -> &'static [Self] {
+        if dense {
+            &[
+                Self::Tags,
+                Self::Launched,
+                Self::Group,
+                Self::Browser,
+                Self::Proxy,
+                Self::Stage,
+            ]
+        } else {
+            &[
+                Self::Tags,
+                Self::Group,
+                Self::Stage,
+                Self::Proxy,
+                Self::Browser,
+            ]
+        }
     }
 
-    /// How wide it is at least, and its part of what is left.
-    fn measures(self) -> (Pixels, f32) {
+    /// How much of the name has to be left beside it.
+    fn leaves(self) -> Pixels {
+        let [least, whole] = NAME;
         match self {
-            Self::Browser => (px(136.), 1.5),
-            Self::Proxy => (px(148.), 2.),
-            Self::Group => (px(110.), 1.5),
-            Self::Stage => (px(96.), 1.5),
-            Self::Tags => (px(120.), 2.),
-            Self::Launched => (px(130.), 1.),
+            Self::Group | Self::Tags | Self::Launched => whole,
+            Self::Browser | Self::Proxy | Self::Stage => least,
+        }
+    }
+
+    /// As wide as the widest value in it, so that the room between the columns is the same
+    /// for the eye as well.
+    pub fn width(self, rows: &Rows, lists: &Lists, window: &Window, cx: &App) -> Pixels {
+        let widest = |role: TextRole, words: &mut dyn Iterator<Item = SharedString>| {
+            words
+                .map(|words| role.width(words, window))
+                .fold(px(0.), Pixels::max)
+        };
+        let label = |names: &mut dyn Iterator<Item = SharedString>| {
+            (DOT + DOT_SPACE + widest(TextRole::Body, names)).min(LABEL)
+        };
+        match self {
+            Self::Browser => {
+                let engines = &mut ENGINES.iter().map(engine_name);
+                let engine = widest(TextRole::Body, engines);
+                let kinds = &mut DeviceKind::ALL.iter().map(|kind| device::name(*kind, cx));
+                let device = widest(TextRole::Small, kinds);
+                metrics::LOGO + BROWSER_SPACE + engine.max(device)
+            }
+            Self::Proxy => PROXY[0],
+            Self::Group => {
+                let groups = rows.groups().iter().filter_map(|id| lists.group(*id));
+                label(&mut groups.map(|group| group.name.to_string().into()))
+            }
+            Self::Stage => {
+                let stages = rows.stages().iter().filter_map(|id| lists.stage(*id));
+                label(&mut stages.map(|stage| stage.name.to_string().into()))
+            }
+            Self::Tags => LABEL,
+            Self::Launched => px(120.),
         }
     }
 
@@ -243,7 +291,7 @@ impl Column {
                 .flex()
                 .min_w_0()
                 .items_center()
-                .gap(px(8.))
+                .gap(DOT_SPACE)
                 .child(dot(label_color(color, cx)))
                 .child(div().truncate().child(name))
                 .into_any_element()
@@ -278,38 +326,65 @@ impl Column {
 
 /// The columns the list has room for, from left to right, with their widths.
 #[derive(Debug, Clone)]
-pub struct Columns(Vec<(Column, Pixels)>);
+pub struct Columns {
+    shown: Vec<(Column, Pixels)>,
+    /// Between the name, the columns and the button.
+    space: Pixels,
+}
 
 impl Columns {
-    /// `tells`: whether a column says anything in these rows. An empty one would only keep the
-    /// others apart. The room nobody needs is shared out, so that it does not gather in one
-    /// place.
-    pub fn fitting(room: Pixels, dense: bool, tells: impl Fn(Column) -> bool) -> Self {
-        let shown = Column::ALL.into_iter().filter(|column| {
-            column.needs(dense).is_some_and(|needs| room >= needs) && tells(*column)
-        });
-        let shown: Vec<Column> = shown.collect();
+    /// `width`: how much room a column needs, or `None` when it says nothing in these rows. The
+    /// room nobody needs makes the name and the proxy easier to read first, then it goes in
+    /// equal parts between all the columns.
+    pub fn fitting(room: Pixels, dense: bool, width: impl Fn(Column) -> Option<Pixels>) -> Self {
+        let by_worth = Column::by_worth(dense);
+        let mut shown: Vec<_> = Column::ALL
+            .into_iter()
+            .filter(|column| by_worth.contains(column))
+            .filter_map(|column| Some((column, width(column)?)))
+            .collect();
         let head = if dense {
             metrics::ROW_HEAD_DENSE
         } else {
             metrics::ROW_HEAD
         };
-        let (mut left, mut parts) = (room - head - metrics::ROW_ACTION - NAME, NAME_PART);
-        for column in &shown {
-            let (least, part) = column.measures();
-            left -= least;
-            parts += part;
+        let room = room - head - metrics::ROW_ACTION;
+        let spaces = |shown: &[(Column, Pixels)]| count(shown.len() + 1);
+        // What the columns leave of the room when they are as narrow as they can be.
+        let left = |shown: &[(Column, Pixels)]| {
+            let taken = shown.iter().map(|(_, width)| *width).sum::<Pixels>();
+            room - taken - metrics::ROW_VALUE_SPACE * spaces(shown)
+        };
+        for column in by_worth {
+            if left(&shown) >= column.leaves() {
+                break;
+            }
+            shown.retain(|(other, _)| other != column);
         }
-        let part_width = left.max(px(0.)) / parts;
-        let measured = shown.into_iter().map(|column| {
-            let (least, part) = column.measures();
-            (column, (least + part_width * part).floor())
-        });
-        Self(measured.collect())
+        let mut spare = (left(&shown) - NAME[0]).max(px(0.));
+        let mut take = |most: Pixels, share: f32| {
+            let taken = most.min(spare * share);
+            spare -= taken;
+            taken
+        };
+        if let Some((_, width)) = shown
+            .iter_mut()
+            .find(|(column, _)| *column == Column::Proxy)
+        {
+            *width = (*width + take(PROXY[1] - PROXY[0], 0.5)).floor();
+        }
+        take(NAME[1] - NAME[0], 1.);
+        let spaces = spaces(&shown);
+        let most = (SPACE - metrics::ROW_VALUE_SPACE) * spaces;
+        let more = take(most, spaces / (spaces + 1.)) / spaces;
+        Self {
+            shown,
+            space: (metrics::ROW_VALUE_SPACE + more).floor(),
+        }
     }
 
     pub fn has(&self, column: Column) -> bool {
-        self.0.iter().any(|(shown, _)| *shown == column)
+        self.shown.iter().any(|(shown, _)| *shown == column)
     }
 
     /// Puts the values of a profile into its row. `screen` gets the press on the proxy; without
@@ -322,21 +397,20 @@ impl Columns {
         screen: Option<&Entity<ProfilesScreen>>,
         cx: &App,
     ) -> ListRow {
-        self.0.iter().fold(row, |row, (column, width)| {
+        let row = row.space(self.space);
+        self.shown.iter().fold(row, |row, (column, width)| {
             if let (Column::Proxy, Some(screen), false) = (column, screen, card.is_locked()) {
                 return row.field(*width, proxy_field(card, lists, screen.clone(), cx));
             }
-            row.child(
-                div()
-                    .flex_none()
-                    .w(*width)
-                    .pr(metrics::ROW_VALUE_SPACE)
-                    .text_role(TextRole::Body)
-                    .text_color(tokens(cx).text.secondary)
-                    .children(column.content(card, lists, cx)),
-            )
+            let content = column.content(card, lists, cx);
+            row.value(*width, div().children(content))
         })
     }
+}
+
+#[allow(clippy::cast_precision_loss, reason = "there are at most seven")]
+fn count(count: usize) -> f32 {
+    count as f32
 }
 
 /// The way a profile goes online: its picture, its name and whether it is another one than the
@@ -413,12 +487,14 @@ pub fn header(columns: &Columns, cx: &App) -> impl IntoElement + use<> {
                 .flex_1()
                 .min_w_0()
                 .pl(metrics::ROW_HEAD_DENSE)
+                .pr(columns.space)
                 .child(title("profiles.name", Some(ListOrder::Name))),
         )
-        .children(columns.0.iter().map(|(column, width)| {
+        .children(columns.shown.iter().map(|(column, width)| {
             div()
                 .flex_none()
                 .w(*width)
+                .mr(columns.space)
                 .child(title(column.title(), column.order()))
         }))
         .child(div().flex_none().w(metrics::ROW_ACTION))
@@ -428,29 +504,41 @@ pub fn header(columns: &Columns, cx: &App) -> impl IntoElement + use<> {
 mod tests {
     use super::*;
 
+    fn width(column: Column) -> Option<Pixels> {
+        Some(match column {
+            Column::Browser => px(98.),
+            Column::Proxy => PROXY[0],
+            Column::Group | Column::Stage => px(90.),
+            Column::Tags => LABEL,
+            Column::Launched => px(120.),
+        })
+    }
+
     #[test]
     fn a_name_can_be_read_beside_the_columns_in_any_room() {
         for dense in [false, true] {
-            for room in [620_u16, 722, 780, 960, 982, 1040, 1160, 1300, 1622] {
+            for room in 600..=1700_u16 {
                 let room = px(f32::from(room));
-                let columns = Columns::fitting(room, dense, |_| true);
-                let taken: f32 = columns.0.iter().map(|(_, width)| *width / px(1.)).sum();
-                let name = room - metrics::ROW_HEAD - metrics::ROW_ACTION - px(taken);
-                assert!(name >= px(110.), "{name:?} of {room:?}, dense: {dense}");
+                let columns = Columns::fitting(room, dense, width);
+                let widths = columns
+                    .shown
+                    .iter()
+                    .map(|(_, width)| *width + columns.space);
+                let taken = widths.sum::<Pixels>() + columns.space;
+                let name = room - metrics::ROW_HEAD - metrics::ROW_ACTION - taken;
+                assert!(name >= px(130.), "{name:?} of {room:?}, dense: {dense}");
             }
         }
     }
 
     #[test]
     fn a_column_that_says_nothing_leaves_its_room_to_the_others() {
-        let room = px(1100.);
-        let all = Columns::fitting(room, false, |_| true);
-        let some = Columns::fitting(room, false, |column| column != Column::Group);
+        let room = px(1300.);
+        let all = Columns::fitting(room, false, width);
+        let some = |column| width(column).filter(|_| column != Column::Group);
+        let some = Columns::fitting(room, false, some);
         assert!(all.has(Column::Group) && !some.has(Column::Group));
-        assert_eq!(some.0.len() + 1, all.0.len());
-        for (column, width) in &some.0 {
-            let (_, before) = all.0.iter().find(|(other, _)| other == column).unwrap();
-            assert!(width > before, "{column:?}");
-        }
+        assert_eq!(some.shown.len() + 1, all.shown.len());
+        assert!(some.space > all.space);
     }
 }

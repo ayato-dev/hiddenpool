@@ -222,7 +222,6 @@ impl RenderOnce for Action {
                     .justify_center()
                     .gap(px(9.))
                     .px(side)
-                    .whitespace_nowrap()
                     .text_role(TextRole::BodyStrong)
                     .text_color(self.look.ink(t))
                     // Gone before the line is too thin for words.
@@ -230,7 +229,8 @@ impl RenderOnce for Action {
                         this.opacity((1. - 2.5 * lineness).max(0.))
                     })
                     .children(self.icon.map(|icon| Glyph::new(icon, px(18.))))
-                    .child(self.label),
+                    // Words never leave their button.
+                    .child(div().min_w_0().truncate().child(self.label)),
             )
             .children(ring)
     }

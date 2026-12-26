@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
@@ -18,12 +18,12 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::dot;
 use hp_ui::components::fold::Fold;
-use hp_ui::components::form::{FieldButton, FormRow, Problem, TextArea, TextField, sign};
+use hp_ui::components::form::{
+    FieldButton, FormGroup, FormRow, Problem, TextArea, TextField, Value, sign,
+};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
-use hp_ui::{
-    DevicePicture, Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, tokens,
-};
+use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, tokens};
 
 use super::entries::is;
 use super::fingerprint::Fingerprint;
@@ -294,7 +294,7 @@ impl Details {
             look,
             move |_, cx| opening::press(button.press, vec![id], cx),
         );
-        card::foot()
+        card::foot(cx)
             .child(MenuButton::icon(
                 "profile-more",
                 i18n::text("card.more", cx),
@@ -343,7 +343,7 @@ impl Details {
         card::subject_field(portrait, name, last_launch, cx)
     }
 
-    fn group_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
+    fn group_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> MenuButton {
         let this = cx.entity();
         let group = card
             .group_id
@@ -368,7 +368,7 @@ impl Details {
     }
 
     /// The proxy of the profile. A press opens the list of all.
-    fn proxy_field(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
+    fn proxy_field(card: &ProfileCard, cx: &App) -> FieldButton {
         let (id, current) = (card.id, card.route_id);
         proxies::field("profile-proxy", current, cx, move |window, cx| {
             pick::open(Some(current), gate::give(vec![id]), window, cx);
@@ -376,14 +376,10 @@ impl Details {
     }
 
     /// The device sites see. A press opens everything about it.
-    fn fingerprint_field(
-        &self,
-        card: &ProfileCard,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn fingerprint_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> FieldButton {
         let this = cx.entity();
         let shown = self.fingerprint.read(cx).summary(card, cx);
-        let picture = DevicePicture::new(device::picture(card.device), metrics::DEVICE);
+        let picture = Glyph::new(device::icon(card.device), metrics::ICON);
         FieldButton::new("profile-fingerprint", shown, move |_, cx| {
             this.update(cx, |this, cx| this.turn_to(Page::Fingerprint, cx));
         })
@@ -402,7 +398,7 @@ impl Details {
     }
 
     /// The extensions of the profile. A press opens the list to tick them.
-    fn extensions_field(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
+    fn extensions_field(card: &ProfileCard, cx: &App) -> FieldButton {
         let id = card.id;
         let chosen = extensions::summary(&card.engine, &card.extensions, cx);
         FieldButton::new("profile-extensions", chosen, move |window, cx| {
@@ -411,20 +407,25 @@ impl Details {
     }
 
     /// Whether the profile has a password, and what can be done about it.
-    fn password_field(card: &ProfileCard, cx: &App) -> AnyElement {
-        let id = card.id;
+    fn password_row(card: &ProfileCard, cx: &App) -> Option<FormRow> {
+        if card.kind != ProfileKind::Persistent {
+            return None;
+        }
+        let (id, name) = (card.id, i18n::text("password.password", cx));
         let run = move |work: password::Work| {
             move |window: &mut Window, cx: &mut App| password::run(work, vec![id], window, cx)
         };
         if card.seal.is_none() {
             let none = i18n::text("password.none", cx);
             let give = run(password::Work::Give);
-            return FieldButton::new("profile-password", none, give).into_any_element();
+            let field = FieldButton::new("profile-password", none, give);
+            return Some(FormRow::new(name, field));
         }
         if card.is_locked() {
             let ask = i18n::text("password.enter", cx);
             let unlock = run(password::Work::Unlock);
-            return FieldButton::new("profile-password", ask, unlock).into_any_element();
+            let field = FieldButton::new("profile-password", ask, unlock);
+            return Some(FormRow::new(name, field));
         }
         let has = i18n::text("password.has", cx);
         let entries = move |cx: &App| {
@@ -438,14 +439,9 @@ impl Details {
                 entry("password.take.title", Icon::LockOpen, password::Work::Take).danger(),
             ]
         };
-        let name = i18n::text("password.password", cx);
-        MenuButton::new(
-            "profile-password",
-            name,
-            chosen(has, None),
-            Rc::new(entries),
-        )
-        .into_any_element()
+        let shown = chosen(has, None);
+        let field = MenuButton::new("profile-password", name.clone(), shown, Rc::new(entries));
+        Some(FormRow::new(name, field))
     }
 
     /// An agent works with the profile, or waits until the person gives it back.
@@ -497,7 +493,7 @@ impl Details {
 
     /// Whether agents can reach the pages of a profile the person opens. Those who have no
     /// agents are not asked.
-    fn lets_in(card: &ProfileCard, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn lets_in(card: &ProfileCard, cx: &mut Context<Self>) -> Option<FormRow> {
         let has_agents = !Ui::global(cx).agents.read(cx).list().agents.is_empty();
         if !has_agents && card.launch_mode == LaunchMode::Normal {
             return None;
@@ -518,12 +514,12 @@ impl Details {
             })
         });
         let name = i18n::text("section.agents", cx);
-        let choices = Choices::new("profile-agents", name.clone(), answers).wide();
-        Some(FormRow::new(name).child(choices))
+        let choices = Choices::new("profile-agents", name.clone(), answers);
+        Some(FormRow::new(name, choices))
     }
 
     /// What has gone through the proxy since the profile was opened.
-    fn traffic(&self, cx: &App) -> Option<impl IntoElement> {
+    fn traffic(&self, cx: &App) -> Option<FormRow> {
         let network = self.store.read(cx).lists().network(self.id)?;
         let (down, up) = (
             i18n::file_size(network.down, cx),
@@ -533,7 +529,7 @@ impl Details {
         Some(FormRow::told(i18n::text("proxies.traffic", cx), text))
     }
 
-    fn stage_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement {
+    fn stage_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> MenuButton {
         let this = cx.entity();
         let stage = card
             .stage_id
@@ -595,59 +591,41 @@ pub(super) fn parse_tags(text: &str, cx: &App) -> Result<Vec<Tag>, SharedString>
 }
 
 impl Details {
-    /// What people look at and change every day.
-    fn usual(&self, card: &ProfileCard, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// What people look at and change every day: what the profile is, and how it is kept in order.
+    fn usual(&self, card: &ProfileCard, cx: &mut Context<Self>) -> [FormGroup; 2] {
         let text = |key: &str, cx: &App| i18n::text(key, cx);
-        let row = |key: &str, field: AnyElement, cx: &App| {
-            FormRow::new(text(key, cx)).child(field).into_any_element()
-        };
-        let stage = self.stage_field(card, cx).into_any_element();
-        let group = self.group_field(card, cx).into_any_element();
-        let fingerprint = self.fingerprint_field(card, cx).into_any_element();
-        let tags = text("profiles.tags", cx);
-        let browser = div().px(metrics::FIELD_SPACE).child(browser(&card.engine));
-        vec![
-            row("profiles.browser", browser.into_any_element(), cx),
-            row(
-                "proxies.one",
-                Self::proxy_field(card, cx).into_any_element(),
-                cx,
-            ),
-            row("profiles.fingerprint.title", fingerprint, cx),
-            row("profiles.group", group, cx),
-            row("profiles.stage", stage, cx),
-            FormRow::new(tags.clone())
-                .problem(self.problem_of(Field::Tags))
-                .child(TextField::new(&self.tags, tags))
-                .into_any_element(),
-            FormRow::new(text("profiles.note", cx))
-                .problem(self.problem_of(Field::Note))
-                .child(TextArea::new(&self.note, text("profiles.note", cx)))
-                .into_any_element(),
-        ]
+        let (stage, group) = (self.stage_field(card, cx), self.group_field(card, cx));
+        let fingerprint = self.fingerprint_field(card, cx);
+        let (tags, note) = (text("profiles.tags", cx), text("profiles.note", cx));
+        let browser = Value::of(browser(&card.engine));
+        let is = [
+            FormRow::new(text("profiles.browser", cx), browser),
+            FormRow::new(text("proxies.one", cx), Self::proxy_field(card, cx)),
+            FormRow::new(text("profiles.fingerprint.title", cx), fingerprint),
+        ];
+        let kept = [
+            FormRow::new(text("profiles.group", cx), group),
+            FormRow::new(text("profiles.stage", cx), stage),
+            FormRow::new(tags.clone(), TextField::new(&self.tags, tags))
+                .problem(self.problem_of(Field::Tags)),
+            FormRow::new(note.clone(), TextArea::new(&self.note, note))
+                .problem(self.problem_of(Field::Note)),
+        ];
+        [FormGroup::new(is), FormGroup::new(kept)]
     }
 
     /// What is seldom looked at.
-    fn rest(&self, card: &ProfileCard, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let extensions = FormRow::new(i18n::text("section.extensions", cx))
-            .child(Self::extensions_field(card, cx));
+    fn rest(&self, card: &ProfileCard, cx: &mut Context<Self>) -> FormGroup {
+        let extensions = i18n::text("section.extensions", cx);
         let created = i18n::text("profiles.created", cx);
-        let created = FormRow::told(created, format::moment(card.created_at, cx));
-        div()
-            .flex()
-            .flex_col()
-            .gap(metrics::LINE_SPACE)
-            .child(extensions)
-            .children(Self::password_row(card, cx))
-            .children(Self::lets_in(card, cx))
-            .children(self.traffic(cx))
-            .child(created)
-    }
-
-    fn password_row(card: &ProfileCard, cx: &App) -> Option<FormRow> {
-        (card.kind == ProfileKind::Persistent).then(|| {
-            FormRow::new(i18n::text("password.password", cx)).child(Self::password_field(card, cx))
-        })
+        let rows = [
+            Some(FormRow::new(extensions, Self::extensions_field(card, cx))),
+            Self::password_row(card, cx),
+            Self::lets_in(card, cx),
+            self.traffic(cx),
+            Some(FormRow::told(created, format::moment(card.created_at, cx))),
+        ];
+        FormGroup::new(rows.into_iter().flatten())
     }
 }
 
@@ -681,10 +659,10 @@ impl Render for Details {
             .children(self.hold(cx));
         let body = if card.is_locked() {
             // Of a locked profile there is nothing else to show.
-            body.child(
-                FormRow::new(i18n::text("profiles.group", cx)).child(self.group_field(&card, cx)),
-            )
-            .children(Self::password_row(&card, cx))
+            let group = i18n::text("profiles.group", cx);
+            let group = FormRow::new(group, self.group_field(&card, cx));
+            let rows = std::iter::once(group).chain(Self::password_row(&card, cx));
+            body.child(FormGroup::new(rows))
         } else {
             let this = cx.entity();
             let more = i18n::text("card.more_settings", cx);

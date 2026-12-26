@@ -2,7 +2,6 @@
 //! gpui-kit (07 §16, §19). Knows nothing about profiles, routes or settings.
 
 pub mod components;
-mod device;
 mod flags;
 mod fonts;
 mod icons;
@@ -14,7 +13,6 @@ mod pixels;
 mod text;
 pub mod theme;
 
-pub use device::{Device, DevicePicture};
 pub use flags::Flag;
 pub use icons::{Glyph, Icon, Icons};
 pub use logo::{Logo, LogoPicture};

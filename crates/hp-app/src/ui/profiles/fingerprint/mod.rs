@@ -11,8 +11,8 @@ pub mod words;
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, ClipboardItem, Context, Div, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::fingerprints::{
@@ -23,12 +23,12 @@ use hp_domain::command::{Command, Request};
 use hp_domain::identity::{Choices, DeviceKind, IdentitySeed};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
 use hp_domain::session::SessionState;
-use hp_ui::components::Callback;
+use hp_ui::Icon;
 use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::form::FormRow;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::switch::Switch;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::models::{self, Pick};
 use super::presets::Source;
@@ -136,63 +136,57 @@ impl Fingerprint {
         })
     }
 
-    /// The ways to another fingerprint.
-    fn ways(&self, output: &Rc<FingerprintOutput>, is_open: bool, cx: &App) -> AnyElement {
-        let id = self.id;
-        let quiet = |id: &'static str, key: &str, icon, press: Callback| {
-            let press = move |window: &mut Window, cx: &mut App| press(window, cx);
-            let action = Action::new(id, text(key, cx), ActionLook::Quiet, press);
-            action.icon(icon).wide()
-        };
-        let whole = Rc::clone(output);
-        let copy = quiet(
-            "fingerprint-copy",
-            "copy",
-            Icon::Copy,
-            Rc::new(move |window, cx| {
+    /// What is seldom done with a fingerprint.
+    fn menu(&self, output: &Rc<FingerprintOutput>, is_open: bool) -> Entries {
+        let (id, output) = (self.id, Rc::clone(output));
+        let history = (!is_open && !output.history.is_empty()).then(|| self.history(&output));
+        Rc::new(move |cx| {
+            let paste = MenuEntry::item(text("paste", cx), move |window, cx| {
+                typed::open(id, Purpose::Whole, window, cx);
+            });
+            let whole = Rc::clone(&output);
+            let copy = MenuEntry::item(text("copy", cx), move |window, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy_of(&whole)));
                 tell("profiles.fingerprint.copied", window, cx);
-            }),
+            });
+            let preset = MenuEntry::item(text("preset.save", cx), move |window, cx| {
+                presets::save(Source::Profile(id), window, cx);
+            });
+            let mut entries = vec![copy.icon(Icon::Copy)];
+            entries.extend((!is_open).then(|| paste.icon(Icon::Paste)));
+            entries.push(preset.icon(Icon::Bookmark));
+            entries.extend(
+                history
+                    .clone()
+                    .map(|history| MenuEntry::menu(text("back", cx), history).icon(Icon::Undo)),
+            );
+            entries
+        })
+    }
+
+    /// What is done with the fingerprint as a whole.
+    fn foot(&self, output: &Rc<FingerprintOutput>, is_open: bool, cx: &App) -> Div {
+        let id = self.id;
+        let more = MenuButton::icon(
+            "fingerprint-more",
+            i18n::text("card.more", cx),
+            Icon::More,
+            self.menu(output, is_open),
         );
-        let preset = quiet(
-            "fingerprint-preset",
-            "preset.save",
-            Icon::Bookmark,
-            Rc::new(move |window, cx| presets::save(Source::Profile(id), window, cx)),
-        );
-        let row = || div().flex().flex_none().gap(metrics::GAP);
-        if is_open {
-            return row().child(preset).child(copy).into_any_element();
-        }
-        let new = quiet(
+        let new = Action::new(
             "fingerprint-new",
-            "another",
-            Icon::Refresh,
-            Rc::new(move |window, cx| renew(&[id], window, cx)),
+            text("another", cx),
+            ActionLook::Quiet,
+            move |window, cx| renew(&[id], window, cx),
         );
-        let paste = quiet(
-            "fingerprint-paste",
-            "paste",
-            Icon::Paste,
-            Rc::new(move |window, cx| typed::open(id, Purpose::Whole, window, cx)),
-        );
-        let back = (!output.history.is_empty()).then(|| {
-            let back = text("back", cx);
-            let words = div().text_role(TextRole::BodyStrong).child(back.clone());
-            MenuButton::new("fingerprint-back", back, words, self.history(output))
-        });
-        div()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .gap(metrics::GAP)
-            .child(row().child(new).child(paste).child(copy))
-            .child(row().child(preset).children(back))
-            .into_any_element()
+        card::foot(cx)
+            .child(more)
+            .children((!is_open).then(|| new.icon(Icon::Refresh).wide()))
+            .child(checkup::button(id, output, cx))
     }
 
     /// Whether every start shows another device.
-    fn each_time(&self, card: &ProfileCard, cx: &App) -> AnyElement {
+    fn each_time(&self, card: &ProfileCard, cx: &App) -> FormRow {
         let name = text("fresh", cx);
         let (id, launch) = (self.id, card.launch.clone());
         let switch = Switch::new(
@@ -214,29 +208,7 @@ impl Fingerprint {
                 send(request, cx, |_, _, _| {});
             },
         );
-        let t = tokens(cx);
-        let words = div()
-            .flex_1()
-            .min_w_0()
-            .child(div().text_role(TextRole::BodyStrong).child(name))
-            .child(
-                div()
-                    .text_role(TextRole::Small)
-                    .text_color(t.text.tertiary)
-                    .child(text("fresh_about", cx)),
-            );
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(16.))
-            .px(metrics::FIELD_SPACE)
-            .py(metrics::FIELD_TOP)
-            .rounded(metrics::RADIUS)
-            .bg(t.bg.field)
-            .child(words)
-            .child(switch)
-            .into_any_element()
+        FormRow::new(name, switch)
     }
 
     /// Which device it is. Another one is there at once; the present one goes to the history.
@@ -261,13 +233,8 @@ impl Fingerprint {
             let tiles = device::tiles("fingerprint-device", &card.engine, present, choose, cx);
             parts.push(div().flex().flex_none().child(tiles).into_any_element());
         }
-        let about = card::words(device::about(card.device, cx), cx);
-        parts.push(
-            about
-                .flex_none()
-                .text_role(TextRole::Small)
-                .into_any_element(),
-        );
+        let risk = device::risk(card.device, &card.engine, cx);
+        parts.extend(risk.map(|risk| card::hint(risk, cx).into_any_element()));
         parts
     }
 
@@ -369,9 +336,8 @@ impl Render for Fingerprint {
         // Before the values: a result below the edge of the window would go unnoticed.
         parts.extend(checkup::findings(output, cx));
         // A disposable profile has a new one each time anyway.
-        if card.kind == ProfileKind::Persistent {
-            parts.push(self.each_time(&card, cx));
-        }
+        let is_persistent = card.kind == ProfileKind::Persistent;
+        let fresh = is_persistent.then(|| self.each_time(&card, cx));
         let values = Values {
             id: self.id,
             user_agent: &output.user_agent,
@@ -387,15 +353,14 @@ impl Render for Fingerprint {
                 cx,
             },
         };
-        let groups = values.groups();
-        parts.push(self.ways(output, is_open, cx));
+        let groups = values.groups(fresh);
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(card::body("fingerprint").children(parts).children(groups))
-            .child(card::foot().child(checkup::button(self.id, output, cx)))
+            .child(self.foot(output, is_open, cx))
             .into_any_element()
     }
 }

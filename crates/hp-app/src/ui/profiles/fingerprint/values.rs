@@ -3,14 +3,13 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
+    AnyElement, App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
 };
 use hp_domain::ProfileId;
 use hp_domain::identity::{Geolocation, Machine, OsFamily, WebRtc};
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::form::{FieldButton, FormRow};
+use hp_ui::components::form::{FieldButton, FormGroup, FormRow};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
-use hp_ui::{TextRole, TextStyled as _, tokens};
 
 use super::parts::{List, Parts, edit, part};
 use super::typed::{self, Purpose};
@@ -29,34 +28,24 @@ pub struct Values<'a> {
 }
 
 impl Values<'_> {
-    /// The groups of rows with their names.
-    pub fn groups(&self) -> Vec<AnyElement> {
-        let groups = [
-            ("group_device", self.device()),
-            ("group_hardware", self.hardware()),
-            ("group_place", self.place()),
-            ("group_traces", self.traces()),
+    /// The groups of rows with their names. `fresh`: whether every start shows another device.
+    pub fn groups(&self, fresh: Option<FormRow>) -> Vec<AnyElement> {
+        let named = |name: &str, rows: Vec<FormRow>| {
+            let group = FormGroup::new(rows).titled(text(name, self.parts.cx));
+            group.into_any_element()
+        };
+        let device = self.device().into_iter().chain(fresh).collect();
+        let mut groups = vec![
+            named("group_device", device),
+            named("group_hardware", self.hardware()),
+            named("group_place", self.place()),
         ];
-        let named = groups.into_iter().map(|(name, rows)| {
-            let name = div()
-                .pt(px(14.))
-                .pb(px(2.))
-                .text_role(TextRole::BodyStrong)
-                .text_color(tokens(self.parts.cx).text.secondary)
-                .child(text(name, self.parts.cx));
-            div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .gap(px(8.))
-                .child(name)
-                .children(rows)
-                .into_any_element()
-        });
-        named.collect()
+        groups.extend(self.follow());
+        groups.push(named("group_traces", self.traces()));
+        groups
     }
 
-    fn device(&self) -> Vec<AnyElement> {
+    fn device(&self) -> Vec<FormRow> {
         let mut rows: Vec<_> = self.parts.model().into_iter().collect();
         rows.push(self.parts.system());
         rows.push(self.agent());
@@ -64,7 +53,7 @@ impl Values<'_> {
     }
 
     /// How the browser introduces itself. A press opens a window to write it in.
-    fn agent(&self) -> AnyElement {
+    fn agent(&self) -> FormRow {
         let shown = self.user_agent.to_owned();
         if self.parts.is_fixed {
             return self.parts.told("agent", shown.into());
@@ -77,18 +66,16 @@ impl Values<'_> {
         let press = move |window: &mut Window, cx: &mut App| {
             typed::open(id, purpose.clone(), window, cx);
         };
-        FormRow::new(name)
-            .child(FieldButton::new("fingerprint-agent", shown, press))
-            .into_any_element()
+        FormRow::new(name, FieldButton::new("fingerprint-agent", shown, press))
     }
 
-    fn hardware(&self) -> Vec<AnyElement> {
+    fn hardware(&self) -> Vec<FormRow> {
         let mut rows = self.parts.hardware();
         rows.push(self.fonts());
         rows
     }
 
-    fn fonts(&self) -> AnyElement {
+    fn fonts(&self) -> FormRow {
         let is_chrome = matches!(self.parts.identity.machine, Machine::AliasMode { .. });
         let (Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. }) =
             &self.parts.identity.machine;
@@ -103,7 +90,7 @@ impl Values<'_> {
     }
 
     /// The language, the time zone and what follows them.
-    fn place(&self) -> Vec<AnyElement> {
+    fn place(&self) -> Vec<FormRow> {
         let (identity, choices) = (self.parts.identity, self.parts.choices);
         let cx = self.parts.cx;
         let geo = identity.geo.as_ref();
@@ -149,24 +136,31 @@ impl Values<'_> {
             zones,
         ));
         rows.push(self.geolocation());
-        if identity.has_own_place && !self.is_open {
-            let save = Rc::clone(&self.parts.save);
-            let label = text("follow", cx);
-            let back = Action::new(
-                "fingerprint-follow",
-                label,
-                ActionLook::Quiet,
-                move |window, cx| {
-                    save(edit(|edit| edit.has_own_place = Some(false)), window, cx);
-                },
-            );
-            rows.push(div().flex().child(back.wide()).into_any_element());
-        }
         rows
     }
 
+    /// The way back from a place of one's own to the place of the proxy.
+    fn follow(&self) -> Option<AnyElement> {
+        if !self.parts.identity.has_own_place || self.is_open {
+            return None;
+        }
+        let save = Rc::clone(&self.parts.save);
+        let label = text("follow", self.parts.cx);
+        let press = move |window: &mut Window, cx: &mut App| {
+            save(edit(|edit| edit.has_own_place = Some(false)), window, cx);
+        };
+        let back = Action::new("fingerprint-follow", label, ActionLook::Quiet, press);
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .child(back.wide())
+                .into_any_element(),
+        )
+    }
+
     /// Where the person is, for a site that asks. A place of their own is typed.
-    fn geolocation(&self) -> AnyElement {
+    fn geolocation(&self) -> FormRow {
         let cx = self.parts.cx;
         let own = self.parts.identity.geolocation(OsFamily::HERE);
         let shown = words::geolocation(own, cx);
@@ -192,18 +186,17 @@ impl Values<'_> {
             ]
         });
         let name = text("geolocation", cx);
-        FormRow::new(name.clone())
-            .child(MenuButton::new(
-                "fingerprint-geolocation",
-                name,
-                chosen(shown, None),
-                entries,
-            ))
-            .into_any_element()
+        let button = MenuButton::new(
+            "fingerprint-geolocation",
+            name.clone(),
+            chosen(shown, None),
+            entries,
+        );
+        FormRow::new(name, button)
     }
 
     /// By what sites could find that two profiles are one person.
-    fn traces(&self) -> Vec<AnyElement> {
+    fn traces(&self) -> Vec<FormRow> {
         let (parts, identity, cx) = (&self.parts, self.parts.identity, self.parts.cx);
         let ways = [false, true].map(|own| {
             let change = part(|parts| parts.noise = Some(own));

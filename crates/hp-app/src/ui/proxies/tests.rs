@@ -1,6 +1,7 @@
 //! The page with the proxies on a platform without a screen, with a real core behind it.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, TestAppContext, Window};
 use hp_domain::command::profiles::ProfileUpdate;
 use hp_domain::command::routes::RouteImport;
@@ -183,6 +184,46 @@ fn a_link_falls_into_the_fields_and_a_list_goes_to_the_list(cx: &mut TestAppCont
     paste(&mut page, THREE);
     page.click("add-pasted");
     assert_eq!(page.proxy_names(), ["Oslo", "Paris", "Rome", "Work"]);
+}
+
+/// The kit puts every dialog higher than all dialogs before it.
+#[gpui_kit::test]
+fn a_menu_lies_above_the_window_it_is_opened_in(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.in_window(|window, cx| {
+        for _ in 0..200 {
+            window.open_dialog(cx, |dialog, _, _| dialog);
+            window.close_all_dialogs(cx);
+        }
+    });
+    page.press("secondary-n");
+    page.in_window(super::pretend_add_over);
+    page.click("new-proxy-what-2");
+    page.choose("new-tor-country", "menu-1");
+    page.click("add-proxy");
+    let card = page.proxies().remove(0);
+    assert!(matches!(&card.way, Way::Tor(tor) if tor.country.is_some()));
+}
+
+/// Escape and Enter are for the menu, not for the dialog it was opened in.
+#[gpui_kit::test]
+fn the_keys_of_a_menu_do_not_reach_the_dialog_under_it(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.press("secondary-n");
+    page.in_window(super::pretend_add_over);
+    page.click("new-proxy-what-2");
+    page.click("new-tor-country");
+    page.press("escape");
+    assert!(page.has_dialog(), "only the menu has closed");
+    assert!(page.window.debug_bounds("menu-0").is_none());
+    page.click("new-tor-country");
+    page.press("down");
+    page.press("down");
+    page.press("enter");
+    assert!(page.window.debug_bounds("menu-0").is_none());
+    page.click("add-proxy");
+    let card = page.proxies().remove(0);
+    assert!(matches!(&card.way, Way::Tor(tor) if tor.country.is_some()));
 }
 
 #[gpui_kit::test]

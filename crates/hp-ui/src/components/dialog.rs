@@ -22,8 +22,12 @@ pub fn framed(dialog: Dialog, width: Pixels, cx: &App) -> Dialog {
     dialog
         .close_button(false)
         // `Enter` belongs to the field or the button that has the focus. By itself the dialog
-        // would take it for a yes and close, whatever is written in it.
-        .on_ok(|_, _, _| false)
+        // would take it for a yes and close, whatever is written in it, and nobody else would
+        // hear of it.
+        .on_ok(|_, _, cx| {
+            cx.propagate();
+            false
+        })
         .entrance(DialogEntrance::FadeSlide)
         .w(width)
         .p(metrics::WINDOW_SPACE)

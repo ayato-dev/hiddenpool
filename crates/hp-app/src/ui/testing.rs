@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    Entity, KeyDownEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, Window,
+    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
+    Window,
 };
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
 use hp_domain::SystemClock;
@@ -192,6 +193,20 @@ impl Page {
     pub fn press(&mut self, key: &'static str) {
         self.key(key);
         self.settle();
+    }
+
+    /// Presses the key and lets it go: a button with the keyboard waits for both.
+    pub fn tap(&mut self, key: &'static str) {
+        self.key(key);
+        let keystroke = Keystroke::parse(key).unwrap();
+        self.window.simulate_event(KeyUpEvent { keystroke });
+        self.settle();
+    }
+
+    /// Chooses a line of the menu that this button opens.
+    pub fn choose(&mut self, button: &'static str, line: &'static str) {
+        self.click(button);
+        self.click(line);
     }
 
     pub fn write(&mut self, text: &str) {

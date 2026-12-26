@@ -1,7 +1,7 @@
 //! Logos of browsers and of programs with agents, from the ready files of their owners. Never
 //! drawn anew, simplified or painted in other colours: people know a logo at a glance and see at
-//! once that it is not the real one. Systems have no logos here but pictures of our own, see
-//! `device.rs`. The names and the logos belong to their owners, see NOTICE.
+//! once that it is not the real one. Systems have no logos here: a device is shown by an
+//! icon. The names and the logos belong to their owners, see NOTICE.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};

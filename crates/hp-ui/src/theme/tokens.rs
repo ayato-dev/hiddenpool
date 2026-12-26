@@ -1,5 +1,5 @@
 //! The colours of both themes (07 §16.1–16.4). The only place colours are written down, apart
-//! from the pictures of profiles and of devices and the marks of browsers.
+//! from the pictures of profiles and the marks of browsers.
 
 use std::sync::LazyLock;
 
@@ -23,13 +23,14 @@ pub struct Surfaces {
 }
 
 impl Surfaces {
-    /// What floats over an island, such as a menu. White already is the lightest there is; in
-    /// the dark it has to be lighter than the island to be seen.
-    pub(crate) fn pop(&self) -> Hsla {
+    /// What floats over an island and the fields on it, such as a menu, and a line of it under
+    /// the pointer. White already is the lightest there is; in the dark it has to be lighter than
+    /// what it lies on to be seen.
+    pub(crate) fn pop(&self) -> (Hsla, Hsla) {
         if self.island.l > 0.5 {
-            self.island
+            (self.island, self.hover)
         } else {
-            self.field
+            (self.hover, self.pressed)
         }
     }
 }

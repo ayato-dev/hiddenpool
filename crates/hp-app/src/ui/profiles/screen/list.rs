@@ -39,7 +39,12 @@ impl ProfilesScreen {
     ) -> impl IntoElement + use<> {
         let dense = view::settings(cx).dense;
         let is_empty = self.rows.is_empty();
-        let columns = Columns::fitting(room, dense, |column| self.tells(column));
+        let lists = self.lists(cx);
+        let width = |column: Column| {
+            let is_told = self.tells(column);
+            is_told.then(|| column.width(&self.rows, lists, window, cx))
+        };
+        let columns = Columns::fitting(room, dense, width);
         let header = (dense && !is_empty).then(|| view::header(&columns, cx));
         let content = if is_empty {
             self.nothing(cx)
@@ -101,7 +106,7 @@ impl ProfilesScreen {
     /// Whether a column says anything that is not the same in every row.
     fn tells(&self, column: Column) -> bool {
         match column {
-            Column::Group => self.rows.has_groups() && !matches!(self.tab, Tab::Group(_)),
+            Column::Group => !self.rows.groups().is_empty() && !matches!(self.tab, Tab::Group(_)),
             Column::Tags => self.rows.has_tags(),
             Column::Browser | Column::Proxy | Column::Stage | Column::Launched => true,
         }

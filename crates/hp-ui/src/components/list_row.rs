@@ -139,7 +139,7 @@ pub fn lines(first: impl IntoElement, second: Option<impl IntoElement>) -> Div {
 
 enum Value {
     Shown(AnyElement),
-    Field(Pixels, RowField),
+    Field(RowField),
 }
 
 #[derive(IntoElement)]
@@ -154,7 +154,9 @@ pub struct ListRow {
     dense: bool,
     picture: AnyElement,
     state: RowState,
-    values: Vec<Value>,
+    values: Vec<(Pixels, Value)>,
+    /// Between the name, the values and the button.
+    space: Pixels,
     end: Option<End>,
     on_click: OnClick,
     on_check: OnClick,
@@ -180,6 +182,7 @@ impl ListRow {
             picture: picture.into_any_element(),
             state,
             values: Vec::new(),
+            space: metrics::ROW_VALUE_SPACE,
             end: None,
             on_click: Rc::new(on_click),
             on_check: Rc::new(on_check),
@@ -217,10 +220,31 @@ impl ListRow {
         self
     }
 
+    /// The room between the name, the values and the button: the same everywhere in the row.
+    #[must_use]
+    pub fn space(mut self, space: Pixels) -> Self {
+        self.space = space;
+        self
+    }
+
+    /// Words to read, `width` wide.
+    #[must_use]
+    pub fn told(self, width: Pixels, words: SharedString) -> Self {
+        self.value(width, div().truncate().child(words))
+    }
+
+    /// Something to read, `width` wide.
+    #[must_use]
+    pub fn value(mut self, width: Pixels, value: impl IntoElement) -> Self {
+        let value = value.into_any_element();
+        self.values.push((width, Value::Shown(value)));
+        self
+    }
+
     /// A value that a press changes, `width` wide.
     #[must_use]
     pub fn field(mut self, width: Pixels, field: RowField) -> Self {
-        self.values.push(Value::Field(width, field));
+        self.values.push((width, Value::Field(field)));
         self
     }
 
@@ -309,9 +333,9 @@ impl ListRow {
             .items_center()
             .justify_center()
             .gap(px(9.))
+            .px(px(8.))
             .rounded(metrics::RADIUS_SMALL)
             .bg(ground)
-            .whitespace_nowrap()
             .text_role(TextRole::BodyStrong)
             .text_color(ink)
             .on_click(move |_, window, cx| {
@@ -319,15 +343,8 @@ impl ListRow {
                 run(window, cx);
             })
             .child(Glyph::new(end.icon, metrics::ICON_SMALL))
-            .child(end.label);
+            .child(div().min_w_0().truncate().child(end.label));
         hover.track(tail).into_any_element()
-    }
-}
-
-/// Children are the values between the name and the end.
-impl ParentElement for ListRow {
-    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.values.extend(elements.into_iter().map(Value::Shown));
     }
 }
 
@@ -346,15 +363,19 @@ impl RenderOnce for ListRow {
             .map(|end| Self::tail(end, &end_id, is_lit, window, cx));
         let values: Vec<AnyElement> = std::mem::take(&mut self.values)
             .into_iter()
-            .map(|value| match value {
-                Value::Shown(element) => element,
-                Value::Field(width, field) => div()
+            .map(|(width, value)| {
+                let value = match value {
+                    Value::Shown(element) => element,
+                    Value::Field(field) => field.render(is_lit, window, cx).into_any_element(),
+                };
+                div()
                     .flex_none()
                     .w(width)
-                    .pr(metrics::ROW_VALUE_SPACE)
+                    .mr(self.space)
                     .text_role(TextRole::Body)
-                    .child(field.render(is_lit, window, cx))
-                    .into_any_element(),
+                    .text_color(t.text.secondary)
+                    .child(value)
+                    .into_any_element()
             })
             .collect();
         let color = if self.troubled {
@@ -413,7 +434,7 @@ impl RenderOnce for ListRow {
                     below_name,
                 )
                 .flex_1()
-                .pr(metrics::ROW_VALUE_SPACE),
+                .pr(self.space),
             )
             .children(values)
             .children(tail)

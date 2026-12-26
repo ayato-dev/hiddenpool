@@ -23,14 +23,14 @@ mod store;
 mod tests;
 mod view;
 
-use gpui_kit::{App, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, px};
+use gpui_kit::{
+    App, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
+};
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Shape};
 use hp_domain::text::TextProblem;
 use hp_ui::components::list_row::lines;
 use hp_ui::theme::Labels;
-use hp_ui::{
-    DevicePicture, Figure, Logo, LogoPicture, Picture, TextRole, TextStyled as _, metrics, tokens,
-};
+use hp_ui::{Figure, Logo, LogoPicture, Picture, TextRole, TextStyled as _, metrics, tokens};
 
 use super::core_link::send;
 use super::section::Section;
@@ -112,6 +112,12 @@ pub fn label_color(color: LabelColor, cx: &App) -> Hsla {
     }
 }
 
+/// The browsers a profile can have.
+const ENGINES: [EngineId; 2] = [EngineId::ALIASMODE, EngineId::CAMOUCAT];
+
+/// Between the logo of a browser and its name.
+const BROWSER_SPACE: Pixels = px(10.);
+
 /// The browser an engine is, by the name everybody knows. The makers of the engines are named
 /// on the page of the browsers.
 pub fn engine_name(engine: &EngineId) -> SharedString {
@@ -136,22 +142,17 @@ pub fn engine_logo(engine: &EngineId) -> Option<Logo> {
 
 /// The browser and, under it, the device it passes for.
 pub fn browser_of(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
-    let kind = card.device;
     let device = div()
-        .flex()
-        .min_w_0()
-        .items_center()
-        .gap(px(5.))
+        .truncate()
         .text_role(TextRole::Small)
         .text_color(tokens(cx).text.tertiary)
-        .child(DevicePicture::new(device::picture(kind), metrics::DEVICE))
-        .child(div().truncate().child(device::name(kind, cx)));
+        .child(device::name(card.device, cx));
     let name = div().truncate().child(engine_name(&card.engine));
     div()
         .flex()
         .min_w_0()
         .items_center()
-        .gap(px(10.))
+        .gap(BROWSER_SPACE)
         .children(engine_logo(&card.engine).map(|logo| LogoPicture::new(logo, metrics::LOGO)))
         .child(lines(name, Some(device)))
 }
@@ -162,7 +163,7 @@ pub fn browser(engine: &EngineId) -> impl IntoElement + use<> {
         .flex()
         .min_w_0()
         .items_center()
-        .gap(px(10.))
+        .gap(BROWSER_SPACE)
         .children(engine_logo(engine).map(|logo| LogoPicture::new(logo, metrics::LOGO)))
         .child(div().truncate().child(engine_name(engine)))
 }

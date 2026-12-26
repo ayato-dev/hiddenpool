@@ -19,6 +19,7 @@ use hp_domain::profile::EngineId;
 use hp_platform::process::is_run_from;
 use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use crate::index::{EngineIndex, IndexEntry, IndexFile};
 use crate::way_out::{Line, NoLine, WayOut};
@@ -651,12 +652,14 @@ impl Packages {
         self.inner.engines.join(engine.as_str()).join(version)
     }
 
-    /// A folder on the same disk whose name says that it is not a version.
+    /// A folder on the same disk whose name says that it is not a version. Another one each time: some
+    /// program may still hold the files of the last one.
     fn beside(&self, (engine, version): &Key, what: &str) -> PathBuf {
+        let one = Uuid::new_v4().simple();
         self.inner
             .engines
             .join(engine.as_str())
-            .join(format!(".{what}-{version}"))
+            .join(format!(".{what}-{version}-{one}"))
     }
 
     fn part(&self, (engine, version): &Key) -> PathBuf {
@@ -687,7 +690,6 @@ fn put_together(
     stop: &CancellationToken,
     on_progress: impl Fn(u64),
 ) -> Result<(), Failure> {
-    delete_folder(staging);
     std::fs::create_dir_all(staging)?;
     let expected = Contents {
         entries: file.entries,

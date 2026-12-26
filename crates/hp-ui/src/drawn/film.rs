@@ -3,12 +3,13 @@
 //! behind a window; whoever cannot shows its first picture. The places of the icons are those in
 //! `installer/macos/image.py`.
 
+use std::io::Cursor;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use gpui_kit::{Hsla, Pixels, Rgba, px};
 
-use super::is_the_same;
+use super::file;
 use crate::components::crowd::{BEAT, COLUMNS, Crowd, Idle, Look, MARK, MARK_AT, MEMBERS, Mood};
 use crate::components::pool::Places;
 use crate::motion::hop;
@@ -239,25 +240,46 @@ fn changed(before: &Canvas, now: &Canvas) -> Option<[u32; 4]> {
     edges.map(|[left, top, right, bottom]| [left, top, right - left + 1, bottom - top + 1])
 }
 
-fn film() -> Vec<u8> {
+/// What is laid over the picture before.
+#[derive(PartialEq)]
+struct Layer {
+    pixels: Vec<u8>,
+    /// The left upper corner and the size.
+    place: [u32; 4],
+    /// In milliseconds.
+    stays: u16,
+}
+
+fn film() -> Vec<Layer> {
+    let frame = u16::try_from(FRAME.as_millis()).unwrap();
     let mut canvas = picture(FRAME * FIRST);
-    // What to lay over the picture before, where, and how many frames it stays.
-    let mut layers = vec![(canvas.0.clone(), [0, 0, WIDTH, HEIGHT], 1_u16)];
+    let mut layers = vec![Layer {
+        pixels: canvas.0.clone(),
+        place: [0, 0, WIDTH, HEIGHT],
+        stays: frame,
+    }];
     for nth in 1..count() {
         let next = picture(FRAME * ((FIRST + nth) % count()));
-        if let Some(part) = changed(&canvas, &next) {
-            let [left, top, width, height] = part;
+        if let Some(place) = changed(&canvas, &next) {
+            let [left, top, width, height] = place;
             let rows = (top..top + height).flat_map(|y| {
                 let start = ((y * WIDTH + left) * 3) as usize;
                 next.0[start..start + (width * 3) as usize].iter().copied()
             });
-            layers.push((rows.collect(), part, 1));
+            layers.push(Layer {
+                pixels: rows.collect(),
+                place,
+                stays: frame,
+            });
             canvas = next;
-        } else if let Some((_, _, stays)) = layers.last_mut() {
-            *stays += 1;
+        } else if let Some(last) = layers.last_mut() {
+            last.stays += frame;
         }
     }
+    layers
+}
 
+fn write(film: &[Layer]) -> Vec<u8> {
     let mut file = Vec::new();
     let mut encoder = png::Encoder::new(&mut file, WIDTH, HEIGHT);
     encoder.set_color(png::ColorType::Rgb);
@@ -267,24 +289,45 @@ fn film() -> Vec<u8> {
         yppu: DENSITY,
         unit: png::Unit::Meter,
     }));
-    let count = u32::try_from(layers.len()).unwrap();
+    let count = u32::try_from(film.len()).unwrap();
     encoder.set_animated(count, 0).unwrap();
     let mut writer = encoder.write_header().unwrap();
-    let frame = u16::try_from(FRAME.as_millis()).unwrap();
-    for (pixels, [left, top, width, height], stays) in layers {
+    for layer in film {
+        let [left, top, width, height] = layer.place;
         writer.reset_frame_position().unwrap();
         writer.set_frame_dimension(width, height).unwrap();
         writer.set_frame_position(left, top).unwrap();
-        writer.set_frame_delay(frame * stays, 1000).unwrap();
-        writer.write_image_data(&pixels).unwrap();
+        writer.set_frame_delay(layer.stays, 1000).unwrap();
+        writer.write_image_data(&layer.pixels).unwrap();
     }
     writer.finish().unwrap();
     file
 }
 
+fn read(file: &[u8]) -> Vec<Layer> {
+    let mut reader = png::Decoder::new(Cursor::new(file)).read_info().unwrap();
+    let count = reader.info().animation_control().unwrap().num_frames;
+    let next = |_| {
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let read = reader.next_frame(&mut pixels).unwrap();
+        pixels.truncate(read.buffer_size());
+        let frame = reader.info().frame_control().unwrap();
+        Layer {
+            pixels,
+            place: [frame.x_offset, frame.y_offset, frame.width, frame.height],
+            stays: frame.delay_num,
+        }
+    };
+    (0..count).map(next).collect()
+}
+
+/// The same pictures may be packed into different bytes.
 #[test]
 fn the_picture_behind_the_disk_image_is_the_living_pool() {
-    is_the_same("installer/macos/background.png", &film());
+    let path = "installer/macos/background.png";
+    let film = film();
+    let is_same = read(&file(path, || write(&film))) == film;
+    assert!(is_same, "draw {path} anew");
 }
 
 #[test]

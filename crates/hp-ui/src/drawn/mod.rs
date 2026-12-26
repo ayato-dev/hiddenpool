@@ -8,13 +8,12 @@ mod icons;
 
 use std::path::Path;
 
-/// `path` from the root of the repository.
-fn is_the_same(path: &str, drawn: &[u8]) {
+/// The file at `path` from the root of the repository, drawn anew first when that is asked for.
+fn file(path: &str, draw: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let file = root.join(path);
     if std::env::var_os("UPDATE_PICTURES").is_some() {
-        std::fs::write(&file, drawn).unwrap();
+        std::fs::write(&file, draw()).unwrap();
     }
-    let is_same = std::fs::read(file).unwrap() == drawn;
-    assert!(is_same, "draw {path} anew");
+    std::fs::read(file).unwrap()
 }

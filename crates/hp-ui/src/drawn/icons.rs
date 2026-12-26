@@ -5,7 +5,7 @@ use image::ImageEncoder as _;
 use image::codecs::ico::{IcoEncoder, IcoFrame};
 use image::codecs::png::PngEncoder;
 
-use super::is_the_same;
+use super::file;
 use crate::Mark;
 
 /// The sizes Windows asks for between 100 % and 400 % of scale.
@@ -48,6 +48,11 @@ const DISK: [&str; 20] = [
 ];
 /// Where the mark begins in it, across and down. Their pixels are of one size.
 const MARK_AT: (usize, usize) = (3, 3);
+
+fn is_the_same(path: &str, drawn: &[u8]) {
+    let is_same = file(path, || drawn.to_vec()) == drawn;
+    assert!(is_same, "draw {path} anew");
+}
 
 #[test]
 fn the_icon_of_the_program_is_its_mark() {

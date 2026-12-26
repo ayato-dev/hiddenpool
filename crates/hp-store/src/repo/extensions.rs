@@ -1,5 +1,6 @@
 //! The library of extensions and the sets of them.
 
+use hp_domain::command::extensions::ExtensionSetUpdate;
 use hp_domain::extension::{Chosen, Description, ExtensionCard, ExtensionSet};
 use hp_domain::profile::{GroupName, ProfileCard};
 use hp_domain::{ExtensionId, ExtensionSetId, ProfileId};
@@ -242,13 +243,31 @@ impl ExtensionsRepo {
         self.store.read(sets).await
     }
 
-    /// Makes a set or changes one that is there.
-    pub async fn put_set(&self, set: ExtensionSet) -> Result<(), StoreError> {
+    pub async fn create_set(&self, set: ExtensionSet) -> Result<(), StoreError> {
         let now = self.store.now_ms();
         self.store
             .write(move |conn| {
                 write_set(conn, &set, now)?;
                 Ok(((), Vec::new()))
+            })
+            .await
+    }
+
+    pub async fn update_set(&self, change: ExtensionSetUpdate) -> Result<ExtensionSet, StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write(move |conn| {
+                let ExtensionSetUpdate {
+                    set_id: id,
+                    name,
+                    extension_ids,
+                } = change;
+                let set = sets(conn)?.into_iter().find(|set| set.id == id);
+                let mut set = set.ok_or(StoreError::ExtensionSetNotFound(id))?;
+                set.name = name.unwrap_or(set.name);
+                set.extensions = extension_ids.unwrap_or(set.extensions);
+                write_set(conn, &set, now)?;
+                Ok((set, Vec::new()))
             })
             .await
     }

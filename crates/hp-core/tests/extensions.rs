@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestCore, core_with_stores, ui_env};
+use common::{TestCore, core_with_stores, test_core, ui_env};
 use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::error::ErrorCode;
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use hp_extensions::sample::{Author, zip};
@@ -314,4 +315,28 @@ async fn sets_reach_the_browsers_and_follow_the_library() {
     ask(&core, "extension_set_delete", json!({ "set_id": set })).await;
     let card = ask(&core, "profile_get", json!({ "profile_id": id })).await;
     assert_eq!(card["extensions"], json!({ "removed": [clock] }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_that_is_deleted_meanwhile_is_not_changed() {
+    let core = test_core().await;
+    let new = json!({ "name": "Wallets", "extension_ids": [] });
+    let set = ask(&core, "extension_set_create", new).await["id"].take();
+    // Both are on their way to the database at the same time.
+    let hold = core.store.hold_writer_for_test().await;
+    let delete = json!({ "set_id": set });
+    let delete = core.dispatch(ui_env("extension_set_delete", delete));
+    let rename = json!({ "set_id": set, "name": "Shops" });
+    let rename = core.dispatch(ui_env("extension_set_update", rename));
+    let goes_on = async {
+        while core.store.queued_for_test() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        hold.release().await;
+    };
+    let (deleted, renamed, ()) = tokio::join!(delete, rename, goes_on);
+    deleted.unwrap();
+    assert_eq!(renamed.unwrap_err().code, ErrorCode::ExtensionNotFound);
+    let list = ask(&core, "extension_list", json!({})).await;
+    assert_eq!(list["sets"], json!([]));
 }

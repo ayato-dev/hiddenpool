@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::{Route, Target};
 
 /// Some proxies say nothing at all to whoever wants to send datagrams.
-const OPENS_IN: Duration = Duration::from_secs(4);
+const OPENS_IN: Duration = Duration::from_secs(5);
 const ANSWERS: Duration = Duration::from_secs(3);
 const TRIES: usize = 2;
 const COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];

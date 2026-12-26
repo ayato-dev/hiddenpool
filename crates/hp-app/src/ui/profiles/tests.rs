@@ -283,6 +283,32 @@ fn what_is_chosen_stays_chosen_after_a_refusal(cx: &mut TestAppContext) {
     assert_eq!(pinned.count(), 2);
 }
 
+#[gpui_kit::test]
+fn questions_wait_for_each_other(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let cards = page.create("Shop", 2);
+    page.window
+        .update(|window, cx| labels::open(labels::List::Groups, window, cx));
+    page.settle();
+    let foreign = LaunchProblem::ForeignExtensions {
+        names: vec!["Switch".to_owned()],
+    };
+    let changes = Vec::new();
+    let problems = [LaunchProblem::Computer { changes }, foreign];
+    let ids = cards.iter().map(|card| card.id);
+    let sessions = ids.zip(problems.map(SessionState::Failed));
+    page.hear(sessions.map(|(id, state)| session(id, state)).collect());
+    let is_there = |page: &mut Page, button| page.window.debug_bounds(button).is_some();
+    let buttons = ["confirm-yes", "gate-fit-computer"];
+    assert!(buttons.iter().all(|button| !is_there(&mut page, button)));
+    page.press("escape");
+    assert!(is_there(&mut page, "confirm-yes"), "the groups are closed");
+    page.press("escape");
+    assert!(is_there(&mut page, "gate-fit-computer"));
+    page.press("escape");
+    assert!(!page.has_dialog());
+}
+
 /// The traffic of an open profile changes every second, and nothing is searched or read for that.
 #[gpui_kit::test]
 fn traffic_changes_no_list(cx: &mut TestAppContext) {

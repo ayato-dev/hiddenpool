@@ -10,6 +10,7 @@ use hp_domain::profile::ProfileCard;
 use hp_domain::session::{Hold, LaunchProblem, NetworkState, SealProblem, SessionState};
 use hp_ui::Icon;
 
+use super::store::Asked;
 use super::{broken, entries, gate, password, send};
 use crate::ui::proxies::words;
 use crate::ui::section::Section;
@@ -86,12 +87,8 @@ pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
     match press {
         Press::Open => gate::launch(profile_ids, cx),
         Press::Decide => {
-            // Whoever has pressed something holds the window until the press is over.
-            cx.defer(|cx| {
-                window::with_window(cx, |window, cx| {
-                    gate::ask(profile_ids, window, cx);
-                });
-            });
+            let profiles = Ui::global(cx).profiles.clone();
+            profiles.update(cx, |_, cx| cx.emit(Asked(profile_ids)));
         }
         Press::Close | Press::End => {
             let force = press == Press::End;

@@ -13,7 +13,7 @@ use hp_domain::command::transfer::{
 };
 use hp_domain::extension::ExtensionCard;
 use hp_domain::route::Password;
-use hp_domain::session::SealProblem;
+use hp_domain::session::{SealProblem, SessionState};
 use hp_domain::{Clock, ProfileId};
 use hp_engines::EngineIndex;
 use hp_store::{Known, Luggage, Store, Stored, Vault, VaultKey};
@@ -82,7 +82,9 @@ impl TransferService {
         let password = crate::sessions::judge(&password, &known)?;
         let lock = parts.seals.prepare(password).await?;
         // Nobody opens them until their data have been read.
-        let held = parts.sessions.hold(&ids);
+        let moving = SessionState::Moving { done: 0, whole: 0 };
+        let held = parts.sessions.hold(&ids, &moving);
+        held.tell(0, 0);
         let mut luggage = parts
             .store
             .transfer()
@@ -126,15 +128,14 @@ impl TransferService {
         let count = luggage.profiles.len();
         let mut about = About::new(env!("CARGO_PKG_VERSION"), parts.clock.now_ms(), luggage);
         let (envelope, key) = lock.for_file()?;
-        let stops = held.stops();
         let bytes = blocking(move || {
             for source in &data {
                 about.data.push(describe(source)?);
             }
             sources.extend(data);
             let hears = |done, whole| {
-                held.tell(done, whole);
-                hears(done, whole) && !stops.is_cancelled()
+                let are_free = held.tell(done, whole);
+                hears(done, whole) && are_free
             };
             let lock = Some((envelope, &key));
             file::write(Path::new(&path), lock, &about, &sources, &hears)

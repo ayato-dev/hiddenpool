@@ -13,7 +13,8 @@ use hp_domain::route::Password;
 use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
 use zeroize::Zeroizing;
 
-use super::{Entry, SessionsService, Wishes};
+use super::held::Held;
+use super::{SessionsService, is_active};
 use crate::error::CoreError;
 use crate::seal::{Hears, SealService};
 
@@ -48,6 +49,10 @@ fn words(password: &Password) -> Zeroizing<String> {
     Zeroizing::new(password.expose().to_owned())
 }
 
+fn sealing(done: u64, whole: u64) -> SessionState {
+    SessionState::Sealing { done, whole }
+}
+
 impl SessionsService {
     fn seals(&self) -> &SealService {
         &self.inner.parts.seals
@@ -66,11 +71,13 @@ impl SessionsService {
         let mut cards = self.cards(&request.profile_ids).await?;
         cards.retain(|card| card.seal.is_none() && card.kind == ProfileKind::Persistent);
         let password = judge(&request.password, &cards)?;
+        let ids: Vec<ProfileId> = cards.iter().map(|card| card.id).collect();
+        let mut held = self.hold_to_seal(&ids)?;
         let lock = Arc::new(self.seals().prepare(password).await?);
-        for card in cards {
+        for id in ids {
             let lock = Arc::clone(&lock);
-            self.work_on(card.id, move |seals, hears| async move {
-                let given = seals.give(card.id, &lock, hears).await;
+            self.work_on(&mut held, id, move |seals, hears| async move {
+                let given = seals.give(id, &lock, hears).await;
                 given.map_err(LaunchProblem::NotSealed)
             });
         }
@@ -85,11 +92,12 @@ impl SessionsService {
             return Err(refused("password_wrong"));
         }
         let password = judge(&request.new, &cards)?;
+        let mut held = self.hold_to_seal(&ids)?;
         self.seals().unlock(&ids, words(&request.old)).await?;
         let lock = Arc::new(self.seals().prepare(password).await?);
         for id in ids {
             let lock = Arc::clone(&lock);
-            self.work_on(id, move |seals, hears| async move {
+            self.work_on(&mut held, id, move |seals, hears| async move {
                 let changed = seals.change(id, &lock, hears).await;
                 changed.map_err(LaunchProblem::NotSealed)
             });
@@ -103,9 +111,10 @@ impl SessionsService {
         if !self.seals().fits(&ids, words(&request.password)).await? {
             return Err(refused("password_wrong"));
         }
+        let mut held = self.hold_to_seal(&ids)?;
         self.seals().unlock(&ids, words(&request.password)).await?;
         for id in ids {
-            self.work_on(id, move |seals, hears| async move {
+            self.work_on(&mut held, id, move |seals, hears| async move {
                 let taken = seals.take(id, hears).await;
                 taken.map_err(LaunchProblem::NotOpened)
             });
@@ -127,15 +136,10 @@ impl SessionsService {
             if !ids.is_empty() && !ids.contains(&id) {
                 continue;
             }
-            let is_active = {
-                let entries = self.entries();
-                entries
-                    .get(&id)
-                    .is_some_and(|entry| entry.state.is_active())
-            };
+            let is_active = is_active(&self.entries(), id);
             self.seals().lock(id, is_active || row.is_open);
             if row.is_open && !is_active && self.seals().is_known(id) {
-                self.work_on(id, |_, _| async { Ok(()) });
+                self.seal_open(id);
             }
         }
         Ok(())
@@ -147,27 +151,34 @@ impl SessionsService {
         tokio::spawn(async move {
             for id in this.seals().left_open().await {
                 tracing::info!(profile = %id, "the last start has left the profile open");
-                this.work_on(*id, |_, _| async { Ok(()) });
+                this.seal_open(*id);
             }
         });
     }
 
-    /// Work with the data of a closed profile. As every session it ends with [`Self::finish`],
-    /// which seals whatever lies in the open.
-    fn work_on<W>(&self, id: ProfileId, work: impl FnOnce(SealService, Hears) -> W)
+    /// Seals what lies in the open. Whoever works with the profile does it at the end anyway.
+    fn seal_open(&self, id: ProfileId) {
+        if let Ok(mut held) = self.hold_to_seal(&[id]) {
+            self.work_on(&mut held, id, |_, _| async { Ok(()) });
+        }
+    }
+
+    /// Nobody opens the profiles from now on, even if the work begins only later.
+    fn hold_to_seal(&self, ids: &[ProfileId]) -> Result<Held, CoreError> {
+        let held = self.hold_all(ids, &sealing(0, 0))?;
+        self.tell();
+        Ok(held)
+    }
+
+    /// Work with the data of a profile that is held. As every session it ends with
+    /// [`Self::finish`], which seals whatever lies in the open.
+    fn work_on<W>(&self, held: &mut Held, id: ProfileId, work: impl FnOnce(SealService, Hears) -> W)
     where
         W: Future<Output = Result<(), LaunchProblem>> + Send + 'static,
     {
-        let sealing = |done, whole| SessionState::Sealing { done, whole };
-        {
-            let mut entries = self.entries();
-            let entry = entries.get(&id);
-            if entry.is_some_and(|entry| entry.state.is_active()) {
-                return;
-            }
-            entries.insert(id, Entry::new(sealing(0, 0), Wishes::default()));
+        if held.pass(id).is_none() {
+            return;
         }
-        self.tell();
         let work = work(self.seals().clone(), self.hears(id, sealing, || true));
         self.see_to_the_end(id, move |this| async move {
             let ended = work.await;
@@ -207,7 +218,6 @@ impl SessionsService {
         id: ProfileId,
         ended: Result<(), LaunchProblem>,
     ) -> Result<(), LaunchProblem> {
-        let sealing = |done, whole| SessionState::Sealing { done, whole };
         match self
             .seals()
             .close(id, self.hears(id, sealing, || true))

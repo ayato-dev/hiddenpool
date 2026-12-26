@@ -25,6 +25,7 @@ use hp_domain::error::{CommandError, HasErrorCode};
 use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::OperationId;
 use hp_domain::profile::LaunchMode;
+use hp_domain::session::SessionState;
 use hp_store::StoreError;
 use serde::Serialize;
 use tokio::sync::watch;
@@ -376,8 +377,14 @@ impl Core {
             }
             Command::ProfileClone(request) => self.change(profiles.duplicate(request)).await,
             Command::ProfileTrash(request) => {
-                closed(&request.profile_ids)?;
-                self.change(profiles.trash(request.profile_ids)).await
+                let trashed = async {
+                    // Nobody opens them on their way to the bin.
+                    let held = sessions.hold_all(&request.profile_ids, &SessionState::Queued)?;
+                    let trashed = profiles.trash(request.profile_ids).await?;
+                    held.forget();
+                    Ok::<_, CoreError>(trashed)
+                };
+                self.change(trashed).await
             }
             Command::ProfileRestore(request) => {
                 self.change(profiles.restore(request.profile_ids)).await

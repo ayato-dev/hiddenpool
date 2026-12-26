@@ -255,6 +255,44 @@ async fn a_browser_that_does_not_listen_can_be_closed() {
     assert!(is_free(&data(&core, &card)));
 }
 
+/// It is asked for between the look at the profile and its way to the bin.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_on_its_way_to_the_bin_does_not_open() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Shop").await;
+    let hold = core.store.hold_writer_for_test().await;
+    let trash = ui_env("profile_trash", json!({ "profile_ids": [card.id] }));
+    let trashed = {
+        let core = core.core.clone();
+        tokio::spawn(async move { core.dispatch(trash).await })
+    };
+    while core.store.queued_for_test() == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    launch(&core, &card).await;
+    hold.release().await;
+    trashed.await.unwrap().unwrap();
+    assert_eq!(state(&core, &card).await, None);
+    assert!(read(&core, &card).await.deleted_at.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_asks_what_was_wrong_with_a_profile_in_the_bin() {
+    let core = core_with_browser().await;
+    let vanishes = one(&core, "Vanishes").await;
+    failure(&core, &vanishes).await;
+    // The check goes on in the meantime, and it is going to fail.
+    let own = json!({ "profile_id": vanishes.id });
+    ask(&core, "fingerprint_check", own.clone()).await.unwrap();
+    let ids = json!({ "profile_ids": [vanishes.id] });
+    ask(&core, "profile_trash", ids.clone()).await.unwrap();
+    assert_eq!(sessions(&core).await, []);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    ask(&core, "profile_restore", ids).await.unwrap();
+    let shown = ask(&core, "fingerprint_get", own).await.unwrap();
+    assert!(shown.get("checking").is_none(), "{shown}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_few_browsers_start_at_once_and_waiting_can_be_given_up() {
     let core = core_with_browser().await;

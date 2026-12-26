@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{TestCore, core_after, test_core, ui_env};
+use hp_domain::RouteId;
 use hp_domain::command::{Caller, Command, CommandBus as _, Reply};
+use hp_domain::error::ErrorCode;
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::session::{LaunchProblem, SealProblem, Session, SessionState};
 use hp_engines::Packages;
@@ -23,6 +25,8 @@ use tokio::runtime::Runtime;
 
 const PASSWORD: &str = "seven quiet lamps under water";
 const OTHER: &str = "eleven loud trains above clouds";
+/// Work with so many bytes takes long enough to be seen.
+const LARGE: usize = 32 << 20;
 
 struct Shop {
     core: TestCore,
@@ -397,6 +401,44 @@ async fn a_profile_whose_proxy_is_gone_does_not_open() {
     assert_eq!(shop.failure().await, LaunchProblem::NoRoute);
     let note = json!({ "profile_id": shop.card.id, "patch": { "note": "x" } });
     ask(&shop.core, "profile_update", note).await;
+}
+
+/// Making a key of the password takes a while, and the person may open the profile meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_hears_that_there_is_a_password_gets_one() {
+    let shop = Shop::new().await;
+    let ids = json!([shop.card.id]);
+    let give = json!({ "profile_ids": ids, "password": PASSWORD });
+    let open = json!({ "profile_ids": ids, "allow_direct": true });
+    let (given, _) = tokio::join!(
+        shop.core.dispatch(ui_env("profile_seal", give)),
+        shop.core.dispatch(ui_env("profile_launch", open)),
+    );
+    if let Err(refused) = &given {
+        assert_eq!(refused.code, ErrorCode::ProfileRunning);
+    }
+    let is_open =
+        |state: Option<&SessionState>| matches!(state, None | Some(SessionState::Running { .. }));
+    shop.until(is_open).await;
+    shop.close().await;
+    assert_eq!(shop.card().await.seal.is_some(), given.is_ok());
+}
+
+/// It closes to go on another way, and the person has had enough while it is being encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_is_stopped_does_not_open_again() {
+    let shop = Shop::sealed().await;
+    shop.open().await;
+    shop.keep("large", &vec![7; LARGE]);
+    let direct = json!({ "route_id": RouteId::DIRECT, "only_now": true });
+    shop.ask("profile_reroute", direct).await;
+    shop.until(|state| matches!(state, Some(SessionState::Sealing { .. })))
+        .await;
+    shop.ask("profile_stop", json!({})).await;
+    shop.is_closed().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(shop.state().await, None);
+    assert!(!shop.folder().exists());
 }
 
 /// Whoever deletes the open data does not delete the archive with them.

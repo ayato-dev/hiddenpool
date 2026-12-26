@@ -50,6 +50,7 @@ use crate::settings::SettingsService;
 use browser::{Browser, LOOK_EVERY};
 pub(crate) use cookies::{CookieWork, CookiesDone};
 pub(crate) use guard::Seen;
+use held::Place;
 use ready::{Prepared, Ready};
 pub(crate) use sealed::judge;
 
@@ -144,6 +145,12 @@ impl Entry {
     }
 }
 
+type Entries = HashMap<ProfileId, Entry>;
+
+fn is_active(entries: &Entries, id: ProfileId) -> bool {
+    entries.get(&id).is_some_and(|it| it.state.is_active())
+}
+
 /// What the service works with.
 pub(crate) struct Parts {
     pub store: Store,
@@ -166,7 +173,7 @@ pub(crate) struct Parts {
 struct Inner {
     parts: Parts,
     slots: OnceCell<Semaphore>,
-    entries: Mutex<HashMap<ProfileId, Entry>>,
+    entries: Mutex<Entries>,
     checking: Mutex<HashMap<ProfileId, Checking>>,
     /// Checks of fingerprints go one after another.
     turn: tokio::sync::Mutex<()>,
@@ -221,6 +228,8 @@ impl SessionsService {
             launch_mode,
             wait_s,
         } = request;
+        // Held first: what is true of the cards now has to be true when their browsers start.
+        let mut held = self.hold(&ids, &SessionState::Queued);
         for id in &ids {
             // A profile that is not there or in the bin is refused before anything starts.
             let card = self.inner.parts.store.profiles().get(*id).await?;
@@ -232,27 +241,23 @@ impl SessionsService {
             }
         }
         for id in &ids {
-            let id = *id;
-            let mut wishes = Wishes {
+            // The others are open already.
+            let Some(Place { close, before }) = held.pass(*id) else {
+                continue;
+            };
+            // A person has answered the question an agent has run into.
+            let mode_before = before.and_then(|entry| entry.wishes.launch_mode);
+            let wishes = Wishes {
+                close,
                 on_mismatch: on_geo_mismatch,
                 on_computer_change,
                 remove_foreign,
                 allow_direct,
-                launch_mode,
+                launch_mode: launch_mode.or(mode_before),
                 awaits_browser: *caller == Caller::Ui,
                 ..Wishes::default()
             };
-            {
-                let entries = self.entries();
-                if let Some(entry) = entries.get(&id) {
-                    if entry.state.is_active() {
-                        continue;
-                    }
-                    // A person has answered the question an agent has run into.
-                    wishes.launch_mode = launch_mode.or(entry.wishes.launch_mode);
-                }
-            }
-            self.begin(id, wishes);
+            self.begin(&mut self.entries(), *id, wishes);
         }
         self.tell();
         if let Some(wait_s) = wait_s {
@@ -393,8 +398,7 @@ impl SessionsService {
     /// Refuses when a browser works with one of the profiles.
     pub fn make_sure_closed(&self, ids: &[ProfileId]) -> Result<(), CoreError> {
         let entries = self.entries();
-        let open = |id: &ProfileId| entries.get(id).is_some_and(|entry| entry.state.is_active());
-        if ids.iter().any(open) {
+        if ids.iter().any(|id| is_active(&entries, *id)) {
             return Err(CoreError::ProfileRunning);
         }
         Ok(())
@@ -484,9 +488,9 @@ impl SessionsService {
         self.remember();
     }
 
-    fn begin(&self, id: ProfileId, wishes: Wishes) {
-        let entry = Entry::new(SessionState::Queued, wishes.clone());
-        self.entries().insert(id, entry);
+    /// The profile must be closed as far as the `entries` tell.
+    fn begin(&self, entries: &mut Entries, id: ProfileId, wishes: Wishes) {
+        entries.insert(id, Entry::new(SessionState::Queued, wishes.clone()));
         self.see_to_the_end(id, move |this| async move { this.open(id, &wishes).await });
     }
 
@@ -503,12 +507,7 @@ impl SessionsService {
                 tracing::error!(profile = %id, error = %e, "a session fell over");
                 Err(LaunchProblem::Internal)
             });
-            let next = {
-                let mut entries = this.entries();
-                let entry = entries.get_mut(&id);
-                entry.and_then(|entry| entry.next.take())
-            };
-            this.finish(id, ended, next).await;
+            this.finish(id, ended).await;
         });
     }
 
@@ -770,12 +769,7 @@ impl SessionsService {
         browser.everybody_left().await;
     }
 
-    /// `next`: how it is to open again at once.
-    async fn finish(&self, id: ProfileId, ended: Result<(), LaunchProblem>, next: Option<Wishes>) {
-        // Somebody else works with the data: they are not ours to erase now.
-        if ended != Err(LaunchProblem::InUse) && next.is_none() {
-            self.erase_disposable(id).await;
-        }
+    async fn finish(&self, id: ProfileId, ended: Result<(), LaunchProblem>) {
         let was_open = self.entries().get(&id).is_some_and(|entry| {
             matches!(
                 entry.state,
@@ -786,31 +780,34 @@ impl SessionsService {
             self.note(id, false).await;
         }
         let ended = self.seal_again(id, ended).await;
-        let is_failed = ended.is_err();
-        {
-            let mut entries = self.entries();
-            match ended {
-                Ok(()) => {
-                    entries.remove(&id);
-                }
-                Err(problem) => {
-                    tracing::warn!(profile = %id, ?problem, "a profile is not open");
-                    if let Some(entry) = entries.get_mut(&id) {
-                        entry.state = SessionState::Failed(problem);
-                        entry.record = None;
-                        entry.network = None;
-                        entry.pages = None;
-                        entry.dresser = None;
-                        entry.cut = None;
-                    }
-                }
-            }
+        let is_wanted_again = |entry: &Entry| entry.next.is_some();
+        let goes_on = ended.is_ok() && self.entries().get(&id).is_some_and(is_wanted_again);
+        // Somebody else works with the data: they are not ours to erase now.
+        if ended != Err(LaunchProblem::InUse) && !goes_on {
+            self.erase_disposable(id).await;
         }
-        if let Some(wishes) = next.filter(|_| !is_failed) {
-            self.begin(id, wishes);
-        }
+        self.let_go(id, ended);
         self.remember();
         self.tell();
+    }
+
+    /// Closes a session, or begins the next one: until this moment the person could change their
+    /// mind about that.
+    fn let_go(&self, id: ProfileId, ended: Result<(), LaunchProblem>) {
+        let mut entries = self.entries();
+        let Some(entry) = entries.get_mut(&id) else {
+            return;
+        };
+        match (ended, entry.next.take()) {
+            (Ok(()), Some(wishes)) => self.begin(&mut entries, id, wishes),
+            (Ok(()), None) => {
+                entries.remove(&id);
+            }
+            (Err(problem), _) => {
+                tracing::warn!(profile = %id, ?problem, "a profile is not open");
+                *entry = Entry::new(SessionState::Failed(problem), entry.wishes.clone());
+            }
+        }
     }
 
     /// A disposable profile leaves nothing behind.
@@ -871,7 +868,7 @@ impl SessionsService {
         checking.unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn entries(&self) -> MutexGuard<'_, HashMap<ProfileId, Entry>> {
+    fn entries(&self) -> MutexGuard<'_, Entries> {
         self.inner
             .entries
             .lock()

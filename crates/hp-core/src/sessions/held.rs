@@ -1,4 +1,5 @@
-//! Closed profiles nobody may open for a while: their data are on their way into a file.
+//! Closed profiles nobody may open for a while: their data are on their way somewhere, or
+//! something is found out about them first.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -9,38 +10,53 @@ use hp_domain::session::SessionState;
 use tokio_util::sync::CancellationToken;
 
 use super::sealed::TELLS_EVERY;
-use super::{Entry, SessionsService, Wishes};
+use super::{Entries, Entry, SessionsService, Wishes, is_active};
+use crate::error::CoreError;
 
 /// Lets the profiles go when it is dropped.
 pub(crate) struct Held {
     sessions: SessionsService,
-    /// What the list of sessions told of them before: a failed start is still a failed start.
-    before: HashMap<ProfileId, Option<Entry>>,
-    stops: CancellationToken,
+    places: HashMap<ProfileId, Place>,
     told: Mutex<Option<Instant>>,
 }
 
+/// Of one profile in the list of sessions.
+pub(super) struct Place {
+    /// The person wants the profile, or the end of the program.
+    pub close: CancellationToken,
+    /// What the list told before: a failed start is still a failed start.
+    pub before: Option<Entry>,
+}
+
 impl SessionsService {
-    /// Holds those of the profiles that are closed.
-    pub fn hold(&self, ids: &[ProfileId]) -> Held {
-        let wishes = Wishes::default();
-        let state = SessionState::Moving { done: 0, whole: 0 };
-        let mut before = HashMap::new();
-        {
-            let mut entries = self.entries();
-            for id in ids {
-                if entries.get(id).is_some_and(|entry| entry.state.is_active()) {
-                    continue;
-                }
-                let old = entries.insert(*id, Entry::new(state.clone(), wishes.clone()));
-                before.insert(*id, old);
-            }
+    /// Holds those of the profiles that are closed. Nobody is told of it yet.
+    pub fn hold(&self, ids: &[ProfileId], state: &SessionState) -> Held {
+        self.hold_closed(&mut self.entries(), ids, state)
+    }
+
+    /// Holds all of the profiles, or none when one of them is not closed.
+    pub fn hold_all(&self, ids: &[ProfileId], state: &SessionState) -> Result<Held, CoreError> {
+        let mut entries = self.entries();
+        if ids.iter().any(|id| is_active(&entries, *id)) {
+            return Err(CoreError::ProfileRunning);
         }
-        self.tell();
+        Ok(self.hold_closed(&mut entries, ids, state))
+    }
+
+    fn hold_closed(&self, entries: &mut Entries, ids: &[ProfileId], state: &SessionState) -> Held {
+        let mut places = HashMap::new();
+        for id in ids {
+            if is_active(entries, *id) {
+                continue;
+            }
+            let wishes = Wishes::default();
+            let close = wishes.close.clone();
+            let before = entries.insert(*id, Entry::new(state.clone(), wishes));
+            places.insert(*id, Place { close, before });
+        }
         Held {
             sessions: self.clone(),
-            before,
-            stops: wishes.close,
+            places,
             told: Mutex::default(),
         }
     }
@@ -48,31 +64,44 @@ impl SessionsService {
 
 impl Held {
     pub fn has(&self, id: ProfileId) -> bool {
-        self.before.contains_key(&id)
+        self.places.contains_key(&id)
     }
 
-    /// The person wants one of them, or the end of the program.
-    pub fn stops(&self) -> CancellationToken {
-        self.stops.clone()
+    /// Somebody else looks after the profile from now on. `None`: it is not held.
+    pub(super) fn pass(&mut self, id: ProfileId) -> Option<Place> {
+        self.places.remove(&id)
     }
 
-    pub fn tell(&self, done: u64, whole: u64) {
+    /// The profiles go to the bin: nobody asks any more what was wrong with them.
+    pub fn forget(mut self) {
+        let mut checks = self.sessions.checks();
+        for (id, place) in &mut self.places {
+            place.before = None;
+            checks.remove(id);
+        }
+    }
+
+    /// Shows how far their way into a file is. `false`: the person wants one of them, or the end
+    /// of the program.
+    pub fn tell(&self, done: u64, whole: u64) -> bool {
         {
             let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
             if told.is_some_and(|told| told.elapsed() < TELLS_EVERY) {
-                return;
+                return true;
             }
             *told = Some(Instant::now());
         }
         {
             let mut entries = self.sessions.entries();
-            for id in self.before.keys() {
+            for id in self.places.keys() {
                 if let Some(entry) = entries.get_mut(id) {
                     entry.state = SessionState::Moving { done, whole };
                 }
             }
         }
         self.sessions.tell();
+        let mut places = self.places.values();
+        !places.any(|place| place.close.is_cancelled())
     }
 }
 
@@ -80,8 +109,8 @@ impl Drop for Held {
     fn drop(&mut self) {
         {
             let mut entries = self.sessions.entries();
-            for (id, before) in self.before.drain() {
-                match before {
+            for (id, place) in self.places.drain() {
+                match place.before {
                     Some(before) => entries.insert(id, before),
                     None => entries.remove(&id),
                 };

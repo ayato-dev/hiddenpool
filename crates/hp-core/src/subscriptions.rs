@@ -65,9 +65,11 @@ impl SubscriptionsService {
     }
 
     pub async fn list(&self) -> Result<SubscriptionListOutput, CoreError> {
+        // Before the cards: a refresh that ends in between must not look lost.
+        let refreshing = self.refreshing().iter().copied().collect();
         Ok(SubscriptionListOutput {
             items: self.inner.store.subscriptions().list().await?,
-            refreshing: self.refreshing().iter().copied().collect(),
+            refreshing,
         })
     }
 

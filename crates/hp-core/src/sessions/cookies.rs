@@ -1,9 +1,9 @@
 //! Cookies of a profile (06 §8). A browser with a channel is asked for them; a closed profile
 //! opens aside for a moment.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
-use hp_automation::{DriveError, Driver};
+use hp_automation::{DriveError, Driver, Jar};
 use hp_domain::ProfileId;
 use hp_domain::command::Caller;
 use hp_domain::command::cookies::{
@@ -13,6 +13,8 @@ use hp_domain::command::cookies::{
 use hp_domain::cookie::{Cookie, ReadCookies, parse_cookies, write_cookies};
 use hp_domain::profile::ProfileKind;
 use hp_domain::session::{LaunchProblem, SessionState};
+use tokio::fs::File;
+use tokio::io::AsyncReadExt as _;
 use tokio::sync::oneshot;
 
 use super::{Entry, Purpose, SessionsService, Wishes};
@@ -52,10 +54,21 @@ impl CookieWork {
         matches!(self, Self::Read)
     }
 
+    /// Goes on to its end even when nobody waits for it any more: in the middle of a change
+    /// cookies are missing that have nothing to do with it.
     pub async fn run(&self, driver: &Driver) -> Result<CookiesDone, DriveError> {
+        let (work, jar) = (self.clone(), driver.jar());
+        let done = tokio::spawn(async move { work.run_in(&jar).await });
+        done.await.unwrap_or_else(|error| {
+            tracing::error!(%error, "work with cookies fell over");
+            Err(DriveError::Gone)
+        })
+    }
+
+    async fn run_in(&self, jar: &Jar) -> Result<CookiesDone, DriveError> {
         Ok(match self {
             Self::Read => CookiesDone {
-                cookies: driver.cookies().await?,
+                cookies: jar.cookies().await?,
                 ..CookiesDone::default()
             },
             Self::Put { cookies, replace } => {
@@ -67,18 +80,13 @@ impl CookieWork {
                 let mut removed = 0;
                 if !sites.is_empty() {
                     let sites: Vec<String> = sites.into_iter().collect();
-                    removed = clear(driver, &sites).await?;
+                    removed = clear(jar, &sites).await?;
                 }
-                driver.put_cookies(cookies).await?;
+                jar.put(cookies).await?;
                 // A browser may drop some of them without a word.
-                let there = driver.cookies().await?;
-                let is_missing = |cookie: &&Cookie| {
-                    let same = |other: &Cookie| {
-                        (&other.name, &other.path, other.site())
-                            == (&cookie.name, &cookie.path, cookie.site())
-                    };
-                    !there.iter().any(same)
-                };
+                let there = jar.cookies().await?;
+                let there: HashSet<_> = there.iter().map(mark).collect();
+                let is_missing = |cookie: &&Cookie| !there.contains(&mark(cookie));
                 CookiesDone {
                     refused: cookies.iter().filter(is_missing).count(),
                     removed,
@@ -86,22 +94,40 @@ impl CookieWork {
                 }
             }
             Self::Clear(sites) => CookiesDone {
-                removed: clear(driver, sites).await?,
+                removed: clear(jar, sites).await?,
                 ..CookiesDone::default()
             },
         })
     }
 }
 
+/// What makes two cookies the same one.
+fn mark(cookie: &Cookie) -> (&str, &str, &str) {
+    (&cookie.name, &cookie.path, cookie.site())
+}
+
 /// Neither browser removes only some of them: the others are put back.
-async fn clear(driver: &Driver, sites: &[String]) -> Result<usize, DriveError> {
-    let all = driver.cookies().await?;
+async fn clear(jar: &Jar, sites: &[String]) -> Result<usize, DriveError> {
+    let all = jar.cookies().await?;
     let (removed, kept): (Vec<_>, Vec<_>) = all.into_iter().partition(|cookie| cookie.is_of(sites));
     if !removed.is_empty() {
-        driver.clear_cookies().await?;
-        driver.put_cookies(&kept).await?;
+        jar.clear().await?;
+        jar.put(&kept).await?;
     }
     Ok(removed.len())
+}
+
+/// Reads no more than [`LARGEST_FILE`], whatever lies there.
+async fn read_file(path: &str) -> Result<String, CoreError> {
+    let mut read = Vec::new();
+    let done = async {
+        let file = File::open(path).await?;
+        file.take(LARGEST_FILE + 1).read_to_end(&mut read).await
+    };
+    match done.await {
+        Ok(size) if size as u64 <= LARGEST_FILE => Ok(String::from_utf8_lossy(&read).into_owned()),
+        _ => Err(invalid("cookies_unreadable")),
+    }
 }
 
 fn invalid(reason: &'static str) -> CoreError {
@@ -239,13 +265,7 @@ impl SessionsService {
     ) -> Result<CookieImportOutput, CoreError> {
         let text = match (request.text, request.path) {
             (Some(text), _) => text,
-            (None, Some(path)) => {
-                let is_small = tokio::fs::metadata(&path).await;
-                let is_small = is_small.is_ok_and(|file| file.len() <= LARGEST_FILE);
-                let read = tokio::fs::read(&path).await.ok().filter(|_| is_small);
-                let read = read.ok_or_else(|| invalid("cookies_unreadable"))?;
-                String::from_utf8_lossy(&read).into_owned()
-            }
+            (None, Some(path)) => read_file(&path).await?,
             (None, None) => String::new(),
         };
         let ReadCookies { cookies, skipped } = parse_cookies(&text);

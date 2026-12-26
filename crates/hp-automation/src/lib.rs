@@ -25,6 +25,7 @@ use serde_json::Value;
 use tokio::task::JoinHandle;
 
 pub use act::Click;
+pub use cookies::Jar;
 pub use tab::{Tab, View};
 
 use hand::Hand;
@@ -87,7 +88,8 @@ pub enum Language {
     Juggler,
 }
 
-/// A browser at the other end of a channel. It closes when this value and its tabs are gone.
+/// A browser at the other end of a channel. It closes when this value, its tabs and its [`Jar`]
+/// are gone.
 #[derive(Debug)]
 pub struct Driver {
     wire: Arc<Wire>,

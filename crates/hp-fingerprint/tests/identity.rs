@@ -617,6 +617,46 @@ fn a_device_put_together_step_by_step_agrees_with_itself() {
     }
 }
 
+/// Whoever moves to a weaker computer gets a device people have, not the rest of the old one.
+#[test]
+fn a_device_on_a_smaller_computer_agrees_with_itself() {
+    let monitor = |width, height| {
+        Some(Monitor {
+            width,
+            height,
+            scale_percent: 100,
+        })
+    };
+    let of = |own: Computer, cores, memory, monitor| Computer {
+        cores,
+        memory_gb: Some(memory),
+        monitor,
+        ..own
+    };
+    for own in [computer(), mac()] {
+        let before = large(own.clone());
+        for now in [
+            of(own.clone(), 8, 16, monitor(1920, 1080)),
+            of(own.clone(), 4, 8, monitor(1366, 768)),
+            of(own.clone(), 32, 64, monitor(1536, 864)),
+            of(own, 6, 64, monitor(3840, 2160)),
+        ] {
+            for kind in [DeviceKind::Windows, DeviceKind::Linux, DeviceKind::Mac] {
+                for number in 0..40 {
+                    let engine = EngineId::ALIASMODE;
+                    let identity = generate(&engine, kind, &before, seed(number), 0);
+                    let fitted = grown_into(&identity, &now);
+                    agrees_with_itself(&fitted, &now);
+                    assert_eq!((fitted.kind(), fitted.seed), (kind, identity.seed));
+                    if outgrown(&identity, &now).is_empty() {
+                        assert_eq!(fitted, identity);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn one_part_moves_the_others() {
     let change = |identity: &Identity, edit: &str| {

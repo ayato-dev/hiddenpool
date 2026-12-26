@@ -17,9 +17,6 @@ impl Clock for FakeClock {
     fn now_ms(&self) -> i64 {
         1_700_000_000_000
     }
-    fn monotonic(&self) -> Instant {
-        Instant::now()
-    }
 }
 
 fn fake_clock() -> Arc<dyn Clock> {

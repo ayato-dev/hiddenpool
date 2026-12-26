@@ -60,10 +60,7 @@ fn secret_exposes_inner_value_on_request() {
 #[test]
 fn clock_is_close_to_real_time() {
     use hp_domain::{Clock, SystemClock};
-    let c = SystemClock;
-    assert!(c.now_ms() > 1_700_000_000_000);
-    let a = c.monotonic();
-    assert!(c.monotonic() >= a);
+    assert!(SystemClock.now_ms() > 1_700_000_000_000);
 }
 
 #[test]

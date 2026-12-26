@@ -9,7 +9,6 @@ use std::path::Path;
 use hp_domain::Clock;
 use hp_store::{StoreError, open_database};
 use rusqlite::Connection;
-use std::time::Instant;
 
 struct FakeClock(i64);
 
@@ -22,9 +21,6 @@ impl FakeClock {
 impl Clock for FakeClock {
     fn now_ms(&self) -> i64 {
         self.0
-    }
-    fn monotonic(&self) -> Instant {
-        Instant::now()
     }
 }
 

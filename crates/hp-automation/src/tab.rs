@@ -124,9 +124,11 @@ impl Tabs {
     }
 
     pub fn remove(&self, tab: &Tab) {
-        tab.note(|state| state.is_closed = true);
-        self.list
-            .send_modify(|list| list.retain(|other| other.id != tab.id));
+        // Both at once: whoever has waited for its end does not find it in the list any more.
+        self.list.send_modify(|list| {
+            list.retain(|other| other.id != tab.id);
+            tab.note(|state| state.is_closed = true);
+        });
     }
 
     pub fn clear(&self) {

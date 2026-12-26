@@ -239,6 +239,7 @@ impl Core {
 
     /// What goes on by itself from the start to the end.
     fn look_after_itself(&self) {
+        self.inner.profiles.drop_leftovers();
         // Browsers that are still open from the last time come before everything else.
         self.inner.sessions.find_again();
         self.inner.sessions.follow_browsers();

@@ -405,6 +405,16 @@ impl ProfilesService {
         self.purge(expired).await
     }
 
+    /// Deletes what a crash has left in temporary folders. Call before anybody needs a new one.
+    pub fn drop_leftovers(&self) {
+        let leftovers = self.folders.all_temporary();
+        tokio::task::spawn_blocking(move || {
+            for folder in leftovers {
+                folders::delete_folder(&folder);
+            }
+        });
+    }
+
     /// Finishes what a crash has interrupted: folders set aside come back to the profiles that
     /// still exist, the others are deleted.
     pub async fn tidy_folders(&self) -> Result<(), CoreError> {

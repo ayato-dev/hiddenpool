@@ -9,7 +9,8 @@ mod common;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use common::{TestCore, cli_env, next_event, test_core, test_core_with_events, ui_env};
+use common::{TestCore, cli_env, core_in, next_event, test_core, test_core_with_events, ui_env};
+use hp_core::TestHooks;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
@@ -172,6 +173,23 @@ async fn a_profile_taken_out_of_the_bin_during_a_purge_keeps_its_data() {
     assert_eq!(purged, json!({ "count": 0, "kept": 0 }));
     assert_eq!(names(&core, json!({})).await, ["Shop"]);
     assert_eq!(std::fs::read(&cookies).unwrap(), b"cookies");
+}
+
+/// What a crash has left of an import or a check.
+#[tokio::test]
+async fn leftovers_of_the_last_time_go_at_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let left = dir.path().join("profiles/.purge/check-1");
+    std::fs::create_dir_all(left.join("data")).unwrap();
+    let _core = core_in(dir, TestHooks::default()).await;
+    let goes = async {
+        while left.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), goes)
+        .await
+        .unwrap();
 }
 
 #[cfg(windows)]

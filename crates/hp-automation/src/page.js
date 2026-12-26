@@ -216,7 +216,11 @@
   return {
     // Every line is an element: its role, its name, its number and its state.
     snapshot({ full, limit, next }) {
-      for (const [number, e] of elements) if (!e.isConnected) elements.delete(number);
+      for (const [number, e] of elements) {
+        if (!e.isConnected) elements.delete(number);
+        // Nobody may have waited for the snapshot that gave it out.
+        else next = Math.max(next, number + 1);
+      }
       const lines = [];
       let is_cut = false;
       const say = (depth, text) => {

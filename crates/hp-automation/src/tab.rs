@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hp_domain::page::{
@@ -105,7 +105,7 @@ impl Tabs {
             target,
             link,
             state: watch::Sender::default(),
-            numbers: Mutex::new(Numbers {
+            numbers: AsyncMutex::new(Numbers {
                 next: 1,
                 frames: BTreeMap::new(),
             }),
@@ -172,7 +172,7 @@ pub struct Tab {
     target: String,
     pub(crate) link: Arc<Link>,
     pub(crate) state: watch::Sender<State>,
-    numbers: Mutex<Numbers>,
+    numbers: AsyncMutex<Numbers>,
     pub(crate) mouse: Mutex<Option<Point>>,
     pub(crate) hand: Arc<AsyncMutex<Hand>>,
     pub(crate) others: watch::Receiver<Vec<Arc<Tab>>>,
@@ -212,10 +212,6 @@ impl Tab {
 
     pub(crate) fn note(&self, change: impl FnOnce(&mut State)) {
         self.state.send_modify(change);
-    }
-
-    fn numbers(&self) -> MutexGuard<'_, Numbers> {
-        self.numbers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// For a tab that was there before it was looked at.
@@ -277,8 +273,13 @@ impl Tab {
         })
     }
 
+    /// The page itself comes first.
     pub(crate) async fn frames(&self) -> Result<Vec<Frame>, DriveError> {
-        self.unless_asked(self.link.frames()).await
+        let frames = self.unless_asked(self.link.frames()).await?;
+        if frames.is_empty() {
+            return Err(DriveError::Nonsense("a page without frames"));
+        }
+        Ok(frames)
     }
 
     pub(crate) async fn main_frame(&self) -> Result<Frame, DriveError> {
@@ -325,8 +326,8 @@ impl Tab {
     }
 
     /// The frame that has given a number to an element.
-    pub(crate) fn frame_of(&self, element: ElementId) -> Option<String> {
-        let numbers = self.numbers();
+    pub(crate) async fn frame_of(&self, element: ElementId) -> Option<String> {
+        let numbers = self.numbers.lock().await;
         if element.0 >= numbers.next {
             return None;
         }
@@ -361,7 +362,9 @@ impl Tab {
                 heading = Some(format!("{pad}- frame {:?} origin={from}", owner.name));
             }
             depths.push(Some(depth));
-            let next = self.numbers().next;
+            // Until the frame has said how many numbers it has taken, nobody else gets any.
+            let mut numbers = self.numbers.lock().await;
+            let next = numbers.next;
             let left = limit.saturating_sub(lines.len());
             let ask = json!({ "full": is_full, "limit": left, "next": next });
             let told: Told = match self.look(frame, "snapshot", &[ask]).await {
@@ -370,10 +373,10 @@ impl Tab {
                 Err(error) => return Err(error),
             };
             if told.next > next {
-                let mut numbers = self.numbers();
                 numbers.frames.insert(next, frame.id.clone());
                 numbers.next = told.next;
             }
+            drop(numbers);
             if place == 0 {
                 title = told.title;
             }

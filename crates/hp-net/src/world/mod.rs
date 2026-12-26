@@ -191,6 +191,8 @@ pub enum Kind {
     Https,
     Socks4,
     Socks5,
+    /// `SOCKS5` that says nothing at all to whoever wants to send datagrams.
+    Mute,
     Shadowsocks(Cipher),
 }
 
@@ -222,7 +224,10 @@ pub async fn proxy(
                         }
                     }
                     (Kind::Socks4, _) => socks4(stream, login, &outside).await,
-                    (Kind::Socks5, _) => socks5(stream, login, password, &outside).await,
+                    (Kind::Socks5 | Kind::Mute, _) => {
+                        let is_mute = matches!(kind, Kind::Mute);
+                        socks5(stream, login, password, is_mute, &outside).await;
+                    }
                     _ => http(stream, login, password, &outside).await,
                 }
             });
@@ -328,7 +333,13 @@ async fn socks4(mut stream: TcpStream, login: &str, outside: &Outside) {
     }
 }
 
-async fn socks5(mut stream: TcpStream, login: &str, password: &str, outside: &Outside) {
+async fn socks5(
+    mut stream: TcpStream,
+    login: &str,
+    password: &str,
+    is_mute: bool,
+    outside: &Outside,
+) {
     if stream.read_u8().await.ok() != Some(5) {
         let _ = stream.write_all(&[5, 0xff]).await;
         // A connection closed with something unread in it loses the answer as well.
@@ -365,6 +376,10 @@ async fn socks5(mut stream: TcpStream, login: &str, password: &str, outside: &Ou
     }
     let Address::DomainNameAddress(name, _) = read_address(&mut stream).await else {
         assert_eq!(head[1], 3, "only names are asked for");
+        if is_mute {
+            let _ = stream.read_u8().await;
+            return;
+        }
         return relay(stream, outside).await;
     };
     match outside.find(&name) {
@@ -584,7 +599,7 @@ pub fn named_hop(kind: Kind, host: &str, port: u16, login: &str, password: &str)
             insecure: true,
         },
         Kind::Socks4 => Protocol::Socks4,
-        Kind::Socks5 => Protocol::Socks5,
+        Kind::Socks5 | Kind::Mute => Protocol::Socks5,
         Kind::Shadowsocks(cipher) => Protocol::Shadowsocks { cipher },
     };
     let proxy = Proxy {

@@ -15,7 +15,7 @@ use futures::future::join_all;
 use futures::stream::FuturesUnordered;
 use hp_domain::host::Host;
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Told};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::{Route, Target};
 
@@ -120,37 +120,31 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
         route,
         trouble: &trouble,
     };
-    let nothing = |exit| (exit, None, None, DatagramCheck::No, Vec::new());
-    let (exit, ipv6, latency_ms, mapped, told) = {
-        let parts = async {
-            let mut rest = pin!(async {
-                tokio::join!(
-                    asker.ipv6(&probes.v6),
-                    asker.latency(&probes.ping, depth.pings),
-                    datagrams(route, &probes.stun),
-                    asker.places(&probes.places),
-                )
-            });
-            let mut found = None;
-            let mut exit = pin!(asker.exit(probes));
-            let exit = loop {
-                tokio::select! {
-                    exit = &mut exit => break exit,
-                    all = &mut rest, if found.is_none() => found = Some(all),
-                }
-            };
-            // Nothing else matters on a way that leads nowhere, and somebody waits.
-            if matches!(exit, Exit::Unknown { .. }) {
-                return nothing(exit);
+    let end = Instant::now() + depth.limit;
+    let (exit, (ipv6, latency_ms, mapped, told)) = {
+        let mut rest = pin!(async {
+            tokio::join!(
+                by(end, asker.ipv6(&probes.v6), None),
+                by(end, asker.latency(&probes.ping, depth.pings), None),
+                by(end, datagrams(route, &probes.stun), DatagramCheck::No),
+                by(end, asker.places(&probes.places), Vec::new()),
+            )
+        });
+        let mut found = None;
+        let mut exit = pin!(by(end, asker.exit(probes), Exit::Unknown { answers: 0 }));
+        let exit = loop {
+            tokio::select! {
+                exit = &mut exit => break exit,
+                all = &mut rest, if found.is_none() => found = Some(all),
             }
-            let (ipv6, latency, mapped, told) = match found {
-                Some(found) => found,
-                None => rest.await,
-            };
-            (exit, ipv6, latency, mapped, told)
         };
-        let done = timeout(depth.limit, parts).await;
-        done.unwrap_or_else(|_| nothing(Exit::Unknown { answers: 0 }))
+        let rest = match (&exit, found) {
+            // Nothing else matters on a way that leads nowhere, and somebody waits.
+            (Exit::Unknown { .. }, _) => (None, None, DatagramCheck::No, Vec::new()),
+            (_, Some(found)) => found,
+            (_, None) => rest.await,
+        };
+        (exit, rest)
     };
     let datagrams = match (mapped, &exit) {
         (DatagramCheck::OtherAddress { ip }, Exit::Known { ip: seen })
@@ -174,6 +168,12 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
         told,
         place: None,
     }
+}
+
+/// What a part of the check has found out by the `end`. One that takes longer does not take the
+/// others with it.
+async fn by<T>(end: Instant, part: impl Future<Output = T>, nothing: T) -> T {
+    timeout_at(end, part).await.unwrap_or(nothing)
 }
 
 /// Only the address, from the first service that answers.

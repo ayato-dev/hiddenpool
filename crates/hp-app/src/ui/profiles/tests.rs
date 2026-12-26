@@ -101,9 +101,8 @@ fn a_list_inside_a_menu_is_walked_with_the_keys(cx: &mut TestAppContext) {
         name: GroupName::new("Ads").unwrap(),
         color: LabelColor::Blue,
     });
-    page.press("home");
-    page.press("enter");
-    page.click("profile-more");
+    page.press("secondary-a");
+    page.click("chosen-more");
     // The pointer may be on any of the lines by now.
     let to_groups = [
         "home", "down", "down", "down", "down", "down", "down", "down",
@@ -118,9 +117,25 @@ fn a_list_inside_a_menu_is_walked_with_the_keys(cx: &mut TestAppContext) {
     }
     page.settle();
     assert_eq!(page.lists().profiles[0].group_id, Some(group.id));
-    // The menu is gone and the window has the keyboard again.
+    // The menu is gone and the list has the keyboard again.
     page.press("escape");
-    assert!(page.window.debug_bounds("card-close").is_none());
+    assert!(page.window.debug_bounds("chosen-more").is_none());
+}
+
+/// A copy, another browser, the pin, three files, the number and the bin, with two lines between.
+#[gpui_kit::test]
+fn the_menu_of_a_window_is_short_and_works(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("enter");
+    page.choose("profile-more", "menu-2");
+    assert!(page.lists().profiles[0].pinned);
+    page.click("profile-more");
+    assert!(page.window.debug_bounds("menu-10").is_none());
+    page.click("menu-9");
+    assert_eq!(page.lists().profiles.len(), 0);
+    assert!(page.window.debug_bounds("profile-more").is_none());
 }
 
 #[gpui_kit::test]

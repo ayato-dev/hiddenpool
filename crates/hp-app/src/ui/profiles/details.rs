@@ -25,11 +25,10 @@ use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, tokens};
 
-use super::entries::is;
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
-use super::{browser, device, entries, explain_text, gate, label_color, password, picture};
+use super::{browser, device, entries, explain_text, gate, password, picture};
 use crate::ui::agents::asks;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
@@ -345,28 +344,26 @@ impl Details {
         card::subject_field(portrait, name, last_launch, cx)
     }
 
-    fn group_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> MenuButton {
+    fn group_field(card: &ProfileCard, cx: &mut Context<Self>) -> MenuButton {
         let this = cx.entity();
-        let group = card
-            .group_id
-            .and_then(|id| self.store.read(cx).lists().group(id));
-        let name = match group {
-            Some(group) => group.name.to_string().into(),
-            None => i18n::text("groups.none", cx),
-        };
-        let color = group.map(|group| label_color(group.color, cx));
-        MenuButton::new(
-            "profile-group",
-            i18n::text_with("profiles.group_is", "name", &name, cx),
-            chosen(name, color),
-            entries::groups(is(card.group_id), move |id, _, cx| {
-                let patch = ProfilePatch {
-                    group_id: Some(id),
-                    ..ProfilePatch::default()
-                };
-                this.update(cx, |this, cx| this.change(patch, cx));
-            }),
-        )
+        entries::group_field("profile-group", card.group_id, cx, move |id, _, cx| {
+            let patch = ProfilePatch {
+                group_id: Some(id),
+                ..ProfilePatch::default()
+            };
+            this.update(cx, |this, cx| this.change(patch, cx));
+        })
+    }
+
+    fn stage_field(card: &ProfileCard, cx: &mut Context<Self>) -> MenuButton {
+        let this = cx.entity();
+        entries::stage_field("profile-stage", card.stage_id, cx, move |id, _, cx| {
+            let patch = ProfilePatch {
+                stage_id: Some(id),
+                ..ProfilePatch::default()
+            };
+            this.update(cx, |this, cx| this.change(patch, cx));
+        })
     }
 
     /// The proxy of the profile. A press opens the list of all.
@@ -535,30 +532,6 @@ impl Details {
         let text = i18n::locale(cx).fill("proxies.traffic_of", &[("down", &*down), ("up", &*up)]);
         Some(FormRow::told(i18n::text("proxies.traffic", cx), text))
     }
-
-    fn stage_field(&self, card: &ProfileCard, cx: &mut Context<Self>) -> MenuButton {
-        let this = cx.entity();
-        let stage = card
-            .stage_id
-            .and_then(|id| self.store.read(cx).lists().stage(id));
-        let name = match stage {
-            Some(stage) => stage.name.to_string().into(),
-            None => i18n::text("stages.none", cx),
-        };
-        let color = stage.map(|stage| label_color(stage.color, cx));
-        MenuButton::new(
-            "profile-stage",
-            i18n::text_with("profiles.stage_is", "name", &name, cx),
-            chosen(name, color),
-            entries::stages(is(card.stage_id), move |id, _, cx| {
-                let patch = ProfilePatch {
-                    stage_id: Some(id),
-                    ..ProfilePatch::default()
-                };
-                this.update(cx, |this, cx| this.change(patch, cx));
-            }),
-        )
-    }
 }
 
 /// The value a [`MenuButton`] shows.
@@ -601,7 +574,7 @@ impl Details {
     /// What people look at and change every day: what the profile is, and how it is kept in order.
     fn usual(&self, card: &ProfileCard, cx: &mut Context<Self>) -> [FormGroup; 2] {
         let text = |key: &str, cx: &App| i18n::text(key, cx);
-        let (stage, group) = (self.stage_field(card, cx), self.group_field(card, cx));
+        let (stage, group) = (Self::stage_field(card, cx), Self::group_field(card, cx));
         let fingerprint = self.fingerprint_field(card, cx);
         let (tags, note) = (text("profiles.tags", cx), text("profiles.note", cx));
         let browser = Value::of(browser(&card.engine));
@@ -667,7 +640,7 @@ impl Render for Details {
         let body = if card.is_locked() {
             // Of a locked profile there is nothing else to show.
             let group = i18n::text("profiles.group", cx);
-            let group = FormRow::new(group, self.group_field(&card, cx));
+            let group = FormRow::new(group, Self::group_field(&card, cx));
             let rows = std::iter::once(group).chain(Self::password_row(&card, cx));
             body.child(FormGroup::new(rows))
         } else {

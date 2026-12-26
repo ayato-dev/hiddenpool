@@ -63,8 +63,8 @@ fn old_name(place: &Path) -> PathBuf {
     name.into()
 }
 
-/// What a newer version has left of the one before. A helper of an agent may still be running
-/// from there; then the next start does it.
+/// What a newer version has left of the one before, here or by the installer: files, or a folder
+/// with them. A helper of an agent may still be running from there; then the next start does it.
 pub fn tidy(exe: &Path) {
     let folder = exe.parent().map(fs::read_dir);
     let entries = folder.into_iter().flatten().flatten().flatten();
@@ -74,7 +74,11 @@ pub fn tidy(exe: &Path) {
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with("hiddenpool"));
         if is_ours {
-            let _ = fs::remove_file(path);
+            let _ = if path.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            };
         }
     }
 }
@@ -123,6 +127,9 @@ mod tests {
         assert_eq!(names(), whole);
         // Windows keeps a program that runs. The next start takes it away.
         fs::write(own.path().join("hiddenpool.exe.old"), "old").unwrap();
+        let aside = own.path().join("hiddenpool.old").join("nsa1.tmp");
+        fs::create_dir_all(&aside).unwrap();
+        fs::write(aside.join("hiddenpool.exe"), "older").unwrap();
         tidy(&own.path().join("hiddenpool.exe"));
         assert_eq!(names(), whole);
     }

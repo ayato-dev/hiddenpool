@@ -253,6 +253,25 @@ fn a_group_is_added_in_its_dialog_and_deleted_groups_leave_the_panel(cx: &mut Te
     assert!(!page.has_dialog());
 }
 
+/// The answer comes when the dialog it belongs to is on its way out and another one is open.
+#[gpui_kit::test]
+fn an_answer_closes_only_its_own_dialog(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    page.window.update(|window, cx| {
+        super::presets::save(super::presets::Source::Profile(id), window, cx);
+    });
+    page.settle();
+    page.write("Old one");
+    page.key("enter");
+    page.key("escape");
+    page.window
+        .update(|window, cx| labels::open(labels::List::Groups, window, cx));
+    page.settle();
+    assert_eq!(page.lists().presets.len(), 1);
+    assert!(page.has_dialog(), "the groups are still open");
+}
+
 #[gpui_kit::test]
 fn a_group_deleted_meanwhile_does_not_stop_the_creation(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);

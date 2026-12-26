@@ -192,20 +192,20 @@ pub fn open(
     }
     let close: Callback = Rc::new(gpui_kit::component::WindowExt::close_dialog);
     let add = cx.new(|cx| Add::new(close, window, cx));
-    let taken = window.subscribe(&add, cx, move |_, event: &Added, window, cx| {
-        window.close_dialog(cx);
-        take(event, window, cx);
-    });
-    // It ends together with the window itself.
-    taken.detach();
     let shown = add.clone();
-    window.open_dialog(cx, move |dialog, window, cx| {
+    let dialog = window.open_dialog(cx, move |dialog, window, cx| {
         let room = window.viewport_size().height - px(48.);
         dialog::framed(dialog, metrics::WINDOW, cx)
             .centered()
             .p(px(0.))
             .child(div().flex().flex_col().max_h(room).child(shown.clone()))
     });
+    let taken = window.subscribe(&add, cx, move |_, event: &Added, window, cx| {
+        window.close_dialog_by_id(dialog, cx);
+        take(event, window, cx);
+    });
+    // It ends together with the window itself.
+    taken.detach();
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     add.update(cx, |add, cx| add.open(window, cx));
 }

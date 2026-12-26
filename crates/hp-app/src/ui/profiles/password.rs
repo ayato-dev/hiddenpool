@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Subscription, Window,
@@ -142,6 +143,8 @@ impl Purpose {
 }
 
 struct Form {
+    /// The one it stands in: another may be open over it when the answer comes.
+    dialog: Option<DialogId>,
     purpose: Purpose,
     ids: Vec<ProfileId>,
     fields: Entity<PasswordFields>,
@@ -158,10 +161,11 @@ fn open(purpose: Purpose, ids: Vec<ProfileId>, window: &mut Window, cx: &mut App
     let form = cx.new(|cx| Form::new(purpose, ids, window, cx));
     let fields = form.read(cx).fields.clone();
     let shown = form.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
         let title = shown.read(cx).title(cx);
         dialog::titled(dialog, title, metrics::WINDOW, cx).child(shown.clone())
     });
+    form.update(cx, |form, _| form.dialog = Some(dialog));
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     fields.update(cx, |fields, cx| fields.focus(0, window, cx));
 }
@@ -186,6 +190,7 @@ impl Form {
             }
         });
         Self {
+            dialog: None,
             purpose,
             ids,
             fields,
@@ -304,7 +309,7 @@ impl Form {
                 let store = Ui::global(cx).profiles.clone();
                 store.update(cx, |store, cx| store.learn(opened, cx));
                 if self.ids.is_empty() {
-                    window.close_dialog(cx);
+                    self.close(window, cx);
                     // The next question cannot open while this one is still there.
                     window.defer(cx, move |_, cx| {
                         if !launch.is_empty() {
@@ -326,9 +331,15 @@ impl Form {
             }
             Purpose::New(ready) => {
                 ready(new.clone(), cx);
-                window.close_dialog(cx);
+                self.close(window, cx);
             }
-            Purpose::Give | Purpose::Change | Purpose::Take => window.close_dialog(cx),
+            Purpose::Give | Purpose::Change | Purpose::Take => self.close(window, cx),
+        }
+    }
+
+    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.dialog {
+            window.close_dialog_by_id(dialog, cx);
         }
     }
 

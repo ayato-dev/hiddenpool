@@ -384,6 +384,7 @@ fn opened(
     let (cancel, confirm) = (answer("escape"), answer("enter"));
     let panel = div()
         .id("menu")
+        .debug_selector(|| "menu".to_owned())
         .role(Role::Menu)
         .when_some(name, gpui_kit::Stateful::aria_label)
         .track_focus(&focus)

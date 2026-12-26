@@ -17,7 +17,7 @@ use super::Callback;
 use super::feedback::{Hover, focus_of, focus_ring, glow};
 use super::icon_button::IconButton;
 use crate::motion::shade;
-use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
+use crate::{Glyph, Icon, TextRole, TextStyled, metrics, tokens};
 
 /// Which corners of a line are those of its group.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -645,7 +645,7 @@ impl RenderOnce for TextArea {
             metrics::FIELD_SPACE
         };
         field(place.edge, focused, cx)
-            .when(place.is_above, |this| this.flex_col())
+            .when(place.is_above, Styled::flex_col)
             .children(name)
             .child(
                 div()

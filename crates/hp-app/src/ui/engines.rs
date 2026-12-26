@@ -4,9 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div,
+    AnyElement, App, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div,
 };
 use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
@@ -21,12 +20,13 @@ use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::setting_row::{Note, SettingRow};
 use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, LogoPicture, Tone, metrics, tokens};
+use hp_ui::{Icon, LogoPicture, Tone, metrics};
 
 use super::card::words;
 use super::confirm::{self, Question};
 use super::core_link::{self, CoreLink, Turns};
 use super::format::share;
+use super::list_page::low_island;
 use super::page_head::page_head;
 use super::profiles::{engine_logo, engine_name};
 use super::section::Section;
@@ -485,7 +485,6 @@ fn controls(version: &EngineVersion, only_choice: bool, cx: &App) -> Vec<AnyElem
 
 impl Render for EnginesScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let versions = &self.store.read(cx).versions;
         // Nothing works without a browser, and nothing here is on its way yet.
         let nothing_yet = !versions.is_empty()
@@ -510,20 +509,7 @@ impl Render for EnginesScreen {
             .min_h_0()
             .gap(metrics::GAP)
             .child(page_head(Section::Engines, about, cx))
-            .child(
-                div()
-                    .id("engines")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .p(metrics::ISLAND_SPACE)
-                            .rounded(metrics::RADIUS_ISLAND)
-                            .bg(t.bg.island)
-                            .children(rows),
-                    ),
-            )
+            .child(low_island("engines", rows, cx))
     }
 }
 

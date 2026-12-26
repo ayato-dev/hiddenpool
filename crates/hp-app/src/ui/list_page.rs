@@ -1,5 +1,4 @@
-//! What the pages with a list have in common: the island of the rows and the bar about the
-//! chosen ones.
+//! What the pages with rows have in common: their island and the bar about the chosen ones.
 
 use std::collections::HashSet;
 
@@ -20,6 +19,25 @@ pub fn island(cx: &App) -> Div {
         .p(metrics::ISLAND_SPACE)
         .rounded(metrics::RADIUS_ISLAND)
         .bg(tokens(cx).bg.island)
+}
+
+/// An island no higher than its rows. It scrolls as a whole when there is no room for it.
+pub fn low_island(
+    id: &'static str,
+    rows: impl IntoIterator<Item = impl IntoElement>,
+    cx: &App,
+) -> impl IntoElement {
+    let island = div()
+        .p(metrics::ISLAND_SPACE)
+        .rounded(metrics::RADIUS_ISLAND)
+        .bg(tokens(cx).bg.island)
+        .children(rows);
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(island)
 }
 
 /// The width of a column: as wide as the widest value in it, so that the room between the columns

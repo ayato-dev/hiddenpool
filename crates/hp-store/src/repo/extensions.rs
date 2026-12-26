@@ -8,8 +8,8 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::profiles;
 use super::seals::Keyring;
-use super::{changed, profiles};
 use crate::error::StoreError;
 use crate::store::Store;
 
@@ -75,17 +75,15 @@ fn forget(
     keys: &Keyring,
     now: i64,
     change: impl Fn(&mut Chosen),
-) -> Result<Vec<ProfileId>, StoreError> {
-    let mut touched = Vec::new();
+) -> Result<(), StoreError> {
     for mut card in profiles::with_extensions(conn, keys)? {
         let before = card.extensions.clone();
         change(&mut card.extensions);
         if card.extensions != before {
             profiles::write_card(conn, keys, &card, now)?;
-            touched.push(card.id);
         }
     }
-    Ok(touched)
+    Ok(())
 }
 
 pub(super) fn all(conn: &Connection) -> Result<Vec<Stored>, StoreError> {
@@ -208,7 +206,7 @@ impl ExtensionsRepo {
         self.store
             .write(move |conn| {
                 write(conn, &extension)?;
-                Ok(((), Vec::new()))
+                Ok(())
             })
             .await
     }
@@ -230,11 +228,10 @@ impl ExtensionsRepo {
                         write_members(conn, &set)?;
                     }
                 }
-                let touched = forget(conn, &keys, now, |chosen| {
+                forget(conn, &keys, now, |chosen| {
                     chosen.added.retain(is_there);
                     chosen.removed.retain(is_there);
-                })?;
-                Ok(((), changed(touched)))
+                })
             })
             .await
     }
@@ -246,10 +243,7 @@ impl ExtensionsRepo {
     pub async fn create_set(&self, set: ExtensionSet) -> Result<(), StoreError> {
         let now = self.store.now_ms();
         self.store
-            .write(move |conn| {
-                write_set(conn, &set, now)?;
-                Ok(((), Vec::new()))
-            })
+            .write(move |conn| write_set(conn, &set, now))
             .await
     }
 
@@ -267,7 +261,7 @@ impl ExtensionsRepo {
                 set.name = name.unwrap_or(set.name);
                 set.extensions = extension_ids.unwrap_or(set.extensions);
                 write_set(conn, &set, now)?;
-                Ok((set, Vec::new()))
+                Ok(set)
             })
             .await
     }
@@ -278,10 +272,9 @@ impl ExtensionsRepo {
             .write_bulk(move |conn| {
                 conn.prepare_cached("DELETE FROM extension_set WHERE id = ?1")?
                     .execute([id.to_string()])?;
-                let touched = forget(conn, &keys, now, |chosen| {
+                forget(conn, &keys, now, |chosen| {
                     chosen.sets.retain(|set| *set != id);
-                })?;
-                Ok(((), changed(touched)))
+                })
             })
             .await
     }
@@ -302,7 +295,7 @@ impl ExtensionsRepo {
                     change(&mut card.extensions, &sets);
                     profiles::write_card(conn, &keys, &card, now)?;
                 }
-                Ok((before, changed(ids)))
+                Ok(before)
             })
             .await
     }

@@ -14,7 +14,7 @@ use hp_domain::{ProfileId, RouteId};
 use rusqlite::{Connection, OptionalExtension as _, Row, ToSql};
 
 use super::seals::{self, Keyring};
-use super::{changed, from_text, identities, to_text};
+use super::{from_text, identities, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
 
@@ -604,8 +604,7 @@ impl ProfilesRepo {
                     insert_card(conn, &keys, card)?;
                     identities::write(conn, card.id, identity, now)?;
                 }
-                let changes = changed(cards.iter().map(|card| card.id));
-                Ok((cards, changes))
+                Ok(cards)
             })
             .await
     }
@@ -629,7 +628,7 @@ impl ProfilesRepo {
                     write_tags(conn, &card)?;
                     drop_unused_tags(conn)?;
                 }
-                Ok((card, changed([id])))
+                Ok(card)
             })
             .await
     }
@@ -662,8 +661,7 @@ impl ProfilesRepo {
                 if new_tags {
                     drop_unused_tags(conn)?;
                 }
-                let changes = changed(before.iter().map(|card| card.id));
-                Ok((before, changes))
+                Ok(before)
             })
             .await
     }
@@ -685,7 +683,7 @@ impl ProfilesRepo {
                     check_links(conn, &card, Some(card_before))?;
                     write_card(conn, &keys, &card, now)?;
                 }
-                Ok((before, changed(profiles)))
+                Ok(before)
             })
             .await
     }
@@ -722,7 +720,7 @@ impl ProfilesRepo {
                     write_card(conn, &keys, &card, now)?;
                 }
                 drop_unused_tags(conn)?;
-                Ok(((), changed(ids)))
+                Ok(())
             })
             .await
     }
@@ -758,8 +756,7 @@ impl ProfilesRepo {
                     insert_card(conn, &keys, &card)?;
                     identities::write(conn, card.id, &identity, now)?;
                 }
-                let changes = changed([card.id]);
-                Ok((card, changes))
+                Ok(card)
             })
             .await
     }
@@ -778,7 +775,7 @@ impl ProfilesRepo {
                     };
                     *moment = Some(now);
                     seals::hide(conn, &keys, id, &hidden)?;
-                    return Ok(((), changed([id])));
+                    return Ok(());
                 }
                 let column = if opened {
                     "last_launch_at"
@@ -787,7 +784,7 @@ impl ProfilesRepo {
                 };
                 conn.prepare_cached(&format!("UPDATE profile SET {column} = ?2 WHERE id = ?1"))?
                     .execute((id.to_string(), now))?;
-                Ok(((), changed([id])))
+                Ok(())
             })
             .await
     }
@@ -810,11 +807,11 @@ impl ProfilesRepo {
                 if let Some(mut hidden) = seals::hidden(conn, &keys, id)? {
                     hidden.accepted_place = Some(place);
                     seals::hide(conn, &keys, id, &hidden)?;
-                    return Ok(((), changed([id])));
+                    return Ok(());
                 }
                 conn.prepare_cached("UPDATE profile SET accepted_place = ?2 WHERE id = ?1")?
                     .execute((id.to_string(), place))?;
-                Ok(((), changed([id])))
+                Ok(())
             })
             .await
     }
@@ -843,7 +840,7 @@ impl ProfilesRepo {
                 let count = conn
                     .prepare_cached(&sql)?
                     .execute((id_list(&ids)?, deleted_at))?;
-                Ok((count, changed(ids)))
+                Ok(count)
             })
             .await
     }
@@ -872,8 +869,7 @@ impl ProfilesRepo {
                 let gone = statement.query_and_then([id_list(&ids)?], id_of)?;
                 let gone = gone.collect::<Result<Vec<ProfileId>, StoreError>>()?;
                 drop_unused_tags(conn)?;
-                let changes = changed(gone.iter().copied());
-                Ok((gone, changes))
+                Ok(gone)
             })
             .await
     }
@@ -943,8 +939,7 @@ impl ProfilesRepo {
                     }
                 }
                 drop_unused_tags(conn)?;
-                let changes = changed(holders.iter().map(|card| card.id));
-                Ok((holders.len(), changes))
+                Ok(holders.len())
             })
             .await
     }

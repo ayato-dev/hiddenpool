@@ -3,19 +3,11 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rusqlite::{Connection, TransactionBehavior};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::error::StoreError;
-use crate::store::StoreEvent;
 
 const GROUP_LIMIT: usize = 64;
-
-/// Rows a job touched, reported to subscribers after COMMIT.
-#[derive(Debug)]
-pub(crate) struct Change {
-    pub table: &'static str,
-    pub ids: Vec<String>,
-}
 
 pub(crate) enum Step<'a> {
     Run(&'a Connection),
@@ -23,13 +15,12 @@ pub(crate) enum Step<'a> {
     Abort(StoreError),
 }
 
-pub(crate) struct Done {
-    changes: Vec<Change>,
-    /// `None` after a successful commit, the failure otherwise.
-    deliver: Box<dyn FnOnce(Option<StoreError>) + Send>,
-}
+/// Tells the caller how the transaction has ended: `None` after a successful commit, the failure
+/// otherwise.
+type Deliver = Box<dyn FnOnce(Option<StoreError>) + Send>;
 
-pub(crate) type Job = Box<dyn for<'a> FnOnce(Step<'a>) -> Option<Done> + Send>;
+/// `None`: the job has failed, and its caller knows.
+pub(crate) type Job = Box<dyn for<'a> FnOnce(Step<'a>) -> Option<Deliver> + Send>;
 
 /// What the writer tells the idle-checkpoint timer (and the tests) about itself.
 #[derive(Debug, Default)]
@@ -56,17 +47,14 @@ pub(crate) enum Msg {
 pub(crate) fn erase<T, F>(f: F) -> (Job, oneshot::Receiver<Result<T, StoreError>>)
 where
     T: Send + 'static,
-    F: FnOnce(&Connection) -> Result<(T, Vec<Change>), StoreError> + Send + 'static,
+    F: FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
 {
     let (reply, receiver) = oneshot::channel();
     let job: Job = Box::new(move |step| match step {
         Step::Run(conn) => match f(conn) {
-            Ok((value, changes)) => Some(Done {
-                changes,
-                deliver: Box::new(move |failure| {
-                    let _ = reply.send(failure.map_or(Ok(value), Err));
-                }),
-            }),
+            Ok(value) => Some(Box::new(move |failure| {
+                let _ = reply.send(failure.map_or(Ok(value), Err));
+            })),
             Err(e) => {
                 let _ = reply.send(Err(e));
                 None
@@ -83,7 +71,6 @@ where
 pub(crate) fn run_writer(
     mut conn: Connection,
     mut queue: mpsc::Receiver<Msg>,
-    events: &broadcast::Sender<StoreEvent>,
     stats: &WriterStats,
 ) {
     let mut carried: Option<Msg> = None;
@@ -110,7 +97,7 @@ pub(crate) fn run_writer(
                     }
                 }
             }
-            Msg::Bulk(job) => commit_group(&mut conn, vec![job], events, stats),
+            Msg::Bulk(job) => commit_group(&mut conn, vec![job], stats),
             Msg::Single(first) => {
                 let mut group = vec![first];
                 while group.len() < GROUP_LIMIT {
@@ -123,7 +110,7 @@ pub(crate) fn run_writer(
                         Err(_) => break,
                     }
                 }
-                commit_group(&mut conn, group, events, stats);
+                commit_group(&mut conn, group, stats);
             }
         }
     };
@@ -172,12 +159,7 @@ fn commit_failure(e: &rusqlite::Error) -> StoreError {
     }
 }
 
-fn commit_group(
-    conn: &mut Connection,
-    jobs: Vec<Job>,
-    events: &broadcast::Sender<StoreEvent>,
-    stats: &WriterStats,
-) {
+fn commit_group(conn: &mut Connection, jobs: Vec<Job>, stats: &WriterStats) {
     let mut tx = match conn.transaction_with_behavior(TransactionBehavior::Immediate) {
         Ok(tx) => tx,
         Err(e) => {
@@ -192,10 +174,10 @@ fn commit_group(
         match tx.savepoint() {
             Ok(sp) => {
                 // A job that fails leaves `sp` to roll back on drop; its neighbours stay.
-                if let Some(finished) = job(Step::Run(&sp)) {
+                if let Some(deliver) = job(Step::Run(&sp)) {
                     match sp.commit() {
-                        Ok(()) => done.push(finished),
-                        Err(e) => (finished.deliver)(Some(StoreError::Sqlite(e))),
+                        Ok(()) => done.push(deliver),
+                        Err(e) => deliver(Some(StoreError::Sqlite(e))),
                     }
                 }
             }
@@ -208,20 +190,13 @@ fn commit_group(
         Ok(()) => {
             stats.commits.fetch_add(1, Ordering::AcqRel);
             stats.dirty.store(true, Ordering::Release);
-            for finished in done {
-                for change in finished.changes {
-                    // No subscribers is normal.
-                    let _ = events.send(StoreEvent::Changed {
-                        table: change.table,
-                        ids: change.ids,
-                    });
-                }
-                (finished.deliver)(None);
+            for deliver in done {
+                deliver(None);
             }
         }
         Err(e) => {
-            for finished in done {
-                (finished.deliver)(Some(commit_failure(&e)));
+            for deliver in done {
+                deliver(Some(commit_failure(&e)));
             }
         }
     }

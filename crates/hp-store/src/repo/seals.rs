@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension as _};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{changed, identities, profiles};
+use super::{identities, profiles};
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
@@ -421,7 +421,7 @@ impl SealsRepo {
                      left_key = ?4 WHERE profile_id = ?1",
                 )?
                 .execute((id.to_string(), version, nonce, key))?;
-                Ok(((), changed([id])))
+                Ok(())
             })
             .await
     }
@@ -468,7 +468,7 @@ impl SealsRepo {
                      left_nonce = NULL, left_key = NULL WHERE profile_id = ?1",
                 )?
                 .execute([id.to_string()])?;
-                Ok(((), changed([id])))
+                Ok(())
             })
             .await
     }
@@ -490,7 +490,7 @@ impl SealsRepo {
                     written.open_bytes,
                     now,
                 ))?;
-                Ok(((), changed([id])))
+                Ok(())
             })
             .await
     }
@@ -515,7 +515,7 @@ impl SealsRepo {
                 write_new(conn, id, &envelope, &new, &hidden, written, now)?;
                 profiles::empty_open_columns(conn, id)?;
                 identities::delete(conn, id)?;
-                Ok(((), changed([id])))
+                Ok(())
             })
             .await?;
         self.store.keys().put(id, key);
@@ -529,7 +529,7 @@ impl SealsRepo {
         self.store
             .write(move |conn| {
                 let Some(hidden) = hidden(conn, &keys, id)? else {
-                    return Ok(((), changed([id])));
+                    return Ok(());
                 };
                 let card = profiles::get(conn, &keys, id)?;
                 conn.prepare_cached("DELETE FROM profile_seal WHERE profile_id = ?1")?
@@ -537,7 +537,7 @@ impl SealsRepo {
                 let place = hidden.accepted_place.as_deref();
                 profiles::fill_open_columns(conn, &keys, &card, place, now)?;
                 identities::fill(conn, id, &hidden, now)?;
-                Ok(((), changed([id])))
+                Ok(())
             })
             .await?;
         self.lock(id);

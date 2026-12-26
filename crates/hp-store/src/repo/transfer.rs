@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::extensions::{self, Stored};
 use super::seals::{self, Hidden, Keyring, PackedSeal};
-use super::{changed, identities, labels, profiles, routes};
+use super::{identities, labels, profiles, routes};
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::VaultKey;
@@ -322,8 +322,7 @@ impl TransferRepo {
                     }
                     added.push(id);
                 }
-                let changes = changed(added.iter().copied());
-                Ok((added, changes))
+                Ok(added)
             })
             .await
     }

@@ -6,9 +6,6 @@ use serde_json::Value;
 
 use crate::error::StoreError;
 use crate::store::Store;
-use crate::writer::Change;
-
-const TABLE: &str = "setting";
 
 #[derive(Debug, Clone)]
 pub struct SettingsRepo {
@@ -52,12 +49,10 @@ impl SettingsRepo {
         self.store
             .write(move |conn| {
                 let existing = read_entries(conn)?;
-                let mut changed = Vec::new();
                 for key in existing.keys() {
                     if known.contains_key(key) && !wanted.contains_key(key) {
                         conn.prepare_cached("DELETE FROM setting WHERE key = ?1")?
                             .execute([key])?;
-                        changed.push(key.clone());
                     }
                 }
                 for (key, value) in &wanted {
@@ -72,18 +67,9 @@ impl SettingsRepo {
                             serde_json::to_string(value)?,
                             now,
                         ))?;
-                        changed.push(key.clone());
                     }
                 }
-                let changes = if changed.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![Change {
-                        table: TABLE,
-                        ids: changed,
-                    }]
-                };
-                Ok(((), changes))
+                Ok(())
             })
             .await
     }

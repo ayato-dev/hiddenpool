@@ -8,7 +8,6 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use super::{from_text, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
-use crate::writer::Change;
 
 const TABLE: &str = "agent";
 /// The columns [`card`] reads, in its order.
@@ -28,13 +27,6 @@ pub struct KeyMark {
 
 fn bad_row(reason: impl std::fmt::Display) -> StoreError {
     StoreError::bad_row(TABLE, reason)
-}
-
-fn changed(id: AgentId) -> Vec<Change> {
-    vec![Change {
-        table: TABLE,
-        ids: vec![id.to_string()],
-    }]
 }
 
 fn card(conn: &Connection, row: &Row<'_>) -> Result<AgentCard, StoreError> {
@@ -140,7 +132,7 @@ impl AgentsRepo {
                         now,
                     ),
                 )?;
-                Ok((get(conn, id)?, changed(id)))
+                get(conn, id)
             })
             .await
     }
@@ -180,7 +172,7 @@ impl AgentsRepo {
                         (&own, command, profile_id.map(|id| id.to_string())),
                     )?;
                 }
-                Ok((get(conn, id)?, changed(id)))
+                get(conn, id)
             })
             .await
     }
@@ -192,7 +184,7 @@ impl AgentsRepo {
                     "UPDATE agent SET key_hash = ?2, hint = ?3 WHERE id = ?1",
                     (id.to_string(), key.hash, key.hint),
                 )?;
-                Ok((get(conn, id)?, changed(id)))
+                get(conn, id)
             })
             .await
     }
@@ -202,7 +194,7 @@ impl AgentsRepo {
             .write(move |conn| {
                 get(conn, id)?;
                 conn.execute("DELETE FROM agent WHERE id = ?1", [id.to_string()])?;
-                Ok(((), changed(id)))
+                Ok(())
             })
             .await
     }
@@ -228,7 +220,7 @@ impl AgentsRepo {
                 for profile in profiles.chain(everywhere.then_some(None)) {
                     statement.execute((id.to_string(), &command, profile))?;
                 }
-                Ok(((), changed(id)))
+                Ok(())
             })
             .await
     }
@@ -273,7 +265,7 @@ impl AgentsRepo {
                         (entry.at - KEPT_MS, id - MOST_ENTRIES),
                     )?;
                 }
-                Ok(((), Vec::new()))
+                Ok(())
             })
             .await
     }
@@ -322,7 +314,7 @@ impl AgentsRepo {
         self.store
             .write_bulk(|conn| {
                 conn.execute("DELETE FROM agent_journal", [])?;
-                Ok(((), Vec::new()))
+                Ok(())
             })
             .await
     }

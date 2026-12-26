@@ -7,7 +7,6 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use crate::error::StoreError;
 use crate::store::Store;
-use crate::writer::Change;
 
 const TABLE: &str = "preset";
 const SELECT: &str = "SELECT id, name, engine, parts FROM preset";
@@ -45,13 +44,6 @@ fn check_name_is_free(
         Some(_) => Err(StoreError::NameTaken(name.to_string())),
         None => Ok(()),
     }
-}
-
-fn changed(id: PresetId) -> Vec<Change> {
-    vec![Change {
-        table: TABLE,
-        ids: vec![id.to_string()],
-    }]
 }
 
 #[derive(Debug, Clone)]
@@ -96,8 +88,7 @@ impl PresetsRepo {
                     serde_json::to_string(&preset.parts)?,
                     now,
                 ))?;
-                let changes = changed(preset.id);
-                Ok((preset, changes))
+                Ok(preset)
             })
             .await
     }
@@ -108,7 +99,7 @@ impl PresetsRepo {
                 check_name_is_free(conn, &name, id)?;
                 conn.prepare_cached("UPDATE preset SET name = ?2, name_key = ?3 WHERE id = ?1")?
                     .execute((id.to_string(), name.as_str(), name.key()))?;
-                Ok((get(conn, id)?, changed(id)))
+                get(conn, id)
             })
             .await
     }
@@ -119,7 +110,7 @@ impl PresetsRepo {
             .write(move |conn| {
                 conn.prepare_cached("DELETE FROM preset WHERE id = ?1")?
                     .execute([id.to_string()])?;
-                Ok(((), changed(id)))
+                Ok(())
             })
             .await
     }

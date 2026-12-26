@@ -118,7 +118,7 @@ impl SubscriptionsRepo {
                 )?;
                 key.put(conn, address_of(&text), address.expose(), now)?;
                 take(conn, id, fetched, &key, now)?;
-                Ok((get(conn, id)?, routes::changed([])))
+                get(conn, id)
             })
             .await
     }
@@ -137,7 +137,7 @@ impl SubscriptionsRepo {
             .write_bulk(move |conn| {
                 get(conn, id)?;
                 let renewed = take(conn, id, fetched, &key, now)?;
-                Ok((renewed, routes::changed([])))
+                Ok(renewed)
             })
             .await
     }
@@ -156,7 +156,7 @@ impl SubscriptionsRepo {
                     "UPDATE subscription SET problem = ?2, tried_at = ?3 WHERE id = ?1",
                     (id.to_string(), problem, now),
                 )?;
-                Ok(((), routes::changed([])))
+                Ok(())
             })
             .await
     }
@@ -180,7 +180,7 @@ impl SubscriptionsRepo {
                     [&id],
                 )?;
                 conn.execute("DELETE FROM subscription WHERE id = ?1", [&id])?;
-                Ok(((), routes::changed([])))
+                Ok(())
             })
             .await
     }

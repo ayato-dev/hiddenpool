@@ -24,8 +24,9 @@ mod tests;
 mod view;
 
 use gpui_kit::{
-    App, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
+    App, Div, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
 };
+use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Shape};
 use hp_domain::text::TextProblem;
 use hp_ui::components::list_row::lines;
@@ -140,32 +141,39 @@ pub fn engine_logo(engine: &EngineId) -> Option<Logo> {
     }
 }
 
-/// The browser and, under it, the device it passes for.
-pub fn browser_of(card: &ProfileCard, cx: &App) -> impl IntoElement + use<> {
+/// The browser and, under it, the device it passes for. A dense row has room for one line.
+pub fn browser_of(card: &ProfileCard, dense: bool, cx: &App) -> impl IntoElement + use<> {
+    if dense {
+        let words = browser_in_line(&card.engine, card.device, cx);
+        return beside_logo(&card.engine, div().truncate().child(words));
+    }
     let device = div()
         .truncate()
         .text_role(TextRole::Small)
         .text_color(tokens(cx).text.tertiary)
         .child(device::name(card.device, cx));
     let name = div().truncate().child(engine_name(&card.engine));
-    div()
-        .flex()
-        .min_w_0()
-        .items_center()
-        .gap(BROWSER_SPACE)
-        .children(engine_logo(&card.engine).map(|logo| LogoPicture::new(logo, metrics::LOGO)))
-        .child(lines(name, Some(device)))
+    beside_logo(&card.engine, lines(name, Some(device)))
+}
+
+/// The browser and the device it passes for, in one line.
+pub fn browser_in_line(engine: &EngineId, kind: DeviceKind, cx: &App) -> SharedString {
+    format!("{}, {}", engine_name(engine), device::name(kind, cx)).into()
 }
 
 /// The logo and the name of the browser, side by side.
 pub fn browser(engine: &EngineId) -> impl IntoElement + use<> {
+    beside_logo(engine, div().truncate().child(engine_name(engine)))
+}
+
+fn beside_logo(engine: &EngineId, words: impl IntoElement) -> Div {
     div()
         .flex()
         .min_w_0()
         .items_center()
         .gap(BROWSER_SPACE)
         .children(engine_logo(engine).map(|logo| LogoPicture::new(logo, metrics::LOGO)))
-        .child(div().truncate().child(engine_name(engine)))
+        .child(words)
 }
 
 /// What the person knows the profile by: the picture they have chosen, or its beast.

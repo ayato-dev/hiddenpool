@@ -42,7 +42,7 @@ impl ProfilesScreen {
         let lists = self.lists(cx);
         let width = |column: Column| {
             let is_told = self.tells(column);
-            is_told.then(|| column.width(&self.rows, lists, window, cx))
+            is_told.then(|| column.width(dense, &self.rows, lists, window, cx))
         };
         let columns = Columns::fitting(room, dense, width);
         let header = (dense && !is_empty).then(|| view::header(&columns, cx));

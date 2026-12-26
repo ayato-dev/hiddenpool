@@ -23,7 +23,8 @@ use super::rows::Rows;
 use super::screen::{ProfilesScreen, Work};
 use super::store::Lists;
 use super::{
-    BROWSER_SPACE, ENGINES, browser_of, device, engine_logo, engine_name, entries, label_color,
+    BROWSER_SPACE, ENGINES, browser_in_line, browser_of, device, engine_logo, engine_name, entries,
+    label_color,
 };
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::{Ui, format, i18n, proxies};
@@ -235,7 +236,14 @@ impl Column {
 
     /// As wide as the widest value in it, so that the room between the columns is the same
     /// for the eye as well.
-    pub fn width(self, rows: &Rows, lists: &Lists, window: &Window, cx: &App) -> Pixels {
+    pub fn width(
+        self,
+        dense: bool,
+        rows: &Rows,
+        lists: &Lists,
+        window: &Window,
+        cx: &App,
+    ) -> Pixels {
         let widest = |role: TextRole, words: &mut dyn Iterator<Item = SharedString>| {
             words
                 .map(|words| role.width(words, window))
@@ -245,6 +253,12 @@ impl Column {
             (DOT + DOT_SPACE + widest(TextRole::Body, names)).min(LABEL)
         };
         match self {
+            Self::Browser if dense => {
+                let all = ENGINES.iter().flat_map(|engine| {
+                    DeviceKind::ALL.map(|kind| browser_in_line(engine, kind, cx))
+                });
+                metrics::LOGO + BROWSER_SPACE + widest(TextRole::Body, &mut { all })
+            }
             Self::Browser => {
                 let engines = &mut ENGINES.iter().map(engine_name);
                 let engine = widest(TextRole::Body, engines);
@@ -285,7 +299,13 @@ impl Column {
         }
     }
 
-    fn content(self, card: &ProfileCard, lists: &Lists, cx: &App) -> Option<AnyElement> {
+    fn content(
+        self,
+        card: &ProfileCard,
+        dense: bool,
+        lists: &Lists,
+        cx: &App,
+    ) -> Option<AnyElement> {
         let label = |name: String, color| {
             div()
                 .flex()
@@ -298,7 +318,9 @@ impl Column {
         };
         let text = |text: SharedString| div().truncate().child(text).into_any_element();
         match self {
-            Self::Browser => (!card.is_locked()).then(|| browser_of(card, cx).into_any_element()),
+            Self::Browser => {
+                (!card.is_locked()).then(|| browser_of(card, dense, cx).into_any_element())
+            }
             Self::Proxy => (!card.is_locked()).then(|| {
                 let (picture, name, _) = way_of(card, lists, cx);
                 let name = div().flex_1().min_w_0().truncate().child(name);
@@ -330,6 +352,7 @@ pub struct Columns {
     shown: Vec<(Column, Pixels)>,
     /// Between the name, the columns and the button.
     space: Pixels,
+    dense: bool,
 }
 
 impl Columns {
@@ -380,6 +403,7 @@ impl Columns {
         Self {
             shown,
             space: (metrics::ROW_VALUE_SPACE + more).floor(),
+            dense,
         }
     }
 
@@ -402,7 +426,7 @@ impl Columns {
             if let (Column::Proxy, Some(screen), false) = (column, screen, card.is_locked()) {
                 return row.field(*width, proxy_field(card, lists, screen.clone(), cx));
             }
-            let content = column.content(card, lists, cx);
+            let content = column.content(card, self.dense, lists, cx);
             row.value(*width, div().children(content))
         })
     }

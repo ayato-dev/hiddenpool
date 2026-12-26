@@ -781,7 +781,7 @@ proxies:
     server_key: "PublicKey сервера"
     shared_key: "PresharedKey, необязательно"
     dns: "Необязательно, например 1.1.1.1"
-    mask: "Jc = 4, Jmin = 40, Jmax = 70, S1 и другие строки"
+    mask: "Jc = 4\nJmin = 40\nJmax = 70"
     id: "UUID"
     site: "www.example.com"
     reality_key: "Public key (pbk)"

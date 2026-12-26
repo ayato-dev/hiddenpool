@@ -250,7 +250,7 @@ impl Fields {
 
     /// Takes a pasted text. `false`: it is nothing but the value of one field.
     fn take_paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(draft) = Draft::read(text) {
+        if let Some(draft) = self.written(cx).with_pasted(text) {
             self.fill(draft, window, cx);
             return true;
         }
@@ -304,7 +304,7 @@ impl Fields {
     ) {
         let name = file.file_stem().unwrap_or_default().to_string_lossy();
         match text {
-            Some(text) if is_conf(&text) => match Draft::read(&text) {
+            Some(text) if is_conf(&text) => match self.draft.with_pasted(&text) {
                 Some(mut draft) => {
                     draft.texts.insert(Slot::Name, name.into_owned());
                     self.fill(draft, window, cx);

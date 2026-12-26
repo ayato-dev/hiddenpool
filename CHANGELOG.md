@@ -3,7 +3,7 @@
 This file follows [Keep a Changelog](https://keepachangelog.com), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.2.1 - 2026-12-26
 
 ### Changed
 

@@ -333,7 +333,7 @@ pub async fn follow(wire: Arc<Wire>, mut events: mpsc::UnboundedReceiver<Event>,
             _ => {}
         }
     }
-    tabs.clear();
+    tabs.close();
 }
 
 fn answer_from_here(link: &Arc<Link>, request: &Value) {

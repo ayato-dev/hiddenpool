@@ -1,7 +1,7 @@
 //! A tab: what is known of it and what can be seen in it.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -84,6 +84,8 @@ pub struct View {
 #[derive(Debug)]
 pub struct Tabs {
     list: watch::Sender<Vec<Arc<Tab>>>,
+    /// The browser is gone. Changes together with the list.
+    is_over: AtomicBool,
     count: AtomicU32,
     /// A person has only one.
     hand: Arc<AsyncMutex<Hand>>,
@@ -93,6 +95,7 @@ impl Tabs {
     pub fn new(hand: Hand) -> Self {
         Self {
             list: watch::Sender::default(),
+            is_over: AtomicBool::new(false),
             count: AtomicU32::new(0),
             hand: Arc::new(AsyncMutex::new(hand)),
         }
@@ -117,6 +120,11 @@ impl Tabs {
 
     pub fn show(&self, tab: Arc<Tab>) {
         self.list.send_modify(|list| {
+            // Nobody would take it out any more, and a tab in the list keeps the channel open.
+            if self.is_over.load(Ordering::Relaxed) {
+                tab.note(|state| state.is_closed = true);
+                return;
+            }
             list.push(tab);
             list.sort_by_key(|tab| tab.id);
             list.retain(|tab| !tab.state.borrow().is_closed);
@@ -131,10 +139,14 @@ impl Tabs {
         });
     }
 
-    pub fn clear(&self) {
-        for tab in self.list.send_replace(Vec::new()) {
-            tab.note(|state| state.is_closed = true);
-        }
+    /// The browser is gone, and all of its tabs with it.
+    pub fn close(&self) {
+        self.list.send_modify(|list| {
+            self.is_over.store(true, Ordering::Relaxed);
+            for tab in list.drain(..) {
+                tab.note(|state| state.is_closed = true);
+            }
+        });
     }
 
     pub fn list(&self) -> Vec<Arc<Tab>> {

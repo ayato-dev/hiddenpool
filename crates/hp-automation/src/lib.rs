@@ -101,7 +101,7 @@ pub struct Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         self.follower.abort();
-        self.tabs.clear();
+        self.tabs.close();
     }
 }
 

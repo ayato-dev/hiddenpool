@@ -10,10 +10,11 @@ use hp_platform::pipe::{ClientEnd, PipeClient, PipeServer, ServerEnd, pipe_name}
 use hp_platform::process::Channel;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
 const SOON: Duration = Duration::from_secs(5);
-/// How long the page thinks about a snapshot.
+/// How long the page thinks about a snapshot, and a new tab about its first question.
 const THINKS: Duration = Duration::from_millis(50);
 
 /// Both ends of one way.
@@ -29,12 +30,17 @@ async fn pipe() -> (ServerEnd, ClientEnd) {
 /// A Chromium with one tab. Its page consists of `frames`, and every time somebody looks at it
 /// there is one more button.
 async fn browser(frames: Value) -> Driver {
+    pretend(frames).await.0
+}
+
+/// The same browser, and its end: it works until its channel is closed.
+async fn pretend(frames: Value) -> (Driver, JoinHandle<()>) {
     let (to, reads) = pipe().await;
     let (from, writes) = pipe().await;
-    tokio::spawn(work(reads, writes, frames));
+    let work = tokio::spawn(work(reads, writes, frames));
     let channel = Channel { to, from };
     let driver = Driver::connect(channel, Language::Cdp, None, [7; 32], SOON);
-    driver.await.unwrap()
+    (driver.await.unwrap(), work)
 }
 
 async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) {
@@ -47,6 +53,10 @@ async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) {
         let method = asked["method"].as_str().unwrap();
         let result = match method {
             "Page.getFrameTree" => json!({ "frameTree": frames }),
+            "Page.enable" => {
+                sleep(THINKS).await;
+                json!({})
+            }
             "Page.createIsolatedWorld" => json!({ "executionContextId": 1 }),
             "Runtime.evaluate" => {
                 let script = asked["params"]["expression"].as_str().unwrap();
@@ -117,4 +127,14 @@ async fn a_wheel_stops_however_far_it_is_to_turn() {
         let turned = timeout(Duration::from_secs(60), tab.scroll(&scroll)).await;
         turned.unwrap().unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_tab_that_is_ready_too_late_does_not_keep_the_channel() {
+    let (driver, work) = pretend(page()).await;
+    // The tab has been asked its first question and thinks.
+    sleep(THINKS / 2).await;
+    drop(driver);
+    let is_over = timeout(SOON, work).await.is_ok();
+    assert!(is_over, "the browser still waits for somebody");
 }

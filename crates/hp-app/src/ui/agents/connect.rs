@@ -21,7 +21,7 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::programs;
 use crate::connect::{ByHand, NotConnected, Program};
-use crate::ui::profiles::exchange;
+use crate::ui::exchange;
 use crate::ui::{Ui, card, i18n, window};
 
 /// What follows when the agent is in: the window about it.

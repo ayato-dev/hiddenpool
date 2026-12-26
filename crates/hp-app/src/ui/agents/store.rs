@@ -9,7 +9,7 @@ use hp_domain::{AgentId, AskId};
 
 use super::words;
 use crate::ui::core_link::CoreLink;
-use crate::ui::profiles::exchange::{self, Edits, Reading, Reads};
+use crate::ui::exchange::{self, Edits, Reading, Reads};
 use crate::ui::sounds::{self, Sound};
 use crate::ui::{Ui, window};
 

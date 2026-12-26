@@ -17,7 +17,7 @@ use hp_domain::text::natural_key;
 use hp_domain::{RouteId, SubscriptionId};
 
 use crate::ui::core_link::CoreLink;
-use crate::ui::profiles::exchange::{Edits, Reading, Reads};
+use crate::ui::exchange::{Edits, Reading, Reads};
 use crate::ui::sounds::{self, Sound};
 
 pub struct ProxiesStore {

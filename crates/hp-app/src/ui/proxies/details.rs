@@ -32,9 +32,9 @@ use super::words;
 use crate::ui::card;
 use crate::ui::core_link::send;
 use crate::ui::format;
-use crate::ui::profiles::written::Written;
-use crate::ui::profiles::{chosen, exchange, explain_text};
-use crate::ui::{Ui, i18n, window};
+use crate::ui::profiles::{chosen, explain_text};
+use crate::ui::written::Written;
+use crate::ui::{Ui, exchange, i18n, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -104,7 +104,6 @@ pub struct Details {
     written: Written<Field>,
     /// The person is about to give bridges of their own.
     has_own_bridges: bool,
-    /// The same as under the right button in the list.
     menu: Entries,
     close: Callback,
     _subscriptions: Vec<Subscription>,

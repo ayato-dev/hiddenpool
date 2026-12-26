@@ -14,6 +14,7 @@ mod core_link;
 #[cfg(feature = "test-support")]
 mod disk_picture;
 mod engines;
+mod exchange;
 mod extensions;
 mod format;
 mod i18n;
@@ -51,6 +52,7 @@ mod transfer;
 mod tray;
 mod updates;
 mod window;
+mod written;
 
 use std::cell::Cell;
 use std::path::PathBuf;

@@ -27,12 +27,12 @@ use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, t
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
-use super::written::Written;
 use super::{browser, device, entries, explain_text, gate, password, picture};
 use crate::ui::agents::asks;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::section::Section;
+use crate::ui::written::Written;
 use crate::ui::{Ui, card, format, i18n, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,6 @@ pub struct Details {
     fingerprint: Entity<Fingerprint>,
     /// What is seldom looked at is in sight too.
     more: bool,
-    /// The same as under the right button in the list.
     menu: Entries,
     close: Callback,
     _subscriptions: Vec<Subscription>,

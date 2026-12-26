@@ -10,7 +10,7 @@ use hp_domain::{ExtensionId, ExtensionSetId};
 
 use super::words;
 use crate::ui::core_link::CoreLink;
-use crate::ui::profiles::exchange::{self, Edits, Reading, Reads};
+use crate::ui::exchange::{self, Edits, Reading, Reads};
 
 pub struct ExtensionsStore {
     core: CoreLink,

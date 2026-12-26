@@ -14,13 +14,13 @@ use hp_ui::Icon;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::FormGroup;
 
-use super::exchange::{self, Edits};
 use super::fingerprint::parts::{Parts, Save, Take, part};
 use super::fingerprint::words::text;
 use super::models::Pick;
 use super::presets::{self, Source};
 use super::{device, entries};
 use crate::ui::card;
+use crate::ui::exchange::{self, Edits};
 
 /// The person is done with this device.
 pub struct Built(pub DeviceParts);

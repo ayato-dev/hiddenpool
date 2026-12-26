@@ -14,8 +14,8 @@ use hp_domain::profile::{EngineId, Group, ProfileCard, Stage};
 use hp_domain::session::{Cut, Hold, NetworkState, Session, SessionState};
 use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
-use super::exchange::{Reading, Reads};
 use crate::ui::core_link::CoreLink;
+use crate::ui::exchange::{Reading, Reads};
 use crate::ui::sounds::{self, Sound};
 
 /// Profiles, with what is asked of them for every row and every frame.

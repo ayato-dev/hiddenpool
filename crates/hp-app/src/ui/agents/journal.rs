@@ -12,7 +12,7 @@ use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::{TextRole, TextStyled as _};
 
 use super::words;
-use crate::ui::profiles::exchange::{Reading, Reads};
+use crate::ui::exchange::{Reading, Reads};
 use crate::ui::{Ui, card, format, i18n};
 
 /// As many are read at once.

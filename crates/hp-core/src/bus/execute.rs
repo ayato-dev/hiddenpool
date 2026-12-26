@@ -509,6 +509,9 @@ impl Core {
                 self.bring_programs();
                 created
             }
+            Command::RouteImport(request) if request.dry_run => {
+                answer(routes.import(request)).await
+            }
             Command::RouteImport(request) => {
                 let imported = self.change_routes(routes.import(request)).await;
                 self.bring_programs();

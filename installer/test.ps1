@@ -1,4 +1,4 @@
-# Installs, installs once more and removes, and looks each time at what is there:
+# Installs, installs once more, fails to, moves and removes, and looks each time at what is there:
 #
 #   pwsh installer/test.ps1 -Setup dist/HiddenPool-0.1.0-windows-x64-setup.exe
 #
@@ -11,6 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $place = Join-Path $env:LOCALAPPDATA "Programs\$Product"
+$another = "$place in another place"
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product"
 $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$Product.lnk"
 if ((Test-Path $place) -or (Test-Path $key)) { throw "$Product is installed here already" }
@@ -83,6 +84,29 @@ try {
     Start-Sleep -Seconds 3
     $env:HIDDENPOOL_DATA_DIR = $data
 
+    # An update that cannot be finished: one of the files is held.
+    $before = (Get-ChildItem -Force $place).Name
+    $held = [IO.File]::Open((Join-Path $place 'NOTICE'), 'Open', 'Read', 'None')
+    try {
+        Assert ((Invoke-Setup $Setup @('/S')) -eq 2) 'the installer tells that it has failed'
+        Assert (-not (Compare-Object $before (Get-ChildItem -Force $place).Name)) 'the old version is there as it was'
+        (Start-Process $Setup -ArgumentList '/S', '/R' -PassThru).WaitForExit()
+    } finally {
+        $held.Close()
+    }
+    Wait-Program
+    Assert $true 'the old version runs again'
+    Invoke-Program @('cli', 'app_quit') *> $null
+    Start-Sleep -Seconds 3
+
+    # Into another folder and back again.
+    Assert ((Invoke-Setup $Setup @('/S', '/FOLDER', "`"$another`"")) -eq 0) 'it is installed into another folder'
+    Assert (Test-Path (Join-Path $another 'hiddenpool.exe')) 'it is in the other folder'
+    Assert (-not (Test-Path $place)) 'the copy before is gone'
+    Assert ((Invoke-Setup $Setup @('/S', '/FOLDER', "`"$place`"")) -eq 0) 'it is installed into the first folder'
+    Assert (-not (Test-Path $another)) 'the copy in the other folder is gone'
+    Assert ((Get-ItemProperty $key).InstallLocation -eq $place) 'Windows knows where it is'
+
     # The network of a browser that stayed open: here it waits to be told what to do.
     $network = [Diagnostics.ProcessStartInfo]::new((Join-Path $place 'hiddenpool.exe'), 'net-worker --route test')
     $network.RedirectStandardInput = $true
@@ -101,7 +125,7 @@ try {
     Assert ((Invoke-Uninstall @('/S', '/REMOVEDATA')) -eq 0) 'it is removed with its data'
     Assert (-not (Test-Path $data)) 'the data are gone'
 } finally {
-    foreach ($folder in $data, $elsewhere) {
+    foreach ($folder in $data, $elsewhere, $another) {
         if (Test-Path $folder) { Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue }
     }
 }

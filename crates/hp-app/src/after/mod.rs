@@ -32,8 +32,12 @@ pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
             if let Some(folder) = &args.data_dir {
                 silently.extend(["/DATA".into(), std::path::absolute(folder)?.into()]);
             }
-            hp_platform::desktop::launch(&installer, &silently)
-                .context("the installer does not start")
+            let begun = hp_platform::desktop::launch(&installer, &silently);
+            if begun.is_err() {
+                // Nobody else would do it.
+                start(&exe, args)?;
+            }
+            begun.context("the installer does not start")
         }
         AfterQuit::Replace(folder) => {
             let replaced = place::replace(&folder, &exe);

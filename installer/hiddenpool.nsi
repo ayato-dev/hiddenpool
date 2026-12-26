@@ -15,6 +15,8 @@ Unicode true
 SetCompressor lzma
 RequestExecutionLevel user
 ManifestDPIAware true
+; A file that cannot be written ends the installation. In silence it would be left out without a word.
+AllowSkipFiles off
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -28,10 +30,14 @@ ManifestDPIAware true
 !define EXE "hiddenpool.exe"
 !define CONSOLE "hiddenpool-console.exe"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
+!define AUTOSTART "Software\Microsoft\Windows\CurrentVersion\Run"
 ; What the program answers when it runs, see crates/hp-app/src/uninstall.rs.
 !define RUNS 3
 ; Beside the program: the folders with data it could not delete, see the same file.
 !define LEFT "left.txt"
+; Beside the program too: the files of the version before until the new ones are there. The next
+; start of the program deletes what could not be deleted at once, see crates/hp-app/src/after.
+!define OLD "hiddenpool.old"
 ; What it answers when it could not open its window, see crates/hp-app/src/ui/setup/mod.rs.
 !define NO_WINDOW 70
 ; Windows 10 22H2.
@@ -90,6 +96,9 @@ LangString SomeStay ${LANG_RUSSIAN} "Не удалось удалить част
 Var Present
 ; What it is asked before anything is done to it.
 Var Question
+; Where its files wait until all the new ones are there, and whether all of them do.
+Var Aside
+Var IsAside
 Var RemovesData
 Var DataBox
 ; The folders with data that could not be deleted.
@@ -168,31 +177,87 @@ Function CheckFolder
   ${EndIf}
 FunctionEnd
 
+; Everything an installation consists of.
+!macro ForEachFile do
+  !insertmacro ${do} "${EXE}"
+  !insertmacro ${do} "${CONSOLE}"
+  !insertmacro ${do} "LICENSE-MIT"
+  !insertmacro ${do} "LICENSE-APACHE"
+  !insertmacro ${do} "NOTICE"
+  !insertmacro ${do} "THIRD_PARTY_LICENSES.txt"
+  !insertmacro ${do} "uninstall.exe"
+!macroend
+
 ; Windows does not let anybody write over a program that runs, and a helper of an agent may
-; still do. It can get another name, and the next start of the program deletes it.
+; still do. But it can be moved.
 !macro PutAside name
-  ${If} ${FileExists} "$INSTDIR\${name}"
-    Delete "$INSTDIR\${name}.old"
-    Rename "$INSTDIR\${name}" "$INSTDIR\${name}.old"
+  ${If} ${FileExists} "$Present\${name}"
+    ClearErrors
+    Rename "$Present\${name}" "$Aside\${name}"
+    ${If} ${Errors}
+      Abort
+    ${EndIf}
   ${EndIf}
 !macroend
 
+; What lies in its place is new only when all of the old files are aside.
+!macro PutBack name
+  ${If} $IsAside = 1
+    Delete "$INSTDIR\${name}"
+  ${EndIf}
+  Rename "$Aside\${name}" "$Present\${name}"
+!macroend
+
+; The program puts this entry there itself, see crates/hp-core/src/app_env.rs. In another folder
+; Windows has to find it as well.
+Function KeepAutostart
+  ReadRegStr $0 HKCU "${AUTOSTART}" "HiddenPool"
+  StrCpy $1 '"$Present\${EXE}"'
+  StrLen $2 $1
+  StrCpy $3 $0 $2
+  ${If} $3 == $1
+    StrCpy $0 $0 "" $2
+    WriteRegStr HKCU "${AUTOSTART}" "HiddenPool" '"$INSTDIR\${EXE}"$0'
+  ${EndIf}
+FunctionEnd
+
 Section
-  StrCpy $Present $INSTDIR
+  ; A copy in another folder gives way as well: its uninstaller would take away the entries of this
+  ; one.
+  ReadRegStr $Present HKCU "${KEY}" "InstallLocation"
+  ${IfNot} ${FileExists} "$Present\${EXE}"
+    StrCpy $Present $INSTDIR
+  ${EndIf}
   StrCpy $Question "instance-status"
   Call WaitUntilFree
+
+  ; A new folder each time: a helper may still run from the last one.
+  ClearErrors
+  CreateDirectory "$Present\${OLD}"
+  GetTempFileName $Aside "$Present\${OLD}"
+  Delete $Aside
+  CreateDirectory $Aside
+  ${If} ${Errors}
+    Abort
+  ${EndIf}
+  !insertmacro ForEachFile PutAside
+  StrCpy $IsAside 1
+
   SetOutPath "$INSTDIR"
-  !insertmacro PutAside "${EXE}"
-  !insertmacro PutAside "${CONSOLE}"
   File "${SOURCE}\${EXE}"
   File "${SOURCE}\${CONSOLE}"
   File "${SOURCE}\LICENSE-MIT"
   File "${SOURCE}\LICENSE-APACHE"
   File "${SOURCE}\NOTICE"
   File "${SOURCE}\THIRD_PARTY_LICENSES.txt"
-  Delete "$INSTDIR\${EXE}.old"
-  Delete "$INSTDIR\${CONSOLE}.old"
+  ClearErrors
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  ${If} ${Errors}
+    Abort
+  ${EndIf}
+  RMDir /r "$Present\${OLD}"
+  RMDir "$Present"
+  Call KeepAutostart
   CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${EXE}"
 
   WriteRegStr HKCU "${KEY}" "DisplayName" "${PRODUCT}"
@@ -209,7 +274,8 @@ Section
   WriteRegDWORD HKCU "${KEY}" "EstimatedSize" "$0"
 SectionEnd
 
-Function .onInstSuccess
+; An update asks for it with /R.
+Function StartAgain
   ${If} ${Silent}
     ${GetParameters} $0
     ClearErrors
@@ -224,6 +290,22 @@ Function .onInstSuccess
       ${EndIf}
     ${EndIf}
   ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+  Call StartAgain
+FunctionEnd
+
+; Everything is as it was before, and the person gets the program back.
+Function .onInstFailed
+  !insertmacro ForEachFile PutBack
+  ; Only empty folders go.
+  SetOutPath "$TEMP"
+  RMDir "$Aside"
+  RMDir "$Present\${OLD}"
+  RMDir "$INSTDIR"
+  StrCpy $INSTDIR $Present
+  Call StartAgain
 FunctionEnd
 
 Function un.onInit
@@ -283,6 +365,10 @@ Function un.HearWhatIsLeft
   ${EndIf}
 FunctionEnd
 
+!macro Remove name
+  Delete "$INSTDIR\${name}"
+!macroend
+
 Section "Uninstall"
   StrCpy $Present $INSTDIR
   StrCpy $Question "uninstall-cleanup"
@@ -302,13 +388,9 @@ Section "Uninstall"
     ; Somebody holds it. The uninstaller stays for another try.
     Abort
   ${EndIf}
-  Delete "$INSTDIR\${CONSOLE}"
+  !insertmacro ForEachFile Remove
   Delete "$INSTDIR\hiddenpool*.old"
-  Delete "$INSTDIR\LICENSE-MIT"
-  Delete "$INSTDIR\LICENSE-APACHE"
-  Delete "$INSTDIR\NOTICE"
-  Delete "$INSTDIR\THIRD_PARTY_LICENSES.txt"
-  Delete "$INSTDIR\uninstall.exe"
+  RMDir /r "$INSTDIR\${OLD}"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   DeleteRegKey HKCU "${KEY}"

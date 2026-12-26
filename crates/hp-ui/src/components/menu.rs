@@ -27,6 +27,8 @@ const MIN_WIDTH: Pixels = px(260.);
 /// A longer name is cut.
 const MAX_WIDTH: Pixels = px(420.);
 const MAX_HEIGHT: Pixels = px(620.);
+/// Six lines: enough to see where one is in a list that scrolls.
+const MIN_HEIGHT: Pixels = px(256.);
 /// Between a menu and the edge of the window.
 const MARGIN: Pixels = px(8.);
 /// Between a menu and its button.
@@ -213,10 +215,20 @@ impl Menu {
         })
     }
 
-    fn open(&mut self, beside: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(
+        &mut self,
+        beside: Bounds<Pixels>,
+        entries: &Entries,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.beside = Some(beside);
         self.path.clear();
         self.begin(None);
+        let lines = self.lines(entries, cx);
+        if let Some(chosen) = lines.iter().position(|line| line.entry.chosen) {
+            self.scroll.scroll_to_item(chosen);
+        }
         self.before = window.focused(cx);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -334,6 +346,26 @@ fn on_key(menu: &Entity<Menu>, presses: &[Press], key: &str, window: &mut Window
     cx.stop_propagation();
 }
 
+/// Whether a menu as high as `height` opens below the button at `place`, and how high it may be:
+/// it scrolls rather than lies over the button.
+fn room(place: Bounds<Pixels>, height: Pixels, screen: Pixels) -> (bool, Pixels) {
+    let below = screen - MARGIN - place.bottom();
+    let above = place.top() - MARGIN;
+    let is_below = height <= below || below >= above || (height > above && below >= MIN_HEIGHT);
+    let room = if is_below { below } else { above };
+    // At the pointer there is no button to keep in sight.
+    if place.is_empty() || room < MIN_HEIGHT {
+        return (is_below, screen - MARGIN * 2.);
+    }
+    if height <= room {
+        return (is_below, room);
+    }
+    // Half of a line at the end tells that there are more of them.
+    let lines = ((room - metrics::ISLAND_SPACE) / metrics::CONTROL_SMALL - 0.5).floor() + 0.5;
+    let cut = metrics::ISLAND_SPACE + metrics::CONTROL_SMALL * lines;
+    (is_below, cut)
+}
+
 /// The menu itself while it is open. It lies above the page and above every window, also above
 /// one that was opened over another.
 fn opened(
@@ -366,10 +398,9 @@ fn opened(
         .collect();
     let t = tokens(cx);
     let screen = window.viewport_size();
-    let most = MAX_HEIGHT.min(screen.height - MARGIN * 2.);
-    let height = (height + metrics::ISLAND_SPACE * 2.).min(most);
-    let fits_below = place.bottom() + height + MARGIN <= screen.height;
-    let (corner, at) = if fits_below || place.top() - height < MARGIN {
+    let height = (height + metrics::ISLAND_SPACE * 2.).min(MAX_HEIGHT);
+    let (is_below, most) = room(place, height, screen.height);
+    let (corner, at) = if is_below {
         (Anchor::TopLeft, place.bottom_left())
     } else {
         (Anchor::BottomLeft, place.origin)
@@ -402,7 +433,7 @@ fn opened(
         .flex_col()
         .min_w(MIN_WIDTH)
         .max_w(MAX_WIDTH)
-        .max_h(most)
+        .max_h(most.min(MAX_HEIGHT))
         .p(metrics::ISLAND_SPACE)
         .rounded(metrics::RADIUS_SMALL + metrics::ISLAND_SPACE)
         .bg(t.bg.pop().0)
@@ -555,12 +586,13 @@ pub struct ContextMenu {
 impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let menu = Menu::of(&self.id, window, cx);
-        let shown = opened(&self.id, None, &menu, &self.entries, window, cx);
+        let entries = self.entries;
+        let shown = opened(&self.id, None, &menu, &entries, window, cx);
         div()
             .id(self.id)
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 let pointer = Bounds::new(event.position, Size::default());
-                menu.update(cx, |menu, cx| menu.open(pointer, window, cx));
+                menu.update(cx, |menu, cx| menu.open(pointer, &entries, window, cx));
                 cx.stop_propagation();
             })
             .child(self.element)
@@ -671,6 +703,7 @@ impl RenderOnce for MenuButton {
         let place = place(&bounds);
         let selector = self.id.to_string();
         let (hint, has_words) = (self.name.clone(), self.arrow);
+        let entries = self.entries;
         // The words of the menu stand below the words of the value.
         let words = in_line.indent() - metrics::ISLAND_SPACE - LINE_SIDE;
         let left = if in_line.has_name() { words } else { px(0.) };
@@ -687,7 +720,7 @@ impl RenderOnce for MenuButton {
                     ..Edges::default()
                 });
                 beside.origin.x += left;
-                menu.update(cx, |menu, cx| menu.open(beside, window, cx));
+                menu.update(cx, |menu, cx| menu.open(beside, &entries, window, cx));
             })
             .relative()
             .flex()
@@ -737,7 +770,27 @@ fn content(content: AnyElement, selector: String) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::size;
+
     use super::*;
+
+    #[test]
+    fn a_menu_scrolls_rather_than_hides_its_button() {
+        let button = |top: f32| Bounds::new(point(px(0.), px(top)), size(px(200.), px(48.)));
+        let screen = px(800.);
+        // Where it fits, below at first.
+        assert!(room(button(100.), px(600.), screen).0);
+        assert!(!room(button(700.), px(600.), screen).0);
+        // Where it fits nowhere it still falls down and ends in the middle of a line, unless
+        // there is next to nothing.
+        assert_eq!(room(button(300.), px(600.), screen), (true, px(428.)));
+        assert_eq!(room(button(450.), px(600.), screen), (true, px(268.)));
+        assert_eq!(room(button(500.), px(600.), screen), (false, px(468.)));
+        // A low window has no room on either side, and the pointer is no button.
+        assert_eq!(room(button(100.), px(600.), px(240.)).1, px(224.));
+        let pointer = Bounds::new(point(px(0.), px(400.)), size(px(0.), px(0.)));
+        assert_eq!(room(pointer, px(600.), screen), (true, px(784.)));
+    }
 
     #[test]
     fn arrows_go_round_and_pass_by_what_cannot_be_pressed() {

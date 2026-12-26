@@ -29,7 +29,7 @@ use hp_store::StoreError;
 use serde::Serialize;
 use tokio::sync::watch;
 
-use super::{Core, WeakCore, unknown_operation};
+use super::{Core, unknown_operation};
 use crate::app_env::AppEnv;
 use crate::error::{CoreError, command_error, page_error};
 use crate::pages::{PagesError, Task, patience};
@@ -151,9 +151,8 @@ impl Core {
                 answer(async { made.await.map(|()| Ack {}) }).await
             }
             Command::BackupRestore(request) => {
-                if !self.is_idle() {
-                    return Err(command_error(&CoreError::ProfileRunning));
-                }
+                let idle = self.make_sure_idle().await;
+                idle.map_err(|e| command_error(&e))?;
                 let wanted =
                     self.with_env(move |env| hp_store::want_back(&env.roots.data, &request.name));
                 wanted.await?.map_err(|e| command_error(&e))?;
@@ -163,9 +162,16 @@ impl Core {
             Command::UpdateStatus(_) => done(&self.inner.updates.state()),
             Command::UpdateCheck(_) => done(&Box::pin(self.inner.updates.check()).await),
             Command::UpdateInstall(_) => {
-                let weak = || WeakCore(Arc::downgrade(&self.inner));
-                let (looks, ends) = (weak(), weak());
-                let is_free = move || looks.upgrade().is_none_or(|core| core.is_idle());
+                let (looks, ends) = (self.weak(), self.weak());
+                let is_free = move || {
+                    let core = looks.upgrade();
+                    async move {
+                        match core {
+                            Some(core) => core.make_sure_idle().await.is_ok(),
+                            None => true,
+                        }
+                    }
+                };
                 self.inner.updates.install(is_free, move |after| {
                     if let Some(core) = ends.upgrade() {
                         core.end_with(after);

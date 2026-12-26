@@ -312,9 +312,9 @@ impl UpdatesService {
 
     /// Brings the version that was found. `is_free` tells whether nobody needs this program
     /// now, and `end` ends it with what follows.
-    pub fn install(
+    pub fn install<F: Future<Output = bool> + Send + 'static>(
         &self,
-        is_free: impl Fn() -> bool + Send + Sync + 'static,
+        is_free: impl Fn() -> F + Send + Sync + 'static,
         end: impl FnOnce(AfterQuit) + Send + 'static,
     ) {
         let Some(found) = lock(&self.0.found).clone() else {
@@ -342,7 +342,7 @@ impl UpdatesService {
                 this.set(UpdateState::Waiting {
                     release: release.clone(),
                 });
-                while !is_free() {
+                while !is_free().await {
                     tokio::time::sleep(TURN_EVERY).await;
                 }
                 Ok(after)

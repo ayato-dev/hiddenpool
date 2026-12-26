@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use common::{TestCore, core_after, core_with_updates, test_core, ui_env};
 use hp_core::{AfterQuit, UpdateSource};
-use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::command::{Caller, CommandBus as _, OperationOutcome, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use minisign::KeyPair;
@@ -275,7 +275,14 @@ async fn a_portable_copy_gets_its_files() {
     let package = archive("HiddenPool/hiddenpool.exe", "new program");
     author.publish("99.0.0", &package, &author.keys);
     ask(&core, "update_check", json!({})).await;
+    // Profiles are on their way into a file.
+    let (export, _) = core.registry().start("test", &Caller::Ui).await.unwrap();
     ask(&core, "update_install", json!({})).await;
+    until(&core, "waiting").await;
+    assert!(!core.shutdown_signal().is_triggered());
+    core.registry()
+        .finish(export, OperationOutcome::Cancelled)
+        .await;
     let Some(AfterQuit::Replace(folder)) = ends(&core).await else {
         panic!("nothing follows")
     };

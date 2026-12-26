@@ -90,10 +90,16 @@ impl Core {
         }))
     }
 
-    /// Whether no browser is open and nothing is done with the data of a profile.
-    pub(super) fn is_idle(&self) -> bool {
+    /// Refuses while a browser is open or something is done with the data of a profile.
+    pub(super) async fn make_sure_idle(&self) -> Result<(), CoreError> {
         let sessions = self.inner.sessions.list();
-        !sessions.iter().any(|session| session.state.is_active())
+        if sessions.iter().any(|session| session.state.is_active()) {
+            return Err(CoreError::ProfileRunning);
+        }
+        if self.inner.registry.is_busy().await {
+            return Err(CoreError::AtWork);
+        }
+        Ok(())
     }
 
     /// Ends the program for something that has to come after it.
@@ -114,6 +120,7 @@ impl Core {
         };
         self.inner.registry.progress(report(0.0)).await;
         self.inner.agents.wind_up().await;
+        self.inner.registry.wind_up(op_id).await;
         self.inner.sessions.wind_up().await;
         self.inner.network.wind_up().await;
         let outcome = match self.inner.store.clone().close().await {

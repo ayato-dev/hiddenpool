@@ -70,6 +70,8 @@ pub enum CoreError {
     NoRandomness,
     #[error("the browser of a profile is open")]
     ProfileRunning,
+    #[error("an operation goes on")]
+    AtWork,
     #[error("profiles are pinned to this version of the browser")]
     EnginePinned,
     #[error(transparent)]
@@ -113,7 +115,7 @@ impl HasErrorCode for CoreError {
             Self::Packages(PackagesError::NotInstalled { .. } | PackagesError::Damaged { .. }) => {
                 ErrorCode::EngineNotInstalled
             }
-            Self::Packages(PackagesError::Busy { .. }) => ErrorCode::Busy,
+            Self::AtWork | Self::Packages(PackagesError::Busy { .. }) => ErrorCode::Busy,
             _ => ErrorCode::Internal,
         }
     }

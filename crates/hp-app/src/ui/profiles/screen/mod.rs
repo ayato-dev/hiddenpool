@@ -124,7 +124,10 @@ impl ProfilesScreen {
         let close = closer(cx);
         let create = cx.new(|cx| Create::new(close, window, cx));
         let subscriptions = vec![
-            cx.subscribe(&store, |this, _, _: &Changed, cx| this.choose_rows(cx)),
+            cx.subscribe(&store, |this, _, _: &Changed, cx| {
+                this.close_after_one_that_is_gone(cx);
+                this.choose_rows(cx);
+            }),
             // The rows tell more of a profile at work than whether it is open.
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe_in(&store, window, |_, _, asked: &Asked, window, cx| {
@@ -154,9 +157,12 @@ impl ProfilesScreen {
                 let Created(cards) = event;
                 let Some(first) = cards.first() else { return };
                 this.awaited = Some(first.id);
-                // Ready for the next `Ctrl+N` or for a start with the keyboard.
-                this.close_card(window, cx);
-                this.selection.put_cursor(first.id);
+                // The person may have gone on to another window meanwhile.
+                if matches!(this.opened, Some(Opened::Create)) {
+                    // Ready for the next `Ctrl+N` or for a start with the keyboard.
+                    this.close_card(window, cx);
+                    this.selection.put_cursor(first.id);
+                }
                 tell_about_new(cards, window, cx);
             }),
             cx.observe_in(&settings, window, |this, _, window, cx| {
@@ -373,6 +379,14 @@ impl ProfilesScreen {
         self.opened = None;
         window.focus(&self.list, cx);
         cx.notify();
+    }
+
+    /// A profile that is not in the list any more leaves no empty window behind.
+    fn close_after_one_that_is_gone(&mut self, cx: &App) {
+        let is_gone = |id| self.lists(cx).profile(id).is_none();
+        if self.open_profile(cx).is_some_and(is_gone) {
+            self.opened = None;
+        }
     }
 
     /// The profile the open window is about.

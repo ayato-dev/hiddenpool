@@ -63,6 +63,9 @@ fn a_person_adds_an_extension_and_gives_it_to_a_profile(cx: &mut TestAppContext)
     assert_eq!(all.len(), 1);
     assert_eq!(chosen(&mut page)[0].added, [all[0].id]);
 
+    // Its window is about it all the time, and goes with it.
+    assert!(page.window.debug_bounds("extension-give").is_some());
+
     // Its menu leads to the profiles that have it, and only to them.
     page.create("Other", 1);
     page.click("extension-more");
@@ -185,4 +188,31 @@ fn an_extension_for_a_newer_browser_cannot_be_ticked(cx: &mut TestAppContext) {
     page.press("space");
     page.press("space");
     assert_eq!(chosen(&mut page)[0].added, [find("Notes").unwrap().id]);
+}
+
+impl Page {
+    fn library(&mut self) -> usize {
+        self.ask(ExtensionList {}).extensions.len()
+    }
+}
+
+#[gpui_kit::test]
+fn a_window_goes_with_its_extension(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let root = tempfile::tempdir().unwrap();
+    page.ask(ExtensionAdd {
+        source: folder(root.path(), "Notes", false),
+    });
+    page.go_to(Section::Extensions);
+    page.press("home");
+    page.press("enter");
+    page.click("extension-more");
+    page.press("end");
+    page.press("enter");
+    page.click("confirm-yes");
+    assert_eq!(page.library(), 0);
+    assert!(page.window.debug_bounds("card-close").is_none());
+    // Nothing lies over the page any more.
+    page.click("add-extension");
+    assert!(page.window.debug_bounds("card-close").is_some());
 }

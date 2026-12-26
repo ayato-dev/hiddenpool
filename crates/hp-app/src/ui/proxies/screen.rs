@@ -104,22 +104,31 @@ impl ProxiesScreen {
         let close = closer(cx);
         let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
-            cx.subscribe(&store, |this, _, _: &Changed, cx| this.choose_rows(cx)),
+            cx.subscribe(&store, |this, _, _: &Changed, cx| {
+                this.close_after_one_that_is_gone(cx);
+                this.choose_rows(cx);
+            }),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.choose_rows(cx);
                 }
             }),
             cx.subscribe_in(&add, window, |this, _, event: &Added, window, cx| {
+                // The person may have gone on to another window meanwhile.
+                let is_open = matches!(this.opened, Some(Opened::Add));
                 let new = match event {
                     Added::Proxies(new) => new,
                     Added::Subscription => {
-                        this.show_subscriptions(cx);
+                        if is_open {
+                            this.show_subscriptions(cx);
+                        }
                         return;
                     }
                 };
                 this.awaited = new.first().copied();
-                this.close_card(window, cx);
+                if is_open {
+                    this.close_card(window, cx);
+                }
                 // What a proxy is good for is known only after a check.
                 let request = RouteCheck {
                     route_ids: new.clone(),
@@ -252,6 +261,19 @@ impl ProxiesScreen {
         self.opened = None;
         window.focus(&self.list, cx);
         cx.notify();
+    }
+
+    /// What has been deleted leaves no empty window behind.
+    fn close_after_one_that_is_gone(&mut self, cx: &App) {
+        let store = self.store.read(cx);
+        let is_gone = match &self.opened {
+            Some(Opened::Details(details)) => store.card(details.read(cx).id()).is_none(),
+            Some(Opened::Subscriptions(_)) => store.subscriptions().is_empty(),
+            Some(Opened::Add) | None => false,
+        };
+        if is_gone {
+            self.opened = None;
+        }
     }
 
     fn open_proxy(&self, cx: &App) -> Option<RouteId> {

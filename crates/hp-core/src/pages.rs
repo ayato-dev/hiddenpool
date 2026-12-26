@@ -124,6 +124,35 @@ enum Holder {
     Person { reason: Option<String> },
 }
 
+impl Holder {
+    /// Refuses while the person has the profile. Another agent is in the way of changes only.
+    fn admit(&self, worker: &Worker, is_change: bool) -> Result<(), PagesError> {
+        match self {
+            Self::Person { .. } => Err(PagesError::WithPerson),
+            Self::Agent {
+                worker: other,
+                until,
+            } if is_change && other != worker && *until > Instant::now() => {
+                Err(PagesError::WithOther(other.name.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Gives the profile to the worker until then, unless it is somebody else's. Answers whether
+    /// it was not the worker's before.
+    fn give(&mut self, to: &Worker, until: Instant) -> Result<bool, PagesError> {
+        self.admit(to, true)?;
+        let is_new = !matches!(self, Self::Agent { worker, until }
+            if worker == to && *until > Instant::now());
+        *self = Self::Agent {
+            worker: to.clone(),
+            until,
+        };
+        Ok(is_new)
+    }
+}
+
 /// The pages of one open profile.
 #[derive(Debug)]
 pub struct Pages {
@@ -224,18 +253,10 @@ impl Pages {
         work: impl Future<Output = Result<T, PagesError>>,
     ) -> Result<T, PagesError> {
         let stop = lock(&self.stop).clone();
-        match &*self.holder.borrow() {
-            Holder::Person { .. } => return Err(PagesError::WithPerson),
-            Holder::Agent {
-                worker: other,
-                until,
-            } if is_change && other != worker && *until > Instant::now() => {
-                return Err(PagesError::WithOther(other.name.clone()));
-            }
-            _ => {}
-        }
         if is_change {
-            self.hold_for(worker, changed);
+            self.hold_for(worker, changed)?;
+        } else {
+            self.holder.borrow().admit(worker, false)?;
         }
         let done = tokio::select! {
             biased;
@@ -246,29 +267,27 @@ impl Pages {
             done = work => done,
         };
         if is_change {
-            self.hold_for(worker, changed);
+            // It may be somebody else's by now, and stays so. The work is done all the same.
+            let _ = self.hold_for(worker, changed);
         }
         done
     }
 
-    /// Holds the profile for the worker from now on, and tells when it has lapsed.
-    fn hold_for(&self, worker: &Worker, changed: &(impl Fn() + Clone + Send + 'static)) {
+    /// Holds the profile for the worker from now on, unless it is somebody else's, and tells
+    /// when it has lapsed.
+    fn hold_for(
+        &self,
+        worker: &Worker,
+        changed: &(impl Fn() + Clone + Send + 'static),
+    ) -> Result<(), PagesError> {
         let until = Instant::now() + HOLDS_FOR;
-        let mut is_new = false;
+        let mut given = Ok(false);
         self.holder.send_if_modified(|holder| {
-            if matches!(holder, Holder::Person { .. }) {
-                return false;
-            }
-            is_new = !matches!(holder, Holder::Agent { worker: held, until }
-                if held == worker && *until > Instant::now());
-            *holder = Holder::Agent {
-                worker: worker.clone(),
-                until,
-            };
-            true
+            given = holder.give(worker, until);
+            given.is_ok()
         });
-        if !is_new {
-            return;
+        if !given? {
+            return Ok(());
         }
         changed();
         let (mut holder, changed) = (self.holder.subscribe(), changed.clone());
@@ -287,6 +306,7 @@ impl Pages {
                 }
             }
         });
+        Ok(())
     }
 
     /// The tab that is meant, and from now on the one the worker uses.
@@ -663,6 +683,27 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn agent(name: &str) -> Worker {
+        Worker::of(&Caller::Mcp {
+            agent_id: AgentId::new(),
+            name: name.to_owned(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_takes_a_profile_from_another_agent() {
+        let (claude, cursor) = (agent("Claude"), agent("Cursor"));
+        let mut holder = Holder::Nobody;
+        let mut give = |to: &Worker| holder.give(to, Instant::now() + HOLDS_FOR);
+        assert!(give(&claude).unwrap());
+        assert!(!give(&claude).unwrap());
+        assert!(matches!(give(&cursor), Err(PagesError::WithOther(_))));
+        // The work of the first has taken longer than it holds the profile.
+        tokio::time::advance(HOLDS_FOR).await;
+        assert!(give(&cursor).unwrap());
+        assert!(matches!(give(&claude), Err(PagesError::WithOther(_))));
+    }
 
     #[test]
     fn only_sites_are_opened() {

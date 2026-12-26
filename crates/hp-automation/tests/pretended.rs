@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use hp_automation::{DriveError, Driver, Language};
+use hp_domain::page::Scroll;
 use hp_platform::pipe::{ClientEnd, PipeClient, PipeServer, ServerEnd, pipe_name};
 use hp_platform::process::Channel;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 const SOON: Duration = Duration::from_secs(5);
 /// How long the page thinks about a snapshot.
@@ -103,4 +104,17 @@ async fn a_page_without_frames_is_a_mistake_and_no_crash() {
     let tab = driver.first_tab().await.unwrap();
     let seen = tab.view().await;
     assert!(matches!(seen, Err(DriveError::Nonsense(_))), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_wheel_stops_however_far_it_is_to_turn() {
+    let driver = browser(page()).await;
+    let tab = driver.first_tab().await.unwrap();
+    // The clock jumps ahead whenever there is nothing to do.
+    tokio::time::pause();
+    for down in [1e300, -1e300] {
+        let scroll = Scroll::By { down, right: 0. };
+        let turned = timeout(Duration::from_secs(60), tab.scroll(&scroll)).await;
+        turned.unwrap().unwrap();
+    }
 }

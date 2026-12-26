@@ -25,6 +25,7 @@ const SHORTCUT: Modifier = if cfg!(target_os = "macos") {
 const NOTCH: f64 = 100.;
 /// Further than this nobody turns a wheel.
 const FAR: f64 = 4000.;
+/// At one go, however far it is. Where the page is then is told anyway.
 const MOST_NOTCHES: u32 = 200;
 /// Longer texts are pasted, as a person does.
 const LONGEST_TYPED: usize = 300;
@@ -348,7 +349,7 @@ impl Tab {
         hand: &mut Hand,
     ) -> Result<(), DriveError> {
         for (way, is_down) in [(right, false), (down, true)] {
-            let mut left = way.abs();
+            let mut left = way.abs().min(f64::from(MOST_NOTCHES) * NOTCH);
             while left >= NOTCH / 2. {
                 let notch = NOTCH.copysign(way);
                 let (right, down) = if is_down { (0., notch) } else { (notch, 0.) };

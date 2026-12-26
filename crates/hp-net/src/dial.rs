@@ -10,12 +10,19 @@ use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
 use hp_domain::host::Host;
 use hp_domain::route::NetProblem;
+use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::Target;
 
 /// How long an address has before the next one is tried as well (RFC 8305).
 const HEAD_START: Duration = Duration::from_millis(250);
+/// A connection with nothing to say is asked after this long whether its other end is still
+/// there, as browsers do it.
+const STILL_THERE: Duration = Duration::from_secs(45);
+/// How long the other end has for an answer before it is asked again. The system gives up after
+/// about ten times.
+const ASKED_AGAIN: Duration = Duration::from_secs(10);
 
 /// Looks names up and opens connections. A route gets it from outside, so a test can see every
 /// single use of it.
@@ -43,11 +50,7 @@ impl Dialer for System {
     }
 
     fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<TcpStream>> {
-        Box::pin(async move {
-            let stream = TcpStream::connect(to).await?;
-            stream.set_nodelay(true)?;
-            Ok(stream)
-        })
+        Box::pin(async move { prepared(TcpStream::connect(to).await?) })
     }
 
     fn datagrams(&self, to: IpAddr) -> BoxFuture<'_, io::Result<UdpSocket>> {
@@ -57,6 +60,17 @@ impl Dialer for System {
         };
         Box::pin(UdpSocket::bind((any, 0)))
     }
+}
+
+/// What is written goes at once, and a connection that a router has forgotten or that has died
+/// while the computer slept does not hang for ever.
+pub fn prepared(stream: TcpStream) -> io::Result<TcpStream> {
+    stream.set_nodelay(true)?;
+    let questions = TcpKeepalive::new()
+        .with_time(STILL_THERE)
+        .with_interval(ASKED_AGAIN);
+    SockRef::from(&stream).set_tcp_keepalive(&questions)?;
+    Ok(stream)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,7 +198,18 @@ fn taking_turns(found: Vec<IpAddr>) -> Vec<IpAddr> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::net::TcpListener;
+
     use super::*;
+
+    #[tokio::test]
+    async fn a_silent_connection_is_asked_whether_it_is_there() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let stream = System.connect(listener.local_addr().unwrap()).await;
+        let stream = stream.unwrap();
+        assert!(SockRef::from(&stream).keepalive().unwrap());
+        assert!(stream.nodelay().unwrap());
+    }
 
     #[test]
     fn addresses_of_both_kinds_take_turns() {

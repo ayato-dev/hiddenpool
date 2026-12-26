@@ -113,7 +113,7 @@ fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
             entry(text("view.open"), filter("state", "running")).icon(Icon::Play),
             entry(text("view.failed"), filter("state", "error")).icon(Icon::Alert),
             entry(text("view.pinned"), filter("pinned", "yes")).icon(Icon::Pin),
-            entry(text("password.locked"), filter("locked", "yes")).icon(Icon::Lock),
+            entry(text("view.locked"), filter("locked", "yes")).icon(Icon::Lock),
             MenuEntry::menu(text("profiles.stage"), ready(stages)).icon(Icon::Flag),
         ];
         if !tags.is_empty() {

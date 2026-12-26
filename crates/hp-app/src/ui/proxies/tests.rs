@@ -2,12 +2,13 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, TestAppContext, Window};
+use gpui_kit::{App, Pixels, TestAppContext, Window};
 use hp_domain::SubscriptionId;
 use hp_domain::command::profiles::ProfileUpdate;
 use hp_domain::command::routes::{RouteDelete, RouteImport};
 use hp_domain::command::sessions::ProfileStop;
 use hp_domain::profile::ProfileCard;
+use hp_domain::route::tor::Bridges;
 use hp_domain::route::{PasswordState, Protocol, RouteCard, Way};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::DirectPolicy;
@@ -77,6 +78,13 @@ impl Page {
             .find(|card| card.name.as_str() == name)
             .unwrap()
             .clone()
+    }
+
+    fn top(&mut self, button: &'static str) -> Pixels {
+        // What was moving when it was last drawn has come to its place by now.
+        self.window.update(|window, _| window.refresh());
+        self.window.run_until_parked();
+        self.window.debug_bounds(button).unwrap().top()
     }
 
     fn in_window(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
@@ -335,6 +343,113 @@ fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut Te
     page.write("proxy.example.com");
     page.press("enter");
     assert_eq!(address(&mut page), "proxy.example.com:1091");
+}
+
+/// The core has not answered to the first change yet when the second one is made.
+#[gpui_kit::test]
+fn quick_changes_do_not_undo_each_other(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.window.update(|window, _| window.activate_window());
+    page.import("socks5://198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    page.press("tab");
+    page.press("tab");
+    page.key("secondary-a");
+    page.window.simulate_input("198.51.100.9");
+    page.key("tab");
+    page.key("secondary-a");
+    page.window.simulate_input("1090");
+    page.key("tab");
+    page.settle();
+    let address = |page: &mut Page| match &page.proxies()[0].way {
+        Way::Proxy(proxy) => proxy.address(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(address(&mut page), "198.51.100.9:1090");
+
+    // The same when the window goes away with the last one.
+    page.press("shift-tab");
+    page.key("secondary-a");
+    page.window.simulate_input("1091");
+    page.key("shift-tab");
+    page.key("secondary-a");
+    page.window.simulate_input("198.51.100.8");
+    page.press("escape");
+    assert_eq!(address(&mut page), "198.51.100.8:1091");
+}
+
+/// What the last one of the window says about a proxy is told where it is seen.
+#[gpui_kit::test]
+fn a_complaint_stays_with_what_it_is_about(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    page.press("tab");
+    page.press("tab");
+    page.press("tab");
+    page.press("secondary-a");
+    page.write("99999");
+    page.press("enter");
+    let with_complaint = page.top("proxy-kind");
+    // Another field is saved, and the list is read again.
+    page.press("tab");
+    page.press("tab");
+    page.write("alice");
+    page.press("enter");
+    let login = |page: &mut Page| match &page.proxies()[0].way {
+        Way::Proxy(proxy) => proxy.login.clone(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(login(&mut page), "alice");
+    assert_eq!(page.top("proxy-kind"), with_complaint);
+    // The wrong port is still there: one letter less makes it right.
+    page.press("shift-tab");
+    page.press("shift-tab");
+    page.press("end");
+    page.press("backspace");
+    page.press("enter");
+    assert!(page.top("proxy-kind") < with_complaint);
+    assert!(matches!(&page.proxies()[0].way, Way::Proxy(proxy) if proxy.port.get() == 9999));
+}
+
+#[gpui_kit::test]
+fn a_choice_that_is_refused_is_told(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://alice:s3cret@198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    let before = page.top("proxy-kind");
+    // SOCKS4 has no passwords.
+    page.choose("proxy-kind", "menu-3");
+    assert!(
+        page.top("proxy-kind") > before,
+        "the refusal stands above the fields"
+    );
+    page.choose("proxy-kind", "menu-1");
+    assert_eq!(page.top("proxy-kind"), before);
+    assert!(matches!(
+        &page.proxies()[0].way,
+        Way::Proxy(proxy) if proxy.protocol == Protocol::Http
+    ));
+}
+
+#[gpui_kit::test]
+fn own_bridges_are_saved_when_the_window_is_closed(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.click("add-proxies");
+    page.click("new-proxy-what-2");
+    page.click("add-proxy");
+    page.press("home");
+    page.press("enter");
+    page.choose("tor-bridges", "menu-3");
+    page.press("tab");
+    page.write("192.0.2.3:80 0123456789ABCDEF0123456789ABCDEF01234567");
+    page.press("escape");
+    let card = page.proxies().remove(0);
+    assert_eq!(card.password, PasswordState::Set);
+    assert!(matches!(&card.way, Way::Tor(tor) if tor.bridges == Bridges::Own));
 }
 
 #[gpui_kit::test]

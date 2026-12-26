@@ -25,6 +25,7 @@ mod store;
 mod tests;
 mod undo;
 mod view;
+pub mod written;
 
 use gpui_kit::{
     App, Div, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div, px,

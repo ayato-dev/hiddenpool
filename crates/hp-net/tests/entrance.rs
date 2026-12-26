@@ -15,6 +15,7 @@ use hp_domain::route::{Cipher, NetProblem};
 use hp_net::{Counts, Entrance, Route};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use hp_net::world::{
@@ -453,6 +454,37 @@ async fn an_entrance_holds_only_so_much() {
         b"room again",
     )
     .await;
+}
+
+#[tokio::test]
+async fn everybody_who_comes_in_takes_room() {
+    let route = Arc::new(Route::direct(Arc::new(Spy::default())));
+    let room_for_one = || {
+        let mut limits = limits();
+        limits.everywhere = Arc::new(Semaphore::new(1));
+        entrance_with(&route, limits)
+    };
+    // Whoever has not said yet what they want.
+    let entrance = room_for_one();
+    let _silent = knock(&entrance).await;
+    assert!(is_shown_out(&entrance).await);
+    // Whoever sends datagrams.
+    let entrance = room_for_one();
+    let _radio = Radio::open(&entrance).await.unwrap();
+    assert!(is_shown_out(&entrance).await);
+    assert_eq!(entrance.counts().turned_away, 1);
+}
+
+/// Whether the next one who comes hears nothing but the end.
+async fn is_shown_out(entrance: &Entrance) -> bool {
+    let mut late = knock(entrance).await;
+    let end = timeout(SHORT, late.read_u8()).await;
+    end.is_ok_and(|read| read.is_err())
+}
+
+async fn knock(entrance: &Entrance) -> TcpStream {
+    let door = (Ipv4Addr::LOCALHOST, entrance.port());
+    TcpStream::connect(door).await.unwrap()
 }
 
 /// Nobody listens there.

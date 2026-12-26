@@ -186,7 +186,12 @@ impl<W: Write> Browser<'_, W> {
                 json!({})
             }
             "Storage.clearCookies" => {
+                let is_slow = |cookie: &Value| cookie["name"] == "slow";
+                let is_slow = self.jar.all().iter().any(is_slow);
                 self.jar.keep(&[]);
+                if is_slow {
+                    std::thread::sleep(crate::MOMENT);
+                }
                 json!({})
             }
             "Page.createIsolatedWorld" => json!({ "executionContextId": 1 }),

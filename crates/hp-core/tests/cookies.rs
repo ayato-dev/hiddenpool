@@ -146,6 +146,9 @@ async fn files_are_read_and_written() {
         folder.path().join("out.json"),
     );
     std::fs::write(&from, text()).unwrap();
+    let large = folder.path().join("large.json");
+    let file = std::fs::File::create(&large).unwrap();
+    file.set_len(17 << 20).unwrap();
     let nothing = shop.cookies("export", json!({ "path": to })).await;
     assert_eq!(nothing.unwrap_err(), "cookies_nothing");
     assert!(!to.exists());
@@ -160,6 +163,7 @@ async fn files_are_read_and_written() {
             json!({ "path": folder.path().join("nowhere") }),
             "cookies_unreadable",
         ),
+        (json!({ "path": large }), "cookies_unreadable"),
         (json!({ "text": "hello" }), "cookies_none"),
         (json!({}), "cookies_none"),
     ] {
@@ -195,6 +199,65 @@ async fn an_open_browser_is_asked_if_it_listens() {
     let list = json!({ "profile_id": shop.id });
     let refused = shop.send(claude, "cookie_list", list).await.unwrap_err();
     assert_eq!(refused, ErrorCode::ProfileWithPerson.as_str());
+}
+
+/// Neither browser removes only some cookies, so for a moment all of them are gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_breaks_a_change_off_does_not_lose_the_other_cookies() {
+    let shop = Shop::new("persistent").await;
+    let cookies = json!([
+        { "name": "slow", "value": "1", "domain": "example.com", "expirationDate": 4_000_000_000_i64 },
+        { "name": "other", "value": "2", "domain": "example.org", "expirationDate": 4_000_000_000_i64 },
+    ]);
+    let import = json!({ "text": cookies.to_string() });
+    let clear = json!({ "profile_id": shop.id, "sites": ["example.com"] });
+    let is_empty = || {
+        let kept = shop
+            .core
+            .dir
+            .path()
+            .join("profiles")
+            .join(shop.id.as_str().unwrap());
+        std::fs::read(kept.join("browser/cookies.json")).is_ok_and(|kept| kept == b"[]")
+    };
+    let until_empty = async || {
+        while !is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+
+    // The person closes the browser that is open aside for it.
+    shop.cookies("import", import.clone()).await.unwrap();
+    let ids = json!({ "profile_ids": [shop.id] });
+    let stop = async {
+        until_empty().await;
+        shop.ask("profile_stop", ids.clone()).await;
+    };
+    let (cleared, ()) = tokio::join!(shop.send(Caller::Ui, "cookie_clear", clear.clone()), stop);
+    assert_eq!(cleared.unwrap_err(), "cookies_not_opened");
+    assert_eq!(shop.names().await, ["other"]);
+
+    // The person takes the profile from an agent.
+    shop.cookies("import", import).await.unwrap();
+    let claude = Caller::Mcp {
+        agent_id: AgentId::new(),
+        name: "Claude".to_owned(),
+    };
+    shop.launch(claude.clone(), "managed").await;
+    let take = json!({ "profile_id": shop.id, "is_taken": true });
+    let take = async {
+        until_empty().await;
+        shop.ask("profile_take", take).await;
+    };
+    let (cleared, ()) = tokio::join!(shop.send(claude, "cookie_clear", clear), take);
+    assert_eq!(cleared.unwrap_err(), ErrorCode::ProfileWithPerson.as_str());
+    for _ in 0..200 {
+        if shop.names().await == ["other"] {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("there is {:?}", shop.names().await);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,7 +1,7 @@
 //! The page of extensions as a person uses it.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{ExternalPaths, FileDropEvent, TestAppContext, point};
 use hp_domain::command::extensions::{ExtensionAdd, ExtensionList, ExtensionSetCreate};
 use hp_domain::extension::Chosen;
 use hp_domain::profile::GroupName;
@@ -216,6 +216,34 @@ fn a_window_goes_with_its_extension(cx: &mut TestAppContext) {
     // Nothing lies over the page any more.
     page.click("add-extension");
     assert!(page.window.debug_bounds("card-close").is_some());
+}
+
+#[gpui_kit::test]
+fn every_package_that_is_dropped_is_added(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.go_to(Section::Extensions);
+    let root = tempfile::tempdir().unwrap();
+    let drop_files = |page: &mut Page, names: &[&str]| {
+        let paths = names.iter().map(|name| root.path().join(name));
+        let paths = ExternalPaths(paths.collect());
+        let size = page.window.update(|window, _| window.viewport_size());
+        let position = point(size.width / 2., size.height / 2.);
+        page.window
+            .simulate_event(FileDropEvent::Entered { position, paths });
+        page.window
+            .simulate_event(FileDropEvent::Submit { position });
+        page.settle();
+        page.window.debug_bounds("card-close").is_some()
+    };
+    for name in ["Notes", "Tabs"] {
+        folder(root.path(), name, false);
+    }
+    assert!(!drop_files(&mut page, &["Notes", "Tabs"]));
+    assert_eq!(page.library(), 2);
+    // The window stays to tell which one is no extension.
+    folder(root.path(), "Clock", false);
+    assert!(drop_files(&mut page, &["Clock", "nothing"]));
+    assert_eq!(page.library(), 3);
 }
 
 /// The core has not answered to the first tick yet when the second one is made.

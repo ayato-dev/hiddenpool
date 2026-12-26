@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::TestAppContext;
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::WindowExt;
 
 use super::close_question;
 use super::confirm::{self, Question};
@@ -73,10 +73,10 @@ fn the_question_about_closing_comes_over_another_one_but_only_once(cx: &mut Test
     });
     page.settle();
     assert!(page.window.debug_bounds("closing-keep").is_some());
-    page.window.update(|window, cx| window.close_dialog(cx));
+    page.window.update(WindowExt::close_dialog);
     page.settle();
     assert!(page.has_dialog(), "the first question is still there");
-    page.window.update(|window, cx| window.close_dialog(cx));
+    page.window.update(WindowExt::close_dialog);
     page.settle();
     assert!(!page.has_dialog());
 }

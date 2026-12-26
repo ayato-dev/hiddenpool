@@ -524,14 +524,14 @@ pub fn header(columns: &Columns, cx: &App) -> impl IntoElement + use<> {
 mod tests {
     use super::*;
 
-    fn width(column: Column) -> Option<Pixels> {
-        Some(match column {
+    fn width(column: Column) -> Pixels {
+        match column {
             Column::Browser => px(98.),
             Column::Proxy => PROXY[0],
             Column::Group | Column::Stage => px(90.),
             Column::Tags => LABEL,
             Column::Launched => px(120.),
-        })
+        }
     }
 
     #[test]
@@ -539,7 +539,7 @@ mod tests {
         for dense in [false, true] {
             for room in 600..=1700_u16 {
                 let room = px(f32::from(room));
-                let columns = Columns::fitting(room, dense, width);
+                let columns = Columns::fitting(room, dense, |column| Some(width(column)));
                 let widths = columns
                     .shown
                     .iter()
@@ -554,8 +554,8 @@ mod tests {
     #[test]
     fn a_column_that_says_nothing_leaves_its_room_to_the_others() {
         let room = px(1300.);
-        let all = Columns::fitting(room, false, width);
-        let some = |column| width(column).filter(|_| column != Column::Group);
+        let all = Columns::fitting(room, false, |column| Some(width(column)));
+        let some = |column| (column != Column::Group).then(|| width(column));
         let some = Columns::fitting(room, false, some);
         assert!(all.has(Column::Group) && !some.has(Column::Group));
         assert_eq!(some.shown.len() + 1, all.shown.len());

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
-    Window,
+    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, TestAppContext,
+    VisualTestContext, Window, px,
 };
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
 use hp_domain::SystemClock;
@@ -206,6 +206,7 @@ impl Page {
     /// Chooses a line of the menu that this button opens.
     pub fn choose(&mut self, button: &'static str, line: &'static str) {
         self.click(button);
+        assert!(self.is_seen("menu"), "something lies over the menu");
         self.click(line);
     }
 
@@ -292,6 +293,29 @@ impl Page {
         self.window
             .simulate_click(bounds.center(), Modifiers::default());
         self.settle();
+    }
+
+    /// Whether nothing is painted over this element, which has a ground of its own. A click does
+    /// not tell: GPUI hands it out by another order than the one it paints in.
+    pub fn is_seen(&mut self, element: &'static str) -> bool {
+        const ROUNDING: Pixels = px(1.);
+        self.window.update(|window, _| window.refresh());
+        self.window.run_until_parked();
+        let bounds = self.window.debug_bounds(element).unwrap();
+        self.window.update(|window, _| {
+            let scale = window.scale_factor();
+            let (place, middle) = (bounds.dilate(ROUNDING), bounds.center().scale(scale));
+            let mut quads = window.painted_quads();
+            quads.retain(|quad| {
+                let is_solid = quad
+                    .background
+                    .as_solid()
+                    .is_some_and(|color| color.a >= 1.);
+                is_solid && quad.bounds.contains(&middle)
+            });
+            let last = quads.iter().max_by_key(|quad| quad.order).unwrap();
+            last.bounds.is_contained_within(&place.scale(scale))
+        })
     }
 
     /// The names on screen, in the order of the list.

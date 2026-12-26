@@ -551,7 +551,8 @@ fn a_device_put_together_by_hand_becomes_a_profile_and_a_preset(cx: &mut TestApp
     page.window.simulate_resize(size(px(1280.), px(1400.)));
     page.press("secondary-n");
     page.click("new-device-1");
-    page.choose("new-model", "choose-foot-0");
+    page.click("new-model");
+    page.click("choose-foot-0");
     page.click("fingerprint-gpu");
     page.write("1050 Ti");
     page.press("enter");

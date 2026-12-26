@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::command::app::{AppAutostartGet, AppAutostartSet, AutostartView};
 use hp_domain::command::system::{FolderKind, FolderUsage, StorageUsage};
@@ -17,8 +16,9 @@ use hp_domain::settings::LogLevel;
 use hp_ui::components::places::{Place, Places, PlacesLook};
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::setting_row::{Note, SettingRow};
-use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics};
 
+use super::list_page::low_island;
 use super::page_head::page_head;
 use super::section::Section;
 use super::settings_controls::{
@@ -494,14 +494,19 @@ impl SettingsScreen {
 
 impl Render for SettingsScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let searching = !self.search.read(cx).value().trim().is_empty();
         let wanted = self.wanted_rows(cx);
-        let rows: Vec<AnyElement> = wanted
+        let mut rows: Vec<AnyElement> = wanted
             .into_iter()
             .filter_map(|row| self.row(row, cx))
             .collect();
-        let nothing = searching && rows.is_empty();
+        if searching && rows.is_empty() {
+            let nothing = div()
+                .p(metrics::FIELD_SPACE)
+                .text_role(TextRole::Heading)
+                .child(i18n::text("settings.nothing_found", cx));
+            rows.push(nothing.into_any_element());
+        }
         let search = self.search.clone();
         let parts = Places::new(
             "settings-parts",
@@ -524,14 +529,6 @@ impl Render for SettingsScreen {
             .flex_none()
             .w(px(250.))
             .child(SearchField::new(&self.search, name));
-        let content = if nothing {
-            div()
-                .p(px(18.))
-                .text_role(TextRole::Heading)
-                .child(i18n::text("settings.nothing_found", cx))
-        } else {
-            div().children(rows)
-        };
         div()
             .flex()
             .flex_col()
@@ -540,19 +537,7 @@ impl Render for SettingsScreen {
             .gap(metrics::GAP)
             .child(page_head(Section::Settings, None, cx).child(search))
             .child(div().flex().flex_none().child(parts))
-            .child(
-                div()
-                    .id("settings-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        content
-                            .p(metrics::ISLAND_SPACE)
-                            .rounded(metrics::RADIUS_ISLAND)
-                            .bg(t.bg.island),
-                    ),
-            )
+            .child(low_island("settings-rows", rows, cx))
     }
 }
 

@@ -17,11 +17,11 @@ You don't need an account, your data stays on your disk, and there is no profile
 <a href="#agents"><img alt="MCP: Claude, Cursor, Codex" src="docs/media/badge-mcp.svg" height="28"></a>
 <a href="#license"><img alt="License: MIT, Apache 2.0" src="docs/media/badge-license.svg" height="28"></a>
 
-<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/windows-en-dark.svg"><img alt="Download for Windows" src="docs/media/windows-en-light.svg" height="64"></picture></a>
+<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-windows-x64-setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/windows-en-dark.svg"><img alt="Download for Windows" src="docs/media/windows-en-light.svg" height="64"></picture></a>
 &nbsp;
-<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-macos-arm64.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/macos-en-dark.svg"><img alt="Download for macOS" src="docs/media/macos-en-light.svg" height="64"></picture></a>
+<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-macos-arm64.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/macos-en-dark.svg"><img alt="Download for macOS" src="docs/media/macos-en-light.svg" height="64"></picture></a>
 
-[Portable version](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-portable.zip) &nbsp;•&nbsp;
+[Portable version](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-windows-x64-portable.zip) &nbsp;•&nbsp;
 [All files and versions](https://github.com/ayato-dev/hiddenpool/releases) &nbsp;•&nbsp;
 [Guide](docs/guide.md) &nbsp;•&nbsp;
 [По-русски](README.ru.md)
@@ -132,7 +132,7 @@ Pixelscan recognized the proxy by its data center address. That depends on your 
 
 Windows 10 22H2 or newer, 64-bit. No administrator rights needed.
 
-1. Download the [installer](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-setup.exe) or the [portable archive](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-portable.zip).
+1. Download the [installer](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-windows-x64-setup.exe) or the [portable archive](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-windows-x64-portable.zip).
 2. HiddenPool has no code-signing certificate yet, so SmartScreen shows a warning. Click **More info**, then **Run anyway**.
 
 If Smart App Control is on, Windows will block HiddenPool, and there is no way to add an exception.
@@ -141,7 +141,7 @@ If Smart App Control is on, Windows will block HiddenPool, and there is no way t
 
 A Mac with Apple silicon (M1 or newer) and macOS 13 or newer.
 
-1. Download the [`.dmg`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-macos-arm64.dmg), open it and drag HiddenPool to Applications.
+1. Download the [`.dmg`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-macos-arm64.dmg), open it and drag HiddenPool to Applications.
 2. The app is not notarized by Apple, so macOS blocks the first launch. Click **Done**, open **System Settings** → **Privacy & Security**, scroll down and click **Open Anyway**. You only need to do this once.
 
 <details>
@@ -149,17 +149,17 @@ A Mac with Apple silicon (M1 or newer) and macOS 13 or newer.
 
 <br>
 
-Compare the hash of the file with its line in [`SHA256SUMS.txt`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/SHA256SUMS.txt):
+Compare the hash of the file with its line in [`SHA256SUMS.txt`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/SHA256SUMS.txt):
 
 ```powershell
-Get-FileHash .\HiddenPool-0.1.0-windows-x64-setup.exe
+Get-FileHash .\HiddenPool-0.2.0-windows-x64-setup.exe
 ```
 
 ```sh
-shasum -a 256 ~/Downloads/HiddenPool-0.1.0-macos-arm64.dmg
+shasum -a 256 ~/Downloads/HiddenPool-0.2.0-macos-arm64.dmg
 ```
 
-`SHA256SUMS.txt` itself is signed with [minisign](https://jedisct1.github.io/minisign/). Put [`SHA256SUMS.txt.minisig`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/SHA256SUMS.txt.minisig) next to it and run:
+`SHA256SUMS.txt` itself is signed with [minisign](https://jedisct1.github.io/minisign/). Put [`SHA256SUMS.txt.minisig`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/SHA256SUMS.txt.minisig) next to it and run:
 
 ```sh
 minisign -V -P RWQuJ9w7oPwNTZjlAvXqL5IXtH37Ik7WTrMoaRUd3HVdGl86CkAm1n92 -m SHA256SUMS.txt

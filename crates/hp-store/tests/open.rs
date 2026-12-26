@@ -160,6 +160,37 @@ fn only_the_three_latest_pre_migrate_copies_are_kept() {
     assert_eq!(dbs, 3);
 }
 
+fn names(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).unwrap();
+    entries
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The key of an open profile may be in it.
+#[test]
+fn nothing_is_left_of_a_copy_that_fails() {
+    let d = tempfile::tempdir().unwrap();
+    create_db_with_user_version(d.path(), 0);
+    let folder = d.path().join("backups/pre-migrate");
+    let taken = "hiddenpool-19700101-000000-s0.db";
+    std::fs::create_dir_all(folder.join(taken).join("x")).unwrap();
+    assert!(open_database(d.path(), &FakeClock::at(0)).is_err());
+    assert_eq!(names(&folder), [taken]);
+}
+
+#[test]
+fn half_a_copy_goes_at_the_next_start() {
+    let d = tempfile::tempdir().unwrap();
+    let folder = d.path().join("backups/daily");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["a.db", "b.db.tmp", "b.db.tmp-journal"] {
+        std::fs::write(folder.join(name), "").unwrap();
+    }
+    open_database(d.path(), &FakeClock::at(0)).unwrap();
+    assert_eq!(names(&folder), ["a.db"]);
+}
+
 #[test]
 fn data_root_with_cyrillic_and_spaces() {
     let d = tempfile::tempdir().unwrap();

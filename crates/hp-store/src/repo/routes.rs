@@ -8,8 +8,8 @@ use hp_domain::profile::RouteName;
 use hp_domain::route::tunnel::TunnelKeys;
 use hp_domain::route::xray::ServerKeys;
 use hp_domain::route::{
-    CheckReport, FullWay, Hop, LONGEST_CHAIN, Listed, Password, PasswordState, Protocol, RouteCard,
-    Way, free_name,
+    CheckReport, FullWay, Hop, LONGEST_CHAIN, Listed, Password, PasswordState, Protocol, Proxy,
+    RouteCard, Way, free_name,
 };
 use hp_domain::{RouteId, Secret};
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -756,7 +756,19 @@ pub(super) fn replace(
         conn.prepare_cached("UPDATE route SET is_gone = 0 WHERE id = ?1")?
             .execute([id.to_string()])?;
     }
-    if before.way == new.way {
+    let is_same = match (&before.way, &new.way) {
+        // The list does not name the kind, and a check has found it out since.
+        (Way::Proxy(known), Way::Proxy(told)) if told.protocol == Protocol::Unknown => {
+            let protocol = known.protocol.clone();
+            *known
+                == Proxy {
+                    protocol,
+                    ..told.clone()
+                }
+        }
+        (known, told) => known == told,
+    };
+    if is_same {
         return Ok(false);
     }
     let row = NewRow {

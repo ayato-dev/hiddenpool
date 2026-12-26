@@ -365,6 +365,33 @@ async fn a_refresh_tells_which_servers_have_other_settings() {
     assert_eq!(changed.name.as_str(), "2.2.2.2:80");
 }
 
+/// Such lists are common, and they come again every few hours.
+#[tokio::test]
+async fn a_list_without_protocols_does_not_take_away_the_known_ones() {
+    let setup = setup().await;
+    let lines = ["1.1.1.1:80", "2.2.2.2:80"];
+    let provider = subscribe(&setup, &lines).await;
+    let routes = setup.store.routes();
+    let cards = routes.list().await.unwrap();
+    let first = cards.iter().find(|card| card.name.as_str() == lines[0]);
+    let first = first.unwrap().id;
+    routes.note_kind(first, Protocol::Socks5).await.unwrap();
+    let refresh = async |lines: &[&str]| {
+        let key = setup.vault.key().await.unwrap();
+        let subscriptions = setup.store.subscriptions();
+        let changed = subscriptions.refresh(provider, fetched(lines), key).await;
+        let kind = match routes.get(first).await.unwrap().way {
+            Way::Proxy(proxy) => Some(proxy.protocol),
+            _ => None,
+        };
+        (changed.unwrap(), kind)
+    };
+    assert_eq!(refresh(&lines).await, (Vec::new(), Some(Protocol::Socks5)));
+    // What the list does name counts.
+    let named = ["http://1.1.1.1:80", lines[1]];
+    assert_eq!(refresh(&named).await, (vec![first], Some(Protocol::Http)));
+}
+
 #[tokio::test]
 async fn a_change_keeps_what_is_not_named() {
     let setup = setup().await;

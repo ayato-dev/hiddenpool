@@ -17,7 +17,8 @@ use tokio::fs::File;
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::oneshot;
 
-use super::{Entry, Purpose, SessionsService, Wishes};
+use super::held::{Held, Place};
+use super::{Purpose, SessionsService, Wishes};
 use crate::error::CoreError;
 use crate::pages::PagesError;
 
@@ -158,6 +159,8 @@ impl SessionsService {
             Err(PagesError::NotOpen) => {}
             Err(problem) => return Err(problem.into()),
         }
+        // Held first: what is true of the card now has to be true when the browser starts.
+        let held = self.hold_all(&[id], &SessionState::Starting)?;
         let card = self.inner.parts.store.profiles().get(id).await?;
         if card.deleted_at.is_some() {
             return Err(hp_store::StoreError::ProfileInTrash(id).into());
@@ -173,26 +176,25 @@ impl SessionsService {
                 cookie.expires.get_or_insert(now + LASTS_FOR);
             }
         }
-        self.open_aside(id, work).await
+        self.open_aside(id, held, work).await
     }
 
-    /// Opens the browser of a closed profile with its own data. Nobody sees its window, and it
+    /// Opens the browser of a held profile with its own data. Nobody sees its window, and it
     /// visits no site.
-    async fn open_aside(&self, id: ProfileId, work: CookieWork) -> Result<CookiesDone, CoreError> {
+    async fn open_aside(
+        &self,
+        id: ProfileId,
+        mut held: Held,
+        work: CookieWork,
+    ) -> Result<CookiesDone, CoreError> {
+        let Some(Place { close, .. }) = held.pass(id) else {
+            return Err(CoreError::ProfileRunning);
+        };
         let wishes = Wishes {
+            close,
             purpose: Purpose::Cookies,
             ..Wishes::default()
         };
-        {
-            let mut entries = self.entries();
-            if entries
-                .get(&id)
-                .is_some_and(|entry| entry.state.is_active())
-            {
-                return Err(CoreError::ProfileRunning);
-            }
-            entries.insert(id, Entry::new(SessionState::Starting, wishes.clone()));
-        }
         self.tell();
         let (told, hears) = oneshot::channel();
         self.see_to_the_end(id, move |this| async move {

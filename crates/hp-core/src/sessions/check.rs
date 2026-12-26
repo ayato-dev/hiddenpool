@@ -47,10 +47,17 @@ impl SessionsService {
                 tracing::error!(profile = %id, %error, "a check fell over");
                 Err(LaunchProblem::Internal)
             });
-            match ended {
-                Ok(()) => this.checks().remove(&id),
-                Err(problem) => this.checks().insert(id, Checking::Failed { problem }),
-            };
+            {
+                let mut checks = this.checks();
+                match (ended, checks.get_mut(&id)) {
+                    (Err(problem), Some(checking)) => *checking = Checking::Failed { problem },
+                    (Ok(()), _) => {
+                        checks.remove(&id);
+                    }
+                    // The profile has gone to the bin meanwhile, and nobody asks about it.
+                    (Err(_), None) => {}
+                }
+            }
             this.tell_of_check();
         });
         Ok(Ack {})

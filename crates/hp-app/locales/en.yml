@@ -120,7 +120,7 @@ removal:
   for_good: "They cannot be recovered"
   waits:
     title: "Close HiddenPool to continue"
-    text: "The removal will then start automatically."
+    text: "Close the browsers of your profiles and the programs of AI agents too.\nThe removal will then start automatically."
   works:
     title: "Uninstalling HiddenPool"
   done:
@@ -129,10 +129,10 @@ removal:
     text_with_data: "Profiles, proxies, settings and browsers have been deleted too."
   partly:
     title: "Uninstalled, but some data is left"
-    text: "A browser may still be open. Close it and delete this folder manually:\n%{folder}"
+    text: "A browser may still be open. Close it and delete manually:\n%{folder}"
   failed:
     title: "Could not uninstall HiddenPool"
-    text: "Error code: %{code}. Close HiddenPool and try again."
+    text: "Error code: %{code}. Close HiddenPool, the browsers of your profiles\nand the programs of AI agents, then try again."
   close: "Close"
 
 settings:

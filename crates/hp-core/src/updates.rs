@@ -156,6 +156,39 @@ struct Inner {
 #[derive(Clone)]
 pub(crate) struct UpdatesService(Arc<Inner>);
 
+/// Newer versions are looked for as long as this lives. Whoever has asked may not wait for the
+/// end, and then all is as it was before.
+struct Look<'a> {
+    service: &'a UpdatesService,
+    /// What is told afterwards.
+    after: UpdateState,
+}
+
+impl<'a> Look<'a> {
+    /// `None`: there is something else to do now.
+    fn begin(service: &'a UpdatesService) -> Option<Self> {
+        let after = {
+            let mut state = lock(&service.0.state);
+            let is_busy = matches!(
+                *state,
+                UpdateState::Off
+                    | UpdateState::Checking
+                    | UpdateState::Downloading { .. }
+                    | UpdateState::Waiting { .. }
+            );
+            (!is_busy).then(|| std::mem::replace(&mut *state, UpdateState::Checking))?
+        };
+        service.tell();
+        Some(Self { service, after })
+    }
+}
+
+impl Drop for Look<'_> {
+    fn drop(&mut self) {
+        self.service.set(self.after.clone());
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -190,6 +223,10 @@ impl UpdatesService {
 
     fn set(&self, state: UpdateState) {
         *lock(&self.0.state) = state;
+        self.tell();
+    }
+
+    fn tell(&self) {
         // No subscriber is not an error: events are for whoever listens.
         let _ = self.0.parts.events.send(CoreEvent::UpdateChanged);
     }
@@ -208,11 +245,7 @@ impl UpdatesService {
                 tokio::time::sleep(pause).await;
                 pause = LOOK_EVERY;
                 let settings = this.0.parts.settings.view().await.db;
-                let is_idle = !matches!(
-                    this.state(),
-                    UpdateState::Downloading { .. } | UpdateState::Waiting { .. }
-                );
-                if settings.updates_auto_check && is_idle {
+                if settings.updates_auto_check {
                     this.look(&settings, false).await;
                 }
             }
@@ -221,25 +254,16 @@ impl UpdatesService {
 
     /// The person asks, so a version they have skipped is told about as well.
     pub async fn check(&self) -> UpdateState {
-        let is_busy = matches!(
-            self.state(),
-            UpdateState::Off
-                | UpdateState::Checking
-                | UpdateState::Downloading { .. }
-                | UpdateState::Waiting { .. }
-        );
-        if !is_busy {
-            let settings = self.0.parts.settings.view().await.db;
-            self.look(&settings, true).await;
-        }
+        let settings = self.0.parts.settings.view().await.db;
+        self.look(&settings, true).await;
         self.state()
     }
 
     async fn look(&self, settings: &Settings, is_asked: bool) {
-        let before = self.state();
-        self.set(UpdateState::Checking);
-        let found = self.find().await;
-        let state = match found {
+        let Some(mut look) = Look::begin(self) else {
+            return;
+        };
+        look.after = match self.find().await {
             Ok(Some(found)) => {
                 let is_skipped =
                     settings.updates_skipped_version.as_ref() == Some(&found.release.version);
@@ -253,13 +277,12 @@ impl UpdatesService {
             }
             Ok(None) => self.fresh(),
             // Nobody has asked, and tomorrow is another day.
-            Err(UpdateProblem::Network | UpdateProblem::Proxy) if !is_asked => before,
+            Err(UpdateProblem::Network | UpdateProblem::Proxy) if !is_asked => return,
             Err(problem) => UpdateState::Failed {
                 problem,
                 release: None,
             },
         };
-        self.set(state);
     }
 
     fn fresh(&self) -> UpdateState {

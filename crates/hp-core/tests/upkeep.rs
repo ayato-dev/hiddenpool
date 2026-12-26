@@ -334,6 +334,21 @@ async fn only_what_the_author_has_signed_is_taken() {
     );
 }
 
+/// A look that nobody waits for any more must not stand in the way of the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_was_broken_off_can_be_repeated() {
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source = UpdateSource {
+        address: format!("http://{}", silent.local_addr().unwrap()),
+        keys: vec!["key".to_owned()],
+    };
+    let core = core_with_updates(source, "uninstall.exe").await;
+    let look = core.dispatch(ui_env("update_check", json!({})));
+    let look = tokio::time::timeout(Duration::from_millis(300), look).await;
+    assert!(look.is_err(), "nobody answers");
+    until(&core, "unknown").await;
+}
+
 /// Whoever has built the program from the sources keeps it as it is.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_of_nobody_does_not_look_for_versions() {

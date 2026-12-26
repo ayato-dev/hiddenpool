@@ -511,6 +511,47 @@ fn a_late_answer_leaves_the_window_that_is_open_now(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn what_is_wrong_with_files_is_told(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let drop_files = |page: &mut Page, files: &[(&str, &[u8])]| {
+        let write = |(name, text): &(&str, &[u8])| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let paths: Vec<_> = files.iter().map(write).collect();
+        let shell = page.shell();
+        page.in_window(move |window, cx| {
+            let screen = shell.read(cx).proxies().clone();
+            screen.update(cx, |screen, cx| screen.take_files(paths, window, cx));
+        });
+        let is_open = page.window.debug_bounds("card-close").is_some();
+        let toasts = page.window.update(|window, cx| {
+            let toasts = window.notifications(cx).len();
+            window.clear_notifications(cx);
+            toasts
+        });
+        page.settle();
+        (is_open, toasts)
+    };
+    let good = "socks5://198.51.100.1:1080#Paris";
+    let with_rubbish = format!("{good}\nrubbish\n");
+    // Some of it has come: the window goes, and the rest is told of beside the good news.
+    let files = [
+        ("a.txt", with_rubbish.as_bytes()),
+        ("b.txt", &[0xff, 0xfe][..]),
+    ];
+    assert_eq!(drop_files(&mut page, &files), (false, 2));
+    assert_eq!(page.proxy_names(), ["Paris"]);
+    // Nothing has: the window says why.
+    assert_eq!(
+        drop_files(&mut page, &[("c.txt", good.as_bytes())]),
+        (true, 0)
+    );
+}
+
+#[gpui_kit::test]
 fn a_pasted_address_keeps_the_kind(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);
     let shell = page.shell();

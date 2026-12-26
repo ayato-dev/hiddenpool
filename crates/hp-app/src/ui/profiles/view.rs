@@ -23,8 +23,7 @@ use super::rows::Rows;
 use super::screen::{ProfilesScreen, Work};
 use super::store::Lists;
 use super::{
-    BROWSER_SPACE, ENGINES, browser_in_line, browser_of, device, engine_logo, engine_name, entries,
-    label_color,
+    BROWSER_SPACE, ENGINES, browser_of, device, engine_logo, engine_name, entries, label_color,
 };
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::{Ui, format, i18n, proxies};
@@ -253,18 +252,15 @@ impl Column {
             (DOT + DOT_SPACE + widest(TextRole::Body, names)).min(LABEL)
         };
         match self {
-            Self::Browser if dense => {
-                let all = ENGINES.iter().flat_map(|engine| {
-                    DeviceKind::ALL.map(|kind| browser_in_line(engine, kind, cx))
-                });
-                metrics::LOGO + BROWSER_SPACE + widest(TextRole::Body, &mut { all })
-            }
             Self::Browser => {
-                let engines = &mut ENGINES.iter().map(engine_name);
-                let engine = widest(TextRole::Body, engines);
                 let kinds = &mut DeviceKind::ALL.iter().map(|kind| device::name(*kind, cx));
-                let device = widest(TextRole::Small, kinds);
-                metrics::LOGO + BROWSER_SPACE + engine.max(device)
+                let words = if dense {
+                    widest(TextRole::Body, kinds)
+                } else {
+                    let engines = &mut ENGINES.iter().map(engine_name);
+                    widest(TextRole::Body, engines).max(widest(TextRole::Small, kinds))
+                };
+                metrics::LOGO + BROWSER_SPACE + words
             }
             Self::Proxy => PROXY[0],
             Self::Group => {

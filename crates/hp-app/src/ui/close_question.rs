@@ -8,13 +8,14 @@ use hp_ui::components::dialog::{self, Contents};
 use hp_ui::{Mark, metrics};
 
 use super::card::words;
-use super::{Ui, i18n};
+use super::{Ui, confirm, i18n};
 
 pub fn ask(window: &mut Window, cx: &mut App) {
-    if window.has_active_dialog(cx) {
+    let Some(place) = confirm::once("closing", cx) else {
         return;
-    }
-    window.open_dialog(cx, |dialog, _, cx| {
+    };
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let _held = &place;
         let title = i18n::text("closing.title", cx);
         let about = words(i18n::text("closing.about", cx), cx);
         let about = div()

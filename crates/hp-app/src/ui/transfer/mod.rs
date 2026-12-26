@@ -99,7 +99,19 @@ pub fn bar(cx: &App) -> Option<Banner> {
     )
 }
 
-/// Runs a long command under the bar; `then` hears its answer when it has not been stopped.
+/// Tells the person when a file is at work already. Ask before anything they have prepared for
+/// the next one is gone.
+fn is_busy(window: &mut Window, cx: &mut App) -> bool {
+    let is_busy = store(cx).read(cx).now.is_some();
+    if is_busy {
+        let text = i18n::text("transfer.busy", cx);
+        toast::show(ToastKind::Info, text, None, window, cx);
+    }
+    is_busy
+}
+
+/// Runs a long command under the bar; `then` hears its answer when it has not been stopped. Only
+/// one can run at a time, see [`is_busy`].
 fn run<R>(
     kind: Kind,
     count: usize,
@@ -110,13 +122,6 @@ fn run<R>(
     R: Request + Into<Command>,
 {
     let transfer = store(cx);
-    if transfer.read(cx).now.is_some() {
-        let text = i18n::text("transfer.busy", cx);
-        window::with_window(cx, |window, cx| {
-            toast::show(ToastKind::Info, text, None, window, cx);
-        });
-        return;
-    }
     let (mut watching, answer) = Ui::global(cx).core.operate(request);
     transfer.update(cx, |transfer, cx| {
         transfer.now = Some(Now {

@@ -36,6 +36,8 @@ mod settings_store;
 #[cfg(windows)]
 pub(crate) mod setup;
 mod shell;
+#[cfg(all(test, feature = "test-support"))]
+mod shell_tests;
 mod shortcuts;
 mod sounds;
 #[cfg(feature = "test-support")]
@@ -55,7 +57,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::{App, AppContext as _, Entity, Global, QuitMode};
+use gpui_kit::{App, AppContext as _, Entity, Global, QuitMode, Window};
 use hp_core::{AppEnv, ShutdownSignal};
 use hp_domain::command::CommandBus;
 use hp_domain::command::settings::GeneralSettingsView;
@@ -245,13 +247,20 @@ pub(crate) fn quit(cx: &mut App) {
         ui.core.quit();
         return;
     }
+    let Some(place) = confirm::once("quit", cx) else {
+        return;
+    };
     let question = confirm::Question {
         title: i18n::text_counted("closing.open", open, cx),
         text: i18n::text("closing.open_text", cx),
         yes: i18n::text("closing.quit", cx),
     };
     window::show_and(cx, |window, cx| {
-        confirm::ask(question, |_, cx| Ui::global(cx).core.quit(), window, cx);
+        let quit = move |_: &mut Window, cx: &mut App| {
+            let _held = &place;
+            Ui::global(cx).core.quit();
+        };
+        confirm::ask(question, quit, window, cx);
     });
 }
 

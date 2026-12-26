@@ -18,9 +18,13 @@ use super::{Failure, Ui, UiError, appearance, close_question, i18n, placement, t
 /// The place of the window is saved this long after it was last moved.
 const SETTLED: Duration = Duration::from_millis(500);
 
+/// What is to be done in the window.
+type Act = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 /// The window as far as the program knows; the person may have closed an open one.
 enum Presence {
-    Opening,
+    /// With what waits for it.
+    Opening(Vec<Act>),
     Open(AnyWindowHandle),
 }
 
@@ -46,7 +50,16 @@ pub fn show(cx: &mut App) {
 
 /// [`show`] that runs `act` on the window as soon as it is there.
 pub fn show_and(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) + 'static) {
-    if matches!(cx.try_global::<Presence>(), Some(Presence::Opening)) {
+    // Whoever calls from the window itself holds it until its event is over, and it would look
+    // as if it were closed.
+    cx.defer(move |cx| come(Box::new(act), cx));
+}
+
+fn come(act: Act, cx: &mut App) {
+    if cx.has_global::<Presence>()
+        && let Presence::Opening(acts) = cx.global_mut()
+    {
+        acts.push(act);
         return;
     }
     #[cfg(target_os = "macos")]
@@ -100,7 +113,7 @@ pub(super) fn open_at(bounds: Option<WindowBounds>, cx: &mut App) -> Task<Result
         focus: !headless,
         ..window_bar::window_options()
     };
-    cx.set_global(Presence::Opening);
+    cx.set_global(Presence::Opening(Vec::new()));
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
         window.on_window_should_close(cx, should_close);
         cx.new(|cx| Shell::new(window, cx))
@@ -109,7 +122,12 @@ pub(super) fn open_at(bounds: Option<WindowBounds>, cx: &mut App) -> Task<Result
         let opened = opening.await;
         cx.update(|cx| match opened {
             Ok((handle, _)) => {
-                cx.set_global(Presence::Open(handle));
+                let before = std::mem::replace(cx.global_mut(), Presence::Open(handle));
+                if let Presence::Opening(acts) = before {
+                    for act in acts {
+                        with_window(cx, act);
+                    }
+                }
                 // Windows may have changed its theme while there was no window to notice it.
                 appearance::follow(cx);
                 Ok(())

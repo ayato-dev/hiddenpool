@@ -91,15 +91,16 @@ pub fn show(
         ToastKind::Info => speeches.polite.say(&text),
         ToastKind::Error => speeches.urgent.say(&text),
     }
-    let t = tokens(cx);
+    // The ground is painted now and the words with every frame: a toast keeps both colours, also
+    // when the theme changes meanwhile.
+    let accent = tokens(cx).accent;
+    let (fill, on) = (accent.fill, accent.on);
     let toast = Notification::new()
-        .autohide(kind == ToastKind::Info)
         .p(px(18.))
         .rounded(metrics::RADIUS_ISLAND)
-        .bg(t.accent.fill)
-        .text_color(t.accent.on)
-        .content(move |_, _, cx| {
-            let t = tokens(cx);
+        .bg(fill)
+        .text_color(on)
+        .content(move |_, _, _| {
             div()
                 .flex()
                 .items_start()
@@ -112,7 +113,7 @@ pub fn show(
                         .flex_1()
                         .min_w_0()
                         .text_role(TextRole::BodyStrong)
-                        .text_color(t.accent.on)
+                        .text_color(on)
                         .child(text.clone()),
                 )
                 .into_any_element()
@@ -120,7 +121,6 @@ pub fn show(
         .when_some(action, |toast, (label, run)| {
             toast.action(move |_, _, cx| {
                 let run = run.clone();
-                let on = tokens(cx).accent.on;
                 let look = ButtonCustomVariant::new(cx)
                     .color(on.opacity(0.14))
                     .foreground(on)
@@ -131,9 +131,14 @@ pub fn show(
                     .h(metrics::CONTROL_SMALL)
                     .px(px(16.))
                     .label(label.clone())
-                    .on_click(move |_, window, cx| run(window, cx))
+                    .on_click(cx.listener(move |toast, _, window, cx| {
+                        toast.dismiss(window, cx);
+                        run(window, cx);
+                    }))
             })
-        });
+        })
+        // Last: with a button the kit would keep it for good.
+        .autohide(kind == ToastKind::Info);
     window.push_notification(toast, cx);
     window.refresh();
 }

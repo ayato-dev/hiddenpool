@@ -10,15 +10,14 @@ use gpui_kit::base::actions::{Cancel, Confirm};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, BoxShadow, Context, Div, Edges, ElementId, Entity,
-    FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, anchored, black, canvas,
-    deferred, div, point, px,
+    Anchor, AnyElement, App, Bounds, Context, Div, Edges, ElementId, Entity, FocusHandle, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
+    Point, RenderOnce, Role, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, anchored, canvas, deferred, div, point, px,
 };
 
 use super::action::ActionLook;
-use super::feedback::{Hover, focus_of, focus_ring};
+use super::feedback::{Hover, floating, focus_of, focus_ring};
 use super::form::{Field, Place, arrow};
 use super::{Callback, MENU_LAYER, dot};
 use crate::motion::{arrival, shade};
@@ -406,13 +405,7 @@ fn opened(
         .p(metrics::ISLAND_SPACE)
         .rounded(metrics::RADIUS_SMALL + metrics::ISLAND_SPACE)
         .bg(t.bg.pop().0)
-        .shadow(vec![BoxShadow {
-            color: black().opacity(0.28),
-            offset: point(px(0.), px(14.)),
-            blur_radius: px(44.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .shadow(floating(px(14.), px(44.)))
         .overflow_y_scroll()
         .track_scroll(&scroll)
         .children(rows);

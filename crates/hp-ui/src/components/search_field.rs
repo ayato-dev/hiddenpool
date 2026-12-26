@@ -4,10 +4,11 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, BoxShadow, Entity, Focusable as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Window, div, point, px,
+    App, Entity, Focusable as _, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
+use super::feedback::glow;
 use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 /// Lies on the ground between the islands.
@@ -56,15 +57,7 @@ impl RenderOnce for SearchField {
             } else {
                 t.text.tertiary
             })
-            .when(focused, |this| {
-                this.shadow(vec![BoxShadow {
-                    color: t.accent.fill.opacity(0.22),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: metrics::GLOW,
-                    inset: false,
-                }])
-            })
+            .when(focused, |this| this.shadow(glow(t)))
             .child(Glyph::new(Icon::Search, metrics::ICON))
             .child(
                 Input::new(&self.state)

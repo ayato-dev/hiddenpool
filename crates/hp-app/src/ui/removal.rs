@@ -6,7 +6,6 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Entity, IntoElement as _, ParentElement as _, SharedString,
     Window,
 };
-use hp_platform::desktop::bundle_of;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog::{self, Contents};
@@ -17,9 +16,7 @@ use super::card::{cancel, words};
 use super::settings_controls::button;
 use super::{Ui, i18n};
 
-/// `None` for a program that was built here and runs from its sources.
-pub fn row(title: SharedString, cx: &App) -> Option<AnyElement> {
-    bundle_of(&Ui::global(cx).env.exe)?;
+pub fn row(title: SharedString, cx: &App) -> AnyElement {
     let start = button("removal", "settings.removal.start", cx, |window, cx| {
         if Ui::global(cx).profiles.read(cx).lists().open_count() > 0 {
             ask_to_close(window, cx);
@@ -28,7 +25,7 @@ pub fn row(title: SharedString, cx: &App) -> Option<AnyElement> {
         }
     });
     let row = SettingRow::new(Icon::Bin, Tone::Rose, title).child(start);
-    Some(row.into_any_element())
+    row.into_any_element()
 }
 
 /// Browsers may outlive the program, and their data must not go while they work.

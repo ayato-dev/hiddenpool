@@ -9,7 +9,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use super::choose::{self, Offer, Sign};
 use super::confirm::{self, Question};
 use super::core_link::send;
-use super::{format, i18n, window};
+use super::{format, i18n};
 
 /// `22 декабря, 20:14, 12 профилей`.
 fn name(copy: &Copy, cx: &App) -> SharedString {
@@ -46,13 +46,10 @@ fn show(copies: &[Copy], window: &mut Window, cx: &mut App) {
         })
         .collect();
     let shown = offers.clone();
-    let ask = move |value: String, _: &mut Window, cx: &mut App| {
+    let ask = move |value: String, window: &mut Window, cx: &mut App| {
         let label = shown.iter().find(|offer| offer.value == value);
         let label = label.map_or_default(|offer| offer.label.clone());
-        // The list is still closing.
-        cx.defer(move |cx| {
-            window::with_window(cx, |window, cx| confirm_it(value, &label, window, cx));
-        });
+        confirm_it(value, &label, window, cx);
     };
     let placeholder = i18n::text("copies.which", cx);
     choose::open(placeholder, offers, ask, window, cx);

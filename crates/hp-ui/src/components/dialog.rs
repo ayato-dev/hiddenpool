@@ -4,9 +4,8 @@
 use gpui_kit::component::dialog::{Dialog, DialogEntrance};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    RenderOnce, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::action::Action;
@@ -79,39 +78,43 @@ impl ParentElement for Contents {
     }
 }
 
+/// What scrolls is cut at its edges, and the glow round a field and the ground of a line in a
+/// list of the kit lie beyond them.
+const BEYOND: Pixels = px(4.);
+
 impl RenderOnce for Contents {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let column = || div().flex().flex_col();
+        // The buttons stay in sight however many parts there are.
+        let parts = column()
+            .id("parts")
+            .max_h(metrics::WINDOW_PARTS.min(room(window)) + BEYOND * 2.)
+            .p(BEYOND)
+            .m(-BEYOND)
+            .overflow_y_scroll()
+            .gap(metrics::PART_SPACE)
+            .children(self.parts);
         column()
             .gap(metrics::FOOT_SPACE)
-            .child(column().gap(metrics::PART_SPACE).children(self.parts))
+            .child(parts)
             .when(!self.buttons.is_empty(), |this| {
                 this.child(div().flex().gap(metrics::GAP).children(self.buttons))
             })
     }
 }
 
-/// How high what scrolls in a dialog may be, so that the dialog itself fits into the window. The
-/// kit scrolls one that does not fit; on a Mac it would then take the wheel from the list in it
-/// and pull the whole dialog past its ends.
+/// How high the parts of a dialog may be, so that the dialog itself fits into the window. The kit
+/// scrolls one that does not fit; on a Mac it would then take the wheel from the list in it and
+/// pull the whole dialog past its ends.
 #[must_use]
 pub fn room(window: &Window) -> Pixels {
     window.viewport_size().height - metrics::DIALOG_REST
 }
 
-/// Lines one below the other, which scroll when there are many of them.
+/// Lines one below the other.
 #[must_use]
-pub fn list(id: impl Into<ElementId>, window: &Window) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_col()
-        .gap(metrics::LINE_SPACE)
-        .max_h(metrics::WINDOW_LIST.min(room(window)))
-        // What scrolls is cut at its edges, and the glow round a field lies beyond them.
-        .p(metrics::GLOW)
-        .m(-metrics::GLOW)
-        .overflow_y_scroll()
+pub fn lines() -> Div {
+    div().flex().flex_col().gap(metrics::LINE_SPACE)
 }
 
 #[cfg(all(test, feature = "test-support"))]
@@ -124,12 +127,14 @@ mod tests {
 
     const WIDTH: Pixels = px(548.);
 
-    struct Shown;
+    /// With so many parts between the heading and the buttons.
+    struct Shown(usize);
 
     impl Render for Shown {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let button =
                 |id: &'static str| Action::new(id, "Да, конечно", ActionLook::Quiet, |_, _| {});
+            let more = (2..self.0).map(|_| div().flex_none().h(metrics::CONTROL));
             let contents = Contents::new()
                 .child(CheckRow::new(
                     "tick",
@@ -138,6 +143,7 @@ mod tests {
                     |_, _, _| {},
                 ))
                 .child(div().flex().child(button("whole").wide()))
+                .children(more)
                 .buttons([button("no"), button("yes")]);
             div().size_full().child(div().w(WIDTH).child(contents))
         }
@@ -147,7 +153,7 @@ mod tests {
     fn everything_in_a_window_stands_on_the_same_edges(cx: &mut TestAppContext) {
         cx.update(|cx| crate::init(crate::ThemeMode::Light, cx))
             .unwrap();
-        let (_, cx) = cx.add_window_view(|_, _| Shown);
+        let (_, cx) = cx.add_window_view(|_, _| Shown(2));
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.run_until_parked();
         let mut bounds = |id: &'static str| -> Bounds<Pixels> { cx.debug_bounds(id).unwrap() };
@@ -164,5 +170,17 @@ mod tests {
         );
         assert_eq!(whole.top() - tick.bottom(), metrics::PART_SPACE);
         assert_eq!(no.top() - whole.bottom(), metrics::FOOT_SPACE);
+    }
+    #[gpui_kit::test]
+    fn the_buttons_stay_in_sight_however_much_there_is(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(crate::ThemeMode::Light, cx))
+            .unwrap();
+        let (_, cx) = cx.add_window_view(|_, _| Shown(30));
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+        let yes = cx.debug_bounds("yes").unwrap();
+        assert_eq!(yes.size.height, metrics::CONTROL);
+        // The rest is for the heading and the space round it.
+        assert!(yes.bottom() <= px(600. - 100.), "{yes:?}");
     }
 }

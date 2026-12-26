@@ -1,6 +1,9 @@
 //! The sections of the program, the lines of the menu (07 §2.2).
 
+use gpui_kit::App;
 use hp_ui::{Icon, Tone};
+
+use super::Ui;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -44,4 +47,14 @@ impl Section {
             Self::Settings => (Icon::Gear, Tone::Sand),
         }
     }
+}
+
+/// Turns to this section.
+pub fn open(section: Section, cx: &mut App) {
+    Ui::global(cx).section.clone().update(cx, |open, cx| {
+        if *open != section {
+            *open = section;
+            cx.notify();
+        }
+    });
 }

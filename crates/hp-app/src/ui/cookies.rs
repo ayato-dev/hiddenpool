@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement,
@@ -100,6 +101,8 @@ struct Load {
     replace: bool,
     is_busy: bool,
     problem: Option<SharedString>,
+    /// Its own dialog: another question may have come over it.
+    dialog: Option<DialogId>,
     _subscription: Subscription,
 }
 
@@ -111,10 +114,12 @@ fn ask(id: ProfileId, window: &mut Window, cx: &mut App) {
     let text = load.read(cx).text.clone();
     let name = lists(cx).profile(id).map(|card| card.name.to_string());
     let name = name.unwrap_or_default();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    let shown = load.clone();
+    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text_with("cookies.title", "name", &name, cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(load.clone())
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(shown.clone())
     });
+    load.update(cx, |load, _| load.dialog = Some(dialog));
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     text.update(cx, |text, cx| text.focus(window, cx));
 }
@@ -139,6 +144,7 @@ impl Load {
             replace: false,
             is_busy: false,
             problem: None,
+            dialog: None,
         }
     }
 
@@ -183,16 +189,24 @@ impl Load {
         });
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.is_busy = false;
-                match answer {
-                    Ok(done) => {
-                        window.close_dialog(cx);
-                        tell(&done, window, cx);
+            let _ = cx.update(|window, cx| match (this.upgrade(), answer) {
+                (this, Ok(done)) => {
+                    let dialog = this.and_then(|this| this.read(cx).dialog);
+                    if let Some(dialog) = dialog {
+                        window.close_dialog_by_id(dialog, cx);
                     }
-                    Err(error) => this.problem = Some(window::explain(&error, cx)),
+                    tell(&done, window, cx);
                 }
-                cx.notify();
+                (Some(this), Err(error)) => this.update(cx, |this, cx| {
+                    this.is_busy = false;
+                    this.problem = Some(window::explain(&error, cx));
+                    cx.notify();
+                }),
+                // The person has closed the window and does not see it there.
+                (None, Err(error)) => {
+                    let text = window::explain(&error, cx);
+                    toast::show(ToastKind::Error, text, None, window, cx);
+                }
             });
         })
         .detach();

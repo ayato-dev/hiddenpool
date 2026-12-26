@@ -6,7 +6,7 @@ use std::time::Duration;
 use hp_domain::Clock;
 use hp_domain::backup::CopyKind;
 use rusqlite::Connection;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::backup;
 use crate::error::StoreError;
@@ -23,26 +23,15 @@ use crate::repo::seals::{Keyring, SealsRepo};
 use crate::repo::settings::SettingsRepo;
 use crate::repo::subscriptions::SubscriptionsRepo;
 use crate::repo::transfer::TransferRepo;
-use crate::writer::{Change, Msg, WriterStats, erase, run_writer};
+use crate::writer::{Msg, WriterStats, erase, run_writer};
 
 const QUEUE_CAPACITY: usize = 1024;
-const EVENT_CAPACITY: usize = 1024;
 /// A write-free stretch this long ends with a passive WAL checkpoint (08 §2.2).
 const IDLE_CHECKPOINT: Duration = Duration::from_secs(30);
-
-/// Sent after COMMIT. A subscriber that lags re-reads the whole list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StoreEvent {
-    Changed {
-        table: &'static str,
-        ids: Vec<String>,
-    },
-}
 
 struct Inner {
     queue: mpsc::Sender<Msg>,
     readers: Arc<ReadPool>,
-    events: broadcast::Sender<StoreEvent>,
     clock: Arc<dyn Clock>,
     #[cfg(any(test, feature = "test-support"))]
     stats: Arc<WriterStats>,
@@ -74,22 +63,19 @@ impl Store {
         .map_err(|e| StoreError::Task(e.to_string()))??;
 
         let (queue, receiver) = mpsc::channel(QUEUE_CAPACITY);
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
-        let writer_events = events.clone();
         let stats = Arc::new(WriterStats::default());
         let writer_stats = Arc::clone(&stats);
         let idle_queue = queue.downgrade();
         let idle_stats = Arc::clone(&stats);
         let writer = std::thread::Builder::new()
             .name("hp-store-writer".to_owned())
-            .spawn(move || run_writer(conn, receiver, &writer_events, &writer_stats))
+            .spawn(move || run_writer(conn, receiver, &writer_stats))
             .map_err(StoreError::WriterThread)?;
         tokio::spawn(idle_checkpoints(idle_queue, idle_stats, IDLE_CHECKPOINT));
         Ok(Self {
             inner: Arc::new(Inner {
                 queue,
                 readers,
-                events,
                 clock,
                 #[cfg(any(test, feature = "test-support"))]
                 stats,
@@ -97,11 +83,6 @@ impl Store {
                 keys: Keyring::default(),
             }),
         })
-    }
-
-    #[must_use]
-    pub fn subscribe(&self) -> broadcast::Receiver<StoreEvent> {
-        self.inner.events.subscribe()
     }
 
     #[must_use]
@@ -218,7 +199,7 @@ impl Store {
     pub(crate) async fn write<T, F>(&self, f: F) -> Result<T, StoreError>
     where
         T: Send + 'static,
-        F: FnOnce(&Connection) -> Result<(T, Vec<Change>), StoreError> + Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
     {
         let (job, answer) = erase(f);
         self.submit(Msg::Single(job), answer).await
@@ -228,7 +209,7 @@ impl Store {
     pub(crate) async fn write_bulk<T, F>(&self, f: F) -> Result<T, StoreError>
     where
         T: Send + 'static,
-        F: FnOnce(&Connection) -> Result<(T, Vec<Change>), StoreError> + Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
     {
         let (job, answer) = erase(f);
         self.submit(Msg::Bulk(job), answer).await
@@ -261,7 +242,7 @@ impl Store {
     pub async fn write_raw_for_test(&self, sql: &'static str) -> Result<(), StoreError> {
         self.write(move |conn| {
             conn.execute_batch(sql)?;
-            Ok(((), Vec::new()))
+            Ok(())
         })
         .await
     }
@@ -279,7 +260,7 @@ impl Store {
                     let _ = started.send(());
                     // Ends when the sender is dropped.
                     let _ = parked.recv();
-                    Ok(((), Vec::new()))
+                    Ok(())
                 })
                 .await
         });
@@ -361,7 +342,7 @@ mod tests {
             .write_bulk(|conn| {
                 conn.execute_batch("INSERT INTO setting VALUES ('x', '1', 0)")?;
                 conn.execute_batch("INSERT INTO setting VALUES ('y', 'not json', 0)")?;
-                Ok(((), Vec::new()))
+                Ok(())
             })
             .await;
         assert!(failed.is_err());
@@ -376,7 +357,7 @@ mod tests {
         store
             .write_bulk(|conn| {
                 conn.execute_batch("INSERT INTO setting VALUES ('z', '1', 0)")?;
-                Ok(((), Vec::new()))
+                Ok(())
             })
             .await
             .unwrap();

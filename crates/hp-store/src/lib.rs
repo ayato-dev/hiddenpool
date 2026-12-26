@@ -27,7 +27,7 @@ pub use repo::subscriptions::Fetched;
 pub use repo::transfer::{
     Known, Luggage, PackedExtension, PackedProfile, PackedRoute, TransferRepo,
 };
+pub use store::Store;
 #[cfg(any(test, feature = "test-support"))]
 pub use store::WriterHold;
-pub use store::{Store, StoreEvent};
 pub use vault::{Vault, VaultKey, forget_key};

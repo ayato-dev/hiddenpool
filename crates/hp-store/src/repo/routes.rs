@@ -20,7 +20,6 @@ use super::{profiles, settings};
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
-use crate::writer::Change;
 
 const TABLE: &str = "route";
 const KEPT_CHECKS: u32 = 20;
@@ -80,13 +79,6 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
             .map_err(bad_row)?,
         is_gone: row.get(12)?,
     })
-}
-
-pub(super) fn changed(routes: impl IntoIterator<Item = RouteId>) -> Vec<Change> {
-    vec![Change {
-        table: TABLE,
-        ids: routes.into_iter().map(|id| id.to_string()).collect(),
-    }]
 }
 
 pub(super) fn get(conn: &Connection, id: RouteId) -> Result<RouteCard, StoreError> {
@@ -309,7 +301,7 @@ impl RoutesRepo {
                     .iter()
                     .map(|id| get(conn, *id))
                     .collect::<Result<_, _>>()?;
-                Ok((added, changed(ids)))
+                Ok(added)
             })
             .await
     }
@@ -370,7 +362,7 @@ impl RoutesRepo {
                         [&text],
                     )?;
                 }
-                Ok((get(conn, id)?, changed([id])))
+                get(conn, id)
             })
             .await
     }
@@ -392,7 +384,7 @@ impl RoutesRepo {
                       ORDER BY checked_at DESC, id DESC LIMIT ?2)",
                 )?
                 .execute((&route, KEPT_CHECKS))?;
-                Ok(((), changed([id])))
+                Ok(())
             })
             .await
     }
@@ -411,7 +403,7 @@ impl RoutesRepo {
                     )?
                     .execute((id.to_string(), to_json(&proxy)?, now))?;
                 }
-                Ok(((), changed([id])))
+                Ok(())
             })
             .await
     }
@@ -469,7 +461,7 @@ impl RoutesRepo {
                     let sql = format!("DELETE FROM route WHERE id IN {in_list} AND {which}");
                     removed += conn.execute(&sql, [&list])?;
                 }
-                Ok((removed, changed(ids)))
+                Ok(removed)
             })
             .await
     }

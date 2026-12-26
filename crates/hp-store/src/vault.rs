@@ -187,7 +187,7 @@ impl Vault {
         self.store
             .write(|conn| {
                 conn.execute_batch("DELETE FROM secret; DELETE FROM vault_meta;")?;
-                Ok(((), Vec::new()))
+                Ok(())
             })
             .await?;
         *kept = None;
@@ -247,7 +247,7 @@ impl Vault {
                     "INSERT INTO vault_meta VALUES (1, 'os_keychain', ?1, ?2, ?3, ?4)",
                     (version, check.nonce, check.ciphertext, now),
                 )?;
-                Ok(((), Vec::new()))
+                Ok(())
             })
             .await?;
         Ok(VaultKey { key, version })

@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use hp_domain::Clock;
 use hp_domain::settings::{DirectPolicy, Settings};
-use hp_store::{Store, StoreError, StoreEvent};
+use hp_store::{Store, StoreError};
 
 struct FakeClock;
 
@@ -91,23 +91,7 @@ async fn write_after_close_is_writer_gone() {
 }
 
 #[tokio::test]
-async fn commit_emits_changed_event() {
-    let d = tempfile::tempdir().unwrap();
-    let store = Store::open(d.path(), fake_clock()).await.unwrap();
-    let mut rx = store.subscribe();
-    let s = Settings {
-        backup_daily: false,
-        ..Settings::default()
-    };
-    store.settings().put(&s).await.unwrap();
-    assert!(matches!(
-        rx.recv().await.unwrap(),
-        StoreEvent::Changed { table: "setting", ref ids } if ids == &["backup.daily"]
-    ));
-}
-
-#[tokio::test]
-async fn returning_to_defaults_removes_the_key_and_unchanged_put_is_silent() {
+async fn returning_to_defaults_removes_the_key() {
     let d = tempfile::tempdir().unwrap();
     let store = Store::open(d.path(), fake_clock()).await.unwrap();
     let s = Settings {
@@ -118,10 +102,6 @@ async fn returning_to_defaults_removes_the_key_and_unchanged_put_is_silent() {
     store.settings().put(&s).await.unwrap();
     assert_eq!(count_settings(&store).await, 2);
     assert_eq!(store.settings().get().await.unwrap(), s);
-
-    let mut rx = store.subscribe();
-    store.settings().put(&s).await.unwrap();
-    assert!(rx.try_recv().is_err(), "no change, no event");
 
     store.settings().put(&Settings::default()).await.unwrap();
     assert_eq!(count_settings(&store).await, 0);

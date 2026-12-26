@@ -8,7 +8,6 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use super::profiles;
 use crate::error::StoreError;
 use crate::store::Store;
-use crate::writer::Change;
 
 /// A list and the column of `profile` that points to it.
 struct Kind {
@@ -77,13 +76,6 @@ impl Kind {
             table: self.table,
             reason: reason.to_string(),
         }
-    }
-
-    fn changed(&self, id: String) -> Vec<Change> {
-        vec![Change {
-            table: self.table,
-            ids: vec![id],
-        }]
     }
 
     fn list(&self, conn: &Connection) -> Result<Vec<Raw>, StoreError> {
@@ -270,7 +262,7 @@ impl GroupsRepo {
                 let id = GroupId::new();
                 let id_text = id.to_string();
                 GROUPS.insert(conn, &id_text, (name.as_str(), &name.key()), color, now)?;
-                Ok((Group { id, name, color }, GROUPS.changed(id_text)))
+                Ok(Group { id, name, color })
             })
             .await
     }
@@ -293,7 +285,7 @@ impl GroupsRepo {
                 let group = raw
                     .ok_or(StoreError::GroupNotFound(request.group_id))?
                     .group()?;
-                Ok((group, GROUPS.changed(id)))
+                Ok(group)
             })
             .await
     }
@@ -305,7 +297,7 @@ impl GroupsRepo {
                 let moved = GROUPS
                     .delete(conn, &id.to_string(), None)?
                     .ok_or(StoreError::GroupNotFound(id))?;
-                Ok((moved, GROUPS.changed(id.to_string())))
+                Ok(moved)
             })
             .await
     }
@@ -347,7 +339,7 @@ impl StagesRepo {
                         STAGES.insert(conn, &id, (name.as_str(), &name.key()), *color, now)?;
                     }
                 }
-                Ok(((), Vec::new()))
+                Ok(())
             })
             .await
     }
@@ -362,7 +354,7 @@ impl StagesRepo {
                 let id = StageId::new();
                 let id_text = id.to_string();
                 STAGES.insert(conn, &id_text, (name.as_str(), &name.key()), color, now)?;
-                Ok((Stage { id, name, color }, STAGES.changed(id_text)))
+                Ok(Stage { id, name, color })
             })
             .await
     }
@@ -385,7 +377,7 @@ impl StagesRepo {
                 let stage = raw
                     .ok_or(StoreError::StageNotFound(request.stage_id))?
                     .stage()?;
-                Ok((stage, STAGES.changed(id)))
+                Ok(stage)
             })
             .await
     }
@@ -412,7 +404,7 @@ impl StagesRepo {
                 let moved = STAGES
                     .delete(conn, &id.to_string(), heir.as_deref())?
                     .ok_or(StoreError::StageNotFound(id))?;
-                Ok((moved + sealed.len(), STAGES.changed(id.to_string())))
+                Ok(moved + sealed.len())
             })
             .await
     }

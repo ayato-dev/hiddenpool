@@ -8,7 +8,7 @@ use hp_domain::{HistoryId, ProfileId};
 use rusqlite::{Connection, OptionalExtension as _};
 
 use super::seals::{self, Hidden, Keyring};
-use super::{changed, from_text, to_text};
+use super::{from_text, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
 
@@ -267,7 +267,7 @@ impl IdentitiesRepo {
                     }
                     _ => {}
                 }
-                Ok(((), changed([profile])))
+                Ok(())
             })
             .await
     }
@@ -285,8 +285,7 @@ impl IdentitiesRepo {
                 for (profile, identity) in &identities {
                     replace(conn, &keys, *profile, identity, reason, now)?;
                 }
-                let changes = changed(identities.iter().map(|(profile, _)| *profile));
-                Ok((identities.len(), changes))
+                Ok(identities.len())
             })
             .await
     }
@@ -302,7 +301,7 @@ impl IdentitiesRepo {
         self.store
             .write(move |conn| {
                 replace(conn, &keys, profile, &identity, reason, now)?;
-                Ok(((), changed([profile])))
+                Ok(())
             })
             .await
     }
@@ -315,7 +314,7 @@ impl IdentitiesRepo {
                 let mut identity = read(conn, &keys, profile)?;
                 identity.geo = Some(geo);
                 replace(conn, &keys, profile, &identity, ReplaceReason::Fit, now)?;
-                Ok((identity, changed([profile])))
+                Ok(identity)
             })
             .await
     }
@@ -331,7 +330,7 @@ impl IdentitiesRepo {
                     let (_, identity) = hidden.history.remove(at.ok_or(StoreError::HistoryGone)?);
                     seals::hide(conn, &keys, profile, &hidden)?;
                     replace(conn, &keys, profile, &identity, ReplaceReason::Restore, now)?;
-                    return Ok(((), changed([profile])));
+                    return Ok(());
                 }
                 let payload: Option<String> = conn
                     .prepare_cached(
@@ -343,7 +342,7 @@ impl IdentitiesRepo {
                 let payload = payload.ok_or(StoreError::HistoryGone)?;
                 let identity = serde_json::from_str(&payload)?;
                 replace(conn, &keys, profile, &identity, ReplaceReason::Restore, now)?;
-                Ok(((), changed([profile])))
+                Ok(())
             })
             .await
     }

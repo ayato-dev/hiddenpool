@@ -3,6 +3,62 @@
 This file follows [Keep a Changelog](https://keepachangelog.com), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Changed
+
+- Windows have more room. The name and the value of a setting share one line, settings stand in groups, and rare actions are in the ⋯ menu. That menu no longer repeats what the window shows.
+- Devices have line icons in the style of the menu on the left.
+- The columns of the profile list are evenly spaced. The compact list has one line per profile.
+- A long list opens down from its field and scrolls.
+- An agent needs the permission for proxies to give a profile another proxy.
+- Up to 16 proxies are checked at once instead of 8.
+
+### Fixed
+
+Windows and lists:
+
+- A list opened in a window on top of another window appeared behind it.
+- "Save as preset" did not fit into the fingerprint window.
+- Ctrl+Q with an open profile opened a second window.
+- The buttons of the main window did not work while a dialog was open.
+- In a low window, the buttons of a long dialog were out of sight.
+- "Undo" in a message took back the latest change instead of its own.
+- Two quick changes of rights, a proxy or a fingerprint could cancel each other.
+- Tor bridges typed into the window of a proxy were lost when it closed.
+- After "Choose proxy" in the question about opening without a proxy, the profile did not open.
+- The password of a new profile could not be removed before creating it.
+- Of several extension files dropped on the page, only one was added.
+
+Profiles and data:
+
+- Cases in which the data of a password-protected profile could be lost or stay unencrypted.
+- One damaged password entry kept all other password-protected profiles locked.
+- "Undo" after deleting a group, stage or proxy brought back only the tags.
+- Quitting in the middle of an import left it half done.
+- Deleting a proxy that a profile or the program still uses.
+
+Network:
+
+- A lost DNS answer stopped a site from loading until the next try.
+- A VPN connection was cut after 30 seconds without traffic.
+- Connections whose other end was gone hung forever.
+- One slow name held up all UDP traffic of a profile.
+- Tor did not start from a folder with letters outside the system language.
+
+Browsers and extensions:
+
+- Extensions with folders did not work on a Mac. Update or add them again.
+- An unpacked extension that may change the proxy went unnoticed.
+- A fingerprint moved to a weaker computer could mix parts that are never sold together.
+
+Installing on Windows:
+
+- A failed update left no working program. Now the previous version stays.
+- Installing into another folder left two copies.
+- Uninstalling waits for open browsers and AI agents, and names the folders it could not delete.
+- The program crashed when its data folder began with a non-Latin letter.
+
 ## 0.2.0 - 2026-12-25
 
 ### Added

@@ -11,7 +11,7 @@ use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileCreate, ProfilePatc
 use hp_domain::identity::{
     Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, WebRtc,
 };
-use hp_domain::profile::{GroupName, LabelColor, ProfileCard, ProfileName, Tag};
+use hp_domain::profile::{GroupName, LabelColor, ProfileCard, ProfileName, StageName, Tag};
 use hp_domain::{ProfileId, SystemClock};
 use hp_platform::test_support::MemoryKeychain;
 use hp_store::{Store, StoreError, Unlocked, Vault, Written};
@@ -215,6 +215,25 @@ async fn an_unlocked_profile_changes_like_any_other() {
         tags.iter().map(Tag::as_str).collect::<Vec<_>>(),
         ["one", "two"]
     );
+}
+
+/// The table does not tell the stage of such a profile.
+#[tokio::test]
+async fn an_unlocked_profile_goes_on_when_its_stage_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let (profiles, stages) = (store.profiles(), store.stages());
+    let new = async |name| {
+        let stage = stages.create(StageName::new(name).unwrap(), LabelColor::Blue);
+        stage.await.unwrap().id
+    };
+    let (old, next) = (new("Old").await, new("Next").await);
+    let id = create(&store).await.id;
+    seal(&store, id).await;
+    let change = json!({ "stage_id": old });
+    profiles.update(patch(id, change)).await.unwrap();
+    assert_eq!(stages.delete(old, Some(next)).await.unwrap(), 1);
+    assert_eq!(profiles.get(id).await.unwrap().stage_id, Some(next));
 }
 
 #[tokio::test]

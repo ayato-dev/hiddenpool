@@ -5,6 +5,7 @@ use hp_domain::profile::{Group, GroupName, LabelColor, MAX_STAGES, Stage, StageN
 use hp_domain::{GroupId, StageId};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
+use super::profiles;
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::writer::Change;
@@ -391,6 +392,7 @@ impl StagesRepo {
 
     /// Its profiles go to `heir` or stay without a stage; answers with their number.
     pub async fn delete(&self, id: StageId, heir: Option<StageId>) -> Result<usize, StoreError> {
+        let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write(move |conn| {
                 let heir = heir.filter(|heir| *heir != id);
@@ -399,11 +401,18 @@ impl StagesRepo {
                 {
                     return Err(StoreError::StageNotFound(heir));
                 }
+                // The table does not tell which stage a profile with a password has.
+                let mut sealed = profiles::unlocked(conn, &keys)?;
+                sealed.retain(|profile| profile.stage_id == Some(id));
+                for profile in &mut sealed {
+                    profile.stage_id = heir;
+                    profiles::write_card(conn, &keys, profile, now)?;
+                }
                 let heir = heir.map(|heir| heir.to_string());
                 let moved = STAGES
                     .delete(conn, &id.to_string(), heir.as_deref())?
                     .ok_or(StoreError::StageNotFound(id))?;
-                Ok((moved, STAGES.changed(id.to_string())))
+                Ok((moved + sealed.len(), STAGES.changed(id.to_string())))
             })
             .await
     }

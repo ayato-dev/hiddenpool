@@ -21,6 +21,7 @@ use super::words;
 use crate::ui::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
+use crate::ui::profiles::explain_text;
 use crate::ui::{Ui, i18n, window};
 
 pub struct Sets {
@@ -67,8 +68,12 @@ impl Sets {
 
     /// The new set is empty, so the next thing is to fill it.
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(name) = GroupName::new(&self.name.read(cx).value()) else {
-            return;
+        let name = match GroupName::new(&self.name.read(cx).value()) {
+            Ok(name) => name,
+            Err(problem) => {
+                self.problem = Some(explain_text(problem, "form.name_empty", cx));
+                return cx.notify();
+            }
         };
         let request = ExtensionSetCreate {
             name,
@@ -194,5 +199,28 @@ impl Render for Sets {
                     .child(TextField::new(&self.name, name))
                     .child(create.icon(Icon::Plus)),
             )
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::ui::testing::Page;
+
+    #[gpui_kit::test]
+    fn a_name_that_cannot_be_is_told(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.window.update(|window, cx| {
+            let sets = cx.new(|cx| Sets::new(Rc::new(|_, _| {}), window, cx));
+            sets.update(cx, |sets, cx| {
+                let long = "a".repeat(1000);
+                sets.name
+                    .update(cx, |name, cx| name.set_value(long, window, cx));
+                sets.create(window, cx);
+                assert!(sets.problem.is_some());
+            });
+        });
     }
 }

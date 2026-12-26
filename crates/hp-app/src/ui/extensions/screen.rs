@@ -78,9 +78,13 @@ impl ExtensionsScreen {
             cx.subscribe_in(&add, window, |this, add, event: &Added, window, cx| {
                 add.update(cx, |add, cx| add.clear(window, cx));
                 // The person may have gone on to another window meanwhile.
-                if matches!(this.opened, Some(Opened::Add)) {
+                if !matches!(this.opened, Some(Opened::Add)) {
+                    return;
+                }
+                match event.0[..] {
                     // The next thing is to give it to somebody.
-                    this.show_details(event.0, cx);
+                    [id] => this.show_details(id, cx),
+                    _ => this.close_card(window, cx),
                 }
             }),
             cx.observe_in(&settings, window, |this, _, window, cx| {
@@ -425,11 +429,10 @@ impl Render for ExtensionsScreen {
             .on_action(cx.listener(|this, _: &NewExtension, window, cx| this.show_add(window, cx)))
             // A package or a folder may be thrown anywhere on the page.
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                if let Some(path) = files.paths().first() {
-                    this.show_add(window, cx);
-                    let source = path.display().to_string();
-                    this.add.update(cx, |add, cx| add.add_from(source, cx));
-                }
+                this.show_add(window, cx);
+                let paths = files.paths().iter();
+                let sources = paths.map(|path| path.display().to_string()).collect();
+                this.add.update(cx, |add, cx| add.add_from(sources, cx));
             }))
             .flex()
             .flex_col()

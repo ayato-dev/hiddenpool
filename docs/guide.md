@@ -83,9 +83,9 @@ Don't change the fingerprint of a profile that is already signed in somewhere. T
 
 ### Custom configurations and presets
 
-If no model fits, build the device yourself. In the new profile window, click **Custom configuration**, choose the system, processor, graphics card, memory, resolution and scale, then click **Apply**. HiddenPool offers only parts that are sold together and that your computer can handle: change the graphics card, and the processor and memory adjust to it.
+If no model fits, build the device yourself. In the new profile window, choose the system, open the **Model** list and click **Custom configuration**. Choose the processor, graphics card, memory, resolution and scale, then click **Apply**. HiddenPool offers only parts that are sold together and that your computer can handle: change the graphics card, and the processor and memory adjust to it.
 
-To use the device again, click **Save as preset** in the configuration or on the fingerprint page. A preset stores the device only; every profile keeps its own language, time zone and proxy.
+To use the device again, click **Save as preset** in the configuration or in the **⋯** menu on the fingerprint page. A preset stores the device only; every profile keeps its own language, time zone and proxy.
 
 - For a new profile, choose the preset in the **Model** field. Your presets are at the top of the list.
 - For existing profiles, open the menu of one or several and choose **More** → **Apply a preset**.

@@ -11,8 +11,8 @@ use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
     AttachHolder, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN,
     LISTENER_SHUT, ListenerClose, ListenerOpen, ListenerOpened, ListenerShut, ListenerState,
-    Listeners, MAJOR, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStarted, SHUTDOWN,
-    STATE_DUMP, WorkerInit,
+    Listeners, MAJOR, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStart, RouteStarted,
+    SHUTDOWN, STATE_DUMP, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcRequest};
 use hp_platform::PlatformError;
@@ -167,9 +167,10 @@ impl Link {
 
     /// Asks the proxies of an unknown kind what they are. Tells which one is to blame when the
     /// route cannot start.
-    pub async fn begin(&self) -> Result<RouteStarted, NotBegun> {
+    pub async fn begin(&self, avoid_ports: Vec<u16>) -> Result<RouteStarted, NotBegun> {
+        let wanted = RouteStart { avoid_ports };
         match self
-            .ask::<RouteStarted>(ROUTE_START, &Value::Null, BEGINS_IN)
+            .ask::<RouteStarted>(ROUTE_START, &wanted, BEGINS_IN)
             .await
         {
             Ok(started) => Ok(started),

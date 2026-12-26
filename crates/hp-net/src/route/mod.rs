@@ -142,29 +142,32 @@ impl Route {
         })
     }
 
-    /// Through a server that is spoken to by Xray, the program at `path`.
+    /// Through a server that is spoken to by Xray, the program at `path`. It listens on none of
+    /// the ports in `avoid`.
     pub async fn xray(
         path: &Path,
+        avoid: &[u16],
         server: &Server,
         keys: &ServerKeys,
         dialer: Arc<dyn Dialer>,
     ) -> Result<Self, NetProblem> {
-        let started = Program::start(path, |door| Ok(xray::start(server, keys, door)));
+        let started = Program::start(path, avoid, |door| Ok(xray::start(server, keys, door)));
         let (program, hop) = started.await?;
         Self::behind(Arc::new(program), hop, dialer)
     }
 
     /// Through Tor, the program at `path`. Waits until it has come into its network. `folder`
-    /// is for what it knows of it.
+    /// is for what it knows of it. It listens on none of the ports in `avoid`.
     pub async fn tor(
         path: &Path,
+        avoid: &[u16],
         folder: &Path,
         tor: &Tor,
         bridges: &str,
         dialer: Arc<dyn Dialer>,
     ) -> Result<Self, NetProblem> {
-        let started = Program::start(path, |door| tor::start(tor, bridges, folder, path, door));
-        let (program, hop) = started.await?;
+        let start = |door: &_| tor::start(tor, bridges, folder, path, door);
+        let (program, hop) = Program::start(path, avoid, start).await?;
         let route = Self::behind(Arc::new(program), hop, dialer)?;
         Ok(Self {
             trodden: Some(Mutex::new(false)),

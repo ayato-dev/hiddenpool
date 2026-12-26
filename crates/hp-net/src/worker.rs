@@ -15,7 +15,7 @@ use hp_ipc::worker::{
     LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_NOT_FOUND, LISTENER_OPEN, LISTENER_SHUT,
     ListenerClose, ListenerOpen, ListenerOpened, ListenerShut, ListenerState, Listeners, MAJOR,
     MINOR, NOT_READY, PORT_UNAVAILABLE, PROTO, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck,
-    RouteStarted, SHUTDOWN, STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
+    RouteStart, RouteStarted, SHUTDOWN, STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
 };
 use hp_ipc::{RpcError, RpcRequest};
 use hp_platform::net::listen_on_loopback;
@@ -31,6 +31,7 @@ use zeroize::Zeroizing;
 
 use crate::check::{Depth, Probes, check, glance};
 use crate::here::Here;
+use crate::port::listen_beside;
 use crate::{Counts, Dialer, Entrance, Limits, Route, Straight, System, Unexplored};
 
 /// How often the application learns what has changed.
@@ -41,8 +42,6 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// A port may be let go a little after the process that had it has ended.
 const PORT_FREES_IN: Duration = Duration::from_secs(5);
 const PORT_RETRY: Duration = Duration::from_millis(100);
-/// The system may give out a port that belongs to a browser whose entrance is down.
-const OTHER_PORT_TRIES: usize = 16;
 const GOODBYE: Duration = Duration::from_secs(1);
 
 /// Why a worker could not work, as its exit code (01 §6.2).
@@ -194,7 +193,7 @@ impl Service for Worker {
 
     async fn handle(&self, request: RpcRequest) -> Result<Value, RpcError> {
         match request.method.as_str() {
-            ROUTE_START => self.start().await,
+            ROUTE_START => self.start(parse_params(request.params)?).await,
             ROUTE_CHECK => self.check(parse_params(request.params)?).await,
             LISTENER_OPEN => self.open(parse_params(request.params)?).await,
             LISTENER_ATTACH_HOLDER => self.attach(parse_params(request.params)?),
@@ -234,7 +233,8 @@ impl Service for Worker {
 
 impl Worker {
     /// Learns what the proxies are. Asking again after a failure tries again.
-    async fn start(&self) -> Result<Value, RpcError> {
+    async fn start(&self, wanted: RouteStart) -> Result<Value, RpcError> {
+        let avoid = &wanted.avoid_ports;
         let mut way = self.way.lock().await;
         let mut found = Vec::new();
         if let Some(waiting) = way.as_ref() {
@@ -254,7 +254,7 @@ impl Worker {
                     tunnel.map_err(no_server)?
                 }
                 FullWay::Xray(server, keys) => {
-                    let route = Route::xray(self.program()?, server, keys, dialer).await;
+                    let route = Route::xray(self.program()?, avoid, server, keys, dialer).await;
                     route.map_err(no_server)?
                 }
                 FullWay::Tor(tor, bridges) => {
@@ -263,7 +263,7 @@ impl Worker {
                         tracing::error!(%error, "Tor has no folder");
                     }
                     let (program, bridges) = (self.program()?, bridges.expose());
-                    let route = Route::tor(program, folder, tor, bridges, dialer).await;
+                    let route = Route::tor(program, avoid, folder, tor, bridges, dialer).await;
                     route.map_err(no_server)?
                 }
             };
@@ -430,16 +430,7 @@ async fn bind(port: u16, avoid: &[u16]) -> io::Result<std::net::TcpListener> {
             }
         }
     }
-    // Refused ports stay taken until the end, or the system would give the same one again.
-    let mut refused = Vec::new();
-    for _ in 0..OTHER_PORT_TRIES {
-        let listener = listen_on_loopback(0)?;
-        if !avoid.contains(&listener.local_addr()?.port()) {
-            return Ok(listener);
-        }
-        refused.push(listener);
-    }
-    Err(io::ErrorKind::AddrInUse.into())
+    listen_beside(avoid)
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {

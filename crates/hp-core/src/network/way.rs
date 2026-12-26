@@ -287,7 +287,7 @@ impl Way {
                 (new, told)
             };
             // One that has begun before a crash only tells once more where it listens.
-            let started = match link.begin().await {
+            let started = match link.begin(self.promised_ports()).await {
                 Ok(started) => started,
                 Err(not_begun) => {
                     link.shut_down().await;
@@ -324,7 +324,7 @@ impl Way {
         let wanted = ListenerOpen {
             listener_id,
             port: 0,
-            avoid_ports: lock(&self.shared.ports).iter().copied().collect(),
+            avoid_ports: self.promised_ports(),
             datagrams,
             is_shut: false,
         };
@@ -391,6 +391,11 @@ impl Way {
             state,
             way,
         })
+    }
+
+    /// Of all profiles, whether their entrances are up now or not.
+    fn promised_ports(&self) -> Vec<u16> {
+        lock(&self.shared.ports).iter().copied().collect()
     }
 
     fn free(&self, port: u16) {

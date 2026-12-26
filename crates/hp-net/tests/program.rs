@@ -31,7 +31,8 @@ fn server(link: &str) -> (Box<Server>, ServerKeys) {
 
 async fn start(program: &str, link: &str, spy: &Spy) -> Result<Arc<Route>, NetProblem> {
     let (server, keys) = server(link);
-    let route = Route::xray(Path::new(program), &server, &keys, Arc::new(spy.clone()));
+    let dialer = Arc::new(spy.clone());
+    let route = Route::xray(Path::new(program), &[], &server, &keys, dialer);
     route.await.map(Arc::new)
 }
 
@@ -61,6 +62,16 @@ async fn a_program_that_does_not_work_is_told_about() {
     let refused = start(XRAY, &format!("trojan://{REFUSED}@127.0.0.1:9"), &spy).await;
     assert_eq!(refused.unwrap_err(), NetProblem::ProgramFailed);
     assert_eq!(spy.seen().len(), 0);
+}
+
+/// A browser whose entrance is down for a moment finds it again where it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_takes_no_port_of_a_browser() {
+    let (server, keys) = server("trojan://a@127.0.0.1:9");
+    let all: Vec<u16> = (1..=u16::MAX).collect();
+    let dialer = Arc::new(Spy::default());
+    let route = Route::xray(Path::new(XRAY), &all, &server, &keys, dialer).await;
+    assert_eq!(route.unwrap_err(), NetProblem::ProgramFailed);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -96,7 +107,7 @@ async fn in_tor_every_entrance_has_an_address_of_its_own() {
     let folder = tempfile::tempdir().unwrap();
     let spy = Spy::default();
     let dialer = Arc::new(spy.clone());
-    let route = Route::tor(Path::new(XRAY), folder.path(), &tor, &bridges, dialer).await;
+    let route = Route::tor(Path::new(XRAY), &[], folder.path(), &tor, &bridges, dialer).await;
     let route = Arc::new(route.unwrap());
     assert!(!route.carries_datagrams());
     let ids = [Uuid::new_v4(), Uuid::new_v4()];

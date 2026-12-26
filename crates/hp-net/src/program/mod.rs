@@ -14,7 +14,6 @@ use std::time::Duration;
 use hp_domain::Secret;
 use hp_domain::host::Host;
 use hp_domain::route::{Hop, NetProblem, Protocol, Proxy};
-use hp_platform::net::listen_on_loopback;
 use hp_platform::pipe::ServerEnd;
 use hp_platform::process::{
     Job, Process, SpawnError, SpawnSpec, environment_without, spawn_with_input,
@@ -26,6 +25,7 @@ use tokio::time::{Instant, sleep, timeout};
 use uuid::Uuid;
 
 use crate::Stream;
+use crate::port::listen_beside;
 use crate::route::greet;
 
 /// An antivirus looks at a new program for a while.
@@ -84,13 +84,18 @@ pub struct Program {
 }
 
 impl Program {
-    /// Starts the program and waits until it listens. The hop is the proxy it has become.
+    /// Starts the program and waits until it listens, on none of the ports in `avoid`. The hop
+    /// is the proxy it has become.
     pub async fn start(
         path: &Path,
+        avoid: &[u16],
         with: impl Fn(&Door) -> Result<Start, Untold>,
     ) -> Result<(Self, Hop), NetProblem> {
         for _ in 0..PORTS {
-            let door = Door::new().ok_or(NetProblem::ProgramFailed)?;
+            let door = Door::new(avoid).map_err(|error| {
+                tracing::error!(%error, "there is no port for a program");
+                NetProblem::ProgramFailed
+            })?;
             let start = with(&door).map_err(|error| {
                 tracing::error!(%error, "a program cannot be told what to do");
                 NetProblem::ProgramFailed
@@ -158,11 +163,11 @@ impl Program {
 
 impl Door {
     /// A port that is free now.
-    fn new() -> Option<Self> {
-        let free = listen_on_loopback(0).and_then(|listener| listener.local_addr());
+    fn new(avoid: &[u16]) -> io::Result<Self> {
+        let free = listen_beside(avoid)?.local_addr()?.port();
         let secret = || Uuid::new_v4().simple().to_string();
-        Some(Self {
-            port: NonZeroU16::new(free.ok()?.port())?,
+        Ok(Self {
+            port: free.try_into().map_err(io::Error::other)?,
             login: secret(),
             password: secret(),
         })
@@ -226,5 +231,12 @@ mod tests {
         };
         let opens = timeout(LETS_IN * 2, door.opens()).await;
         assert!(!opens.unwrap());
+    }
+
+    #[test]
+    fn a_program_leaves_the_ports_of_browsers_alone() {
+        let all: Vec<u16> = (1..=u16::MAX).collect();
+        assert!(Door::new(&all).is_err());
+        assert!(Door::new(&[]).is_ok());
     }
 }

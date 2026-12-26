@@ -860,14 +860,20 @@ impl ProfilesRepo {
             .await
     }
 
-    /// Deletes rows for good. Only profiles in the bin; the others are left alone.
-    pub async fn delete(&self, ids: Vec<ProfileId>) -> Result<usize, StoreError> {
+    /// Deletes rows for good. Only profiles in the bin; the others are left alone. Answers with
+    /// those that are gone.
+    pub async fn delete(&self, ids: Vec<ProfileId>) -> Result<Vec<ProfileId>, StoreError> {
         self.store
             .write_bulk(move |conn| {
-                let sql = format!("DELETE FROM profile {IN_LIST} AND deleted_at IS NOT NULL");
-                let count = conn.prepare_cached(&sql)?.execute([id_list(&ids)?])?;
+                let sql = format!(
+                    "DELETE FROM profile {IN_LIST} AND deleted_at IS NOT NULL RETURNING id"
+                );
+                let mut statement = conn.prepare_cached(&sql)?;
+                let gone = statement.query_and_then([id_list(&ids)?], id_of)?;
+                let gone = gone.collect::<Result<Vec<ProfileId>, StoreError>>()?;
                 drop_unused_tags(conn)?;
-                Ok((count, changed(ids)))
+                let changes = changed(gone.iter().copied());
+                Ok((gone, changes))
             })
             .await
     }

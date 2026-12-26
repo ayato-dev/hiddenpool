@@ -370,7 +370,11 @@ async fn the_bin_gives_back_and_deletes_for_good() {
 
     assert_eq!(profiles.restore(vec![cards[0].id]).await.unwrap(), 1);
     // The restored one is asked for as well, and stays.
-    assert_eq!(profiles.delete(ids(&cards)).await.unwrap(), 2);
+    let mut gone = profiles.delete(ids(&cards)).await.unwrap();
+    gone.sort();
+    let mut wanted = ids(&cards[1..]);
+    wanted.sort();
+    assert_eq!(gone, wanted);
     assert_eq!(ids(&profiles.list(false).await.unwrap()), [cards[0].id]);
     assert_eq!(profiles.list(true).await.unwrap(), []);
 }

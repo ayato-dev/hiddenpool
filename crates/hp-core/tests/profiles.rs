@@ -7,6 +7,7 @@
 mod common;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use common::{TestCore, cli_env, next_event, test_core, test_core_with_events, ui_env};
 use hp_domain::command::{CommandBus as _, Reply};
@@ -135,6 +136,42 @@ async fn deleting_for_good_takes_the_data_along() {
     for card in &cards {
         assert!(!folder(&core, card).exists());
     }
+}
+
+#[tokio::test]
+async fn a_profile_taken_out_of_the_bin_during_a_purge_keeps_its_data() {
+    let core = test_core().await;
+    let card = create(&core, "Shop", 1).await.remove(0);
+    let cookies = folder(&core, &card).join("browser/Cookies");
+    std::fs::create_dir_all(cookies.parent().unwrap()).unwrap();
+    std::fs::write(&cookies, "cookies").unwrap();
+    let ids = json!({ "profile_ids": [card.id] });
+    ask(&core, "profile_trash", ids.clone()).await.unwrap();
+
+    // It is out of the bin before the purge gets to the database, and after it has looked.
+    let hold = core.store.hold_writer_for_test().await;
+    let send = |name: &str| {
+        let (core, request) = (core.core.clone(), ui_env(name, ids.clone()));
+        tokio::spawn(async move { core.dispatch(request).await })
+    };
+    let queued = async |wanted| {
+        while core.store.queued_for_test() < wanted {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let restored = send("profile_restore");
+    queued(1).await;
+    let purged = send("profile_purge");
+    queued(2).await;
+    assert!(!cookies.exists());
+    hold.release().await;
+    restored.await.unwrap().unwrap();
+    let Reply::Done(purged) = purged.await.unwrap().unwrap() else {
+        panic!("it is answered at once")
+    };
+    assert_eq!(purged, json!({ "count": 0, "kept": 0 }));
+    assert_eq!(names(&core, json!({})).await, ["Shop"]);
+    assert_eq!(std::fs::read(&cookies).unwrap(), b"cookies");
 }
 
 #[cfg(windows)]

@@ -377,22 +377,19 @@ impl ProfilesService {
         let wanted = in_trash.len();
         let folders = self.folders.clone();
         let set_aside = tokio::task::spawn_blocking(move || folders.set_aside(in_trash)).await?;
+        let kept = wanted - set_aside.len();
         let deleted = self.store.profiles().delete(set_aside.clone()).await;
+        let gone: HashSet<ProfileId> = deleted.iter().flatten().copied().collect();
+        let (gone, staying): (Vec<_>, Vec<_>) =
+            set_aside.into_iter().partition(|id| gone.contains(id));
         let folders = self.folders.clone();
-        match deleted {
-            Ok(count) => {
-                // Gigabytes may take a while; whoever asked need not wait for them.
-                tokio::task::spawn_blocking(move || folders.delete_set_aside(&set_aside));
-                Ok(Purged {
-                    count,
-                    kept: wanted - count,
-                })
-            }
-            Err(e) => {
-                tokio::task::spawn_blocking(move || folders.put_back(&set_aside)).await?;
-                Err(e.into())
-            }
-        }
+        // Somebody may have taken one out of the bin meanwhile.
+        tokio::task::spawn_blocking(move || folders.put_back(&staying)).await?;
+        deleted?;
+        let (folders, count) = (self.folders.clone(), gone.len());
+        // Gigabytes may take a while; whoever asked need not wait for them.
+        tokio::task::spawn_blocking(move || folders.delete_set_aside(&gone));
+        Ok(Purged { count, kept })
     }
 
     pub async fn empty_trash(&self) -> Result<Purged, CoreError> {

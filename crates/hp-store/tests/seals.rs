@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use hp_crypto::Key;
 use hp_crypto::envelope::{DataKey, Envelope};
@@ -386,4 +387,38 @@ async fn the_key_of_open_data_is_kept_until_they_are_sealed() {
     let row = seals.get(id).await.unwrap().unwrap();
     assert_eq!((row.generation, row.is_open), (2, false));
     assert!(left().await.is_none());
+}
+
+/// What a page held before its last change is in the journal until that is emptied.
+#[tokio::test]
+async fn a_journal_somebody_reads_is_emptied_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let card = create(&store).await;
+    let reader = rusqlite::Connection::open(dir.path().join("hiddenpool.db")).unwrap();
+    let read = "BEGIN; SELECT COUNT(*) FROM profile;";
+    reader.execute_batch(read).unwrap();
+    seal(&store, card.id).await;
+    // This one waits until the journal has been given up for now.
+    let other = json!({ "name": "Other" });
+    store
+        .profiles()
+        .update(patch(card.id, other))
+        .await
+        .unwrap();
+    drop(reader);
+
+    let journal = dir.path().join("hiddenpool.db-wal");
+    assert!(journal.metadata().unwrap().len() > 0);
+    // Half a minute without writes, twice.
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(65)).await;
+    let since = Instant::now();
+    while journal.metadata().unwrap().len() > 0 {
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "it is still there"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

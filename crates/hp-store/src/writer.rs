@@ -46,7 +46,8 @@ pub(crate) enum Msg {
     Bulk(Job),
     /// `PRAGMA wal_checkpoint(PASSIVE)` if anything was written since the last one (08 §2.2).
     Checkpoint,
-    /// The same to the end, and the file of the journal becomes empty.
+    /// The same to the end, and the file of the journal becomes empty. While somebody reads the
+    /// database that does not work, and the next [`Msg::Checkpoint`] tries again.
     Wipe,
     Shutdown(oneshot::Sender<Result<(), StoreError>>),
 }
@@ -86,6 +87,7 @@ pub(crate) fn run_writer(
     stats: &WriterStats,
 ) {
     let mut carried: Option<Msg> = None;
+    let mut is_wipe_due = false;
     let shutdown = loop {
         let msg = match carried.take() {
             Some(msg) => msg,
@@ -96,6 +98,8 @@ pub(crate) fn run_writer(
         };
         match msg {
             Msg::Shutdown(ack) => break Some(ack),
+            Msg::Wipe => is_wipe_due = !wipe(&conn),
+            Msg::Checkpoint if is_wipe_due => is_wipe_due = !wipe(&conn),
             Msg::Checkpoint => {
                 if stats.dirty.swap(false, Ordering::AcqRel) {
                     match conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(())) {
@@ -104,11 +108,6 @@ pub(crate) fn run_writer(
                         }
                         Err(e) => tracing::warn!(error = %e, "idle WAL checkpoint failed"),
                     }
-                }
-            }
-            Msg::Wipe => {
-                if let Err(e) = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
-                    tracing::warn!(error = %e, "the journal keeps what it has");
                 }
             }
             Msg::Bulk(job) => commit_group(&mut conn, vec![job], events, stats),
@@ -141,8 +140,28 @@ pub(crate) fn run_writer(
     }
 }
 
+/// Empties the file of the journal. `false`: somebody still reads what is in it.
+fn truncate(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        let is_busy: bool = row.get(0)?;
+        Ok(!is_busy)
+    })
+}
+
+/// Whether it is done.
+fn wipe(conn: &Connection) -> bool {
+    match truncate(conn) {
+        Ok(true) => return true,
+        Ok(false) => tracing::info!("somebody reads the journal, so it is emptied later"),
+        Err(e) => tracing::warn!(error = %e, "the journal keeps what it has"),
+    }
+    false
+}
+
 fn finish(conn: Connection) -> Result<(), StoreError> {
-    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    if !truncate(&conn)? {
+        tracing::warn!("somebody else reads the database, so its journal stays");
+    }
     conn.close().map_err(|(_, e)| StoreError::Sqlite(e))
 }
 

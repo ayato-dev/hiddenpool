@@ -188,10 +188,15 @@ pub fn colors(
     })
 }
 
-/// What can be done with these profiles. One profile gets a few entries more.
-pub fn profiles(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries {
+/// What can be done with these profiles. One profile gets a few entries more. `ids` is asked only
+/// while the menu is open: a list has one for every row.
+pub fn profiles(
+    screen: &Entity<ProfilesScreen>,
+    ids: impl Fn(&App) -> Vec<ProfileId> + 'static,
+) -> Entries {
     let screen = screen.clone();
     Rc::new(move |cx| {
+        let ids = ids(cx);
         let menu = ProfileMenu {
             screen: &screen,
             ids: &ids,

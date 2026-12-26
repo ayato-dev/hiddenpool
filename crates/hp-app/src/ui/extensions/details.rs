@@ -29,22 +29,34 @@ pub struct Details {
     pub id: ExtensionId,
     close: Callback,
     store: Entity<ExtensionsStore>,
+    /// How many profiles have it.
+    used: usize,
     _changes: [Subscription; 2],
 }
 
 impl Details {
     pub fn new(id: ExtensionId, close: Callback, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).extensions.clone();
-        let profiles = Ui::global(cx).profiles.clone();
-        Self {
+        let of_profiles = Ui::global(cx).profiles.clone();
+        let mut this = Self {
             id,
             close,
+            used: 0,
             _changes: [
-                cx.subscribe(&store, |_, _, _: &Changed, cx| cx.notify()),
-                cx.observe(&profiles, |_, _, cx| cx.notify()),
+                cx.subscribe(&store, |this, _, _: &Changed, cx| this.count(cx)),
+                cx.subscribe(&of_profiles, |this, _, _: &profiles::Changed, cx| {
+                    this.count(cx);
+                }),
             ],
             store,
-        }
+        };
+        this.count(cx);
+        this
+    }
+
+    fn count(&mut self, cx: &mut Context<Self>) {
+        self.used = uses(cx).get(&self.id).copied().unwrap_or(0);
+        cx.notify();
     }
 
     fn head(card: &ExtensionCard, cx: &App) -> impl IntoElement {
@@ -165,8 +177,7 @@ impl Render for Details {
         let Some(card) = self.store.read(cx).card(self.id).cloned() else {
             return div().into_any_element();
         };
-        let id = self.id;
-        let count = uses(cx).get(&id).copied().unwrap_or(0);
+        let (id, count) = (self.id, self.used);
         let trouble = words::trouble_in_full(&card, cx);
         let about = card.description.about.in_language(i18n::locale(cx).code());
         let about = (!about.is_empty()).then(|| card::words(about.to_owned(), cx).flex_none());

@@ -389,7 +389,7 @@ impl ProfilesScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let menu = entries::profiles(&cx.entity(), vec![id]);
+        let menu = entries::profiles(&cx.entity(), move |_| vec![id]);
         let close = closer(cx);
         let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
         details.update(cx, |details, cx| match door {

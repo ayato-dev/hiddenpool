@@ -114,14 +114,18 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text_counted("gate.direct.title", bare.len(), cx);
         let choose = {
-            let bare = bare.clone();
+            let (all, bare) = (all.clone(), bare.clone());
             let label = i18n::text("gate.direct.choose", cx);
             Action::new("gate-choose", label, ActionLook::Main, move |window, cx| {
                 window.close_dialog(cx);
-                let bare = bare.clone();
+                let (all, bare) = (all.clone(), bare.clone());
                 // The next dialog cannot open while this one is still there.
                 window.defer(cx, move |window, cx| {
-                    pick::open(None, give(bare, |_, _, _| {}), window, cx);
+                    // With their proxies they open at last.
+                    let open = move |_, _: &mut Window, cx: &mut App| {
+                        go(all.clone(), OnMismatch::Ask, false, cx);
+                    };
+                    pick::open_instead_of(RouteId::DIRECT, give(bare, open), window, cx);
                 });
             })
         };
@@ -174,7 +178,14 @@ pub fn give(
 ) -> impl Fn(Vec<RouteId>, &mut Window, &mut App) {
     let then = Rc::new(then);
     move |route_ids, window, cx| {
-        offer_now(&profile_ids, &route_ids, window, cx);
+        let lists = entries::lists(cx);
+        let is_new = |id: &ProfileId| {
+            lists
+                .way_of(*id)
+                .is_none_or(|way| !route_ids.contains(&way))
+        };
+        let changed: Vec<ProfileId> = profile_ids.iter().copied().filter(is_new).collect();
+        offer_now(&changed, &route_ids, window, cx);
         let request = RouteDistribute {
             profile_ids: profile_ids.clone(),
             route_ids,

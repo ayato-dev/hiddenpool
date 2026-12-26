@@ -151,12 +151,13 @@ impl ProfilesScreen {
                 }
             }),
             cx.subscribe_in(&create, window, |this, _, event: &Created, window, cx| {
-                let Created(card) = event;
-                this.awaited = Some(card.id);
+                let Created(cards) = event;
+                let Some(first) = cards.first() else { return };
+                this.awaited = Some(first.id);
                 // Ready for the next `Ctrl+N` or for a start with the keyboard.
                 this.close_card(window, cx);
-                this.selection.put_cursor(card.id);
-                tell_about_new(card, window, cx);
+                this.selection.put_cursor(first.id);
+                tell_about_new(cards, window, cx);
             }),
             cx.observe_in(&settings, window, |this, _, window, cx| {
                 // The language may have changed, and the field keeps its own copy of the text.
@@ -692,17 +693,22 @@ fn closer(cx: &mut Context<ProfilesScreen>) -> Callback {
     })
 }
 
-/// Says that the profile is there and offers the next step: to open it, or to download its
-/// browser first.
-fn tell_about_new(card: &ProfileCard, window: &mut Window, cx: &mut App) {
-    if let Some(version) = engines::missing_for(&[card], cx).pop() {
+/// Says that the profiles are there and offers the next step: to download their browser, or to
+/// open the only one.
+fn tell_about_new(cards: &[ProfileCard], window: &mut Window, cx: &mut App) {
+    if let Some(version) = engines::missing_for(&cards.iter().collect::<Vec<_>>(), cx).pop() {
         let why = i18n::text("missing_browser.needed", cx);
         engines::offer(version, Some(why), |_, _, _| {}, window, cx);
         return;
     }
-    let id = card.id;
-    let open: Callback = Rc::new(move |_, cx| opening::press(Press::Open, vec![id], cx));
-    let open = (i18n::text("profiles.launch", cx), open);
-    let text = i18n::text("profiles.made", cx);
-    toast::show(ToastKind::Info, text, Some(open), window, cx);
+    let open = match cards {
+        [card] => {
+            let id = card.id;
+            let open: Callback = Rc::new(move |_, cx| opening::press(Press::Open, vec![id], cx));
+            Some((i18n::text("profiles.launch", cx), open))
+        }
+        _ => None,
+    };
+    let text = i18n::text_counted("profiles.made", cards.len(), cx);
+    toast::show(ToastKind::Info, text, open, window, cx);
 }

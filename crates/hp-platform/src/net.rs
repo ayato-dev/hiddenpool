@@ -55,9 +55,21 @@ pub fn share_adapter(one: IpAddr, other: IpAddr) -> bool {
 #[must_use]
 pub fn name_servers(own: IpAddr) -> Vec<IpAddr> {
     let mut servers = crate::sys::system::computer::name_servers(own);
-    // A program on this computer would ask by a way of its own.
-    servers.retain(|server| !server.is_loopback() && !server.is_unspecified());
+    servers.retain(can_be_asked);
     servers
+}
+
+fn can_be_asked(server: &IpAddr) -> bool {
+    /// What Windows names on an adapter that has no servers in IPv6: `fec0:0:0:ffff::1` to `3`.
+    const NOBODY: [u16; 4] = [0xfec0, 0, 0, 0xffff];
+
+    let leads_nowhere = match server {
+        IpAddr::V4(_) => false,
+        // An address of the link is of no use without the number of its adapter.
+        IpAddr::V6(ip) => ip.is_unicast_link_local() || ip.segments()[..4] == NOBODY,
+    };
+    // A program on this computer would ask by a way of its own.
+    !leads_nowhere && !server.is_loopback() && !server.is_unspecified()
 }
 
 fn bound(kind: Type, port: u16) -> io::Result<Socket> {
@@ -85,6 +97,23 @@ mod tests {
         // Nobody has it: it is kept for examples.
         assert!(!share_adapter(loopback, [192, 0, 2, 50].into()));
         assert_eq!(name_servers([192, 0, 2, 50].into()), [] as [IpAddr; 0]);
+    }
+
+    #[test]
+    fn only_servers_that_can_be_reached_are_asked() {
+        for server in ["192.168.1.1", "10.0.0.53", "2001:db8::53", "fd00::1"] {
+            assert!(can_be_asked(&server.parse().unwrap()), "{server}");
+        }
+        for server in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fec0:0:0:ffff::1",
+            "fec0:0:0:ffff::3",
+        ] {
+            assert!(!can_be_asked(&server.parse().unwrap()), "{server}");
+        }
     }
 
     #[test]

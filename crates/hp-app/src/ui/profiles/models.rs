@@ -1,5 +1,5 @@
-//! The list of devices a profile can pass for: the presets of the person first, then the ready
-//! ones by their makers.
+//! The list of devices a profile can pass for: any of them first, then the presets of the person
+//! and the ready ones by their makers.
 
 use std::rc::Rc;
 
@@ -93,7 +93,7 @@ pub fn open(
         title: models.first().map(|model| model.maker.clone().into()),
         offers: models.iter().map(offer).collect(),
     });
-    let sections = std::iter::once(mine).chain(any).chain(of_makers).collect();
+    let sections = any.into_iter().chain([mine]).chain(of_makers).collect();
     let title = i18n::text("profiles.fingerprint.model", cx);
     let choose = move |value: String, window: &mut Window, cx: &mut App| {
         on_pick(Pick::read(&value), window, cx);

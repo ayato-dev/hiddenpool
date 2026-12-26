@@ -126,10 +126,12 @@ const EDGE: Pixels = px(22. - 3.);
 fn edge(cx: &App) -> Div {
     let island = tokens(cx).bg.island;
     let clear = linear_color_stop(island.opacity(0.), 0.);
+    // Not beyond what scrolls: the corners of the window are round.
+    let side = metrics::WINDOW_SPACE - metrics::GLOW;
     div()
         .absolute()
-        .left_0()
-        .right_0()
+        .left(side)
+        .right(side)
         .top(-EDGE)
         .h(EDGE)
         .bg(linear_gradient(180., clear, linear_color_stop(island, 1.)))

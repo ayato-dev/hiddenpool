@@ -12,6 +12,7 @@ mod tools;
 
 use hp_domain::agent::{PortProblem, Rights};
 use hp_domain::command::CommandName;
+use hp_platform::net::listen_on_loopback;
 use hp_platform::pipe::PipeServer;
 use serde_json::Value;
 use tokio::net::TcpListener;
@@ -75,14 +76,15 @@ impl Drop for Door {
 
 impl Door {
     /// Listens to `port` of this computer and to the channel `pipe`. `None`: neither works.
-    pub async fn open<H: Host>(host: H, port: u16, pipe: &str, version: &str) -> Option<Self> {
+    /// Must be called inside a runtime.
+    pub fn open<H: Host>(host: H, port: u16, pipe: &str, version: &str) -> Option<Self> {
         let (stop, tasks) = (CancellationToken::new(), TaskTracker::new());
         let channel = PipeServer::bind(pipe);
         if let Err(error) = &channel {
             tracing::warn!(%error, "programs that start us themselves cannot come in");
         }
-        // Nobody from another computer: only the address that never leaves this one.
-        let listener = TcpListener::bind(("127.0.0.1", port)).await;
+        // Nobody from another computer, and no other program instead of us: it would get the keys.
+        let listener = listen_on_loopback(port).and_then(TcpListener::from_std);
         let problem = listener.as_ref().err().map(|error| {
             tracing::warn!(port, %error, "the port of agents cannot be opened");
             port_problem(error)

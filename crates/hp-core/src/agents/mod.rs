@@ -140,7 +140,7 @@ impl AgentsService {
         }
         let state = if settings.mcp_enabled {
             let Inner { pipe, version, .. } = &*self.inner;
-            match hp_mcp::Door::open(self.clone(), port, pipe, version).await {
+            match hp_mcp::Door::open(self.clone(), port, pipe, version) {
                 Some(door) => {
                     let problem = door.problem;
                     *open = Some((door, port));

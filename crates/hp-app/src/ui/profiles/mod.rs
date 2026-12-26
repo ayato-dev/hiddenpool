@@ -27,6 +27,7 @@ use gpui_kit::{
     App, Div, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
 };
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Shape};
+use hp_domain::query::edit::filter;
 use hp_domain::text::TextProblem;
 use hp_ui::components::list_row::lines;
 use hp_ui::theme::Labels;
@@ -203,7 +204,7 @@ fn figure(shape: Shape) -> Figure {
 
 /// Opens the page of the profiles with those whose `field` of the search has exactly this name.
 pub fn show_with(field: &str, name: &str, cx: &mut App) {
-    let query = format!("{field}:\"={}\"", name.replace('"', ""));
+    let query = filter(field, name);
     let ui = Ui::global(cx);
     let (section, wanted) = (ui.section.clone(), ui.wanted_profiles.clone());
     section.update(cx, |section, cx| {

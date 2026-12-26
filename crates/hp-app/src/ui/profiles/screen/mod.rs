@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
@@ -115,6 +116,10 @@ pub struct ProfilesScreen {
     create: Entity<Create>,
     /// The way back from the last change.
     undo: Undo,
+    /// Profiles that wait for a word of the person.
+    unasked: Vec<ProfileId>,
+    /// Tells when there is room to ask for it.
+    dialogs: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,8 +142,11 @@ impl ProfilesScreen {
             }),
             // The rows tell more of a profile at work than whether it is open.
             cx.observe(&store, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&store, window, |_, _, asked: &Asked, window, cx| {
-                gate::ask(asked.0.clone(), window, cx);
+            cx.subscribe_in(&store, window, |this, _, asked: &Asked, window, cx| {
+                let new = asked.0.iter().filter(|id| !this.unasked.contains(id));
+                let new: Vec<ProfileId> = new.copied().collect();
+                this.unasked.extend(new);
+                this.ask_next(window, cx);
             }),
             cx.observe_in(&wanted, window, |this, wanted, window, cx| {
                 if let Some(query) = wanted.update(cx, |wanted, _| wanted.take()) {
@@ -204,6 +212,8 @@ impl ProfilesScreen {
             opened: None,
             create,
             undo: Undo::default(),
+            unasked: Vec::new(),
+            dialogs: None,
             _subscriptions: subscriptions,
         };
         screen.choose_rows(cx);
@@ -404,6 +414,26 @@ impl ProfilesScreen {
         if self.open_profile(cx).is_some_and(is_gone) {
             self.opened = None;
         }
+    }
+
+    /// Asks about the profiles that did not open. One question at a time: the next one waits until
+    /// nothing else is asked.
+    fn ask_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lists = self.lists(cx);
+        // Somebody may have answered already, or closed the profile.
+        self.unasked.retain(|id| gate::is_asked(lists.session(*id)));
+        if !self.unasked.is_empty() && !window.has_active_dialog(cx) {
+            let asked = gate::ask(&self.unasked, window, cx);
+            self.unasked.retain(|id| !asked.contains(id));
+        }
+        let root = window.root::<Root>().flatten();
+        let root = root.filter(|_| !self.unasked.is_empty());
+        self.dialogs = root.map(|root| {
+            cx.observe_in(&root, window, |_, _, window, cx| {
+                // Whoever has closed a dialog may be about to open the next one.
+                cx.defer_in(window, Self::ask_next);
+            })
+        });
     }
 
     /// The profile the open window is about.

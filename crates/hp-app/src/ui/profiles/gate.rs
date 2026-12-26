@@ -237,27 +237,48 @@ pub fn question_of(state: Option<&SessionState>) -> Option<&GeoQuestion> {
     }
 }
 
-/// Asks about whatever has kept these profiles from opening.
-pub fn ask(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
-    let lists = entries::lists(cx);
-    let has_foreign = |id: &ProfileId| foreign_of(lists.session(*id)).is_some();
-    let foreign: Vec<ProfileId> = ids.iter().copied().filter(has_foreign).collect();
-    if !foreign.is_empty() {
-        ask_about_foreign(foreign, window, cx);
-        return;
-    }
-    let has_changed = |id: &ProfileId| changes_of(lists.session(*id)).is_some();
-    let changed: Vec<ProfileId> = ids.iter().copied().filter(has_changed).collect();
-    if changed.is_empty() {
-        ask_about_place(ids, window, cx);
-    } else {
-        ask_about_computer(changed, window, cx);
+/// What has kept a profile from opening and waits for a word of the person, in the order it is
+/// asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Foreign,
+    Computer,
+    Place,
+}
+
+fn kind_of(state: Option<&SessionState>) -> Option<Kind> {
+    match state {
+        Some(SessionState::Failed(problem)) => match problem {
+            LaunchProblem::ForeignExtensions { .. } => Some(Kind::Foreign),
+            LaunchProblem::Computer { .. } => Some(Kind::Computer),
+            LaunchProblem::Geo(_) => Some(Kind::Place),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
 /// Whether the profile waits for a word of the person.
 pub fn is_asked(state: Option<&SessionState>) -> bool {
-    question_of(state).is_some() || changes_of(state).is_some() || foreign_of(state).is_some()
+    kind_of(state).is_some()
+}
+
+/// Asks about what has kept these profiles from opening, about one kind of it at a time. Answers
+/// with those it has asked about; the others are still to be asked.
+pub fn ask(ids: &[ProfileId], window: &mut Window, cx: &mut App) -> Vec<ProfileId> {
+    let lists = entries::lists(cx);
+    let kind_of = |id: &ProfileId| kind_of(lists.session(*id));
+    let Some(kind) = ids.iter().filter_map(kind_of).min() else {
+        return Vec::new();
+    };
+    let same = ids.iter().filter(|id| kind_of(id) == Some(kind));
+    let same: Vec<ProfileId> = same.copied().collect();
+    match kind {
+        Kind::Foreign => ask_about_foreign(same.clone(), window, cx),
+        Kind::Computer => ask_about_computer(same.clone(), window, cx),
+        Kind::Place => ask_about_place(same.clone(), window, cx),
+    }
+    same
 }
 
 fn changes_of(state: Option<&SessionState>) -> Option<&Vec<ComputerChange>> {
@@ -301,9 +322,6 @@ fn ask_about_foreign(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
 
 /// What the fingerprint promises and this computer does not have: sites would find out.
 fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
-    if window.has_active_dialog(cx) {
-        return;
-    }
     window.open_dialog(cx, move |dialog, _, cx| {
         let changes = match ids[..] {
             [id] => changes_of(entries::lists(cx).session(id)).cloned(),
@@ -360,10 +378,7 @@ fn change_row(change: &ComputerChange, cx: &App) -> FormRow {
 }
 
 /// Asks what to do with profiles whose fingerprint tells of another place.
-pub fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
-    if ids.is_empty() || window.has_active_dialog(cx) {
-        return;
-    }
+fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let lists = entries::lists(cx);
         let single = match ids[..] {
@@ -447,8 +462,8 @@ pub fn ask_for_pictures(about_place: bool, window: &mut Window, cx: &mut App) {
     let lists = entries::lists(cx);
     let ids = lists.profiles.iter().map(|card| card.id);
     if about_place {
-        let asked = ids.filter(|id| is_asked(lists.session(*id))).collect();
-        ask(asked, window, cx);
+        let all: Vec<ProfileId> = ids.collect();
+        ask(&all, window, cx);
     } else {
         let bare: Vec<ProfileId> = ids.take(1).collect();
         ask_about_direct(bare.clone(), bare, window, cx);

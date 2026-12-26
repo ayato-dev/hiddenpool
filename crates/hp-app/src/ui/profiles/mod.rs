@@ -22,6 +22,7 @@ mod screen;
 mod store;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
+mod undo;
 mod view;
 
 use gpui_kit::{
@@ -47,6 +48,7 @@ pub use screen::ProfilesScreen;
 #[cfg(all(test, feature = "test-support"))]
 pub use store::Lists;
 pub use store::ProfilesStore;
+pub use undo::Undo;
 
 /// The choice of a picture, with one chosen.
 #[cfg(feature = "test-support")]

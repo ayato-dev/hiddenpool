@@ -14,15 +14,12 @@ use gpui_kit::{
     ScrollStrategy, SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
     div, px,
 };
-use hp_domain::command::profiles::{
-    ProfileBulkUpdate, ProfileClone, ProfileRestore, ProfileRevert, ProfileTrash,
-};
-use hp_domain::command::routes::RouteDistribute;
+use hp_domain::ProfileId;
+use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileClone, ProfileRestore, ProfileTrash};
 use hp_domain::profile::{EngineId, ProfileCard, ProfileName};
 use hp_domain::query::{ProfileQuery, QueryError};
 use hp_domain::session::SessionState;
 use hp_domain::settings::ListOrder;
-use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::Callback;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::metrics;
@@ -32,6 +29,7 @@ use super::details::{Details, Page};
 use super::opening::{self, Press};
 use super::rows::{Names, Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
+use super::undo::Undo;
 use super::view;
 use super::{entries, fingerprint, gate, password, presets, purge, send};
 use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
@@ -80,12 +78,6 @@ pub enum Work {
     Purge,
 }
 
-/// How to take the last change back.
-enum Undo {
-    Revert(Vec<ProfileCard>),
-    Restore(Vec<ProfileId>),
-}
-
 /// What is open over the page.
 enum Opened {
     Details(Entity<Details>),
@@ -114,7 +106,8 @@ pub struct ProfilesScreen {
     opened: Option<Opened>,
     /// Keeps what was typed while its window is closed.
     create: Entity<Create>,
-    undo: Option<Undo>,
+    /// The way back from the last change.
+    undo: Undo,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -194,7 +187,7 @@ impl ProfilesScreen {
             awaited: None,
             opened: None,
             create,
-            undo: None,
+            undo: Undo::default(),
             _subscriptions: subscriptions,
         };
         screen.choose_rows(cx);
@@ -395,41 +388,32 @@ impl ProfilesScreen {
         change: ProfileBulkUpdate,
         cx: &mut Context<Self>,
     ) {
-        let count = ids.len();
-        let this = cx.weak_entity();
-        send(
-            ProfileBulkUpdate {
-                profile_ids: ids,
-                ..change
-            },
-            cx,
-            move |before, window, cx| {
-                let _ = this.update(cx, |this, _| {
-                    this.undo = Some(Undo::Revert(before.profiles));
-                });
-                // One change is visible in its row.
-                if count > 1 {
-                    let text = i18n::text_counted("profiles.changed", count, cx);
-                    toast::show(
-                        ToastKind::Info,
-                        text,
-                        Some(undo_button(this, cx)),
-                        window,
-                        cx,
-                    );
-                }
-            },
-        );
+        let request = ProfileBulkUpdate {
+            profile_ids: ids,
+            ..change
+        };
+        let changed = Self::changed(cx);
+        send(request, cx, move |before, window, cx| {
+            changed(before.profiles, window, cx);
+        });
     }
 
-    /// Takes the last change back; there is one step.
-    fn take_back(&mut self, cx: &mut Context<Self>) {
-        match self.undo.take() {
-            Some(Undo::Revert(profiles)) => send(ProfileRevert { profiles }, cx, |_, _, _| {}),
-            Some(Undo::Restore(profile_ids)) => {
-                send(ProfileRestore { profile_ids }, cx, |_, _, _| {});
+    /// What follows a change: the last one can be taken back with the keys, and one of many
+    /// profiles with a button as well. `before`: the profiles as they were.
+    fn changed(
+        cx: &Context<Self>,
+    ) -> impl Fn(Vec<ProfileCard>, &mut Window, &mut App) + Clone + 'static {
+        let this = cx.weak_entity();
+        move |before, window, cx| {
+            let count = before.len();
+            let undo = Undo::revert(before);
+            let _ = this.update(cx, |this, _| this.undo = undo.clone());
+            // One change is visible in its row.
+            if count > 1 {
+                let text = i18n::text_counted("profiles.changed", count, cx);
+                let undo = Some(undo.button(cx));
+                toast::show(ToastKind::Info, text, undo, window, cx);
             }
-            None => {}
         }
     }
 
@@ -480,33 +464,13 @@ impl ProfilesScreen {
     }
 
     /// The same proxy for all, or one of the pasted for each, with a way back.
-    #[allow(clippy::unused_self, reason = "the way back is kept by this page")]
-    fn give_proxy(&mut self, ids: Vec<ProfileId>, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
+    fn give_proxy(&self, ids: Vec<ProfileId>, window: &mut Window, cx: &mut Context<Self>) {
         let lists = self.lists(cx);
         let current = match ids[..] {
             [id] => lists.profile(id).map(|card| card.route_id),
             _ => None,
         };
-        let give = move |route_ids: Vec<RouteId>, window: &mut Window, cx: &mut App| {
-            gate::offer_now(&ids, &route_ids, window, cx);
-            let request = RouteDistribute {
-                profile_ids: ids.clone(),
-                route_ids,
-            };
-            let (this, count) = (this.clone(), ids.len());
-            send(request, cx, move |before, window, cx| {
-                let _ = this.update(cx, |this, _| {
-                    this.undo = Some(Undo::Revert(before.profiles));
-                });
-                if count > 1 {
-                    let text = i18n::text_counted("profiles.changed", count, cx);
-                    let undo = Some(undo_button(this, cx));
-                    toast::show(ToastKind::Info, text, undo, window, cx);
-                }
-            });
-        };
-        pick::open(current, give, window, cx);
+        pick::open(current, gate::give(ids, Self::changed(cx)), window, cx);
     }
 
     fn copy(&mut self, id: ProfileId, engine: EngineId, cx: &mut Context<Self>) {
@@ -544,15 +508,11 @@ impl ProfilesScreen {
             profile_ids: ids.clone(),
         };
         send(request, cx, move |changed, window, cx| {
-            let _ = this.update(cx, |this, _| this.undo = Some(Undo::Restore(ids)));
+            let undo = Undo::restore(ids);
+            let _ = this.update(cx, |this, _| this.undo = undo.clone());
             let text = i18n::text_counted("profiles.trashed", changed.count, cx);
-            toast::show(
-                ToastKind::Info,
-                text,
-                Some(undo_button(this, cx)),
-                window,
-                cx,
-            );
+            let undo = Some(undo.button(cx));
+            toast::show(ToastKind::Info, text, undo, window, cx);
         });
     }
 
@@ -669,14 +629,6 @@ impl ProfilesScreen {
     }
 }
 
-/// The button of a toast that takes the change back.
-fn undo_button(screen: gpui_kit::WeakEntity<ProfilesScreen>, cx: &App) -> (SharedString, Callback) {
-    let run: Callback = Rc::new(move |_, cx| {
-        let _ = screen.update(cx, ProfilesScreen::take_back);
-    });
-    (i18n::text("profiles.undo", cx), run)
-}
-
 impl Render for ProfilesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
@@ -706,7 +658,7 @@ impl Render for ProfilesScreen {
             .on_action(cx.listener(|this, _: &NewProfile, window, cx| {
                 this.show_create(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &UndoChange, _, cx| this.take_back(cx)))
+            .on_action(cx.listener(|this, _: &UndoChange, _, cx| this.undo.run(cx)))
             .on_action(|_: &OpenFile, window, cx| transfer::choose_file(window, cx))
             .on_drop(|files: &ExternalPaths, window, cx| {
                 let ours = files.paths().iter().find(|path| transfer::is_ours(path));

@@ -1,9 +1,12 @@
 //! Questions before a profile goes online (07 §12): without its browser, without a proxy, or
 //! with a fingerprint that tells of another place than the proxy does.
 
+use std::rc::Rc;
+
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window};
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
+use hp_domain::command::routes::RouteDistribute;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::engine::EngineVersion;
 use hp_domain::identity::{ComputerChange, ScreenSize};
@@ -118,7 +121,7 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
                 let bare = bare.clone();
                 // The next dialog cannot open while this one is still there.
                 window.defer(cx, move |window, cx| {
-                    pick::open(None, give(bare), window, cx);
+                    pick::open(None, give(bare, |_, _, _| {}), window, cx);
                 });
             })
         };
@@ -164,15 +167,22 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
     });
 }
 
-/// Gives the picked proxies to the profiles.
-pub fn give(profile_ids: Vec<ProfileId>) -> impl Fn(Vec<RouteId>, &mut Window, &mut App) {
+/// Gives the picked proxies to the profiles. `then` gets the profiles as they were.
+pub fn give(
+    profile_ids: Vec<ProfileId>,
+    then: impl Fn(Vec<ProfileCard>, &mut Window, &mut App) + 'static,
+) -> impl Fn(Vec<RouteId>, &mut Window, &mut App) {
+    let then = Rc::new(then);
     move |route_ids, window, cx| {
         offer_now(&profile_ids, &route_ids, window, cx);
-        let request = hp_domain::command::routes::RouteDistribute {
+        let request = RouteDistribute {
             profile_ids: profile_ids.clone(),
             route_ids,
         };
-        send(request, cx, |_, _, _| {});
+        let then = Rc::clone(&then);
+        send(request, cx, move |before, window, cx| {
+            then(before.profiles, window, cx);
+        });
     }
 }
 

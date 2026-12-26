@@ -6,7 +6,7 @@
 )]
 
 use gpui_kit::component::{Root, WindowExt as _};
-use gpui_kit::{TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use hp_domain::command::engines::{EngineCancel, EngineList};
 use hp_domain::command::fingerprints::{
     Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
@@ -164,6 +164,37 @@ fn chosen_profiles_go_to_the_bin_and_come_back(cx: &mut TestAppContext) {
     assert_eq!(page.lists().bin.len(), 2);
     page.press("secondary-z");
     assert_eq!(page.names(), ["Shop 1", "Shop 2", "Shop 3"]);
+}
+
+impl Page {
+    /// Presses the button of the only toast on the screen, which stands in its corner.
+    fn press_toast(&mut self) {
+        let size = self.window.update(|window, _| window.viewport_size());
+        let button = point(size.width - px(80.), size.height - px(60.));
+        self.window.simulate_click(button, Modifiers::default());
+        self.settle();
+    }
+}
+
+#[gpui_kit::test]
+fn the_button_of_a_toast_takes_back_what_the_toast_tells_of(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 3);
+    page.press("home");
+    page.press(DELETE);
+    assert_eq!(page.names(), ["Shop 2", "Shop 3"]);
+    // A later change has no toast, only the keys.
+    page.press("home");
+    page.press("secondary-p");
+    page.press_toast();
+    assert_eq!(page.names(), ["Shop 1", "Shop 2", "Shop 3"]);
+    let pinned = |page: &mut Page| {
+        let lists = page.lists();
+        lists.profiles.iter().filter(|card| card.pinned).count()
+    };
+    assert_eq!(pinned(&mut page), 1);
+    page.press("secondary-z");
+    assert_eq!(pinned(&mut page), 0);
 }
 
 #[gpui_kit::test]
@@ -791,7 +822,7 @@ fn a_broken_proxy_tells_of_itself_in_a_window_of_its_own(cx: &mut TestAppContext
     page.create("Shop", 3);
     let ids = page.lists().profiles.iter().map(|card| card.id).collect();
     page.window
-        .update(move |window, cx| pick::open(None, gate::give(ids), window, cx));
+        .update(move |window, cx| pick::open(None, gate::give(ids, |_, _, _| {}), window, cx));
     page.settle();
     page.write("socks5://198.51.100.1:1080");
     page.press("enter");

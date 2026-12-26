@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Global, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, WindowBounds,
-    WindowKind, WindowOptions, div, px, size,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Window,
+    WindowBounds, WindowKind, WindowOptions, canvas, div, px, size,
 };
 use hp_domain::command::sessions::{ProfileReroute, ProfileStop};
 use hp_domain::session::{Cut, CutReason};
@@ -24,8 +24,8 @@ use crate::ui::proxies::{self, pick, words};
 use crate::ui::sounds::{self, Sound};
 use crate::ui::{Ui, card, i18n, window};
 
-/// Of the question, and with the list of proxies in it.
-pub const SIZE: (f32, f32) = (460., 392.);
+/// Of the question, which then becomes as high as what it says, and with the list of proxies in it.
+pub const SIZE: (f32, f32) = (460., 370.);
 pub const SIZE_OF_LIST: (f32, f32) = (680., 720.);
 /// Names told before "and more".
 const NAMES: usize = 3;
@@ -126,10 +126,16 @@ impl Broken {
     fn new(route_id: RouteId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let profiles = Ui::global(cx).profiles.clone();
         let changes = cx.observe_in(&profiles, window, |this, _, window, cx| {
-            if this.profiles(cx).is_empty() {
-                this.turn_to_the_next(window, cx);
-            }
-            cx.notify();
+            this.follow(window, cx);
+        });
+        // Closed by the system it is put off as well: otherwise nobody would hear of the next one.
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let has_next = this.update(cx, |this, cx| {
+                this.keep_quiet(cx);
+                this.turn_to_the_next(cx)
+            });
+            !has_next.unwrap_or_default()
         });
         Self {
             route_id,
@@ -166,29 +172,42 @@ impl Broken {
         self.profiles(cx).into_iter().map(|(id, _)| id).collect()
     }
 
-    /// This way is as it was, or its profiles are closed.
-    fn turn_to_the_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match waiting(cx) {
+    /// Turns to the next way when nothing is left to say about this one. What the person is choosing
+    /// or trying is for this way, so it waits for the end of that.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_at_work = self.is_picking || self.is_trying;
+        if !is_at_work && self.profiles(cx).is_empty() && !self.turn_to_the_next(cx) {
+            window.remove_window();
+        }
+        cx.notify();
+    }
+
+    /// Answers whether there is one. Without it the window has to go.
+    fn turn_to_the_next(&mut self, cx: &mut Context<Self>) -> bool {
+        let next = waiting(cx);
+        match next {
             Some(route_id) => {
                 self.route_id = route_id;
                 self.problem = None;
             }
-            None => self.leave(window, cx),
+            None => cx.global_mut::<Alarm>().window = None,
         }
+        next.is_some()
     }
 
-    #[allow(clippy::unused_self, reason = "it is this window that leaves")]
-    fn leave(&self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.global_mut::<Alarm>().window = None;
-        window.remove_window();
+    /// Nothing more is said about the present cuts of this way.
+    fn keep_quiet(&self, cx: &mut Context<Self>) {
+        let cuts = self.profiles(cx).into_iter();
+        let put_off = cuts.map(|(id, cut)| (id, cut.since));
+        cx.global_mut::<Alarm>().put_off.extend(put_off);
     }
 
     /// Later. The network of the profiles stays shut.
     pub(super) fn put_off(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cuts = self.profiles(cx);
-        let put_off = cuts.into_iter().map(|(id, cut)| (id, cut.since));
-        cx.global_mut::<Alarm>().put_off.extend(put_off);
-        self.turn_to_the_next(window, cx);
+        self.keep_quiet(cx);
+        if !self.turn_to_the_next(cx) {
+            window.remove_window();
+        }
     }
 
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -197,9 +216,9 @@ impl Broken {
         window.resize(size(px(SIZE_OF_LIST.0), px(SIZE_OF_LIST.1)));
         window.activate_window();
         let (this, broken) = (cx.entity(), self.route_id);
-        let take = move |routes: Vec<RouteId>, _: &mut Window, cx: &mut App| {
+        let take = move |routes: Vec<RouteId>, window: &mut Window, cx: &mut App| {
             if let Some(route_id) = routes.first() {
-                this.update(cx, |this, cx| this.go_on(*route_id, cx));
+                this.update(cx, |this, cx| this.go_on(*route_id, window, cx));
             }
         };
         window.defer(cx, move |window, cx| {
@@ -210,23 +229,28 @@ impl Broken {
 
     /// The browsers open again with their pages. Without a proxy only until they close: the
     /// profiles keep the one they have.
-    fn go_on(&mut self, route_id: RouteId, cx: &mut Context<Self>) {
+    fn go_on(&mut self, route_id: RouteId, window: &mut Window, cx: &mut Context<Self>) {
+        let profile_ids = self.ids(cx);
+        // It may have come back while the person was choosing.
+        if profile_ids.is_empty() {
+            return;
+        }
         self.is_trying = true;
         self.problem = None;
         cx.notify();
         let request = ProfileReroute {
-            profile_ids: self.ids(cx),
+            profile_ids,
             route_id,
             only_now: route_id == RouteId::DIRECT,
         };
         let answer = Ui::global(cx).core.call(request);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.is_trying = false;
                 // A way that works closes the profiles, and this window goes with them.
                 this.problem = answer.err().map(|error| window::explain(&error, cx));
-                cx.notify();
+                this.follow(window, cx);
             });
         })
         .detach();
@@ -317,7 +341,9 @@ impl Broken {
             "broken-direct",
             i18n::text(direct, cx),
             ActionLook::Warning,
-            move |_, cx| entity.update(cx, |this, cx| this.go_on(RouteId::DIRECT, cx)),
+            move |window, cx| {
+                entity.update(cx, |this, cx| this.go_on(RouteId::DIRECT, window, cx));
+            },
         );
         div()
             .flex()
@@ -358,8 +384,10 @@ impl Render for Broken {
                 if window.has_active_dialog(cx) {
                     return;
                 }
-                this.update(cx, |this, _| this.is_picking = false);
-                window.resize(size(px(SIZE.0), px(SIZE.1)));
+                this.update(cx, |this, cx| {
+                    this.is_picking = false;
+                    this.follow(window, cx);
+                });
             });
         }
         let t = tokens(cx);
@@ -387,17 +415,151 @@ impl Render for Broken {
         } else {
             self.buttons(cx).into_any_element()
         };
+        let contents = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .p(metrics::WINDOW_SPACE)
+            .children((!self.is_picking).then(fit_window))
+            .child(head)
+            .child(card::words(text, cx).line_clamp(4))
+            .children(self.problem.clone().map(|text| card::alert(text, cx)))
+            .child(below);
         drags_window(div())
             .size_full()
             .bg(t.bg.island)
             .text_color(t.text.primary)
-            .p(metrics::WINDOW_SPACE)
-            .flex()
-            .flex_col()
-            .gap(px(18.))
-            .child(head)
-            .child(card::words(text, cx).flex_1().min_h_0().line_clamp(4))
-            .children(self.problem.clone().map(|text| card::alert(text, cx)))
-            .child(below)
+            .child(contents)
+    }
+}
+
+/// Makes the window as high as what it stands in.
+fn fit_window() -> impl IntoElement {
+    let measure = |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let height = bounds.size.height.ceil();
+        // The system keeps whole pixels of the screen, which are not those of the window.
+        if (window.viewport_size().height - height).abs() >= px(1.) {
+            window.defer(cx, move |window, _| {
+                window.resize(size(px(SIZE.0), height));
+            });
+        }
+    };
+    canvas(measure, |_, (), _, _| {}).absolute().inset_0()
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+    use gpui_kit::component::Root;
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+    use hp_domain::route::NetProblem;
+    use hp_domain::session::{Session, SessionState};
+
+    use super::*;
+    use crate::ui::testing::Page;
+
+    impl Page {
+        /// These profiles are open, and the proxies of theirs have broken off at these moments.
+        fn break_off(&mut self, cuts: &[(ProfileId, RouteId, i64)]) {
+            let why = CutReason::Proxy {
+                hop: 0,
+                problem: NetProblem::ServerSilent,
+            };
+            let session = |&(profile_id, route_id, since)| Session {
+                profile_id,
+                state: SessionState::Running { since: 0 },
+                network: None,
+                cut: Some(Cut {
+                    since,
+                    route_id,
+                    why: why.clone(),
+                }),
+                other_way: None,
+                hold: None,
+            };
+            let sessions = cuts.iter().map(session).collect();
+            self.window.update(|_, cx| {
+                let profiles = Ui::global(cx).profiles.clone();
+                profiles.update(cx, |profiles, cx| profiles.take_sessions(sessions, cx));
+            });
+            self.settle();
+        }
+
+        fn small(&mut self) -> Option<(VisualTestContext, Entity<Broken>)> {
+            let window = *self.window.windows().get(1)?;
+            let mut small = VisualTestContext::from_window(window, &self.window);
+            let broken = small.update(|window, cx| {
+                let view = Root::read(window, cx).view().clone();
+                view.downcast::<Broken>().unwrap()
+            });
+            Some((small, broken))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn closed_by_the_system_it_comes_again_for_the_next_one(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let (id, route) = (page.create("Shop", 1)[0].id, RouteId::new());
+        page.break_off(&[(id, route, 1)]);
+        let (mut small, _) = page.small().unwrap();
+        assert!(small.simulate_close());
+        small.update(|window, _| window.remove_window());
+        page.settle();
+        assert!(page.small().is_none());
+        page.break_off(&[(id, route, 1)]);
+        assert!(page.small().is_none(), "this one was put off");
+        page.break_off(&[]);
+        page.break_off(&[(id, route, 2)]);
+        assert!(page.small().is_some());
+    }
+
+    #[gpui_kit::test]
+    fn everything_it_says_fits_into_it(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let name = "Shop ".repeat(18);
+        let cards = page.create(&name, 3);
+        let route = RouteId::new();
+        let cuts: Vec<_> = cards.iter().map(|card| (card.id, route, 1)).collect();
+        page.break_off(&cuts);
+        let (mut small, broken) = page.small().unwrap();
+        // Below the last button there is only its hint, however much is said above it.
+        let below = [None, Some("Этот прокси тоже не работает. ".repeat(4))].map(|problem| {
+            small.update(|_, cx| {
+                broken.update(cx, |broken, cx| {
+                    broken.problem = problem.map(Into::into);
+                    cx.notify();
+                });
+            });
+            small.run_until_parked();
+            let height = small.update(|window, _| window.bounds().size.height);
+            height - small.debug_bounds("broken-direct").unwrap().bottom()
+        });
+        assert!(below[0] >= metrics::GAP + px(20.) + metrics::WINDOW_SPACE);
+        assert_eq!(below[0], below[1]);
+    }
+
+    #[gpui_kit::test]
+    fn what_is_chosen_for_one_proxy_never_goes_to_the_profiles_of_another(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let ids: Vec<_> = page.create("Shop", 2).iter().map(|card| card.id).collect();
+        let (one, other) = (RouteId::new(), RouteId::new());
+        page.break_off(&[(ids[0], one, 1), (ids[1], other, 2)]);
+        let (mut small, broken) = page.small().unwrap();
+        let about = |small: &mut VisualTestContext| small.update(|_, cx| broken.read(cx).route_id);
+        assert_eq!(about(&mut small), one);
+        small.update(|window, cx| broken.update(cx, |broken, cx| broken.pick(window, cx)));
+        page.settle();
+        // The first one is back while the person is choosing.
+        page.break_off(&[(ids[1], other, 2)]);
+        assert_eq!(about(&mut small), one);
+        small.update(|window, cx| {
+            broken.update(cx, |broken, cx| broken.go_on(RouteId::DIRECT, window, cx));
+            assert!(!broken.read(cx).is_trying, "there is nobody to try it for");
+            window.close_dialog(cx);
+        });
+        page.settle();
+        assert_eq!(about(&mut small), other);
     }
 }

@@ -13,7 +13,7 @@ use hp_domain::command::fingerprints::{
 };
 use hp_domain::command::profiles::{GroupCreate, ProfileClone, ProfileTrash, StageCreate};
 use hp_domain::engine::EngineState;
-use hp_domain::identity::DeviceKind;
+use hp_domain::identity::{Computer, DeviceKind, Monitor};
 use hp_domain::profile::{EngineId, GroupName, LabelColor, Shape, StageName};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
@@ -582,6 +582,30 @@ fn a_device_put_together_by_hand_becomes_a_profile_and_a_preset(cx: &mut TestApp
     let made = page.lists().profiles.clone();
     let second = made.iter().find(|made| made.id != first.id).unwrap();
     assert_eq!(gpu_of(&mut page, second.id), card);
+}
+
+/// None of the ready devices fits it, and that is no reason to have none.
+#[gpui_kit::test]
+fn on_a_weak_computer_a_device_can_still_be_put_together(cx: &mut TestAppContext) {
+    let weak = || Computer {
+        cores: 1,
+        memory_gb: Some(1),
+        monitor: Some(Monitor {
+            width: 800,
+            height: 600,
+            scale_percent: 100,
+        }),
+        ..hp_platform::os::computer()
+    };
+    let mut page = Page::on(weak, cx);
+    page.press("secondary-n");
+    page.click("new-device-1");
+    page.click("new-model");
+    assert!(page.window.debug_bounds("choose-foot-1").is_none());
+    page.click("choose-foot-0");
+    page.click("build-done");
+    page.click("create");
+    assert_eq!(page.lists().profiles[0].device, DeviceKind::Windows);
 }
 
 #[gpui_kit::test]

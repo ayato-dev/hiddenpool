@@ -490,8 +490,11 @@ impl Create {
     /// Which laptop, desktop, Mac or phone it is, or whichever comes.
     fn model_row(&self, cx: &mut Context<Self>) -> Option<FormRow> {
         let known = self.known_models();
+        // Of another device there is always something to choose: with no ready one that this
+        // computer can pass for, the list still leads to one put together by hand.
+        let is_real = self.kind_of_device == DeviceKind::This;
         let is_own = matches!(self.device, Device::Own(_));
-        if !is_own && !models::has_some(known, &self.engine, cx) {
+        if is_real && !is_own && !models::has_some(known, &self.engine, cx) {
             return None;
         }
         let shown = match &self.device {

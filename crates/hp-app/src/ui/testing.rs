@@ -22,6 +22,7 @@ use hp_domain::command::{
 };
 use hp_domain::event::CoreEvent;
 use hp_domain::id::OperationId;
+use hp_domain::identity::Computer;
 use hp_domain::profile::ProfileCard;
 use hp_domain::settings::{FileSettings, Language, Settings, Theme};
 use hp_platform::paths::{AppMode, DataRoots};
@@ -85,6 +86,11 @@ pub struct Page {
 
 impl Page {
     pub fn new(cx: &mut TestAppContext) -> Self {
+        Self::on(hp_platform::os::computer, cx)
+    }
+
+    /// On another computer than the one the test runs on.
+    pub fn on(computer: fn() -> Computer, cx: &mut TestAppContext) -> Self {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -108,7 +114,6 @@ impl Page {
             let settings = SettingsService::new(store.settings(), path, file, Settings::default());
             let view = settings.view().await;
             let engines = EngineIndex::sample().unwrap();
-            let computer = hp_platform::os::computer;
             let deps = CoreDeps::new(
                 store,
                 clock,

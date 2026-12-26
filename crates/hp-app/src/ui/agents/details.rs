@@ -79,7 +79,8 @@ impl Details {
             let label = i18n::text(&format!("agents.mode.{name}"), cx);
             Choice::new(label, is_chosen, move |_, cx| {
                 if !is_chosen {
-                    give(id, rights.clone(), cx);
+                    let rights = rights.clone();
+                    give(id, |_| rights, cx);
                 }
             })
         };
@@ -121,13 +122,11 @@ impl Details {
             let area = *area;
             let words = |key: &str| i18n::text(&format!("agents.{key}.{}", area.as_str()), cx);
             let (name, about) = (words("area"), words("area_about"));
-            let (id, rights) = (card.id, card.rights.clone());
-            let present = rights.rule(area);
+            let (id, present) = (card.id, card.rights.rule(area));
             let entries: Entries = Rc::new(move |cx| {
                 let entry = |rule: Rule| {
-                    let rights = rights.clone().with(area, rule);
                     MenuEntry::item(words::rule(rule, cx), move |_, cx| {
-                        give(id, rights.clone(), cx);
+                        give(id, move |rights| rights.with(area, rule), cx);
                     })
                     .color(words::rule_color(rule))
                     .chosen(rule == present)
@@ -250,14 +249,9 @@ impl Details {
     }
 }
 
-fn give(id: AgentId, rights: Rights, cx: &mut App) {
-    let request = AgentUpdate {
-        agent_id: id,
-        name: None,
-        rights: Some(rights),
-        forget: None,
-    };
-    send(request, cx, |_, _, _| {});
+fn give(id: AgentId, change: impl FnOnce(Rights) -> Rights + 'static, cx: &mut App) {
+    let agents = Ui::global(cx).agents.clone();
+    agents.update(cx, |agents, cx| agents.give(id, change, cx));
 }
 
 pub fn ask_to_delete(id: AgentId, window: &mut Window, cx: &mut App) {

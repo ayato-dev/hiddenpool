@@ -14,11 +14,12 @@ use hp_ui::Icon;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::FormGroup;
 
+use super::exchange::{self, Edits};
 use super::fingerprint::parts::{Parts, Save, Take, part};
 use super::fingerprint::words::text;
 use super::models::Pick;
 use super::presets::{self, Source};
-use super::{device, entries, send};
+use super::{device, entries};
 use crate::ui::card;
 
 /// The person is done with this device.
@@ -44,6 +45,7 @@ impl From<DeviceBuildOutput> for Shown {
 pub struct Build {
     engine: EngineId,
     shown: Option<Shown>,
+    edits: Edits,
 }
 
 impl EventEmitter<Built> for Build {}
@@ -54,31 +56,26 @@ impl Build {
         let this = Self {
             engine,
             shown: None,
+            edits: Edits::default(),
         };
-        this.step(DeviceParts::default(), so_far, cx);
+        this.change(so_far, cx);
         this
     }
 
-    fn step(&self, so_far: DeviceParts, change: DeviceParts, cx: &mut Context<Self>) {
-        let this = cx.weak_entity();
-        let request = DeviceBuild {
-            engine: self.engine.clone(),
-            so_far,
-            change,
-        };
-        send(request, cx, move |built, _, cx| {
-            // The page may be closed by now.
-            let _ = this.update(cx, |this, cx| {
-                this.shown = Some(built.into());
-                cx.notify();
-            });
-        });
-    }
-
     fn change(&self, change: DeviceParts, cx: &mut Context<Self>) {
-        if let Some(shown) = &self.shown {
-            self.step(shown.parts.clone(), change, cx);
-        }
+        let request = move |this: &Self| {
+            let so_far = this.shown.as_ref().map(|shown| shown.parts.clone());
+            Some(DeviceBuild {
+                engine: this.engine.clone(),
+                so_far: so_far.unwrap_or_default(),
+                change,
+            })
+        };
+        let show = |this: &mut Self, built: DeviceBuildOutput, cx: &mut Context<Self>| {
+            this.shown = Some(built.into());
+            cx.notify();
+        };
+        exchange::tell(self.edits.make(request, show, cx), cx);
     }
 
     fn save(cx: &mut Context<Self>) -> Save {
@@ -171,5 +168,47 @@ impl Render for Build {
                     .child(done.wide()),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use hp_domain::identity::DeviceKind;
+
+    use super::*;
+    use crate::ui::testing::Page;
+
+    /// The core has not answered to the first change yet when the second one is made.
+    #[gpui_kit::test]
+    fn quick_changes_of_a_device_do_not_undo_each_other(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let build = page.window.update(|_, cx| {
+            let phone = part(|parts| parts.device = Some(DeviceKind::Android)).parts;
+            cx.new(|cx| Build::new(EngineId::ALIASMODE, phone, cx))
+        });
+        page.settle();
+        let choices = page.window.update(|_, cx| {
+            let shown = build.read(cx).shown.as_ref().unwrap();
+            Rc::clone(&shown.choices)
+        });
+        let model = choices.models.last().unwrap().code.clone();
+        page.window.update(|_, cx| {
+            build.update(cx, |build, cx| {
+                let wanted = model.clone();
+                build.change(part(|parts| parts.model = Some(wanted)).parts, cx);
+                build.change(part(|parts| parts.noise = Some(true)).parts, cx);
+            });
+        });
+        page.settle();
+        page.window.update(|_, cx| {
+            let parts = &build.read(cx).shown.as_ref().unwrap().parts;
+            assert_eq!(
+                (parts.model.as_ref(), parts.noise),
+                (Some(&model), Some(true))
+            );
+        });
     }
 }

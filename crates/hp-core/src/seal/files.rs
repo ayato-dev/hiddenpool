@@ -6,6 +6,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
@@ -258,25 +259,39 @@ pub fn unpack(
     open_bytes: u64,
     progress: Progress<'_>,
 ) -> Result<(), SealProblem> {
-    let folder = folders.path(id);
     let half = folders.opening(id);
     remove(&half).map_err(|e| problem(&e))?;
-    fs::create_dir_all(&half).map_err(|e| problem(&e))?;
-    // A profile nobody has opened yet has no archive.
-    if generation > 0 {
-        make_sure_of_room(&half, open_bytes)?;
-        let file = File::open(folders.archive(id, generation, WHOLE)).map_err(|e| problem(&e))?;
-        let (_, reader) = Reader::new(BufReader::new(file), key).map_err(|e| problem(&e))?;
-        let mut half_done = |done| progress(done, open_bytes);
-        let unpacked = folder::unpack(reader, &half, &mut half_done).map_err(of_folder);
-        let ready = unpacked
-            .and_then(|settings| bind_cookies(&settings, &half).map_err(|error| problem(&error)));
-        if let Err(problem) = ready {
-            let _ = remove(&half);
-            return Err(problem);
+    let unpacked = (|| {
+        fs::create_dir_all(&half).map_err(|e| problem(&e))?;
+        // A profile nobody has opened yet has no archive.
+        if generation > 0 {
+            make_sure_of_room(&half, open_bytes)?;
+            let file = File::open(folders.archive(id, generation, WHOLE));
+            let file = BufReader::new(file.map_err(|e| problem(&e))?);
+            let (_, reader) = Reader::new(file, key).map_err(|e| problem(&e))?;
+            let mut done = |done| progress(done, open_bytes);
+            let settings = folder::unpack(reader, &half, &mut done).map_err(of_folder)?;
+            bind_cookies(&settings, &half).map_err(|e| problem(&e))?;
         }
+        patiently(|| fs::rename(&half, folders.path(id)))
+    })();
+    if unpacked.is_err()
+        && let Err(problem) = patiently(|| remove(&half))
+    {
+        tracing::error!(profile = %id, ?problem, "open data stay beside a sealed profile");
     }
-    fs::rename(&half, folder).map_err(|e| problem(&e))
+    unpacked
+}
+
+/// Tries again for a while: an antivirus may still be looking at the files.
+fn patiently(mut work: impl FnMut() -> io::Result<()>) -> Result<(), SealProblem> {
+    for _ in 0..PATIENCE {
+        if work().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    work().map_err(|error| problem(&error))
 }
 
 /// The number of the archive to open: the one the database knows, or, when the database is older
@@ -334,17 +349,12 @@ pub fn keep_only(folders: &ProfileFolders, id: ProfileId, generation: u64) {
 pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
     remove(&folders.opening(id)).map_err(|e| problem(&e))?;
     let folder = folders.path(id);
-    let mut tries = 0;
-    while folder.exists() {
-        match folders.throw_away(&folder) {
-            Ok(()) => break,
-            // An antivirus may still be looking at them.
-            Err(error) if tries == PATIENCE => return Err(problem(&error)),
-            Err(_) => std::thread::sleep(std::time::Duration::from_secs(1)),
+    patiently(|| {
+        if folder.exists() {
+            folders.throw_away(&folder)?;
         }
-        tries += 1;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn remove(folder: &Path) -> io::Result<()> {
@@ -501,6 +511,17 @@ mod tests {
         assert!(!desk.folders.path(desk.id).exists());
         assert!(!desk.folders.opening(desk.id).exists());
         assert_eq!(desk.unpack(2), Err(SealProblem::Missing));
+    }
+
+    #[test]
+    fn nothing_lies_beside_a_profile_that_does_not_open() {
+        let desk = Desk::new();
+        desk.write("browser/Cookies", b"cookies");
+        desk.pack(1).unwrap();
+        // They cannot get to their place: something is there.
+        assert!(desk.unpack(1).is_err());
+        assert!(!desk.folders.opening(desk.id).exists());
+        assert!(desk.read("browser/Cookies").is_some());
     }
 
     #[test]

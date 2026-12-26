@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hp_domain::route::tunnel::{Kind, Mask, Tunnel, TunnelKeys};
+use hp_domain::route::tunnel::{Kind, Mask, Peer, PublicKey, Tunnel, TunnelKeys};
 use hp_domain::route::{DatagramCheck, Exit, NetProblem};
 use hp_net::check::{Depth, check};
 use hp_net::world::{Outside, SITE, Spy, Vpn, browse, entrance, talk, vpn};
@@ -74,6 +74,34 @@ async fn silent_servers_of_names_are_no_missing_site() {
     vpn.written.dns = vec![Ipv4Addr::new(10, 66, 0, 9).into()];
     let route = through(&vpn, &Spy::default()).await;
     assert_eq!(browse(&entrance(&route), SITE, 80).await.unwrap_err(), 6);
+}
+
+/// One of two servers has moved, and the sites behind the other one do not wait for that.
+#[tokio::test]
+async fn a_server_that_is_silent_is_looked_up_again_beside_a_good_one() {
+    let outside = Outside::with_a_site().await;
+    let mut vpn = vpn(&outside, None).await;
+    let good = vpn.written.peers[0].clone();
+    vpn.written.peers.push(Peer {
+        public_key: PublicKey([9; 32]),
+        host: "second.test".parse().unwrap(),
+        allowed: vec!["12.0.0.0/8".parse().unwrap()],
+        ..good
+    });
+    let spy = Spy::default();
+    spy.names("second.test", &[Ipv4Addr::LOCALHOST.into()]);
+    let route = through(&vpn, &spy).await;
+    let entrance = entrance(&route);
+    let mut site = browse(&entrance, SITE, 80).await.unwrap();
+    spy.seen();
+    spy.keeps_silent_about("second.test");
+    // The clock jumps ahead whenever there is nothing to do.
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(130)).await;
+    tokio::time::resume();
+    assert_eq!(spy.seen(), ["lookup second.test"]);
+    let answered = tokio::time::timeout(Duration::from_secs(2), talk(&mut site, b"hello"));
+    answered.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

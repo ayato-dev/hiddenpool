@@ -337,9 +337,11 @@ impl Worker {
             if let Some(process) = process
                 && let Err(error) = process.exited().await
             {
-                // The application closes the entrance itself while it runs.
-                tracing::error!(%error, "cannot follow a browser");
-                return;
+                tracing::error!(%error, "cannot wait for the end of a browser");
+                // It is looked for now and then, or the entrance would stay open for ever.
+                while process.exit_code().is_none() {
+                    sleep(TICK).await;
+                }
             }
             let mut doors = lock(&doors);
             if doors

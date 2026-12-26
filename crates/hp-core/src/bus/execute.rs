@@ -524,14 +524,8 @@ impl Core {
                 self.change_routes(updated).await
             }
             Command::RouteDelete(request) => {
-                let deleted = async {
-                    let used = self.inner.settings.view().await.db.network_app_route;
-                    if used.is_some_and(|used| request.route_ids.contains(&used)) {
-                        return Err(CoreError::ProgramGoesThrough);
-                    }
-                    routes.delete(request).await
-                };
-                let deleted = self.change_routes(counted(deleted)).await?;
+                let deleted = counted(routes.delete(request));
+                let deleted = self.change_routes(deleted).await?;
                 // Their profiles may go another way now.
                 self.publish_profiles();
                 Ok(deleted)

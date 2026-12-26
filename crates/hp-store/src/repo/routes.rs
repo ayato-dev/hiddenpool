@@ -14,8 +14,9 @@ use hp_domain::route::{
 use hp_domain::{RouteId, Secret};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
-use super::profiles;
+use super::seals::Keyring;
 use super::transfer::PackedRoute;
+use super::{profiles, settings};
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
@@ -155,6 +156,37 @@ fn check_name(conn: &Connection, id: RouteId, name: &RouteName) -> Result<(), St
         return Err(StoreError::NameTaken(name.to_string()));
     }
     Ok(())
+}
+
+/// Somebody who goes through a route.
+pub(super) enum User {
+    Profile,
+    Chain(RouteId),
+    /// For what the program itself downloads.
+    Program,
+}
+
+/// Every route somebody goes through, once for each of them. Which way a locked profile goes
+/// nobody knows.
+pub(super) fn users(conn: &Connection, keys: &Keyring) -> Result<Vec<(RouteId, User)>, StoreError> {
+    let read = |text: String| text.parse().map_err(bad_row);
+    let mut users = Vec::new();
+    let sql = "SELECT route_id FROM profile WHERE route_id IS NOT NULL";
+    let mut statement = conn.prepare_cached(sql)?;
+    for route in statement.query_map([], |row| row.get(0))? {
+        users.push((read(route?)?, User::Profile));
+    }
+    for profile in profiles::unlocked(conn, keys)? {
+        users.push((profile.route_id, User::Profile));
+    }
+    let mut statement = conn.prepare_cached("SELECT hop_id, chain_id FROM route_hop")?;
+    for hop in statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
+        let (hop, chain) = hop?;
+        users.push((read(hop)?, User::Chain(read(chain)?)));
+    }
+    let program = settings::read(conn)?.network_app_route;
+    users.extend(program.map(|route| (route, User::Program)));
+    Ok(users)
 }
 
 /// What is written about a route besides its secret.
@@ -392,6 +424,7 @@ impl RoutesRepo {
         to: Option<RouteId>,
     ) -> Result<usize, StoreError> {
         let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
+        let ids: HashSet<RouteId> = ids.into_iter().collect();
         self.store
             .write_bulk(move |conn| {
                 if ids.contains(&RouteId::DIRECT) || to.is_some_and(|to| ids.contains(&to)) {
@@ -406,26 +439,27 @@ impl RoutesRepo {
                          WHERE route_id IN {in_list}"
                     );
                     conn.execute(&sql, (&list, to.to_string(), now))?;
-                }
-                let mut sealed = profiles::unlocked(conn, &keys)?;
-                sealed.retain(|profile| ids.contains(&profile.route_id));
-                if let Some(to) = to {
-                    for mut profile in sealed.drain(..) {
+                    let mut sealed = profiles::unlocked(conn, &keys)?;
+                    sealed.retain(|profile| ids.contains(&profile.route_id));
+                    for mut profile in sealed {
                         profile.route_id = to;
                         profiles::write_card(conn, &keys, &profile, now)?;
                     }
                 }
-                let count = |sql: &str| -> Result<u32, StoreError> {
-                    Ok(conn.query_row(sql, [&list], |row| row.get(0))?)
-                };
-                let profiles = count(&format!(
-                    "SELECT COUNT(*) FROM profile WHERE route_id IN {in_list}"
-                ))?;
-                let profiles = profiles + u32::try_from(sealed.len()).unwrap_or(u32::MAX);
-                let chains = count(&format!(
-                    "SELECT COUNT(DISTINCT chain_id) FROM route_hop \
-                     WHERE hop_id IN {in_list} AND chain_id NOT IN {in_list}"
-                ))?;
+                let (mut profiles, mut chains) = (0, HashSet::new());
+                for (route, user) in users(conn, &keys)? {
+                    if !ids.contains(&route) {
+                        continue;
+                    }
+                    match user {
+                        User::Program => return Err(StoreError::ProgramGoesThrough),
+                        User::Profile => profiles += 1,
+                        User::Chain(chain) => {
+                            chains.insert(chain);
+                        }
+                    }
+                }
+                let chains = chains.difference(&ids).count();
                 if profiles + chains > 0 {
                     return Err(StoreError::RouteInUse { profiles, chains });
                 }

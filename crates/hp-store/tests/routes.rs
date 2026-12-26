@@ -4,11 +4,13 @@
 use std::sync::Arc;
 
 use hp_domain::profile::RouteName;
-use hp_domain::route::{Line, Password, PasswordState, Protocol, Way, parse_line};
-use hp_domain::{RouteId, SystemClock};
+use hp_domain::route::{Line, Listed, Password, PasswordState, Protocol, Way, parse_line};
+use hp_domain::settings::Settings;
+use hp_domain::subscription::Usage;
+use hp_domain::{RouteId, SubscriptionId, SystemClock};
 use hp_platform::keychain::Keychain;
 use hp_platform::test_support::MemoryKeychain;
-use hp_store::{NewRoute, RouteEdit, Store, StoreError, Vault};
+use hp_store::{Fetched, NewRoute, RouteEdit, Store, StoreError, Vault};
 use tempfile::TempDir;
 
 struct Setup {
@@ -281,6 +283,68 @@ async fn a_chain_holds_its_proxies() {
         let refused = routes.delete(way, Some(ids[2])).await;
         assert!(matches!(refused, Err(StoreError::RouteIsBuiltIn)));
     }
+}
+
+fn fetched(lines: &[&str]) -> Fetched {
+    let servers = lines.iter().map(|line| {
+        let NewRoute {
+            name,
+            way,
+            password,
+        } = new(line);
+        Listed {
+            name: name.map(|name| name.to_string()),
+            way,
+            password,
+        }
+    });
+    Fetched {
+        refresh_hours: 6,
+        usage: Usage::default(),
+        servers: servers.collect(),
+    }
+}
+
+async fn subscribe(setup: &Setup, lines: &[&str]) -> SubscriptionId {
+    let (name, host) = (RouteName::new("Provider").unwrap(), "sub.example".into());
+    let address = Password::new("https://sub.example/a".into());
+    let key = setup.vault.key().await.unwrap();
+    let subscriptions = setup.store.subscriptions();
+    let added = subscriptions.add(name, host, address, fetched(lines), key);
+    added.await.unwrap().id
+}
+
+#[tokio::test]
+async fn whatever_goes_through_a_server_keeps_it() {
+    let setup = setup().await;
+    let routes = setup.store.routes();
+    let lines = [
+        "http://1.1.1.1:80#Program",
+        "http://2.2.2.2:80#First",
+        "http://3.3.3.3:80#Second",
+        "http://4.4.4.4:80#Nobody",
+    ];
+    let provider = subscribe(&setup, &lines).await;
+    let cards = routes.list().await.unwrap();
+    let id = |name: &str| {
+        let card = cards.iter().find(|card| card.name.as_str() == name);
+        card.unwrap().id
+    };
+    let pair = chain("Pair", &[id("First"), id("Second")]);
+    routes.add(vec![pair], None, true).await.unwrap();
+    let program = Settings {
+        network_app_route: Some(id("Program")),
+        ..Settings::default()
+    };
+    setup.store.settings().put(&program).await.unwrap();
+
+    let refused = routes.delete(vec![id("Program")], Some(id("Nobody"))).await;
+    assert!(matches!(refused, Err(StoreError::ProgramGoesThrough)));
+    setup.store.subscriptions().delete(provider).await.unwrap();
+    let left = routes.list().await.unwrap();
+    let mut left: Vec<_> = left.iter().map(|card| card.name.as_str()).collect();
+    left.sort_unstable();
+    assert_eq!(left, ["Direct", "First", "Pair", "Program", "Second"]);
 }
 
 #[tokio::test]

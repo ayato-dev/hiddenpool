@@ -84,7 +84,9 @@ pub enum StoreError {
     #[error("no set of extensions {0}")]
     ExtensionSetNotFound(hp_domain::ExtensionSetId),
     #[error("{profiles} profiles and {chains} chains use this route")]
-    RouteInUse { profiles: u32, chains: u32 },
+    RouteInUse { profiles: usize, chains: usize },
+    #[error("the program itself goes online through this proxy")]
+    ProgramGoesThrough,
     #[error("the direct way cannot be changed")]
     RouteIsBuiltIn,
     #[error("this copy of the database is not there any more")]
@@ -152,7 +154,7 @@ impl HasErrorCode for StoreError {
             Self::ExtensionNotFound(_) | Self::ExtensionSetNotFound(_) => {
                 ErrorCode::ExtensionNotFound
             }
-            Self::RouteInUse { .. } => ErrorCode::RouteInUse,
+            Self::RouteInUse { .. } | Self::ProgramGoesThrough => ErrorCode::RouteInUse,
             Self::PasswordLost(_) | Self::VaultKeyMissing | Self::Keychain(_) | Self::Crypto(_) => {
                 ErrorCode::VaultLocked
             }
@@ -169,6 +171,7 @@ impl HasErrorCode for StoreError {
             Self::HistoryGone => Some("history_gone"),
             Self::PresetGone => Some("preset_gone"),
             Self::BadChain => Some("bad_chain"),
+            Self::ProgramGoesThrough => Some("program_goes_through"),
             _ => None,
         }
     }

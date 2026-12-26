@@ -26,14 +26,17 @@ fn read_entries(conn: &Connection) -> Result<BTreeMap<String, Value>, StoreError
     Ok(entries)
 }
 
+pub(super) fn read(conn: &Connection) -> Result<Settings, StoreError> {
+    Ok(Settings::from_entries(read_entries(conn)?)?)
+}
+
 impl SettingsRepo {
     pub(crate) fn new(store: Store) -> Self {
         Self { store }
     }
 
     pub async fn get(&self) -> Result<Settings, StoreError> {
-        let entries = self.store.read(read_entries).await?;
-        Ok(Settings::from_entries(entries)?)
+        self.store.read(read).await
     }
 
     /// Stores only the differences from the defaults and drops keys that went back to them.

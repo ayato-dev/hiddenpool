@@ -3,6 +3,7 @@
 //! that nothing is changed blindly.
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
@@ -56,6 +57,8 @@ impl Purpose {
 }
 
 struct Typed {
+    /// The one it stands in: another may be open over it when the answer comes.
+    dialog: Option<DialogId>,
     id: ProfileId,
     purpose: Purpose,
     text: Entity<TextareaState>,
@@ -71,11 +74,12 @@ pub fn open(id: ProfileId, purpose: Purpose, window: &mut Window, cx: &mut App) 
         return;
     }
     let typed = cx.new(|cx| Typed::new(id, purpose.clone(), window, cx));
-    let field = typed.read(cx).text.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    let (field, shown) = (typed.read(cx).text.clone(), typed.clone());
+    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
         let title = text(&format!("{}_title", purpose.key()), cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(typed.clone())
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(shown.clone())
     });
+    typed.update(cx, |typed, _| typed.dialog = Some(dialog));
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     field.update(cx, |field, cx| {
         field.focus(window, cx);
@@ -134,6 +138,7 @@ impl Typed {
                     this.look(window, cx);
                 }
             }),
+            dialog: None,
             id,
             purpose,
             text,
@@ -213,7 +218,9 @@ impl Typed {
                 this.is_busy = false;
                 match answer {
                     Ok(_) => {
-                        window.close_dialog(cx);
+                        if let Some(dialog) = this.dialog {
+                            window.close_dialog_by_id(dialog, cx);
+                        }
                         toast::show(ToastKind::Info, text("saved", cx), None, window, cx);
                     }
                     Err(error) => this.problem = Some(window::explain(&error, cx)),

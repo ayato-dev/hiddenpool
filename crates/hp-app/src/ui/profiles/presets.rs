@@ -2,6 +2,7 @@
 //! them are renamed and deleted.
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
@@ -67,6 +68,8 @@ pub fn save(source: Source, window: &mut Window, cx: &mut App) {
 }
 
 struct Naming {
+    /// The one it stands in: another may be open over it when the answer comes.
+    dialog: Option<DialogId>,
     named: Named,
     name: Entity<InputState>,
     problem: Option<SharedString>,
@@ -81,10 +84,11 @@ fn ask_name(named: Named, present: &str, window: &mut Window, cx: &mut App) {
     };
     let present = present.to_owned();
     let naming = cx.new(|cx| Naming::new(named, present, window, cx));
-    let field = naming.read(cx).name.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
-        dialog::titled(dialog, title.clone(), metrics::WINDOW, cx).child(naming.clone())
+    let (field, shown) = (naming.read(cx).name.clone(), naming.clone());
+    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
+        dialog::titled(dialog, title.clone(), metrics::WINDOW, cx).child(shown.clone())
     });
+    naming.update(cx, |naming, _| naming.dialog = Some(dialog));
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     field.update(cx, |field, cx| {
         field.focus(window, cx);
@@ -111,6 +115,7 @@ impl Naming {
             }
         });
         Self {
+            dialog: None,
             named,
             name,
             problem: None,
@@ -141,7 +146,9 @@ impl Naming {
                 this.is_busy = false;
                 match answer {
                     Ok(_) => {
-                        window.close_dialog(cx);
+                        if let Some(dialog) = this.dialog {
+                            window.close_dialog_by_id(dialog, cx);
+                        }
                         if matches!(this.named, Named::New(_)) {
                             toast::show(ToastKind::Info, text("saved", cx), None, window, cx);
                         }

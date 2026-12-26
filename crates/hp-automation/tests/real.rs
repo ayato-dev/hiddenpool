@@ -209,6 +209,16 @@ async fn works_like_a_person(driver: &Driver) {
     let notes = tab.evaluate("document.querySelector('#notes').value", PATIENCE);
     assert_eq!(notes.await.unwrap(), russian);
     logged(&tab, "Щ/KeyO/79/S у/KeyE/69/ к/KeyR/82/").await;
+    tab.write(Some(&css("#notes")), "", false, false)
+        .await
+        .unwrap();
+    for chord in ["Shift+b", "Shift+1"] {
+        tab.press(chord, 1).await.unwrap();
+    }
+    // Wherever the click has put the cursor.
+    let notes = tab.evaluate("document.querySelector('#notes').value", PATIENCE);
+    let notes = notes.await.unwrap();
+    assert!(notes.as_str().unwrap().contains("B!"), "{notes}");
     let refused = tab.write(Some(&submit), "x", false, false).await;
     assert!(
         matches!(refused, Err(DriveError::NotEditable(_))),

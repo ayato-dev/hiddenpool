@@ -156,10 +156,11 @@ impl Key {
         }
         let mut characters = last.chars();
         let mut key = match (characters.next(), characters.next()) {
+            (Some(only), None) if held.contains(&Modifier::Shift) => Self::of(upper(only)),
             (Some(only), None) => Self::of(only),
             _ => Self::named(last)?,
         };
-        if key.needs_shift && !held.contains(&Modifier::Shift) && held.is_empty() {
+        if key.needs_shift && held.is_empty() {
             held.push(Modifier::Shift);
         }
         // A shortcut types nothing.
@@ -167,6 +168,18 @@ impl Key {
             key.text = None;
         }
         Some((held, key))
+    }
+}
+
+/// What the key of a character types with `Shift`.
+fn upper(character: char) -> char {
+    if let Some(key) = PRINTED.iter().find(|key| key.2 == character) {
+        return key.3;
+    }
+    let mut upper = character.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(only), None) => only,
+        _ => character,
     }
 }
 
@@ -213,6 +226,13 @@ mod tests {
             (held.as_slice(), key.code.as_str()),
             (&[Modifier::Shift][..], "Tab")
         );
+        for (chord, typed) in [("Shift+a", 'A'), ("Shift+A", 'A'), ("Shift+1", '!')] {
+            let (held, key) = Key::chord(chord).unwrap();
+            assert_eq!(held, [Modifier::Shift], "{chord}");
+            assert_eq!((key.text, key.name), (Some(typed), typed.to_string()));
+        }
+        let (_, key) = Key::chord("Control+Shift+z").unwrap();
+        assert_eq!((key.text, key.name.as_str()), (None, "Z"));
         assert_eq!(Key::chord("F12").unwrap().1.number, 123);
         assert_eq!(Key::chord("Control++").unwrap().1.code, "Equal");
         assert_eq!(Key::chord("+").unwrap().0, [Modifier::Shift]);

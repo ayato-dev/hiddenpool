@@ -12,6 +12,9 @@ filesystem = "HFS+"
 files = [app]
 symlinks = {"Applications": "/Applications"}
 
+# The disk on the desktop while the image is open. crates/hp-ui/tests/icon.rs draws it.
+icon = here + "/disk.icns"
+
 # dmgbuild finds background@2x.png beside it and makes one picture for all screens of both.
 background = here + "/background.png"
 window_rect = ((200, 180), (660, 440))

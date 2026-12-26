@@ -49,6 +49,8 @@ security default-keychain -s "$HOME/Library/Keychains/login.keychain-db"
 
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$volume" "$image"
 is 'the way to Applications is beside the program' test -L "$volume/Applications"
+is 'the disk has its own icon' cmp "$volume/.VolumeIcon.icns" "$(dirname "$0")/macos/disk.icns"
+is 'the desktop shows that icon' test "$(GetFileInfo -aC "$volume")" = 1
 ditto "$volume/HiddenPool.app" "$app"
 hdiutil detach -quiet "$volume"
 is 'the signature is whole' codesign --verify --strict "$app"

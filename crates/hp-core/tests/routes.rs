@@ -53,6 +53,7 @@ async fn a_list_is_added_once() {
         1.2.3.4:80:5.6.7.8:90\n\
         rubbish\n\
         2.2.2.2:8080";
+    let mut events = core.subscribe();
     let looked = ask(
         &core,
         "route_import",
@@ -62,8 +63,10 @@ async fn a_list_is_added_once() {
     let looked = looked.unwrap();
     assert!(!looked.to_string().contains("s3cret"), "{looked}");
     assert_eq!(routes(&core).await.len(), 1, "only the direct one");
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(event, CoreEvent::RoutesChanged, "nothing is saved yet");
+    }
 
-    let mut events = core.subscribe();
     let lines = import(&core, text).await;
     assert_eq!(
         results(&lines),

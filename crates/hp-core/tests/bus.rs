@@ -29,34 +29,44 @@ fn reply(n: u32) -> Reply {
 #[tokio::test]
 async fn repeated_request_id_returns_cached_reply() {
     let core = test_core().await;
-    let env = cli_env("settings_general_get", json!({}));
+    let env = cli_env("group_create", json!({ "name": "Shops" }));
     let first = core.dispatch(env.clone()).await.unwrap();
     let second = core.dispatch(env).await.unwrap();
     assert_eq!(first, second);
-    assert_eq!(core.handler_calls(CommandName::SettingsGeneralGet), 1);
+    assert_eq!(core.handler_calls(CommandName::GroupCreate), 1);
+}
+
+#[tokio::test]
+async fn what_only_reads_is_not_remembered() {
+    let core = test_core().await;
+    let env = cli_env("settings_general_get", json!({}));
+    core.dispatch(env.clone()).await.unwrap();
+    core.dispatch(env).await.unwrap();
+    assert_eq!(core.handler_calls(CommandName::SettingsGeneralGet), 2);
 }
 
 #[tokio::test]
 async fn same_request_id_from_another_caller_is_not_a_repeat() {
     let core = test_core().await;
-    let cli = cli_env("settings_general_get", json!({}));
-    let mut ui = ui_env("settings_general_get", json!({}));
+    let set = json!({ "db": { "backup.daily": false } });
+    let cli = cli_env("settings_general_set", set.clone());
+    let mut ui = ui_env("settings_general_set", set);
     ui.request_id = cli.request_id;
     core.dispatch(cli).await.unwrap();
     core.dispatch(ui).await.unwrap();
-    assert_eq!(core.handler_calls(CommandName::SettingsGeneralGet), 2);
+    assert_eq!(core.handler_calls(CommandName::SettingsGeneralSet), 2);
 }
 
 #[tokio::test]
 async fn failed_request_is_not_cached() {
     let core = test_core().await;
     let env = cli_env(
-        "operation_get",
-        json!({"op_id": "0194f0c0-0000-7000-8000-000000000009"}),
+        "settings_general_set",
+        json!({ "db": { "trash.retention_days": 5 } }),
     );
     assert!(core.dispatch(env.clone()).await.is_err());
     assert!(core.dispatch(env).await.is_err());
-    assert_eq!(core.handler_calls(CommandName::OperationGet), 2);
+    assert_eq!(core.handler_calls(CommandName::SettingsGeneralSet), 2);
 }
 
 #[tokio::test]

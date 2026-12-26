@@ -14,7 +14,7 @@ use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
 use hp_platform::net::own_address;
 
-use crate::dial::{Dialer, System};
+use crate::dial::{Dialer, System, prepared};
 use crate::names::Names;
 
 /// How long an answer of Windows about our address is good for.
@@ -79,9 +79,7 @@ impl Dialer for Here {
                 TcpSocket::new_v6()
             }?;
             socket.bind(self.own(to.ip())?)?;
-            let stream = socket.connect(to).await?;
-            stream.set_nodelay(true)?;
-            Ok(stream)
+            prepared(socket.connect(to).await?)
         })
     }
 
@@ -124,7 +122,9 @@ mod tests {
             here.connect(listener.local_addr().unwrap()),
             listener.accept()
         );
-        assert_eq!(stream.unwrap().local_addr().unwrap(), accepted.unwrap().1);
+        let stream = stream.unwrap();
+        assert_eq!(stream.local_addr().unwrap(), accepted.unwrap().1);
+        assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
         let datagrams = here.datagrams(LOOPBACK).await.unwrap();
         assert_eq!(datagrams.local_addr().unwrap().ip(), LOOPBACK);
         assert!(here.connect("[::1]:9".parse().unwrap()).await.is_err());

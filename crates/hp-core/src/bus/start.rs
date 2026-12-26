@@ -156,6 +156,7 @@ impl Core {
             tools.clone(),
             Arc::clone(&deps.clock),
             events.clone(),
+            deps.settings.clone(),
         );
         let seals = SealService::new(SealParts {
             store: deps.store.clone(),

@@ -13,12 +13,13 @@ use hp_domain::{Clock, RouteId};
 use hp_fingerprint::agreed;
 use hp_ipc::worker::{CheckDepth, RouteCheck};
 use hp_store::Store;
-use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore, broadcast};
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::network::{Entrance, NetworkService};
 use crate::places::Places;
+use crate::settings::SettingsService;
 use crate::tools::ToolsService;
 
 /// Profiles opened one after another go by one check.
@@ -29,7 +30,6 @@ const FRESH_DIRECT_MS: i64 = 15 * 1000;
 const OWN_MS: i64 = 10 * 60 * 1000;
 /// Without an answer Windows tells the time zone, so nobody has to wait long.
 const DIRECT_ANSWERS: Duration = Duration::from_secs(8);
-const AT_ONCE: usize = 8;
 
 struct Inner {
     store: Store,
@@ -38,7 +38,9 @@ struct Inner {
     tools: ToolsService,
     clock: Arc<dyn Clock>,
     events: broadcast::Sender<CoreEvent>,
-    slots: Semaphore,
+    settings: SettingsService,
+    /// As many at once as the settings allow.
+    slots: OnceCell<Semaphore>,
     running: Mutex<HashSet<RouteId>>,
     /// The proxy of Windows at the last start without a proxy.
     system_proxy: Mutex<Option<Proxy>>,
@@ -66,6 +68,7 @@ impl ChecksService {
         tools: ToolsService,
         clock: Arc<dyn Clock>,
         events: broadcast::Sender<CoreEvent>,
+        settings: SettingsService,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -75,7 +78,8 @@ impl ChecksService {
                 tools,
                 clock,
                 events,
-                slots: Semaphore::new(AT_ONCE),
+                settings,
+                slots: OnceCell::new(),
                 running: Mutex::default(),
                 system_proxy: Mutex::default(),
                 turns: Mutex::default(),
@@ -99,7 +103,7 @@ impl ChecksService {
             }
             let this = self.clone();
             tokio::spawn(async move {
-                let slot = this.inner.slots.acquire().await;
+                let slot = this.slots().await.acquire().await;
                 let turn = this.turn(id);
                 let turn = turn.lock().await;
                 let checked = this.check(id, CheckDepth::Full, Uuid::nil()).await;
@@ -112,6 +116,14 @@ impl ChecksService {
             });
         }
         self.tell();
+    }
+
+    async fn slots(&self) -> &Semaphore {
+        let slots = async || {
+            let limits = self.inner.settings.view().await.file.limits;
+            Semaphore::new(limits.parallel_checks as usize)
+        };
+        self.inner.slots.get_or_init(slots).await
     }
 
     /// What is known of the route, asked anew when it is not fresh.

@@ -19,6 +19,7 @@ use hp_domain::route::tunnel::{self, TunnelKeys};
 use hp_domain::route::xray::{Server, ServerKeys};
 use hp_domain::route::{Hop, HopProblem, NetProblem, Protocol, ProxyProblem};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
@@ -304,7 +305,7 @@ impl Route {
     async fn beyond_the_proxies(&self, target: &Target) -> Result<Stream, HopProblem> {
         let at = |hop| move |problem| HopProblem { hop, problem };
         let first = self.hops.first().map_or(target, |first| &first.server);
-        let mut stream = self.reach(first).await.map_err(at(0))?;
+        let mut stream: Stream = Box::new(self.reach(first).await.map_err(at(0))?);
         for (number, hop) in self.hops.iter().enumerate() {
             let next = self
                 .hops
@@ -338,13 +339,10 @@ impl Route {
         let opened = match self.hops.as_slice() {
             [] => Datagrams::direct(Arc::clone(&self.dialer)).await,
             [hop] => match &hop.kit {
-                Kit::Socks5 => {
-                    let stream = self.reach(&hop.server).await;
-                    match stream {
-                        Ok(stream) => Datagrams::socks5(&*self.dialer, hop, stream).await,
-                        Err(problem) => Err(problem),
-                    }
-                }
+                Kit::Socks5 => match self.reach(&hop.server).await {
+                    Ok(stream) => Datagrams::socks5(&*self.dialer, hop, stream).await,
+                    Err(problem) => Err(problem),
+                },
                 Kit::Shadowsocks(cryptor) => {
                     Datagrams::shadowsocks(&*self.dialer, cryptor, &hop.server).await
                 }
@@ -356,9 +354,9 @@ impl Route {
     }
 
     /// Connects to a proxy itself. Its address is the person's own, so any will do.
-    async fn reach(&self, server: &Target) -> Result<Stream, NetProblem> {
+    async fn reach(&self, server: &Target) -> Result<TcpStream, NetProblem> {
         match timeout(SERVER_ANSWERS, dial::reach(&*self.dialer, server, |_| true)).await {
-            Ok(Ok(stream)) => Ok(Box::new(stream)),
+            Ok(Ok(stream)) => Ok(stream),
             Ok(Err(miss)) => Err(miss.of_server()),
             Err(_) => Err(NetProblem::ServerSilent),
         }

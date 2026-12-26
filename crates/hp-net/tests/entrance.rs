@@ -6,7 +6,7 @@
     reason = "a broken helper must fail its test"
 )]
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,12 +14,12 @@ use hp_domain::host::NAMELESS;
 use hp_domain::route::{Cipher, NetProblem};
 use hp_net::{Counts, Entrance, Route};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::timeout;
 
 use hp_net::world::{
     KEY, Kind, Outside, PUBLIC, SITE, Spy, ask, browse, echo, entrance, entrance_with, hop, limits,
-    proxy, talk, through,
+    named_hop, proxy, talk, through,
 };
 
 const SHORT: Duration = Duration::from_millis(200);
@@ -259,6 +259,50 @@ async fn datagrams_go_through_the_proxies_that_carry_them() {
     }
 }
 
+/// Datagrams go where the proxy has answered, whatever it says about itself.
+#[tokio::test]
+async fn datagrams_follow_the_connection_to_the_proxy() {
+    let outside = Outside::with_a_site().await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let spy = Spy::default();
+    // Nobody is at the first address: it is kept for examples.
+    let gone = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+    spy.names("proxy.test", &[gone, server.ip()]);
+    spy.leads(gone, closed_port());
+    let hops = vec![named_hop(Kind::Socks5, "proxy.test", server.port(), "", "")];
+    let entrance = entrance(&through(&spy, hops));
+    let radio = Radio::open(&entrance).await.unwrap();
+    radio.send(SITE, b"hello").await;
+    assert_eq!(radio.hear().await.as_deref(), Some(&b"hello"[..]));
+}
+
+#[tokio::test]
+async fn a_name_told_by_the_proxy_does_not_lead_datagrams_home() {
+    const NAME: &str = "relay.test";
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let server = listener.local_addr().unwrap();
+    let relay = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = relay.local_addr().unwrap().port().to_be_bytes();
+    let answers = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        stream.read_exact(&mut [0; 3]).await.unwrap();
+        stream.write_all(&[5, 0]).await.unwrap();
+        stream.read_exact(&mut [0; 10]).await.unwrap();
+        let length = u8::try_from(NAME.len()).unwrap();
+        let answer = [&[5, 0, 0, 3, length], NAME.as_bytes(), &port].concat();
+        stream.write_all(&answer).await.unwrap();
+        stream
+    };
+    let spy = Spy::default();
+    spy.names(NAME, &[Ipv4Addr::new(192, 168, 1, 1).into()]);
+    let entrance = entrance(&through(&spy, vec![hop(Kind::Socks5, server, "", "")]));
+    let (radio, _control) = tokio::join!(Radio::open(&entrance), answers);
+    let radio = radio.unwrap();
+    radio.send(SITE, b"hello").await;
+    let heard = timeout(SHORT, relay.recv(&mut [0; 64])).await;
+    assert!(heard.is_ok(), "it went elsewhere");
+}
+
 /// A browser that knows no names in datagrams asks about its address all the same.
 #[tokio::test]
 async fn a_question_without_a_name_is_answered_by_our_servers() {
@@ -396,6 +440,12 @@ async fn an_entrance_holds_only_so_much() {
         b"room again",
     )
     .await;
+}
+
+/// Nobody listens there.
+fn closed_port() -> SocketAddr {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.local_addr().unwrap()
 }
 
 async fn settle(done: impl Fn() -> bool) {

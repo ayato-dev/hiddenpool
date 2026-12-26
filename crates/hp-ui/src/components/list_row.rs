@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
@@ -206,7 +207,7 @@ impl ListRow {
         self
     }
 
-    /// One line: of the detail only trouble is shown, after the name.
+    /// One line: of the detail only trouble is told, by a sign after the name.
     #[must_use]
     pub fn dense(mut self, dense: bool) -> Self {
         self.dense = dense;
@@ -383,16 +384,24 @@ impl RenderOnce for ListRow {
         } else {
             t.text.tertiary
         };
-        let detail = div()
-            .truncate()
-            .text_role(TextRole::Small)
-            .text_color(color)
-            .child(self.detail);
-        let (beside_name, below_name) = match (self.dense, self.troubled) {
-            (true, true) => (Some(detail.flex_1()), None),
-            (true, false) => (None, None),
-            (false, _) => (None, Some(detail)),
-        };
+        let trouble = (self.dense && self.troubled).then(|| {
+            let words = self.detail.clone();
+            div()
+                .id(self.part("trouble"))
+                .role(Role::Image)
+                .aria_label(words.clone())
+                .flex_none()
+                .text_color(color)
+                .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+                .child(Glyph::new(Icon::Alert, metrics::ICON_SMALL))
+        });
+        let below_name = (!self.dense).then(|| {
+            div()
+                .truncate()
+                .text_role(TextRole::Small)
+                .text_color(color)
+                .child(self.detail)
+        });
         let ground = if is_lit {
             t.bg.field
         } else {
@@ -430,7 +439,7 @@ impl RenderOnce for ListRow {
                         .text_color(t.text.primary)
                         .child(div().truncate().child(self.name))
                         .children(self.marks)
-                        .children(beside_name),
+                        .children(trouble),
                     below_name,
                 )
                 .flex_1()

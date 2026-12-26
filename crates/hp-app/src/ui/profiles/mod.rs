@@ -26,7 +26,6 @@ mod view;
 use gpui_kit::{
     App, Div, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
 };
-use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Shape};
 use hp_domain::text::TextProblem;
 use hp_ui::components::list_row::lines;
@@ -141,24 +140,18 @@ pub fn engine_logo(engine: &EngineId) -> Option<Logo> {
     }
 }
 
-/// The browser and, under it, the device it passes for. A dense row has room for one line.
+/// The browser and, under it, the device it passes for. A dense row has room for one line, and
+/// the logo alone tells the browser there.
 pub fn browser_of(card: &ProfileCard, dense: bool, cx: &App) -> impl IntoElement + use<> {
+    let device = div().truncate().child(device::name(card.device, cx));
     if dense {
-        let words = browser_in_line(&card.engine, card.device, cx);
-        return beside_logo(&card.engine, div().truncate().child(words));
+        return beside_logo(&card.engine, device);
     }
-    let device = div()
-        .truncate()
+    let device = device
         .text_role(TextRole::Small)
-        .text_color(tokens(cx).text.tertiary)
-        .child(device::name(card.device, cx));
+        .text_color(tokens(cx).text.tertiary);
     let name = div().truncate().child(engine_name(&card.engine));
     beside_logo(&card.engine, lines(name, Some(device)))
-}
-
-/// The browser and the device it passes for, in one line.
-pub fn browser_in_line(engine: &EngineId, kind: DeviceKind, cx: &App) -> SharedString {
-    format!("{}, {}", engine_name(engine), device::name(kind, cx)).into()
 }
 
 /// The logo and the name of the browser, side by side.

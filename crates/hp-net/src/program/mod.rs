@@ -6,6 +6,7 @@ pub mod tor;
 pub mod xray;
 
 use std::ffi::OsString;
+use std::io;
 use std::num::NonZeroU16;
 use std::path::Path;
 use std::time::Duration;
@@ -66,6 +67,15 @@ pub enum Ready {
     },
 }
 
+/// Why a program cannot be told what to do.
+#[derive(Debug, thiserror::Error)]
+pub enum Untold {
+    #[error("the name of its folder has letters it cannot read")]
+    Folder,
+    #[error("the bridges that come with it cannot be read: {0}")]
+    Bridges(#[from] io::Error),
+}
+
 /// Ends together with this value, and with the network process.
 #[derive(Debug)]
 pub struct Program {
@@ -77,11 +87,14 @@ impl Program {
     /// Starts the program and waits until it listens. The hop is the proxy it has become.
     pub async fn start(
         path: &Path,
-        with: impl Fn(&Door) -> Option<Start>,
+        with: impl Fn(&Door) -> Result<Start, Untold>,
     ) -> Result<(Self, Hop), NetProblem> {
         for _ in 0..PORTS {
             let door = Door::new().ok_or(NetProblem::ProgramFailed)?;
-            let start = with(&door).ok_or(NetProblem::ProgramFailed)?;
+            let start = with(&door).map_err(|error| {
+                tracing::error!(%error, "a program cannot be told what to do");
+                NetProblem::ProgramFailed
+            })?;
             let Start { args, input, ready } = start;
             let spec = SpawnSpec {
                 program: path.to_owned(),

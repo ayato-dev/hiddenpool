@@ -149,7 +149,7 @@ impl Route {
         keys: &ServerKeys,
         dialer: Arc<dyn Dialer>,
     ) -> Result<Self, NetProblem> {
-        let started = Program::start(path, |door| Some(xray::start(server, keys, door)));
+        let started = Program::start(path, |door| Ok(xray::start(server, keys, door)));
         let (program, hop) = started.await?;
         Self::behind(Arc::new(program), hop, dialer)
     }

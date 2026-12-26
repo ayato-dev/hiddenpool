@@ -1,15 +1,16 @@
 //! The settings of Tor (03 §5.7).
 
-use std::fs;
-use std::path::Path;
+use std::iter::repeat_n;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{fs, io};
 
 use hp_domain::Secret;
 use hp_domain::route::tor::{Bridges, Tor, bridges};
 use hp_platform::os::for_old_programs;
 use serde_json::Value;
 
-use super::{Door, Ready, Start};
+use super::{Door, Ready, Start, Untold};
 
 /// The last word of the program on its way into the network.
 const IN: &str = "Bootstrapped 100%";
@@ -23,9 +24,14 @@ const TRANSPORTS: &str = if cfg!(windows) {
     "pluggable_transports/lyrebird"
 };
 
-/// `folder`: where Tor keeps what it knows of the network, one for each route. `None`: a
-/// bridge or a folder cannot be told to the program.
-pub fn start(tor: &Tor, lines: &str, folder: &Path, program: &Path, door: &Door) -> Option<Start> {
+/// `folder`: where Tor keeps what it knows of the network, one for each route.
+pub fn start(
+    tor: &Tor,
+    lines: &str,
+    folder: &Path,
+    program: &Path,
+    door: &Door,
+) -> Result<Start, Untold> {
     let mut settings = format!(
         // Every login has circuits of its own, and they last as long as somebody uses them:
         // an address that jumps would throw a person out of their account. A slow site is
@@ -65,10 +71,16 @@ pub fn start(tor: &Tor, lines: &str, folder: &Path, program: &Path, door: &Door)
     }
     let mut input = settings.into_bytes();
     input.extend(b"DataDirectory \"");
-    let folder = folder.to_string_lossy().replace('\\', "\\\\");
-    input.extend(for_old_programs(&folder)?);
+    let quoted = |path: PathBuf| {
+        let text = path.to_string_lossy().replace('\\', "\\\\");
+        for_old_programs(&text)
+    };
+    // From where the program works there may be a way without the letters it does not know, such
+    // as those of the name of a person.
+    let folder = quoted(folder.to_owned()).or_else(|| quoted(from_beside(program, folder)?));
+    input.extend(folder.ok_or(Untold::Folder)?);
     input.extend(b"\"\n");
-    Some(Start {
+    Ok(Start {
         // Nothing of another Tor on this computer.
         args: ["--defaults-torrc", "nothing", "-f", "-"]
             .map(Into::into)
@@ -85,36 +97,50 @@ pub fn start(tor: &Tor, lines: &str, folder: &Path, program: &Path, door: &Door)
     })
 }
 
+/// The way to `folder` from the one the `program` is in. `None`: they are on different disks.
+fn from_beside(program: &Path, folder: &Path) -> Option<PathBuf> {
+    let mut around = program.ancestors().skip(1).enumerate();
+    let (up, rest) =
+        around.find_map(|(up, around)| Some((up, folder.strip_prefix(around).ok()?)))?;
+    Some(repeat_n(Path::new(".."), up).chain([rest]).collect())
+}
+
 /// The bridges that come with the program.
-fn known_bridges(program: &Path, kind: Bridges) -> Option<Vec<String>> {
+fn known_bridges(program: &Path, kind: Bridges) -> io::Result<Vec<String>> {
     let file = program.with_file_name("pluggable_transports");
-    let json = fs::read(file.join("pt_config.json")).ok()?;
-    let config: Value = serde_json::from_slice(&json).ok()?;
+    let json = fs::read(file.join("pt_config.json"))?;
+    let config: Value = serde_json::from_slice(&json)?;
     let name = if kind == Bridges::Snowflake {
         "snowflake"
     } else {
         "obfs4"
     };
-    let lines = config["bridges"][name].as_array()?.iter();
+    let lines = config["bridges"][name].as_array().into_iter().flatten();
     let lines: Vec<String> = lines
         .filter_map(|line| line.as_str().map(str::to_owned))
         .collect();
-    (!lines.is_empty()).then_some(lines)
+    if lines.is_empty() {
+        return Err(io::Error::other(["there is no ", name].concat()));
+    }
+    Ok(lines)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn settings(tor: &Tor, lines: &str) -> String {
-        let door = Door {
+    fn door() -> Door {
+        Door {
             port: 41950.try_into().unwrap(),
             login: String::new(),
             password: String::new(),
-        };
+        }
+    }
+
+    fn settings(tor: &Tor, lines: &str) -> String {
         // Letters every Windows can tell Tor, whatever its language.
         let folder = Path::new(r"C:\Users\Ivan Petrov\tor");
-        let start = start(tor, lines, folder, Path::new("tor.exe"), &door).unwrap();
+        let start = start(tor, lines, folder, Path::new("tor.exe"), &door()).unwrap();
         String::from_utf8_lossy(start.input.expose()).into_owned()
     }
 
@@ -128,6 +154,39 @@ mod tests {
             "{plain}"
         );
         assert!(plain.ends_with("\\\\tor\"\n"), "{plain}");
+    }
+
+    /// No Windows has all of these letters in the alphabet of its language.
+    #[test]
+    fn a_folder_is_told_whatever_the_name_of_the_person() {
+        let data: PathBuf = [r"C:\Users", "Ünsal Жук 漢", "HiddenPool"].iter().collect();
+        let program: PathBuf = ["engines", "tor", "16.0.4", "tor.exe"].iter().collect();
+        let (program, folder) = (data.join(program), data.join("tor").join("route"));
+        let beside: PathBuf = ["..", "..", "..", "tor", "route"].iter().collect();
+        assert_eq!(from_beside(&program, &folder), Some(beside));
+        if cfg!(windows) {
+            assert_eq!(from_beside(&program, Path::new(r"D:\tor")), None);
+        }
+        start(&Tor::default(), "", &folder, &program, &door()).unwrap();
+    }
+
+    #[test]
+    fn bridges_that_cannot_be_read_have_a_reason() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("tor.exe");
+        let tor = Tor {
+            country: None,
+            bridges: Bridges::Snowflake,
+        };
+        let reason = || {
+            let started = start(&tor, "", folder.path(), &program, &door());
+            started.err().unwrap().to_string()
+        };
+        assert!(reason().starts_with("the bridges that come with it cannot be read: "));
+        let transports = folder.path().join("pluggable_transports");
+        fs::create_dir(&transports).unwrap();
+        fs::write(transports.join("pt_config.json"), r#"{ "bridges": {} }"#).unwrap();
+        assert!(reason().ends_with("there is no snowflake"));
     }
 
     #[test]

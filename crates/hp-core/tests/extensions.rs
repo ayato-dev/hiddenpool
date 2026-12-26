@@ -295,9 +295,10 @@ async fn sets_reach_the_browsers_and_follow_the_library() {
     // One that the person has put there and that may change the proxy.
     let default = folder.join("browser").join("Default");
     let foreign = "b".repeat(32);
-    std::fs::create_dir_all(default.join("Extensions").join(&foreign)).unwrap();
-    let settings = json!({ "extensions": { "settings": { foreign: { "manifest": {
-        "name": "Free VPN", "permissions": ["proxy"] } } } } });
+    let copy = Path::new(&foreign).join("1.0_0");
+    std::fs::create_dir_all(default.join("Extensions").join(&copy)).unwrap();
+    let settings = json!({ "extensions": { "settings": { foreign: { "location": 1, "path": copy,
+        "manifest": { "name": "Free VPN", "permissions": ["proxy"] } } } } });
     std::fs::write(default.join("Secure Preferences"), settings.to_string()).unwrap();
     let asked = runs().await;
     assert!(

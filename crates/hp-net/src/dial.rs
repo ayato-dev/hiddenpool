@@ -124,6 +124,13 @@ pub async fn addresses(
     }
 }
 
+/// The first address of a server. It is the person's own, so any will do.
+pub async fn server(dialer: &dyn Dialer, server: &Target) -> Result<SocketAddr, Miss> {
+    let found = addresses(dialer, &server.host, |_| true).await?;
+    let first = found.first().ok_or(Miss::NotFound)?;
+    Ok((*first, server.port).into())
+}
+
 /// Connects to the first address of `target` that answers.
 pub async fn reach(
     dialer: &dyn Dialer,

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hp_domain::route::NetProblem;
 use tokio::io::AsyncReadExt;
-use tokio::net::UdpSocket;
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::sleep;
 
 use super::shadowsocks::{Cryptor, Sealed};
@@ -47,16 +47,19 @@ impl Datagrams {
     pub(super) async fn socks5(
         dialer: &dyn Dialer,
         hop: &Ready,
-        mut control: Stream,
+        control: TcpStream,
     ) -> Result<Self, NetProblem> {
-        let mut relay = socks5::associate(&mut control, hop.login()).await?;
+        let server = control.peer_addr().map_err(|_| NetProblem::HungUp)?;
+        let mut control: Stream = Box::new(control);
+        let relay = socks5::associate(&mut control, hop.login()).await?;
         // Many servers answer "at my own address" with zeros, some with an address of their
-        // home network. Neither may send our datagrams to this computer or its neighbours.
-        if !policy::allows(&relay.host) {
-            relay.host = hop.server.host.clone();
-        }
+        // home network. Neither may send our datagrams to this computer or its neighbours: they
+        // go where the server has answered.
+        let found = dial::addresses(dialer, &relay.host, policy::allows_address).await;
+        let first = found.ok().and_then(|found| found.first().copied());
+        let relay = SocketAddr::new(first.unwrap_or(server.ip()), relay.port);
         Ok(Self::Socks5 {
-            socket: connected(dialer, &relay).await?,
+            socket: connected(dialer, relay).await?,
             control,
         })
     }
@@ -66,7 +69,8 @@ impl Datagrams {
         cryptor: &Cryptor,
         server: &Target,
     ) -> Result<Self, NetProblem> {
-        let socket = connected(dialer, server).await?;
+        let server = dial::server(dialer, server).await;
+        let socket = connected(dialer, server.map_err(Miss::of_server)?).await?;
         Ok(Self::Shadowsocks(Box::new(cryptor.datagrams(socket))))
     }
 
@@ -178,22 +182,15 @@ async fn from_either(
     }
 }
 
-async fn connected(dialer: &dyn Dialer, server: &Target) -> Result<UdpSocket, NetProblem> {
-    let found = dial::addresses(dialer, &server.host, |_| true)
-        .await
-        .map_err(Miss::of_server)?;
-    let Some(&address) = found.first() else {
-        return Err(NetProblem::ServerNotFound);
+async fn connected(dialer: &dyn Dialer, server: SocketAddr) -> Result<UdpSocket, NetProblem> {
+    let connected = async {
+        let socket = dialer.datagrams(server.ip()).await?;
+        socket.connect(server).await?;
+        Ok(socket)
     };
-    let socket = dialer
-        .datagrams(address)
+    connected
         .await
-        .map_err(|_| NetProblem::NoNetwork)?;
-    socket
-        .connect((address, server.port))
-        .await
-        .map_err(|_| NetProblem::NoNetwork)?;
-    Ok(socket)
+        .map_err(|_: io::Error| NetProblem::NoNetwork)
 }
 
 #[cfg(test)]

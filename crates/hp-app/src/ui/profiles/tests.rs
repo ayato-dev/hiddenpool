@@ -309,6 +309,44 @@ fn questions_wait_for_each_other(cx: &mut TestAppContext) {
     assert!(!page.has_dialog());
 }
 
+#[gpui_kit::test]
+fn a_profile_that_got_its_proxy_goes_on_to_open(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    page.press("home");
+    page.press("secondary-enter");
+    page.click("browser-yes");
+    page.click("gate-choose");
+    page.write("socks5://198.51.100.1:1080");
+    page.press("enter");
+    assert_ne!(page.lists().profiles[0].route_id, RouteId::DIRECT);
+    let waits = SessionState::AwaitsBrowser;
+    assert_eq!(page.lists().session(id), Some(&waits));
+}
+
+#[gpui_kit::test]
+fn an_open_profile_is_asked_about_another_proxy_only(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let give = |page: &mut Page, route| {
+        page.window
+            .update(|window, cx| gate::give(vec![id], |_, _, _| {})(vec![route], window, cx));
+        page.settle();
+    };
+    page.window.update(|window, cx| {
+        pick::open(None, gate::give(vec![id], |_, _, _| {}), window, cx);
+    });
+    page.settle();
+    page.write("socks5://198.51.100.1:1080");
+    page.press("enter");
+    let own = page.lists().profiles[0].route_id;
+    for (route, is_another) in [(own, false), (RouteId::DIRECT, true)] {
+        page.hear(vec![session(id, SessionState::Running { since: 0 })]);
+        give(&mut page, route);
+        assert_eq!(page.has_dialog(), is_another);
+    }
+}
+
 /// The traffic of an open profile changes every second, and nothing is searched or read for that.
 #[gpui_kit::test]
 fn traffic_changes_no_list(cx: &mut TestAppContext) {

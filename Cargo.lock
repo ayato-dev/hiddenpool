@@ -4539,6 +4539,7 @@ version = "0.2.1"
 dependencies = [
  "gpui-kit",
  "image",
+ "png",
  "sha2 0.11.3",
 ]
 

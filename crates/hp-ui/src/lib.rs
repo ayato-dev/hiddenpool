@@ -2,6 +2,8 @@
 //! gpui-kit (07 §16, §19). Knows nothing about profiles, routes or settings.
 
 pub mod components;
+#[cfg(test)]
+mod drawn;
 mod flags;
 mod fonts;
 mod icons;

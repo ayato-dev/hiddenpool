@@ -1,0 +1,20 @@
+//! The pictures outside the windows are drawn by the same code as those inside, so they never
+//! differ. The tests here compare the files with what is drawn; `UPDATE_PICTURES=1 cargo test -p
+//! hp-ui drawn` draws the files anew.
+#![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
+
+mod film;
+mod icons;
+
+use std::path::Path;
+
+/// `path` from the root of the repository.
+fn is_the_same(path: &str, drawn: &[u8]) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let file = root.join(path);
+    if std::env::var_os("UPDATE_PICTURES").is_some() {
+        std::fs::write(&file, drawn).unwrap();
+    }
+    let is_same = std::fs::read(file).unwrap() == drawn;
+    assert!(is_same, "draw {path} anew");
+}

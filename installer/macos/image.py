@@ -1,6 +1,6 @@
 # How the disk image looks when somebody opens it: the program on the left, the folder it goes
-# into on the right, and the pool behind them. For dmgbuild, see installer/package.sh; the picture
-# comes from crates/hp-app/src/ui/disk_picture.rs, which has to agree with the numbers here.
+# into on the right, and the pool behind them. For dmgbuild, see installer/package.sh; the pictures
+# come from crates/hp-ui/src/drawn, and film.rs there has to agree with the numbers here.
 #
 #   dmgbuild -s installer/macos/image.py -D app=<HiddenPool.app> -D here=installer/macos \
 #     HiddenPool <image>
@@ -12,10 +12,10 @@ filesystem = "HFS+"
 files = [app]
 symlinks = {"Applications": "/Applications"}
 
-# The disk on the desktop while the image is open. crates/hp-ui/tests/icon.rs draws it.
+# The disk on the desktop while the image is open.
 icon = here + "/disk.icns"
 
-# dmgbuild finds background@2x.png beside it and makes one picture for all screens of both.
+# An animated PNG: Finder plays it. It is twice as large as the window and says so in itself.
 background = here + "/background.png"
 window_rect = ((200, 180), (660, 440))
 icon_size = 112

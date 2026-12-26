@@ -7,10 +7,12 @@ use std::time::Duration;
 use crate::Picture;
 use crate::motion::{CALM, SLOW, hop, way};
 
-pub(super) const COLUMNS: u8 = 11;
-pub(super) const ROWS: u8 = 5;
+pub(crate) const COLUMNS: u8 = 11;
+pub(crate) const ROWS: u8 = 5;
 /// The mark takes the places of so many beasts each way.
-pub(super) const MARK: u8 = 3;
+pub(crate) const MARK: u8 = 3;
+/// Its place, by the column and the row it begins in.
+pub(crate) const MARK_AT: (u8, u8) = ((COLUMNS - MARK) / 2, (ROWS - MARK) / 2);
 
 /// Between the mark and the farthest beast, when a wave goes through the pool.
 const SPREAD: Duration = Duration::from_millis(420);
@@ -34,10 +36,10 @@ const PALE: f32 = 0.38;
 const WORD: &str = "pool-10360";
 
 /// A beast and its place.
-pub(super) struct Member {
-    pub(super) column: u8,
-    pub(super) row: u8,
-    pub(super) picture: Picture,
+pub(crate) struct Member {
+    pub(crate) column: u8,
+    pub(crate) row: u8,
+    pub(crate) picture: Picture,
     /// The way to it from the mark, from 0 to 1.
     remoteness: f32,
     /// It is awake as soon as this share of the beasts is.
@@ -46,7 +48,7 @@ pub(super) struct Member {
 
 /// In the order they wake up in: from the mark outwards, though never one neighbour after
 /// another.
-pub(super) static MEMBERS: LazyLock<Vec<Member>> = LazyLock::new(|| {
+pub(crate) static MEMBERS: LazyLock<Vec<Member>> = LazyLock::new(|| {
     let from_middle = |at: u8, count: u8| f32::from(at.abs_diff(count / 2));
     let mut members: Vec<Member> = (0..ROWS)
         .flat_map(|row| (0..COLUMNS).map(move |column| (column, row)))
@@ -80,7 +82,7 @@ pub(super) static MEMBERS: LazyLock<Vec<Member>> = LazyLock::new(|| {
 });
 
 /// How many are awake when `share` of them are.
-pub(super) fn awake_of(share: f32) -> usize {
+pub(crate) fn awake_of(share: f32) -> usize {
     MEMBERS.partition_point(|member| member.share <= share)
 }
 
@@ -117,16 +119,16 @@ impl Spell {
 
 /// How a beast looks at one moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Look {
-    pub(super) is_awake: bool,
-    pub(super) opacity: f32,
+pub(crate) struct Look {
+    pub(crate) is_awake: bool,
+    pub(crate) opacity: f32,
     /// Above its place, as a part of its side.
-    pub(super) height: f32,
+    pub(crate) height: f32,
 }
 
 impl Look {
     /// For whoever wants no movement.
-    pub(super) fn still(is_awake: bool) -> Self {
+    pub(crate) fn still(is_awake: bool) -> Self {
         Self {
             is_awake,
             opacity: if is_awake { 1. } else { PALE },
@@ -137,7 +139,7 @@ impl Look {
 
 /// All moments are counted from the first time the pool is drawn.
 #[derive(Debug)]
-pub(super) struct Crowd {
+pub(crate) struct Crowd {
     spells: Vec<Spell>,
     awake: usize,
     /// The one under the pointer is awake as well.
@@ -148,7 +150,7 @@ pub(super) struct Crowd {
 }
 
 impl Crowd {
-    pub(super) fn new(awake: usize) -> Self {
+    pub(crate) fn new(awake: usize) -> Self {
         let spell = |place| Spell {
             is_awake: place < awake,
             since: None,
@@ -164,7 +166,7 @@ impl Crowd {
     }
 
     /// From `now` on the first `awake` are awake. Several at one stroke go one after another.
-    pub(super) fn wake(&mut self, awake: usize, now: Duration) {
+    pub(crate) fn wake(&mut self, awake: usize, now: Duration) {
         let before = std::mem::replace(&mut self.awake, awake);
         for (nth, place) in (0..).zip(before..awake) {
             self.turn(place, true, now + NEXT * nth, now);
@@ -177,7 +179,7 @@ impl Crowd {
     }
 
     /// The pointer lies on the beast `at`.
-    pub(super) fn point(&mut self, at: Option<usize>, now: Duration) {
+    pub(crate) fn point(&mut self, at: Option<usize>, now: Duration) {
         if let Some(left) = std::mem::replace(&mut self.pointed, at) {
             self.turn(left, left < self.awake, now, now);
         }
@@ -186,7 +188,7 @@ impl Crowd {
         }
     }
 
-    pub(super) fn is_pointed(&self, place: usize) -> bool {
+    pub(crate) fn is_pointed(&self, place: usize) -> bool {
         self.pointed == Some(place)
     }
 
@@ -205,17 +207,17 @@ impl Crowd {
     }
 
     /// Everybody jumps for joy, those next to the mark first.
-    pub(super) fn cheer(&mut self, now: Duration) {
+    pub(crate) fn cheer(&mut self, now: Duration) {
         self.cheered = Some(now);
         let hops: Duration = JOY.iter().map(|(length, _)| *length).sum();
         self.rests_from = self.rests_from.max(now + SPREAD + hops);
     }
 
-    pub(super) fn moves(&self, now: Duration) -> bool {
+    pub(crate) fn moves(&self, now: Duration) -> bool {
         now < self.rests_from
     }
 
-    pub(super) fn look(&self, place: usize, now: Duration) -> Look {
+    pub(crate) fn look(&self, place: usize, now: Duration) -> Look {
         let (spell, remoteness) = (self.spells[place], MEMBERS[place].remoteness);
         let come = self.come(remoteness, now);
         Look {
@@ -226,7 +228,7 @@ impl Crowd {
     }
 
     /// The mark comes first and never sleeps with the others.
-    pub(super) fn mark(&self, now: Duration) -> Look {
+    pub(crate) fn mark(&self, now: Duration) -> Look {
         self.come(0., now)
     }
 
@@ -264,21 +266,24 @@ pub enum Mood {
 
 /// What goes on by itself, while nothing happens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Idle {
-    pub(super) mark_is_awake: bool,
-    pub(super) mark_looks_right: bool,
+pub(crate) struct Idle {
+    pub(crate) mark_is_awake: bool,
+    pub(crate) mark_looks_right: bool,
     /// Opens its eyes for a while if it sleeps.
-    pub(super) peeks: Option<usize>,
+    pub(crate) peeks: Option<usize>,
     /// Closes its eyes for a moment if it is awake.
-    pub(super) blinks: Option<usize>,
+    pub(crate) blinks: Option<usize>,
 }
 
 /// How long a closed eye stays closed; nothing by itself is quicker.
-pub(super) const BEAT: Duration = Duration::from_millis(150);
+pub(crate) const BEAT: Duration = Duration::from_millis(150);
 
 impl Idle {
+    /// The mark blinks three times in this many beats, twice in a row at the end.
+    pub(crate) const ROUND: usize = 44;
+
     /// What it looks like without movement.
-    pub(super) fn still(mood: Mood) -> Self {
+    pub(crate) fn still(mood: Mood) -> Self {
         Self {
             mark_is_awake: mood != Mood::Asleep,
             mark_looks_right: false,
@@ -288,9 +293,7 @@ impl Idle {
     }
 
     /// `beat`: how many beats have passed since the pool came.
-    pub(super) fn at(beat: usize, mood: Mood) -> Self {
-        /// The mark blinks three times in this many beats, twice in a row at the end.
-        const ROUND: usize = 44;
+    pub(crate) fn at(beat: usize, mood: Mood) -> Self {
         /// One beast after another does something; the stride makes them strangers.
         const TURN: usize = 8;
         const STRIDE: usize = 19;
@@ -299,7 +302,7 @@ impl Idle {
         if mood == Mood::Asleep {
             return Self::still(mood);
         }
-        let in_round = beat % ROUND;
+        let in_round = beat % Self::ROUND;
         let has_just_come = beat < 4;
         let somebody = (beat >= TURN).then(|| beat / TURN * STRIDE % MEMBERS.len());
         Self {

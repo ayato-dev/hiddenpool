@@ -9,7 +9,7 @@ pub mod action;
 pub mod banner;
 pub mod check;
 pub mod choice;
-mod crowd;
+pub(crate) mod crowd;
 pub mod dialog;
 pub mod empty_state;
 mod feedback;

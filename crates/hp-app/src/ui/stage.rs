@@ -833,14 +833,6 @@ pub fn open_setup(
     open_beside(SIZE, cx, move |cx| Setup::pretend(work, moment, cx))
 }
 
-/// What lies behind the icons in the disk image for a Mac.
-pub fn open_disk_picture(scale: f32, cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
-    let (width, height) = super::disk_picture::SIZE;
-    open_beside((width * scale, height * scale), cx, move |_| {
-        super::disk_picture::DiskPicture { scale }
-    })
-}
-
 pub fn draw_beside(window: AnyWindowHandle, cx: &mut App) {
     let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
 }

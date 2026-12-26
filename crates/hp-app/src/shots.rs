@@ -185,8 +185,7 @@ async fn settle(cx: &mut AsyncApp) {
     }
 }
 
-/// The windows that live without the core: that of the installer, and the ground of the disk image
-/// for a Mac, which is the same in every language and has one theme.
+/// The windows that live without the core: that of the installer, and the one about a silent proxy.
 async fn shoot_beside(
     folder: &Path,
     wanted: &str,
@@ -210,12 +209,6 @@ async fn shoot_beside(
             && let Some(opening) = cx.update(|cx| stage::open_broken(picks, cx))
         {
             windows.push((name, opening.await?));
-        }
-    }
-    for (scale, name) in [(1., "disk-picture"), (2., "disk-picture@2x")] {
-        if (theme, language) == ("light", "en") && !wanted.is_empty() && name.contains(wanted) {
-            let opening = cx.update(|cx| stage::open_disk_picture(scale, cx));
-            windows.push((name.to_owned(), opening.await?));
         }
     }
     for (name, window) in windows {

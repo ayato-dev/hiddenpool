@@ -49,7 +49,9 @@ security default-keychain -s "$HOME/Library/Keychains/login.keychain-db"
 
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$volume" "$image"
 is 'the way to Applications is beside the program' test -L "$volume/Applications"
-is 'the disk has its own icon' cmp "$volume/.VolumeIcon.icns" "$(dirname "$0")/macos/disk.icns"
+pictures="$(dirname "$0")/macos"
+is 'the picture behind the window is the moving one' cmp "$volume/.background.png" "$pictures/background.png"
+is 'the disk has its own icon' cmp "$volume/.VolumeIcon.icns" "$pictures/disk.icns"
 is 'the desktop shows that icon' test "$(GetFileInfo -aC "$volume")" = 1
 ditto "$volume/HiddenPool.app" "$app"
 hdiutil detach -quiet "$volume"

@@ -270,13 +270,26 @@ struct Beast {
 
 /// What a pixel of a picture is part of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Part {
+pub(crate) enum Part {
     Body,
     Shade,
     Mask,
     ClosedEye,
     Light,
     Pupil,
+}
+
+impl Part {
+    /// `body`: the colour of the whole picture.
+    pub(crate) fn color(self, body: Hsla) -> Hsla {
+        match self {
+            Self::Body => body,
+            Self::Shade => pixels::shade(body),
+            Self::Mask | Self::Pupil => rgb(0x13_1313).into(),
+            Self::ClosedEye => rgb(0x8E_8E88).into(),
+            Self::Light => gpui_kit::white(),
+        }
+    }
 }
 
 fn pick<T: Copy, const N: usize>(from: [T; N], byte: u8) -> T {
@@ -375,7 +388,7 @@ impl Picture {
         self.color
     }
 
-    fn part(&self, column: u8, row: u8, awake: bool) -> Option<Part> {
+    pub(crate) fn part(&self, column: u8, row: u8, awake: bool) -> Option<Part> {
         match self.drawing {
             Drawing::Beast(beast) => beast.part(column, row, awake),
             Drawing::Sign(sign) => match pixels::letter(sign, column, row) {
@@ -410,6 +423,11 @@ impl Portrait {
         }
     }
 
+    /// The colour of the plate under a picture of the colour `body`.
+    pub(crate) fn plate(body: Hsla, ground: Hsla) -> Hsla {
+        blend(body, ground, 0.2)
+    }
+
     /// How round the corners of a plate of this size are.
     #[must_use]
     pub fn radius(size: Pixels) -> Pixels {
@@ -432,7 +450,7 @@ impl Portrait {
 }
 
 /// The largest picture that leaves the plate an edge and keeps its pixels square.
-fn drawn(plate: Pixels) -> Pixels {
+pub(crate) fn drawn(plate: Pixels) -> Pixels {
     px((plate / px(1.) * 0.7 / f32::from(SIDE)).floor().max(1.) * f32::from(SIDE))
 }
 
@@ -446,14 +464,6 @@ impl RenderOnce for Portrait {
             works,
         } = self;
         let body = picture.color;
-        let shade = pixels::shade(body);
-        let color = move |part| match part {
-            Part::Body => body,
-            Part::Shade => shade,
-            Part::Mask | Part::Pupil => rgb(0x13_1313).into(),
-            Part::ClosedEye => rgb(0x8E_8E88).into(),
-            Part::Light => gpui_kit::white(),
-        };
         let light = (size * 0.26).max(px(10.));
         div()
             .relative()
@@ -463,13 +473,14 @@ impl RenderOnce for Portrait {
             .items_center()
             .justify_center()
             .rounded(Self::radius(size))
-            .bg(blend(body, t.bg.island, 0.2))
+            .bg(Self::plate(body, t.bg.island))
             .child(
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), window, _| {
                         let runs = pixels::runs(SIDE, |column, row| {
-                            picture.part(column, row, awake || works).map(color)
+                            let part = picture.part(column, row, awake || works)?;
+                            Some(part.color(body))
                         });
                         pixels::paint(bounds, SIDE, runs, window);
                     },
@@ -543,6 +554,14 @@ impl Mark {
     /// The mark as RGBA rows of `size`×`size` pixels, for the tray and the file of the program.
     #[must_use]
     pub fn rgba(size: u32) -> Vec<u8> {
+        Self::raster(size, true, false)
+    }
+
+    pub(crate) fn raster(size: u32, awake: bool, looks_right: bool) -> Vec<u8> {
+        let beast = Beast {
+            looks_right,
+            ..Beast::MARK
+        };
         let side = u32::from(SIDE);
         // The largest whole scale that fits, centred: fractions would blur the pixels.
         let scale = (size / side).max(1);
@@ -554,7 +573,7 @@ impl Mark {
                 let part = cell(x)
                     .zip(cell(y))
                     .filter(|&(column, row)| column < SIDE && row < SIDE)
-                    .and_then(|(column, row)| Beast::MARK.part(column, row, true));
+                    .and_then(|(column, row)| beast.part(column, row, awake));
                 part.map_or([0; 4], |part| {
                     let hex = Self::hex(part).unwrap_or(Self::DARK);
                     (hex << 8 | 0xFF).to_be_bytes()

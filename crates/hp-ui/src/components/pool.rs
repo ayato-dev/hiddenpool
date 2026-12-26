@@ -8,7 +8,7 @@ use gpui_kit::{
     RenderOnce, StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 
-use super::crowd::{self, BEAT, COLUMNS, Crowd, Idle, Look, MARK, MEMBERS, ROWS};
+use super::crowd::{self, BEAT, COLUMNS, Crowd, Idle, Look, MARK, MARK_AT, MEMBERS, ROWS};
 use crate::{Mark, Portrait};
 
 pub use super::crowd::Mood;
@@ -20,7 +20,6 @@ pub struct Pool {
     share: f32,
     size: Pixels,
     mood: Mood,
-    is_still: bool,
 }
 
 impl Pool {
@@ -31,7 +30,6 @@ impl Pool {
             share,
             size: SIDE,
             mood: Mood::Calm,
-            is_still: false,
         }
     }
 
@@ -45,13 +43,6 @@ impl Pool {
     #[must_use]
     pub fn mood(mut self, mood: Mood) -> Self {
         self.mood = mood;
-        self
-    }
-
-    /// Nobody moves: for a picture.
-    #[must_use]
-    pub fn still(mut self) -> Self {
-        self.is_still = true;
         self
     }
 }
@@ -116,22 +107,28 @@ impl Life {
 
 /// Sizes in a pool whose beasts are `side` wide.
 #[derive(Clone, Copy)]
-struct Places {
+pub(crate) struct Places {
     side: Pixels,
     /// From one beast to the next. Whole, so that no edge is blurred.
-    step: Pixels,
+    pub(crate) step: Pixels,
 }
 
 impl Places {
-    fn new(side: Pixels) -> Self {
+    pub(crate) fn new(side: Pixels) -> Self {
         Self {
             side,
             step: (side * 1.27).round(),
         }
     }
 
-    fn length(self, count: u8) -> Pixels {
+    pub(crate) fn length(self, count: u8) -> Pixels {
         self.step * f32::from(count - 1) + self.side
+    }
+
+    /// The side of the mark: the largest that leaves its neighbours some air and keeps its
+    /// pixels square.
+    pub(crate) fn mark(self) -> Pixels {
+        (self.length(MARK) * 0.092).floor() * 10.
     }
 
     /// Something `span` beasts wide at a place, as it looks now.
@@ -155,15 +152,12 @@ impl RenderOnce for Pool {
             .flex_none()
             .w(places.length(COLUMNS))
             .h(places.length(ROWS));
-        let mark_at = ((COLUMNS - MARK) / 2, (ROWS - MARK) / 2);
-        // The largest that leaves its neighbours some air and keeps its pixels square.
-        let mark_side = (places.length(MARK) * 0.092).floor() * 10.;
         let mark = |look, idle: Idle| {
-            let mark = Mark::new(mark_side)
+            let mark = Mark::new(places.mark())
                 .awake(idle.mark_is_awake)
                 .looks_right(idle.mark_looks_right);
             places
-                .put(mark_at, MARK, look)
+                .put(MARK_AT, MARK, look)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -176,7 +170,7 @@ impl RenderOnce for Pool {
                 .child(Portrait::new(member.picture, self.size).awake(is_awake))
         };
 
-        if self.is_still || cx.reduce_motion() {
+        if cx.reduce_motion() {
             let beasts = (0..MEMBERS.len()).map(|place| {
                 let look = Look::still(place < awake);
                 beast(place, look, look.is_awake)

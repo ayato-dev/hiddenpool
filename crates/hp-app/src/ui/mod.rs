@@ -11,8 +11,6 @@ mod confirm;
 mod cookies;
 mod copies;
 mod core_link;
-#[cfg(feature = "test-support")]
-mod disk_picture;
 mod engines;
 mod exchange;
 mod extensions;

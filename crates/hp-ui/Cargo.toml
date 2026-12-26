@@ -18,3 +18,4 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 image = { workspace = true }
+png = { workspace = true }

@@ -2,6 +2,8 @@
 //! crash of the program leaves behind.
 
 pub(crate) mod files;
+#[cfg(all(test, feature = "test-support"))]
+mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -370,6 +372,10 @@ impl SealService {
         hears: Hears,
     ) -> Result<(), SealProblem> {
         let _turn = self.turn(id).await;
+        if self.row(id).await?.is_some() {
+            // Its data are in an archive, and an empty one must not take the place of that.
+            return Ok(());
+        }
         let _slot = self.inner.slots.acquire().await;
         let (envelope, unlocked) = with.new_key(id)?;
         let generation = files::next(&self.inner.folders, id, 0);

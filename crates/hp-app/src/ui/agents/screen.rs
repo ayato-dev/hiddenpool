@@ -38,7 +38,7 @@ use crate::ui::list_page::{island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::Step;
-use crate::ui::{Ui, format, i18n, window};
+use crate::ui::{Ui, format, i18n};
 
 enum Opened {
     Add(Entity<Add>),
@@ -63,24 +63,21 @@ pub struct AgentsScreen {
     _subscriptions: [Subscription; 3],
 }
 
-/// Opens or closes the door for agents.
-fn switch(is_on: bool, cx: &mut App) {
+/// Opens or closes the door for agents. `then` runs when it is so.
+fn switch(is_on: bool, cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
     let request = SettingsGeneralSet {
         db: Some(json!({ "mcp.enabled": is_on })),
         file: None,
     };
-    send(request, cx, |_, _, _| {});
+    send(request, cx, |_, window, cx| then(window, cx));
 }
 
 /// Whatever agents are doing is broken off, and nobody comes in any more.
 pub fn stop_all(cx: &mut App) {
     if Ui::global(cx).agents.read(cx).is_open() {
-        switch(false, cx);
-        let text = i18n::text("agents.stopped", cx);
-        cx.defer(move |cx| {
-            window::with_window(cx, |window, cx| {
-                toast::show(ToastKind::Info, text, None, window, cx);
-            });
+        switch(false, cx, |window, cx| {
+            let text = i18n::text("agents.stopped", cx);
+            toast::show(ToastKind::Info, text, None, window, cx);
         });
     }
 }
@@ -119,7 +116,7 @@ impl AgentsScreen {
     pub fn show_add(&mut self, cx: &mut Context<Self>) {
         self.view = View::Agents;
         let this = cx.entity().downgrade();
-        let joined: Joined = Rc::new(move |id, _, cx| {
+        let joined: Joined = Rc::new(move |id, cx| {
             let _ = this.update(cx, |this, cx| this.show_joined(id, cx));
         });
         let close = closer(cx);
@@ -294,7 +291,7 @@ impl AgentsScreen {
         });
         let door = (!is_empty && !is_journal).then(|| {
             Switch::new("agents-switch", words.clone(), is_open, |is_on, _, cx| {
-                switch(is_on, cx);
+                switch(is_on, cx, |_, _| {});
             })
         });
         let label = i18n::text("agents.add", cx);

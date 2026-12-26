@@ -6,12 +6,13 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    App, ClipboardItem, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, px,
+    App, AppContext as _, ClipboardItem, InteractiveElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, px,
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Rights};
 use hp_domain::command::agents::{AgentCreate, AgentRenew, NewKey};
+use hp_domain::command::{Command, Request};
 use hp_domain::profile::AgentName;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::{self, Contents};
@@ -20,11 +21,14 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::programs;
 use crate::connect::{ByHand, NotConnected, Program};
-use crate::ui::core_link::send;
+use crate::ui::profiles::exchange;
 use crate::ui::{Ui, card, i18n, window};
 
 /// What follows when the agent is in: the window about it.
-pub type Joined = Rc<dyn Fn(AgentId, &mut Window, &mut App)>;
+pub type Joined = Rc<dyn Fn(AgentId, &mut App)>;
+
+/// Ends when the program knows the way in, or when the person has been told why it does not.
+pub type Joining = Task<Option<AgentId>>;
 
 /// The agent of this program, when there is one already.
 pub fn known(program: Program, cx: &App) -> Option<AgentCard> {
@@ -35,35 +39,32 @@ pub fn known(program: Program, cx: &App) -> Option<AgentCard> {
 }
 
 /// Connects the program. An agent it has already gets a new key and keeps its rights.
-pub fn join(program: Program, then: Joined, cx: &mut App) {
+pub fn join(program: Program, cx: &mut App) -> Joining {
     if let Some(agent) = known(program, cx) {
-        renew(agent.id, program, then, cx);
-        return;
+        return renew(agent.id, program, cx);
     }
-    create(program, cx, move |new, _, cx| {
-        write_down(program, new, then, cx);
-    });
+    let new = create(program, cx);
+    write_down(program, new, cx)
 }
 
 /// Another key for the agent, and its program learns it.
-pub fn renew(id: AgentId, program: Program, then: Joined, cx: &mut App) {
-    let request = AgentRenew { agent_id: id };
-    send(request, cx, move |new, _, cx| {
-        write_down(program, new, then, cx);
-    });
+pub fn renew(id: AgentId, program: Program, cx: &mut App) -> Joining {
+    let new = new_key(AgentRenew { agent_id: id }, cx);
+    write_down(program, new, cx)
 }
 
 /// Lets a new agent in and shows what to tell its program.
-pub fn by_hand(program: Program, cx: &mut App) {
-    create(program, cx, |new, window, cx| show(&new, None, window, cx));
+pub fn by_hand(program: Program, cx: &mut App) -> Joining {
+    let new = create(program, cx);
+    cx.spawn(async move |cx| {
+        let new = new.await?;
+        cx.update(|cx| window::with_window(cx, |window, cx| show(&new, None, window, cx)));
+        None
+    })
 }
 
 /// The agent is called after its program, with a number when there is one already.
-fn create(
-    program: Program,
-    cx: &mut App,
-    then: impl FnOnce(NewKey, &mut Window, &mut App) + 'static,
-) {
+fn create(program: Program, cx: &mut App) -> Task<Option<NewKey>> {
     let wanted = programs::name(program, cx);
     let agents = &Ui::global(cx).agents.read(cx).list().agents;
     let is_taken = |name: &str| {
@@ -74,47 +75,61 @@ fn create(
     let mut names = std::iter::once(wanted.to_string()).chain(numbered);
     let free = names.find(|name| !is_taken(name));
     let Some(name) = free.and_then(|name| AgentName::new(&name).ok()) else {
-        return;
+        return Task::ready(None);
     };
-    let request = AgentCreate {
-        name,
-        rights: Rights::default(),
-    };
-    send(request, cx, then);
+    let rights = Rights::default();
+    new_key(AgentCreate { name, rights }, cx)
 }
 
-fn write_down(program: Program, new: NewKey, then: Joined, cx: &mut App) {
-    let ui = Ui::global(cx);
-    let way = programs::way(ui.agents.read(cx).list(), &new.key);
-    let places = ui.places.clone();
-    let work = cx
-        .background_executor()
-        .spawn(async move { program.connect(&places, &way) });
+/// Asks for a key. A refusal is told at once.
+fn new_key<R>(request: R, cx: &mut App) -> Task<Option<NewKey>>
+where
+    R: Request<Output = NewKey> + Into<Command>,
+{
+    let answer = Ui::global(cx).core.call(request);
     cx.spawn(async move |cx| {
-        let done = work.await;
-        cx.update(|cx| {
-            window::with_window(cx, |window, cx| {
-                let trouble = match &done {
-                    Ok(()) => {
-                        then(new.agent.id, window, cx);
-                        return;
-                    }
-                    // Nobody has promised anything about it.
-                    Err(NotConnected::NotHere) => None,
-                    Err(error) => {
-                        tracing::warn!(%error, ?program, "a program is not connected");
-                        let key = match error {
-                            NotConnected::Unreadable(_) => "agents.not_written.unreadable",
-                            _ => "agents.not_written.disk",
-                        };
-                        Some(i18n::text(key, cx))
-                    }
-                };
-                show(&new, trouble, window, cx);
-            });
-        });
+        let answer = answer.await;
+        cx.update(|cx| match answer {
+            Ok(new) => {
+                let agents = Ui::global(cx).agents.clone();
+                agents.update(cx, |agents, cx| agents.learn(new.agent.clone(), cx));
+                Some(new)
+            }
+            Err(error) => {
+                exchange::refuse(&error, cx);
+                None
+            }
+        })
     })
-    .detach();
+}
+
+fn write_down(program: Program, new: Task<Option<NewKey>>, cx: &mut App) -> Joining {
+    cx.spawn(async move |cx| {
+        let new = new.await?;
+        let work = cx.update(|cx| {
+            let ui = Ui::global(cx);
+            let way = programs::way(ui.agents.read(cx).list(), &new.key);
+            let places = ui.places.clone();
+            cx.background_spawn(async move { program.connect(&places, &way) })
+        });
+        let trouble = match work.await {
+            Ok(()) => return Some(new.agent.id),
+            // Nobody has promised anything about it.
+            Err(NotConnected::NotHere) => None,
+            Err(error) => {
+                tracing::warn!(%error, ?program, "a program is not connected");
+                Some(match error {
+                    NotConnected::Unreadable(_) => "agents.not_written.unreadable",
+                    _ => "agents.not_written.disk",
+                })
+            }
+        };
+        cx.update(|cx| {
+            let trouble = trouble.map(|key| i18n::text(key, cx));
+            window::with_window(cx, |window, cx| show(&new, trouble, window, cx));
+        });
+        None
+    })
 }
 
 /// Forgets an agent in the settings of its program.

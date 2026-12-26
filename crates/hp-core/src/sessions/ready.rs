@@ -253,9 +253,19 @@ impl Parts {
             wish => wish,
         };
         let is_direct = card.route_id == RouteId::DIRECT;
+        let report = self.checks.for_launch(card.route_id, ready.listener_id);
+        let report = report.await;
+        // Those nobody could check are not let through.
+        let datagrams = report.as_ref().is_ok_and(|report| {
+            if is_direct {
+                // Datagrams that leave this computer past its VPN would show its real address.
+                report.datagrams == DatagramCheck::Yes
+            } else {
+                report.datagrams.come_back()
+            }
+        });
         let seen = async {
-            let report = self.checks.for_launch(card.route_id, ready.listener_id);
-            let report = report.await?;
+            let report = report?;
             let place = gate::place_of(&report, &self.places).await?;
             Ok::<_, LaunchProblem>((report, place))
         };
@@ -265,13 +275,7 @@ impl Parts {
                 let surroundings = Surroundings {
                     exit: report.ip(),
                     place: Some(place),
-                    // Datagrams that leave this computer past its VPN would show its real
-                    // address.
-                    datagrams: if is_direct {
-                        report.datagrams == DatagramCheck::Yes
-                    } else {
-                        report.datagrams.come_back()
-                    },
+                    datagrams,
                 };
                 (surroundings, verdict)
             }
@@ -285,7 +289,7 @@ impl Parts {
                 let here = self.profiles.here().await.map_err(internal(card.id))?;
                 let verdict = gate::judge_by_clock(card, identity, here, accepted, wish);
                 let surroundings = Surroundings {
-                    datagrams: true,
+                    datagrams,
                     ..Surroundings::default()
                 };
                 (surroundings, verdict)

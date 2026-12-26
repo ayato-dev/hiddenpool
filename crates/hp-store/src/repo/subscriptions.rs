@@ -124,19 +124,20 @@ impl SubscriptionsRepo {
     }
 
     /// The servers are what the subscription says now. Routes keep their ids, so the profiles
-    /// stay on them; those it does not name any more are only marked.
+    /// stay on them; those it does not name any more are only marked. Answers with those that
+    /// have other settings now.
     pub async fn refresh(
         &self,
         id: SubscriptionId,
         fetched: Fetched,
         key: Arc<VaultKey>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<RouteId>, StoreError> {
         let now = self.store.now_ms();
         self.store
             .write_bulk(move |conn| {
                 get(conn, id)?;
-                take(conn, id, fetched, &key, now)?;
-                Ok(((), routes::changed([])))
+                let renewed = take(conn, id, fetched, &key, now)?;
+                Ok((renewed, routes::changed([])))
             })
             .await
     }
@@ -185,14 +186,14 @@ impl SubscriptionsRepo {
     }
 }
 
-/// Fits what has come to what is there.
+/// Fits what has come to what is there. Answers with the routes that have other settings now.
 fn take(
     conn: &Connection,
     id: SubscriptionId,
     fetched: Fetched,
     key: &VaultKey,
     now: i64,
-) -> Result<(), StoreError> {
+) -> Result<Vec<RouteId>, StoreError> {
     let text = id.to_string();
     // The same server under the same name first, then under any: a provider renames them, and
     // one address may hide several.
@@ -200,7 +201,7 @@ fn take(
     for kept in routes::of_subscription(conn, &text, key)? {
         here.entry(kept.server.clone()).or_default().push(kept);
     }
-    let mut new = Vec::new();
+    let (mut new, mut renewed) = (Vec::new(), Vec::new());
     for listed in fetched.servers {
         let same = here.get_mut(&routes::server_of(&listed.way, listed.password.expose()));
         let found = same.and_then(|same| {
@@ -211,7 +212,11 @@ fn take(
             Some(same.remove(place))
         });
         match found {
-            Some(kept) => routes::replace(conn, kept.id, &listed, key, now)?,
+            Some(kept) => {
+                if routes::replace(conn, kept.id, &listed, key, now)? {
+                    renewed.push(kept.id);
+                }
+            }
             None => new.push(listed),
         }
     }
@@ -239,5 +244,5 @@ fn take(
             now,
         ),
     )?;
-    Ok(())
+    Ok(renewed)
 }

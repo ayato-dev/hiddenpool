@@ -317,12 +317,17 @@ impl RoutesService {
         let _ = self.events.send(CoreEvent::RoutesChanged);
     }
 
-    /// This route and the chains it is a part of.
-    pub async fn affected(&self, id: RouteId) -> Result<Vec<RouteId>, CoreError> {
-        let cards = self.store.routes().list().await?;
-        let goes_through = |way: &Way| matches!(way, Way::Chain { hops } if hops.contains(&id));
-        let chains = cards.iter().filter(|card| goes_through(&card.way));
-        Ok(chains.map(|card| card.id).chain([id]).collect())
+    /// These routes and the chains they are a part of.
+    pub async fn affected(&self, ids: &[RouteId]) -> Result<HashSet<RouteId>, CoreError> {
+        let mut affected: HashSet<RouteId> = ids.iter().copied().collect();
+        for card in self.store.routes().list().await? {
+            if let Way::Chain { hops } = &card.way
+                && hops.iter().any(|hop| affected.contains(hop))
+            {
+                affected.insert(card.id);
+            }
+        }
+        Ok(affected)
     }
 }
 

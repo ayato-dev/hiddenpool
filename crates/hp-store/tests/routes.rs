@@ -348,6 +348,24 @@ async fn whatever_goes_through_a_server_keeps_it() {
 }
 
 #[tokio::test]
+async fn a_refresh_tells_which_servers_have_other_settings() {
+    let setup = setup().await;
+    let provider = subscribe(&setup, &["http://1.1.1.1:80", "http://2.2.2.2:80"]).await;
+    let next = [
+        "http://1.1.1.1:80",
+        "socks5://2.2.2.2:80",
+        "http://3.3.3.3:80",
+    ];
+    let key = setup.vault.key().await.unwrap();
+    let subscriptions = setup.store.subscriptions();
+    let changed = subscriptions.refresh(provider, fetched(&next), key).await;
+    let changed = changed.unwrap();
+    assert_eq!(changed.len(), 1);
+    let changed = setup.store.routes().get(changed[0]).await.unwrap();
+    assert_eq!(changed.name.as_str(), "2.2.2.2:80");
+}
+
+#[tokio::test]
 async fn a_change_keeps_what_is_not_named() {
     let setup = setup().await;
     let key = setup.vault.key().await.unwrap();

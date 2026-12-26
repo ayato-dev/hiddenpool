@@ -11,8 +11,9 @@ use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestCore, test_core, ui_env};
+use common::{HOME, TestCore, is_asked_for, test_core, ui_env};
 use hp_domain::command::{CommandBus as _, Reply};
+use hp_net::world::{Kind, Outside, proxy};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -164,6 +165,48 @@ async fn a_subscription_brings_its_servers_and_keeps_them_fresh() {
         ask(&core, "subscription_list", json!({})).await["items"],
         json!([])
     );
+}
+
+/// The last check of the proxy, once there is another one than `before`.
+async fn checked(core: &TestCore, route: &Value, before: &Value) -> Value {
+    ask(core, "route_check", json!({ "route_ids": [route] })).await;
+    loop {
+        let list = ask(core, "route_list", json!({})).await;
+        if list["checking"] == json!([]) {
+            let card = ask(core, "route_get", json!({ "route_id": route })).await;
+            assert_ne!(card["last_check"], *before);
+            return card["last_check"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A process that knows the old settings may still be at work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_start_goes_by_the_new_settings_of_a_server() {
+    let core = test_core().await;
+    let outside = Outside::default();
+    outside.exits_at(HOME.ip).await;
+    let port = proxy(&outside, Kind::Socks5, "alice", "s3cret")
+        .await
+        .port();
+    let server = |protocol: &str| format!("{protocol}://alice:s3cret@localhost:{port}#A");
+    let provider = Provider::new(&server("http")).await;
+    let added = ask(&core, "subscription_add", json!({ "url": provider.url })).await;
+    let routes = ask(&core, "route_list", json!({})).await["items"].take();
+    let mut routes = routes.as_array().unwrap().iter();
+    let route = &routes.find(|card| card["name"] == "A").unwrap()["id"];
+    let wrong = checked(&core, route, &Value::Null).await;
+    assert_eq!(wrong["exit"], "unknown", "{wrong}");
+
+    provider.says("200 OK", &server("socks5"));
+    refreshed(&core, &added["id"]).await;
+    let right = checked(&core, route, &wrong).await;
+    assert_eq!(right["ip"], json!(HOME.ip), "{right}");
+
+    provider.says("200 OK", FIRST);
+    refreshed(&core, &added["id"]).await;
+    is_asked_for(&core, "xray").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, TestHooks, UpdateSource};
-use hp_domain::command::{Caller, Command, CommandBus, Envelope};
+use hp_domain::command::{Caller, Command, CommandBus, Envelope, Reply};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
 use hp_domain::identity::{Computer, Monitor, Os, OsFamily};
@@ -71,6 +71,23 @@ impl TestCore {
         let routes = self.store.routes();
         routes.note_check(RouteId::DIRECT, report).await.unwrap();
     }
+}
+
+/// Waits until somebody has asked for the program. Nobody gives it in a test.
+pub async fn is_asked_for(core: &Core, program: &str) {
+    for _ in 0..500 {
+        let list = core.dispatch(ui_env("route_list", json!({}))).await;
+        let Ok(Reply::Done(list)) = list else {
+            panic!("no list of proxies: {list:?}");
+        };
+        let mut programs = list["programs"].as_array().unwrap().iter();
+        let program = programs.find(|known| known["engine"] == program).unwrap();
+        if program["state"] != "available" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("nobody has asked for {program}");
 }
 
 impl Deref for TestCore {

@@ -474,6 +474,23 @@ async fn changed_files_are_noticed_and_can_be_installed_again() {
     assert_eq!(std::fs::read(&damaged).unwrap(), b"hello");
 }
 
+#[tokio::test]
+async fn what_is_still_held_does_not_stand_in_the_way() {
+    let (shop, _server) = open(good_archive(), vec![]).await;
+    shop.install().await;
+    // Some program held a file, and the browser before is still not gone.
+    let beside = |what: &str| shop.folder().with_file_name(format!(".{what}-{VERSION}"));
+    for what in ["trash", "staging"] {
+        std::fs::create_dir_all(beside(what).join("app")).unwrap();
+        std::fs::write(beside(what).join("app/browser.exe"), b"held").unwrap();
+    }
+    std::fs::write(shop.folder().join("app/data/a b.txt"), b"HELLO").unwrap();
+    assert_eq!(shop.install().await, EngineState::Installed);
+    shop.packages.remove(&ENGINE, VERSION).await.unwrap();
+    assert_eq!(shop.version().state, EngineState::Available);
+    assert!(beside("trash").join("app/browser.exe").exists());
+}
+
 /// Programs for a Mac have links inside, and files the system may run.
 #[cfg(target_os = "macos")]
 mod mac {

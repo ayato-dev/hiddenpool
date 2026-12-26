@@ -15,13 +15,13 @@ use hp_ui::components::places::{Place, Places, PlacesLook};
 use hp_ui::components::search_field::SearchField;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::{ProfilesScreen, ask_to_purge};
+use super::ProfilesScreen;
 use crate::ui::i18n;
 use crate::ui::page_head::page_head;
 use crate::ui::profiles::labels::{self, List};
 use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::view;
-use crate::ui::profiles::{entries, label_color, password};
+use crate::ui::profiles::{entries, label_color, password, purge};
 use crate::ui::section::Section;
 use crate::ui::transfer;
 
@@ -49,7 +49,7 @@ impl ProfilesScreen {
                 let everything: Vec<ProfileId> =
                     entries::lists(cx).bin.iter().map(|card| card.id).collect();
                 if !everything.is_empty() {
-                    ask_to_purge(everything, window, cx);
+                    purge::ask(everything, window, cx);
                 }
             })
             .icon(Icon::Bin);

@@ -5,7 +5,7 @@
     reason = "test helpers outside #[test] functions"
 )]
 
-use gpui_kit::component::Root;
+use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{TestAppContext, VisualTestContext, px, size};
 use hp_domain::command::engines::{EngineCancel, EngineList};
 use hp_domain::command::fingerprints::{
@@ -228,17 +228,34 @@ fn a_copy_has_a_name_of_its_own(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn deleting_for_good_asks_first(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
-    let cards = page.create("Shop", 2);
-    page.ask(ProfileTrash {
-        profile_ids: cards.iter().map(|card| card.id).collect(),
-    });
-    let ids: Vec<_> = cards.iter().map(|card| card.id).collect();
-    page.window
-        .update(|window, cx| super::ask_to_purge(ids, window, cx));
-    page.settle();
-    assert!(page.has_dialog());
+    let ids: Vec<_> = page.create("Shop", 3).iter().map(|card| card.id).collect();
+    let trash = |page: &mut Page, ids: &[ProfileId]| {
+        page.ask(ProfileTrash {
+            profile_ids: ids.to_vec(),
+        });
+    };
+    let ask = |page: &mut Page| {
+        let ids = ids[..2].to_vec();
+        page.window.update(|window, cx| {
+            super::ask_to_purge(ids.clone(), window, cx);
+            assert!(window.has_active_dialog(cx), "before the files are counted");
+            super::ask_to_purge(ids, window, cx);
+        });
+        page.settle();
+    };
+    trash(&mut page, &ids[..2]);
+    ask(&mut page);
     page.press("escape");
+    assert!(!page.has_dialog(), "a second press asks nothing more");
     assert_eq!(page.lists().bin.len(), 2);
+
+    // The question is about these two, whatever comes into the bin meanwhile.
+    ask(&mut page);
+    trash(&mut page, &ids[2..]);
+    page.click("confirm-yes");
+    let bin = page.lists().bin;
+    let left: Vec<_> = bin.iter().map(|card| card.id).collect();
+    assert_eq!(left, ids[2..]);
 }
 
 #[gpui_kit::test]

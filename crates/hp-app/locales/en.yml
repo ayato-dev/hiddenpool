@@ -576,6 +576,7 @@ profiles:
   purge_title_few: "Permanently delete %{count}\u00a0profiles?"
   purge_title_many: "Permanently delete %{count}\u00a0profiles?"
   purge_text: "Browser data will be deleted too: %{size}. This cannot be undone."
+  purge_text_only: "Browser data will be deleted too. This cannot be undone."
   purge_yes: "Delete permanently"
   purge_kept_one: "%{count}\u00a0profile was not deleted: its files are in use."
   purge_kept_few: "%{count}\u00a0profiles were not deleted: their files are in use."

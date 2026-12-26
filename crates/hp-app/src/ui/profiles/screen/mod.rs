@@ -15,8 +15,7 @@ use gpui_kit::{
     div, px,
 };
 use hp_domain::command::profiles::{
-    ProfileBulkUpdate, ProfileClone, ProfileDataSize, ProfilePurge, ProfileRestore, ProfileRevert,
-    ProfileTrash, Purged, TrashEmpty,
+    ProfileBulkUpdate, ProfileClone, ProfileRestore, ProfileRevert, ProfileTrash,
 };
 use hp_domain::command::routes::RouteDistribute;
 use hp_domain::profile::{EngineId, ProfileCard, ProfileName};
@@ -34,16 +33,15 @@ use super::opening::{self, Press};
 use super::rows::{Names, Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::view;
-use super::{entries, fingerprint, gate, password, presets, send};
+use super::{entries, fingerprint, gate, password, presets, purge, send};
 use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
 use crate::ui::card::card;
-use crate::ui::confirm::{self, Question};
 use crate::ui::cookies;
 use crate::ui::extensions;
 use crate::ui::proxies::pick;
 use crate::ui::selection::{Selection, Step};
 use crate::ui::transfer;
-use crate::ui::{Ui, engines, i18n, window};
+use crate::ui::{Ui, engines, i18n};
 
 /// The search waits this long for the next letter.
 const TYPING: Duration = Duration::from_millis(120);
@@ -477,7 +475,7 @@ impl ProfilesScreen {
                 self.selection.clear();
                 send(ProfileRestore { profile_ids: ids }, cx, |_, _, _| {});
             }
-            Work::Purge => ask_to_purge(ids, window, cx),
+            Work::Purge => purge::ask(ids, window, cx),
         }
     }
 
@@ -677,50 +675,6 @@ fn undo_button(screen: gpui_kit::WeakEntity<ProfilesScreen>, cx: &App) -> (Share
         let _ = screen.update(cx, ProfilesScreen::take_back);
     });
     (i18n::text("profiles.undo", cx), run)
-}
-
-/// Asks with the number of profiles and the space they take.
-pub fn ask_to_purge(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
-    let size = Ui::global(cx).core.call(ProfileDataSize {
-        profile_ids: ids.clone(),
-    });
-    window
-        .spawn(cx, async move |cx| {
-            // Without the size the question is still a question.
-            let bytes = size.await.map_or(0, |size| size.bytes);
-            let _ = cx.update(|window, cx| {
-                let question = Question {
-                    title: i18n::text_counted("profiles.purge_title", ids.len(), cx),
-                    text: i18n::text_with(
-                        "profiles.purge_text",
-                        "size",
-                        &i18n::file_size(bytes, cx),
-                        cx,
-                    ),
-                    yes: i18n::text("profiles.purge_yes", cx),
-                };
-                let everything = entries::lists(cx).bin.len() == ids.len();
-                let purge = move |_: &mut Window, cx: &mut App| {
-                    if everything {
-                        send(TrashEmpty {}, cx, tell_about_kept);
-                    } else {
-                        let profile_ids = ids.clone();
-                        send(ProfilePurge { profile_ids }, cx, tell_about_kept);
-                    }
-                };
-                confirm::ask(question, purge, window, cx);
-            });
-        })
-        .detach();
-}
-
-/// Profiles whose files are in use stay; the person should know why they are still there.
-fn tell_about_kept(purged: Purged, _: &mut Window, cx: &mut App) {
-    if purged.kept > 0 {
-        let text = i18n::text_counted("profiles.purge_kept", purged.kept, cx);
-        // Not from inside the window: telling an error opens it by itself.
-        cx.defer(move |cx| window::tell_error(&text, cx));
-    }
 }
 
 impl Render for ProfilesScreen {

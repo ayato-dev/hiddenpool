@@ -16,6 +16,7 @@ pub mod password;
 mod password_tests;
 mod picture;
 mod presets;
+mod purge;
 mod rows;
 mod screen;
 mod store;
@@ -40,9 +41,9 @@ use super::{Ui, i18n};
 pub use details::chosen;
 #[cfg(feature = "test-support")]
 pub use presets::edit as edit_presets;
-pub use screen::ProfilesScreen;
 #[cfg(feature = "test-support")]
-pub use screen::ask_to_purge;
+pub use purge::ask as ask_to_purge;
+pub use screen::ProfilesScreen;
 #[cfg(all(test, feature = "test-support"))]
 pub use store::Lists;
 pub use store::ProfilesStore;

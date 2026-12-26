@@ -1,10 +1,12 @@
 //! The folders with the data of the browsers. All of it is blocking work with the disk.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use hp_domain::ProfileId;
+use uuid::Uuid;
 
 use crate::app_env::folder_size;
 
@@ -12,6 +14,11 @@ use crate::app_env::folder_size;
 const PURGE: &str = ".purge";
 /// The ending of the folder with the archives of a profile.
 const SEALED: &str = ".sealed";
+/// The ending of the folder where an archive is unpacked.
+const OPENING: &str = ".opening";
+/// How the names of temporary folders begin. Whatever else lies beside them waits only to be
+/// deleted.
+const TEMPORARY: &str = "check-";
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProfileFolders {
@@ -38,42 +45,54 @@ impl ProfileFolders {
 
     /// Where an archive is unpacked: at its place a folder is always whole.
     pub fn opening(&self, id: ProfileId) -> PathBuf {
-        self.root.join(format!("{id}.opening"))
+        self.root.join(format!("{id}{OPENING}"))
     }
 
     /// Everything of the profile: where it lies, and where it goes on its way out.
-    fn places(&self, id: ProfileId) -> [(PathBuf, PathBuf); 2] {
+    fn places(&self, id: ProfileId) -> [(PathBuf, PathBuf); 3] {
         let purge = self.root.join(PURGE);
-        [
-            (self.path(id), purge.join(id.to_string())),
-            (self.archives(id), purge.join(format!("{id}{SEALED}"))),
-        ]
+        ["", SEALED, OPENING].map(|ending| {
+            let name = format!("{id}{ending}");
+            (self.root.join(&name), purge.join(name))
+        })
     }
 
     /// Takes a folder away from its place at once and deletes it after that.
     pub fn throw_away(&self, folder: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(self.root.join(PURGE))?;
-        let aside = self.temporary();
+        let aside = self.root.join(PURGE).join(Uuid::new_v4().to_string());
         std::fs::rename(folder, &aside)?;
         delete_folder(&aside);
         Ok(())
     }
 
-    /// A folder for a browser nobody keeps. What a crash leaves of it goes at the next start.
+    /// A folder for work whose files nobody keeps. What a crash leaves of it goes at the next
+    /// start.
     pub fn temporary(&self) -> PathBuf {
-        let name = format!("check-{}", uuid::Uuid::new_v4().simple());
+        let name = format!("{TEMPORARY}{}", Uuid::new_v4().simple());
         self.root.join(PURGE).join(name)
     }
 
+    /// The temporary folders there are now. Before anybody has asked for one, they are what a
+    /// crash has left.
+    pub fn all_temporary(&self) -> Vec<PathBuf> {
+        let folders = self.on_their_way_out();
+        folders.filter(|folder| is_temporary(folder)).collect()
+    }
+
+    fn on_their_way_out(&self) -> impl Iterator<Item = PathBuf> + use<> {
+        let entries = std::fs::read_dir(self.root.join(PURGE));
+        let entries = entries.into_iter().flatten().flatten();
+        entries.map(|entry| entry.path())
+    }
+
     pub fn size(&self, ids: &[ProfileId]) -> u64 {
-        let folders = ids
-            .iter()
-            .flat_map(|id| [self.path(*id), self.archives(*id)]);
-        folders.map(|folder| folder_size(&folder, &[])).sum()
+        let folders = ids.iter().flat_map(|id| self.places(*id));
+        folders.map(|(place, _)| folder_size(&place, &[])).sum()
     }
 
     /// Moves the folders out of the way. Answers with the profiles that have no folder at its
-    /// place any more; a folder in use stays where it is.
+    /// place any more; one with a folder in use stays as it is.
     pub fn set_aside(&self, ids: Vec<ProfileId>) -> Vec<ProfileId> {
         if let Err(e) = std::fs::create_dir_all(self.root.join(PURGE)) {
             tracing::warn!(error = %e, "cannot create the folder for deleted profiles");
@@ -86,9 +105,14 @@ impl ProfileFolders {
                 false
             }
         };
-        ids.into_iter()
-            .filter(|id| self.places(*id).into_iter().all(is_gone))
-            .collect()
+        let is_set_aside = |id: &ProfileId| {
+            let is_set_aside = self.places(*id).into_iter().all(is_gone);
+            if !is_set_aside {
+                self.put_back(&[*id]);
+            }
+            is_set_aside
+        };
+        ids.into_iter().filter(is_set_aside).collect()
     }
 
     pub fn put_back(&self, ids: &[ProfileId]) {
@@ -111,27 +135,77 @@ impl ProfileFolders {
         }
     }
 
+    /// Somebody may be at work in the temporary folders, so they stay.
     pub fn tidy(&self, known: &HashSet<ProfileId>) {
-        let Ok(entries) = std::fs::read_dir(self.root.join(PURGE)) else {
-            return;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let name = entry.file_name();
-            let name = name.to_str().map(|name| name.trim_end_matches(SEALED));
-            let id: Option<ProfileId> = name.and_then(|name| name.parse().ok());
-            match id {
+        for folder in self.on_their_way_out().filter(|it| !is_temporary(it)) {
+            match profile_of(&folder) {
                 Some(id) if known.contains(&id) => self.put_back(&[id]),
-                _ => delete_folder(&entry.path()),
+                _ => delete_folder(&folder),
             }
         }
     }
 }
 
-fn delete_folder(path: &Path) {
+fn is_temporary(folder: &Path) -> bool {
+    let name = folder.file_name().and_then(OsStr::to_str);
+    name.is_some_and(|name| name.starts_with(TEMPORARY))
+}
+
+/// Whose folder it is, whatever its ending.
+fn profile_of(folder: &Path) -> Option<ProfileId> {
+    let name = folder.file_name()?.to_str()?;
+    name.split('.').next()?.parse().ok()
+}
+
+pub(super) fn delete_folder(path: &Path) {
     match std::fs::remove_dir_all(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => {
             tracing::warn!(error = %e, "the data of a deleted profile stays until the next start");
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make(folder: &Path) {
+        std::fs::create_dir_all(folder.join("browser")).unwrap();
+    }
+
+    #[test]
+    fn work_that_goes_on_is_not_tidied_away() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = ProfileFolders::new(root.path().to_path_buf());
+        let (known, gone) = (ProfileId::new(), ProfileId::new());
+        for place in [folders.path(known), folders.opening(known)] {
+            make(&place);
+        }
+        for (_, aside) in folders.places(gone) {
+            make(&aside);
+        }
+        assert_eq!(folders.set_aside(vec![known]), [known]);
+        let work = folders.temporary();
+        make(&work);
+        folders.tidy(&HashSet::from([known]));
+        assert!(folders.path(known).exists() && folders.opening(known).exists());
+        let left: Vec<_> = folders.on_their_way_out().collect();
+        assert_eq!(left, [work]);
+        assert_eq!(folders.all_temporary(), left);
+    }
+
+    #[test]
+    fn a_profile_is_set_aside_as_a_whole_or_not_at_all() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = ProfileFolders::new(root.path().to_path_buf());
+        let id = ProfileId::new();
+        make(&folders.path(id));
+        make(&folders.archives(id));
+        // Something is in the way of the second one.
+        let [_, (_, in_the_way), _] = folders.places(id);
+        make(&in_the_way);
+        assert_eq!(folders.set_aside(vec![id]), []);
+        assert!(folders.path(id).exists() && folders.archives(id).exists());
     }
 }

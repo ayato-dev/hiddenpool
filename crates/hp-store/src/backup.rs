@@ -231,9 +231,10 @@ fn put_aside(data_root: &Path, database: &Path, clock: &dyn Clock) -> Result<(),
         tracing::warn!(%error, "the broken database is put aside as it is");
         let aside = folder(data_root, CopyKind::PreRestore);
         fs::create_dir_all(&aside).map_err(StoreError::io_at(&aside))?;
-        let name = format!("broken-{}.sqlite", format_utc_dashed(clock.now_ms()));
-        let aside = aside.join(name);
-        fs::copy(database, &aside).map_err(StoreError::io_at(&aside))?;
+        let name = format!("hiddenpool-{}-broken.db", format_utc_dashed(clock.now_ms()));
+        let broken = aside.join(name);
+        fs::copy(database, &broken).map_err(StoreError::io_at(&broken))?;
+        drop_old(&aside, kept(CopyKind::PreRestore))?;
     }
     for ending in ["db-wal", "db-shm"] {
         let beside = database.with_extension(ending);

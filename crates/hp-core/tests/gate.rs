@@ -13,11 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{TestCore, core_after, core_with_system_proxy, put_base, test_core, ui_env};
-use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
 use hp_domain::route::NetProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
+use hp_domain::{Clock as _, RouteId, SystemClock};
 use hp_engines::{EngineIndex, Packages, TOOLS};
 use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, page_with, proxy, vpn};
@@ -493,6 +493,19 @@ async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
         "{args}"
     );
     assert!(!args.contains("--fingerprint-webrtc-ip"), "{args}");
+    assert!(!args.contains("--disable-quic"), "the datagrams came back");
+    shop.close().await;
+
+    // Nobody answers at all. Datagrams might go past a VPN nobody knows of.
+    let later = SystemClock.now_ms() + 1_200_000;
+    let nothing =
+        json!({ "checked_at": later, "exit": "unknown", "answers": 0, "datagrams": "no" });
+    let nothing = serde_json::from_value(nothing).unwrap();
+    let routes = shop.core.store.routes();
+    routes.note_check(RouteId::DIRECT, nothing).await.unwrap();
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    assert!(args.contains("--fingerprint-webrtc-udp=block"), "{args}");
 }
 
 /// Puts the stand-in for a program where the real one would be.

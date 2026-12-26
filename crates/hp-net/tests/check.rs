@@ -183,6 +183,33 @@ async fn an_unknown_proxy_is_found_out_even_behind_another() {
     );
 }
 
+/// Whoever adds a chain waits for it.
+#[tokio::test]
+async fn a_silent_proxy_does_not_keep_the_next_one_unknown_for_ever() {
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let first = silent.local_addr().unwrap();
+    let hops = vec![
+        hop(Kind::Http, first, "", ""),
+        unknown(named_hop(Kind::Http, "second.test", 1080, "", "")),
+    ];
+    let accepts = async {
+        let taken = silent.accept().await.unwrap();
+        // The clock jumps ahead whenever there is nothing to do.
+        tokio::time::pause();
+        taken
+    };
+    let explores = Route::explore(hops, Arc::new(Spy::default()));
+    let explores = tokio::time::timeout(Duration::from_secs(30), explores);
+    let (explored, _taken) = tokio::join!(explores, accepts);
+    let Ok(Err(Unexplored::Problem(problem))) = explored else {
+        panic!("{explored:?}");
+    };
+    assert_eq!(
+        (problem.hop, problem.problem),
+        (1, NetProblem::ServerSilent)
+    );
+}
+
 #[tokio::test]
 async fn what_is_no_proxy_is_said_so() {
     let outside = world().await;

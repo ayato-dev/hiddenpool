@@ -5,8 +5,9 @@ use super::parse;
 /// `field:=value` as a person would type it.
 #[must_use]
 pub fn filter(field: &str, value: &str) -> String {
-    if value.chars().any(char::is_whitespace) {
-        format!("{field}:=\"{value}\"")
+    let ends_a_value = |c: char| c.is_whitespace() || matches!(c, ',' | '"');
+    if value.contains(ends_a_value) {
+        format!("{field}:=\"{}\"", value.replace('"', "\"\""))
     } else {
         format!("{field}:={value}")
     }
@@ -48,7 +49,7 @@ fn words(query: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query::ProfileQuery;
+    use crate::query::{ProfileQuery, Test, TextField, TextTest};
 
     #[test]
     fn a_filter_comes_and_goes_and_leaves_the_rest() {
@@ -72,6 +73,29 @@ mod tests {
             "\"two words\" tag:a stage:=New"
         );
         assert_eq!(toggle_filter(&query, &warm), "\"two words\" tag:a");
+    }
+
+    #[test]
+    fn a_filter_means_the_name_whatever_is_in_it() {
+        for name in [
+            "a,b",
+            "17\" screens",
+            "\"",
+            "two \"words\", three",
+            "a:b",
+            "-a",
+        ] {
+            let filter = filter("stage", name);
+            let words = ["shop", &filter, "tag:a"].join(" ");
+            assert!(has_filter(&words, &filter), "{filter}");
+            assert_eq!(toggle_filter(&words, &filter), "shop tag:a", "{filter}");
+            let read = parse::terms(&filter).unwrap();
+            let wanted = Test::Text(
+                TextField::Stage,
+                vec![TextTest::Equals(crate::text::search_key(name))],
+            );
+            assert_eq!((read.len(), &read[0].test), (1, &wanted), "{filter}");
+        }
     }
 
     #[test]

@@ -75,6 +75,7 @@ fn words_and_fields_find_the_profile() {
         "tag:seo,ads",
         "tag:\"warm up\"",
         "tag:=\"warm up\"",
+        "tag:=\"warm up\",\"say \"\"hi\"\"\"",
         "-tag:seo",
         "-spam",
         "group:Магазины",

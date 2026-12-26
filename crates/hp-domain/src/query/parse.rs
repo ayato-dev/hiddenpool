@@ -102,7 +102,8 @@ fn words(text: &str) -> Result<Vec<Word>, QueryError> {
     let mut words = Vec::new();
     let mut word: Option<Word> = None;
     let mut quote: Option<usize> = None;
-    for (at, c) in text.char_indices() {
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
         let end = at + c.len_utf8();
         if quote.is_none() && c.is_whitespace() {
             words.extend(word.take());
@@ -118,6 +119,10 @@ fn words(text: &str) -> Result<Vec<Word>, QueryError> {
         current.at.end = end;
         let bare = current.field.is_none();
         match c {
+            // Two of them inside of quotes are one of the text.
+            '"' if quote.is_some() && chars.next_if(|(_, next)| *next == '"').is_some() => {
+                push(current, c);
+            }
             '"' => quote = if quote.is_some() { None } else { Some(at) },
             _ if quote.is_some() => push(current, c),
             '-' if starts => current.excluded = true,

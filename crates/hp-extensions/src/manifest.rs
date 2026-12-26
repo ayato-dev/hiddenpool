@@ -242,7 +242,7 @@ impl<'a> Manifest<'a> {
 }
 
 /// Browsers let authors write comments.
-fn parse(content: &[u8]) -> Option<Map<String, Value>> {
+pub fn parse(content: &[u8]) -> Option<Map<String, Value>> {
     if content.len() > LONGEST {
         return None;
     }

@@ -135,13 +135,22 @@ mod tests {
             thief.bind(&address.into()).is_err(),
             "the port was taken over"
         );
+    }
 
-        // Somebody who still talks to the last owner does not keep the port.
-        let one = std::net::TcpStream::connect(address).unwrap();
-        first.set_nonblocking(false).unwrap();
-        let (other, _) = first.accept().unwrap();
-        drop((first, other));
-        listen_on_loopback(port).unwrap();
-        drop(one);
+    #[test]
+    fn whoever_still_talks_to_the_last_owner_does_not_keep_the_port() {
+        let comes_free = || {
+            let owner = listen_on_loopback(0).unwrap();
+            let address = owner.local_addr().unwrap();
+            let guest = std::net::TcpStream::connect(address).unwrap();
+            owner.set_nonblocking(false).unwrap();
+            let (talk, _) = owner.accept().unwrap();
+            drop((owner, talk));
+            let next = listen_on_loopback(address.port());
+            drop(guest);
+            next.is_ok()
+        };
+        // Another program may take a port in between, but not every time.
+        assert!((0..3).any(|_| comes_free()));
     }
 }

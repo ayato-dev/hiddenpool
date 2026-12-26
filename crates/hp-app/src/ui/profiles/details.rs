@@ -4,12 +4,11 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
-use hp_domain::error::CommandError;
 use hp_domain::profile::{LaunchMode, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag};
 use hp_domain::session::{Hold, SessionState};
 use hp_domain::text::TextProblem;
@@ -28,6 +27,7 @@ use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, t
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
+use super::written::Written;
 use super::{browser, device, entries, explain_text, gate, password, picture};
 use crate::ui::agents::asks;
 use crate::ui::extensions;
@@ -56,14 +56,13 @@ pub struct Details {
     name: Entity<InputState>,
     tags: Entity<InputState>,
     note: Entity<TextareaState>,
+    written: Written<Field>,
     fingerprint: Entity<Fingerprint>,
     /// What is seldom looked at is in sight too.
     more: bool,
     /// The same as under the right button in the list.
     menu: Entries,
     close: Callback,
-    /// Why a field was not saved.
-    problem: Option<(Field, SharedString)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -101,10 +100,16 @@ impl Details {
                 }
             }),
         ];
+        let written = Written::new([
+            (Field::Name, name.clone().into()),
+            (Field::Tags, tags.clone().into()),
+            (Field::Note, note.clone().into()),
+        ]);
         let mut details = Self {
             id,
             page: Page::Main,
             store,
+            written,
             name,
             tags,
             note,
@@ -112,7 +117,6 @@ impl Details {
             more: false,
             menu,
             close,
-            problem: None,
             _subscriptions: subscriptions,
         };
         details.fill(window, cx);
@@ -145,26 +149,19 @@ impl Details {
         self.store.read(cx).lists().profile(self.id)
     }
 
-    /// Shows what the core has, except in a field the person is typing in.
+    /// Shows what the core has, except where the person has written something else.
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.card(cx) else {
             return;
         };
-        let name = card.name.to_string();
-        let tags = tags_text(&card.tags);
-        let note = card.note.as_str().to_owned();
-        for (input, text) in [(&self.name, name), (&self.tags, tags)] {
-            input.update(cx, |input, cx| {
-                if !input.focus_handle(cx).is_focused(window) && *input.value() != *text {
-                    input.set_value(text, window, cx);
-                }
-            });
+        let texts = [
+            (Field::Name, card.name.to_string()),
+            (Field::Tags, tags_text(&card.tags)),
+            (Field::Note, card.note.as_str().to_owned()),
+        ];
+        for (field, text) in texts {
+            self.written.follow(field, text, window, cx);
         }
-        self.note.update(cx, |input, cx| {
-            if !input.focus_handle(cx).is_focused(window) && *input.value() != *note {
-                input.set_value(note, window, cx);
-            }
-        });
         cx.notify();
     }
 
@@ -178,9 +175,7 @@ impl Details {
         match event {
             InputEvent::Blur | InputEvent::PressEnter { .. } => self.save(field, window, cx),
             InputEvent::Change => {
-                // What is being corrected needs no blame.
-                if self.problem.as_ref().is_some_and(|(at, _)| *at == field) {
-                    self.problem = None;
+                if self.written.forgive(field) {
                     cx.notify();
                 }
             }
@@ -188,42 +183,33 @@ impl Details {
         }
     }
 
-    /// What saving the field would change; nothing when it says what the core has.
-    fn patch(
-        &self,
-        field: Field,
-        card: &ProfileCard,
-        cx: &App,
-    ) -> Result<Option<ProfilePatch>, SharedString> {
+    /// What saving the field changes.
+    fn patch(&self, field: Field, cx: &App) -> Result<ProfilePatch, SharedString> {
+        let text = self.written.value(field, cx);
         let mut patch = ProfilePatch::default();
         match field {
             Field::Name => {
-                let name = ProfileName::new(&self.name.read(cx).value())
-                    .map_err(|problem| explain_text(problem, "profiles.name_empty", cx))?;
-                patch.name = (name != card.name).then_some(name);
+                let name = ProfileName::new(&text);
+                let refused = |problem| explain_text(problem, "profiles.name_empty", cx);
+                patch.name = Some(name.map_err(refused)?);
             }
-            Field::Tags => {
-                let tags = parse_tags(&self.tags.read(cx).value(), cx)?;
-                patch.tags = (tags != card.tags).then_some(tags);
-            }
+            Field::Tags => patch.tags = Some(parse_tags(&text, cx)?),
             Field::Note => {
-                let note = Note::new(&self.note.read(cx).value())
-                    .map_err(|problem| explain_text(problem, "", cx))?;
-                patch.note = (note != card.note).then_some(note);
+                let note = Note::new(&text).map_err(|problem| explain_text(problem, "", cx))?;
+                patch.note = Some(note);
             }
         }
-        Ok((patch != ProfilePatch::default()).then_some(patch))
+        Ok(patch)
     }
 
     fn save(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(card) = self.card(cx) else {
+        if !self.written.is_new(field, cx) {
             return;
-        };
-        match self.patch(field, card, cx) {
-            Ok(Some(patch)) => self.send(field, patch, window, cx),
-            Ok(None) => {}
+        }
+        match self.patch(field, cx) {
+            Ok(patch) => self.send(field, patch, window, cx),
             Err(problem) => {
-                self.problem = Some((field, problem));
+                self.written.refuse(field, problem);
                 cx.notify();
             }
         }
@@ -232,35 +218,40 @@ impl Details {
     /// The window goes away together with the field the person was typing in, before the field
     /// learns that it has been left. What is not valid has nobody to correct it any more.
     fn save_the_rest(&mut self, cx: &mut App) {
-        let Some(card) = self.card(cx) else {
+        if self.card(cx).is_none() {
             return;
-        };
-        let patches: Vec<ProfilePatch> = [Field::Name, Field::Tags, Field::Note]
-            .into_iter()
-            .filter_map(|field| self.patch(field, card, cx).ok().flatten())
-            .collect();
+        }
+        let new = self.written.new_ones(cx).into_iter();
+        let new = new.filter(|field| self.written.problem(*field).is_none());
+        let patches: Vec<_> = new.filter_map(|field| self.patch(field, cx).ok()).collect();
         for patch in patches {
             let profile_id = self.id;
             super::send(ProfileUpdate { profile_id, patch }, cx, |_, _, _| {});
         }
     }
 
-    fn send(
-        &mut self,
-        field: Field,
-        patch: ProfilePatch,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn send(&self, field: Field, patch: ProfilePatch, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.written.value(field, cx);
         let answer = Ui::global(cx).core.call(ProfileUpdate {
             profile_id: self.id,
             patch,
         });
         cx.spawn_in(window, async move |this, cx| {
-            let refused: Option<CommandError> = answer.await.err();
+            let answer = answer.await;
             // The window may be closed by now; what was refused is then simply not saved.
-            let _ = this.update(cx, |this, cx| {
-                this.problem = refused.map(|error| (field, window::explain(&error, cx)));
+            let _ = this.update_in(cx, |this, window, cx| {
+                match answer {
+                    Ok(card) => {
+                        this.store
+                            .update(cx, |store, cx| store.learn(vec![card], cx));
+                        this.fill(window, cx);
+                        this.written.settle(field, &text, window, cx);
+                    }
+                    Err(error) => {
+                        let problem = window::explain(&error, cx);
+                        this.written.refuse(field, problem);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -303,13 +294,6 @@ impl Details {
                 Rc::clone(&self.menu),
             ))
             .child(press.icon(button.icon).wide())
-    }
-
-    fn problem_of(&self, field: Field) -> Option<SharedString> {
-        self.problem
-            .as_ref()
-            .filter(|(at, _)| *at == field)
-            .map(|(_, text)| text.clone())
     }
 
     /// The picture and the name, both of which can be changed right here.
@@ -587,9 +571,9 @@ impl Details {
             FormRow::new(text("profiles.group", cx), group),
             FormRow::new(text("profiles.stage", cx), stage),
             FormRow::new(tags.clone(), TextField::new(&self.tags, tags))
-                .problem(self.problem_of(Field::Tags)),
+                .problem(self.written.problem(Field::Tags)),
             FormRow::new(note.clone(), TextArea::new(&self.note, note))
-                .problem(self.problem_of(Field::Note)),
+                .problem(self.written.problem(Field::Note)),
         ];
         [FormGroup::new(is), FormGroup::new(kept)]
     }
@@ -631,7 +615,7 @@ impl Render for Details {
         let is_cut = self.store.read(cx).lists().cuts.contains_key(&self.id);
         let trouble = opening::trouble(session.as_ref(), network.as_ref(), is_cut, cx);
         let trouble = trouble.map(|trouble| card::alert(trouble, cx));
-        let refused = self.problem_of(Field::Name).map(Problem::new);
+        let refused = self.written.problem(Field::Name).map(Problem::new);
         let head = card::head(self.head(&card, cx), self.close.clone(), cx);
         let body = card::body("profile-details")
             .children(trouble)

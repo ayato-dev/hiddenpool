@@ -14,10 +14,12 @@ use hp_domain::command::engines::{EngineCancel, EngineList};
 use hp_domain::command::fingerprints::{
     Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
 };
-use hp_domain::command::profiles::{GroupCreate, ProfileClone, ProfileTrash, StageCreate};
+use hp_domain::command::profiles::{
+    GroupCreate, ProfileClone, ProfilePatch, ProfileTrash, ProfileUpdate, StageCreate,
+};
 use hp_domain::engine::EngineState;
 use hp_domain::identity::{Computer, DeviceKind, Monitor};
-use hp_domain::profile::{EngineId, GroupName, LabelColor, Shape, StageName};
+use hp_domain::profile::{EngineId, GroupName, LabelColor, ProfileName, Shape, StageName};
 use hp_domain::session::{LaunchProblem, NetworkState, Session, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
@@ -345,6 +347,38 @@ fn an_open_profile_is_asked_about_another_proxy_only(cx: &mut TestAppContext) {
         give(&mut page, route);
         assert_eq!(page.has_dialog(), is_another);
     }
+}
+
+/// Whoever is in the name of a profile has not changed it by that.
+#[gpui_kit::test]
+fn a_field_nobody_wrote_in_follows_the_core(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.window.update(|window, _| window.activate_window());
+    let id = page.create("Shop", 1)[0].id;
+    let rename = |page: &mut Page, name: &str| {
+        let patch = ProfilePatch {
+            name: Some(ProfileName::new(name).unwrap()),
+            ..ProfilePatch::default()
+        };
+        page.ask(ProfileUpdate {
+            profile_id: id,
+            patch,
+        });
+    };
+    page.press("home");
+    page.press("f2");
+    rename(&mut page, "Store");
+    page.press("tab");
+    assert_eq!(page.names(), ["Store"]);
+    page.press("escape");
+
+    // What was written wins, whoever changes it meanwhile.
+    page.press("home");
+    page.press("f2");
+    page.write("Mine");
+    rename(&mut page, "Theirs");
+    page.press("enter");
+    assert_eq!(page.names(), ["Mine"]);
 }
 
 /// The traffic of an open profile changes every second, and nothing is searched or read for that.

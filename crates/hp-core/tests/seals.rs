@@ -122,6 +122,15 @@ impl Shop {
         }
     }
 
+    async fn quit(&self) {
+        let quit = self.core.dispatch(ui_env("app_quit", json!({}))).await;
+        let Ok(Reply::Started(quit)) = quit else {
+            panic!("{quit:?}")
+        };
+        let ended = self.core.wait(quit.op_id, Duration::from_secs(40)).await;
+        ended.unwrap();
+    }
+
     fn folder(&self) -> PathBuf {
         let profiles = self.core.dir.path().join("profiles");
         profiles.join(self.card.id.to_string())
@@ -336,12 +345,25 @@ async fn the_program_does_not_end_before_the_data_are_sealed() {
     ask(&shop.core, "settings_general_set", keep).await;
     shop.open().await;
     shop.keep("Cookies", b"new cookies");
-    let quit = shop.core.dispatch(ui_env("app_quit", json!({}))).await;
-    let Ok(Reply::Started(quit)) = quit else {
-        panic!("{quit:?}")
-    };
-    let ended = shop.core.wait(quit.op_id, Duration::from_secs(40)).await;
-    ended.unwrap();
+    shop.quit().await;
+    assert!(!shop.folder().exists());
+    assert_eq!(shop.archives(), ["2.hpa"]);
+}
+
+/// Its browser has a window, and nobody hears it: the program does not wait for its words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_browser_does_not_leave_the_data_in_the_open() {
+    let shop = Shop::sealed().await;
+    let deaf = json!({ "profile_id": shop.card.id, "patch": { "name": "Deaf" } });
+    ask(&shop.core, "profile_update", deaf).await;
+    let launch = json!({ "allow_direct": true, "launch_mode": "managed" });
+    shop.ask("profile_launch", launch).await;
+    while shop.kept("args.txt").is_none() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    shop.keep("Cookies", b"new cookies");
+    shop.quit().await;
     assert!(!shop.folder().exists());
     assert_eq!(shop.archives(), ["2.hpa"]);
 }

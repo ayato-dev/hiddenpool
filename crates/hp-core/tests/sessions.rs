@@ -233,6 +233,28 @@ async fn a_stubborn_browser_is_ended_only_by_force() {
     until(&core, &card, |state| state.is_none()).await;
 }
 
+/// It has a window, and nobody speaks through its channel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_does_not_listen_can_be_closed() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Deaf").await;
+    let managed = json!({
+        "profile_ids": [card.id], "allow_direct": true, "launch_mode": "managed",
+    });
+    ask(&core, "profile_launch", managed).await.unwrap();
+    let begun = data(&core, &card).join("args.txt");
+    while !begun.exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(state(&core, &card).await, Some(SessionState::Starting));
+    let since = std::time::Instant::now();
+    stop(&core, &card, false).await;
+    until(&core, &card, |state| state.is_none()).await;
+    assert!(since.elapsed() < Duration::from_secs(5));
+    assert!(is_free(&data(&core, &card)));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_few_browsers_start_at_once_and_waiting_can_be_given_up() {
     let core = core_with_browser().await;

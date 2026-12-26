@@ -116,8 +116,7 @@ impl SessionsService {
         self.seals().unlock(&ids, words(&request.password)).await?;
         for id in ids {
             self.work_on(&mut held, id, move |seals, hears| async move {
-                let taken = seals.take(id, hears).await;
-                taken.map_err(LaunchProblem::NotOpened)
+                seals.take(id, hears).await
             });
         }
         Ok(())

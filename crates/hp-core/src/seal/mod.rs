@@ -12,7 +12,7 @@ use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::password::Effort;
 use hp_crypto::{CryptoError, Key};
 use hp_domain::profile::EngineId;
-use hp_domain::session::SealProblem;
+use hp_domain::session::{LaunchProblem, SealProblem};
 use hp_domain::{Clock, ProfileId};
 use hp_store::{SealRow, Store, StoreError, Unlocked, Vault, Written};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, Semaphore};
@@ -489,19 +489,24 @@ impl SealService {
     }
 
     /// Takes the password away: the data lie in the open from now on.
-    pub async fn take(&self, id: ProfileId, hears: Hears) -> Result<(), SealProblem> {
-        self.open(id, hears).await?;
+    pub async fn take(&self, id: ProfileId, hears: Hears) -> Result<(), LaunchProblem> {
+        let opened = self.open(id, hears).await;
+        opened.map_err(LaunchProblem::NotOpened)?;
         let _turn = self.turn(id).await;
+        let taken = self.inner.store.seals().take_key(id).await;
+        taken.map_err(|error| match error {
+            // While a profile is locked nobody knows that it needs the proxy.
+            StoreError::RouteNotFound(_) => LaunchProblem::NoRoute,
+            error => LaunchProblem::NotOpened(of_store(id, &error)),
+        })?;
         // From here on the folder is all there is of the data.
         self.touched(id);
-        let taken = self.inner.store.seals().take_key(id).await;
-        taken.map_err(|error| of_store(id, &error))?;
         let folders = self.inner.folders.clone();
-        blocking(move || {
+        let dropped = blocking(move || {
             files::drop_archives(&folders, id);
             Ok(())
-        })
-        .await
+        });
+        dropped.await.map_err(LaunchProblem::NotOpened)
     }
 
     /// Puts in order what the last run of the program has left; everybody else waits for that.

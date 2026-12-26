@@ -36,7 +36,7 @@ jobs:
           cargo about generate --workspace --fail -o target/licenses.txt about.hbs
       - name: Pack
         run: |
-          choco install nsis --yes --no-progress
+          choco install nsis --version 3.11 --yes --no-progress
           ./installer/package.ps1 -Build target/release -Out dist -Repo $env:GITHUB_REPOSITORY -Licenses target/licenses.txt -MakeNsis 'C:\Program Files (x86)\NSIS\makensis.exe'
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:

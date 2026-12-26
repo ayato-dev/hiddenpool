@@ -342,6 +342,7 @@ impl Drop for Entrance {
     fn drop(&mut self) {
         let _ = self.way.send(Ask::Close {
             listener_id: self.record.listener_id,
+            port: self.record.port,
         });
     }
 }

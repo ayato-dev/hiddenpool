@@ -157,15 +157,16 @@ impl NetworkService {
         answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
     }
 
-    /// Everything about the route but its place.
+    /// Everything about the route but its place, and the id of the way that was checked.
     pub async fn check(
         &self,
         route_id: RouteId,
         wanted: RouteCheck,
-    ) -> Result<CheckReport, LaunchProblem> {
+    ) -> (Uuid, Result<CheckReport, LaunchProblem>) {
         let (reply, answer) = oneshot::channel();
-        self.ask(route_id, Ask::Check { wanted, reply });
-        answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
+        let way_id = self.ask(route_id, Ask::Check { wanted, reply });
+        let checked = answer.await.unwrap_or(Err(LaunchProblem::NoNetwork));
+        (way_id, checked)
     }
 
     /// The port of a browser that has outlived the program.
@@ -199,11 +200,10 @@ impl NetworkService {
         }
     }
 
-    /// Whether new profiles would go the same way.
-    pub fn is_current(&self, entrance: &Entrance) -> bool {
+    /// Whether new profiles would go this way.
+    pub fn is_current(&self, route_id: RouteId, way_id: Uuid) -> bool {
         let ways = lock(&self.shared.ways);
-        let current = ways.get(&entrance.record.route_id);
-        current.is_some_and(|(id, _)| *id == entrance.way_id)
+        ways.get(&route_id).is_some_and(|(id, _)| *id == way_id)
     }
 
     /// Ends the processes nobody needs. The others end after their browsers.
@@ -225,7 +225,8 @@ impl NetworkService {
         ports
     }
 
-    fn ask(&self, route_id: RouteId, ask: Ask) {
+    /// Answers with the id of the way that was asked.
+    fn ask(&self, route_id: RouteId, ask: Ask) -> Uuid {
         if route_id == RouteId::DIRECT {
             let now = self.shared.routes.system_proxy();
             // A VPN program has been started or ended since. Whoever opens now goes with it.
@@ -234,11 +235,12 @@ impl NetworkService {
             }
         }
         let mut ways = lock(&self.shared.ways);
-        let (_, way) = ways.entry(route_id).or_insert_with(|| {
+        let (way_id, way) = ways.entry(route_id).or_insert_with(|| {
             let id = Uuid::new_v4();
             (id, Way::start(Arc::clone(&self.shared), route_id, id))
         });
         let _ = way.send(ask);
+        *way_id
     }
 }
 

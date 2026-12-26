@@ -9,7 +9,7 @@ mod common;
 
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{TestCore, core_with_system_proxy, put_base, test_core, ui_env};
@@ -22,6 +22,9 @@ use hp_engines::{EngineIndex, Packages, TOOLS};
 use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, page_with, proxy, vpn};
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpListener;
+use tokio::sync::{Semaphore, watch};
 
 const CHICAGO: Entry = Entry {
     ip: Ipv4Addr::new(198, 51, 100, 1),
@@ -141,14 +144,19 @@ impl Shop {
         ask(&self.core, "route_get", json!({ "route_id": self.route })).await
     }
 
+    /// Presses "Check".
+    async fn begin_check(&self) {
+        let check = json!({ "route_ids": [self.route] });
+        ask(&self.core, "route_check", check).await;
+    }
+
     /// Presses "Check" and waits for the result.
     async fn check(&self) -> Value {
-        ask(
-            &self.core,
-            "route_check",
-            json!({ "route_ids": [self.route] }),
-        )
-        .await;
+        self.begin_check().await;
+        self.checked().await
+    }
+
+    async fn checked(&self) -> Value {
         loop {
             let list = ask(&self.core, "route_list", json!({})).await;
             if list["checking"].as_array().unwrap().is_empty() {
@@ -157,6 +165,42 @@ impl Shop {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+}
+
+/// The browser that is open keeps the process of the old proxy, and a check goes on there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_tells_nothing_of_a_proxy_that_was_changed_meanwhile() {
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    shop.runs("fail").await;
+
+    // Pages that answer only when they are let.
+    let pages = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for name in ["a.test", "b.test", "c.test"] {
+        shop.outside.names(name, pages.local_addr().unwrap());
+    }
+    let asked = Arc::new(Semaphore::new(0));
+    let (asks, answers) = (Arc::clone(&asked), watch::Sender::new(false));
+    let is_let = answers.subscribe();
+    tokio::spawn(async move {
+        while let Ok((mut page, _)) = pages.accept().await {
+            asks.add_permits(1);
+            let mut is_let = is_let.clone();
+            tokio::spawn(async move {
+                let _ = is_let.wait_for(|is_let| *is_let).await;
+                let answer = page_with(&CHICAGO.ip.to_string());
+                let _ = page.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    shop.begin_check().await;
+    let _ = asked.acquire_many(3).await.unwrap();
+    let other = json!({ "kind": "proxy", "protocol": "socks5", "host": "198.51.100.77",
+        "port": 1080, "login": "alice" });
+    let change = json!({ "route_id": shop.route, "way": other });
+    ask(&shop.core, "route_update", change).await;
+    answers.send_replace(true);
+    assert_eq!(shop.checked().await, Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]

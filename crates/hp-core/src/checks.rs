@@ -213,7 +213,7 @@ impl ChecksService {
             checked.await?
         };
         self.find_place(&mut report, None).await;
-        if self.inner.network.is_current(entrance) {
+        if self.inner.network.is_current(route_id, entrance.way_id) {
             self.remember(route_id, &report).await;
             self.tell();
         }
@@ -235,7 +235,7 @@ impl ChecksService {
         let seen = timeout(DIRECT_ANSWERS, seen).await;
         let ip = seen
             .ok()
-            .and_then(Result::ok)
+            .and_then(|(_, seen)| seen.ok())
             .and_then(|report| report.ip());
         *own = Some((now, ip));
         ip
@@ -312,9 +312,13 @@ impl ChecksService {
         inner.tools.ready(program).await?;
         let wanted = self.wanted(depth, listener_id);
         let now = wanted.now_ms;
-        let mut report = broken_at(inner.network.check(id, wanted).await, now)?;
+        let (way_id, checked) = inner.network.check(id, wanted).await;
+        let mut report = broken_at(checked, now)?;
         self.find_place(&mut report, last).await;
-        self.remember(id, &report).await;
+        // The route may have been changed meanwhile, and this tells nothing about the new one.
+        if inner.network.is_current(id, way_id) {
+            self.remember(id, &report).await;
+        }
         Ok(report)
     }
 

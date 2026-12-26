@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestCore, core_with_system_proxy, put_base, test_core, ui_env};
+use common::{TestCore, core_after, core_with_system_proxy, put_base, test_core, ui_env};
 use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
@@ -594,6 +594,43 @@ async fn a_profile_goes_through_a_server_of_xray() {
     );
     let gone = json!({ "route_ids": [route], "reassign_to": shop.route });
     assert_eq!(ask(&shop.core, "route_delete", gone).await["count"], 1);
+}
+
+/// What a page must not notice is known at the next start as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_port_of_xray_is_closed_to_pages_after_a_crash_too() {
+    let mut shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    put_program(&shop, &EngineId::XRAY);
+    let server = proxy(&shop.outside, Kind::Socks5, "", "").await;
+    let link = "vless://0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f";
+    let list = json!({ "text": format!("{link}@{server}?security=tls&sni=www.example.com") });
+    let xray = ask(&shop.core, "route_import", list).await["lines"][0]["route_id"].take();
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": xray } });
+    ask(&shop.core, "profile_update", patch).await;
+    shop.runs("fail").await;
+
+    // The first core knows nothing of the second one.
+    let TestCore {
+        dir,
+        keychain,
+        core: old,
+        ..
+    } = shop.core;
+    shop.core = core_after(dir, keychain).await;
+    while ask(&shop.core, "session_list", json!({})).await[0]["network"] == Value::Null {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let other = json!({ "name": "Other", "engine": "aliasmode", "route_ids": [shop.route] });
+    shop.profile = ask(&shop.core, "profile_create", other).await["profiles"][0]["id"].take();
+    shop.runs("fail").await;
+    let args = shop.args().unwrap();
+    let closed = args
+        .lines()
+        .find_map(|arg| arg.strip_prefix("--aliasmode-closed-loopback-ports="));
+    // Those of both profiles and that of Xray.
+    assert_eq!(closed.unwrap().split(',').count(), 3, "{args}");
+    drop(old);
 }
 
 /// The file of a VPN as a provider gives it, and a profile that goes online with it.

@@ -54,6 +54,7 @@ pub(super) enum Ask {
     },
     Close {
         listener_id: Uuid,
+        port: u16,
     },
     /// Nothing goes through the entrance any more, or everything again.
     Shut {
@@ -119,6 +120,12 @@ struct Lease {
 
 impl Way {
     pub fn start(shared: Arc<Shared>, route_id: RouteId, id: Uuid) -> mpsc::UnboundedSender<Ask> {
+        let (way, sender) = Self::new(shared, route_id, id);
+        tokio::spawn(way.run());
+        sender
+    }
+
+    fn new(shared: Arc<Shared>, route_id: RouteId, id: Uuid) -> (Self, mpsc::UnboundedSender<Ask>) {
         let (sender, asks) = mpsc::unbounded_channel();
         let way = Self {
             shared,
@@ -136,8 +143,7 @@ impl Way {
             next_beat: Instant::now() + BEAT,
             idle_since: Instant::now(),
         };
-        tokio::spawn(way.run());
-        sender
+        (way, sender)
     }
 
     async fn run(mut self) {
@@ -201,10 +207,9 @@ impl Way {
                     tracing::warn!(%error, "an entrance does not know its browser");
                 }
             }
-            Ask::Close { listener_id } => {
-                if let Some(lease) = self.entrances.remove(&listener_id) {
-                    self.free(lease.record.port);
-                }
+            Ask::Close { listener_id, port } => {
+                self.entrances.remove(&listener_id);
+                self.free(port);
                 if let Some((link, _)) = &self.link {
                     // Should it fail, the entrance closes after its browser.
                     let _ = link.close(listener_id).await;
@@ -262,44 +267,48 @@ impl Way {
                 link = Link::find(&known).await;
                 self.pipe = Some(known.pipe_name);
             }
-            if link.is_none() {
-                let way = self.shared.routes.full_way(self.route_id).await?;
-                let program = self.shared.program(way.program()).await?;
-                let started = Link::start(&self.shared.home, self.route_id, way, program).await;
-                let (new, told, record) = started.map_err(|error| {
-                    tracing::error!(%error, route = %self.route_id, "no network process");
-                    LaunchProblem::NoNetwork
-                })?;
-                self.pipe = Some(record.pipe_name.clone());
-                state.change(|state| {
-                    state
-                        .workers
-                        .retain(|worker| worker.route_id != record.route_id);
-                    state.workers.push(record);
-                });
-                let started = match new.begin().await {
-                    Ok(started) => started,
-                    Err(not_begun) => {
-                        new.shut_down().await;
-                        self.forget();
-                        return Err(match not_begun {
-                            NotBegun::Proxy(problem) => problem.into(),
-                            NotBegun::Impossible(reason) => {
-                                tracing::error!(reason, route = %self.route_id, "no route");
-                                LaunchProblem::NoNetwork
-                            }
-                        });
-                    }
-                };
-                self.inner_port = started.inner_port;
-                lock(&self.shared.ports).extend(started.inner_port);
-                self.shared
-                    .routes
-                    .note_kinds(self.route_id, started.found)
-                    .await;
-                link = Some((new, told));
-            }
-            self.link = link;
+            let (link, told) = match link {
+                Some(found) => found,
+                None => {
+                    let way = self.shared.routes.full_way(self.route_id).await?;
+                    let program = self.shared.program(way.program()).await?;
+                    let started = Link::start(&self.shared.home, self.route_id, way, program).await;
+                    let (new, told, record) = started.map_err(|error| {
+                        tracing::error!(%error, route = %self.route_id, "no network process");
+                        LaunchProblem::NoNetwork
+                    })?;
+                    self.pipe = Some(record.pipe_name.clone());
+                    state.change(|state| {
+                        state
+                            .workers
+                            .retain(|worker| worker.route_id != record.route_id);
+                        state.workers.push(record);
+                    });
+                    (new, told)
+                }
+            };
+            // One that has begun before a crash only tells once more where it listens.
+            let started = match link.begin().await {
+                Ok(started) => started,
+                Err(not_begun) => {
+                    link.shut_down().await;
+                    self.forget();
+                    return Err(match not_begun {
+                        NotBegun::Proxy(problem) => problem.into(),
+                        NotBegun::Impossible(reason) => {
+                            tracing::error!(reason, route = %self.route_id, "no route");
+                            LaunchProblem::NoNetwork
+                        }
+                    });
+                }
+            };
+            self.inner_port = started.inner_port;
+            lock(&self.shared.ports).extend(started.inner_port);
+            self.shared
+                .routes
+                .note_kinds(self.route_id, started.found)
+                .await;
+            self.link = Some((link, told));
             self.is_old = false;
             self.missed = 0;
             self.next_beat = Instant::now() + BEAT;
@@ -565,7 +574,6 @@ impl Way {
     fn lose(&mut self, listener_id: Uuid, problem: LaunchProblem) {
         if let Some(lease) = self.entrances.remove(&listener_id) {
             lease.door.send_modify(|door| door.lost = Some(problem));
-            self.free(lease.record.port);
         }
     }
 }
@@ -615,5 +623,64 @@ fn lost_port(error: &IpcError) -> LaunchProblem {
     match error {
         IpcError::Rpc(error) if error.code == PORT_UNAVAILABLE => LaunchProblem::PortTaken,
         _ => LaunchProblem::NetworkLost,
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use hp_domain::SystemClock;
+    use hp_domain::settings::FileSettings;
+    use hp_platform::paths::{AppMode, DataRoots};
+    use hp_platform::test_support::MemoryKeychain;
+    use hp_store::{Store, Vault};
+    use tokio::sync::broadcast;
+
+    use super::*;
+    use crate::app_env::AppEnv;
+    use crate::network::NetworkService;
+    use crate::routes::RoutesService;
+    use crate::run_state::StateFile;
+
+    /// The browser goes on for a moment, and nobody else may get its port meanwhile.
+    #[tokio::test]
+    async fn a_lost_port_is_free_only_when_its_profile_lets_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Arc::new(SystemClock)).await;
+        let store = store.unwrap();
+        let vault = Vault::new(store.clone(), Arc::new(MemoryKeychain::default()), "0123");
+        let events = broadcast::Sender::new(16);
+        let roots = DataRoots::from(
+            dir.path().to_path_buf(),
+            AppMode::Portable,
+            &FileSettings::default(),
+        );
+        let env = AppEnv {
+            exe: dir.path().join("nobody"),
+            roots,
+            version: "1.2.3",
+            commit: "",
+            built_at: None,
+        };
+        let routes = RoutesService::new(store, vault, events.clone(), || None);
+        let state = Arc::new(StateFile::open(dir.path()));
+        let network = NetworkService::new(&env, "0123".to_owned(), routes, state, events);
+
+        let shared = Arc::clone(&network.shared);
+        let (mut way, _asks) = Way::new(shared, RouteId::DIRECT, Uuid::new_v4());
+        let record = EntranceRecord {
+            route_id: RouteId::DIRECT,
+            listener_id: Uuid::new_v4(),
+            port: 4711,
+            datagrams: false,
+        };
+        let entrance = way.promise(record, None, false).unwrap();
+        way.lose(record.listener_id, LaunchProblem::PortTaken);
+        assert_eq!(entrance.lost().await, LaunchProblem::PortTaken);
+        assert_eq!(network.ports(), [4711]);
+        drop(entrance);
+        if let Some(ask) = way.asks.recv().await {
+            way.answer(ask).await;
+        }
+        assert!(network.ports().is_empty());
     }
 }

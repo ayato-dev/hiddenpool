@@ -278,7 +278,7 @@ impl Tab {
         let (place, query, missing) = match target {
             Target::Element(element) => {
                 let stale = DriveError::Stale(*element);
-                let frame = self.frame_of(*element).ok_or_else(|| stale.clone())?;
+                let frame = self.frame_of(*element).await.ok_or_else(|| stale.clone())?;
                 let place = frames.iter().position(|known| known.id == frame);
                 (
                     place.ok_or_else(|| stale.clone())?,

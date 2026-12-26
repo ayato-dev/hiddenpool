@@ -10,7 +10,7 @@ use hp_store::Vault;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 
 use super::upkeep::{keep_copies, keep_trash_tidy};
-use super::{Core, CoreDeps, Inner, ShutdownSignal, WeakCore};
+use super::{Core, CoreDeps, Inner, ShutdownSignal};
 use crate::agents::AgentsService;
 use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
@@ -242,13 +242,13 @@ impl Core {
         self.inner.sessions.find_again();
         self.inner.sessions.follow_browsers();
         self.inner.sessions.seal_what_is_left();
-        self.inner.subscriptions.keep_fresh();
+        self.inner.subscriptions.keep_fresh(self.weak());
         self.inner.extensions.keep_fresh();
         self.inner.updates.keep_looking();
         tokio::spawn(keep_trash_tidy(Arc::downgrade(&self.inner)));
         tokio::spawn(keep_copies(Arc::downgrade(&self.inner)));
         let agents = self.inner.agents.clone();
-        agents.serve(WeakCore(Arc::downgrade(&self.inner)));
+        agents.serve(self.weak());
         let settings = self.inner.settings.clone();
         tokio::spawn(async move { agents.follow(&settings.view().await.db).await });
         // What was on its way when the program ended the last time.

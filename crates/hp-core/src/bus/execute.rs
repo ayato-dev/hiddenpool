@@ -3,6 +3,7 @@
 use std::fmt::Display;
 use std::sync::Arc;
 
+use hp_domain::RouteId;
 use hp_domain::backup::CopyKind;
 use hp_domain::command::app::AppAutostartSet;
 use hp_domain::command::engines::{
@@ -390,6 +391,7 @@ impl Core {
                 let core = self.clone();
                 let import = async move |hears| {
                     let done = core.inner.transfer.import(request, hears).await?;
+                    core.bring_programs();
                     core.publish(CoreEvent::RoutesChanged);
                     core.publish_profiles();
                     Ok(done)
@@ -516,9 +518,7 @@ impl Core {
                 let id = request.route_id;
                 let updated = async {
                     let card = routes.update(request).await?;
-                    for route in routes.affected(id).await? {
-                        self.inner.network.renew(route);
-                    }
+                    self.follow_routes(&[id]).await?;
                     Ok::<_, CoreError>(card)
                 };
                 self.change_routes(updated).await
@@ -644,6 +644,16 @@ impl Core {
         let reply = answer(work).await?;
         self.publish(CoreEvent::RoutesChanged);
         Ok(reply)
+    }
+
+    /// These saved routes have other settings now. Whoever opens next goes by them, and the
+    /// programs they need are brought.
+    pub(crate) async fn follow_routes(&self, changed: &[RouteId]) -> Result<(), CoreError> {
+        for route in self.inner.routes.affected(changed).await? {
+            self.inner.network.renew(route);
+        }
+        self.bring_programs();
+        Ok(())
     }
 
     /// Runs `work`, which touches the disk or the registry, on a blocking thread.

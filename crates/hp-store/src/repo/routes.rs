@@ -742,21 +742,22 @@ pub(super) fn of_subscription(
     Ok(kept.collect())
 }
 
-/// The same server with the settings it has now. It keeps the name the person knows.
+/// The same server with the settings it has now. It keeps the name the person knows. Answers
+/// whether the settings are others than before.
 pub(super) fn replace(
     conn: &Connection,
     id: RouteId,
     new: &Listed,
     key: &VaultKey,
     now: i64,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let before = get(conn, id)?;
     if before.is_gone {
         conn.prepare_cached("UPDATE route SET is_gone = 0 WHERE id = ?1")?
             .execute([id.to_string()])?;
     }
     if before.way == new.way {
-        return Ok(());
+        return Ok(false);
     }
     let row = NewRow {
         id,
@@ -766,7 +767,8 @@ pub(super) fn replace(
         mark: mark(&new.way, new.password.expose(), Some(key)),
     };
     write_row(conn, &row, now)?;
-    forget_checks(conn, id)
+    forget_checks(conn, id)?;
+    Ok(true)
 }
 
 /// The checks of a route, and of the chains it is a part of, tell nothing any more.

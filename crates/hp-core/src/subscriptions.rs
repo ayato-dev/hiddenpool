@@ -1,7 +1,7 @@
 //! Subscriptions: added by hand, read again by themselves (03 §9.7).
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use hp_domain::command::subscriptions::{SubscriptionAdd, SubscriptionListOutput};
@@ -14,6 +14,7 @@ use hp_store::{Fetched, Store, Vault};
 use tokio::sync::{Semaphore, broadcast};
 use tokio::time::{MissedTickBehavior, interval};
 
+use crate::bus::WeakCore;
 use crate::error::CoreError;
 
 /// How often somebody looks whether it is time.
@@ -29,6 +30,8 @@ struct Inner {
     way_out: Arc<dyn WayOut>,
     clock: Arc<dyn Clock>,
     events: broadcast::Sender<CoreEvent>,
+    /// Hears which servers have other settings. Known a little after the start.
+    core: OnceLock<WeakCore>,
     slots: Semaphore,
     refreshing: Mutex<HashSet<SubscriptionId>>,
 }
@@ -54,6 +57,7 @@ impl SubscriptionsService {
                 way_out,
                 clock,
                 events,
+                core: OnceLock::new(),
                 slots: Semaphore::new(AT_ONCE),
                 refreshing: Mutex::default(),
             }),
@@ -110,7 +114,8 @@ impl SubscriptionsService {
     }
 
     /// Refreshes whatever is due, as long as the program runs.
-    pub fn keep_fresh(&self) {
+    pub fn keep_fresh(&self, core: WeakCore) {
+        let _ = self.inner.core.set(core);
         let this = self.clone();
         tokio::spawn(async move {
             let mut ticks = interval(LOOK_EVERY);
@@ -150,7 +155,11 @@ impl SubscriptionsService {
         match answer.await {
             Ok((answer, key)) => {
                 let fetched = fetched(answer, card.refresh_hours);
-                Ok(rows.refresh(id, fetched, key).await?)
+                let renewed = rows.refresh(id, fetched, key).await?;
+                match self.inner.core.get().and_then(WeakCore::upgrade) {
+                    Some(core) => core.follow_routes(&renewed).await,
+                    None => Ok(()),
+                }
             }
             Err(problem) => Ok(rows.note_problem(id, problem).await?),
         }

@@ -165,6 +165,10 @@ impl Core {
         &self.inner.shutdown
     }
 
+    fn weak(&self) -> WeakCore {
+        WeakCore(Arc::downgrade(&self.inner))
+    }
+
     fn cached(&self, key: &CacheKey) -> Option<Reply> {
         let mut cache = self
             .inner

@@ -11,7 +11,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::{TestCore, test_core, ui_env};
+use common::{TestCore, is_asked_for, test_core, ui_env};
 use hp_domain::command::{Caller, Command, CommandBus as _, OperationOutcome, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
@@ -253,6 +253,17 @@ async fn without_a_password_only_the_settings_go() {
     assert!(!folder(&there, &shop.id).exists());
     // The proxy is there and wants its password.
     assert_eq!(proxies(&there).await[0]["password"], "lost");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_program_a_new_proxy_needs_is_brought() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let tor = ask(&shop.core, "route_create", json!({ "kind": "tor" })).await;
+    let change = json!({ "profile_id": shop.id, "patch": { "route_id": tor["id"] } });
+    ask(&shop.core, "profile_update", change).await;
+    shop.export("").await;
+    shop.import(&there, "").await.unwrap();
+    is_asked_for(&there, "tor").await;
 }
 
 /// The other computer has the same group and the same proxy already, under other ids.

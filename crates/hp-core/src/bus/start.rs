@@ -250,7 +250,7 @@ impl Core {
         let agents = self.inner.agents.clone();
         agents.serve(self.weak());
         let settings = self.inner.settings.clone();
-        tokio::spawn(async move { agents.follow(&settings.view().await.db).await });
+        tokio::spawn(async move { agents.follow(&settings).await });
         // What was on its way when the program ended the last time.
         self.bring_programs();
         self.tidy_ways();

@@ -45,7 +45,9 @@ fn for_chromium(folder: &Path, wanted: &[Installed]) -> io::Result<Vec<PathBuf>>
     }
     if folder.exists() {
         for entry in std::fs::read_dir(folder)?.flatten() {
-            if !there.iter().any(|(ours, _)| *ours == entry.path()) {
+            // A Mac puts files of its own beside them.
+            let is_folder = entry.file_type()?.is_dir();
+            if is_folder && !there.iter().any(|(ours, _)| *ours == entry.path()) {
                 std::fs::remove_dir_all(entry.path())?;
             }
         }
@@ -254,6 +256,8 @@ mod tests {
         assert_eq!(folders.len(), 2);
         // What the browser writes there stays until the version changes.
         std::fs::write(folders[0].join("index"), "x").unwrap();
+        // Finder leaves such a file in every folder somebody has looked into.
+        std::fs::write(profile.join(UNPACKED_HERE).join(".DS_Store"), "").unwrap();
         assert_eq!(
             install(&profile, Family::Chromium, &[one]).unwrap(),
             folders[..1]

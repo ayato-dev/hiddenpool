@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{App, IntoElement as _, SharedString, Window};
-use hp_domain::command::extensions::{ExtensionSetUpdate, ProfileExtensions};
+use hp_domain::command::extensions::ProfileExtensions;
 use hp_domain::extension::{Chosen, ExtensionCard, ExtensionSet, Family, Misfit};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::{ExtensionId, ExtensionSetId, ProfileId};
@@ -272,21 +272,10 @@ pub fn for_set(set: &ExtensionSet, window: &mut Window, cx: &mut App) {
         }]
     };
     let on_tick = move |line: &str, is_on: bool, _: &mut Window, cx: &mut App| {
-        let (Some(Item::Extension(id)), Some(set)) = (Item::read(line), store(cx).set(set_id))
-        else {
-            return;
-        };
-        let mut inside = set.extensions.clone();
-        inside.retain(|known| *known != id);
-        if is_on {
-            inside.push(id);
+        if let Some(Item::Extension(id)) = Item::read(line) {
+            let store = Ui::global(cx).extensions.clone();
+            store.update(cx, |store, cx| store.tick(set_id, id, is_on, cx));
         }
-        let request = ExtensionSetUpdate {
-            set_id,
-            name: None,
-            extension_ids: Some(inside),
-        };
-        send(request, cx, |_, _, _| {});
     };
     tick::open(title, parts, on_tick, window, cx);
 }

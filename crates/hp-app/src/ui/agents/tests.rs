@@ -13,6 +13,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use serde_json::json;
 use tokio::task::JoinHandle;
 
+use crate::ui::Ui;
 use crate::ui::section::Section;
 use crate::ui::testing::Page;
 
@@ -128,6 +129,26 @@ fn one_press_connects_a_program_and_another_takes_it_away(cx: &mut TestAppContex
     page.click("join-cursor");
     assert!(page.has_dialog());
     assert_eq!(settings(), theirs);
+}
+
+/// The core has not answered to the first change yet when the second one is made.
+#[gpui_kit::test]
+fn quick_changes_of_rights_do_not_undo_each_other(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    let id = let_in(&mut page, "Claude Code").agent.id;
+    let areas = [Area::Scripts, Area::Cookies];
+    page.window.update(|_, cx| {
+        let agents = Ui::global(cx).agents.clone();
+        agents.update(cx, |agents, cx| {
+            for area in areas {
+                agents.give(id, move |rights| rights.with(area, Rule::Deny), cx);
+            }
+        });
+    });
+    page.settle();
+    let rights = &page.ask(AgentList {}).agents[0].rights;
+    assert_eq!(areas.map(|area| rights.rule(area)), [Rule::Deny; 2]);
 }
 
 #[gpui_kit::test]

@@ -2,8 +2,9 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use gpui_kit::TestAppContext;
-use hp_domain::command::extensions::{ExtensionAdd, ExtensionList};
+use hp_domain::command::extensions::{ExtensionAdd, ExtensionList, ExtensionSetCreate};
 use hp_domain::extension::Chosen;
+use hp_domain::profile::GroupName;
 use hp_domain::session::{LaunchProblem, SessionState};
 
 use crate::ui::profiles::opening;
@@ -215,4 +216,30 @@ fn a_window_goes_with_its_extension(cx: &mut TestAppContext) {
     // Nothing lies over the page any more.
     page.click("add-extension");
     assert!(page.window.debug_bounds("card-close").is_some());
+}
+
+/// The core has not answered to the first tick yet when the second one is made.
+#[gpui_kit::test]
+fn quick_ticks_do_not_undo_each_other(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let root = tempfile::tempdir().unwrap();
+    let ids = ["Notes", "Tabs"].map(|name| {
+        let source = folder(root.path(), name, false);
+        page.ask(ExtensionAdd { source }).id
+    });
+    let set = page.ask(ExtensionSetCreate {
+        name: GroupName::new("Work").unwrap(),
+        extension_ids: Vec::new(),
+    });
+    page.window.update(|_, cx| {
+        let store = Ui::global(cx).extensions.clone();
+        store.update(cx, |store, cx| {
+            for id in ids {
+                store.tick(set.id, id, true, cx);
+            }
+        });
+    });
+    page.settle();
+    let sets = page.ask(ExtensionList {}).sets;
+    assert_eq!(sets[0].extensions, ids);
 }

@@ -8,7 +8,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionCheckUpdates, ExtensionUpdates};
@@ -35,7 +36,7 @@ use crate::ui::list_page::{island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::Step;
-use crate::ui::{Ui, i18n};
+use crate::ui::{Ui, i18n, profiles};
 
 enum Opened {
     Details(Entity<Details>),
@@ -47,9 +48,12 @@ pub struct ExtensionsScreen {
     store: Entity<ExtensionsStore>,
     search: Entity<InputState>,
     rows: Vec<ExtensionId>,
+    /// How many profiles have each extension.
+    uses: HashMap<ExtensionId, usize>,
     /// The row the keyboard is at.
     cursor: usize,
     list: FocusHandle,
+    scroll: UniformListScrollHandle,
     opened: Option<Opened>,
     add: Entity<Add>,
     _subscriptions: Vec<Subscription>,
@@ -59,17 +63,21 @@ impl ExtensionsScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).extensions.clone();
         let settings = Ui::global(cx).settings.clone();
-        let profiles = Ui::global(cx).profiles.clone();
+        let of_profiles = Ui::global(cx).profiles.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("proxies.search", cx)));
         let close = closer(cx);
         let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| {
+                this.uses = uses(cx);
                 this.close_after_one_that_is_gone(cx);
                 this.choose_rows(cx);
             }),
-            cx.observe(&profiles, |_, _, cx| cx.notify()),
+            cx.subscribe(&of_profiles, |this, _, _: &profiles::Changed, cx| {
+                this.uses = uses(cx);
+                cx.notify();
+            }),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.choose_rows(cx);
@@ -100,8 +108,10 @@ impl ExtensionsScreen {
             store,
             search,
             rows: Vec::new(),
+            uses: uses(cx),
             cursor: 0,
             list: cx.focus_handle().tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
             opened: None,
             add,
             _subscriptions: subscriptions,
@@ -201,6 +211,7 @@ impl ExtensionsScreen {
                     return;
                 };
                 self.cursor = row;
+                self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             }
         }
         cx.stop_propagation();
@@ -246,21 +257,12 @@ impl ExtensionsScreen {
         &self,
         ix: usize,
         card: &ExtensionCard,
-        keyboard: bool,
-        // In how many profiles it is, if there is room to tell.
-        used: Option<(Pixels, SharedString)>,
+        state: RowState,
+        // How wide it is to tell in how many profiles it is, if there is room for that.
+        used: Option<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (id, this) = (card.id, cx.entity());
-        let open = match &self.opened {
-            Some(Opened::Details(details)) => details.read(cx).id == id,
-            _ => false,
-        };
-        let state = RowState {
-            open,
-            under_cursor: keyboard && self.cursor == ix,
-            ..RowState::default()
-        };
         let show = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.cursor = ix;
@@ -284,7 +286,7 @@ impl ExtensionsScreen {
         .when_some(logo, |row, logo| {
             row.mark(LogoPicture::new(logo, metrics::ICON_SMALL))
         })
-        .when_some(used, |row, (width, used)| row.told(width, used))
+        .when_some(used, |row, width| row.told(width, self.used(id, cx)))
         .end(
             Icon::Plus,
             i18n::text("extensions.give_short", cx),
@@ -330,33 +332,51 @@ impl ExtensionsScreen {
         .into_any_element()
     }
 
+    fn used(&self, id: ExtensionId, cx: &App) -> SharedString {
+        words::used(self.uses.get(&id).copied().unwrap_or(0), cx)
+    }
+
+    /// `room`: there is room to tell how many profiles have an extension.
+    fn rows(
+        &self,
+        room: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let used = self.rows.iter().map(|id| self.used(*id, cx));
+        let used = room.then(|| widest(used, window));
+        uniform_list(
+            "extensions",
+            self.rows.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                let open = this.open_extension(cx);
+                let keyboard = this.list.is_focused(window) && window.last_input_was_keyboard();
+                let store = this.store.read(cx);
+                let ids = range.filter_map(|ix| Some((ix, *this.rows.get(ix)?)));
+                let cards = ids.filter_map(|(ix, id)| Some((ix, store.card(id)?.clone())));
+                let cards: Vec<(usize, ExtensionCard)> = cards.collect();
+                cards
+                    .into_iter()
+                    .map(|(ix, card)| {
+                        let state = RowState {
+                            open: open == Some(card.id),
+                            under_cursor: keyboard && this.cursor == ix,
+                            ..RowState::default()
+                        };
+                        this.row(ix, &card, state, used, cx)
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full()
+    }
+
     fn list(&self, room: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let keyboard = self.list.is_focused(window) && window.last_input_was_keyboard();
-        let store = self.store.read(cx);
-        let cards = self.rows.iter().filter_map(|id| store.card(*id).cloned());
-        let cards: Vec<ExtensionCard> = cards.collect();
-        let content = if cards.is_empty() {
+        let content = if self.rows.is_empty() {
             self.nothing(cx)
         } else {
-            let uses = room.then(|| {
-                let uses = uses(cx);
-                let used = |id| words::used(uses.get(id).copied().unwrap_or(0), cx);
-                let words: HashMap<_, _> = self.rows.iter().map(|id| (*id, used(id))).collect();
-                (widest(words.values().cloned(), window), words)
-            });
-            let used = |id| {
-                let (width, words) = uses.as_ref()?;
-                Some((*width, words.get(&id)?.clone()))
-            };
-            let rows = cards.iter().enumerate();
-            let rows: Vec<_> = rows
-                .map(|(ix, card)| self.row(ix, card, keyboard, used(card.id), cx))
-                .collect();
-            let rows = div()
-                .id("extensions")
-                .size_full()
-                .overflow_y_scroll()
-                .children(rows);
+            let rows = self.rows(room, window, cx);
             island(cx).child(rows).into_any_element()
         };
         div()
@@ -443,5 +463,43 @@ impl Render for ExtensionsScreen {
             .children(has_extensions.then(|| self.finder(cx)))
             .child(self.list(room, window, cx))
             .children(opened)
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::ui::testing::Page;
+
+    #[gpui_kit::test]
+    fn the_row_of_the_keyboard_stays_on_the_screen(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.go_to(Section::Extensions);
+        let shell = page.shell();
+        let screen = page.window.update(|_, cx| {
+            let store = Ui::global(cx).extensions.clone();
+            store.update(cx, |store, cx| {
+                store.pretend(cx);
+                let copies = (0..40).flat_map(|_| store.cards().to_vec());
+                let copy = |card| ExtensionCard {
+                    id: ExtensionId::new(),
+                    ..card
+                };
+                store.learn(copies.map(copy).collect(), cx);
+            });
+            shell.read(cx).extensions().clone()
+        });
+        page.window.run_until_parked();
+        let above = |page: &mut Page, key| {
+            page.key(key);
+            page.window.run_until_parked();
+            let scroll = page.window.update(|_, cx| screen.read(cx).scroll.clone());
+            -scroll.0.borrow().base_handle.offset().y
+        };
+        assert_eq!(above(&mut page, "down"), px(0.));
+        assert!(above(&mut page, "end") > metrics::ROW * 100.);
+        assert_eq!(above(&mut page, "home"), px(0.));
     }
 }

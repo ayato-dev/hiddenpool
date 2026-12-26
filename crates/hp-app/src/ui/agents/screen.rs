@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Door, JournalEntry, PortProblem};
@@ -59,6 +60,7 @@ pub struct AgentsScreen {
     /// The row the keyboard is at.
     cursor: usize,
     list: FocusHandle,
+    scroll: UniformListScrollHandle,
     opened: Option<Opened>,
     _subscriptions: [Subscription; 3],
 }
@@ -94,16 +96,17 @@ impl AgentsScreen {
                         this.journal.update(cx, Journal::refresh);
                     }
                     this.close_after_one_that_is_gone(cx);
-                    cx.notify();
+                    this.keep_cursor(cx);
                 }),
                 cx.observe(&profiles, |_, _, cx| cx.notify()),
-                cx.observe(&journal, |_, _, cx| cx.notify()),
+                cx.observe(&journal, |this, _, cx| this.keep_cursor(cx)),
             ],
             store,
             journal,
             view: View::Agents,
             cursor: 0,
             list: cx.focus_handle().tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
             opened: None,
         }
     }
@@ -161,6 +164,7 @@ impl AgentsScreen {
             View::Agents
         };
         (self.opened, self.cursor) = (None, 0);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         if is_shown {
             self.journal.update(cx, Journal::refresh);
         }
@@ -222,6 +226,12 @@ impl AgentsScreen {
         }
     }
 
+    /// Not below the last row, whatever has gone from the list.
+    fn keep_cursor(&mut self, cx: &mut Context<Self>) {
+        self.cursor = self.cursor.min(self.count(cx).saturating_sub(1));
+        cx.notify();
+    }
+
     fn open_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.cursor = ix;
         match self.view {
@@ -255,6 +265,7 @@ impl AgentsScreen {
                     return;
                 };
                 self.cursor = row;
+                self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             }
         }
         cx.stop_propagation();
@@ -451,51 +462,74 @@ impl AgentsScreen {
             })
     }
 
-    fn list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let keyboard = self.list.is_focused(window) && window.last_input_was_keyboard();
-        let state = |ix| RowState {
-            under_cursor: keyboard && self.cursor == ix,
-            ..RowState::default()
-        };
-        let rows: Vec<AnyElement> = match self.view {
+    /// The way to the entries before those that are here. It stands in the list as a row.
+    fn older(&self, cx: &App) -> AnyElement {
+        let journal = self.journal.clone();
+        let label = i18n::text("agents.older", cx);
+        let press = move |_: &mut Window, cx: &mut App| journal.update(cx, Journal::read_older);
+        let button = Action::new("journal-more", label, ActionLook::Quiet, press);
+        div()
+            .flex()
+            .h(metrics::ROW)
+            .items_center()
+            .px(px(8.))
+            .child(button.wide())
+            .into_any_element()
+    }
+
+    fn rows(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let journal = self.journal.read(cx);
+        let (told, has_more): (Vec<SharedString>, bool) = match self.view {
             View::Agents => {
-                let agents = self.store.read(cx).list().agents.clone();
-                let modes = agents.iter().map(|agent| words::mode(&agent.rights, cx));
-                let width = widest(modes, window);
-                let agents = agents.iter().enumerate();
-                agents
-                    .map(|(ix, agent)| self.agent_row(ix, agent, width, state(ix), cx))
-                    .collect()
+                let agents = self.store.read(cx).list().agents.iter();
+                let modes = agents.map(|agent| words::mode(&agent.rights, cx));
+                (modes.collect(), false)
             }
             View::Journal => {
-                let entries = self.journal.read(cx).entries.clone();
-                let moments = entries.iter().map(|entry| format::moment(entry.at, cx));
-                let width = widest(moments, window);
-                let entries = entries.iter().enumerate();
-                entries
-                    .map(|(ix, entry)| self.entry_row(ix, entry, width, state(ix), cx))
-                    .collect()
+                let entries = journal.entries.iter();
+                let moments = entries.map(|entry| format::moment(entry.at, cx));
+                (moments.collect(), journal.has_more)
             }
         };
-        let more = (self.view == View::Journal && self.journal.read(cx).has_more).then(|| {
-            let journal = self.journal.clone();
-            let action = Action::new(
-                "journal-more",
-                i18n::text("agents.older", cx),
-                ActionLook::Quiet,
-                move |_, cx| journal.update(cx, Journal::read_older),
-            );
-            div().flex().p(px(8.)).child(action.wide())
-        });
-        let content = if rows.is_empty() {
+        let count = told.len();
+        let width = widest(told, window);
+        uniform_list(
+            "agents",
+            count + usize::from(has_more),
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                let keyboard = this.list.is_focused(window) && window.last_input_was_keyboard();
+                range
+                    .filter_map(|ix| {
+                        let state = RowState {
+                            under_cursor: keyboard && this.cursor == ix,
+                            ..RowState::default()
+                        };
+                        if ix == count {
+                            return Some(this.older(cx));
+                        }
+                        Some(match this.view {
+                            View::Agents => {
+                                let agent = this.store.read(cx).list().agents.get(ix)?.clone();
+                                this.agent_row(ix, &agent, width, state, cx)
+                            }
+                            View::Journal => {
+                                let entry = this.journal.read(cx).entries.get(ix)?.clone();
+                                this.entry_row(ix, &entry, width, state, cx)
+                            }
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full()
+    }
+
+    fn list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = if self.count(cx) == 0 {
             self.nothing(cx)
         } else {
-            let rows = div()
-                .id("agents")
-                .size_full()
-                .overflow_y_scroll()
-                .children(rows)
-                .children(more);
+            let rows = self.rows(window, cx);
             island(cx).child(rows).into_any_element()
         };
         div()
@@ -562,5 +596,59 @@ impl Render for AgentsScreen {
             .children(self.problem(cx))
             .child(self.list(window, cx))
             .children(opened)
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+    use crate::ui::testing::Page;
+
+    #[gpui_kit::test]
+    fn the_row_of_the_keyboard_stays_on_the_screen(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.go_to(Section::Agents);
+        let shell = page.shell();
+        let store = page.window.update(|_, cx| Ui::global(cx).agents.clone());
+        let screen = page.window.update(|_, cx| {
+            store.update(cx, |store, cx| {
+                store.pretend(false, cx);
+                let agent = store.list().agents[0].clone();
+                for _ in 0..40 {
+                    let id = AgentId::new();
+                    store.learn(
+                        AgentCard {
+                            id,
+                            ..agent.clone()
+                        },
+                        cx,
+                    );
+                }
+            });
+            shell.read(cx).agents().clone()
+        });
+        let place = |page: &mut Page| {
+            page.window.run_until_parked();
+            page.window.update(|_, cx| {
+                let screen = screen.read(cx);
+                let scroll = screen.scroll.0.borrow();
+                (screen.cursor, -scroll.base_handle.offset().y)
+            })
+        };
+        assert_eq!(place(&mut page), (0, px(0.)));
+        page.key("end");
+        let (cursor, above) = place(&mut page);
+        assert!(
+            cursor == 41 && above > metrics::ROW * 20.,
+            "{cursor}, {above}"
+        );
+        // They are shown out, and the keyboard has a row all the same.
+        page.window
+            .update(|_, cx| store.update(cx, |store, cx| store.pretend(false, cx)));
+        assert_eq!(place(&mut page).0, 1);
     }
 }

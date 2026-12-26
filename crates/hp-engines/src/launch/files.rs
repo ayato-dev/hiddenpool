@@ -45,23 +45,28 @@ fn set(document: &mut Map<String, Value>, path: &str, value: Value) {
 
 /// Takes the lines about these preferences out of `prefs.js` of Firefox.
 pub fn drop_prefs(path: &Path, names: &[&str]) -> io::Result<()> {
-    let text = match fs::read_to_string(path) {
+    let text = match fs::read(path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    let about = |line: &str| {
-        let name = line.strip_prefix("user_pref(\"")?.split('"').next()?;
+    let about = |line: &[u8]| {
+        let name = line
+            .strip_prefix(b"user_pref(\"")?
+            .split(|byte| *byte == b'"');
+        let name = std::str::from_utf8(name.into_iter().next()?).ok()?;
         names.contains(&name).then_some(())
     };
-    let kept: String = text
-        .split_inclusive('\n')
+    let kept: Vec<u8> = text
+        .split_inclusive(|byte| *byte == b'\n')
         .filter(|line| about(line).is_none())
+        .flatten()
+        .copied()
         .collect();
     if kept == text {
         return Ok(());
     }
-    replace(path, kept.as_bytes())
+    replace(path, &kept)
 }
 
 #[cfg(test)]
@@ -114,12 +119,13 @@ mod tests {
         let path = dir.path().join("prefs.js");
         drop_prefs(&path, &["a.b"]).unwrap();
         assert!(!path.exists());
-        let text = "// Mozilla\r\nuser_pref(\"a.b\", 1);\r\nuser_pref(\"a.b.c\", \"a.b\");\r\n";
+        // Not all of it has to be UTF-8.
+        let text = b"// \xcc\r\nuser_pref(\"a.b\", 1);\r\nuser_pref(\"a.b.c\", \"a.b\");\r\n";
         fs::write(&path, text).unwrap();
         drop_prefs(&path, &["a.b"]).unwrap();
         assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "// Mozilla\r\nuser_pref(\"a.b.c\", \"a.b\");\r\n"
+            fs::read(&path).unwrap(),
+            b"// \xcc\r\nuser_pref(\"a.b.c\", \"a.b\");\r\n"
         );
     }
 }

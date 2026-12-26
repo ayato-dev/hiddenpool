@@ -134,7 +134,7 @@ fn without_folder(mut entries: Vec<Entry>) -> Vec<Entry> {
 /// Writes the files below the empty folder `into`.
 pub fn write_all(entries: &[Entry], into: &Path) -> std::io::Result<()> {
     for entry in entries {
-        let path: PathBuf = into.join(entry.path.replace('/', "\\"));
+        let path = into.join(entry.path.split('/').collect::<PathBuf>());
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
@@ -212,5 +212,18 @@ mod tests {
         let entries = read_folder(folder.path()).unwrap();
         let paths: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
         assert_eq!(paths, ["js/a.js", "manifest.json"]);
+    }
+
+    #[test]
+    fn a_file_in_a_folder_is_written_into_a_folder() {
+        let into = tempfile::tempdir().unwrap();
+        let path = "_locales/ru/messages.json".to_owned();
+        let content = b"{}".to_vec();
+        write_all(&[Entry { path, content }], into.path()).unwrap();
+        let locales = into.path().join("_locales");
+        assert_eq!(
+            std::fs::read(locales.join("ru").join("messages.json")).unwrap(),
+            b"{}"
+        );
     }
 }

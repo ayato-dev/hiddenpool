@@ -103,7 +103,6 @@ impl Asks {
         match told {
             // One word is for one call: the same call beside this one may have had it.
             Answer::Yes if self.take(pending.ask.id) => Told::Yes,
-            Answer::Yes => Told::NotYet,
             Answer::No => {
                 self.take(pending.ask.id);
                 Told::No
@@ -112,7 +111,7 @@ impl Asks {
                 changed();
                 Told::TooLate
             }
-            Answer::None => Told::NotYet,
+            Answer::Yes | Answer::None => Told::NotYet,
         }
     }
 

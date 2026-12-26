@@ -267,25 +267,24 @@ impl Way {
                 link = Link::find(&known).await;
                 self.pipe = Some(known.pipe_name);
             }
-            let (link, told) = match link {
-                Some(found) => found,
-                None => {
-                    let way = self.shared.routes.full_way(self.route_id).await?;
-                    let program = self.shared.program(way.program()).await?;
-                    let started = Link::start(&self.shared.home, self.route_id, way, program).await;
-                    let (new, told, record) = started.map_err(|error| {
-                        tracing::error!(%error, route = %self.route_id, "no network process");
-                        LaunchProblem::NoNetwork
-                    })?;
-                    self.pipe = Some(record.pipe_name.clone());
-                    state.change(|state| {
-                        state
-                            .workers
-                            .retain(|worker| worker.route_id != record.route_id);
-                        state.workers.push(record);
-                    });
-                    (new, told)
-                }
+            let (link, told) = if let Some(found) = link {
+                found
+            } else {
+                let way = self.shared.routes.full_way(self.route_id).await?;
+                let program = self.shared.program(way.program()).await?;
+                let started = Link::start(&self.shared.home, self.route_id, way, program).await;
+                let (new, told, record) = started.map_err(|error| {
+                    tracing::error!(%error, route = %self.route_id, "no network process");
+                    LaunchProblem::NoNetwork
+                })?;
+                self.pipe = Some(record.pipe_name.clone());
+                state.change(|state| {
+                    state
+                        .workers
+                        .retain(|worker| worker.route_id != record.route_id);
+                    state.workers.push(record);
+                });
+                (new, told)
             };
             // One that has begun before a crash only tells once more where it listens.
             let started = match link.begin().await {
@@ -681,6 +680,6 @@ mod tests {
         if let Some(ask) = way.asks.recv().await {
             way.answer(ask).await;
         }
-        assert!(network.ports().is_empty());
+        assert_eq!(network.ports(), [] as [u16; 0]);
     }
 }

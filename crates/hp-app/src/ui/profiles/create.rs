@@ -76,8 +76,8 @@ struct BuildPage {
     _done: Subscription,
 }
 
-/// The first of the profiles that were created.
-pub struct Created(pub ProfileCard);
+/// These profiles were created.
+pub struct Created(pub Vec<ProfileCard>);
 
 pub struct Create {
     close: Callback,
@@ -321,18 +321,17 @@ impl Create {
                 match answer {
                     Ok(created) => {
                         this.forget(window, cx);
+                        let cards = created.profiles;
+                        this.store
+                            .update(cx, |store, cx| store.learn(cards.clone(), cx));
                         if is_kept && !password.is_empty() {
-                            let profile_ids = created.profiles.iter().map(|card| card.id);
-                            let profile_ids = profile_ids.collect();
                             let request = ProfileSeal {
-                                profile_ids,
+                                profile_ids: cards.iter().map(|card| card.id).collect(),
                                 password,
                             };
                             super::send(request, cx, |_, _, _| {});
                         }
-                        if let Some(card) = created.profiles.into_iter().next() {
-                            cx.emit(Created(card));
-                        }
+                        cx.emit(Created(cards));
                     }
                     Err(error) => {
                         this.problem = Some((Field::Name, window::explain(&error, cx)));

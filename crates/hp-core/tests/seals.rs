@@ -401,6 +401,12 @@ async fn a_profile_whose_proxy_is_gone_does_not_open() {
     assert_eq!(shop.failure().await, LaunchProblem::NoRoute);
     let note = json!({ "profile_id": shop.card.id, "patch": { "note": "x" } });
     ask(&shop.core, "profile_update", note).await;
+    // It would need another proxy without the password too.
+    shop.ask("profile_unseal", json!({ "password": PASSWORD }))
+        .await;
+    assert_eq!(shop.failure().await, LaunchProblem::NoRoute);
+    assert!(shop.card().await.seal.is_some() && !shop.folder().exists());
+    assert_eq!(shop.archives(), ["1.hpa"]);
 }
 
 /// Making a key of the password takes a while, and the person may open the profile meanwhile.

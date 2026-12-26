@@ -73,20 +73,20 @@ fn missing_file_means_defaults_without_backup() {
 
 #[test]
 fn hand_edited_values_out_of_range_are_corrected() {
-    let (_dir, p) = write_toml("[limits]\nparallel_checks = 500\nparallel_downloads = -3\n");
+    let (_dir, p) = write_toml("[limits]\nparallel_checks = 500\nparallel_launches = -3\n");
     let load = load_file_settings(&p, &SystemClock);
     assert_eq!(load.settings.limits.parallel_checks, 64);
-    assert_eq!(load.settings.limits.parallel_downloads, 1);
-    assert_eq!(load.corrections[0].key, "limits.parallel_checks");
+    assert_eq!(load.settings.limits.parallel_launches, 1);
+    assert_eq!(load.corrections[1].key, "limits.parallel_checks");
     assert_eq!(load.corrections.len(), 2);
     assert!(load.damaged_backup.is_none());
 }
 
 #[test]
 fn unknown_keys_are_ignored_and_not_saved() {
-    // The second one is of an older version.
+    // The second and the last one are of an older version.
     let (_dir, p) = write_toml(
-        "[future]\nx = 1\n[profile_crypto]\nkdf_t = 4\n[limits]\nparallel_launches = 9\n",
+        "[future]\nx = 1\n[profile_crypto]\nkdf_t = 4\n[limits]\nparallel_launches = 9\nparallel_downloads = 2\n",
     );
     let load = load_file_settings(&p, &SystemClock);
     assert!(load.damaged_backup.is_none());

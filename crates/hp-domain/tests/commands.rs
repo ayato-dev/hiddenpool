@@ -9,7 +9,7 @@ use hp_domain::command::{
     Caller, Command, CommandKind, CommandName, OperationOutcome, OperationRef, Reply, Request,
 };
 use hp_domain::event::{CoreEvent, OperationEvent, OperationProgress, ProgressDetail, StepKind};
-use hp_domain::{AgentId, OperationId, UserMessage};
+use hp_domain::{AgentId, OperationId};
 use serde_json::json;
 
 #[test]
@@ -167,17 +167,6 @@ fn replies_and_events_survive_json() {
     let back: CoreEvent = serde_json::from_value(serde_json::to_value(&event).unwrap()).unwrap();
     assert_eq!(back, event);
 
-    let note = CoreEvent::Notification {
-        level: hp_domain::event::Level::Warn,
-        message: UserMessage {
-            key: "k".into(),
-            args: std::collections::BTreeMap::default(),
-        },
-    };
-    assert_eq!(
-        serde_json::from_value::<CoreEvent>(serde_json::to_value(&note).unwrap()).unwrap(),
-        note
-    );
     assert_eq!(
         serde_json::from_value::<OperationOutcome>(json!("Cancelled")).unwrap(),
         OperationOutcome::Cancelled

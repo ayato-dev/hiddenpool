@@ -13,7 +13,7 @@ use hp_domain::command::settings::GeneralSettingsView;
 use hp_domain::command::system::{StorageUsageOutput, SystemReportOutput};
 use hp_domain::command::{BusFuture, Command, CommandBus, Envelope, OperationOutcome, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
-use hp_domain::event::{CoreEvent, Level};
+use hp_domain::event::CoreEvent;
 use hp_domain::id::OperationId;
 use hp_domain::settings::{FileSettings, Language, Settings, Theme};
 use hp_platform::paths::{AppMode, DataRoots};
@@ -384,21 +384,4 @@ fn the_place_of_the_window_is_saved_once_it_rests(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(widths, [1200]);
     assert_eq!(view.revision, 2, "every step of the way was saved");
-}
-
-#[gpui_kit::test]
-fn an_error_of_the_core_becomes_a_toast(cx: &mut TestAppContext) {
-    let mut stage = Stage::new(cx);
-    let error = CommandError::new(ErrorCode::DiskFull, []);
-    let told = CoreEvent::Notification {
-        level: Level::Error,
-        message: error.message,
-    };
-    stage.core.events.send(told).unwrap();
-    stage.wait(Duration::from_millis(120));
-    stage.settle();
-    let toasts = stage
-        .window
-        .update(|window, cx| window.notifications(cx).len());
-    assert_eq!(toasts, 1);
 }

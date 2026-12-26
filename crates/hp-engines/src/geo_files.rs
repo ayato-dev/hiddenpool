@@ -1,12 +1,12 @@
 //! The base that tells where an address is: DB-IP Lite, two files a month (03 §8.5).
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Write as _};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use flate2::read::GzDecoder;
+use flate2::bufread::GzDecoder;
 use hp_domain::clock::format_utc_date;
 use hp_domain::engine::InstallProblem;
 use hp_domain::geo::GeoBaseState;
@@ -249,16 +249,25 @@ fn newest(folder: &Path) -> Option<GeoPaths> {
 }
 
 fn unpack(packed: &Path, to: &Path) -> Result<(), Failure> {
-    let mut from = GzDecoder::new(BufReader::new(File::open(packed)?));
     let mut to = BufWriter::new(File::create(to)?);
-    let copied = std::io::copy(&mut std::io::Read::take(&mut from, LARGEST), &mut to);
-    if copied.map_err(|_| Failure::WrongFile)? == LARGEST {
-        return Err(Failure::WrongFile);
-    }
+    unpack_into(BufReader::new(File::open(packed)?), &mut to)?;
     to.flush()?;
     to.into_inner()
         .map_err(std::io::IntoInnerError::into_error)?
         .sync_all()?;
+    Ok(())
+}
+
+fn unpack_into(packed: impl BufRead, to: &mut impl Write) -> Result<(), Failure> {
+    let mut from = GzDecoder::new(packed).take(LARGEST);
+    let copied = std::io::copy(&mut from, to).map_err(|error| match error.kind() {
+        // It is no archive, or not a whole one. Everything else is about the disk.
+        ErrorKind::InvalidInput | ErrorKind::UnexpectedEof => Failure::WrongFile,
+        _ => error.into(),
+    })?;
+    if copied == LARGEST {
+        return Err(Failure::WrongFile);
+    }
     Ok(())
 }
 
@@ -295,6 +304,33 @@ mod tests {
         // 2026-12-22 and 2027-01-31.
         assert_eq!(months(1_797_897_600_000), ["2026-12", "2026-11"]);
         assert_eq!(months(1_797_897_600_000 + 40 * day), ["2027-01", "2026-12"]);
+    }
+
+    #[test]
+    fn a_full_disk_is_not_a_wrong_file() {
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut packed = Vec::new();
+        let mut packer = flate2::read::GzEncoder::new(&b"places"[..], flate2::Compression::fast());
+        packer.read_to_end(&mut packed).unwrap();
+        let problem = |packed: &[u8], to: &mut dyn Write| {
+            let mut to = to;
+            let failure = unpack_into(packed, &mut to).err()?;
+            failure.problem()
+        };
+        assert_eq!(problem(&packed, &mut Vec::new()), None);
+        assert_eq!(problem(&packed, &mut Full), Some(InstallProblem::Disk));
+        for wrong in [&packed[..packed.len() - 9], b"<html>not here</html>"] {
+            let problem = problem(wrong, &mut Vec::new());
+            assert_eq!(problem, Some(InstallProblem::WrongFile));
+        }
     }
 
     #[test]

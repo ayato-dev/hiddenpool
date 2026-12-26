@@ -78,6 +78,13 @@ pub enum Work {
     Purge,
 }
 
+impl Work {
+    /// What is in the bin can only be brought back or deleted for good.
+    fn is_for_bin(&self) -> bool {
+        matches!(self, Self::Restore | Self::Purge | Self::CopyId)
+    }
+}
+
 /// What is open over the page.
 enum Opened {
     Details(Entity<Details>),
@@ -216,6 +223,11 @@ impl ProfilesScreen {
         self.open_tab(Tab::Group(id), cx);
     }
 
+    #[cfg(all(test, feature = "test-support"))]
+    pub fn open_bin(&mut self, cx: &mut Context<Self>) {
+        self.open_tab(Tab::Bin, cx);
+    }
+
     /// The fingerprint of the first profile that passes for such a device.
     #[cfg(feature = "test-support")]
     pub fn pretend_fingerprint(
@@ -260,6 +272,11 @@ impl ProfilesScreen {
 
     fn ids(&self) -> Vec<ProfileId> {
         self.rows.ids().collect()
+    }
+
+    /// The chosen profiles, or the one under the cursor.
+    fn targets(&self) -> Vec<ProfileId> {
+        self.selection.targets(&self.ids())
     }
 
     /// Finds the rows to show, away from the window; the old ones stay until then.
@@ -471,10 +488,12 @@ impl ProfilesScreen {
             Work::Password(work) => password::run(work, ids, window, cx),
             Work::Cookies(work) => cookies::run(work, first, window, cx),
             Work::Export => transfer::ask_to_export(ids, window, cx),
-            Work::Trash => self.trash(ids, window, cx),
+            Work::Trash => self.trash(ids, cx),
             Work::Restore => {
-                self.selection.clear();
-                send(ProfileRestore { profile_ids: ids }, cx, |_, _, _| {});
+                let this = cx.weak_entity();
+                send(ProfileRestore { profile_ids: ids }, cx, move |_, _, cx| {
+                    let _ = this.update(cx, Self::choose_none);
+                });
             }
             Work::Purge => purge::ask(ids, window, cx),
         }
@@ -515,21 +534,19 @@ impl ProfilesScreen {
         });
     }
 
-    fn trash(&mut self, ids: Vec<ProfileId>, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .open_profile(cx)
-            .is_some_and(|open| ids.contains(&open))
-        {
-            self.close_card(window, cx);
-        }
-        self.selection.clear();
+    /// The window about one of them closes when the profile is gone from the list.
+    #[allow(clippy::unused_self, reason = "the way back is kept by this page")]
+    fn trash(&mut self, ids: Vec<ProfileId>, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let request = ProfileTrash {
             profile_ids: ids.clone(),
         };
         send(request, cx, move |changed, window, cx| {
             let undo = Undo::restore(ids);
-            let _ = this.update(cx, |this, _| this.undo = undo.clone());
+            let _ = this.update(cx, |this, cx| {
+                this.undo = undo.clone();
+                this.choose_none(cx);
+            });
             let text = i18n::text_counted("profiles.trashed", changed.count, cx);
             let undo = Some(undo.button(cx));
             toast::show(ToastKind::Info, text, undo, window, cx);
@@ -588,8 +605,7 @@ impl ProfilesScreen {
                 return;
             }
             "escape" => {
-                self.selection.clear();
-                cx.notify();
+                self.choose_none(cx);
                 cx.stop_propagation();
                 return;
             }
@@ -606,45 +622,44 @@ impl ProfilesScreen {
         cx.stop_propagation();
     }
 
+    fn choose_none(&mut self, cx: &mut Context<Self>) {
+        self.selection.clear();
+        cx.notify();
+    }
+
     /// Runs `work` on the chosen profiles, or on the one under the cursor.
     fn run_on_targets(&mut self, work: Work, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selection.targets(&self.ids());
-        self.run(work, ids, window, cx);
+        if self.tab != Tab::Bin || work.is_for_bin() {
+            self.run(work, self.targets(), window, cx);
+        }
     }
 
     /// Opens the profiles, or closes them if all of them are open.
     fn open_or_close_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selection.targets(&self.ids());
-        if self.tab == Tab::Bin {
-            return;
-        }
         let lists = self.lists(cx);
         let is_open = |id: &ProfileId| lists.session(*id).is_some_and(SessionState::is_active);
-        let press = if ids.iter().all(is_open) {
+        let press = if self.targets().iter().all(is_open) {
             Press::Close
         } else {
             Press::Open
         };
-        self.run(Work::Press(press), ids, window, cx);
+        self.run_on_targets(Work::Press(press), window, cx);
     }
 
     fn pin_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selection.targets(&self.ids());
         let lists = self.lists(cx);
-        let all_pinned = ids
-            .iter()
-            .filter_map(|id| lists.profile(*id))
-            .all(|card| card.pinned);
-        self.run(Work::Pin(!all_pinned), ids, window, cx);
+        let targets = self.targets();
+        let mut cards = targets.iter().filter_map(|id| lists.profile(*id));
+        let all_pinned = cards.all(|card| card.pinned);
+        self.run_on_targets(Work::Pin(!all_pinned), window, cx);
     }
 
     fn copy_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selection.targets(&self.ids());
-        if let [id] = ids[..]
+        if let [id] = self.targets()[..]
             && let Some(card) = self.lists(cx).profile(id)
         {
             let engine = card.engine.clone();
-            self.run(Work::Copy(engine), ids, window, cx);
+            self.run_on_targets(Work::Copy(engine), window, cx);
         }
     }
 }

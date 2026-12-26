@@ -23,7 +23,7 @@ use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
 
 use super::broken::Broken;
-use super::screen::Work;
+use super::screen::{ProfilesScreen, Work};
 use super::{Changed, ProfilesStore, gate, labels, opening};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
@@ -239,6 +239,48 @@ fn a_window_goes_with_its_profile(cx: &mut TestAppContext) {
     // Nothing lies over the page any more.
     page.click("new-profile");
     assert!(page.is_open());
+}
+
+#[gpui_kit::test]
+fn nothing_but_the_bin_is_for_what_is_in_it(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press(DELETE);
+    let screen = page.screen();
+    page.window
+        .update(|_, cx| screen.update(cx, ProfilesScreen::open_bin));
+    page.settle();
+    for keys in ["f2", "secondary-p", "secondary-d", "secondary-enter"] {
+        page.press("home");
+        page.press(keys);
+        assert!(!page.has_dialog(), "{keys}");
+        // No window lies over the page.
+        page.click("empty-bin");
+        assert!(page.has_dialog(), "{keys}");
+        page.press("escape");
+    }
+    assert_eq!(page.lists().bin.len(), 1);
+}
+
+#[gpui_kit::test]
+fn what_is_chosen_stays_chosen_after_a_refusal(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 3);
+    page.press("home");
+    page.press("secondary-enter");
+    page.click("browser-yes");
+    page.click("gate-direct");
+    // One of the two waits for its browser, so neither goes to the bin.
+    page.press("space");
+    page.press("down");
+    page.press("space");
+    page.press(DELETE);
+    assert_eq!(page.names().len(), 3);
+    page.press("secondary-p");
+    let lists = page.lists();
+    let pinned = lists.profiles.iter().filter(|card| card.pinned);
+    assert_eq!(pinned.count(), 2);
 }
 
 /// The traffic of an open profile changes every second, and nothing is searched or read for that.

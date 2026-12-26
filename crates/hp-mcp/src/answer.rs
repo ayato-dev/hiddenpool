@@ -4,7 +4,7 @@ use hp_domain::command::CommandName;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::Value;
 
-use crate::Refusal;
+use crate::{Refusal, is_about_a_page};
 
 /// What a page says comes between these.
 const PAGE: &str = "page_content";
@@ -58,7 +58,7 @@ pub fn done(name: CommandName, value: &Value) -> CallToolResult {
             let page = format!("{}\n{}", text(&value["url"]), text(&value["text"]));
             ContentBlock::text(format!("{}{more}", of_page(&page)))
         }
-        name if speaks_of_a_page(name) => ContentBlock::text(of_page(&value.to_string())),
+        name if is_about_a_page(name) => ContentBlock::text(of_page(&value.to_string())),
         _ => ContentBlock::text(value.to_string()),
     };
     CallToolResult::success(vec![content])
@@ -67,17 +67,12 @@ pub fn done(name: CommandName, value: &Value) -> CallToolResult {
 pub fn refused(name: CommandName, refusal: &Refusal) -> CallToolResult {
     let Refusal { code, message } = refusal;
     // It may repeat what a page has written, such as the name of a button.
-    let message = if speaks_of_a_page(name) {
+    let message = if is_about_a_page(name) {
         of_page(message)
     } else {
         message.clone()
     };
     CallToolResult::error(vec![ContentBlock::text(format!("{code}: {message}"))])
-}
-
-fn speaks_of_a_page(name: CommandName) -> bool {
-    let parts = ["page_", "tab_", "dialog_"];
-    parts.iter().any(|part| name.as_str().starts_with(part))
 }
 
 /// A page cannot end this by itself.

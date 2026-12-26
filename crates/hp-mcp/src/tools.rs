@@ -7,6 +7,8 @@ use hp_domain::command::CommandName;
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
+use crate::is_about_a_page;
+
 /// What an agent with these rights is shown. Whatever it may not do does not take its attention.
 pub fn list(rights: &Rights) -> Vec<Tool> {
     let all = all().iter();
@@ -38,13 +40,10 @@ fn tool(name: CommandName) -> Tool {
     let mut schema = plain(schema);
     // A misspelled field is better refused than overlooked.
     schema.insert("additionalProperties".to_owned(), Value::Bool(false));
-    let is_open = ["page_", "tab_"]
-        .iter()
-        .any(|part| name.as_str().starts_with(part));
     let hints = ToolAnnotations::default()
         .read_only(name.meta().read_only)
         .destructive(name.meta().dangerous || name.is_final())
-        .open_world(is_open);
+        .open_world(is_about_a_page(name));
     Tool::new(name.as_str(), words, Arc::new(schema)).with_annotations(hints)
 }
 
@@ -118,6 +117,21 @@ mod tests {
         assert!(!work.contains(&"settings_general_set".to_owned()));
         assert_eq!(work, names(&Rights::all(Rule::Allow)));
         assert_eq!(names(&Rights::all(Rule::Deny)), [] as [String; 0]);
+    }
+
+    #[test]
+    fn whatever_reaches_a_page_reaches_the_world() {
+        for tool in list(&Rights::default()) {
+            let parts = ["page_", "tab_", "dialog_"];
+            let is_about_a_page = parts.iter().any(|part| tool.name.starts_with(part));
+            let hints = tool.annotations.unwrap();
+            assert_eq!(
+                hints.open_world_hint,
+                Some(is_about_a_page),
+                "{}",
+                tool.name
+            );
+        }
     }
 
     /// Models of some makers refuse a tool whose parameters are not a plain object.

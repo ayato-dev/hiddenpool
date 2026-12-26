@@ -125,6 +125,8 @@ impl ProfilesScreen {
         let create = cx.new(|cx| Create::new(close, window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| this.choose_rows(cx)),
+            // The rows tell more of a profile at work than whether it is open.
+            cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe_in(&store, window, |_, _, asked: &Asked, window, cx| {
                 gate::ask(asked.0.clone(), window, cx);
             }),
@@ -489,8 +491,11 @@ impl ProfilesScreen {
         let this = cx.weak_entity();
         send(request, cx, move |copy, window, cx| {
             let _ = this.update(cx, |this, cx| {
-                this.awaited = Some(copy.id);
-                this.show_details(copy.id, Door::Name, window, cx);
+                let id = copy.id;
+                this.store
+                    .update(cx, |store, cx| store.learn(vec![copy], cx));
+                this.awaited = Some(id);
+                this.show_details(id, Door::Name, window, cx);
             });
         });
     }

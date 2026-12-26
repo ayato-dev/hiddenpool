@@ -1,6 +1,7 @@
 //! Profiles, groups, stages, tags and presets as the core has them. Lives as long as the program.
 
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::sync::Arc;
 
 use gpui_kit::{App, Context, EventEmitter};
@@ -13,14 +14,59 @@ use hp_domain::profile::{EngineId, Group, ProfileCard, Stage};
 use hp_domain::session::{Cut, Hold, NetworkState, Session, SessionState};
 use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
-use crate::ui::core_link::{CoreLink, Turns};
+use super::exchange::{Reading, Reads};
+use crate::ui::core_link::CoreLink;
 use crate::ui::sounds::{self, Sound};
+
+/// Profiles, with what is asked of them for every row and every frame.
+#[derive(Debug, Default)]
+pub struct Cards {
+    all: Vec<ProfileCard>,
+    places: HashMap<ProfileId, usize>,
+    /// How many each group has, and how many have none.
+    in_groups: HashMap<Option<GroupId>, usize>,
+}
+
+impl From<Vec<ProfileCard>> for Cards {
+    fn from(all: Vec<ProfileCard>) -> Self {
+        let places = all.iter().enumerate();
+        let places = places.map(|(ix, card)| (card.id, ix)).collect();
+        let mut in_groups = HashMap::new();
+        for card in &all {
+            *in_groups.entry(card.group_id).or_default() += 1;
+        }
+        Self {
+            all,
+            places,
+            in_groups,
+        }
+    }
+}
+
+impl Deref for Cards {
+    type Target = [ProfileCard];
+
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
+impl Cards {
+    pub fn card(&self, id: ProfileId) -> Option<&ProfileCard> {
+        self.all.get(*self.places.get(&id)?)
+    }
+
+    /// `None` is for those without a group.
+    pub fn count_in(&self, group: Option<GroupId>) -> usize {
+        self.in_groups.get(&group).copied().unwrap_or(0)
+    }
+}
 
 /// Shared with the search, which runs away from the window.
 #[derive(Debug, Clone, Default)]
 pub struct Lists {
-    pub profiles: Arc<Vec<ProfileCard>>,
-    pub bin: Arc<Vec<ProfileCard>>,
+    pub profiles: Arc<Cards>,
+    pub bin: Arc<Cards>,
     pub groups: Arc<Vec<Group>>,
     pub stages: Arc<Vec<Stage>>,
     pub tags: Vec<TagUse>,
@@ -73,30 +119,39 @@ impl Lists {
         active.count()
     }
 
+    /// The way an open profile goes online, which until it closes may be another than its own.
+    pub fn way_of(&self, id: ProfileId) -> Option<RouteId> {
+        let other = self.other_ways.get(&id).copied();
+        other.or_else(|| Some(self.profile(id)?.route_id))
+    }
+
     /// Outside the bin.
     pub fn profile(&self, id: ProfileId) -> Option<&ProfileCard> {
-        self.profiles.iter().find(|card| card.id == id)
+        self.profiles.card(id)
     }
-}
 
-/// Whether [`ProfilesStore::lists`] can be shown.
-pub enum Reading {
-    First,
-    Done,
-    Failed(CommandError),
+    fn doing(&self) -> Doing {
+        Doing {
+            sessions: Arc::clone(&self.sessions),
+            networks: Arc::clone(&self.networks),
+            holds: Arc::clone(&self.holds),
+            cuts: Arc::clone(&self.cuts),
+            other_ways: Arc::clone(&self.other_ways),
+        }
+    }
 }
 
 pub struct ProfilesStore {
     core: CoreLink,
     lists: Lists,
-    reading: Reading,
-    turns: Turns,
+    reads: Reads,
 }
 
-/// The lists have changed.
+/// The lists have changed, or a profile has opened or closed. Whoever shows more than that of a
+/// profile at work, such as its traffic, observes the store.
 pub struct Changed;
 
-/// These profiles did not open: the person has to say something about their place first.
+/// These profiles did not open: the person has to say something first.
 pub struct Asked(pub Vec<ProfileId>);
 
 impl EventEmitter<Changed> for ProfilesStore {}
@@ -107,8 +162,7 @@ impl ProfilesStore {
         let mut store = Self {
             core,
             lists: Lists::default(),
-            reading: Reading::First,
-            turns: Turns::default(),
+            reads: Reads::default(),
         };
         store.refresh(cx);
         store
@@ -119,51 +173,71 @@ impl ProfilesStore {
     }
 
     pub fn reading(&self) -> &Reading {
-        &self.reading
+        self.reads.reading()
     }
 
-    /// Takes these cards in at once, before the next reading.
+    /// Takes in cards the core has just answered with, before the next reading: a window about
+    /// a new profile opens at once.
     pub fn learn(&mut self, cards: Vec<ProfileCard>, cx: &mut Context<Self>) {
         let mut profiles = self.lists.profiles.to_vec();
         for card in cards {
-            if let Some(known) = profiles.iter_mut().find(|known| known.id == card.id) {
-                *known = card;
+            match self.lists.profiles.places.get(&card.id) {
+                Some(&ix) => profiles[ix] = card,
+                None => profiles.push(card),
             }
         }
-        self.lists.profiles = Arc::new(profiles);
+        self.lists.profiles = Arc::new(profiles.into());
+        self.reads.learn();
         cx.emit(Changed);
         cx.notify();
     }
 
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.turns.begin() {
+        if !self.reads.begin() {
             return;
         }
         let core = self.core.clone();
         cx.spawn(async move |this, cx| {
-            let lists = read(&core).await;
+            let answer = read(&core).await;
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
-                match lists {
-                    Ok(lists) => {
-                        this.hear(&lists.sessions, cx);
-                        this.lists = lists;
-                        this.reading = Reading::Done;
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "cannot read the profiles");
-                        this.reading = Reading::Failed(error);
-                    }
+                if let Some((lists, doing)) = this.reads.take(answer, "profiles") {
+                    this.take(Some(lists), doing, cx);
                 }
                 cx.emit(Changed);
                 cx.notify();
-                if this.turns.end() {
+                if this.reads.end() {
                     this.refresh(cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// Both reads end here, so whichever comes first asks about the profiles that did not open.
+    /// `lists`: everything else, when it was read as well.
+    fn take(&mut self, lists: Option<Lists>, doing: Doing, cx: &mut Context<Self>) {
+        self.hear(&doing.sessions, cx);
+        let asked = self.newly_asked(&doing.sessions);
+        if !asked.is_empty() {
+            cx.emit(Asked(asked));
+        }
+        if let Some(lists) = lists {
+            self.lists = lists;
+        }
+        let Doing {
+            sessions,
+            networks,
+            holds,
+            cuts,
+            other_ways,
+        } = doing;
+        self.lists.sessions = sessions;
+        self.lists.networks = networks;
+        self.lists.holds = holds;
+        self.lists.cuts = cuts;
+        self.lists.other_ways = other_ways;
     }
 }
 
@@ -250,7 +324,7 @@ impl ProfilesStore {
         };
         let sessions = profiles.iter().skip(3).map(|card| card.id).zip([at_work]);
         self.lists.sessions = Arc::new(sessions.collect());
-        self.lists.profiles = Arc::new(profiles);
+        self.lists.profiles = Arc::new(profiles.into());
         cx.emit(Changed);
         cx.notify();
     }
@@ -345,36 +419,26 @@ impl ProfilesStore {
     /// Reads only what the profiles are doing: that changes much more often than the rest.
     pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
         let answer = self.core.call(SessionList {});
-        cx.spawn(async move |this, cx| {
-            let Doing {
-                sessions,
-                networks,
-                holds,
-                cuts,
-                other_ways,
-            } = match answer.await {
-                Ok(sessions) => by_profile(sessions),
-                Err(error) => {
-                    tracing::error!(%error, "cannot read which profiles are open");
-                    return;
-                }
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.hear(&sessions, cx);
-                let asked = this.newly_asked(&sessions);
-                this.lists.sessions = sessions;
-                this.lists.networks = networks;
-                this.lists.holds = holds;
-                this.lists.cuts = cuts;
-                this.lists.other_ways = other_ways;
-                if !asked.is_empty() {
-                    cx.emit(Asked(asked));
-                }
-                cx.emit(Changed);
-                cx.notify();
-            });
+        cx.spawn(async move |this, cx| match answer.await {
+            Ok(sessions) => {
+                let _ = this.update(cx, |this, cx| this.take_sessions(sessions, cx));
+            }
+            Err(error) => tracing::error!(%error, "cannot read which profiles are open"),
         })
         .detach();
+    }
+
+    pub(super) fn take_sessions(&mut self, sessions: Vec<Session>, cx: &mut Context<Self>) {
+        let (doing, before) = (by_profile(sessions), self.lists.doing());
+        if doing == before {
+            return;
+        }
+        // The traffic of an open profile changes every second, and no list with it.
+        if doing.sessions != before.sessions {
+            cx.emit(Changed);
+        }
+        self.take(None, doing, cx);
+        cx.notify();
     }
 
     fn newly_asked(&self, new: &HashMap<ProfileId, SessionState>) -> Vec<ProfileId> {
@@ -406,6 +470,7 @@ impl ProfilesStore {
 type ByProfile<T> = Arc<HashMap<ProfileId, T>>;
 
 /// What profiles that are not simply closed are doing.
+#[derive(PartialEq)]
 struct Doing {
     sessions: ByProfile<SessionState>,
     networks: ByProfile<NetworkState>,
@@ -437,7 +502,7 @@ fn by_profile(all: Vec<Session>) -> Doing {
     }
 }
 
-async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
+async fn read(core: &CoreLink) -> Result<(Lists, Doing), CommandError> {
     let list = |in_trash| {
         core.call(ProfileList {
             query: None,
@@ -450,27 +515,18 @@ async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
     let stages = core.call(StageList {});
     let tags = core.call(TagList {});
     let presets = core.call(PresetList {});
-    let sessions = core.call(SessionList {});
-    let Doing {
-        sessions,
-        networks,
-        holds,
-        cuts,
-        other_ways,
-    } = by_profile(sessions.await?);
-    Ok(Lists {
-        profiles: Arc::new(profiles.await?.items),
-        bin: Arc::new(bin.await?.items),
+    let lists = Lists {
+        profiles: Arc::new(profiles.await?.items.into()),
+        bin: Arc::new(bin.await?.items.into()),
         groups: Arc::new(groups.await?),
         stages: Arc::new(stages.await?),
         tags: tags.await?,
         presets: Arc::new(presets.await?),
-        sessions,
-        networks,
-        holds,
-        cuts,
-        other_ways,
-    })
+        ..Lists::default()
+    };
+    // Last: this is also read by itself, and the older answer must not come after the newer.
+    let sessions = core.call(SessionList {}).await?;
+    Ok((lists, by_profile(sessions)))
 }
 
 /// A proxy in Berlin and a fingerprint of New York.

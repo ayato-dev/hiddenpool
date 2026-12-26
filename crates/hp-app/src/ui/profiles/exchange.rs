@@ -1,0 +1,185 @@
+//! What the pages with a list of the core have in common: how the list is read, what stands in
+//! its place until then, and how the things in it are changed.
+
+use std::rc::Rc;
+
+use gpui_kit::{AnyElement, App, Context, IntoElement as _, Styled as _, Task, div};
+use hp_domain::command::{Command, Request};
+use hp_domain::error::CommandError;
+use hp_ui::Icon;
+use hp_ui::components::empty_state::EmptyState;
+use tokio::sync::Mutex;
+
+use crate::ui::core_link::Turns;
+use crate::ui::{Ui, i18n, window};
+
+/// Whether a list can be shown.
+#[derive(Default)]
+pub enum Reading {
+    #[default]
+    First,
+    Done,
+    Failed(CommandError),
+}
+
+impl Reading {
+    /// What stands in the place of the rows while there is no answer. `failed` is the key of what
+    /// to say when none has come, and `again` asks once more.
+    pub fn instead(
+        &self,
+        failed: &str,
+        again: impl Fn(&mut App) + 'static,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        match self {
+            // The answer takes a moment; a flash of words would only distract.
+            Self::First => Some(div().flex_1().into_any_element()),
+            Self::Failed(error) => {
+                let label = i18n::text("profiles.try_again", cx);
+                let nothing = EmptyState::new(i18n::text(failed, cx), window::explain(error, cx));
+                let nothing = nothing.action(Icon::Undo, label, move |_, cx| again(cx));
+                Some(nothing.into_any_element())
+            }
+            Self::Done => None,
+        }
+    }
+}
+
+/// The reads of a list, one after another.
+#[derive(Default)]
+pub struct Reads {
+    reading: Reading,
+    turns: Turns,
+    /// Something was learned after the present read had begun.
+    has_learned: bool,
+}
+
+impl Reads {
+    pub fn reading(&self) -> &Reading {
+        &self.reading
+    }
+
+    /// Whether to read now.
+    pub fn begin(&mut self) -> bool {
+        let is_turn = self.turns.begin();
+        if is_turn {
+            self.has_learned = false;
+        }
+        is_turn
+    }
+
+    /// Call when an answer of the core goes into the list by itself. A read that is under way may
+    /// be older, so it does not count.
+    pub fn learn(&mut self) {
+        self.has_learned = true;
+    }
+
+    /// The list to show from now on, if this answer has one. `what` names it in the log.
+    pub fn take<T>(&mut self, answer: Result<T, CommandError>, what: &str) -> Option<T> {
+        match answer {
+            Ok(_) if self.has_learned => None,
+            Ok(list) => {
+                self.reading = Reading::Done;
+                Some(list)
+            }
+            Err(error) => {
+                tracing::error!(%error, what, "cannot read a list");
+                self.reading = Reading::Failed(error);
+                None
+            }
+        }
+    }
+
+    /// Call after a read. Whether to read once more.
+    pub fn end(&mut self) -> bool {
+        let is_wanted = self.turns.end();
+        std::mem::take(&mut self.has_learned) || is_wanted
+    }
+}
+
+/// Changes of the things in a store that are sent as a whole. Each is made to what the one before
+/// has left: two that began with the same would undo one another.
+#[derive(Default)]
+pub struct Edits(Rc<Mutex<()>>);
+
+impl Edits {
+    /// `request` gets the store as it is when the turn comes; `None`: there is nothing to change.
+    /// `learn` puts the answer into the store before the next change.
+    pub fn make<S, R>(
+        &self,
+        request: impl FnOnce(&S) -> Option<R> + 'static,
+        learn: impl FnOnce(&mut S, R::Output, &mut Context<S>) + 'static,
+        cx: &Context<S>,
+    ) -> Task<Result<(), CommandError>>
+    where
+        S: 'static,
+        R: Request + Into<Command>,
+    {
+        let turns = Rc::clone(&self.0);
+        cx.spawn(async move |this, cx| {
+            let _turn = turns.lock().await;
+            let asked = this.update(cx, |this, cx| {
+                let request = request(this)?;
+                Some(Ui::global(cx).core.call(request))
+            });
+            // Whoever would hear of it may be gone by now.
+            let Ok(Some(answer)) = asked else {
+                return Ok(());
+            };
+            let answer = answer.await?;
+            let _ = this.update(cx, |this, cx| learn(this, answer, cx));
+            Ok(())
+        })
+    }
+}
+
+/// Tells of a refusal that has no place of its own on the screen.
+pub fn tell(answer: Task<Result<(), CommandError>>, cx: &App) {
+    cx.spawn(async move |cx| {
+        if let Err(error) = answer.await {
+            cx.update(|cx| refuse(&error, cx));
+        }
+    })
+    .detach();
+}
+
+pub fn refuse(error: &CommandError, cx: &mut App) {
+    let text = window::explain(error, cx);
+    window::tell_error(&text, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use hp_domain::error::ErrorCode;
+
+    use super::*;
+
+    #[test]
+    fn a_read_older_than_what_was_learned_does_not_count() {
+        let mut reads = Reads::default();
+        assert!(reads.begin());
+        reads.learn();
+        assert_eq!(reads.take(Ok(1), ""), None);
+        assert!(reads.end(), "it is read once more");
+        assert!(reads.begin());
+        assert_eq!(reads.take(Ok(2), ""), Some(2));
+        assert!(!reads.end());
+        // What was learned between two reads is in the next one.
+        reads.learn();
+        assert!(reads.begin());
+        assert_eq!(reads.take(Ok(3), ""), Some(3));
+    }
+
+    #[test]
+    fn a_failed_read_is_told_until_the_next_answer() {
+        let mut reads = Reads::default();
+        assert!(matches!(reads.reading(), Reading::First));
+        assert!(reads.begin());
+        let failed = CommandError::new(ErrorCode::Timeout, []);
+        assert_eq!(reads.take::<()>(Err(failed), ""), None);
+        assert!(matches!(reads.reading(), Reading::Failed(_)));
+        assert!(!reads.end() && reads.begin());
+        reads.take(Ok(()), "");
+        assert!(matches!(reads.reading(), Reading::Done));
+    }
+}

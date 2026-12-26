@@ -12,7 +12,7 @@ use hp_domain::settings::ListOrder;
 use hp_domain::text::natural_key;
 use hp_domain::{Clock as _, ExtensionId, GroupId, ProfileId, RouteId, StageId, SystemClock};
 
-use super::store::Lists;
+use super::store::{Cards, Lists};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -37,7 +37,7 @@ impl Tab {
 /// Places in a list of profiles that does not change under them.
 #[derive(Debug, Clone, Default)]
 pub struct Rows {
-    cards: Arc<Vec<ProfileCard>>,
+    cards: Arc<Cards>,
     order: Vec<usize>,
     /// Those the profiles are in.
     groups: Vec<GroupId>,

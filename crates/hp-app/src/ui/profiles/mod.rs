@@ -6,6 +6,7 @@ mod create;
 mod details;
 mod device;
 pub mod entries;
+pub mod exchange;
 mod fingerprint;
 pub mod gate;
 mod labels;
@@ -47,7 +48,7 @@ pub use purge::ask as ask_to_purge;
 pub use screen::ProfilesScreen;
 #[cfg(all(test, feature = "test-support"))]
 pub use store::Lists;
-pub use store::ProfilesStore;
+pub use store::{Changed, ProfilesStore};
 pub use undo::Undo;
 
 /// The choice of a picture, with one chosen.

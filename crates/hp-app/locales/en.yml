@@ -1758,6 +1758,7 @@ agents:
   journal: "Activity log"
   back: "Back to agents"
   journal_empty: "The log is empty"
+  journal_failed: "Could not load the log"
   older: "Show earlier"
   clear: "Clear log"
   clear_title: "Clear the log?"

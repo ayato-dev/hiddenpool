@@ -86,6 +86,8 @@ impl Details {
             cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.fill(window, cx);
             }),
+            // Its traffic, and who works with it.
+            cx.observe(&store, |_, _, cx| cx.notify()),
             cx.on_release(Self::save_the_rest),
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
                 this.on_input(Field::Name, event, window, cx);

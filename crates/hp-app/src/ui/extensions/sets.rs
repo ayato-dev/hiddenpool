@@ -83,6 +83,7 @@ impl Sets {
                         this.name
                             .update(cx, |name, cx| name.set_value("", window, cx));
                         choice::for_set(&set, window, cx);
+                        this.store.update(cx, |store, cx| store.learn_set(set, cx));
                     }
                     Err(error) => this.problem = Some(window::explain(&error, cx)),
                 }

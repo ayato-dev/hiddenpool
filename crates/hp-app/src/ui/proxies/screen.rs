@@ -33,7 +33,7 @@ use hp_ui::{Flag, Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 
 use super::add::{Add, Added};
 use super::details::Details;
-use super::store::{Changed, ProxiesStore, Reading};
+use super::store::{Changed, ProxiesStore};
 use super::subscriptions::Subscriptions;
 use super::{entries, words};
 use crate::ui::actions::{
@@ -46,7 +46,7 @@ use crate::ui::list_page::{chosen_bar, island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::{Selection, Step};
-use crate::ui::{Ui, i18n, profiles, window};
+use crate::ui::{Ui, i18n, profiles};
 
 /// Whom the license of the base wants to be named wherever a place is shown.
 const PLACES_BY: (&str, &str) = ("IP Geolocation by DB-IP", "https://db-ip.com");
@@ -325,16 +325,13 @@ impl ProxiesScreen {
         let this = cx.weak_entity();
         send(request, cx, move |card, window, cx| {
             let _ = this.update(cx, |this, cx| {
+                let id = card.id;
+                this.store.update(cx, |store, cx| store.learn(card, cx));
                 this.selection.clear();
-                this.awaited = Some(card.id);
-                this.show_details(card.id, window, cx);
-                send(
-                    RouteCheck {
-                        route_ids: vec![card.id],
-                    },
-                    cx,
-                    |_, _, _| {},
-                );
+                this.awaited = Some(id);
+                this.show_details(id, window, cx);
+                let route_ids = vec![id];
+                send(RouteCheck { route_ids }, cx, |_, _, _| {});
             });
         });
     }
@@ -702,24 +699,11 @@ impl ProxiesScreen {
 
     /// Instead of a list without rows.
     fn nothing(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity();
-        match self.store.read(cx).reading() {
-            // The answer takes a moment; a flash of words would only distract.
-            Reading::First => return div().flex_1().into_any_element(),
-            Reading::Failed(error) => {
-                let store = self.store.clone();
-                let title = i18n::text("proxies.failed", cx);
-                return EmptyState::new(title, window::explain(error, cx))
-                    .action(
-                        Icon::Undo,
-                        i18n::text("profiles.try_again", cx),
-                        move |_, cx| {
-                            store.update(cx, ProxiesStore::refresh);
-                        },
-                    )
-                    .into_any_element();
-            }
-            Reading::Done => {}
+        let (this, store) = (cx.entity(), self.store.clone());
+        let again = move |cx: &mut App| store.update(cx, ProxiesStore::refresh);
+        let reading = self.store.read(cx).reading();
+        if let Some(instead) = reading.instead("proxies.failed", again, cx) {
+            return instead;
         }
         if !self.store.read(cx).cards().is_empty() {
             return EmptyState::new(i18n::text("profiles.not_found", cx), "")

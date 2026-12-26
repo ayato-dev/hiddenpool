@@ -23,10 +23,10 @@ use crate::ui::actions::{
 use crate::ui::list_page::{chosen_bar, island};
 use crate::ui::profiles::opening::{self, Press};
 use crate::ui::profiles::rows::Tab;
-use crate::ui::profiles::store::{ProfilesStore, Reading};
+use crate::ui::profiles::store::ProfilesStore;
 use crate::ui::profiles::view::{self, Column, Columns};
 use crate::ui::profiles::{self, entries};
-use crate::ui::{format, i18n, proxies, window};
+use crate::ui::{format, i18n, proxies};
 
 /// The list and what stands in its place.
 impl ProfilesScreen {
@@ -259,26 +259,11 @@ impl ProfilesScreen {
 
     /// Instead of a list without rows.
     fn nothing(&self, cx: &mut Context<Self>) -> AnyElement {
-        let this = cx.entity();
-        match self.store.read(cx).reading() {
-            // The answer takes a moment; a flash of words would only distract.
-            Reading::First => return div().flex_1().into_any_element(),
-            Reading::Failed(error) => {
-                let store = self.store.clone();
-                return EmptyState::new(
-                    i18n::text("profiles.failed", cx),
-                    window::explain(error, cx),
-                )
-                .action(
-                    Icon::Undo,
-                    i18n::text("profiles.try_again", cx),
-                    move |_, cx| {
-                        store.update(cx, ProfilesStore::refresh);
-                    },
-                )
-                .into_any_element();
-            }
-            Reading::Done => {}
+        let (this, store) = (cx.entity(), self.store.clone());
+        let again = move |cx: &mut App| store.update(cx, ProfilesStore::refresh);
+        let reading = self.store.read(cx).reading();
+        if let Some(instead) = reading.instead("profiles.failed", again, cx) {
+            return instead;
         }
         if !self.query.is_empty() {
             return EmptyState::new(i18n::text("profiles.not_found", cx), "")

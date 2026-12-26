@@ -300,7 +300,6 @@ errors:
   PAGE_PROBLEM: "The action could not be performed on the page."
   VALIDATION_ERROR: "Invalid value."
   BUSY: "HiddenPool is busy. Try again."
-  QUEUE_FULL: "Too many operations at once. Try again later."
   CANCELLED: "Canceled."
   TIMEOUT: "The operation timed out. Try again."
   STORAGE_ERROR: "Data could not be read or saved."

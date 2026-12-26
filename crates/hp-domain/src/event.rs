@@ -4,15 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::command::OperationOutcome;
-use crate::error::UserMessage;
 use crate::id::OperationId;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub enum Level {
-    Info,
-    Warn,
-    Error,
-}
 
 /// The step an operation is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -54,10 +46,6 @@ pub enum OperationEvent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum CoreEvent {
     Operation(OperationEvent),
-    Notification {
-        level: Level,
-        message: UserMessage,
-    },
     SettingsChanged {
         revision: u64,
     },

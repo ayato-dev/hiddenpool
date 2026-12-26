@@ -68,7 +68,6 @@ fn every_error_of_the_core_has_words() {
     for code in [
         ErrorCode::ValidationError,
         ErrorCode::Busy,
-        ErrorCode::QueueFull,
         ErrorCode::Cancelled,
         ErrorCode::Timeout,
         ErrorCode::StorageError,

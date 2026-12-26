@@ -11,8 +11,8 @@ fn defaults_match_spec() {
     assert_eq!(s.trash_retention_days, Some(30));
     let f = FileSettings::default();
     assert_eq!(
-        (f.limits.parallel_launches, f.limits.launch_pause_seconds),
-        (4, 0)
+        (f.limits.parallel_launches, f.limits.parallel_checks),
+        (4, 16)
     );
     assert_eq!(f.app.close_to_tray, None);
 }
@@ -21,11 +21,11 @@ fn defaults_match_spec() {
 fn out_of_range_limits_are_clamped_and_reported() {
     let mut f = FileSettings::default();
     f.limits.parallel_launches = 99;
-    f.limits.launch_pause_seconds = 600;
+    f.limits.parallel_checks = 0;
     let (f, fixes) = f.clamped();
     assert_eq!(
-        (f.limits.parallel_launches, f.limits.launch_pause_seconds),
-        (16, 60)
+        (f.limits.parallel_launches, f.limits.parallel_checks),
+        (16, 1)
     );
     assert_eq!(fixes.len(), 2);
     assert_eq!(fixes[0].key, "limits.parallel_launches");

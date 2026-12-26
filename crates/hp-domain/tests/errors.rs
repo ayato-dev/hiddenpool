@@ -25,9 +25,8 @@ fn busy_is_retryable() {
 }
 
 #[test]
-fn timeout_and_queue_full_are_retryable_but_storage_error_is_not() {
+fn timeout_is_retryable_but_storage_error_is_not() {
     assert!(CommandError::new(ErrorCode::Timeout, []).retryable);
-    assert!(CommandError::new(ErrorCode::QueueFull, []).retryable);
     assert!(!CommandError::new(ErrorCode::StorageError, []).retryable);
 }
 

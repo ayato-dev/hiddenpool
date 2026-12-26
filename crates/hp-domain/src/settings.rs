@@ -294,23 +294,14 @@ pub struct Limits {
     #[serde(deserialize_with = "lenient_u32")]
     pub parallel_launches: u32,
     #[serde(deserialize_with = "lenient_u32")]
-    pub parallel_route_starts: u32,
-    #[serde(deserialize_with = "lenient_u32")]
     pub parallel_checks: u32,
-    #[serde(deserialize_with = "lenient_u32")]
-    pub parallel_downloads: u32,
-    #[serde(deserialize_with = "lenient_u32")]
-    pub launch_pause_seconds: u32,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
             parallel_launches: 4,
-            parallel_route_starts: 8,
             parallel_checks: 16,
-            parallel_downloads: 2,
-            launch_pause_seconds: 0,
         }
     }
 }
@@ -476,27 +467,9 @@ impl FileSettings {
             &mut fixes,
         );
         clamp_field(
-            "limits.parallel_route_starts",
-            &mut limits.parallel_route_starts,
-            1..=32,
-            &mut fixes,
-        );
-        clamp_field(
             "limits.parallel_checks",
             &mut limits.parallel_checks,
             1..=64,
-            &mut fixes,
-        );
-        clamp_field(
-            "limits.parallel_downloads",
-            &mut limits.parallel_downloads,
-            1..=4,
-            &mut fixes,
-        );
-        clamp_field(
-            "limits.launch_pause_seconds",
-            &mut limits.launch_pause_seconds,
-            0..=60,
             &mut fixes,
         );
         (self, fixes)

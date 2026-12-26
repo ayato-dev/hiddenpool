@@ -14,7 +14,6 @@ use crate::id::ErrorId;
 pub enum ErrorCode {
     ValidationError,
     Busy,
-    QueueFull,
     Cancelled,
     Timeout,
     StorageError,
@@ -60,7 +59,6 @@ impl ErrorCode {
         match self {
             Self::ValidationError => "VALIDATION_ERROR",
             Self::Busy => "BUSY",
-            Self::QueueFull => "QUEUE_FULL",
             Self::Cancelled => "CANCELLED",
             Self::Timeout => "TIMEOUT",
             Self::StorageError => "STORAGE_ERROR",
@@ -94,7 +92,7 @@ impl ErrorCode {
     /// Whether repeating the same call later can succeed.
     #[must_use]
     pub fn is_retryable(self) -> bool {
-        matches!(self, Self::Busy | Self::Timeout | Self::QueueFull)
+        matches!(self, Self::Busy | Self::Timeout)
     }
 }
 

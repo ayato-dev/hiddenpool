@@ -12,7 +12,7 @@ use hp_domain::command::{
     Caller, Command, CommandBus, Envelope, OperationOutcome, OperationRef, Reply, Request,
 };
 use hp_domain::error::{CommandError, ErrorCode};
-use hp_domain::event::{CoreEvent, Level, OperationEvent};
+use hp_domain::event::{CoreEvent, OperationEvent};
 use hp_domain::id::RequestId;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -26,7 +26,7 @@ use super::profiles::ProfilesStore;
 use super::proxies::ProxiesStore;
 use super::settings_store::SettingsStore;
 use super::updates::UpdatesStore;
-use super::{Ui, i18n, window};
+use super::{Ui, window};
 
 /// The core answers simple commands at once; silence for this long means it is stuck.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -267,12 +267,10 @@ struct News {
     extensions_changed: bool,
     agents_changed: bool,
     update_changed: bool,
-    /// Text keys of errors to tell about.
-    errors: Vec<String>,
 }
 
 impl News {
-    fn add(&mut self, event: CoreEvent) {
+    fn add(&mut self, event: &CoreEvent) {
         match event {
             CoreEvent::SettingsChanged { .. } => self.settings_changed = true,
             CoreEvent::ProfilesChanged { .. } => self.profiles_changed = true,
@@ -282,12 +280,8 @@ impl News {
             CoreEvent::ExtensionsChanged => self.extensions_changed = true,
             CoreEvent::AgentsChanged => self.agents_changed = true,
             CoreEvent::UpdateChanged => self.update_changed = true,
-            CoreEvent::Notification {
-                level: Level::Error,
-                message,
-            } => self.errors.push(message.key),
             // Whoever has begun an operation follows it (`CoreLink::operate`).
-            CoreEvent::Notification { .. } | CoreEvent::Operation(_) => {}
+            CoreEvent::Operation(_) => {}
         }
     }
 
@@ -311,7 +305,7 @@ pub fn watch(cx: &mut App) {
     link.runtime.spawn(collect(link.bus.subscribe(), batches));
     cx.spawn(async move |cx| {
         while let Some(news) = ready.recv().await {
-            cx.update(|cx| tell(news, cx));
+            cx.update(|cx| tell(&news, cx));
         }
     })
     .detach();
@@ -321,14 +315,14 @@ async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::Unbo
     loop {
         let mut news = News::default();
         match events.recv().await {
-            Ok(event) => news.add(event),
+            Ok(event) => news.add(&event),
             Err(RecvError::Lagged(_)) => news.assume_everything_changed(),
             Err(RecvError::Closed) => return,
         }
         tokio::time::sleep(BATCH).await;
         loop {
             match events.try_recv() {
-                Ok(event) => news.add(event),
+                Ok(event) => news.add(&event),
                 Err(TryRecvError::Lagged(_)) => news.assume_everything_changed(),
                 // A closed channel is noticed by the next wait.
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
@@ -340,7 +334,7 @@ async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::Unbo
     }
 }
 
-fn tell(news: News, cx: &mut App) {
+fn tell(news: &News, cx: &mut App) {
     if news.settings_changed {
         let settings = Ui::global(cx).settings.clone();
         settings.update(cx, SettingsStore::refresh);
@@ -374,10 +368,6 @@ fn tell(news: News, cx: &mut App) {
         let updates = Ui::global(cx).updates.clone();
         updates.update(cx, UpdatesStore::refresh);
     }
-    for key in news.errors {
-        let text = i18n::text(&key, cx);
-        window::tell_error(&text, cx);
-    }
 }
 
 #[cfg(test)]
@@ -385,7 +375,6 @@ mod tests {
     use hp_domain::command::BusFuture;
     use hp_domain::command::extensions::ExtensionCheckUpdates;
     use hp_domain::command::system::SystemReport;
-    use hp_domain::error::UserMessage;
     use hp_domain::id::OperationId;
 
     use super::*;
@@ -483,15 +472,7 @@ mod tests {
     async fn lost_events_count_as_changes_of_everything() {
         let (events, received) = broadcast::channel(2);
         for _ in 0..10 {
-            events
-                .send(CoreEvent::Notification {
-                    level: Level::Info,
-                    message: UserMessage {
-                        key: "x".to_owned(),
-                        args: std::collections::BTreeMap::new(),
-                    },
-                })
-                .unwrap();
+            events.send(CoreEvent::EnginesChanged).unwrap();
         }
         let (batches, mut ready) = mpsc::unbounded_channel();
         tokio::spawn(collect(received, batches));

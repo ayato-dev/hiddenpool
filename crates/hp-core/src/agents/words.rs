@@ -48,7 +48,7 @@ fn hint(code: ErrorCode) -> &'static str {
         | ErrorCode::ProfileWithOtherAgent
         | ErrorCode::TabNotFound
         | ErrorCode::Timeout => "",
-        ErrorCode::Busy | ErrorCode::QueueFull => "Try again a little later.",
+        ErrorCode::Busy => "Try again a little later.",
         ErrorCode::Cancelled => "Do not go on: ask the person.",
         ErrorCode::StorageError | ErrorCode::DiskFull => {
             "The data cannot be written: tell the person."

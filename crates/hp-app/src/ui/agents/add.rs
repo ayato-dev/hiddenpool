@@ -11,7 +11,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::connect::{self, Joined};
+use super::connect::{self, Joined, Joining};
 use super::programs;
 use crate::connect::Program;
 use crate::ui::{Ui, card, i18n};
@@ -21,6 +21,8 @@ pub struct Add {
     joined: Joined,
     /// Those on this computer come first.
     programs: Vec<(Program, bool)>,
+    /// An agent is being let in; a second press must not let in another.
+    is_busy: bool,
 }
 
 /// For the tests and for screen readers: the button that does it all, and the one for those who
@@ -49,10 +51,30 @@ impl Add {
             close,
             joined,
             programs,
+            is_busy: false,
         }
     }
 
-    fn row(&self, program: Program, is_here: bool, cx: &App) -> AnyElement {
+    fn join(&mut self, join: impl FnOnce(&mut App) -> Joining, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
+        self.is_busy = true;
+        let joining = join(cx);
+        cx.spawn(async move |this, cx| {
+            let joined = joining.await;
+            // The window may be closed by now, and the agent is in all the same.
+            let _ = this.update(cx, |this, cx| {
+                this.is_busy = false;
+                if let Some(id) = joined {
+                    (this.joined)(id, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn row(program: Program, is_here: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let (join_id, copy_id) = ids(program);
         let is_known = connect::known(program, cx).is_some();
@@ -63,7 +85,15 @@ impl Add {
             (_, false, _) => "agents.not_here",
         };
         let by_hand = i18n::text("agents.by_hand", cx);
-        let copy = move |_: &mut Window, cx: &mut App| connect::by_hand(program, cx);
+        let this = cx.entity();
+        let copy = {
+            let this = this.clone();
+            move |_: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    this.join(|cx| connect::by_hand(program, cx), cx);
+                });
+            }
+        };
         // As wide in every row, whatever is written on it.
         let main = |button: Action| div().flex().w(px(180.)).child(button.small().wide());
         let buttons = if is_here {
@@ -77,9 +107,10 @@ impl Add {
             } else {
                 ActionLook::Main
             };
-            let joined = Rc::clone(&self.joined);
             let join = Action::new(join_id, i18n::text(label, cx), look, move |_, cx| {
-                connect::join(program, Rc::clone(&joined), cx);
+                this.update(cx, |this, cx| {
+                    this.join(|cx| connect::join(program, cx), cx);
+                });
             });
             div()
                 .child(
@@ -131,7 +162,7 @@ impl Render for Add {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let programs = self.programs.iter();
         let rows: Vec<AnyElement> = programs
-            .map(|(program, is_here)| self.row(*program, *is_here, cx))
+            .map(|(program, is_here)| Self::row(*program, *is_here, cx))
             .collect();
         let title = card::title(i18n::text("agents.add_title", cx));
         div()

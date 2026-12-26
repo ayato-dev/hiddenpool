@@ -1,7 +1,8 @@
 //! The page of agents as a person uses it, with an agent that really comes in.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
-use gpui_kit::TestAppContext;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{Modifiers, TestAppContext};
 use hp_domain::agent::{Area, Door, Rights, Rule};
 use hp_domain::command::agents::{AgentCreate, AgentJournal, AgentList, NewKey};
 use hp_domain::command::settings::SettingsGeneralSet;
@@ -129,6 +130,55 @@ fn one_press_connects_a_program_and_another_takes_it_away(cx: &mut TestAppContex
     page.click("join-cursor");
     assert!(page.has_dialog());
     assert_eq!(settings(), theirs);
+}
+
+/// Both presses come before the core has answered.
+#[gpui_kit::test]
+fn a_second_press_does_not_let_in_a_second_agent(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    let folder = page.home().join(".cursor");
+    std::fs::create_dir_all(&folder).unwrap();
+    let press_twice = |page: &mut Page, button: &'static str| {
+        page.window.update(|window, _| window.refresh());
+        page.window.run_until_parked();
+        let place = page.window.debug_bounds(button).unwrap().center();
+        page.window.simulate_click(place, Modifiers::default());
+        page.window.simulate_click(place, Modifiers::default());
+        page.settle();
+    };
+    page.go_to(Section::Agents);
+    page.click("add-agent");
+    press_twice(&mut page, "join-cursor");
+    let agents = page.ask(AgentList {}).agents;
+    assert_eq!(agents.len(), 1);
+    // The window about it is open already, and its program has the key that is good.
+    press_twice(&mut page, "agent-again");
+    let agents = page.ask(AgentList {}).agents;
+    let settings = std::fs::read_to_string(folder.join("mcp.json")).unwrap();
+    assert!(settings.contains(&agents[0].hint));
+
+    page.press("escape");
+    page.click("add-agent");
+    press_twice(&mut page, "copy-codex");
+    assert_eq!(page.ask(AgentList {}).agents.len(), 2);
+}
+
+#[gpui_kit::test]
+fn the_door_is_told_to_be_closed_when_it_is(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    let_in(&mut page, "Claude Code");
+    let toasts = |page: &mut Page| {
+        page.window
+            .update(|window, cx| window.notifications(cx).len())
+    };
+    page.window.update(|_, cx| super::stop_all(cx));
+    page.window.run_until_parked();
+    assert_eq!(toasts(&mut page), 0);
+    page.settle();
+    assert_eq!(toasts(&mut page), 1);
+    assert_eq!(page.ask(AgentList {}).door, Door::Closed);
 }
 
 /// The core has not answered to the first change yet when the second one is made.

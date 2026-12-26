@@ -30,6 +30,10 @@ pub struct Details {
     close: Callback,
     /// It has been connected a moment ago.
     is_fresh: bool,
+    /// Its program is on this computer.
+    is_here: bool,
+    /// It is getting another key; a second press must not make two of them.
+    is_busy: bool,
     store: Entity<AgentsStore>,
     _changes: Subscription,
 }
@@ -45,10 +49,15 @@ pub fn last_seen(card: &AgentCard, cx: &App) -> SharedString {
 impl Details {
     pub fn new(id: AgentId, close: Callback, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).agents.clone();
+        let agent = store.read(cx).agent(id);
+        let program = agent.map(|agent| Program::of(agent.name.as_str()));
+        let is_here = program.is_some_and(|program| program.is_here(&Ui::global(cx).places));
         Self {
             id,
             close,
             is_fresh: false,
+            is_here,
+            is_busy: false,
             _changes: cx.subscribe(&store, |_, _, _: &Changed, cx| cx.notify()),
             store,
         }
@@ -57,6 +66,24 @@ impl Details {
     pub fn has_joined(&mut self, cx: &mut Context<Self>) {
         self.is_fresh = true;
         cx.notify();
+    }
+
+    fn connect_again(&mut self, program: Program, cx: &mut Context<Self>) {
+        if self.is_busy {
+            return;
+        }
+        self.is_busy = true;
+        let joining = connect::renew(self.id, program, cx);
+        cx.spawn(async move |this, cx| {
+            let joined = joining.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_busy = false;
+                if joined.is_some() {
+                    this.has_joined(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Its program reads its settings only at the start.
@@ -205,17 +232,12 @@ impl Details {
         Some(lines.titled(i18n::text("agents.allowed", cx)))
     }
 
-    fn buttons(card: &AgentCard, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn buttons(&self, card: &AgentCard, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = card.id;
         let program = Program::of(card.name.as_str());
-        let is_here = program.is_here(&Ui::global(cx).places);
-        let this = cx.entity().downgrade();
+        let this = cx.entity();
         let again = move |_: &mut Window, cx: &mut App| {
-            let this = this.clone();
-            let joined = move |_, _: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, Self::has_joined);
-            };
-            connect::renew(id, program, Rc::new(joined), cx);
+            this.update(cx, |this, cx| this.connect_again(program, cx));
         };
         let by_hand = move |window: &mut Window, cx: &mut App| {
             let question = Question {
@@ -232,7 +254,7 @@ impl Details {
             confirm::ask(question, renew, window, cx);
         };
         let quiet = |id: &'static str, key: &str| (id, i18n::text(key, cx), ActionLook::Quiet);
-        let again = is_here.then(|| {
+        let again = self.is_here.then(|| {
             let (id, label, look) = quiet("agent-again", "agents.again");
             Action::new(id, label, look, again).wide()
         });
@@ -295,7 +317,7 @@ impl Render for Details {
                     .children(Self::areas(&card, cx))
                     .children(Self::allowed(&card, cx)),
             )
-            .child(Self::buttons(&card, cx))
+            .child(self.buttons(&card, cx))
             .into_any_element()
     }
 }

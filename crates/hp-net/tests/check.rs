@@ -7,7 +7,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Protocol};
 use hp_net::check::{Depth, check, glance};
@@ -110,6 +110,38 @@ async fn datagrams_from_another_address_are_noticed() {
             ip: IpAddr::V4(other)
         }
     );
+}
+
+/// Some proxies do not even refuse.
+#[tokio::test]
+async fn silence_about_datagrams_is_an_answer() {
+    let outside = world().await;
+    let server = proxy(&outside, Kind::Mute, "alice", "secret").await;
+    let hops = vec![hop(Kind::Mute, server, "alice", "secret")];
+    let since = Instant::now();
+    let report = checked(&through(&Spy::default(), hops)).await;
+    assert_eq!(report.ip(), EXIT.parse().ok());
+    assert_eq!(report.datagrams, DatagramCheck::No);
+    assert!(report.latency_ms.is_some() && !report.told.is_empty());
+    assert!(since.elapsed() < SHORT.limit);
+}
+
+/// Whatever takes too long, the rest is told.
+#[tokio::test]
+async fn an_address_is_not_lost_with_the_rest() {
+    let outside = world().await;
+    let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    outside.names("ping.test", nobody.local_addr().unwrap());
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
+    let depth = Depth {
+        limit: Duration::from_secs(2),
+        pings: 1,
+    };
+    let report = check(&route, &Outside::probes(), depth, 7).await;
+    assert_eq!((report.ip(), report.problem), (EXIT.parse().ok(), None));
+    assert_eq!(report.datagrams, DatagramCheck::Yes);
+    assert_eq!(report.latency_ms, None);
 }
 
 #[tokio::test]

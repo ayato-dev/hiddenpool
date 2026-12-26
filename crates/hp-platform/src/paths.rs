@@ -159,7 +159,7 @@ pub fn startup_checks(
 }
 
 /// Windows paths are case-insensitive and `Path::starts_with` is not.
-fn starts_with_ignore_case(path: &Path, base: &Path) -> bool {
+pub(crate) fn starts_with_ignore_case(path: &Path, base: &Path) -> bool {
     let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
     lower(path).starts_with(lower(base))
 }

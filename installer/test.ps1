@@ -31,7 +31,9 @@ function Invoke-Setup([string] $file, [string[]] $arguments) {
 function Invoke-Uninstall([string[]] $arguments) {
     # The uninstaller goes on from a copy of itself; with _?= it stays and can be waited for.
     $code = Invoke-Setup (Join-Path $place 'uninstall.exe') ($arguments + "_?=$place")
-    if (Test-Path $place) { Remove-Item -Recurse -Force $place }
+    $left = Get-ChildItem -Force $place | Where-Object Name -NE 'uninstall.exe'
+    if ($left) { throw "it leaves $left" }
+    Remove-Item -Recurse -Force $place
     $code
 }
 function Invoke-Program([string[]] $arguments) {
@@ -80,6 +82,15 @@ try {
     Invoke-Program @('cli', 'app_quit') *> $null
     Start-Sleep -Seconds 3
     $env:HIDDENPOOL_DATA_DIR = $data
+
+    # The network of a browser that stayed open: here it waits to be told what to do.
+    $network = [Diagnostics.ProcessStartInfo]::new((Join-Path $place 'hiddenpool.exe'), 'net-worker --route test')
+    $network.RedirectStandardInput = $true
+    $network = [Diagnostics.Process]::Start($network)
+    $code = Invoke-Setup (Join-Path $place 'hiddenpool.exe') @('uninstall-cleanup')
+    $network.StandardInput.Close()
+    $network.WaitForExit()
+    Assert ($code -eq 3) 'it is not removed while its network works for somebody'
 
     Assert ((Invoke-Uninstall @('/S')) -eq 0) 'it is removed'
     Assert (-not (Test-Path $key)) 'Windows does not know it any more'

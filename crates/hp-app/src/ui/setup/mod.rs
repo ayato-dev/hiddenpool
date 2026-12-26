@@ -25,6 +25,7 @@ use hp_ui::components::window_bar;
 use self::unpacked::Unpacked;
 use self::words::{Text, Words};
 use super::{appearance, i18n};
+use crate::uninstall::{self, UNINSTALLER};
 
 /// The installer goes on with its own plain pages when it hears this.
 const NO_WINDOW: u8 = 70;
@@ -32,7 +33,6 @@ pub const SIZE: (f32, f32) = (720., 600.);
 /// What the program and its folders are called.
 const NAME: &str = "HiddenPool";
 const PROGRAM: &str = "hiddenpool.exe";
-const UNINSTALLER: &str = "uninstall.exe";
 
 /// How often the window looks how far the work is.
 const TICK: Duration = Duration::from_millis(50);
@@ -85,6 +85,14 @@ impl Work {
         }
     }
 
+    /// Whether the program is open or its files are needed for something else. `data`: the folder it
+    /// works with.
+    fn has_to_wait(&self, data: Option<&Path>) -> bool {
+        let is_open = data.is_some_and(|data| matches!(InstanceLock::try_acquire(data), Ok(None)));
+        // An installation can do with files that somebody uses: it puts them aside.
+        is_open || matches!(self, Self::Remove { folder } if uninstall::is_at_work(folder))
+    }
+
     /// The files of an installation as they grow. A removal has nothing to measure.
     fn measured(&self) -> Option<Unpacked> {
         match self {
@@ -102,6 +110,15 @@ enum Stage {
     Works,
     Done,
     Failed(u32),
+}
+
+/// How the work has ended.
+#[derive(Debug)]
+struct Ended {
+    /// What the installer has answered.
+    code: u32,
+    /// Of the data the person wanted to go: a browser that is still open holds some of them.
+    left: Vec<PathBuf>,
 }
 
 /// `data`: the folder the program works with, when there is one already.
@@ -169,8 +186,7 @@ pub struct Setup {
     with_data: bool,
     /// How far the window shows it to be, from 0 to 1. Never further than it is.
     progress: f32,
-    /// The code the installer has ended with.
-    ended: Option<u32>,
+    ended: Option<Ended>,
     problem: Option<SharedString>,
     title: Swap<SharedString>,
     text: Swap<Option<Text>>,
@@ -237,7 +253,13 @@ impl Setup {
         self.problem = None;
         let (work, with_data, data) = (self.work.clone(), self.with_data, self.data.clone());
         self.working = cx.spawn(async move |this, cx| {
-            while is_in_use(data.as_deref()) {
+            loop {
+                let (asked, data) = (work.clone(), data.clone());
+                let looking =
+                    cx.background_spawn(async move { asked.has_to_wait(data.as_deref()) });
+                if !looking.await {
+                    break;
+                }
                 if turn(&this, Stage::Waits, cx).is_err() {
                     return;
                 }
@@ -251,11 +273,12 @@ impl Setup {
                 cx.background_spawn(async move { work.measured() }).await
             };
             let timer = cx.background_executor().clone();
-            let doing = cx.background_spawn(carry_out(work, with_data, timer));
+            let data = data.filter(|_| with_data);
+            let doing = cx.background_spawn(carry_out(work, data, timer));
             let told = this.clone();
             let ending = cx.spawn(async move |cx| {
-                let code = doing.await;
-                let _ = told.update(cx, |this, _| this.ended = Some(code));
+                let ended = doing.await;
+                let _ = told.update(cx, |this, _| this.ended = Some(ended));
             });
             loop {
                 let looking = cx.background_spawn(async move {
@@ -276,7 +299,7 @@ impl Setup {
     /// Moves the progress on by one tick. `share`: how much is done, when somebody knows.
     /// `false`: the work is over.
     fn step(&mut self, share: Option<f32>, cx: &mut Context<Self>) -> bool {
-        let aim = match self.ended {
+        let aim = match self.ended.as_ref().map(|ended| ended.code) {
             Some(0) if self.progress >= 1. => {
                 self.change(cx, |this| this.stage = Stage::Done);
                 return false;
@@ -377,9 +400,9 @@ impl Setup {
         window.remove_window();
     }
 
-    /// The person wanted them to go, and a browser that is still open holds some of them.
-    fn data_stay_behind(&self) -> bool {
-        self.with_data && self.data.as_ref().is_some_and(|data| data.exists())
+    /// The data the person wanted to go and that are still there.
+    fn left(&self) -> &[PathBuf] {
+        self.ended.as_ref().map_or(&[], |ended| &ended.left)
     }
 
     /// The one thing to press now.
@@ -430,8 +453,17 @@ fn nearer(progress: f32, aim: f32) -> f32 {
     aim.clamp(progress, (progress + STEP).min(1.))
 }
 
-/// Does the work and tells the code it has ended with.
-async fn carry_out(work: Work, with_data: bool, timer: BackgroundExecutor) -> u32 {
+/// Does the work and tells how it has ended. `data`: what is to go together with the program.
+async fn carry_out(work: Work, data: Option<PathBuf>, timer: BackgroundExecutor) -> Ended {
+    // Nobody can tell afterwards where they were.
+    let mut left = data.as_deref().map_or_default(uninstall::places);
+    let code = finish(&work, data.is_some(), timer).await;
+    left.retain(|place| place.exists());
+    Ended { code, left }
+}
+
+/// Runs the installer to its end and tells its code.
+async fn finish(work: &Work, with_data: bool, timer: BackgroundExecutor) -> u32 {
     let (program, arguments) = work.command(with_data);
     let code = match desktop::run(&program, &arguments) {
         Ok(code) => code,
@@ -440,7 +472,7 @@ async fn carry_out(work: Work, with_data: bool, timer: BackgroundExecutor) -> u3
             return 1;
         }
     };
-    if let (Work::Remove { .. }, 0) = (&work, code) {
+    if let (Work::Remove { .. }, 0) = (work, code) {
         let mut waited = Duration::ZERO;
         while program.exists() {
             if waited > LONGEST_REMOVAL {
@@ -451,11 +483,6 @@ async fn carry_out(work: Work, with_data: bool, timer: BackgroundExecutor) -> u3
         }
     }
     code
-}
-
-/// Whether the program works with these data right now.
-fn is_in_use(data: Option<&Path>) -> bool {
-    data.is_some_and(|data| matches!(InstanceLock::try_acquire(data), Ok(None)))
 }
 
 /// The uninstaller deletes the folder of the program, so nothing else may lie there.

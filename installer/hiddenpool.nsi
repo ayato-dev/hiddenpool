@@ -30,6 +30,8 @@ ManifestDPIAware true
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
 ; What the program answers when it runs, see crates/hp-app/src/uninstall.rs.
 !define RUNS 3
+; Beside the program: the folders with data it could not delete, see the same file.
+!define LEFT "left.txt"
 ; What it answers when it could not open its window, see crates/hp-app/src/ui/setup/mod.rs.
 !define NO_WINDOW 70
 ; Windows 10 22H2.
@@ -71,6 +73,8 @@ LangString DataFolder ${LANG_ENGLISH} "This folder contains HiddenPool data. Cho
 LangString DataFolder ${LANG_RUSSIAN} "В этой папке хранятся данные HiddenPool. Выберите другую папку."
 LangString IsRunning ${LANG_ENGLISH} "HiddenPool is running. Close it and click Retry."
 LangString IsRunning ${LANG_RUSSIAN} "HiddenPool запущен. Закройте его и нажмите «Повтор»."
+LangString StillRuns ${LANG_ENGLISH} "HiddenPool is still in use. Close it, the browsers opened from it and the programs whose AI agents work with it, then click Retry."
+LangString StillRuns ${LANG_RUSSIAN} "HiddenPool ещё используется. Закройте его, открытые из него браузеры и программы, чьи ИИ-агенты с ним работают, затем нажмите «Повтор»."
 LangString RemoveTitle ${LANG_ENGLISH} "Uninstall HiddenPool"
 LangString RemoveTitle ${LANG_RUSSIAN} "Удаление HiddenPool"
 LangString RemoveText ${LANG_ENGLISH} "You can keep your data or delete it together with the program."
@@ -79,22 +83,29 @@ LangString RemoveData ${LANG_ENGLISH} "Also delete profiles, proxies, settings a
 LangString RemoveData ${LANG_RUSSIAN} "Удалить также профили, прокси, настройки и браузеры"
 LangString ForGood ${LANG_ENGLISH} "They cannot be recovered."
 LangString ForGood ${LANG_RUSSIAN} "Восстановить их будет невозможно."
-LangString SomeStay ${LANG_ENGLISH} "Some data could not be deleted. A browser may still be open. Close it and delete this folder manually:$\n$LOCALAPPDATA\HiddenPool"
-LangString SomeStay ${LANG_RUSSIAN} "Не удалось удалить часть данных. Возможно, ещё открыт браузер. Закройте его и удалите папку вручную:$\n$LOCALAPPDATA\HiddenPool"
+LangString SomeStay ${LANG_ENGLISH} "Some data could not be deleted. A browser may still be open. Close it and delete manually:$\n$Left"
+LangString SomeStay ${LANG_RUSSIAN} "Не удалось удалить часть данных. Возможно, ещё открыт браузер. Закройте его и удалите вручную:$\n$Left"
 
+; The folder of the copy that is here already.
+Var Present
+; What it is asked before anything is done to it.
+Var Question
 Var RemovesData
 Var DataBox
+; The folders with data that could not be deleted.
+Var Left
 
-!macro WaitUntilFree un
-; Leaves when nobody uses the program. The program itself knows that better than a list of
-; processes: the network of an open browser is a process with the same name.
+!macro WaitUntilFree un message
+; Asks the program the `$Question` until nobody uses it, and leaves its answer in $0. It knows
+; better than a list of processes: the network of an open browser is a process with the same name.
 Function ${un}WaitUntilFree
+  StrCpy $0 0
   StrCpy $1 0
   ${Do}
-    ${IfNot} ${FileExists} "$INSTDIR\${EXE}"
+    ${IfNot} ${FileExists} "$Present\${EXE}"
       ${ExitDo}
     ${EndIf}
-    ExecWait '"$INSTDIR\${EXE}" instance-status' $0
+    ExecWait '"$Present\${EXE}" $Question' $0
     ${If} $0 <> ${RUNS}
       ${ExitDo}
     ${EndIf}
@@ -107,14 +118,14 @@ Function ${un}WaitUntilFree
       ${EndIf}
       Sleep 1000
     ${Else}
-      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(IsRunning)" IDRETRY +2
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(${message})" IDRETRY +2
       Quit
     ${EndIf}
   ${Loop}
 FunctionEnd
 !macroend
-!insertmacro WaitUntilFree ""
-!insertmacro WaitUntilFree "un."
+!insertmacro WaitUntilFree "" IsRunning
+!insertmacro WaitUntilFree "un." StillRuns
 
 Function .onInit
   ReadRegStr $0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "CurrentBuildNumber"
@@ -167,6 +178,8 @@ FunctionEnd
 !macroend
 
 Section
+  StrCpy $Present $INSTDIR
+  StrCpy $Question "instance-status"
   Call WaitUntilFree
   SetOutPath "$INSTDIR"
   !insertmacro PutAside "${EXE}"
@@ -253,22 +266,44 @@ Function un.HearAboutData
   ${EndIf}
 FunctionEnd
 
+; Reads the folders the program has written down.
+Function un.HearWhatIsLeft
+  StrCpy $Left ""
+  ClearErrors
+  FileOpen $1 "$INSTDIR\${LEFT}" r
+  ${DoUntil} ${Errors}
+    FileReadUTF16LE $1 $2
+    StrCpy $Left "$Left$2"
+  ${Loop}
+  FileClose $1
+  Delete "$INSTDIR\${LEFT}"
+  ${If} $Left == ""
+    ; It could not even look for them.
+    StrCpy $Left "$LOCALAPPDATA\HiddenPool"
+  ${EndIf}
+FunctionEnd
+
 Section "Uninstall"
-  Call un.WaitUntilFree
+  StrCpy $Present $INSTDIR
+  StrCpy $Question "uninstall-cleanup"
   ; The program knows where its data are, even when the person has moved them.
   ${If} $RemovesData = 1
-    ExecWait '"$INSTDIR\${EXE}" uninstall-cleanup --remove-data' $0
-    ${If} $0 <> 0
-      MessageBox MB_OK|MB_ICONEXCLAMATION "$(SomeStay)" /SD IDOK
-    ${EndIf}
-  ${Else}
-    ExecWait '"$INSTDIR\${EXE}" uninstall-cleanup'
+    StrCpy $Question "uninstall-cleanup --remove-data"
+  ${EndIf}
+  Call un.WaitUntilFree
+  ${If} $RemovesData = 1
+  ${AndIf} $0 <> 0
+    Call un.HearWhatIsLeft
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(SomeStay)" /SD IDOK
   ${EndIf}
   ; Only what has been installed: the person may have put something else here.
-  Delete /REBOOTOK "$INSTDIR\${EXE}"
-  Delete /REBOOTOK "$INSTDIR\${CONSOLE}"
-  Delete /REBOOTOK "$INSTDIR\${EXE}.old"
-  Delete /REBOOTOK "$INSTDIR\${CONSOLE}.old"
+  Delete "$INSTDIR\${EXE}"
+  ${If} ${FileExists} "$INSTDIR\${EXE}"
+    ; Somebody holds it. The uninstaller stays for another try.
+    Abort
+  ${EndIf}
+  Delete "$INSTDIR\${CONSOLE}"
+  Delete "$INSTDIR\hiddenpool*.old"
   Delete "$INSTDIR\LICENSE-MIT"
   Delete "$INSTDIR\LICENSE-APACHE"
   Delete "$INSTDIR\NOTICE"

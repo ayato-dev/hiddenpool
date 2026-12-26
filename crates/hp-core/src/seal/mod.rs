@@ -194,11 +194,24 @@ impl SealService {
     /// Whoever sits down at the computer has to know the password again. A profile that lies
     /// open goes on, and its key is forgotten when it is sealed.
     pub fn lock(&self, id: ProfileId, is_open: bool) {
-        if is_open {
-            locked(&self.inner.leaving).insert(id);
-        } else {
+        locked(&self.inner.leaving).insert(id);
+        if !is_open {
+            self.leave(id);
+        }
+    }
+
+    /// Whether somebody has locked the profile while it could not be locked at once.
+    pub fn is_leaving(&self, id: ProfileId) -> bool {
+        locked(&self.inner.leaving).contains(&id)
+    }
+
+    /// Nobody works with the profile any more. Whether its key is forgotten now.
+    pub fn leave(&self, id: ProfileId) -> bool {
+        let is_leaving = locked(&self.inner.leaving).remove(&id);
+        if is_leaving {
             self.inner.store.seals().lock(id);
         }
+        is_leaving
     }
 
     pub fn is_known(&self, id: ProfileId) -> bool {
@@ -279,7 +292,7 @@ impl SealService {
     /// are, and the next closing or the next start seals them. `false`: there was nothing to do.
     pub async fn close(&self, id: ProfileId, hears: Hears) -> Result<bool, SealProblem> {
         self.left_open().await;
-        let turn = self.turn(id).await;
+        let _turn = self.turn(id).await;
         let Some(row) = self.row(id).await?.filter(|row| row.is_open) else {
             return Ok(false);
         };
@@ -299,10 +312,6 @@ impl SealService {
             let sealed = seals.sealed(id, written).await;
             sealed.map_err(|error| of_store(id, &error))?;
             self.clear_up(id, written.generation).await;
-        }
-        drop(turn);
-        if locked(&self.inner.leaving).remove(&id) {
-            seals.lock(id);
         }
         Ok(true)
     }

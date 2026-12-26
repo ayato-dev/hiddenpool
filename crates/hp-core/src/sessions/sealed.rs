@@ -1,6 +1,7 @@
 //! Profiles with a password as far as their browsers are concerned: nobody opens a profile while
 //! its data are being encrypted, and nothing is encrypted while a browser works with it.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -54,7 +55,7 @@ fn sealing(done: u64, whole: u64) -> SessionState {
 }
 
 impl SessionsService {
-    fn seals(&self) -> &SealService {
+    pub(super) fn seals(&self) -> &SealService {
         &self.inner.parts.seals
     }
 
@@ -131,18 +132,40 @@ impl SessionsService {
 
     /// `ids`: nobody means everybody. What still lies in the open is sealed first.
     pub async fn lock(&self, ids: &[ProfileId]) -> Result<(), CoreError> {
-        for row in self.inner.parts.store.seals().list().await? {
-            let id = row.profile_id;
+        let rows = self.inner.parts.store.seals().list().await?;
+        let mut wanted: HashMap<ProfileId, bool> = HashMap::new();
+        for (id, entry) in &*self.entries() {
+            // One that is getting its first password has no row yet.
+            if matches!(entry.state, SessionState::Sealing { .. }) {
+                wanted.insert(*id, true);
+            }
+        }
+        wanted.extend(rows.iter().map(|row| (row.profile_id, row.is_open)));
+        for (id, is_open) in wanted {
             if !ids.is_empty() && !ids.contains(&id) {
                 continue;
             }
-            let is_active = is_active(&self.entries(), id);
-            self.seals().lock(id, is_active || row.is_open);
-            if row.is_open && !is_active && self.seals().is_known(id) {
+            {
+                // Whoever works with the profile looks for this under the same lock at the end.
+                let entries = self.entries();
+                self.seals().lock(id, is_open || is_active(&entries, id));
+            }
+            if is_open && self.seals().is_known(id) {
                 self.seal_open(id);
             }
         }
         Ok(())
+    }
+
+    /// Locks what could not be locked while its data were on their way.
+    pub(super) fn lock_at_last(&self, ids: Vec<ProfileId>) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = this.lock(&ids).await {
+                tracing::error!(%error, "profiles stay unlocked");
+            }
+            this.tell_of_profiles();
+        });
     }
 
     /// What a crash of the program has left open is sealed as soon as there is a key.
@@ -232,7 +255,7 @@ impl SessionsService {
         }
     }
 
-    fn tell_of_profiles(&self) {
+    pub(super) fn tell_of_profiles(&self) {
         let parts = &self.inner.parts;
         let revision = parts.profiles.bump();
         let _ = parts.events.send(CoreEvent::ProfilesChanged { revision });

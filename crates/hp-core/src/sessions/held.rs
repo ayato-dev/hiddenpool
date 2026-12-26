@@ -107,6 +107,7 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
+        let mut locked = Vec::new();
         {
             let mut entries = self.sessions.entries();
             for (id, place) in self.places.drain() {
@@ -114,8 +115,14 @@ impl Drop for Held {
                     Some(before) => entries.insert(id, before),
                     None => entries.remove(&id),
                 };
+                if self.sessions.seals().is_leaving(id) {
+                    locked.push(id);
+                }
             }
         }
         self.sessions.tell();
+        if !locked.is_empty() {
+            self.sessions.lock_at_last(locked);
+        }
     }
 }

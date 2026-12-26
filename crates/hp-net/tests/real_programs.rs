@@ -107,7 +107,8 @@ async fn route(link: &str) -> Arc<Route> {
     };
     let keys = ServerKeys::read(password.expose());
     let dialer = Arc::new(Spy::default());
-    Arc::new(Route::xray(&xray(), &server, &keys, dialer).await.unwrap())
+    let route = Route::xray(&xray(), &[], &server, &keys, dialer).await;
+    Arc::new(route.unwrap())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -275,7 +276,7 @@ async fn profiles_come_out_of_tor_apart() {
         bridges: Bridges::None,
     };
     let since = std::time::Instant::now();
-    let route = Route::tor(&program, folder.path(), &tor, "", Arc::new(System)).await;
+    let route = Route::tor(&program, &[], folder.path(), &tor, "", Arc::new(System)).await;
     let route = Arc::new(route.unwrap());
     println!("in the network after {:?}", since.elapsed());
     let seen = [Uuid::new_v4(), Uuid::new_v4()].map(|id| {
@@ -313,7 +314,7 @@ async fn tor_comes_in_over_bridges() {
             bridges,
         };
         let since = std::time::Instant::now();
-        let route = Route::tor(program, folder.path(), &tor, "", Arc::new(System)).await;
+        let route = Route::tor(program, &[], folder.path(), &tor, "", Arc::new(System)).await;
         println!(
             "{bridges:?}: {:?} after {:?}",
             route.is_ok(),

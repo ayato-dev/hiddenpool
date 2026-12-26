@@ -150,6 +150,15 @@ impl Hello {
     }
 }
 
+/// `route.start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteStart {
+    /// Ports that belong to profiles, even if nobody listens there now. A program that is
+    /// started for the route takes another one.
+    #[serde(default)]
+    pub avoid_ports: Vec<u16>,
+}
+
 /// The answer to `route.start`: what the proxies without a kind turned out to be, and what a
 /// page must not notice on this computer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

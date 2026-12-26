@@ -6,7 +6,7 @@ use hp_domain::route::{FullWay, Hop, HopProblem, NetProblem, Protocol, Proxy};
 use hp_domain::{RouteId, Secret};
 use hp_ipc::worker::{
     AttachHolder, Hello, Holder, ListenerClose, ListenerOpen, ListenerOpened, ListenerShut,
-    ListenerState, Listeners, MAJOR, WorkerInit,
+    ListenerState, Listeners, MAJOR, RouteStart, WorkerInit,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -26,6 +26,12 @@ fn messages_keep_their_form() {
     same(
         &Hello::current("k"),
         &json!({ "proto": "hp.worker", "major": 3, "minor": 0, "session_key": "k" }),
+    );
+    same(
+        &RouteStart {
+            avoid_ports: vec![5],
+        },
+        &json!({ "avoid_ports": [5] }),
     );
     same(
         &ListenerOpen {

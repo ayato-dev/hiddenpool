@@ -6,7 +6,7 @@ use std::io::{self, BufReader, Read, Seek as _, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
-use hp_platform::files::make_executable;
+use hp_platform::files::{is_safe_name, make_executable};
 use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
 use zip::ZipArchive;
@@ -218,24 +218,8 @@ fn safe_name(name: &str) -> Option<PathBuf> {
         .collect();
     parts
         .iter()
-        .all(|part| is_safe_part(part))
+        .all(|part| is_safe_name(part))
         .then(|| parts.iter().collect())
-}
-
-fn is_safe_part(part: &str) -> bool {
-    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
-    let stem = part.split('.').next().unwrap_or_default().trim_end();
-    let stem = stem.to_ascii_uppercase();
-    let numbered = |device: &str| {
-        stem.strip_prefix(device)
-            .is_some_and(|number| number.chars().count() == 1 && number != "0")
-    };
-    !part.is_empty()
-        && !part.ends_with(['.', ' '])
-        && !part.contains(|c: char| c.is_control() || r#"<>:"|?*"#.contains(c))
-        && !DEVICES.contains(&stem.as_str())
-        && !numbered("COM")
-        && !numbered("LPT")
 }
 
 pub fn hash_of(path: &Path, stop: &CancellationToken) -> Result<String, Failure> {

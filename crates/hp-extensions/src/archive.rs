@@ -6,6 +6,7 @@ use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
 
 use hp_domain::extension::PackageProblem;
+use hp_platform::files::is_safe_name;
 use zip::ZipArchive;
 
 const MOST_FILES: usize = 20_000;
@@ -110,23 +111,7 @@ impl Collected {
 
 /// Whether the path stays below the folder and is a name Windows can write.
 fn is_safe(path: &str) -> bool {
-    const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
-    let is_good = |part: &str| {
-        let stem = part.split('.').next().unwrap_or(part).trim_end();
-        let stem = stem.to_lowercase();
-        let is_port = |name: &str| {
-            let number = stem.strip_prefix(name);
-            number.is_some_and(|number| number.len() == 1 && number != "0")
-        };
-        !part.is_empty()
-            && !part.ends_with(['.', ' '])
-            && !part.contains(['<', '>', ':', '"', '|', '?', '*'])
-            && !part.chars().any(char::is_control)
-            && !RESERVED.contains(&stem.as_str())
-            && !is_port("com")
-            && !is_port("lpt")
-    };
-    path.encode_utf16().count() <= LONGEST_PATH && path.split('/').all(is_good)
+    path.encode_utf16().count() <= LONGEST_PATH && path.split('/').all(is_safe_name)
 }
 
 /// Archives of GitHub have everything in one folder.

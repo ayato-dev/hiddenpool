@@ -7,6 +7,7 @@ use std::net::IpAddr;
 
 use hp_domain::identity::{Device, DeviceKind, Identity, OsFamily, WebRtc, user_agent};
 use hp_domain::profile::{EngineId, Startup};
+use hp_platform::files::replace;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Map, Value, json};
 
@@ -31,7 +32,7 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
     // What the browser has saved would win over what it is given.
     let names: Vec<&str> = prefs.keys().map(String::as_str).collect();
     files::drop_prefs(&data.join("prefs.js"), &names)?;
-    files::write(&data.join("user.js"), user_js(launch).as_bytes())?;
+    replace(&data.join("user.js"), user_js(launch).as_bytes())?;
 
     let config = config(launch, cores, fonts);
     let mut env = environment_without(is_unwanted);

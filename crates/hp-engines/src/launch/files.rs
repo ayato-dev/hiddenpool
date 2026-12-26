@@ -1,22 +1,11 @@
 //! Files of the browsers that are changed while the browser does not run.
 
 use std::fs;
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
+use hp_platform::files::replace;
 use serde_json::{Map, Value};
-
-/// Replaces the file at once or leaves it as it was.
-pub fn write(path: &Path, content: &[u8]) -> io::Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".hp-new");
-    let new = path.with_file_name(name);
-    let mut file = fs::File::create(&new)?;
-    file.write_all(content)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&new, path)
-}
 
 /// Sets the values at paths such as `profile.exit_type` and keeps the rest. A file nobody can
 /// read any more is put aside and begun anew.
@@ -37,7 +26,7 @@ pub fn patch_json(path: &Path, values: &[(&str, Value)]) -> io::Result<()> {
     for (path, value) in values {
         set(&mut document, path, value.clone());
     }
-    write(path, &serde_json::to_vec(&document)?)
+    replace(path, &serde_json::to_vec(&document)?)
 }
 
 fn set(document: &mut Map<String, Value>, path: &str, value: Value) {
@@ -72,7 +61,7 @@ pub fn drop_prefs(path: &Path, names: &[&str]) -> io::Result<()> {
     if kept == text {
         return Ok(());
     }
-    write(path, kept.as_bytes())
+    replace(path, kept.as_bytes())
 }
 
 #[cfg(test)]

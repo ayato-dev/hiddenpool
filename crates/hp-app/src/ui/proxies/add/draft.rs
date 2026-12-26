@@ -10,8 +10,8 @@ use hp_domain::route::tor::{Bridges, Tor, TorProblem};
 use hp_domain::route::tunnel::{TunnelProblem, read_key};
 use hp_domain::route::xray::{Carrier, Cover, Server, ServerKeys, ServerProblem, Speech, Web};
 use hp_domain::route::{
-    Cipher, ConfProblem, Line, Password, Protocol, Proxy, ProxyProblem, Way, is_conf, parse_conf,
-    parse_line,
+    Cipher, ConfProblem, Line, ListedProxy, Password, Protocol, Proxy, ProxyProblem, Way, is_conf,
+    parse_conf, parse_line,
 };
 
 /// One field.
@@ -509,6 +509,7 @@ impl Draft {
         } else {
             ""
         };
+        let above = file.lines().count();
         let [ours, theirs] = &self.more;
         let host = match host {
             Host::Ip(ip) if ip.is_ipv6() => format!("[{ip}]"),
@@ -537,7 +538,7 @@ impl Draft {
             ConfProblem::Tunnel {
                 reason: TunnelProblem::TooManyDns,
             } => (Slot::Dns, Reason::File(problem)),
-            _ if self.kind == Kind::AmneziaWg => (Slot::Mask, Reason::File(problem)),
+            _ if self.kind == Kind::AmneziaWg => (Slot::Mask, Reason::File(below(above, problem))),
             _ => (Slot::OwnAddress, Reason::File(problem)),
         })?;
         Ok((Way::Tunnel(conf.tunnel), conf.keys))
@@ -710,8 +711,9 @@ impl Draft {
         })
     }
 
-    /// The fields of one proxy, link or file. `None`: it is something else, or many of them.
-    pub fn read(text: &str) -> Option<Self> {
+    /// The fields after one proxy, link or file has been pasted. `None`: it is something else, or
+    /// many of them.
+    pub fn with_pasted(&self, text: &str) -> Option<Self> {
         let text = text.trim();
         if is_conf(text) {
             return Self::read_file(text);
@@ -724,11 +726,7 @@ impl Draft {
             | Line::Unclear {
                 address_first: listed,
                 ..
-            } => Some(Self::of_proxy(
-                &listed.proxy,
-                &listed.password,
-                listed.name.as_deref(),
-            )),
+            } => Some(self.with_proxy(&listed)),
             Line::Other(listed) => match &listed.way {
                 Way::Xray(server) => Some(Self::of_server(
                     server,
@@ -745,14 +743,15 @@ impl Draft {
         self.texts.insert(slot, text.into());
     }
 
-    fn of_proxy(proxy: &Proxy, password: &Password, name: Option<&str>) -> Self {
+    fn with_proxy(&self, listed: &ListedProxy) -> Self {
+        let proxy = &listed.proxy;
         let kind = match proxy.protocol {
             Protocol::Http => Kind::Http,
             Protocol::Https { .. } => Kind::Https,
             Protocol::Socks4 => Kind::Socks4,
             Protocol::Shadowsocks { .. } => Kind::Shadowsocks,
             Protocol::Socks5 => Kind::Socks5,
-            Protocol::Unknown => Kind::Any,
+            Protocol::Unknown => return self.with_address(listed),
         };
         let mut draft = Self::new(kind);
         match proxy.protocol {
@@ -760,11 +759,22 @@ impl Draft {
             Protocol::Https { insecure, .. } => draft.insecure = insecure,
             _ => {}
         }
-        draft.put(Slot::Host, proxy.host.to_string());
-        draft.put(Slot::Port, proxy.port.to_string());
-        draft.put(Slot::Login, proxy.login.clone());
-        draft.put(Slot::Password, password.expose());
-        draft.put(Slot::Name, name.unwrap_or_default());
+        draft.with_address(listed)
+    }
+
+    /// An address says nothing of the kind, and often nothing but itself: the rest stays.
+    fn with_address(&self, listed: &ListedProxy) -> Self {
+        let mut draft = self.clone();
+        draft.put(Slot::Host, listed.proxy.host.to_string());
+        draft.put(Slot::Port, listed.proxy.port.to_string());
+        let rest = [
+            (Slot::Login, &*listed.proxy.login),
+            (Slot::Password, listed.password.expose()),
+            (Slot::Name, listed.name.as_deref().unwrap_or_default()),
+        ];
+        for (slot, text) in rest.into_iter().filter(|(_, text)| !text.is_empty()) {
+            draft.put(slot, text);
+        }
         draft
     }
 
@@ -880,6 +890,19 @@ impl Draft {
     }
 }
 
+/// The person has written what stands `above` lines lower in the file, and counts from there.
+fn below(above: usize, problem: ConfProblem) -> ConfProblem {
+    let count = |row: usize| row.saturating_sub(above);
+    match problem {
+        ConfProblem::Value { row, key } => ConfProblem::Value {
+            row: count(row),
+            key,
+        },
+        ConfProblem::Line { row } => ConfProblem::Line { row: count(row) },
+        problem => problem,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use hp_domain::route::Listed;
@@ -888,6 +911,10 @@ mod tests {
     use super::*;
 
     const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+
+    fn pasted(text: &str) -> Option<Draft> {
+        Draft::new(Kind::Any).with_pasted(text)
+    }
 
     fn proxy(way: Way) -> Option<Proxy> {
         match way {
@@ -982,6 +1009,14 @@ mod tests {
 
         let mut hidden = filled(Kind::AmneziaWg, &keys);
         assert_eq!(hidden.build().unwrap_err(), (Slot::Mask, Reason::Empty));
+        // The line is counted in the field, whatever stands above it in the file.
+        for dns in ["", "1.1.1.1"] {
+            hidden.put(Slot::Dns, dns);
+            hidden.put(Slot::Mask, "Jc = 4\nJmin = many\nJmax = 70");
+            let key = "Jmin".to_owned();
+            let wrong = Reason::File(ConfProblem::Value { row: 2, key });
+            assert_eq!(hidden.build().unwrap_err(), (Slot::Mask, wrong));
+        }
         hidden.put(Slot::Mask, "Jc = 4\nJmin = 40\nJmax = 70");
         let (way, _) = hidden.build().unwrap();
         assert!(matches!(way, Way::Tunnel(tunnel) if tunnel.mask.is_some()));
@@ -1016,7 +1051,7 @@ mod tests {
             reality,
             &file,
         ] {
-            let draft = Draft::read(text).unwrap();
+            let draft = pasted(text).unwrap();
             let made = draft.build().unwrap();
             let meant = if is_conf(text) {
                 let conf = parse_conf(text).unwrap();
@@ -1049,10 +1084,28 @@ mod tests {
             "1.1.1.1:80\n2.2.2.2:80",
             "https://example.com/list",
         ] {
-            assert_eq!(Draft::read(text), None, "{text}");
+            assert_eq!(pasted(text), None, "{text}");
         }
-        let plain = Draft::read("203.0.113.5:1080:alice:s3cret").unwrap();
+        let plain = pasted("203.0.113.5:1080:alice:s3cret").unwrap();
         assert_eq!((plain.kind, plain.text(Slot::Login)), (Kind::Any, "alice"));
+    }
+
+    #[test]
+    fn a_pasted_address_leaves_the_rest_as_it_is() {
+        let filled = filled(
+            Kind::Http,
+            &[(Slot::Login, "alice"), (Slot::Password, "s3cret")],
+        );
+        let moved = filled.with_pasted("203.0.113.5:8080").unwrap();
+        let texts =
+            [Slot::Host, Slot::Port, Slot::Login, Slot::Password].map(|slot| moved.text(slot));
+        assert_eq!(texts, ["203.0.113.5", "8080", "alice", "s3cret"]);
+        assert_eq!(moved.kind, Kind::Http);
+        let vpn = Draft::new(Kind::WireGuard).with_pasted("vpn.example.com:51820");
+        assert_eq!(vpn.unwrap().kind, Kind::WireGuard);
+        // A link says everything.
+        let whole = filled.with_pasted("socks5://203.0.113.5:1080").unwrap();
+        assert_eq!((whole.kind, whole.text(Slot::Login)), (Kind::Socks5, ""));
     }
 
     #[test]

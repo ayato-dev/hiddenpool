@@ -334,6 +334,25 @@ fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn a_pasted_address_keeps_the_kind(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    let shell = page.shell();
+    page.in_window(move |window, cx| {
+        let screen = shell.read(cx).proxies().clone();
+        let add = screen.update(cx, |screen, cx| screen.pretend_add(window, cx));
+        add.update(cx, |add, cx| {
+            add.pretend_kind("HTTP", window, cx);
+            add.pretend_line("198.51.100.1:8080", window, cx);
+        });
+    });
+    page.click("add-proxy");
+    assert!(matches!(
+        &page.proxies()[0].way,
+        Way::Proxy(proxy) if proxy.protocol == Protocol::Http
+    ));
+}
+
+#[gpui_kit::test]
 fn a_chain_is_made_of_the_chosen_and_its_parts_cannot_be_deleted(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);
     page.import(THREE);

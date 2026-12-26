@@ -422,3 +422,23 @@ async fn a_journal_somebody_reads_is_emptied_later() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[tokio::test]
+async fn a_password_nobody_can_read_does_not_hide_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let (broken, whole) = (create(&store).await.id, create(&store).await.id);
+    for id in [broken, whole] {
+        seal(&store, id).await;
+    }
+    let conn = rusqlite::Connection::open(dir.path().join("hiddenpool.db")).unwrap();
+    let spoil =
+        "UPDATE profile_seal SET envelope = zeroblob(length(envelope)) WHERE profile_id = ?1";
+    assert_eq!(conn.execute(spoil, [broken.to_string()]).unwrap(), 1);
+
+    let rows = store.seals().list().await.unwrap();
+    let ids: Vec<_> = rows.iter().map(|row| row.profile_id).collect();
+    assert_eq!(ids, [whole]);
+    // It has a password all the same.
+    assert!(store.seals().get(broken).await.is_err());
+}

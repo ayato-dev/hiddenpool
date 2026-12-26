@@ -10,7 +10,7 @@ use hp_crypto::{Key, Sealed};
 use hp_domain::ProfileId;
 use hp_domain::identity::{Identity, ReplacedIdentity, SelfCheck};
 use hp_domain::profile::ProfileCard;
-use rusqlite::{Connection, OptionalExtension as _};
+use rusqlite::{Connection, OptionalExtension as _, Row};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -167,26 +167,27 @@ mod in_text {
 const SELECT: &str = "SELECT profile_id, envelope, generation, archive_bytes, open_bytes, \
      is_open, sealed_at FROM profile_seal";
 
-fn rows(conn: &Connection, id: Option<ProfileId>) -> Result<Vec<SealRow>, StoreError> {
-    let sql = format!("{SELECT} WHERE ?1 IS NULL OR profile_id = ?1");
+/// `None`: the profile has no password.
+fn find(conn: &Connection, id: ProfileId) -> Result<Option<SealRow>, StoreError> {
+    let sql = format!("{SELECT} WHERE profile_id = ?1");
     let mut statement = conn.prepare_cached(&sql)?;
-    let rows = statement.query_and_then([id.map(|id| id.to_string())], |row| {
-        let envelope: Vec<u8> = row.get(1)?;
-        let envelope = Envelope::from_bytes(&envelope);
-        Ok(SealRow {
-            profile_id: row
-                .get::<_, String>(0)?
-                .parse()
-                .map_err(|e| StoreError::bad_row(TABLE, e))?,
-            envelope: envelope.ok_or_else(|| StoreError::bad_row(TABLE, "envelope"))?,
-            generation: row.get(2)?,
-            archive_bytes: row.get(3)?,
-            open_bytes: row.get(4)?,
-            is_open: row.get(5)?,
-            sealed_at: row.get(6)?,
-        })
-    })?;
-    rows.collect()
+    let mut rows = statement.query_and_then([id.to_string()], read_row)?;
+    rows.next().transpose()
+}
+
+fn read_row(row: &Row<'_>) -> Result<SealRow, StoreError> {
+    let id: String = row.get(0)?;
+    let envelope: Vec<u8> = row.get(1)?;
+    let envelope = Envelope::from_bytes(&envelope);
+    Ok(SealRow {
+        profile_id: id.parse().map_err(|e| StoreError::bad_row(TABLE, e))?,
+        envelope: envelope.ok_or_else(|| StoreError::bad_row(TABLE, "envelope"))?,
+        generation: row.get(2)?,
+        archive_bytes: row.get(3)?,
+        open_bytes: row.get(4)?,
+        is_open: row.get(5)?,
+        sealed_at: row.get(6)?,
+    })
 }
 
 /// The place of the hidden part: it does not open in the row of another profile.
@@ -253,7 +254,7 @@ pub(super) fn insert_copy(
     let locked = || StoreError::Locked(source);
     let password = keys.get(source).and_then(|key| key.password.clone());
     let password = password.ok_or_else(locked)?;
-    let of_source = rows(conn, Some(source))?.pop().ok_or_else(locked)?;
+    let of_source = find(conn, source)?.ok_or_else(locked)?;
     let key = DataKey::random()?;
     let envelope = Envelope::new(of_source.envelope.effort, &password, &key)?;
     let key = Unlocked::new(key, Some(password))?;
@@ -321,7 +322,7 @@ fn write_sealed(
 /// Everything of a sealed profile that lies in the database, still sealed.
 pub(super) fn pack(conn: &Connection, card: &ProfileCard) -> Result<PackedSeal, StoreError> {
     let missing = || StoreError::ProfileNotFound(card.id);
-    let row = rows(conn, Some(card.id))?.pop().ok_or_else(missing)?;
+    let row = find(conn, card.id)?.ok_or_else(missing)?;
     Ok(PackedSeal {
         card: card.concealed(),
         envelope: row.envelope,
@@ -357,15 +358,23 @@ impl SealsRepo {
         Self { store }
     }
 
+    /// One that cannot be read is left out: the others have nothing to do with it.
     pub async fn list(&self) -> Result<Vec<SealRow>, StoreError> {
-        self.store.read(|conn| rows(conn, None)).await
+        let read = |conn: &Connection| {
+            let mut statement = conn.prepare_cached(SELECT)?;
+            let rows = statement.query_and_then([], read_row)?;
+            let readable = rows.filter_map(|row| {
+                row.inspect_err(|error| tracing::error!(%error, "a password is unreadable"))
+                    .ok()
+            });
+            Ok(readable.collect())
+        };
+        self.store.read(read).await
     }
 
     /// `None`: the profile has no password.
     pub async fn get(&self, id: ProfileId) -> Result<Option<SealRow>, StoreError> {
-        self.store
-            .read(move |conn| Ok(rows(conn, Some(id))?.pop()))
-            .await
+        self.store.read(move |conn| find(conn, id)).await
     }
 
     /// The key of the profile, if its password has been given.

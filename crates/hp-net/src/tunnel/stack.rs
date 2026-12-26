@@ -26,8 +26,11 @@ const DATAGRAMS: usize = 128;
 const DATAGRAM_BYTES: usize = 128 * 1024;
 /// More packets than this wait for nobody.
 const QUEUE: usize = 1024;
-/// A connection whose site does not confirm what it gets is over after this long.
-const NO_ANSWER: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(30);
+/// A site that says nothing is asked this often whether it is still there.
+const STILL_THERE: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(45);
+/// A connection whose site has not answered for this long, whatever it was asked, is over. A
+/// few of the questions may get lost.
+const GONE: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(180);
 /// How long a closed connection has for its last words.
 const LAST_WORDS: Duration = Duration::from_secs(10);
 /// Ports a system gives to programs.
@@ -88,7 +91,7 @@ struct Inner {
     queue: Queue,
     ports: HashSet<u16>,
     /// Connections nobody holds any more, until they have said their last words.
-    leaving: Vec<(SocketHandle, u16, std::time::Instant)>,
+    leaving: Vec<(SocketHandle, u16, tokio::time::Instant)>,
 }
 
 /// Shared by the connections and the engine, each of which holds it only for a moment.
@@ -96,7 +99,7 @@ pub struct Stack {
     inner: Mutex<Inner>,
     /// Something has been written, read or closed: there may be packets to send.
     stirred: Notify,
-    began: std::time::Instant,
+    began: tokio::time::Instant,
 }
 
 impl Stack {
@@ -132,7 +135,7 @@ impl Stack {
         Arc::new(Self {
             inner: Mutex::new(inner),
             stirred: Notify::new(),
-            began: std::time::Instant::now(),
+            began: tokio::time::Instant::now(),
         })
     }
 
@@ -170,7 +173,11 @@ impl Stack {
             if since.elapsed() > LAST_WORDS {
                 socket.abort();
             }
-            let is_over = matches!(socket.state(), tcp::State::Closed | tcp::State::TimeWait);
+            let is_over = match socket.state() {
+                // Its site still has to hear of it.
+                tcp::State::Closed => socket.remote_endpoint().is_none(),
+                state => state == tcp::State::TimeWait,
+            };
             if is_over {
                 sockets.remove(*handle);
                 ports.remove(port);
@@ -192,7 +199,8 @@ impl Stack {
             socket.set_nagle_enabled(false);
             socket.set_ack_delay(None);
             socket.set_congestion_control(tcp::CongestionControl::Cubic);
-            socket.set_timeout(Some(NO_ANSWER));
+            socket.set_keep_alive(Some(STILL_THERE));
+            socket.set_timeout(Some(GONE));
             let port = inner.free_port();
             let opened = socket.connect(inner.interface.context(), endpoint(to), port);
             opened.map_err(|_| io::ErrorKind::NetworkUnreachable)?;
@@ -358,7 +366,7 @@ impl Drop for Connection {
             .sockets
             .get_mut::<tcp::Socket<'_>>(self.handle)
             .close();
-        let leaving = (self.handle, self.port, std::time::Instant::now());
+        let leaving = (self.handle, self.port, tokio::time::Instant::now());
         inner.leaving.push(leaving);
         drop(inner);
         self.stack.stirred.notify_one();
@@ -444,5 +452,84 @@ impl Stack {
 impl Connection {
     pub async fn accepted(&self) -> io::Result<()> {
         self.opened().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::sync::watch;
+    use tokio::time::sleep;
+
+    use super::*;
+
+    const HERE: &str = "10.0.0.2";
+    const SITE: &str = "10.0.0.1";
+
+    /// Two stacks with a cable between them. The clock jumps ahead whenever there is nothing
+    /// to do.
+    struct Cable {
+        here: Arc<Stack>,
+        site: Arc<Stack>,
+        is_cut: watch::Sender<bool>,
+    }
+
+    impl Cable {
+        fn new() -> Self {
+            let [here, site] = [HERE, SITE].map(|own| Stack::new(&[own.parse().unwrap()], 1420));
+            let (is_cut, cut) = watch::channel(false);
+            let (one, other) = (Arc::clone(&here), Arc::clone(&site));
+            tokio::spawn(async move {
+                loop {
+                    for (from, to) in [(&one, &other), (&other, &one)] {
+                        for packet in from.work().0 {
+                            if !*cut.borrow() {
+                                to.take_in(&packet);
+                            }
+                        }
+                    }
+                    sleep(Duration::from_millis(5)).await;
+                }
+            });
+            Self { here, site, is_cut }
+        }
+
+        /// Our end of a connection and the end of the site.
+        async fn connect(&self) -> (Connection, Connection) {
+            let at = SocketAddr::new(SITE.parse().unwrap(), 80);
+            let site = self.site.listen(at);
+            let ours = self.here.connect(at).await.unwrap();
+            site.accepted().await.unwrap();
+            (ours, site)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_lives_through_silence_and_not_without_its_site() {
+        let cable = Cable::new();
+        let (mut ours, mut site) = cable.connect().await;
+        sleep(Duration::from_secs(3600)).await;
+        site.write_all(b"news").await.unwrap();
+        let mut news = [0; 4];
+        ours.read_exact(&mut news).await.unwrap();
+        assert_eq!(&news, b"news");
+
+        cable.is_cut.send_replace(true);
+        let since = tokio::time::Instant::now();
+        assert!(ours.read(&mut news).await.is_err());
+        assert!(since.elapsed() < Duration::from_secs(200));
+    }
+
+    /// Whoever leaves in the middle of a talk does not leave the site waiting.
+    #[tokio::test(start_paused = true)]
+    async fn a_site_hears_that_a_connection_is_broken_off() {
+        let cable = Cable::new();
+        let (ours, mut site) = cable.connect().await;
+        drop(ours);
+        assert_eq!(site.read(&mut [0]).await.unwrap(), 0);
+        // It goes on talking, and nobody listens.
+        sleep(LAST_WORDS + Duration::from_secs(1)).await;
+        assert_eq!(site.with(|socket| socket.state()), tcp::State::Closed);
+        assert_eq!(cable.here.lock().sockets.iter().count(), 0);
     }
 }

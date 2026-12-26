@@ -96,3 +96,27 @@ async fn a_second_password_does_not_empty_the_archive() {
     let cookies = std::fs::read(seals.inner.folders.path(id).join("cookies"));
     assert_eq!(cookies.unwrap(), b"cookies");
 }
+
+#[tokio::test]
+async fn one_bad_row_does_not_keep_the_others_open() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (one, other) = (profile(&seals).await, profile(&seals).await);
+    let lock = lockable(&seals).await;
+    for id in [one, other] {
+        seals.give(id, &lock, nobody()).await.unwrap();
+        seals.open(id, nobody()).await.unwrap();
+        seals.touched(id);
+    }
+    // The key of the secrets was another one when this was written.
+    let spoil = format!("UPDATE profile_seal SET left_version = 99 WHERE profile_id = '{one}'");
+    let store = seals.inner.store.clone();
+    store.write_raw_for_test(spoil.leak()).await.unwrap();
+    store.close().await.unwrap();
+
+    let seals = desk.start().await;
+    assert_eq!(seals.left_open().await, [other]);
+    assert!(seals.close(other, nobody()).await.unwrap());
+    let folders = &seals.inner.folders;
+    assert!(folders.path(one).exists() && !folders.path(other).exists());
+}

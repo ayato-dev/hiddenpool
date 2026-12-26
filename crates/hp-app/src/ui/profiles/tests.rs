@@ -186,6 +186,10 @@ impl Page {
         });
         self.settle();
     }
+
+    fn is_open(&mut self) -> bool {
+        self.window.debug_bounds("card-close").is_some()
+    }
 }
 
 fn session(profile_id: ProfileId, state: SessionState) -> Session {
@@ -218,6 +222,23 @@ fn the_button_of_a_toast_takes_back_what_the_toast_tells_of(cx: &mut TestAppCont
     assert_eq!(pinned(&mut page), 1);
     page.press("secondary-z");
     assert_eq!(pinned(&mut page), 0);
+}
+
+#[gpui_kit::test]
+fn a_window_goes_with_its_profile(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    page.press("home");
+    page.press("enter");
+    assert!(page.is_open());
+    // Somebody else does it.
+    page.ask(ProfileTrash {
+        profile_ids: vec![id],
+    });
+    assert!(!page.is_open());
+    // Nothing lies over the page any more.
+    page.click("new-profile");
+    assert!(page.is_open());
 }
 
 /// The traffic of an open profile changes every second, and nothing is searched or read for that.

@@ -3,8 +3,9 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, TestAppContext, Window};
+use hp_domain::SubscriptionId;
 use hp_domain::command::profiles::ProfileUpdate;
-use hp_domain::command::routes::RouteImport;
+use hp_domain::command::routes::{RouteDelete, RouteImport};
 use hp_domain::command::sessions::ProfileStop;
 use hp_domain::profile::ProfileCard;
 use hp_domain::route::{PasswordState, Protocol, RouteCard, Way};
@@ -13,8 +14,9 @@ use hp_domain::settings::DirectPolicy;
 use hp_ui::metrics;
 use serde_json::json;
 
+use super::add::Added;
 use super::pick;
-use super::screen::Work;
+use super::screen::{ProxiesScreen, Work};
 use crate::ui::Ui;
 use crate::ui::profiles::{gate, opening};
 use crate::ui::section::Section;
@@ -333,6 +335,64 @@ fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut Te
     page.write("proxy.example.com");
     page.press("enter");
     assert_eq!(address(&mut page), "proxy.example.com:1091");
+}
+
+#[gpui_kit::test]
+fn a_window_goes_with_what_it_is_about(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    let is_open = |page: &mut Page| page.window.debug_bounds("card-close").is_some();
+    assert!(is_open(&mut page));
+    // Somebody else does it.
+    let route_ids = vec![page.proxies()[0].id];
+    page.ask(RouteDelete {
+        route_ids,
+        reassign_to: None,
+    });
+    assert!(!is_open(&mut page));
+    // Nothing lies over the page any more.
+    page.click("add-proxies");
+    assert!(is_open(&mut page));
+    page.press("escape");
+
+    // The core knows nothing of this subscription, as if the last one had been deleted.
+    let shell = page.shell();
+    page.window.update(|_, cx| {
+        let proxies = Ui::global(cx).proxies.clone();
+        let card = json!({ "id": SubscriptionId::new(), "name": "Work", "host": "a.example",
+            "refresh_hours": 24, "routes": 0, "gone": 0 });
+        let card = serde_json::from_value(card).unwrap();
+        proxies.update(cx, |proxies, cx| proxies.learn_subscription(card, cx));
+        let screen = shell.read(cx).proxies().clone();
+        screen.update(cx, ProxiesScreen::show_subscriptions);
+    });
+    page.window.run_until_parked();
+    assert!(is_open(&mut page));
+    page.import("socks5://198.51.100.1:1080#Paris");
+    assert!(!is_open(&mut page));
+}
+
+#[gpui_kit::test]
+fn a_late_answer_leaves_the_window_that_is_open_now(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://198.51.100.1:1080#Paris");
+    let shell = page.shell();
+    let add = page.window.update(|window, cx| {
+        let screen = shell.read(cx).proxies().clone();
+        screen.update(cx, |screen, cx| screen.pretend_add(window, cx))
+    });
+    page.press("escape");
+    page.press("home");
+    page.press("enter");
+    let id = page.proxies()[0].id;
+    for late in [Added::Proxies(vec![id]), Added::Subscription] {
+        page.window
+            .update(|_, cx| add.update(cx, |_, cx| cx.emit(late)));
+        page.settle();
+        assert!(page.window.debug_bounds("check-proxy").is_some());
+    }
 }
 
 #[gpui_kit::test]

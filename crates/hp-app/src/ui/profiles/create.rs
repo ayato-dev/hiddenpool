@@ -835,3 +835,39 @@ impl Render for Create {
             .into_any_element()
     }
 }
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+
+    use gpui_kit::{TestAppContext, size};
+
+    use super::*;
+    use crate::ui::testing::Page;
+
+    impl Page {
+        fn new_profile(&mut self) -> Entity<Create> {
+            self.window.simulate_resize(size(px(1280.), px(1600.)));
+            let screen = self.screen();
+            let create = self.window.update(|window, cx| {
+                screen.update(cx, |screen, cx| screen.pretend_create(window, cx))
+            });
+            self.settle();
+            create
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_late_answer_leaves_the_window_that_is_open_now(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let card = page.create("Shop", 1).remove(0);
+        let create = page.new_profile();
+        page.press("escape");
+        page.press("home");
+        page.press("enter");
+        page.window
+            .update(|_, cx| create.update(cx, |_, cx| cx.emit(Created(vec![card]))));
+        page.settle();
+        assert!(page.window.debug_bounds("profile-press").is_some());
+    }
+}

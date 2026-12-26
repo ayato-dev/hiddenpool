@@ -65,7 +65,10 @@ impl ExtensionsScreen {
         let close = closer(cx);
         let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
-            cx.subscribe(&store, |this, _, _: &Changed, cx| this.choose_rows(cx)),
+            cx.subscribe(&store, |this, _, _: &Changed, cx| {
+                this.close_after_one_that_is_gone(cx);
+                this.choose_rows(cx);
+            }),
             cx.observe(&profiles, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -74,8 +77,11 @@ impl ExtensionsScreen {
             }),
             cx.subscribe_in(&add, window, |this, add, event: &Added, window, cx| {
                 add.update(cx, |add, cx| add.clear(window, cx));
-                // The next thing is to give it to somebody.
-                this.show_details(event.0, cx);
+                // The person may have gone on to another window meanwhile.
+                if matches!(this.opened, Some(Opened::Add)) {
+                    // The next thing is to give it to somebody.
+                    this.show_details(event.0, cx);
+                }
             }),
             cx.observe_in(&settings, window, |this, _, window, cx| {
                 // The language may have changed, and the field keeps its own copy of the text.
@@ -148,6 +154,21 @@ impl ExtensionsScreen {
         let close = closer(cx);
         self.opened = Some(Opened::Details(cx.new(|cx| Details::new(id, close, cx))));
         cx.notify();
+    }
+
+    /// An extension that has been deleted leaves no empty window behind.
+    fn close_after_one_that_is_gone(&mut self, cx: &App) {
+        let is_gone = |id| self.store.read(cx).card(id).is_none();
+        if self.open_extension(cx).is_some_and(is_gone) {
+            self.opened = None;
+        }
+    }
+
+    fn open_extension(&self, cx: &App) -> Option<ExtensionId> {
+        match &self.opened {
+            Some(Opened::Details(details)) => Some(details.read(cx).id),
+            _ => None,
+        }
     }
 
     fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {

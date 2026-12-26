@@ -2,6 +2,7 @@
 //! the rest behind one button, and a page of its own to put a device together. It lives as long as
 //! the page of the profiles, so what was typed is still there when the window opens again.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -26,7 +27,7 @@ use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::fold::Fold;
 use hp_ui::components::form::{FieldButton, FormGroup, FormRow, TextField};
 use hp_ui::components::icon_button::IconButton;
-use hp_ui::components::menu::MenuButton;
+use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::switch::Switch;
 use hp_ui::{Icon, LogoPicture, Picture, Portrait, metrics, motion};
 
@@ -96,8 +97,8 @@ pub struct Create {
     kind_of_device: DeviceKind,
     device: Device,
     build: Option<BuildPage>,
-    /// The ready devices for the browser.
-    models: Vec<ModelsOfDevice>,
+    /// The ready devices for each browser.
+    models: HashMap<EngineId, Vec<ModelsOfDevice>>,
     /// Every start shows another device.
     is_fresh: bool,
     picture: Option<ChosenPicture>,
@@ -136,7 +137,10 @@ impl Create {
                 })
             })
             .collect();
-        let mut this = Self {
+        for engine in ENGINES {
+            Self::read_models(engine, cx);
+        }
+        Self {
             close,
             store: Ui::global(cx).profiles.clone(),
             name,
@@ -150,7 +154,7 @@ impl Create {
             kind_of_device: DeviceKind::This,
             device: Device::Listed(Pick::Any),
             build: None,
-            models: Vec::new(),
+            models: HashMap::new(),
             is_fresh: false,
             picture: None,
             kind: ProfileKind::Persistent,
@@ -161,27 +165,22 @@ impl Create {
             problem: None,
             busy: false,
             _subscriptions: subscriptions,
-        };
-        this.read_models(cx);
-        this
+        }
     }
 
-    fn read_models(&mut self, cx: &mut Context<Self>) {
-        let engine = self.engine.clone();
-        let answer = Ui::global(cx).core.call(DeviceModels {
+    fn read_models(engine: EngineId, cx: &mut Context<Self>) {
+        let request = DeviceModels {
             engine: engine.clone(),
-        });
+        };
+        let answer = Ui::global(cx).core.call(request);
         cx.spawn(async move |this, cx| {
             // Without the list one is drawn.
             let Ok(models) = answer.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                // The person may have changed their mind about the browser meanwhile.
-                if this.engine == engine {
-                    this.models = models.devices;
-                    cx.notify();
-                }
+                this.models.insert(engine, models.devices);
+                cx.notify();
             });
         })
         .detach();
@@ -193,6 +192,7 @@ impl Create {
             self.group = group;
         }
         self.build = None;
+        self.problem = None;
         self.suggest_engine(cx);
         let typed = self.name.read(cx).value();
         if typed.trim().is_empty() || *typed == *self.suggested {
@@ -222,7 +222,6 @@ impl Create {
         self.kind_of_device = self.kind_of_device.nearest(&engine);
         self.engine = engine;
         self.device = Device::Listed(Pick::Any);
-        self.read_models(cx);
         cx.notify();
     }
 
@@ -435,11 +434,12 @@ impl Create {
     }
 
     fn take_proxies(&mut self, ids: Vec<RouteId>, window: &mut Window, cx: &mut Context<Self>) {
+        // A number of the person's own stays with one proxy, and that of the proxies goes with them.
+        let was_suggested = self.count.read(cx).value() == count_for(&self.proxies);
         self.proxies = ids;
         self.proxies.retain(|id| *id != RouteId::DIRECT);
-        let count = self.proxies.len();
-        if count > 1 {
-            let count = count.to_string();
+        if was_suggested || self.proxies.len() > 1 {
+            let count = count_for(&self.proxies);
             self.count
                 .update(cx, |input, cx| input.set_value(count, window, cx));
         }
@@ -513,7 +513,8 @@ impl Create {
     }
 
     fn known_models(&self) -> &[Model] {
-        let mut kinds = self.models.iter();
+        let of_engine = self.models.get(&self.engine);
+        let mut kinds = of_engine.into_iter().flatten();
         let known = kinds.find(|of| of.device == self.kind_of_device);
         known.map_or(&[], |of| &of.models)
     }
@@ -647,24 +648,38 @@ impl Create {
         })
     }
 
-    fn password_field(&self, cx: &mut Context<Self>) -> FieldButton {
+    /// A password, once given, can be given anew or taken back.
+    fn password_row(&self, cx: &mut Context<Self>) -> FormRow {
         let this = cx.entity();
-        let key = if self.password.is_empty() {
-            "password.none"
-        } else {
-            "password.has"
+        let set = move |password: Password, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.password = password;
+                cx.notify();
+            });
         };
-        let shown = i18n::text(key, cx);
-        FieldButton::new("new-password", shown, move |window, cx| {
-            let this = this.clone();
-            let ready = move |password, cx: &mut App| {
-                this.update(cx, |this, cx| {
-                    this.password = password;
-                    cx.notify();
-                });
-            };
-            password::for_new(ready, window, cx);
-        })
+        let ask = {
+            let set = set.clone();
+            move |window: &mut Window, cx: &mut App| password::for_new(set.clone(), window, cx)
+        };
+        let name = i18n::text("password.password", cx);
+        if self.password.is_empty() {
+            let none = i18n::text("password.none", cx);
+            return FormRow::new(name, FieldButton::new("new-password", none, ask));
+        }
+        let entries: Entries = Rc::new(move |cx| {
+            let change = i18n::text("password.change.title", cx);
+            let take = i18n::text("password.take.title", cx);
+            let set = set.clone();
+            let drop = move |_: &mut Window, cx: &mut App| set(Password::default(), cx);
+            vec![
+                MenuEntry::item(change, ask.clone()).icon(Icon::Key),
+                MenuEntry::separator(),
+                MenuEntry::item(take, drop).icon(Icon::LockOpen).danger(),
+            ]
+        });
+        let shown = chosen(i18n::text("password.has", cx), None);
+        let field = MenuButton::new("new-password", name.clone(), shown, entries);
+        FormRow::new(name, field)
     }
 
     /// The picture, which opens the choice of others.
@@ -715,6 +730,11 @@ impl Create {
     }
 }
 
+/// Several proxies are for as many profiles, and without them one is enough.
+fn count_for(proxies: &[RouteId]) -> String {
+    proxies.len().max(1).to_string()
+}
+
 impl Create {
     /// What is seldom chosen: how the profile is kept in order, and how it works.
     fn rest(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -722,8 +742,7 @@ impl Create {
         let is_disposable = self.kind == ProfileKind::Disposable;
         let about_kind =
             is_disposable.then(|| card::hint(text("profiles.kind.about_disposable", cx), cx));
-        let password = (!is_disposable)
-            .then(|| FormRow::new(text("password.password", cx), self.password_field(cx)));
+        let password = (!is_disposable).then(|| self.password_row(cx));
         // A disposable profile has a new one each time anyway.
         let fresh = (!is_disposable).then(|| self.freshness(cx));
         let (tags, count) = (text("profiles.tags", cx), text("profiles.count", cx));
@@ -855,6 +874,86 @@ mod tests {
             self.settle();
             create
         }
+    }
+
+    #[gpui_kit::test]
+    fn an_old_complaint_is_gone_when_the_window_opens_again(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let create = page.new_profile();
+        page.press("backspace");
+        page.press("enter");
+        let has_problem = |page: &mut Page| {
+            page.window
+                .update(|_, cx| create.read(cx).problem.is_some())
+        };
+        assert!(has_problem(&mut page));
+        page.press("escape");
+        page.press("secondary-n");
+        assert!(!has_problem(&mut page));
+    }
+
+    #[gpui_kit::test]
+    fn a_password_can_be_taken_back(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let create = page.new_profile();
+        page.window.update(|_, cx| {
+            create.update(cx, |create, cx| {
+                create.more = true;
+                cx.notify();
+            });
+        });
+        page.click("new-password");
+        page.write("seven quiet lamps under water");
+        page.press("enter");
+        page.write("seven quiet lamps under water");
+        page.click("password-understand");
+        page.click("password-yes");
+        assert!(!page.has_dialog());
+        let has_password = |page: &mut Page| {
+            let create = create.clone();
+            page.window
+                .update(|_, cx| !create.read(cx).password.is_empty())
+        };
+        assert!(has_password(&mut page));
+        page.choose("new-password", "menu-2");
+        assert!(!has_password(&mut page));
+    }
+
+    #[gpui_kit::test]
+    fn the_count_goes_with_the_proxies_it_came_with(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let create = page.new_profile();
+        let routes: Vec<RouteId> = (0..5).map(|_| RouteId::new()).collect();
+        let take = |page: &mut Page, count: usize| {
+            let ids = routes[..count].to_vec();
+            page.window.update(|window, cx| {
+                create.update(cx, |create, cx| create.take_proxies(ids, window, cx));
+                create.read(cx).count.read(cx).value().to_string()
+            })
+        };
+        assert_eq!([5, 1].map(|count| take(&mut page, count)), ["5", "1"]);
+        // A number of the person's own stays.
+        page.window.update(|window, cx| {
+            let count = create.read(cx).count.clone();
+            count.update(cx, |count, cx| count.set_value("7", window, cx));
+        });
+        assert_eq!([1, 0].map(|count| take(&mut page, count)), ["7", "7"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_models_are_those_of_the_browser_at_once(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let create = page.new_profile();
+        page.window.update(|_, cx| {
+            create.update(cx, |create, cx| {
+                create.kind_of_device = DeviceKind::Android;
+                assert_ne!(create.known_models(), []);
+                create.choose_engine(EngineId::CAMOUCAT, cx);
+                // Firefox has no phones.
+                create.kind_of_device = DeviceKind::Android;
+                assert_eq!(create.known_models(), []);
+            });
+        });
     }
 
     #[gpui_kit::test]

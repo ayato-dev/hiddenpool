@@ -33,7 +33,6 @@ use hp_ui::{Icon, LogoPicture, Picture, Portrait, metrics, motion};
 
 use super::build::{Build, Built};
 use super::details::{chosen, parse_tags};
-use super::entries::is;
 use super::models::{self, Pick};
 use super::store::ProfilesStore;
 use super::{
@@ -368,51 +367,27 @@ impl Create {
 
     fn group_field(&self, cx: &mut Context<Self>) -> MenuButton {
         let this = cx.entity();
-        let group = self
-            .group
-            .and_then(|id| self.store.read(cx).lists().group(id));
-        let name = match group {
-            Some(group) => group.name.to_string().into(),
-            None => i18n::text("groups.none", cx),
-        };
-        let color = group.map(|group| label_color(group.color, cx));
-        MenuButton::new(
-            "new-group",
-            i18n::text_with("profiles.group_is", "name", &name, cx),
-            chosen(name, color),
-            entries::groups(is(self.group), move |id, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.group = id;
-                    cx.notify();
-                });
-            }),
-        )
+        entries::group_field("new-group", self.group, cx, move |id, _, cx| {
+            this.update(cx, |this, cx| {
+                this.group = id;
+                cx.notify();
+            });
+        })
     }
 
     fn stage_field(&self, cx: &mut Context<Self>) -> MenuButton {
         let this = cx.entity();
-        let lists = self.store.read(cx).lists();
         let current = match self.stage {
-            Wanted::First => lists.stages.first().map(|stage| stage.id),
-            Wanted::Chosen(stage) => stage,
+            Wanted::First => self.store.read(cx).lists().stages.first(),
+            Wanted::Chosen(stage) => stage.and_then(|id| self.store.read(cx).lists().stage(id)),
         };
-        let stage = current.and_then(|id| lists.stage(id));
-        let name = match stage {
-            Some(stage) => stage.name.to_string().into(),
-            None => i18n::text("stages.none", cx),
-        };
-        let color = stage.map(|stage| label_color(stage.color, cx));
-        MenuButton::new(
-            "new-stage",
-            i18n::text_with("profiles.stage_is", "name", &name, cx),
-            chosen(name, color),
-            entries::stages(is(current), move |id, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.stage = Wanted::Chosen(id);
-                    cx.notify();
-                });
-            }),
-        )
+        let current = current.map(|stage| stage.id);
+        entries::stage_field("new-stage", current, cx, move |id, _, cx| {
+            this.update(cx, |this, cx| {
+                this.stage = Wanted::Chosen(id);
+                cx.notify();
+            });
+        })
     }
 
     /// Several pasted proxies are for as many profiles.

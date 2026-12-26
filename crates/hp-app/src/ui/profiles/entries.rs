@@ -2,13 +2,14 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{App, Entity, Window};
+use gpui_kit::{App, Entity, SharedString, Window};
 use hp_domain::command::profiles::ProfileBulkUpdate;
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, ProfileKind, Tag};
 use hp_domain::{GroupId, ProfileId, StageId};
 use hp_ui::Icon;
-use hp_ui::components::menu::{Entries, MenuEntry};
+use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 
+use super::details::chosen;
 use super::labels::{self, List};
 use super::opening::{self, Press};
 use super::screen::{ProfilesScreen, Work};
@@ -23,12 +24,12 @@ pub fn lists(cx: &App) -> &Lists {
 }
 
 /// Marks one entry as the current one.
-pub fn is<T: PartialEq>(current: T) -> impl Fn(T) -> bool {
+fn is<T: PartialEq>(current: T) -> impl Fn(T) -> bool {
     move |id| id == current
 }
 
 /// "No group", the groups and the door to their list.
-pub fn groups(
+fn groups(
     is_current: impl Fn(Option<GroupId>) -> bool + 'static,
     choose: impl Fn(Option<GroupId>, &mut Window, &mut App) + 'static,
 ) -> Entries {
@@ -51,7 +52,48 @@ pub fn groups(
     })
 }
 
-pub fn stages(
+/// The group of a profile as the value of a form row.
+pub fn group_field(
+    id: &'static str,
+    current: Option<GroupId>,
+    cx: &App,
+    choose: impl Fn(Option<GroupId>, &mut Window, &mut App) + 'static,
+) -> MenuButton {
+    let group = current.and_then(|id| lists(cx).group(id));
+    let label = group.map(|group| (group.name.to_string().into(), group.color));
+    let entries = groups(is(current), choose);
+    label_field(id, label, ["groups.none", "profiles.group_is"], entries, cx)
+}
+
+/// The same with the stage.
+pub fn stage_field(
+    id: &'static str,
+    current: Option<StageId>,
+    cx: &App,
+    choose: impl Fn(Option<StageId>, &mut Window, &mut App) + 'static,
+) -> MenuButton {
+    let stage = current.and_then(|id| lists(cx).stage(id));
+    let label = stage.map(|stage| (stage.name.to_string().into(), stage.color));
+    let entries = stages(is(current), choose);
+    label_field(id, label, ["stages.none", "profiles.stage_is"], entries, cx)
+}
+
+/// `none` is what is shown without a label, and `is` what a screen reader says of it.
+fn label_field(
+    id: &'static str,
+    label: Option<(SharedString, LabelColor)>,
+    [none, is]: [&str; 2],
+    entries: Entries,
+    cx: &App,
+) -> MenuButton {
+    let (name, color) = label.unzip();
+    let name = name.unwrap_or_else(|| i18n::text(none, cx));
+    let color = color.map(|color| label_color(color, cx));
+    let told = i18n::text_with(is, "name", &name, cx);
+    MenuButton::new(id, told, chosen(name, color), entries)
+}
+
+fn stages(
     is_current: impl Fn(Option<StageId>) -> bool + 'static,
     choose: impl Fn(Option<StageId>, &mut Window, &mut App) + 'static,
 ) -> Entries {

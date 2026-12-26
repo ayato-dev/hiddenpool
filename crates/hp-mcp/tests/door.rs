@@ -16,7 +16,7 @@ use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig
 use rmcp::{RoleClient, ServiceExt as _};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 const KEY: &str = "hpmcp_right";
 
@@ -75,9 +75,7 @@ async fn open() -> Open {
         guest: Guest([7; 32]),
         rights: Arc::new(Mutex::new(Some(Rights::default()))),
     };
-    let door = Door::open(program.clone(), port, &pipe, "1.2.3")
-        .await
-        .unwrap();
+    let door = Door::open(program.clone(), port, &pipe, "1.2.3").unwrap();
     assert_eq!(door.problem, None);
     Open {
         door,
@@ -205,6 +203,16 @@ async fn a_closed_door_breaks_everything_off() {
         .unwrap();
 }
 
+/// Windows gives a port to whoever asks for it so, unless its owner has said no.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_other_program_takes_the_port_over() {
+    let open = open().await;
+    let thief = TcpSocket::new_v4().unwrap();
+    thief.set_reuseaddr(true).unwrap();
+    let taken = thief.bind(([127, 0, 0, 1], open.port).into());
+    assert!(taken.is_err(), "the port was taken over");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_port_leaves_the_other_door_open() {
     let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -214,11 +222,11 @@ async fn a_taken_port_leaves_the_other_door_open() {
         guest: Guest([7; 32]),
         rights: Arc::new(Mutex::new(Some(Rights::default()))),
     };
-    let door = Door::open(program.clone(), port, &pipe, "1").await.unwrap();
+    let door = Door::open(program.clone(), port, &pipe, "1").unwrap();
     assert_eq!(door.problem, Some(PortProblem::Taken));
     let client = by_helper(pipe.clone()).await;
     client.list_all_tools().await.unwrap();
-    assert!(Door::open(program, port, &pipe, "1").await.is_none());
+    assert!(Door::open(program, port, &pipe, "1").is_none());
 }
 
 /// What a web page of the person's own browser would send, with a key it has somehow got.

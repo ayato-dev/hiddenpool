@@ -11,7 +11,8 @@
 mod program;
 mod vpn;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::future::pending;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
@@ -450,7 +451,7 @@ fn shadowsocks_server(
     });
     tokio::spawn(async move {
         let mut buffer = vec![0; 65_536];
-        let (mut answers, mut heard) = (0, std::collections::HashSet::new());
+        let (mut answers, mut heard) = (0, HashSet::new());
         loop {
             let Ok((length, from, to, _, control)) = socket.recv_from_with_ctrl(&mut buffer).await
             else {
@@ -493,6 +494,8 @@ pub struct Spy {
     names: Arc<Mutex<HashMap<String, Vec<IpAddr>>>>,
     /// Where connections to an address of the outside really go.
     leads: Arc<Mutex<HashMap<IpAddr, SocketAddr>>>,
+    /// Names whoever asks about waits in vain.
+    unanswered: Arc<Mutex<HashSet<String>>>,
     seen: Arc<Mutex<Vec<String>>>,
     is_gone: Arc<AtomicBool>,
 }
@@ -508,6 +511,11 @@ impl Spy {
             .lock()
             .unwrap()
             .insert(name.into(), addresses.to_vec());
+    }
+
+    /// From now on nobody says anything about this name.
+    pub fn keeps_silent_about(&self, name: &str) {
+        self.unanswered.lock().unwrap().insert(name.into());
     }
 
     pub fn leads(&self, address: IpAddr, to: SocketAddr) {
@@ -527,6 +535,9 @@ impl Spy {
 impl Dialer for Spy {
     fn lookup<'a>(&'a self, name: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
         self.note(format!("lookup {name}"));
+        if self.unanswered.lock().unwrap().contains(name) {
+            return Box::pin(pending());
+        }
         let found = self.names.lock().unwrap().get(name).cloned();
         Box::pin(async move { found.ok_or_else(|| io::ErrorKind::NotFound.into()) })
     }

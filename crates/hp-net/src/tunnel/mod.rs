@@ -136,11 +136,14 @@ pub struct Datagrams {
 }
 
 impl Datagrams {
-    pub async fn send(&self, target: &Target, data: &[u8]) {
-        let found = self.tunnel.find(&target.host).await;
-        if let Some(ip) = found.ok().and_then(|found| found.first().copied()) {
-            self.letters.send(SocketAddr::new(ip, target.port), data);
-        }
+    /// The address of `host`, if the tunnel leads there.
+    pub fn find(&self, host: Host) -> impl Future<Output = Option<IpAddr>> + use<> {
+        let tunnel = Arc::clone(&self.tunnel);
+        async move { tunnel.find(&host).await.ok()?.first().copied() }
+    }
+
+    pub fn send(&self, to: SocketAddr, data: &[u8]) {
+        self.letters.send(to, data);
     }
 
     pub async fn receive(&self, buffer: &mut [u8]) -> (usize, SocketAddr) {

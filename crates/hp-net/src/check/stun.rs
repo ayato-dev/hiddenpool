@@ -24,10 +24,11 @@ pub struct NoAnswer;
 
 pub async fn ask(route: &Route, server: &Target) -> Result<IpAddr, NoAnswer> {
     let mut way = route.datagrams().await.map_err(|_| NoAnswer)?;
+    let server = way.find(server).await.ok_or(NoAnswer)?;
     let mut buffer = vec![0; 2048];
     let id = transaction();
     for _ in 0..TRIES {
-        way.send(server, &request(id)).await;
+        way.send(&server, &request(id)).await;
         let answer = async {
             loop {
                 let (_, packet) = way.receive(&mut buffer).await.map_err(|_| NoAnswer)?;

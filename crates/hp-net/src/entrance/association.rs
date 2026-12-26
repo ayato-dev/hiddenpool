@@ -3,6 +3,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt as _, StreamExt as _};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::{Instant, sleep, sleep_until};
@@ -13,6 +15,8 @@ use crate::route::{Datagrams, unpack};
 use crate::{Target, address, policy};
 
 const IDLE: Duration = Duration::from_secs(300);
+/// More datagrams than this do not wait for the addresses behind their names.
+const SEARCHES: usize = 64;
 const LARGEST: usize = 64 * 1024;
 const AFTER_ERROR: Duration = Duration::from_millis(10);
 
@@ -31,6 +35,8 @@ pub async fn serve(
     let (mut outgoing, mut incoming) = (vec![0; LARGEST], vec![0; LARGEST]);
     let mut packet = Vec::new();
     let mut nameless = Nameless::default();
+    // A name that takes long holds up only what is meant for it.
+    let mut searches = FuturesUnordered::new();
     let mut idle_since = Instant::now();
     loop {
         tokio::select! {
@@ -56,7 +62,20 @@ pub async fn serve(
                 idle_since = Instant::now();
                 meter.up(data.len());
                 for target in targets {
-                    way.send(target, data).await;
+                    let mut found = way.find(target);
+                    match (&mut found).now_or_never() {
+                        Some(Some(target)) => way.send(&target, data).await,
+                        None if searches.len() < SEARCHES => {
+                            let data = data.to_vec();
+                            searches.push(async move { (found.await, data) });
+                        }
+                        Some(None) | None => {}
+                    }
+                }
+            }
+            Some((found, data)) = searches.next() => {
+                if let Some(target) = found {
+                    way.send(&target, &data).await;
                 }
             }
             received = way.receive(&mut incoming) => {

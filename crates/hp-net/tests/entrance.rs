@@ -303,6 +303,19 @@ async fn a_name_told_by_the_proxy_does_not_lead_datagrams_home() {
     assert!(heard.is_ok(), "it went elsewhere");
 }
 
+/// A name nobody tells about holds up only what is meant for it.
+#[tokio::test]
+async fn a_slow_name_does_not_stop_other_datagrams() {
+    let spy = Spy::default();
+    spy.names(SITE, &[PUBLIC]);
+    spy.keeps_silent_about("slow.test");
+    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let radio = Radio::open(&entrance).await.unwrap();
+    radio.send("slow.test", b"one").await;
+    radio.send(SITE, b"two").await;
+    settle(|| spy.seen().contains(&format!("lookup {SITE}"))).await;
+}
+
 /// A browser that knows no names in datagrams asks about its address all the same.
 #[tokio::test]
 async fn a_question_without_a_name_is_answered_by_our_servers() {

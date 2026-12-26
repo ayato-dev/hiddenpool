@@ -22,7 +22,7 @@ use hp_engines::{EngineIndex, Packages, TOOLS};
 use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, page_with, proxy, vpn};
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
 
@@ -189,6 +189,8 @@ impl Held {
                 asked.add_permits(1);
                 let mut is_let = is_let.clone();
                 tokio::spawn(async move {
+                    // A connection closed with something unread in it loses the answer as well.
+                    let _ = page.read(&mut [0; 4096]).await;
                     let _ = is_let.wait_for(|is_let| *is_let).await;
                     let answer = page_with(&ip.to_string());
                     let _ = page.write_all(answer.as_bytes()).await;

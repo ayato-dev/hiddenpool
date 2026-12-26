@@ -242,7 +242,9 @@ fn a_proxy_added_from_the_choice_is_the_chosen_one(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     page.create("Shop", 1);
     let shop = page.profile("Shop").id;
-    page.in_window(move |window, cx| pick::open(None, gate::give(vec![shop]), window, cx));
+    page.in_window(move |window, cx| {
+        pick::open(None, gate::give(vec![shop], |_, _, _| {}), window, cx);
+    });
     page.click("pick-add");
     assert!(page.has_dialog());
     page.write("198.51.100.1");
@@ -372,7 +374,7 @@ fn the_profiles_of_a_proxy_are_shown_on_their_page(cx: &mut TestAppContext) {
     page.import(THREE);
     page.create("Shop", 3);
     let (shop, rome) = (page.profile("Shop 2").id, page.proxies()[2].id);
-    page.in_window(move |window, cx| gate::give(vec![shop])(vec![rome], window, cx));
+    page.in_window(move |window, cx| gate::give(vec![shop], |_, _, _| {})(vec![rome], window, cx));
     page.work(Work::ShowProfiles, &["Rome"]);
     assert_eq!(page.shown(), ["Shop 2"]);
     // A deleted proxy leaves its profiles without one.
@@ -393,7 +395,7 @@ fn proxies_pasted_into_the_choice_are_given_out_one_by_one(cx: &mut TestAppConte
         .collect();
     ids.sort();
     let ids: Vec<_> = ids.into_iter().map(|(_, id)| id).collect();
-    page.in_window(move |window, cx| pick::open(None, gate::give(ids), window, cx));
+    page.in_window(move |window, cx| pick::open(None, gate::give(ids, |_, _, _| {}), window, cx));
     page.write("socks5://198.51.100.1:1080 socks5://198.51.100.2:1080");
     page.press("enter");
     assert!(!page.has_dialog());

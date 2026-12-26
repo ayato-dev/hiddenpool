@@ -6,11 +6,9 @@ use std::rc::Rc;
 
 use gpui_kit::{App, IntoElement as _, SharedString, Window};
 use hp_domain::command::extensions::{ExtensionSetUpdate, ProfileExtensions};
-use hp_domain::command::profiles::ProfileRevert;
 use hp_domain::extension::{Chosen, ExtensionCard, ExtensionSet, Family, Misfit};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::{ExtensionId, ExtensionSetId, ProfileId};
-use hp_ui::components::Callback;
 use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, Tone, metrics};
@@ -20,6 +18,7 @@ use super::words;
 use crate::ui::choose::{self, Offer, Sign};
 use crate::ui::core_link::send;
 use crate::ui::engines;
+use crate::ui::profiles::Undo;
 use crate::ui::tick::{self, Line, Part};
 use crate::ui::{Ui, i18n, profiles};
 
@@ -363,18 +362,10 @@ pub fn give(gift: Gift, window: &mut Window, cx: &mut App) {
             Gift::Set(id) => wish.add_sets.push(id),
         }
         send(wish, cx, move |before, window, cx| {
-            let undo = undo_button(before.profiles, cx);
+            let undo = Undo::revert(before.profiles).button(cx);
             let text = i18n::text_counted("extensions.given", count, cx);
             toast::show(ToastKind::Info, text, Some(undo), window, cx);
         });
     };
     choose::open(placeholder, offers, choose, window, cx);
-}
-
-fn undo_button(before: Vec<ProfileCard>, cx: &App) -> (SharedString, Callback) {
-    let run: Callback = Rc::new(move |_, cx| {
-        let profiles = before.clone();
-        send(ProfileRevert { profiles }, cx, |_, _, _| {});
-    });
-    (i18n::text("profiles.undo", cx), run)
 }

@@ -637,6 +637,7 @@ profiles:
     point_title: "Coordinates"
     point_about: "Latitude and longitude separated by a comma. A site gets the coordinates only if you allow it."
     point_hint: "52.52, 13.40"
+    point_wrong: "Enter the latitude and the longitude separated by a comma, for example 52.52, 13.40."
     apply: "Apply"
     saved: "Fingerprint changed."
     screen: "Resolution"

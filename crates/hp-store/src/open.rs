@@ -28,6 +28,7 @@ pub fn database_path(data_root: &Path) -> PathBuf {
 /// open it with the right program.
 pub fn open_database(data_root: &Path, clock: &dyn Clock) -> Result<Connection, StoreError> {
     fs::create_dir_all(data_root).map_err(StoreError::io_at(data_root))?;
+    backup::drop_halves(data_root);
     backup::bring_back(data_root, clock);
     let path = database_path(data_root);
     let existed = fs::metadata(&path).is_ok_and(|m| m.len() > 0);

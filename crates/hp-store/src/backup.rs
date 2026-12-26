@@ -17,6 +17,8 @@ use crate::open::{APPLICATION_ID, database_path};
 const FOLDER: &str = "backups";
 /// Names the copy that takes the place of the database at the next start.
 const WANTED: &str = "restore.json";
+/// The ending of a copy that is not whole yet.
+const HALF: &str = "db.tmp";
 
 fn folder(data_root: &Path, kind: CopyKind) -> PathBuf {
     data_root.join(FOLDER).join(kind.as_str())
@@ -53,23 +55,15 @@ pub(crate) fn make(
     fs::create_dir_all(&folder).map_err(StoreError::io_at(&folder))?;
     let schema: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let stem = format!("hiddenpool-{}-s{schema}", format_utc_dashed(created_at));
-    let half = folder.join(format!("{stem}.db.tmp"));
+    let half = folder.join(format!("{stem}.{HALF}"));
     let whole = folder.join(format!("{stem}.db"));
-    if half.exists() {
-        fs::remove_file(&half).map_err(StoreError::io_at(&half))?;
+    let written = write(conn, &half)
+        .and_then(|()| fs::rename(&half, &whole).map_err(StoreError::io_at(&whole)));
+    if written.is_err() {
+        // The key of an open profile may be in it.
+        let _ = fs::remove_file(&half);
     }
-    let path = half.to_str().ok_or_else(|| StoreError::Io {
-        path: half.clone(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is not UTF-8"),
-    })?;
-    conn.execute("VACUUM INTO ?1", [path])?;
-    forget_keys(&half)?;
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&half)
-        .and_then(|file| file.sync_all())
-        .map_err(StoreError::io_at(&half))?;
-    fs::rename(&half, &whole).map_err(StoreError::io_at(&whole))?;
+    written?;
     let count = "SELECT COUNT(*) FROM profile WHERE deleted_at IS NULL";
     let label = Label {
         created_at,
@@ -81,6 +75,34 @@ pub(crate) fn make(
     let beside = whole.with_extension("json");
     fs::write(&beside, serde_json::to_vec(&label)?).map_err(StoreError::io_at(&beside))?;
     drop_old(&folder, kept(kind))
+}
+
+/// Writes everything that is in the database into the new file at `path`.
+fn write(conn: &Connection, path: &Path) -> Result<(), StoreError> {
+    let name = path.to_str().ok_or_else(|| StoreError::Io {
+        path: path.to_path_buf(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is not UTF-8"),
+    })?;
+    conn.execute("VACUUM INTO ?1", [name])?;
+    forget_keys(path)?;
+    let file = fs::OpenOptions::new().write(true).open(path);
+    file.and_then(|file| file.sync_all())
+        .map_err(StoreError::io_at(path))
+}
+
+/// Deletes the copies a crash has left half written. Call before the first one is made.
+pub(crate) fn drop_halves(data_root: &Path) {
+    let folders = CopyKind::ALL.map(|kind| folder(data_root, kind));
+    let entries = folders
+        .iter()
+        .filter_map(|folder| fs::read_dir(folder).ok());
+    for entry in entries.flatten().filter_map(Result::ok) {
+        // SQLite may have had a file of its own beside it, with a longer name.
+        let is_half = entry.file_name().to_string_lossy().contains(HALF);
+        if is_half && let Err(error) = fs::remove_file(entry.path()) {
+            tracing::warn!(%error, "half a copy of the database stays until the next start");
+        }
+    }
 }
 
 /// The key that a crash may leave for an open profile must not lie around for weeks: with it

@@ -167,6 +167,66 @@ impl Shop {
     }
 }
 
+/// Pages that tell everybody the same address, but only when they are let.
+struct Held {
+    asked: Arc<Semaphore>,
+    is_let: watch::Sender<bool>,
+}
+
+impl Held {
+    async fn in_the_place_of_the_services(outside: &Outside, ip: Ipv4Addr) -> Self {
+        let pages = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for name in ["a.test", "b.test", "c.test"] {
+            outside.names(name, pages.local_addr().unwrap());
+        }
+        let held = Self {
+            asked: Arc::new(Semaphore::new(0)),
+            is_let: watch::Sender::new(false),
+        };
+        let (asked, is_let) = (Arc::clone(&held.asked), held.is_let.subscribe());
+        tokio::spawn(async move {
+            while let Ok((mut page, _)) = pages.accept().await {
+                asked.add_permits(1);
+                let mut is_let = is_let.clone();
+                tokio::spawn(async move {
+                    let _ = is_let.wait_for(|is_let| *is_let).await;
+                    let answer = page_with(&ip.to_string());
+                    let _ = page.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        held
+    }
+
+    /// Waits until a check has asked all three.
+    async fn are_asked(&self) {
+        self.asked.acquire_many(3).await.unwrap().forget();
+    }
+
+    fn answer(&self) {
+        self.is_let.send_replace(true);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_more_proxies_are_checked_at_once_than_the_settings_allow() {
+    let shop = shop().await;
+    let limit = json!({ "file": { "limits": { "parallel_checks": 1 } } });
+    ask(&shop.core, "settings_general_set", limit).await;
+    let held = Held::in_the_place_of_the_services(&shop.outside, CHICAGO.ip).await;
+    let server = proxy(&shop.outside, Kind::Socks5, "", "").await;
+    let list = json!({ "text": format!("socks5://{server}") });
+    let other = ask(&shop.core, "route_import", list).await["lines"][0]["route_id"].take();
+    let both = json!({ "route_ids": [shop.route, other] });
+    ask(&shop.core, "route_check", both).await;
+    held.are_asked().await;
+    let next = tokio::time::timeout(Duration::from_secs(1), held.are_asked()).await;
+    assert!(next.is_err(), "the second one has not waited");
+    held.answer();
+    held.are_asked().await;
+    assert_eq!(shop.checked().await["ip"], json!(CHICAGO.ip));
+}
+
 /// The browser that is open keeps the process of the old proxy, and a check goes on there.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_tells_nothing_of_a_proxy_that_was_changed_meanwhile() {
@@ -174,32 +234,14 @@ async fn a_check_tells_nothing_of_a_proxy_that_was_changed_meanwhile() {
     shop.outside.exits_at(CHICAGO.ip).await;
     shop.runs("fail").await;
 
-    // Pages that answer only when they are let.
-    let pages = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    for name in ["a.test", "b.test", "c.test"] {
-        shop.outside.names(name, pages.local_addr().unwrap());
-    }
-    let asked = Arc::new(Semaphore::new(0));
-    let (asks, answers) = (Arc::clone(&asked), watch::Sender::new(false));
-    let is_let = answers.subscribe();
-    tokio::spawn(async move {
-        while let Ok((mut page, _)) = pages.accept().await {
-            asks.add_permits(1);
-            let mut is_let = is_let.clone();
-            tokio::spawn(async move {
-                let _ = is_let.wait_for(|is_let| *is_let).await;
-                let answer = page_with(&CHICAGO.ip.to_string());
-                let _ = page.write_all(answer.as_bytes()).await;
-            });
-        }
-    });
+    let held = Held::in_the_place_of_the_services(&shop.outside, CHICAGO.ip).await;
     shop.begin_check().await;
-    let _ = asked.acquire_many(3).await.unwrap();
+    held.are_asked().await;
     let other = json!({ "kind": "proxy", "protocol": "socks5", "host": "198.51.100.77",
         "port": 1080, "login": "alice" });
     let change = json!({ "route_id": shop.route, "way": other });
     ask(&shop.core, "route_update", change).await;
-    answers.send_replace(true);
+    held.answer();
     assert_eq!(shop.checked().await, Value::Null);
 }
 

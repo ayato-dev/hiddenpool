@@ -168,8 +168,15 @@ impl Command {
     #[must_use]
     pub fn areas(&self) -> Option<Vec<Area>> {
         let mut areas = vec![self.name().area()?];
-        areas.extend(self.is_direct().then_some(Area::Direct));
+        areas.extend(self.beyond());
         Some(areas)
+    }
+
+    /// What it does besides that which its name tells.
+    fn beyond(&self) -> impl Iterator<Item = Area> {
+        let direct = self.is_direct().then_some(Area::Direct);
+        let proxies = self.gives_proxies().then_some(Area::Proxies);
+        direct.into_iter().chain(proxies)
     }
 
     /// Sites will see the address of this computer, now or whenever the profile opens.
@@ -182,15 +189,26 @@ impl Command {
         }
     }
 
-    /// What the person says yes to: its name, or another one when it leads past the proxy.
+    /// Gives profiles a proxy, or another way than the one they have.
+    fn gives_proxies(&self) -> bool {
+        match self {
+            Self::ProfileCreate(request) => {
+                let mut routes = request.route_ids.iter();
+                routes.any(|route| *route != RouteId::DIRECT)
+            }
+            Self::ProfileUpdate(request) => request.patch.route_id.is_some(),
+            Self::RouteDelete(request) => request.reassign_to.is_some(),
+            _ => false,
+        }
+    }
+
+    /// What the person says yes to: its name, and what it does besides. A yes to the name alone
+    /// does not cover that.
     #[must_use]
     pub fn wish(&self) -> String {
-        let name = self.name().as_str();
-        if self.is_direct() {
-            format!("{name}_direct")
-        } else {
-            name.to_owned()
-        }
+        let name = self.name().as_str().to_owned();
+        self.beyond()
+            .fold(name, |wish, area| format!("{wish}_{}", area.as_str()))
     }
 }
 
@@ -424,6 +442,46 @@ mod tests {
         assert_eq!(areas("profile_update", quiet), [Area::Edit, Area::Direct]);
         assert_eq!(areas("trash_empty", json!({})), [Area::Delete]);
         assert_eq!(areas("profile_list", json!({})), [Area::See]);
+        // Without the values of cookies nobody is signed in anywhere.
+        assert_eq!(
+            areas("cookie_list", json!({ "profile_id": id })),
+            [Area::See]
+        );
+    }
+
+    #[test]
+    fn whoever_gives_a_profile_another_proxy_needs_the_right_for_it() {
+        let (id, route) = (ProfileId::new(), RouteId::new());
+        let told = |name: &str, params: serde_json::Value| {
+            let command = Command::from_json(name, params, &Caller::Ui).unwrap();
+            (command.areas().unwrap(), command.wish())
+        };
+        let create = |routes: &[RouteId]| {
+            let new = json!({ "name": "A", "engine": "aliasmode", "route_ids": routes });
+            told("profile_create", new)
+        };
+        let plain = (vec![Area::Edit], "profile_create".to_owned());
+        assert_eq!(create(&[]), plain);
+        assert_eq!(create(&[RouteId::DIRECT]), plain);
+        let both = vec![Area::Edit, Area::Proxies];
+        let wish = "profile_create_proxies".to_owned();
+        assert_eq!(create(&[RouteId::DIRECT, route]), (both.clone(), wish));
+
+        let update = |patch: serde_json::Value| {
+            told(
+                "profile_update",
+                json!({ "profile_id": id, "patch": patch }),
+            )
+        };
+        let wish = "profile_update_proxies".to_owned();
+        assert_eq!(update(json!({ "route_id": route })), (both, wish));
+        let (areas, wish) = update(json!({ "route_id": route, "skip_direct_prompt": true }));
+        assert_eq!(areas, [Area::Edit, Area::Direct, Area::Proxies]);
+        assert_eq!(wish, "profile_update_direct_proxies");
+        let delete = json!({ "route_ids": [route], "reassign_to": RouteId::DIRECT });
+        let (areas, wish) = told("route_delete", delete);
+        assert_eq!(areas, [Area::Delete, Area::Proxies]);
+        assert_eq!(wish, "route_delete_proxies");
     }
 
     #[test]

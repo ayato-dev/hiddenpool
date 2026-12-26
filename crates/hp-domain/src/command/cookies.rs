@@ -10,6 +10,7 @@ use crate::cookie::{CookieFormat, SameSite};
 use crate::id::ProfileId;
 
 /// A browser may have to open first.
+const READ: CommandMeta = CommandMeta::immediate(true).slow();
 const WORK: CommandMeta = CommandMeta::immediate(false).slow();
 const DANGER: CommandMeta = CommandMeta {
     dangerous: true,
@@ -40,7 +41,7 @@ pub struct CookieAbout {
     pub same_site: Option<SameSite>,
 }
 
-request!(CookieList, "cookie_list", WORK, Vec<CookieAbout>);
+request!(CookieList, "cookie_list", READ, Vec<CookieAbout>);
 
 /// Puts cookies into a profile: the JSON of an extension for cookies, or `cookies.txt`. Give
 /// `text` or `path`.

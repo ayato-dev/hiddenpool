@@ -30,6 +30,8 @@ use crate::route::greet;
 /// An antivirus looks at a new program for a while.
 const READY_IN: Duration = Duration::from_secs(30);
 const LOOK_EVERY: Duration = Duration::from_millis(50);
+/// A program may have opened its port and be busy with other things.
+const LETS_IN: Duration = Duration::from_secs(2);
 /// Somebody may take a port between the moment we choose it and the moment the program opens it.
 const PORTS: usize = 3;
 const LINE: u64 = 4096;
@@ -160,9 +162,8 @@ impl Door {
             return false;
         };
         let mut stream: Stream = Box::new(stream);
-        greet(&mut stream, (&self.login, &self.password))
-            .await
-            .is_ok()
+        let greeting = greet(&mut stream, (&self.login, &self.password));
+        matches!(timeout(LETS_IN, greeting).await, Ok(Ok(())))
     }
 
     fn into_hop(self) -> Hop {
@@ -191,5 +192,26 @@ async fn listen_to(output: ServerEnd, words: Option<&str>, said: watch::Sender<b
             said.send_replace(true);
         }
         line.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_program_that_is_silent_at_its_door_does_not_let_in() {
+        let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let door = Door {
+            port: silent.local_addr().unwrap().port().try_into().unwrap(),
+            login: "in".to_owned(),
+            password: "out".to_owned(),
+        };
+        let opens = timeout(LETS_IN * 2, door.opens()).await;
+        assert!(!opens.unwrap());
     }
 }

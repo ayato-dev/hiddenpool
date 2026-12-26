@@ -197,12 +197,7 @@ pub fn profiles(
     let screen = screen.clone();
     Rc::new(move |cx| {
         let ids = ids(cx);
-        let menu = ProfileMenu {
-            screen: &screen,
-            ids: &ids,
-            cards: ids.iter().filter_map(|id| lists(cx).profile(*id)).collect(),
-            cx,
-        };
+        let menu = ProfileMenu::new(&screen, &ids, cx);
         if menu.cards.is_empty() {
             menu.in_bin()
         } else if menu.cards.iter().any(|card| card.is_locked()) {
@@ -211,6 +206,12 @@ pub fn profiles(
             menu.usual()
         }
     })
+}
+
+/// What can be done with a profile besides what its window shows.
+pub fn in_window(screen: &Entity<ProfilesScreen>, id: ProfileId) -> Entries {
+    let screen = screen.clone();
+    Rc::new(move |cx| ProfileMenu::new(&screen, &[id], cx).in_window())
 }
 
 /// The menu of some profiles while it is made.
@@ -222,7 +223,17 @@ struct ProfileMenu<'a> {
     cx: &'a App,
 }
 
-impl ProfileMenu<'_> {
+impl<'a> ProfileMenu<'a> {
+    fn new(screen: &'a Entity<ProfilesScreen>, ids: &'a [ProfileId], cx: &'a App) -> Self {
+        let lists = lists(cx);
+        Self {
+            screen,
+            ids,
+            cards: ids.iter().filter_map(|id| lists.profile(*id)).collect(),
+            cx,
+        }
+    }
+
     fn work(&self, label: &str, icon: Icon, work: Work) -> MenuEntry {
         let (screen, ids) = (self.screen.clone(), self.ids.to_vec());
         MenuEntry::item(i18n::text(label, self.cx), move |window, cx| {
@@ -240,6 +251,53 @@ impl ProfileMenu<'_> {
 
     fn trash(&self) -> MenuEntry {
         self.work("profiles.trash", Icon::Bin, Work::Trash).danger()
+    }
+
+    fn export(&self) -> MenuEntry {
+        self.work("transfer.save", Icon::Save, Work::Export)
+    }
+
+    fn copy_id(&self) -> MenuEntry {
+        self.work("profiles.copy_id", Icon::Id, Work::CopyId)
+    }
+
+    fn copy(&self, card: &ProfileCard) -> MenuEntry {
+        let engine = card.engine.clone();
+        self.work("profiles.copy", Icon::Copy, Work::Copy(engine))
+    }
+
+    /// A copy that opens in the other browser.
+    fn copy_to_other(&self, card: &ProfileCard) -> MenuEntry {
+        let other = if card.engine == EngineId::ALIASMODE {
+            EngineId::CAMOUCAT
+        } else {
+            EngineId::ALIASMODE
+        };
+        let (name, logo) = (engine_name(&other), engine_logo(&other));
+        let label = i18n::text_with("profiles.copy_to", "browser", &name, self.cx);
+        let copy = self.work("profiles.copy", Icon::Copy, Work::Copy(other));
+        copy.logo(logo).label(label).keys(None)
+    }
+
+    fn cookies(&self, card: &ProfileCard) -> Vec<MenuEntry> {
+        if card.kind != ProfileKind::Persistent {
+            return Vec::new();
+        }
+        let work = |label, work| self.work(label, Icon::Cookie, Work::Cookies(work));
+        vec![
+            work("cookies.load_menu", cookies::Work::Load),
+            work("cookies.save_menu", cookies::Work::Save),
+        ]
+    }
+
+    fn pin(&self) -> MenuEntry {
+        let all_pinned = self.cards.iter().all(|card| card.pinned);
+        let label = if all_pinned {
+            "profiles.unpin"
+        } else {
+            "profiles.pin"
+        };
+        self.work(label, Icon::Pin, Work::Pin(!all_pinned))
     }
 
     /// Makes the same change to all of the profiles.
@@ -288,11 +346,34 @@ impl ProfileMenu<'_> {
             MenuEntry::separator(),
             self.work("profiles.rename", Icon::Pencil, Work::Rename),
             self.group(),
-            self.work("transfer.save", Icon::Save, Work::Export),
-            self.work("profiles.copy_id", Icon::Id, Work::CopyId),
+            self.export(),
+            self.copy_id(),
             MenuEntry::separator(),
             self.trash(),
         ]
+    }
+
+    fn in_window(&self) -> Vec<MenuEntry> {
+        let mut entries = Vec::new();
+        // Of a locked profile nobody knows more than its name.
+        if let [card] = self.cards[..]
+            && !card.is_locked()
+        {
+            entries.extend([
+                self.copy(card),
+                self.copy_to_other(card),
+                self.pin(),
+                MenuEntry::separator(),
+            ]);
+            entries.extend(self.cookies(card));
+        }
+        entries.extend([
+            self.export(),
+            self.copy_id(),
+            MenuEntry::separator(),
+            self.trash(),
+        ]);
+        entries
     }
 
     fn usual(&self) -> Vec<MenuEntry> {
@@ -309,19 +390,13 @@ impl ProfileMenu<'_> {
                     Work::Fingerprint,
                 ),
                 self.work("profiles.rename", Icon::Pencil, Work::Rename),
-                self.work("profiles.copy", Icon::Copy, Work::Copy(card.engine.clone())),
+                self.copy(card),
             ]
         } else {
             vec![
                 self.work("profiles.launch", Icon::Play, Work::Press(Press::Open)),
                 self.work("profiles.close", Icon::Stop, Work::Press(Press::Close)),
             ]
-        };
-        let all_pinned = self.cards.iter().all(|card| card.pinned);
-        let pin = if all_pinned {
-            "profiles.unpin"
-        } else {
-            "profiles.pin"
         };
         let tags = tags(self.screen, self.ids.to_vec());
         let password = if self.cards.iter().any(|card| card.seal.is_none()) {
@@ -330,15 +405,7 @@ impl ProfileMenu<'_> {
             self.password("password.lock", Icon::Lock, password::Work::Lock)
         };
         let (screen, ids) = (self.screen.clone(), self.ids.to_vec());
-        let rare: Entries = Rc::new(move |cx| {
-            let menu = ProfileMenu {
-                screen: &screen,
-                ids: &ids,
-                cards: ids.iter().filter_map(|id| lists(cx).profile(*id)).collect(),
-                cx,
-            };
-            menu.rare()
-        });
+        let rare: Entries = Rc::new(move |cx| ProfileMenu::new(&screen, &ids, cx).rare());
         entries.extend([
             MenuEntry::separator(),
             self.work("proxies.give", Icon::Globe, Work::GiveProxy),
@@ -348,7 +415,7 @@ impl ProfileMenu<'_> {
             self.group(),
             self.stage(),
             MenuEntry::menu(i18n::text("profiles.tags", self.cx), tags).icon(Icon::Tag),
-            self.work(pin, Icon::Pin, Work::Pin(!all_pinned)),
+            self.pin(),
             MenuEntry::separator(),
             password,
             MenuEntry::menu(i18n::text("card.more", self.cx), rare).icon(Icon::More),
@@ -372,19 +439,7 @@ impl ProfileMenu<'_> {
     fn rare(&self) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
         if let [card] = self.cards[..] {
-            let other = if card.engine == EngineId::ALIASMODE {
-                EngineId::CAMOUCAT
-            } else {
-                EngineId::ALIASMODE
-            };
-            let name = engine_name(&other);
-            let label = i18n::text_with("profiles.copy_to", "browser", &name, self.cx);
-            let logo = engine_logo(&other);
-            let mut copy = self
-                .work("profiles.copy", Icon::Copy, Work::Copy(other))
-                .logo(logo);
-            copy = copy.label(label).keys(None);
-            entries.push(copy);
+            entries.push(self.copy_to_other(card));
         }
         let label = "profiles.fingerprint.new";
         entries.push(self.work(label, Icon::Refresh, Work::NewFingerprint));
@@ -392,10 +447,7 @@ impl ProfileMenu<'_> {
             let label = "profiles.fingerprint.preset.apply";
             entries.push(self.work(label, Icon::Bookmark, Work::Preset));
         }
-        entries.extend([
-            self.work("profiles.copy_id", Icon::Id, Work::CopyId),
-            MenuEntry::separator(),
-        ]);
+        entries.extend([self.copy_id(), MenuEntry::separator()]);
         if self.cards.iter().all(|card| card.seal.is_some()) {
             entries.extend([
                 self.password("password.change.title", Icon::Key, password::Work::Change),
@@ -403,16 +455,10 @@ impl ProfileMenu<'_> {
                 MenuEntry::separator(),
             ]);
         }
-        if let [card] = self.cards[..]
-            && card.kind == ProfileKind::Persistent
-        {
-            let cookies = |label, icon, work| self.work(label, icon, Work::Cookies(work));
-            entries.extend([
-                cookies("cookies.load_menu", Icon::Cookie, cookies::Work::Load),
-                cookies("cookies.save_menu", Icon::Cookie, cookies::Work::Save),
-            ]);
+        if let [card] = self.cards[..] {
+            entries.extend(self.cookies(card));
         }
-        entries.push(self.work("transfer.save", Icon::Save, Work::Export));
+        entries.push(self.export());
         entries
     }
 }

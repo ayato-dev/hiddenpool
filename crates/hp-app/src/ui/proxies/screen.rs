@@ -249,7 +249,7 @@ impl ProxiesScreen {
     }
 
     fn show_details(&mut self, id: RouteId, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = entries::proxies(&cx.entity(), move |_| vec![id]);
+        let menu = entries::in_window(&cx.entity(), id);
         let close = closer(cx);
         let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
         self.opened = Some(Opened::Details(details));

@@ -584,6 +584,24 @@ fn a_chain_is_made_of_the_chosen_and_its_parts_cannot_be_deleted(cx: &mut TestAp
     assert_eq!(page.proxy_names(), ["Oslo", "Paris"]);
 }
 
+/// Both links, "no password", a line and "delete": the rest is in the window itself.
+#[gpui_kit::test]
+fn the_menu_of_a_window_is_short_and_works(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://ann:s3cret@one.example:1080");
+    page.press("home");
+    page.press("enter");
+    page.choose("proxy-more", "menu-2");
+    assert_eq!(page.proxies()[0].password, PasswordState::None);
+    // One link is left.
+    page.click("proxy-more");
+    assert!(page.window.debug_bounds("menu-3").is_none());
+    page.click("menu-2");
+    page.click("confirm-yes");
+    assert_eq!(page.proxies(), []);
+    assert!(page.window.debug_bounds("proxy-more").is_none());
+}
+
 #[gpui_kit::test]
 fn the_profiles_of_a_proxy_are_shown_on_their_page(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);

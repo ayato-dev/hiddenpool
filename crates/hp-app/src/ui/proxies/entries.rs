@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{App, Entity, Window};
 use hp_domain::RouteId;
 use hp_domain::route::tor::Bridges;
-use hp_domain::route::{Cipher, PasswordState, Protocol, Way};
+use hp_domain::route::{Cipher, LONGEST_CHAIN, PasswordState, Protocol, RouteCard, Way};
 use hp_ui::Icon;
 use hp_ui::components::menu::{Entries, MenuEntry};
 
@@ -133,71 +133,105 @@ pub fn proxies(
     let screen = screen.clone();
     Rc::new(move |cx| {
         let ids = ids(cx);
-        let store = Ui::global(cx).proxies.read(cx);
-        let work = |label: &str, icon: Icon, work: Work| {
-            let (screen, ids) = (screen.clone(), ids.clone());
-            MenuEntry::item(i18n::text(label, cx), move |window, cx| {
-                screen.update(cx, |screen, cx| {
-                    screen.run(work, ids.clone(), window, cx);
-                });
-            })
-            .icon(icon)
-            .keys(actions::keys_for(label))
+        let menu = ProxyMenu {
+            screen: &screen,
+            ids: &ids,
+            cx,
         };
-        let mut entries = vec![work("proxies.check", Icon::Check, Work::Check)];
-        let card = match ids[..] {
-            [id] => store.card(id),
-            _ => None,
-        };
-        if let Some(card) = card {
-            entries.push(work("proxies.open", Icon::Gear, Work::Open));
-            if card.profiles > 0 {
-                entries.push(work(
-                    "proxies.show_profiles",
-                    Icon::Users,
-                    Work::ShowProfiles,
-                ));
-            }
-            if matches!(card.way, Way::Proxy(_)) {
-                entries.push(MenuEntry::separator());
-                entries.push(work(
-                    "proxies.copy_link",
-                    Icon::Link,
-                    Work::CopyLink { whole: false },
-                ));
-                if card.password == PasswordState::Set {
-                    entries.push(work(
-                        "proxies.copy_whole",
-                        Icon::Key,
-                        Work::CopyLink { whole: true },
-                    ));
-                    entries.push(work(
-                        "proxies.drop_password",
-                        Icon::LockOpen,
-                        Work::DropPassword,
-                    ));
-                }
-            }
-            // Without its key such a link is of no use to anybody.
-            if matches!(card.way, Way::Xray(_)) && card.password == PasswordState::Set {
-                entries.push(MenuEntry::separator());
-                entries.push(work(
-                    "proxies.copy_whole",
-                    Icon::Key,
-                    Work::CopyLink { whole: true },
-                ));
-            }
+        let mut entries = vec![menu.work("proxies.check", Icon::Check, Work::Check)];
+        if let Some(card) = menu.only() {
+            entries.push(menu.work("proxies.open", Icon::Gear, Work::Open));
+            entries.extend(menu.of_one(card));
         } else {
-            let is_proxy =
-                |id: &RouteId| matches!(store.card(*id).map(|card| &card.way), Some(Way::Proxy(_)));
-            let fits = (2..=hp_domain::route::LONGEST_CHAIN).contains(&ids.len());
-            entries.push(
-                work("proxies.make_chain", Icon::Link, Work::MakeChain)
-                    .enabled(fits && ids.iter().all(is_proxy)),
-            );
+            entries.push(menu.chain());
         }
-        entries.push(MenuEntry::separator());
-        entries.push(work("proxies.delete", Icon::Bin, Work::Delete).danger());
+        entries.extend([MenuEntry::separator(), menu.delete()]);
         entries
     })
+}
+
+/// What can be done with a proxy besides what its window shows.
+pub fn in_window(screen: &Entity<ProxiesScreen>, id: RouteId) -> Entries {
+    let screen = screen.clone();
+    Rc::new(move |cx| {
+        let menu = ProxyMenu {
+            screen: &screen,
+            ids: &[id],
+            cx,
+        };
+        let mut entries = menu.only().map_or_else(Vec::new, |card| menu.of_one(card));
+        if !entries.is_empty() {
+            entries.push(MenuEntry::separator());
+        }
+        entries.push(menu.delete());
+        entries
+    })
+}
+
+/// The menu of some proxies while it is made.
+struct ProxyMenu<'a> {
+    screen: &'a Entity<ProxiesScreen>,
+    ids: &'a [RouteId],
+    cx: &'a App,
+}
+
+impl<'a> ProxyMenu<'a> {
+    fn work(&self, label: &str, icon: Icon, work: Work) -> MenuEntry {
+        let (screen, ids) = (self.screen.clone(), self.ids.to_vec());
+        MenuEntry::item(i18n::text(label, self.cx), move |window, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.run(work, ids.clone(), window, cx);
+            });
+        })
+        .icon(icon)
+        .keys(actions::keys_for(label))
+    }
+
+    fn card(&self, id: RouteId) -> Option<&'a RouteCard> {
+        Ui::global(self.cx).proxies.read(self.cx).card(id)
+    }
+
+    /// The proxy when there is one alone.
+    fn only(&self) -> Option<&'a RouteCard> {
+        match *self.ids {
+            [id] => self.card(id),
+            _ => None,
+        }
+    }
+
+    fn of_one(&self, card: &RouteCard) -> Vec<MenuEntry> {
+        let has_password = card.password == PasswordState::Set;
+        let link = Work::CopyLink { whole: false };
+        let link = || self.work("proxies.copy_link", Icon::Link, link);
+        let whole = Work::CopyLink { whole: true };
+        let whole = || self.work("proxies.copy_whole", Icon::Key, whole);
+        let links = match card.way {
+            Way::Proxy(_) if has_password => {
+                let drop = "proxies.drop_password";
+                let drop = self.work(drop, Icon::LockOpen, Work::DropPassword);
+                vec![link(), whole(), drop]
+            }
+            Way::Proxy(_) => vec![link()],
+            // Without its key such a link is of no use to anybody.
+            Way::Xray(_) if has_password => vec![whole()],
+            _ => Vec::new(),
+        };
+        let users = "proxies.show_profiles";
+        let users = (card.profiles > 0).then(|| self.work(users, Icon::Users, Work::ShowProfiles));
+        let line = (users.is_some() && !links.is_empty()).then(MenuEntry::separator);
+        users.into_iter().chain(line).chain(links).collect()
+    }
+
+    fn chain(&self) -> MenuEntry {
+        let is_proxy =
+            |id: &RouteId| matches!(self.card(*id).map(|card| &card.way), Some(Way::Proxy(_)));
+        let fits = (2..=LONGEST_CHAIN).contains(&self.ids.len());
+        let chain = self.work("proxies.make_chain", Icon::Link, Work::MakeChain);
+        chain.enabled(fits && self.ids.iter().all(is_proxy))
+    }
+
+    fn delete(&self) -> MenuEntry {
+        self.work("proxies.delete", Icon::Bin, Work::Delete)
+            .danger()
+    }
 }

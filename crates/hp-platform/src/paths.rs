@@ -6,6 +6,9 @@ use hp_domain::settings::FileSettings;
 
 use crate::PlatformError;
 
+/// Windows takes the rest of such a path as it is written.
+const VERBATIM: &str = r"\\?\";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppMode {
     Installed,
@@ -57,12 +60,18 @@ pub fn canonical_root(path: &Path, create: bool) -> Result<PathBuf, PlatformErro
     Ok(strip_verbatim(&std::fs::canonicalize(path)?))
 }
 
+/// The server and what is on it, when the `rest` of a verbatim path begins with `UNC\`.
+fn verbatim_share(rest: &str) -> Option<&str> {
+    let (kind, share) = rest.split_at_checked(4)?;
+    kind.eq_ignore_ascii_case(r"UNC\").then_some(share)
+}
+
 /// `\\?\C:\x` becomes `C:\x` and `\\?\UNC\s\x` becomes `\\s\x`; anything else is kept.
 fn strip_verbatim(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("unc\\") {
-            return PathBuf::from(format!(r"\\{}", &rest[4..]));
+    if let Some(rest) = text.strip_prefix(VERBATIM) {
+        if let Some(share) = verbatim_share(rest) {
+            return PathBuf::from(format!(r"\\{share}"));
         }
         let mut chars = rest.chars();
         if let (Some(drive), Some(':')) = (chars.next(), chars.next())
@@ -175,8 +184,8 @@ fn is_remote(path: &Path) -> bool {
 /// `\\server\share` paths; `\\?\C:\` and `\\.\` device prefixes are local.
 fn is_unc(path: &Path) -> bool {
     let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        return rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("unc\\");
+    if let Some(rest) = text.strip_prefix(VERBATIM) {
+        return verbatim_share(rest).is_some();
     }
     text.starts_with(r"\\") && !text.starts_with(r"\\.\")
 }
@@ -200,6 +209,10 @@ mod tests {
             Path::new(r"\\?\Volume{1}\x")
         );
         assert_eq!(strip_verbatim(Path::new(r"C:\x")), Path::new(r"C:\x"));
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\D:\Данные")),
+            Path::new(r"D:\Данные")
+        );
     }
 
     #[test]
@@ -235,6 +248,7 @@ mod tests {
         assert!(is_unc(Path::new(r"\\server\share\x")));
         assert!(is_unc(Path::new(r"\\?\UNC\server\share")));
         assert!(!is_unc(Path::new(r"\\?\C:\x")));
+        assert!(!is_unc(Path::new(r"\\?\D:\Данные")));
         assert!(!is_unc(Path::new(r"C:\x")));
     }
 }

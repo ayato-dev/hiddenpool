@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use hp_domain::Clock;
-use hp_store::{StoreError, open_database};
+use hp_store::{StoreError, open_database, want_back};
 use rusqlite::Connection;
 
 struct FakeClock(i64);
@@ -189,6 +189,31 @@ fn half_a_copy_goes_at_the_next_start() {
     }
     open_database(d.path(), &FakeClock::at(0)).unwrap();
     assert_eq!(names(&folder), ["a.db"]);
+}
+
+/// Whatever a copy has replaced lies there only for a while, even when nobody could read it.
+#[test]
+fn only_the_three_latest_broken_databases_are_kept() {
+    let d = tempfile::tempdir().unwrap();
+    drop(open_database(d.path(), &FakeClock::at(0)).unwrap());
+    let daily = d.path().join("backups/daily");
+    std::fs::create_dir_all(&daily).unwrap();
+    std::fs::copy(d.path().join("hiddenpool.db"), daily.join("good.db")).unwrap();
+    let label = r#"{ "created_at": 0, "schema": 1, "app_version": "" }"#;
+    std::fs::write(daily.join("good.json"), label).unwrap();
+    for i in 1..=5 {
+        for ending in ["db-wal", "db-shm"] {
+            let _ = std::fs::remove_file(d.path().join("hiddenpool").with_extension(ending));
+        }
+        std::fs::write(d.path().join("hiddenpool.db"), format!("broken {i}")).unwrap();
+        want_back(d.path(), "daily/good.db").unwrap();
+        open_database(d.path(), &FakeClock::at(i * 1000)).unwrap();
+    }
+    let mut kept = names(&d.path().join("backups/pre-restore"));
+    kept.sort();
+    let stamps = ["000003", "000004", "000005"];
+    let wanted = stamps.map(|stamp| format!("hiddenpool-19700101-{stamp}-broken.db"));
+    assert_eq!(kept, wanted);
 }
 
 #[test]

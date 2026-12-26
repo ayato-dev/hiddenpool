@@ -498,52 +498,59 @@ impl SealService {
     /// Puts in order what the last run of the program has left; everybody else waits for that.
     /// Answers with the profiles that lie open and can be sealed now.
     pub async fn left_open(&self) -> &[ProfileId] {
-        let left = self.inner.left_open.get_or_init(|| async {
-            self.put_in_order().await.unwrap_or_else(|error| {
-                tracing::error!(%error, "what the last start has left stays as it is");
-                Vec::new()
-            })
-        });
-        left.await
+        self.inner
+            .left_open
+            .get_or_init(|| self.put_in_order())
+            .await
     }
 
-    async fn put_in_order(&self) -> Result<Vec<ProfileId>, CoreError> {
-        let (seals, running) = (self.inner.store.seals(), &self.inner.running);
+    async fn put_in_order(&self) -> Vec<ProfileId> {
+        let rows = self.inner.store.seals().list().await;
+        let rows = rows.unwrap_or_else(|error| {
+            tracing::error!(%error, "what the last start has left stays as it is");
+            Vec::new()
+        });
         let mut left_open = Vec::new();
-        for row in seals.list().await? {
+        for row in rows {
             let id = row.profile_id;
-            let is_there = self.inner.folders.path(id).exists();
-            if !row.is_open || !is_there && !running.contains(&id) {
-                // Either nothing was unpacked, or all of it is in the archive already.
-                if row.is_open {
-                    seals.stays_sealed(id).await?;
-                }
-                // A database older than the files must not throw away the only data there are.
-                let folders = &self.inner.folders;
-                let known = files::find(folders, id, row.generation, row.envelope.key_id);
-                if known == Some(row.generation) {
-                    self.clear_up(id, row.generation).await;
-                }
-                continue;
-            }
-            // Nobody has given the password in this run: its key goes when the data are sealed.
-            let key = match self.inner.vault.key().await {
-                Ok(vault) => seals.left_key(id, vault).await?,
+            match self.put_one_in_order(&row).await {
+                Ok(true) => left_open.push(id),
+                Ok(false) => {}
+                // The others have nothing to do with it.
                 Err(error) => {
-                    tracing::warn!(%error, "no key for what a crash has left");
-                    None
+                    tracing::error!(profile = %id, %error, "what the last start has left stays");
                 }
-            };
-            let Some(key) = key.filter(|key| key.id == row.envelope.key_id) else {
-                continue;
-            };
-            seals.unlock(id, Unlocked::new(key, None)?);
-            locked(&self.inner.leaving).insert(id);
-            if !running.contains(&id) {
-                left_open.push(id);
             }
         }
-        Ok(left_open)
+        left_open
+    }
+
+    /// Whether the data of the profile lie open and can be sealed now.
+    async fn put_one_in_order(&self, row: &SealRow) -> Result<bool, StoreError> {
+        let (seals, id) = (self.inner.store.seals(), row.profile_id);
+        let is_running = self.inner.running.contains(&id);
+        let is_there = self.inner.folders.path(id).exists();
+        if !row.is_open || !is_there && !is_running {
+            // Either nothing was unpacked, or all of it is in the archive already.
+            if row.is_open {
+                seals.stays_sealed(id).await?;
+            }
+            // A database older than the files must not throw away the only data there are.
+            let folders = &self.inner.folders;
+            let known = files::find(folders, id, row.generation, row.envelope.key_id);
+            if known == Some(row.generation) {
+                self.clear_up(id, row.generation).await;
+            }
+            return Ok(false);
+        }
+        // Nobody has given the password in this run: its key goes when the data are sealed.
+        let key = seals.left_key(id, self.inner.vault.key().await?).await?;
+        let Some(key) = key.filter(|key| key.id == row.envelope.key_id) else {
+            return Ok(false);
+        };
+        seals.unlock(id, Unlocked::new(key, None)?);
+        locked(&self.inner.leaving).insert(id);
+        Ok(!is_running)
     }
 }
 

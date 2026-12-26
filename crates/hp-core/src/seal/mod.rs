@@ -472,10 +472,12 @@ impl SealService {
         ids: &[ProfileId],
         password: Zeroizing<String>,
     ) -> Result<bool, CoreError> {
-        let password = Arc::new(password);
-        let rows = self.inner.store.seals().list().await?;
+        let (seals, password) = (self.inner.store.seals(), Arc::new(password));
         let mut keys: HashMap<Vec<u8>, Key> = HashMap::new();
-        for row in rows.iter().filter(|row| ids.contains(&row.profile_id)) {
+        for id in ids {
+            let Some(row) = seals.get(*id).await? else {
+                continue;
+            };
             let effort = row.envelope.effort;
             let salt = effort.salt.to_vec();
             if !keys.contains_key(&salt) {

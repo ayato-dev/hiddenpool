@@ -84,10 +84,19 @@ fn hand_edited_values_out_of_range_are_corrected() {
 
 #[test]
 fn unknown_keys_are_ignored_and_not_saved() {
-    let (_dir, p) = write_toml("format = 1\n[future]\nx = 1\n");
+    // The second one is of an older version.
+    let (_dir, p) = write_toml(
+        "[future]\nx = 1\n[profile_crypto]\nkdf_t = 4\n[limits]\nparallel_launches = 9\n",
+    );
     let load = load_file_settings(&p, &SystemClock);
+    assert!(load.damaged_backup.is_none());
+    assert_eq!(load.settings.limits.parallel_launches, 9);
     save_file_settings(&p, &load.settings).unwrap();
-    assert!(!std::fs::read_to_string(&p).unwrap().contains("[future]"));
+    let saved = std::fs::read_to_string(&p).unwrap();
+    assert!(
+        !saved.contains("future") && !saved.contains("kdf"),
+        "{saved}"
+    );
 }
 
 #[test]
@@ -240,15 +249,11 @@ async fn null_is_a_value_not_a_deletion() {
 }
 
 #[tokio::test]
-async fn paths_and_profile_crypto_cannot_be_set_here() {
+async fn paths_cannot_be_set_here() {
     let core = test_core().await;
     for patch in [
         json!({"file": {"paths": {"profiles_dir": "D:\\moved"}}}),
         json!({"file": {"paths": {"components_dir": "D:\\c"}}}),
-        json!({"file": {"profile_crypto": {
-            "kdf_m_kib": 1, "kdf_t": 1, "kdf_p": 1, "kdf_measured_ms": 1,
-            "kdf_cpu": "x", "kdf_measured_at": "2026-01-01T00:00:00Z"
-        }}}),
     ] {
         let err = core
             .dispatch(cli_env("settings_general_set", patch))

@@ -268,18 +268,6 @@ pub struct PathSettings {
     pub components_dir: String,
 }
 
-/// Argon2id parameters calibrated for this computer (09 §3.2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct KdfCalibration {
-    pub kdf_m_kib: u32,
-    pub kdf_t: u32,
-    pub kdf_p: u32,
-    pub kdf_measured_ms: u32,
-    pub kdf_cpu: String,
-    /// RFC 3339.
-    pub kdf_measured_at: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct McpFileSettings {
@@ -341,8 +329,6 @@ pub struct FileSettings {
     pub ui: UiSettings,
     pub app: AppSettings,
     pub paths: PathSettings,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile_crypto: Option<KdfCalibration>,
     pub mcp: McpFileSettings,
     pub limits: Limits,
     pub log: LogSettings,
@@ -355,7 +341,6 @@ impl Default for FileSettings {
             ui: UiSettings::default(),
             app: AppSettings::default(),
             paths: PathSettings::default(),
-            profile_crypto: None,
             mcp: McpFileSettings::default(),
             limits: Limits::default(),
             log: LogSettings::default(),
@@ -467,14 +452,13 @@ impl FileSettings {
         Ok((settings, fixes))
     }
 
-    /// These settings with `patch` merged in, corrected as in [`Self::from_value`]. `paths` and
-    /// `profile_crypto` cannot be changed this way: they move with `storage_move` and the
-    /// calibration of the profile cipher (01 §13, 08 §1.6).
+    /// These settings with `patch` merged in, corrected as in [`Self::from_value`]. `paths`
+    /// cannot be changed this way: the data would have to move with them (01 §13, 08 §1.6).
     pub fn patched(&self, patch: &Value) -> Result<(Self, Vec<Correction>), SettingsError> {
         let (merged, fixes) = Self::from_value(merged_with(self, patch)?)?;
-        if merged.paths != self.paths || merged.profile_crypto != self.profile_crypto {
+        if merged.paths != self.paths {
             return Err(SettingsError::Invalid(
-                "paths.* and profile_crypto cannot be changed here".to_owned(),
+                "paths.* cannot be changed here".to_owned(),
             ));
         }
         Ok((merged, fixes))

@@ -192,16 +192,19 @@ impl Place {
     /// Makes the links and looks where each of them really leads.
     #[cfg(target_os = "macos")]
     fn tie(&self) -> Result<(), Failure> {
-        let links = &self.unpacked.links;
-        for (name, target) in links {
-            let link = self.into.join(name);
-            if let Some(folder) = link.parent() {
-                fs::create_dir_all(folder)?;
-            }
+        let links = self.unpacked.links.iter();
+        let links: Vec<_> = links
+            .map(|(name, target)| (self.into.join(name), target))
+            .collect();
+        // Before the first link: none of them may lie where another one leads.
+        for folder in links.iter().filter_map(|(link, _)| link.parent()) {
+            fs::create_dir_all(folder)?;
+        }
+        for (link, target) in &links {
             std::os::unix::fs::symlink(target, link)?;
         }
-        for name in links.keys() {
-            let end = fs::canonicalize(self.into.join(name));
+        for (link, _) in &links {
+            let end = fs::canonicalize(link);
             if !end.is_ok_and(|end| end.starts_with(&self.into)) {
                 return Err(Failure::UnsafeArchive("a link"));
             }

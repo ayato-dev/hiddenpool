@@ -548,6 +548,18 @@ mod mac {
     }
 
     #[tokio::test]
+    async fn nothing_is_made_where_a_link_leads() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let links = [
+            ("app/out", elsewhere.path().to_str().unwrap()),
+            ("app/out/deep/program", "../../browser.exe"),
+        ];
+        let (shop, _server) = open(bundle(&links), vec![]).await;
+        assert!(matches!(shop.install().await, EngineState::Failed(_)));
+        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
     async fn a_browser_that_runs_stays() {
         let (shop, _server) = open(bundle(&[]), vec![]).await;
         shop.install().await;

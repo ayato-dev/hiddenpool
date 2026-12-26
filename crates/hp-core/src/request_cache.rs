@@ -1,4 +1,5 @@
-//! Replies of finished requests, so a repeated `request_id` gets the same answer (01 §4.5).
+//! Replies of finished requests that change something, so a repeated `request_id` gets the same
+//! answer and changes nothing twice (01 §4.5).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;

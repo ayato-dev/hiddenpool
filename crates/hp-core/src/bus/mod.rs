@@ -189,8 +189,8 @@ impl Core {
             tracing::debug!(request_id = %env.request_id, "repeated request answered from the cache");
             return Ok(reply);
         }
-        let name = env.command.name();
-        gate(env.command.meta(), name, &env.caller, env.confirmed)?;
+        let (name, meta) = (env.command.name(), env.command.meta());
+        gate(meta, name, &env.caller, env.confirmed)?;
         let _slot = match env.caller {
             Caller::Cli => Some(
                 Arc::clone(&self.inner.cli_slots)
@@ -206,7 +206,10 @@ impl Core {
             "dispatching command"
         );
         let reply = self.execute(&env.caller, env.command).await?;
-        self.remember(key, &reply);
+        // Whoever only reads may read again. Such answers are large, and some of them are secret.
+        if !meta.read_only {
+            self.remember(key, &reply);
+        }
         Ok(reply)
     }
 

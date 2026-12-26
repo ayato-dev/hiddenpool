@@ -12,16 +12,26 @@ use gpui_kit::{
 
 use super::Callback;
 use super::feedback::{Hover, focus_of, focus_ring};
+use super::form::{END_SPACE, Field, Ground, Place};
 use super::slide::Slide;
 use crate::motion::shade;
 use crate::{TextRole, TextStyled as _, metrics, tokens};
+
+/// How the picture and the words of a card stand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// One below the other, in the middle.
+    Below,
+    /// Side by side.
+    Beside,
+}
 
 /// One answer.
 pub struct Choice {
     label: SharedString,
     note: Option<SharedString>,
     picture: Option<AnyElement>,
-    small: bool,
+    layout: Layout,
     chosen: bool,
     on_choose: Callback,
 }
@@ -36,7 +46,7 @@ impl Choice {
             label: label.into(),
             note: None,
             picture: None,
-            small: false,
+            layout: Layout::Below,
             chosen,
             on_choose: Rc::new(on_choose),
         }
@@ -49,10 +59,10 @@ impl Choice {
         self
     }
 
-    /// A card for a row of many, with its words in the middle.
+    /// The words stand beside the picture, for a card that is wide and low.
     #[must_use]
-    pub fn small(mut self) -> Self {
-        self.small = true;
+    pub fn beside(mut self) -> Self {
+        self.layout = Layout::Beside;
         self
     }
 
@@ -72,7 +82,7 @@ impl Choice {
         let radius = if is_card {
             metrics::RADIUS_ROW
         } else {
-            metrics::RADIUS_SMALL
+            row.radius
         };
         let ring = focus_ring(&focus, radius, window, cx);
         let ground = if is_card {
@@ -117,21 +127,24 @@ impl Choice {
         let radio = match self.picture {
             Some(picture) => radio
                 .min_w_0()
-                .flex_col()
-                .map(|this| {
-                    if self.small {
-                        this.items_center().gap(px(8.)).px(px(6.)).py(px(14.))
-                    } else {
-                        this.gap(px(12.)).p(px(16.))
-                    }
+                .items_center()
+                .map(|this| match self.layout {
+                    Layout::Below => this.flex_col().gap(px(8.)).px(px(6.)).py(px(14.)),
+                    Layout::Beside => this.gap(px(12.)).px(metrics::FIELD_SPACE).py(px(10.)),
                 })
                 .child(picture)
-                .child(div().child(words).children(self.note.map(|note| {
+                .child(
                     div()
-                        .text_role(TextRole::Small)
-                        .text_color(t.text.tertiary)
-                        .child(note)
-                })))
+                        .min_w_0()
+                        .child(words.truncate())
+                        .children(self.note.map(|note| {
+                            div()
+                                .truncate()
+                                .text_role(TextRole::Small)
+                                .text_color(t.text.tertiary)
+                                .child(note)
+                        })),
+                )
                 .child(
                     div()
                         .absolute()
@@ -158,6 +171,8 @@ struct Row {
     has_mark: bool,
     /// Room on both sides of the words.
     side: Pixels,
+    /// The corners of an answer without a picture.
+    radius: Pixels,
 }
 
 /// The answers to one question. Arrow keys walk them, `Tab` stops once.
@@ -168,6 +183,8 @@ pub struct Choices {
     answers: Vec<Choice>,
     wide: bool,
     tight: bool,
+    columns: Option<u16>,
+    is_in_line: bool,
 }
 
 impl Choices {
@@ -183,6 +200,8 @@ impl Choices {
             answers: answers.into_iter().collect(),
             wide: false,
             tight: false,
+            columns: None,
+            is_in_line: false,
         }
     }
 
@@ -190,6 +209,13 @@ impl Choices {
     #[must_use]
     pub fn tight(mut self) -> Self {
         self.tight = true;
+        self
+    }
+
+    /// Cards in several rows, so many in each.
+    #[must_use]
+    pub fn columns(mut self, columns: u16) -> Self {
+        self.columns = Some(columns);
         self
     }
 
@@ -201,6 +227,16 @@ impl Choices {
     }
 }
 
+impl Field for Choices {
+    fn placed(mut self, place: Place) -> AnyElement {
+        self.is_in_line = true;
+        let track = div().flex().flex_1().child(self.wide());
+        // As far from the end of the line as from its top.
+        let track = track.mr(END_SPACE - metrics::FIELD_SPACE);
+        Ground::new(place, track).into_any_element()
+    }
+}
+
 impl RenderOnce for Choices {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
@@ -208,10 +244,18 @@ impl RenderOnce for Choices {
         let slide = Slide::of(&ElementId::from(id.clone()), window, cx);
         let chosen = self.answers.iter().position(|answer| answer.chosen);
         let mark = slide.mark(chosen.filter(|_| !cards), metrics::TRACK_SPACE, window, cx);
-        let mark = mark.map(|mark| mark.rounded(metrics::RADIUS_SMALL).bg(tokens(cx).bg.chosen));
+        // In a line the track itself lies in something round.
+        let (height, outer) = if self.is_in_line {
+            (metrics::CONTROL_SMALL, metrics::RADIUS - END_SPACE)
+        } else {
+            (metrics::CONTROL, metrics::RADIUS)
+        };
+        let radius = outer - metrics::TRACK_SPACE;
+        let mark = mark.map(|mark| mark.rounded(radius).bg(tokens(cx).bg.chosen));
         let row = Row {
             has_mark: mark.is_some(),
             side: if self.tight { px(6.) } else { px(16.) },
+            radius,
         };
         let answers: Vec<AnyElement> = self
             .answers
@@ -232,12 +276,13 @@ impl RenderOnce for Choices {
             .flex()
             .map(|this| {
                 if cards {
-                    this.gap(metrics::GAP)
+                    this.when_some(self.columns, |this, columns| this.grid().grid_cols(columns))
+                        .gap(metrics::GAP)
                 } else {
-                    this.h(metrics::CONTROL)
+                    this.h(height)
                         .p(metrics::TRACK_SPACE)
                         .gap(px(3.))
-                        .rounded(metrics::RADIUS)
+                        .rounded(outer)
                         .bg(tokens(cx).bg.hover)
                 }
             })

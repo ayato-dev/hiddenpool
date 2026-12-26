@@ -160,6 +160,6 @@ impl Render for Add {
                             .child(folder.wide()),
                     ),
             )
-            .child(card::foot().child(add.wide()))
+            .child(card::foot(cx).child(add.wide()))
     }
 }

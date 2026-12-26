@@ -12,7 +12,7 @@ use hp_domain::command::agents::{AgentDelete, AgentRenew, AgentUpdate};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
-use hp_ui::components::form::FormRow;
+use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
@@ -175,10 +175,7 @@ impl Details {
     }
 
     /// The words "yes, for always" the person can take back.
-    fn allowed(card: &AgentCard, cx: &App) -> Option<AnyElement> {
-        if card.allowed.is_empty() {
-            return None;
-        }
+    fn allowed(card: &AgentCard, cx: &App) -> Option<FormGroup> {
         let id = card.id;
         let line = |(ix, allowed): (usize, &Allowed)| {
             let place = match allowed.profile_id {
@@ -186,7 +183,7 @@ impl Details {
                 None => Some(i18n::text("agents.everywhere", cx)),
             };
             let does = words::does(&allowed.command, cx);
-            let text = match place {
+            let text: SharedString = match place {
                 Some(place) => format!("{does}: {place}").into(),
                 None => does,
             };
@@ -200,25 +197,13 @@ impl Details {
                 };
                 send(request, cx, |_, _, _| {});
             };
-            div()
-                .flex()
-                .items_center()
-                .h(metrics::CONTROL)
-                .child(div().flex_1().min_w_0().truncate().child(text))
-                .child(
-                    IconButton::new(
-                        ("agent-ask-again", ix),
-                        Icon::Close,
-                        i18n::text("agents.ask_again", cx),
-                        take_back,
-                    )
-                    .small(),
-                )
+            let again = i18n::text("agents.ask_again", cx);
+            let again =
+                IconButton::new(("agent-ask-again", ix), Icon::Close, again, take_back).small();
+            FormRow::said(text).end(again)
         };
-        let lines = card.allowed.iter().enumerate().map(line);
-        let lines = div().text_role(TextRole::Body).children(lines);
-        let row = FormRow::new(i18n::text("agents.allowed", cx)).stacked();
-        Some(row.child(lines).into_any_element())
+        let lines = FormGroup::some(card.allowed.iter().enumerate().map(line))?;
+        Some(lines.titled(i18n::text("agents.allowed", cx)))
     }
 
     fn buttons(card: &AgentCard, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -258,7 +243,7 @@ impl Details {
         let delete = Action::new(delete, label, look, move |window, cx| {
             ask_to_delete(id, window, cx);
         });
-        card::foot()
+        card::foot(cx)
             .children(again)
             .child(renew.wide())
             .child(delete.icon(Icon::Bin).wide())

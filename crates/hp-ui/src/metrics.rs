@@ -11,6 +11,8 @@ pub const RADIUS_ISLAND: Pixels = px(22.);
 pub const RADIUS_ROW: Pixels = px(16.);
 pub const RADIUS: Pixels = px(14.);
 pub const RADIUS_SMALL: Pixels = px(10.);
+/// Where two lines of one group meet.
+pub const RADIUS_JOINT: Pixels = px(5.);
 
 /// The menu with the sections of the program, and one of its lines.
 pub const MENU: Pixels = px(232.);
@@ -32,7 +34,8 @@ pub const FIELD_TOP: Pixels = px(13.);
 /// Round the answers in a row with a ground of their own. With it their corners go along
 /// with those of the row.
 pub const TRACK_SPACE: Pixels = px(4.);
-/// The glow round a field with the keyboard. A list that scrolls leaves room for it.
+/// The glow round a field with the keyboard. A list that scrolls leaves room for it, and so do
+/// the lines of a group.
 pub const GLOW: Pixels = px(3.);
 
 /// A row of a list, and one of a single line.
@@ -46,13 +49,13 @@ pub const ROW_HEADER: Pixels = px(36.);
 pub const ROW_HEAD: Pixels = px(76.);
 pub const ROW_HEAD_DENSE: Pixels = px(60.);
 /// The button at the end of a row, with the space after it.
-pub const ROW_ACTION: Pixels = px(148.);
+pub const ROW_ACTION: Pixels = px(160.);
 pub const ROW_ACTION_SPACE: Pixels = px(12.);
 /// One of the two lines of a row, and the space between them.
 pub const ROW_LINE: Pixels = px(20.);
 pub const ROW_LINE_SPACE: Pixels = px(2.);
-/// Between two values of a row.
-pub const ROW_VALUE_SPACE: Pixels = px(16.);
+/// Between two values of a row, and between the last of them and the button.
+pub const ROW_VALUE_SPACE: Pixels = px(24.);
 
 /// Space inside an island and inside a window.
 pub const ISLAND_SPACE: Pixels = px(8.);
@@ -62,6 +65,8 @@ pub const WINDOW_SPACE: Pixels = px(26.);
 /// one part, above its buttons.
 pub const TITLE_SPACE: Pixels = px(16.);
 pub const PART_SPACE: Pixels = px(14.);
+/// Above the name of a group of lines.
+pub const SECTION_SPACE: Pixels = px(24.);
 pub const LINE_SPACE: Pixels = px(8.);
 pub const FOOT_SPACE: Pixels = px(22.);
 /// How high a list in a window is before it scrolls.
@@ -78,9 +83,8 @@ pub const DIALOG_REST: Pixels = px(200.);
 /// The place of a picture before the words of a value: as wide as the widest of them, a flag.
 pub const SIGN: Pixels = px(24.);
 
-/// The names in a form, so that the values line up, and the values themselves.
-pub const FORM_NAME: Pixels = px(140.);
-pub const FORM_VALUE: Pixels = px(600. - 2. * 26. - 140.);
+/// From the edge of a line of a form to its value: the values stand one below the other.
+pub const FORM_NAME: Pixels = px(150.);
 
 /// Tiles with icons: in the menu and in rows, in settings, at the head of a page.
 pub const TILE_SMALL: Pixels = px(36.);
@@ -96,11 +100,6 @@ pub const LOGO_LARGE: Pixels = px(48.);
 
 /// The line that shows how far something is.
 pub const PROGRESS: Pixels = px(6.);
-
-/// The picture of a device: in a line of words, and where one is chosen. Its pixels are square
-/// at multiples of nine.
-pub const DEVICE: Pixels = px(18.);
-pub const DEVICE_LARGE: Pixels = px(36.);
 
 /// Flags keep their pixels square at multiples of eight.
 pub const FLAG_SMALL: Pixels = px(16.);

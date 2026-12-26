@@ -16,7 +16,7 @@ use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::{Problem, TextField};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{DevicePicture, Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::fingerprint::{self, words};
 use super::models::{Pick, presets_section};
@@ -235,14 +235,14 @@ fn row(preset: &Preset, cx: &App) -> AnyElement {
         i18n::text("form.delete", cx),
         move |window, cx| ask_to_delete(id, &name, window, cx),
     );
-    let picture = device::picture(preset.parts.device.unwrap_or_default());
+    let tile = device::tile(preset.parts.device.unwrap_or_default());
     div()
         .flex()
         .w_full()
         .h(metrics::ROW)
         .items_center()
         .gap(px(12.))
-        .child(DevicePicture::new(picture, metrics::DEVICE_LARGE))
+        .child(tile)
         .child(words)
         .child(rename.small())
         .child(delete.small())

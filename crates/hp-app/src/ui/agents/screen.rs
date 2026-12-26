@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, Role, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Door, JournalEntry, PortProblem};
@@ -34,7 +34,7 @@ use crate::ui::actions::is_delete;
 use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{island, value};
+use crate::ui::list_page::{island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::Step;
@@ -352,6 +352,7 @@ impl AgentsScreen {
         &self,
         ix: usize,
         card: &AgentCard,
+        width: Pixels,
         state: RowState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -368,7 +369,7 @@ impl AgentsScreen {
             cx,
         )
         .detail(detail)
-        .child(value(words::mode(&card.rights, cx), px(190.), cx))
+        .told(width, words::mode(&card.rights, cx))
         .into_any_element()
     }
 
@@ -376,6 +377,7 @@ impl AgentsScreen {
         &self,
         ix: usize,
         entry: &JournalEntry,
+        width: Pixels,
         state: RowState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -394,7 +396,7 @@ impl AgentsScreen {
         Self::row(ix, id, does, sign, RowState { open, ..state }, cx)
             .detail(about)
             .trouble(failure)
-            .child(value(format::moment(entry.at, cx), px(150.), cx))
+            .told(width, format::moment(entry.at, cx))
             .into_any_element()
     }
 
@@ -469,16 +471,20 @@ impl AgentsScreen {
         let rows: Vec<AnyElement> = match self.view {
             View::Agents => {
                 let agents = self.store.read(cx).list().agents.clone();
+                let modes = agents.iter().map(|agent| words::mode(&agent.rights, cx));
+                let width = widest(modes, window);
                 let agents = agents.iter().enumerate();
                 agents
-                    .map(|(ix, agent)| self.agent_row(ix, agent, state(ix), cx))
+                    .map(|(ix, agent)| self.agent_row(ix, agent, width, state(ix), cx))
                     .collect()
             }
             View::Journal => {
                 let entries = self.journal.read(cx).entries.clone();
+                let moments = entries.iter().map(|entry| format::moment(entry.at, cx));
+                let width = widest(moments, window);
                 let entries = entries.iter().enumerate();
                 entries
-                    .map(|(ix, entry)| self.entry_row(ix, entry, state(ix), cx))
+                    .map(|(ix, entry)| self.entry_row(ix, entry, width, state(ix), cx))
                     .collect()
             }
         };

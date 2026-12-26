@@ -8,9 +8,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, ExternalPaths,
-    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
-    Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, px, relative, uniform_list,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
+    Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{
@@ -42,7 +42,7 @@ use crate::ui::actions::{
 use crate::ui::card::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{chosen_bar, island, value};
+use crate::ui::list_page::{chosen_bar, island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::{Selection, Step};
@@ -70,6 +70,14 @@ enum Opened {
     Details(Entity<Details>),
     Add,
     Subscriptions(Entity<Subscriptions>),
+}
+
+/// The widths of the values in a row.
+#[derive(Clone, Copy)]
+struct Widths {
+    kind: Pixels,
+    /// `None`: there is no room for it.
+    used: Option<Pixels>,
 }
 
 pub struct ProxiesScreen {
@@ -532,11 +540,18 @@ impl ProxiesScreen {
         notes
     }
 
-    fn list(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn list(
+        &self,
+        room: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let content = if self.rows.is_empty() {
             self.nothing(cx)
         } else {
-            island(cx).child(self.rows(room, cx)).into_any_element()
+            island(cx)
+                .child(self.rows(room, window, cx))
+                .into_any_element()
         };
         div()
             .id("proxy-list")
@@ -565,7 +580,19 @@ impl ProxiesScreen {
             .child(content)
     }
 
-    fn rows(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `room`: there is room to tell how many profiles go through a proxy.
+    fn rows(
+        &self,
+        room: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let store = self.store.read(cx);
+        let cards = || self.rows.iter().filter_map(|id| store.card(*id));
+        let widths = Widths {
+            kind: widest(cards().map(|card| words::kind(card, cx)), window),
+            used: room.then(|| widest(cards().map(|card| words::used(card, cx)), window)),
+        };
         uniform_list(
             "proxies",
             self.rows.len(),
@@ -585,7 +612,7 @@ impl ProxiesScreen {
                             open: open == Some(card.id),
                             under_cursor: keyboard && this.selection.cursor() == Some(card.id),
                         };
-                        this.row(&card, state, room, cx)
+                        this.row(&card, state, widths, cx)
                     })
                     .collect::<Vec<_>>()
             }),
@@ -598,7 +625,7 @@ impl ProxiesScreen {
         &self,
         card: &RouteCard,
         state: RowState,
-        room: bool,
+        widths: Widths,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = card.id;
@@ -638,15 +665,9 @@ impl ProxiesScreen {
         )
         .detail(detail)
         .trouble(trouble)
-        .child(value(words::kind(card, cx), px(130.), cx))
-        .when(room, |row| {
-            let count = usize::try_from(card.profiles).unwrap_or(usize::MAX);
-            let used = if count == 0 {
-                i18n::text("proxies.unused", cx)
-            } else {
-                i18n::text_counted("proxies.profiles", count, cx)
-            };
-            row.child(value(used, px(130.), cx))
+        .told(widths.kind, words::kind(card, cx))
+        .when_some(widths.used, |row, width| {
+            row.told(width, words::used(card, cx))
         });
         let row = if checking {
             row.end(
@@ -902,7 +923,7 @@ impl Render for ProxiesScreen {
             .child(self.head(cx))
             .children(has_proxies.then(|| self.finder(cx)))
             .children(self.notes(cx))
-            .child(self.list(room, cx))
+            .child(self.list(room, window, cx))
             .children((knows_places && !self.rows.is_empty()).then(|| places_by(cx)))
             .children(chosen)
             .children(opened)

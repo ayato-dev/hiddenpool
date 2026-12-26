@@ -3,13 +3,15 @@
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, SharedString, Window, div, px};
+use gpui_kit::{
+    AnyElement, App, Div, Pixels, SharedString, Window, div, linear_color_stop, linear_gradient, px,
+};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::TextField;
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::middle::Middle;
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::i18n;
 
@@ -108,27 +110,51 @@ pub fn body(id: &'static str) -> gpui_kit::Stateful<Div> {
         .flex_col()
         .flex_1()
         .min_h_0()
-        .gap(metrics::LINE_SPACE)
+        .gap(metrics::PART_SPACE)
         .px(metrics::WINDOW_SPACE)
         // What scrolls is cut at its edges, and the glow round a field lies beyond them.
-        .py(metrics::GLOW)
+        .pt(metrics::GLOW)
+        .pb(EDGE)
         .overflow_y_scroll()
 }
 
-/// The buttons of a window: the main one last, taking the room that is left.
-pub fn foot() -> Div {
+/// The room between the parts of a window and its buttons. It scrolls with the parts.
+const EDGE: Pixels = px(22. - 3.);
+
+/// Lies over the end of what scrolls, so that it fades instead of being cut. When there is
+/// nothing more to scroll to, only empty room is under it.
+fn edge(cx: &App) -> Div {
+    let island = tokens(cx).bg.island;
+    let clear = linear_color_stop(island.opacity(0.), 0.);
     div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(-EDGE)
+        .h(EDGE)
+        .bg(linear_gradient(180., clear, linear_color_stop(island, 1.)))
+}
+
+/// The buttons of a window: the main one last, taking the room that is left.
+pub fn foot(cx: &App) -> Div {
+    div()
+        .relative()
         .flex()
         .flex_none()
         .gap(metrics::GAP)
         .px(metrics::WINDOW_SPACE)
-        .pt(metrics::FOOT_SPACE - metrics::GLOW)
+        .pt(metrics::FOOT_SPACE - EDGE)
         .pb(metrics::WINDOW_SPACE)
+        .child(edge(cx))
 }
 
 /// The end of a window without buttons.
-pub fn end() -> Div {
-    div().flex_none().h(metrics::WINDOW_SPACE - metrics::GLOW)
+pub fn end(cx: &App) -> Div {
+    div()
+        .relative()
+        .flex_none()
+        .h(metrics::WINDOW_SPACE - EDGE)
+        .child(edge(cx))
 }
 
 /// A few sentences in a window or in a question.
@@ -156,9 +182,27 @@ pub fn alert(text: impl Into<SharedString>, cx: &App) -> Div {
     note(text, cx).bg(signal.bg).text_color(signal.fg)
 }
 
+/// Something short to know before a choice is made.
+pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    let words = div().flex_1().min_w_0().child(text.into());
+    ground(cx)
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(Glyph::new(Icon::Info, metrics::ICON))
+        .child(words)
+}
+
 /// Something to know about it.
 pub fn note(text: impl Into<SharedString>, cx: &App) -> Div {
-    words(text, cx)
+    ground(cx).child(text.into())
+}
+
+/// Where a few sentences lie apart from the rest of a window.
+fn ground(cx: &App) -> Div {
+    div()
+        .text_role(TextRole::Body)
+        .text_color(tokens(cx).text.secondary)
         .flex_none()
         .px(metrics::FIELD_SPACE)
         .py(metrics::FIELD_TOP)

@@ -151,6 +151,6 @@ impl Render for Add {
                             .children(rows),
                     ),
             )
-            .child(card::end())
+            .child(card::end(cx))
     }
 }

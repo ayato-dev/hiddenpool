@@ -266,10 +266,9 @@ impl Render for Load {
             .child(
                 Contents::new()
                     .child(
-                        FormRow::new(name.clone())
+                        FormRow::new(name.clone(), TextArea::new(&self.text, name))
                             .stacked()
-                            .problem(self.problem.clone())
-                            .child(TextArea::new(&self.text, name)),
+                            .problem(self.problem.clone()),
                     )
                     .child(div().flex().child(file.wide()))
                     .child(self.replace_row(cx))

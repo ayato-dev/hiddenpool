@@ -1,6 +1,7 @@
 //! Which profiles the list shows and in what order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 use hp_domain::extension::ExtensionSet;
@@ -9,7 +10,7 @@ use hp_domain::query::{Now, ProfileQuery, Subject};
 use hp_domain::session::SessionState;
 use hp_domain::settings::ListOrder;
 use hp_domain::text::natural_key;
-use hp_domain::{Clock as _, ExtensionId, GroupId, ProfileId, RouteId, SystemClock};
+use hp_domain::{Clock as _, ExtensionId, GroupId, ProfileId, RouteId, StageId, SystemClock};
 
 use super::store::Lists;
 
@@ -38,7 +39,9 @@ impl Tab {
 pub struct Rows {
     cards: Arc<Vec<ProfileCard>>,
     order: Vec<usize>,
-    has_groups: bool,
+    /// Those the profiles are in.
+    groups: Vec<GroupId>,
+    stages: Vec<StageId>,
     has_tags: bool,
 }
 
@@ -56,6 +59,11 @@ impl Names {
         all.filter_map(|id| self.extensions.get(&id).map(String::as_str))
             .collect()
     }
+}
+
+/// Each of them once.
+fn once<T: Eq + Hash>(all: impl Iterator<Item = T>) -> Vec<T> {
+    all.collect::<HashSet<_>>().into_iter().collect()
 }
 
 impl Rows {
@@ -117,18 +125,24 @@ impl Rows {
             let name = natural_key(card.name.as_str());
             (thrown_away, !card.pinned, chosen, name)
         });
-        let some = |has: fn(&ProfileCard) -> bool| order.iter().any(|&ix| has(&cards[ix]));
+        let shown = || order.iter().map(|&ix| &cards[ix]);
         Self {
-            has_groups: some(|card| card.group_id.is_some()),
-            has_tags: some(|card| !card.tags.is_empty()),
+            groups: once(shown().filter_map(|card| card.group_id)),
+            stages: once(shown().filter_map(|card| card.stage_id)),
+            has_tags: shown().any(|card| !card.tags.is_empty()),
             cards,
             order,
         }
     }
 
-    /// Whether any of the profiles is in a group.
-    pub fn has_groups(&self) -> bool {
-        self.has_groups
+    /// The groups the profiles are in.
+    pub fn groups(&self) -> &[GroupId] {
+        &self.groups
+    }
+
+    /// The stages the profiles are at.
+    pub fn stages(&self) -> &[StageId] {
+        &self.stages
     }
 
     pub fn has_tags(&self) -> bool {

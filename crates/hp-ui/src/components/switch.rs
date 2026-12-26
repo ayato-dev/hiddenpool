@@ -2,11 +2,12 @@
 
 use gpui_kit::base::Switch as BaseSwitch;
 use gpui_kit::{
-    App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Styled as _, Window, div, px,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Styled as _, Window, div, px,
 };
 
 use super::feedback::{focus_of, focus_ring};
+use super::form::{Field, Ground, Place};
 use crate::motion::{shade, travel};
 use crate::tokens;
 
@@ -38,6 +39,12 @@ impl Switch {
             on,
             on_change: Box::new(on_change),
         }
+    }
+}
+
+impl Field for Switch {
+    fn placed(self, place: Place) -> AnyElement {
+        Ground::new(place, self).split().into_any_element()
     }
 }
 

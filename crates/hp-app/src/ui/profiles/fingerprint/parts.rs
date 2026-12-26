@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{AnyElement, App, IntoElement as _, ParentElement as _, SharedString, Window};
+use gpui_kit::{App, SharedString, Window};
 use hp_domain::identity::{Choices, DeviceKind, DeviceParts, Gpu, Identity, IdentityEdit, Machine};
 use hp_domain::profile::EngineId;
 use hp_ui::components::form::{FieldButton, FormRow};
@@ -62,8 +62,8 @@ pub struct Parts<'a> {
 
 impl Parts<'_> {
     /// A row nobody can change.
-    pub fn told(&self, name: &str, value: SharedString) -> AnyElement {
-        FormRow::told(text(name, self.cx), value).into_any_element()
+    pub fn told(&self, name: &str, value: SharedString) -> FormRow {
+        FormRow::told(text(name, self.cx), value)
     }
 
     /// A row with a menu, or only told when there is nothing to choose from.
@@ -74,7 +74,7 @@ impl Parts<'_> {
         value: SharedString,
         is_fixed: bool,
         offers: Vec<Offered>,
-    ) -> AnyElement {
+    ) -> FormRow {
         if is_fixed || offers.len() < 2 {
             return self.told(name, value);
         }
@@ -90,9 +90,8 @@ impl Parts<'_> {
             };
             offers.iter().map(entry).collect()
         });
-        FormRow::new(name.clone())
-            .child(MenuButton::new(id, name, chosen(value, None), entries))
-            .into_any_element()
+        let button = MenuButton::new(id, name.clone(), chosen(value, None), entries);
+        FormRow::new(name, button)
     }
 
     /// A row that opens a list with a search.
@@ -103,7 +102,7 @@ impl Parts<'_> {
         shown: SharedString,
         is_fixed: bool,
         list: List,
-    ) -> AnyElement {
+    ) -> FormRow {
         if is_fixed || !list.has_choice {
             return self.told(name, shown);
         }
@@ -117,15 +116,14 @@ impl Parts<'_> {
                 }
             };
             let (sections, current) = ((list.sections)(cx), list.current.as_deref());
-            choose::open_sections(title.clone(), sections, None, current, choose, window, cx);
+            let feet = Vec::new();
+            choose::open_sections(title.clone(), sections, feet, current, choose, window, cx);
         };
-        FormRow::new(name)
-            .child(FieldButton::new(id, shown, press))
-            .into_any_element()
+        FormRow::new(name, FieldButton::new(id, shown, press))
     }
 
     /// Which ready device it is.
-    pub fn model(&self) -> Option<AnyElement> {
+    pub fn model(&self) -> Option<FormRow> {
         let device = self.identity.device.as_ref();
         let models = &self.choices.models;
         if device.is_none() && !models::has_some(models, self.engine, self.cx) {
@@ -151,14 +149,13 @@ impl Parts<'_> {
             let take = Rc::clone(&take);
             let pick = move |pick: Pick, window: &mut Window, cx: &mut App| take(pick, window, cx);
             let models = &choices.models;
-            models::open(models, &engine, current.as_ref(), false, pick, window, cx);
+            models::open(models, &engine, current.as_ref(), None, pick, window, cx);
         };
         let field = FieldButton::new("fingerprint-model", shown, press);
-        let row = FormRow::new(text("model", self.cx)).child(field);
-        Some(row.into_any_element())
+        Some(FormRow::new(text("model", self.cx), field))
     }
 
-    pub fn system(&self) -> AnyElement {
+    pub fn system(&self) -> FormRow {
         let os = &self.identity.os;
         let systems = self.choices.systems.iter().map(|version| {
             let mut other = os.clone();
@@ -178,7 +175,7 @@ impl Parts<'_> {
     }
 
     /// The processor, the card, the memory and the screen, and what is plugged in.
-    pub fn hardware(&self) -> Vec<AnyElement> {
+    pub fn hardware(&self) -> Vec<FormRow> {
         let mut rows = vec![self.processor(), self.card()];
         rows.extend(self.memory());
         rows.push(self.screen());
@@ -201,7 +198,7 @@ impl Parts<'_> {
         values: &[u16],
         words: fn(u16, &App) -> SharedString,
         change: fn(&mut DeviceParts, u16),
-    ) -> AnyElement {
+    ) -> FormRow {
         let cx = self.cx;
         let may_draw = self.identity.device.is_none() && *self.engine == EngineId::ALIASMODE;
         let itself = may_draw.then(|| {
@@ -217,7 +214,7 @@ impl Parts<'_> {
         self.menu(id, name, shown, self.is_fixed, offers)
     }
 
-    fn processor(&self) -> AnyElement {
+    fn processor(&self) -> FormRow {
         let cores = match self.identity.machine {
             Machine::Camoucat { cores, .. } => Some(cores),
             Machine::AliasMode { cores, .. } => cores,
@@ -233,7 +230,7 @@ impl Parts<'_> {
     }
 
     /// `None`: this browser tells nobody of it.
-    fn memory(&self) -> Option<AnyElement> {
+    fn memory(&self) -> Option<FormRow> {
         let Machine::AliasMode { memory, .. } = self.identity.machine else {
             return None;
         };
@@ -250,7 +247,7 @@ impl Parts<'_> {
         })
     }
 
-    fn card(&self) -> AnyElement {
+    fn card(&self) -> FormRow {
         let Some(device) = &self.identity.device else {
             return self.told("gpu", text("as_computer", self.cx));
         };
@@ -273,7 +270,7 @@ impl Parts<'_> {
         self.list("fingerprint-gpu", "gpu", shown, self.is_fixed, list)
     }
 
-    fn screen(&self) -> AnyElement {
+    fn screen(&self) -> FormRow {
         let present = self.identity.screen;
         let shown = present.map_or_else(|| text("as_computer", self.cx), words::size);
         // The largest first.
@@ -292,7 +289,7 @@ impl Parts<'_> {
     }
 
     /// What only a device that is not this computer tells of.
-    fn outside(&self) -> Vec<AnyElement> {
+    fn outside(&self) -> Vec<FormRow> {
         let (cx, is_fixed) = (self.cx, self.is_fixed);
         let Some(device) = &self.identity.device else {
             return Vec::new();

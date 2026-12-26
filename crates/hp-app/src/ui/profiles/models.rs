@@ -63,23 +63,23 @@ pub fn presets_section<'a>(presets: impl Iterator<Item = &'a Preset>, cx: &App) 
     }
 }
 
-/// `has_any`: a device may also be drawn.
+/// `own`: the device is for a new profile, so it may also be drawn, or put together there.
 pub fn open(
     models: &[Model],
     engine: &EngineId,
     current: Option<&Pick>,
-    has_any: bool,
+    own: Option<Foot>,
     on_pick: impl Fn(Pick, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     let mine = presets_section(entries::lists(cx).presets_for(engine), cx);
-    let foot = (!mine.offers.is_empty()).then(|| Foot {
+    let edit = (!mine.offers.is_empty()).then(|| Foot {
         label: presets::text("edit", cx),
         icon: Icon::Pencil,
         run: Rc::new(presets::edit),
     });
-    let any = has_any.then(|| Section {
+    let any = own.is_some().then(|| Section {
         title: None,
         offers: vec![Offer {
             value: Pick::Any.value(),
@@ -102,7 +102,7 @@ pub fn open(
     choose::open_sections(
         title,
         sections,
-        foot,
+        own.into_iter().chain(edit).collect(),
         current.as_deref(),
         choose,
         window,

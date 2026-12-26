@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{RouteCheck, RouteUpdate};
@@ -20,7 +20,7 @@ use hp_domain::route::{
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
-use hp_ui::components::form::{FormRow, TextArea, TextField, Value};
+use hp_ui::components::form::{FormGroup, FormRow, TextArea, TextField, Value};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton};
 use hp_ui::{Icon, metrics};
@@ -372,7 +372,7 @@ impl Details {
     }
 
     /// The fields of a single proxy.
-    fn proxy_rows(&self, proxy: &Proxy, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn proxy_rows(&self, proxy: &Proxy, cx: &mut Context<Self>) -> Vec<FormRow> {
         let this = cx.entity();
         let kind = words::protocol(&proxy.protocol, cx);
         let mut offered = PROTOCOLS.to_vec();
@@ -401,17 +401,12 @@ impl Details {
         );
         let field = |key: &str, field: Field, input: &Entity<InputState>, cx: &App| {
             let name = i18n::text(key, cx);
-            FormRow::new(name.clone())
-                .problem(self.problem_of(field))
-                .child(TextField::new(input, name))
-                .into_any_element()
+            FormRow::new(name.clone(), TextField::new(input, name)).problem(self.problem_of(field))
         };
         let mut rows = vec![
             field("proxies.address", Field::Address, &self.address, cx),
             field("proxies.slot.port", Field::Port, &self.port, cx),
-            FormRow::new(i18n::text("proxies.kind", cx))
-                .child(kinds)
-                .into_any_element(),
+            FormRow::new(i18n::text("proxies.kind", cx), kinds),
         ];
         if let Protocol::Shadowsocks { cipher } = proxy.protocol {
             let (this, proxy) = (this.clone(), proxy.clone());
@@ -429,7 +424,7 @@ impl Details {
                 chosen(cipher.name().into(), None),
                 ciphers,
             );
-            rows.push(FormRow::new(name).child(button).into_any_element());
+            rows.push(FormRow::new(name, button));
         } else {
             rows.push(field("proxies.login", Field::Login, &self.login, cx));
         }
@@ -466,14 +461,14 @@ impl Details {
                 })
             });
             let name = i18n::text("proxies.certificate.title", cx);
-            let choices = Choices::new("proxy-certificate", name.clone(), answers).wide();
-            rows.push(FormRow::new(name).child(choices).into_any_element());
+            let choices = Choices::new("proxy-certificate", name.clone(), answers);
+            rows.push(FormRow::new(name, choices));
         }
         rows
     }
 
     /// The proxies of a chain in the order the traffic goes.
-    fn chain_rows(hops: &[RouteId], cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn chain_rows(hops: &[RouteId], cx: &mut Context<Self>) -> Vec<FormRow> {
         let this = cx.entity();
         let row = |ix: usize, id: RouteId| {
             let mut swapped = hops.to_vec();
@@ -496,10 +491,7 @@ impl Details {
             )
             .small()
             .enabled(up);
-            FormRow::new(number)
-                .child(Value::new(words::name(id, cx)))
-                .child(earlier)
-                .into_any_element()
+            FormRow::new(number, Value::new(words::name(id, cx))).end(earlier)
         };
         hops.iter()
             .enumerate()
@@ -508,7 +500,7 @@ impl Details {
     }
 
     /// A tunnel is what its file says: to change it, take another file.
-    fn tunnel_rows(tunnel: &Tunnel, cx: &App) -> Vec<AnyElement> {
+    fn tunnel_rows(tunnel: &Tunnel, cx: &App) -> Vec<FormRow> {
         let row = |key: &str, value: String| told(key, value, cx);
         let joined = |values: Vec<String>| values.join(", ");
         let own = tunnel.addresses.iter().map(ToString::to_string).collect();
@@ -524,7 +516,7 @@ impl Details {
     }
 
     /// Where to come out of Tor, and how to come in.
-    fn tor_rows(&self, tor: &Tor, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn tor_rows(&self, tor: &Tor, cx: &mut Context<Self>) -> Vec<FormRow> {
         let this = cx.entity();
         let countries = {
             let (this, tor) = (this.clone(), tor.clone());
@@ -555,7 +547,7 @@ impl Details {
         let menu = |id: &'static str, key: &str, value: SharedString, entries| {
             let name = i18n::text(key, cx);
             let button = MenuButton::new(id, name.clone(), chosen(value, None), entries);
-            FormRow::new(name).child(button).into_any_element()
+            FormRow::new(name, button)
         };
         let mut rows = vec![
             menu(
@@ -573,17 +565,15 @@ impl Details {
         ];
         if is_own {
             let name = i18n::text("proxies.tor.own_lines", cx);
-            let row = FormRow::new(name.clone())
-                .stacked()
-                .problem(self.problem_of(Field::Bridges))
-                .child(TextArea::new(&self.bridges, name));
-            rows.push(row.into_any_element());
+            let row = FormRow::new(name.clone(), TextArea::new(&self.bridges, name));
+            let problem = self.problem_of(Field::Bridges);
+            rows.push(row.stacked().problem(problem));
         }
         rows
     }
 
     /// The same with a server of Xray and its link.
-    fn server_rows(server: &Server, cx: &App) -> Vec<AnyElement> {
+    fn server_rows(server: &Server, cx: &App) -> Vec<FormRow> {
         let looks_like = match &server.cover {
             Cover::Tls { name, .. } | Cover::Reality { name, .. } => name.as_str(),
             Cover::None => "",
@@ -596,10 +586,10 @@ impl Details {
     }
 
     /// What the last check has found out.
-    fn exit_rows(report: &CheckReport, cx: &App) -> Vec<AnyElement> {
+    fn exit_rows(report: &CheckReport, cx: &App) -> Vec<FormRow> {
         let row = |key: &str, value: Option<SharedString>| {
             let value = value?;
-            Some(FormRow::told(i18n::text(key, cx), value).into_any_element())
+            Some(FormRow::told(i18n::text(key, cx), value))
         };
         let place = report.place.as_ref();
         let latency = report
@@ -628,8 +618,8 @@ impl Details {
 }
 
 /// A row nobody can change.
-fn told(key: &str, value: String, cx: &App) -> AnyElement {
-    FormRow::told(i18n::text(key, cx), value).into_any_element()
+fn told(key: &str, value: String, cx: &App) -> FormRow {
+    FormRow::told(i18n::text(key, cx), value)
 }
 
 impl Render for Details {
@@ -668,7 +658,9 @@ impl Render for Details {
         let exit = card
             .last_check
             .as_ref()
-            .map(|last| Self::exit_rows(last, cx));
+            .and_then(|last| FormGroup::some(Self::exit_rows(last, cx)));
+        // What is known of it stands with what it is.
+        let rows = FormGroup::some(rows.into_iter().chain(from));
         let id = self.id;
         let (label, look) = if checking {
             ("proxies.checking", ActionLook::Quiet)
@@ -695,11 +687,10 @@ impl Render for Details {
                 card::body("proxy-details")
                     .children(coming.map(|text| card::note(text, cx)))
                     .children(alerts)
-                    .children(exit.into_iter().flatten())
                     .children(rows)
-                    .children(from),
+                    .children(exit),
             )
-            .child(card::foot().child(more).child(check.wide()))
+            .child(card::foot(cx).child(more).child(check.wide()))
             .into_any_element()
     }
 }

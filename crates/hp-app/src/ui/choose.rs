@@ -37,7 +37,7 @@ pub struct Section {
     pub offers: Vec<Offer>,
 }
 
-/// The button under a list. It closes the list first.
+/// A button under a list. It closes the list first.
 #[derive(Clone)]
 pub struct Foot {
     pub label: SharedString,
@@ -46,15 +46,15 @@ pub struct Foot {
 }
 
 impl Foot {
-    fn button(self) -> Action {
-        let Self { label, icon, run } = self;
+    fn button((ix, foot): (usize, Self)) -> Action {
+        let Self { label, icon, run } = foot;
         let press = move |window: &mut Window, cx: &mut App| {
             window.close_dialog(cx);
             let run = Rc::clone(&run);
             // One window cannot open while the other is still there.
             window.defer(cx, move |window, cx| run(window, cx));
         };
-        Action::new("choose-foot", label, ActionLook::Quiet, press).icon(icon)
+        Action::new(("choose-foot", ix), label, ActionLook::Quiet, press).icon(icon)
     }
 }
 
@@ -196,14 +196,14 @@ pub fn open(
 ) {
     let title = None;
     let all = vec![Section { title, offers }];
-    open_sections(placeholder, all, None, None, on_choose, window, cx);
+    open_sections(placeholder, all, Vec::new(), None, on_choose, window, cx);
 }
 
-/// The same with a heading over each section and a button under all of them; `current` is marked.
+/// The same with a heading over each section and buttons under all of them; `current` is marked.
 pub fn open_sections(
     placeholder: SharedString,
     sections: Vec<Section>,
-    foot: Option<Foot>,
+    feet: Vec<Foot>,
     current: Option<&str>,
     on_choose: impl Fn(String, &mut Window, &mut App) + 'static,
     window: &mut Window,
@@ -243,8 +243,8 @@ pub fn open_sections(
     };
     window.open_dialog(cx, move |dialog, window, cx| {
         let list = list.show((), window, cx, &fill);
-        let foot = foot.clone().map(Foot::button);
-        dialog::framed(dialog, metrics::WINDOW, cx).child(Contents::new().child(list).buttons(foot))
+        let feet = feet.iter().cloned().enumerate().map(Foot::button);
+        dialog::framed(dialog, metrics::WINDOW, cx).child(Contents::new().child(list).buttons(feet))
     });
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     search.focus(window, cx);

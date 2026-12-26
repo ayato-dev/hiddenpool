@@ -189,7 +189,7 @@ impl Render for Sets {
                     .children(problem),
             )
             .child(
-                card::foot()
+                card::foot(cx)
                     .child(TextField::new(&self.name, name))
                     .child(create.icon(Icon::Plus)),
             )

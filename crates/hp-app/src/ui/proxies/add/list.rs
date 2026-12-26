@@ -285,7 +285,7 @@ impl List {
         .detach();
     }
 
-    fn kinds(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn kinds(&self, cx: &mut Context<Self>) -> MenuButton {
         let this = cx.entity();
         let name = if self.protocol == Protocol::Unknown {
             i18n::text("proxies.find_out", cx)
@@ -433,10 +433,9 @@ impl Render for List {
             .child(
                 card::body("new-proxies-fields")
                     .child(
-                        FormRow::new(paste.clone())
+                        FormRow::new(paste.clone(), TextArea::new(&self.text, paste))
                             .stacked()
-                            .problem(self.problem.clone())
-                            .child(TextArea::new(&self.text, paste)),
+                            .problem(self.problem.clone()),
                     )
                     .child(
                         div()
@@ -446,12 +445,13 @@ impl Render for List {
                             .child(files.wide()),
                     )
                     .children(about)
-                    .children((!is_subscription).then(|| {
-                        FormRow::new(i18n::text("proxies.kind", cx)).child(self.kinds(cx))
-                    }))
+                    .children(
+                        (!is_subscription)
+                            .then(|| FormRow::new(i18n::text("proxies.kind", cx), self.kinds(cx))),
+                    )
                     .children(question)
                     .children(self.left_out(cx)),
             )
-            .child(card::foot().child(add.wide()))
+            .child(card::foot(cx).child(add.wide()))
     }
 }

@@ -53,6 +53,14 @@ pub fn kind(card: &RouteCard, cx: &App) -> SharedString {
     }
 }
 
+/// How many profiles go through it.
+pub fn used(card: &RouteCard, cx: &App) -> SharedString {
+    match usize::try_from(card.profiles).unwrap_or(usize::MAX) {
+        0 => i18n::text("proxies.unused", cx),
+        count => i18n::text_counted("proxies.profiles", count, cx),
+    }
+}
+
 /// `host:port`, or how long a chain is.
 pub fn address(card: &RouteCard, cx: &App) -> SharedString {
     match &card.way {

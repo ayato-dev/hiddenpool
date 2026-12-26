@@ -24,12 +24,11 @@ use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::fold::Fold;
-use hp_ui::components::form::{FieldButton, FormRow, TextField};
+use hp_ui::components::form::{FieldButton, FormGroup, FormRow, TextField};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::MenuButton;
-use hp_ui::{
-    Icon, LogoPicture, Picture, Portrait, TextRole, TextStyled as _, metrics, motion, tokens,
-};
+use hp_ui::components::switch::Switch;
+use hp_ui::{Icon, LogoPicture, Picture, Portrait, metrics, motion};
 
 use super::build::{Build, Built};
 use super::details::{chosen, parse_tags};
@@ -37,16 +36,16 @@ use super::entries::is;
 use super::models::{self, Pick};
 use super::store::ProfilesStore;
 use super::{
-    device, engine_logo, engine_name, entries, explain_text, figure, label_color, password,
-    picture, presets,
+    ENGINES, device, engine_logo, engine_name, entries, explain_text, figure, label_color,
+    password, picture, presets,
 };
+use crate::ui::choose::Foot;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::{Ui, card, engines, i18n, window};
 
 /// The key of the name of the page where a device is put together.
 const BUILD: &str = "profiles.fingerprint.build";
-const ENGINES: [EngineId; 2] = [EngineId::ALIASMODE, EngineId::CAMOUCAT];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -369,7 +368,7 @@ impl Create {
             .map(|(_, text)| text.clone())
     }
 
-    fn group_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn group_field(&self, cx: &mut Context<Self>) -> MenuButton {
         let this = cx.entity();
         let group = self
             .group
@@ -392,7 +391,7 @@ impl Create {
         )
     }
 
-    fn stage_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn stage_field(&self, cx: &mut Context<Self>) -> MenuButton {
         let this = cx.entity();
         let lists = self.store.read(cx).lists();
         let current = match self.stage {
@@ -419,7 +418,7 @@ impl Create {
     }
 
     /// Several pasted proxies are for as many profiles.
-    fn proxy_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn proxy_field(&self, cx: &mut Context<Self>) -> FieldButton {
         let this = cx.entity();
         let current = self.proxies.first().copied().unwrap_or(RouteId::DIRECT);
         let press = move |window: &mut Window, cx: &mut gpui_kit::App| {
@@ -466,6 +465,7 @@ impl Create {
                 this.update(cx, |this, cx| this.choose_engine(engine.clone(), cx));
             })
             .picture(div().children(logo.map(|logo| LogoPicture::new(logo, metrics::LOGO_LARGE))))
+            .beside()
             .note(note)
         });
         Choices::new("new-engine", i18n::text("profiles.browser", cx), answers).wide()
@@ -481,29 +481,22 @@ impl Create {
             });
         };
         let kind = self.kind_of_device;
-        let tiles = device::tiles("new-device", &self.engine, kind, choose, cx);
-        let about = card::words(device::about(kind, cx), cx);
         div()
             .flex()
             .flex_none()
-            .flex_col()
-            .gap(metrics::LINE_SPACE)
-            .pb(metrics::LINE_SPACE)
-            .child(div().flex().child(tiles))
-            .child(about.text_role(TextRole::Small))
-            .children(self.model_field(cx))
-            .child(self.build_field(cx))
+            .child(device::tiles("new-device", &self.engine, kind, choose, cx))
     }
 
     /// Which laptop, desktop, Mac or phone it is, or whichever comes.
-    fn model_field(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn model_row(&self, cx: &mut Context<Self>) -> Option<FormRow> {
         let known = self.known_models();
-        if !models::has_some(known, &self.engine, cx) {
+        let is_own = matches!(self.device, Device::Own(_));
+        if !is_own && !models::has_some(known, &self.engine, cx) {
             return None;
         }
         let shown = match &self.device {
             Device::Listed(pick) => models::name(pick, known, cx),
-            Device::Own(_) => Some(i18n::text(BUILD, cx)),
+            Device::Own(parts) => Some(presets::summary(parts, cx)),
         };
         let shown = shown.unwrap_or_else(|| i18n::text("profiles.any_model", cx));
         let this = cx.entity();
@@ -511,7 +504,10 @@ impl Create {
             this.update(cx, |this, cx| this.choose_model(window, cx));
         };
         let name = i18n::text("profiles.fingerprint.model", cx);
-        Some(FormRow::new(name).child(FieldButton::new("new-model", shown, press)))
+        Some(FormRow::new(
+            name,
+            FieldButton::new("new-model", shown, press),
+        ))
     }
 
     fn known_models(&self) -> &[Model] {
@@ -529,8 +525,17 @@ impl Create {
             Device::Listed(pick) => Some(pick),
             Device::Own(_) => None,
         };
+        let build = cx.entity();
+        let own = Foot {
+            label: match self.device {
+                Device::Own(_) => i18n::text("profiles.fingerprint.build_edit", cx),
+                Device::Listed(_) => i18n::text(BUILD, cx),
+            },
+            icon: Icon::Chip,
+            run: Rc::new(move |_, cx| build.update(cx, Self::open_build)),
+        };
         let known = self.known_models();
-        models::open(known, &self.engine, current, true, pick, window, cx);
+        models::open(known, &self.engine, current, Some(own), pick, window, cx);
     }
 
     /// As if its tile had been pressed, for pictures.
@@ -571,34 +576,6 @@ impl Create {
         }
     }
 
-    /// The way to a device of one's own, and what is in it.
-    fn build_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.entity();
-        let label = match self.device {
-            Device::Own(_) => i18n::text("profiles.fingerprint.build_edit", cx),
-            Device::Listed(_) => i18n::text(BUILD, cx),
-        };
-        let press = move |_: &mut Window, cx: &mut App| {
-            this.update(cx, Self::open_build);
-        };
-        let button = Action::new("new-build", label, ActionLook::Quiet, press);
-        let inside = match &self.device {
-            Device::Own(parts) => Some(&**parts),
-            Device::Listed(_) => self.preset(cx).map(|preset| &preset.parts),
-        };
-        let inside = inside.map(|parts| presets::summary(parts, cx));
-        div()
-            .flex()
-            .flex_col()
-            .gap(metrics::LINE_SPACE)
-            .children(inside.map(|words| {
-                // Below the words in the field with the model.
-                let words = card::words(words, cx).text_role(TextRole::Small);
-                words.pl(metrics::FORM_NAME + metrics::FIELD_SPACE)
-            }))
-            .child(div().flex().child(button.icon(Icon::Chip).wide()))
-    }
-
     /// Goes on from the device that is chosen now.
     pub fn open_build(&mut self, cx: &mut Context<Self>) {
         let of_preset = self.preset(cx).map(|preset| preset.parts.clone());
@@ -635,24 +612,24 @@ impl Create {
         card::head(title, Rc::clone(&self.close), cx)
     }
 
-    /// Whether the fingerprint stays or is another one at every start.
-    fn freshness(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let this = cx.entity();
-        let answers = [(false, "stays"), (true, "changes")].map(|(is_fresh, label)| {
-            let this = this.clone();
-            let label = i18n::text(&format!("profiles.fingerprint.{label}"), cx);
-            Choice::new(label, is_fresh == self.is_fresh, move |_, cx| {
+    /// Whether every start shows another device.
+    fn freshness(&self, cx: &mut Context<Self>) -> FormRow {
+        let (this, name) = (cx.entity(), i18n::text("profiles.fingerprint.fresh", cx));
+        let switch = Switch::new(
+            "new-fresh",
+            name.clone(),
+            self.is_fresh,
+            move |is_on, _, cx| {
                 this.update(cx, |this, cx| {
-                    this.is_fresh = is_fresh;
+                    this.is_fresh = is_on;
                     cx.notify();
                 });
-            })
-        });
-        let name = i18n::text("profiles.fingerprint.title", cx);
-        Choices::new("new-fresh", name, answers).wide()
+            },
+        );
+        FormRow::new(name, switch)
     }
 
-    fn extensions_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn extensions_field(&self, cx: &mut Context<Self>) -> FieldButton {
         let (this, engine) = (cx.entity(), self.engine.clone());
         let chosen = self.extensions.clone();
         let shown = extensions::summary(&engine, &chosen, cx);
@@ -668,7 +645,7 @@ impl Create {
         })
     }
 
-    fn password_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn password_field(&self, cx: &mut Context<Self>) -> FieldButton {
         let this = cx.entity();
         let key = if self.password.is_empty() {
             "password.none"
@@ -702,7 +679,7 @@ impl Create {
         };
         let present = self.picture;
         picture::button(
-            Portrait::new(shown, metrics::CONTROL),
+            Portrait::new(shown, metrics::PICTURE_SMALL),
             cx,
             move |window, cx| {
                 let this = this.clone();
@@ -717,7 +694,7 @@ impl Create {
         )
     }
 
-    fn kinds(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn kinds(&self, cx: &mut Context<Self>) -> Choices {
         let this = cx.entity();
         let answers = [
             (ProfileKind::Persistent, "profiles.kind.persistent"),
@@ -732,50 +709,49 @@ impl Create {
                 });
             })
         });
-        Choices::new("new-kind", i18n::text("profiles.kind.title", cx), answers).wide()
+        Choices::new("new-kind", i18n::text("profiles.kind.title", cx), answers)
     }
 }
 
 impl Create {
-    /// What is seldom chosen.
+    /// What is seldom chosen: how the profile is kept in order, and how it works.
     fn rest(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let text = |key: &str, cx: &App| i18n::text(key, cx);
-        // Disposable is a word that needs one sentence.
-        let about_kind = (self.kind == ProfileKind::Disposable).then(|| {
-            div()
-                .pl(metrics::FORM_NAME)
-                .text_role(TextRole::Small)
-                .text_color(tokens(cx).text.tertiary)
-                .child(text("profiles.kind.about_disposable", cx))
-        });
-        let password = (self.kind == ProfileKind::Persistent)
-            .then(|| FormRow::new(text("password.password", cx)).child(self.password_field(cx)));
+        let is_disposable = self.kind == ProfileKind::Disposable;
+        let about_kind =
+            is_disposable.then(|| card::hint(text("profiles.kind.about_disposable", cx), cx));
+        let password = (!is_disposable)
+            .then(|| FormRow::new(text("password.password", cx), self.password_field(cx)));
         // A disposable profile has a new one each time anyway.
-        let fresh = (self.kind == ProfileKind::Persistent).then(|| {
-            FormRow::new(text("profiles.fingerprint.title", cx)).child(self.freshness(cx))
-        });
+        let fresh = (!is_disposable).then(|| self.freshness(cx));
         let (tags, count) = (text("profiles.tags", cx), text("profiles.count", cx));
+        let kept = [
+            FormRow::new(count.clone(), TextField::new(&self.count, count))
+                .problem(self.problem_of(Field::Count)),
+            FormRow::new(text("profiles.group", cx), self.group_field(cx)),
+            FormRow::new(text("profiles.stage", cx), self.stage_field(cx)),
+            FormRow::new(tags.clone(), TextField::new(&self.tags, tags))
+                .problem(self.problem_of(Field::Tags)),
+        ];
+        let works = [
+            Some(FormRow::new(
+                text("section.extensions", cx),
+                self.extensions_field(cx),
+            )),
+            password,
+            Some(FormRow::new(
+                text("profiles.kind.title", cx),
+                self.kinds(cx),
+            )),
+            fresh,
+        ];
         div()
             .flex()
             .flex_col()
-            .gap(metrics::LINE_SPACE)
-            .child(
-                FormRow::new(count.clone())
-                    .problem(self.problem_of(Field::Count))
-                    .child(TextField::new(&self.count, count)),
-            )
-            .child(FormRow::new(text("profiles.group", cx)).child(self.group_field(cx)))
-            .child(FormRow::new(text("profiles.stage", cx)).child(self.stage_field(cx)))
-            .child(
-                FormRow::new(tags.clone())
-                    .problem(self.problem_of(Field::Tags))
-                    .child(TextField::new(&self.tags, tags)),
-            )
-            .child(FormRow::new(text("section.extensions", cx)).child(self.extensions_field(cx)))
-            .child(FormRow::new(text("profiles.kind.title", cx)).child(self.kinds(cx)))
+            .gap(metrics::PART_SPACE)
+            .child(FormGroup::new(kept))
+            .child(FormGroup::new(works.into_iter().flatten()))
             .children(about_kind)
-            .children(fresh)
-            .children(password)
     }
 }
 
@@ -814,6 +790,19 @@ impl Render for Create {
                 });
             },
         );
+        let risk = device::risk(self.kind_of_device, &self.engine, cx);
+        let rows = [
+            self.model_row(cx),
+            Some(
+                FormRow::new(name.clone(), TextField::new(&self.name, name))
+                    .problem(self.problem_of(Field::Name))
+                    .end(self.portrait(cx)),
+            ),
+            Some(FormRow::new(
+                i18n::text("proxies.one", cx),
+                self.proxy_field(cx),
+            )),
+        ];
         let rest = self.more.then(|| {
             let rest = div().child(self.rest(cx));
             motion::arrive(rest, "new-rest", window, cx)
@@ -826,20 +815,15 @@ impl Render for Create {
             .child(card::head(title, Rc::clone(&self.close), cx))
             .child(
                 card::body("new-profile-fields")
-                    .child(div().flex_none().flex().pb(px(2.)).child(self.engines(cx)))
+                    .child(div().flex_none().flex().child(self.engines(cx)))
                     .child(self.devices(cx))
-                    .child(
-                        FormRow::new(name.clone())
-                            .problem(self.problem_of(Field::Name))
-                            .child(TextField::new(&self.name, name))
-                            .child(div().ml(px(10.)).child(self.portrait(cx))),
-                    )
-                    .child(FormRow::new(i18n::text("proxies.one", cx)).child(self.proxy_field(cx)))
+                    .children(risk.map(|risk| card::hint(risk, cx)))
+                    .child(FormGroup::new(rows.into_iter().flatten()))
                     .child(more)
                     .children(rest),
             )
             .child(
-                card::foot().child(
+                card::foot(cx).child(
                     Action::new("create", press, ActionLook::Main, move |window, cx| {
                         this.update(cx, |this, cx| this.create(window, cx));
                     })

@@ -52,13 +52,14 @@ pub(super) fn project(t: &Tokens, theme: &mut Theme) {
     c.secondary_hover = t.bg.hover;
     c.secondary_active = t.bg.pressed;
     c.secondary_foreground = t.text.primary;
+    let (pop, lit) = t.bg.pop();
     // What the pointer or the keyboard is on in a menu.
-    c.accent = t.bg.hover;
+    c.accent = lit;
     c.accent_foreground = t.text.primary;
     c.danger = t.signal.fg;
     c.danger_foreground = t.bg.island;
 
-    c.popover = t.bg.pop();
+    c.popover = pop;
     c.popover_foreground = t.text.primary;
     c.overlay = t.bg.scrim;
 

@@ -1,6 +1,9 @@
 //! What the window shows: the menu with the sections and the page of the open one (07 §2.1).
 
+use gpui_kit::base::active_focus_trap;
 use gpui_kit::component::input::InputState;
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::deferred;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
@@ -15,7 +18,10 @@ use hp_ui::components::places::{Place, Places, PlacesLook, menu_line};
 use hp_ui::components::toast::{self, ToastAnnouncer, ToastKind};
 use hp_ui::components::window_bar::drags_window;
 #[cfg(not(target_os = "macos"))]
-use hp_ui::components::window_bar::{CaptionNames, WindowButtons};
+use hp_ui::components::{
+    WINDOW_LAYER,
+    window_bar::{CaptionNames, WindowButtons},
+};
 use hp_ui::{Icon, Mark, TextRole, TextStyled as _, ThemeMode, metrics, motion, theme, tokens};
 
 use super::actions::{
@@ -28,7 +34,7 @@ use super::engines::EnginesScreen;
 use super::extensions::ExtensionsScreen;
 use super::profiles::{ProfilesScreen, password};
 use super::proxies::ProxiesScreen;
-use super::section::Section;
+use super::section::{self, Section};
 use super::settings_screen::SettingsScreen;
 use super::sounds::{self, Sound};
 use super::{Ui, appearance, i18n, palette, shortcuts, transfer, updates, window};
@@ -71,8 +77,13 @@ impl Shell {
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.settling = window::remember_place(window, cx);
             }),
-            // What had the focus went away, for example with its section.
-            cx.on_focus_lost(window, |this, window, cx| window.focus(&this.home(cx), cx)),
+            // What had the focus went away: with its section, or with a page of a window that is
+            // still open and keeps the keyboard.
+            cx.on_focus_lost(window, |this, window, cx| {
+                let around = window.focus_lost_restore_target(cx);
+                let around = around.filter(|around| *around != this.page);
+                window.focus(&around.unwrap_or_else(|| this.home(cx)), cx);
+            }),
         ];
         name_window(window, cx);
         cx.defer_in(window, |_, window, cx| tell_about_crash(window, cx));
@@ -126,6 +137,9 @@ impl Shell {
 
     /// `F6`: from the menu to the page and back.
     fn next_region(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if active_focus_trap(window, cx).is_some() {
+            return;
+        }
         if self.page.contains_focused(window, cx) {
             window.focus(&self.menu, cx);
         } else {
@@ -135,6 +149,10 @@ impl Shell {
     }
 
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The search lies under whatever window is open.
+        if active_focus_trap(window, cx).is_some() {
+            return;
+        }
         match *Ui::global(cx).section.read(cx) {
             Section::Settings => {
                 let search: Entity<InputState> = self.settings.read(cx).search().clone();
@@ -168,7 +186,7 @@ impl Shell {
             i18n::text("section.region", cx),
             PlacesLook::Menu,
             &self.menu,
-            |ix, _, cx| open_section(Section::ALL[ix], cx),
+            |ix, _, cx| section::open(Section::ALL[ix], cx),
         )
         .items(Section::ALL.map(|section| Place {
             label: i18n::text(section.name_key(), cx),
@@ -219,17 +237,19 @@ impl Shell {
     /// The strip the window is dragged by, and its three buttons.
     #[cfg(not(target_os = "macos"))]
     fn caption(cx: &App) -> impl IntoElement {
+        let buttons = WindowButtons::new(CaptionNames {
+            minimize: i18n::text("window.minimize", cx),
+            maximize: i18n::text("window.maximize", cx),
+            restore: i18n::text("window.restore", cx),
+            close: i18n::text("window.close", cx),
+        });
         div()
             .flex()
             .flex_none()
             .h(metrics::CAPTION)
             .child(drags_window(div()).flex_1())
-            .child(WindowButtons::new(CaptionNames {
-                minimize: i18n::text("window.minimize", cx),
-                maximize: i18n::text("window.maximize", cx),
-                restore: i18n::text("window.restore", cx),
-                close: i18n::text("window.close", cx),
-            }))
+            // Whatever is open over the page, the window can be moved away and closed.
+            .child(deferred(buttons).with_priority(WINDOW_LAYER))
     }
 
     fn page(&self, cx: &App) -> AnyElement {
@@ -265,17 +285,14 @@ impl Render for Shell {
             .bg(t.bg.ground)
             .text_role(TextRole::Body)
             .text_color(t.text.primary)
-            .on_action(|_: &OpenProfiles, _, cx| open_section(Section::Profiles, cx))
-            .on_action(|_: &OpenRoutes, _, cx| open_section(Section::Routes, cx))
-            .on_action(|_: &OpenExtensions, _, cx| open_section(Section::Extensions, cx))
-            .on_action(|_: &OpenEngines, _, cx| open_section(Section::Engines, cx))
-            .on_action(|_: &OpenAgents, _, cx| open_section(Section::Agents, cx))
-            .on_action(|_: &OpenSettings, _, cx| open_section(Section::Settings, cx))
+            .on_action(|_: &OpenProfiles, _, cx| section::open(Section::Profiles, cx))
+            .on_action(|_: &OpenRoutes, _, cx| section::open(Section::Routes, cx))
+            .on_action(|_: &OpenExtensions, _, cx| section::open(Section::Extensions, cx))
+            .on_action(|_: &OpenEngines, _, cx| section::open(Section::Engines, cx))
+            .on_action(|_: &OpenAgents, _, cx| section::open(Section::Agents, cx))
+            .on_action(|_: &OpenSettings, _, cx| section::open(Section::Settings, cx))
             .on_action(|_: &OpenPalette, window, cx| palette::show(window, cx))
-            .on_action(|_: &ShowShortcuts, window, cx| {
-                // From the palette the action comes while that dialog is still closing.
-                window.defer(cx, shortcuts::show);
-            })
+            .on_action(|_: &ShowShortcuts, window, cx| shortcuts::show(window, cx))
             .on_action(|_: &SwitchTheme, _, cx| switch_theme(cx))
             .on_action(|_: &CopyReport, window, cx| copy_report(window, cx))
             .on_action(|_: &Quit, _, cx| super::quit(cx))
@@ -306,15 +323,6 @@ impl Render for Shell {
             )
             .child(ToastAnnouncer)
     }
-}
-
-fn open_section(section: Section, cx: &mut App) {
-    Ui::global(cx).section.clone().update(cx, |open, cx| {
-        if *open != section {
-            *open = section;
-            cx.notify();
-        }
-    });
 }
 
 /// The name of the window for the taskbar and for screen readers.

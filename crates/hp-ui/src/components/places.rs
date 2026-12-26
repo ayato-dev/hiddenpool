@@ -278,6 +278,8 @@ impl Places {
         let grounds = [0., 0.5, 0.9].map(|part| whole.opacity(part * share));
         let ground = shade(&id, "ground", hover.choose(grounds, cx), window, cx);
         let on_open = Rc::clone(&self.on_open);
+        let (owner, focused) = (self.focus.clone(), focus.clone());
+        let has_tabs = self.look == PlacesLook::Tabs;
         let hint = item.keys.clone();
         let place = div()
             .id(id.clone())
@@ -285,7 +287,13 @@ impl Places {
             .role(Role::Button)
             .aria_label(item.label.clone())
             .aria_selected(current)
-            .on_click(move |_, window, cx| on_open(ix, window, cx))
+            .on_click(move |_, window, cx| {
+                // The place that is open has the handle of the owner, and the keyboard goes along.
+                if has_tabs && focused.is_focused(window) {
+                    window.focus(&owner, cx);
+                }
+                on_open(ix, window, cx);
+            })
             .relative()
             .flex()
             .flex_none()

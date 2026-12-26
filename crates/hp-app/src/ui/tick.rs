@@ -44,9 +44,9 @@ pub fn open(
         return;
     }
     let on_tick: Rc<OnTick> = Rc::new(on_tick);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let t = tokens(cx);
-        let mut list = dialog::list("ticks", window);
+        let mut list = dialog::lines();
         for (ix, part) in parts(cx).into_iter().enumerate() {
             list = list.children(part.title.map(|title| {
                 div()
@@ -129,7 +129,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn in_a_low_window_only_the_list_scrolls(cx: &mut TestAppContext) {
+    fn in_a_low_window_the_buttons_stay_where_they_are(cx: &mut TestAppContext) {
         let mut page = Page::new(cx);
         page.window.simulate_resize(size(px(960.), px(600.)));
         page.window.update(|window, cx| {

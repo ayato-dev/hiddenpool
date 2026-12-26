@@ -50,9 +50,7 @@ impl Foot {
         let Self { label, icon, run } = foot;
         let press = move |window: &mut Window, cx: &mut App| {
             window.close_dialog(cx);
-            let run = Rc::clone(&run);
-            // One window cannot open while the other is still there.
-            window.defer(cx, move |window, cx| run(window, cx));
+            run(window, cx);
         };
         Action::new(("choose-foot", ix), label, ActionLook::Quiet, press).icon(icon)
     }

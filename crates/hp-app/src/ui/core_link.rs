@@ -160,6 +160,7 @@ async fn follow(
     };
     let mut ends = bus.wait(op_id, LONGEST);
     let mut is_stopped = false;
+    let mut is_told = true;
     loop {
         tokio::select! {
             ended = &mut ends => return ended,
@@ -167,12 +168,15 @@ async fn follow(
                 is_stopped = true;
                 bus.dispatch(self::envelope(OperationCancel { op_id })).await?;
             }
-            Ok(event) = events.recv() => {
-                if let CoreEvent::Operation(OperationEvent::Progress(progress)) = event
-                    && progress.op_id == op_id
+            event = events.recv(), if is_told => match event {
+                Ok(CoreEvent::Operation(OperationEvent::Progress(progress)))
+                    if progress.op_id == op_id =>
                 {
                     share.send_replace(progress.fraction);
                 }
+                // What was missed is made up for by the next one.
+                Ok(_) | Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => is_told = false,
             }
         }
     }

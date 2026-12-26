@@ -1,7 +1,7 @@
 //! The settings (07 §8): tabs, and rows with the sign of what they are about. Every change
 //! applies at once.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -147,6 +147,11 @@ pub struct SettingsScreen {
     autostart: Option<AutostartView>,
     autostart_refusal: Option<CommandError>,
     folders: Option<Vec<FolderUsage>>,
+    /// The licenses of everybody whose work is in the program, when their file came with it.
+    licenses: Option<PathBuf>,
+    /// `false`: it was built here and runs from its sources.
+    #[cfg(target_os = "macos")]
+    can_be_removed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -183,12 +188,17 @@ impl SettingsScreen {
         ];
         Self::request_autostart(AppAutostartGet {}, cx);
         Self::measure_folders(cx);
+        let exe = &Ui::global(cx).env.exe;
+        let licenses = hp_platform::desktop::beside(exe, "THIRD_PARTY_LICENSES.txt");
         Self {
             list: cx.focus_handle(),
             search,
             autostart: None,
             autostart_refusal: None,
             folders: None,
+            licenses: Some(licenses).filter(|file| file.is_file()),
+            #[cfg(target_os = "macos")]
+            can_be_removed: hp_platform::desktop::bundle_of(exe).is_some(),
             _subscriptions: subscriptions,
         }
     }
@@ -396,7 +406,7 @@ impl SettingsScreen {
                     ))
                     .into_any_element()
             }
-            Row::License => license_row(title, cx),
+            Row::License => self.license_row(title, cx),
             Row::Programs => SettingRow::new(Icon::Download, Tone::Sky, title)
                 .note(Some(Note::Data(
                     "AliasMode (GPL-3.0), Camoucat (MPL-2.0), Xray (MPL-2.0), Tor (BSD-3-Clause), \
@@ -411,7 +421,9 @@ impl SettingsScreen {
                 )))
                 .into_any_element(),
             #[cfg(target_os = "macos")]
-            Row::Removal => return super::removal::row(title, cx),
+            Row::Removal => {
+                return self.can_be_removed.then(|| super::removal::row(title, cx));
+            }
         })
     }
 
@@ -462,6 +474,21 @@ impl SettingsScreen {
             )
         });
         div().children(rows).into_any_element()
+    }
+}
+
+impl SettingsScreen {
+    /// The license of the program, and those of the others.
+    fn license_row(&self, title: SharedString, cx: &App) -> AnyElement {
+        let others = self.licenses.clone().map(|file| {
+            button("licenses", "settings.license.others", cx, move |_, cx| {
+                cx.open_with_system(&file);
+            })
+        });
+        SettingRow::new(Icon::License, Tone::Peach, title)
+            .note(Some(Note::Data("MIT OR Apache-2.0".into())))
+            .children(others)
+            .into_any_element()
     }
 }
 
@@ -527,21 +554,6 @@ impl Render for SettingsScreen {
                     ),
             )
     }
-}
-
-/// The license of the program, and those of everybody whose work is in it, when their file came
-/// with the program.
-fn license_row(title: SharedString, cx: &App) -> AnyElement {
-    let file = hp_platform::desktop::beside(&Ui::global(cx).env.exe, "THIRD_PARTY_LICENSES.txt");
-    let others = file.is_file().then(|| {
-        button("licenses", "settings.license.others", cx, move |_, cx| {
-            cx.open_with_system(&file);
-        })
-    });
-    SettingRow::new(Icon::License, Tone::Peach, title)
-        .note(Some(Note::Data("MIT OR Apache-2.0".into())))
-        .children(others)
-        .into_any_element()
 }
 
 /// Opens a part of the settings.

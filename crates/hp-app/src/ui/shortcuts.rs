@@ -2,7 +2,7 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div, px};
-use hp_ui::components::dialog;
+use hp_ui::components::dialog::{self, Contents};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::actions::{SHORTCUTS, Shortcut};
@@ -12,17 +12,16 @@ pub fn show(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    window.open_dialog(cx, |dialog, window, cx| {
+    window.open_dialog(cx, |dialog, _, cx| {
         let section = *Ui::global(cx).section.read(cx);
         let here = SHORTCUTS
             .iter()
             .filter(|shortcut| shortcut.works_in(section));
-        let rows = dialog::list("shortcuts", window)
+        let rows = dialog::lines()
             .gap_0()
-            .max_h(dialog::room(window))
             .children(here.map(|shortcut| row(shortcut, cx)));
         let title = i18n::text("shortcuts.title", cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(rows)
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(Contents::new().child(rows))
     });
 }
 

@@ -8,13 +8,13 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, Div, ElementId, Entity, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce,
-    SharedString, Styled, Window, div, point, px,
+    AnyElement, App, Context, Div, ElementId, Entity, Focusable, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window,
+    div, px,
 };
 
 use super::Callback;
-use super::feedback::{Hover, focus_of, focus_ring};
+use super::feedback::{Hover, focus_of, focus_ring, glow};
 use super::icon_button::IconButton;
 use crate::motion::shade;
 use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
@@ -461,15 +461,7 @@ fn field(edge: Edge, focused: bool, cx: &App) -> Div {
         .flex_1()
         .min_w_0()
         .bg(t.bg.field)
-        .when(focused, |this| {
-            this.shadow(vec![BoxShadow {
-                color: t.accent.fill.opacity(0.22),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: metrics::GLOW,
-                inset: false,
-            }])
-        })
+        .when(focused, |this| this.shadow(glow(t)))
 }
 
 /// Gets what is pasted before the field does. `true`: there is nothing left for the field.

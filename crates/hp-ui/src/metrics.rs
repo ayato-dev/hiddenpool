@@ -69,8 +69,8 @@ pub const PART_SPACE: Pixels = px(14.);
 pub const SECTION_SPACE: Pixels = px(24.);
 pub const LINE_SPACE: Pixels = px(8.);
 pub const FOOT_SPACE: Pixels = px(22.);
-/// How high a list in a window is before it scrolls.
-pub const WINDOW_LIST: Pixels = px(460.);
+/// How high the parts of a dialog are before they scroll.
+pub const WINDOW_PARTS: Pixels = px(560.);
 
 /// Windows in the middle of the screen.
 pub const WINDOW: Pixels = px(600.);

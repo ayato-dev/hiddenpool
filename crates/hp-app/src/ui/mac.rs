@@ -10,7 +10,7 @@ use hp_platform::event_loop::{self, QuitRequest};
 use super::actions::{
     CloseWindow, HideOthers, HideProgram, MinimizeWindow, OpenAbout, OpenSettings, Quit,
 };
-use super::section::Section;
+use super::section::{self, Section};
 use super::settings_screen::{Part, show_part};
 use super::{Ui, i18n, window};
 
@@ -75,11 +75,8 @@ fn listen(cx: &mut App) {
 }
 
 fn open(section: Section, cx: &mut App) {
-    Ui::global(cx).section.clone().update(cx, |open, cx| {
-        *open = section;
-        cx.notify();
-    });
-    cx.defer(window::show);
+    section::open(section, cx);
+    window::show(cx);
 }
 
 fn write_menu(cx: &mut App) {

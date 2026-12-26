@@ -73,7 +73,6 @@ icons! {
     More = "ellipsis";
     Next = "chevron-right";
     Order = "arrow-down-up";
-    Palette = "palette";
     Paste = "clipboard-paste";
     Pencil = "pencil";
     Phone = "smartphone";

@@ -20,7 +20,7 @@ use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
-use super::{Kind, run};
+use super::{Kind, is_busy, run};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::engine_name;
 use crate::ui::{Ui, card, i18n, window};
@@ -179,13 +179,16 @@ impl Import {
             password: self.password.clone(),
             profile_ids: self.chosen.iter().copied().collect(),
         };
+        if is_busy(window, cx) {
+            return;
+        }
         window.close_dialog(cx);
         let count = self.chosen.len();
         let tell = |done: ProfileImportOutput, window: &mut Window, cx: &mut App| {
             let text = i18n::text_counted("transfer.imported", done.profile_ids.len(), cx);
             toast::show(ToastKind::Info, text, None, window, cx);
         };
-        cx.defer(move |cx| run(Kind::Import, count, request, cx, tell));
+        run(Kind::Import, count, request, cx, tell);
     }
 
     fn profile(&self, ix: usize, profile: &FileProfile, cx: &mut Context<Self>) -> CheckRow {
@@ -250,7 +253,7 @@ impl Import {
         lines
     }
 
-    fn content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn content(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.state {
             State::Reading => {
                 card::words(i18n::text("transfer.import.reading", cx), cx).into_any_element()
@@ -268,7 +271,7 @@ impl Import {
                     .flex()
                     .flex_col()
                     .gap(metrics::PART_SPACE)
-                    .child(dialog::list("file-profiles", window).children(rows))
+                    .child(dialog::lines().children(rows))
                     .children(besides)
                     .into_any_element()
             }
@@ -302,10 +305,10 @@ impl Import {
 }
 
 impl Render for Import {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = card::cancel("import-cancel", cx);
         Contents::new()
-            .child(self.content(window, cx))
+            .child(self.content(cx))
             .children(self.problem.clone().map(|text| card::trouble(text, cx)))
             .buttons(std::iter::once(cancel).chain(self.main_action(cx)))
     }

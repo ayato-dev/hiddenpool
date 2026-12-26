@@ -1,11 +1,11 @@
 //! How things answer the pointer and the keyboard (07 §16.11, §16.12).
 
 use gpui_kit::{
-    App, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, Pixels,
-    StatefulInteractiveElement, Styled as _, Window, div, px,
+    App, BoxShadow, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, Pixels, Point,
+    StatefulInteractiveElement, Styled as _, Window, black, div, point, px,
 };
 
-use crate::tokens;
+use crate::{Tokens, metrics, tokens};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Pointer {
@@ -40,8 +40,10 @@ impl Hover {
     }
 
     /// Makes `element` report the pointer here. GPUI takes the pointer for gone as soon as it
-    /// moves with its button down, and back once the button is up: the light would blink at
-    /// every press. So a press is followed here.
+    /// moves with its button down, and looks for it again with the first picture after the button
+    /// is up: the light would blink at every press. So a press is followed here, and lasts until
+    /// that picture. What the pointer is over is known to GPUI alone: something may have opened
+    /// over the element meanwhile.
     pub(super) fn track<E: StatefulInteractiveElement>(&self, element: E) -> E {
         let become_ = |change: fn(&mut Pointer)| {
             let state = self.0.clone();
@@ -60,14 +62,9 @@ impl Hover {
             become_(|now| now.is_over = false),
         );
         let pressed = become_(|now| now.is_pressed = true);
-        let released = become_(|now| {
-            now.is_over |= now.is_pressed;
-            now.is_pressed = false;
-        });
-        let let_go = become_(|now| {
-            now.is_over &= !now.is_pressed;
-            now.is_pressed = false;
-        });
+        let let_go = become_(|now| now.is_pressed = false);
+        let released = let_go.clone();
+        let state = self.0.clone();
         element
             .on_hover(move |&over, _, cx| if over { come(cx) } else { gone(cx) })
             .capture_any_mouse_down(move |event, _, cx| {
@@ -75,9 +72,20 @@ impl Hover {
                     pressed(cx);
                 }
             })
-            .capture_any_mouse_up(move |_, _, cx| released(cx))
+            .capture_any_mouse_up(move |_, window, cx| {
+                if state.read(cx).is_pressed {
+                    after_drawing(window, released.clone());
+                }
+            })
             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| let_go(cx))
     }
+}
+
+/// Runs `act` when the window has been drawn once more.
+fn after_drawing(window: &mut Window, act: impl FnOnce(&mut App) + 'static) {
+    window.refresh();
+    // The first of them comes before the drawing, the second after it.
+    window.on_next_frame(move |window, _| window.on_next_frame(move |_, cx| act(cx)));
 }
 
 /// The focus handle an element keeps between frames.
@@ -86,6 +94,28 @@ pub(super) fn focus_of(id: &ElementId, window: &mut Window, cx: &mut App) -> Foc
         .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
         .read(cx)
         .clone()
+}
+
+/// The glow round a field the person types in.
+pub(super) fn glow(t: &Tokens) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: t.accent.fill.opacity(0.22),
+        offset: Point::default(),
+        blur_radius: px(0.),
+        spread_radius: metrics::GLOW,
+        inset: false,
+    }]
+}
+
+/// The shadow of what floats over the page.
+pub(super) fn floating(below: Pixels, blur: Pixels) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: black().opacity(0.26),
+        offset: point(px(0.), below),
+        blur_radius: blur,
+        spread_radius: px(0.),
+        inset: false,
+    }]
 }
 
 /// The ring round a focused element. It shows only when the person works with the keyboard.
@@ -110,7 +140,7 @@ pub(super) fn ring(radius: Pixels, cx: &App) -> Div {
 
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use gpui_kit::{
@@ -121,17 +151,25 @@ mod tests {
     use super::*;
 
     /// A square of a hundred pixels in the corner of a window, and what it has looked like.
-    struct Square(Rc<RefCell<Vec<bool>>>);
+    struct Square {
+        seen: Rc<RefCell<Vec<bool>>>,
+        /// Something else lies over it.
+        is_covered: Rc<Cell<bool>>,
+    }
 
     impl Render for Square {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let id = ElementId::from("square");
             let hover = Hover::of(&id, window, cx);
-            self.0.borrow_mut().push(hover.is_on(cx));
+            self.seen.borrow_mut().push(hover.is_on(cx));
             let square = div().id(id).size(px(100.));
             // Something has to press it: only what can be pressed knows of a press.
             let square = square.on_click(|_, _, _| {});
-            div().size_full().child(hover.track(square))
+            let cover = div().occlude().absolute().inset_0();
+            div()
+                .size_full()
+                .child(hover.track(square))
+                .children(self.is_covered.get().then_some(cover))
         }
     }
 
@@ -147,7 +185,11 @@ mod tests {
     #[gpui_kit::test]
     fn a_press_does_not_put_the_light_out(cx: &mut TestAppContext) {
         let seen = Rc::new(RefCell::new(Vec::new()));
-        let square = Square(Rc::clone(&seen));
+        let is_covered = Rc::new(Cell::new(false));
+        let square = Square {
+            seen: Rc::clone(&seen),
+            is_covered: Rc::clone(&is_covered),
+        };
         let (_, cx) = cx.add_window_view(|_, _| square);
         let last = || seen.borrow().last().copied();
         move_to(50., false, cx);
@@ -161,6 +203,23 @@ mod tests {
         cx.simulate_mouse_up(at(51.), MouseButton::Left, Modifiers::default());
         move_to(52., false, cx);
         assert!(!seen.borrow().contains(&false), "it blinked");
+
+        // Something opens over it because of the press, and it is not what the pointer is over.
+        let frame = |cx: &mut VisualTestContext| {
+            cx.update(Window::simulate_next_frame);
+            cx.run_until_parked();
+        };
+        (0..3).for_each(|_| frame(cx));
+        cx.simulate_mouse_down(at(52.), MouseButton::Left, Modifiers::default());
+        move_to(53., true, cx);
+        is_covered.set(true);
+        cx.simulate_mouse_up(at(53.), MouseButton::Left, Modifiers::default());
+        (0..3).for_each(|_| frame(cx));
+        assert_eq!(last(), Some(false), "the light has stuck");
+        is_covered.set(false);
+        cx.update(|window, _| window.refresh());
+        move_to(52., false, cx);
+        assert_eq!(last(), Some(true));
 
         // Let go of outside, it is as if it had never been touched.
         cx.simulate_mouse_down(at(52.), MouseButton::Left, Modifiers::default());

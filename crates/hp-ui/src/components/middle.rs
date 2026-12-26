@@ -5,14 +5,13 @@ use std::rc::Rc;
 
 use gpui_kit::component::FocusTrapElement as _;
 use gpui_kit::{
-    AnchoredPositionMode, AnyElement, App, BoxShadow, ElementId, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, anchored,
-    black, div, point, px,
+    AnchoredPositionMode, AnyElement, App, ElementId, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, div, point, px,
 };
 
 use super::Callback;
-use super::feedback::focus_of;
+use super::feedback::{floating, focus_of};
 use super::window_bar::drags_window;
 use crate::motion::arrival;
 use crate::{metrics, tokens};
@@ -74,17 +73,6 @@ fn enter(id: &ElementId, focus: &FocusHandle, window: &mut Window, cx: &mut App)
     });
 }
 
-/// The shadow of what floats in the middle of the screen.
-fn shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: black().opacity(0.24),
-        offset: point(px(0.), px(24.)),
-        blur_radius: px(70.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
-}
-
 impl RenderOnce for Middle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
@@ -116,7 +104,7 @@ impl RenderOnce for Middle {
             .max_h_full()
             .rounded(metrics::RADIUS_WINDOW)
             .bg(t.bg.island)
-            .shadow(shadow())
+            .shadow(floating(px(24.), px(70.)))
             .children(self.children)
             .focus_trap((id, "trap"), &focus);
         anchored()
@@ -140,7 +128,7 @@ impl RenderOnce for Middle {
                             .top_0()
                             .left_0()
                             .right_0()
-                            .h(px(20.)),
+                            .h(metrics::CAPTION),
                     )
                     .child(card),
             )

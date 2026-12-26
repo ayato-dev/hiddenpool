@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Window, div,
@@ -19,7 +20,7 @@ use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::metrics;
 
-use super::{Kind, file_name, run, show_file, usual_folder};
+use super::{Kind, file_name, is_busy, run, show_file, usual_folder};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::entries;
 use crate::ui::{Ui, card, i18n, window};
@@ -31,6 +32,8 @@ struct Export {
     fields: Entity<PasswordFields>,
     is_busy: bool,
     problem: Option<SharedString>,
+    /// Its own dialog: another question may have come over it.
+    dialog: Option<DialogId>,
     _subscription: Subscription,
 }
 
@@ -41,10 +44,12 @@ pub fn ask(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
     let count = ids.len();
     let export = cx.new(|cx| Export::new(ids, window, cx));
     let fields = export.read(cx).fields.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
+    let shown = export.clone();
+    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text_counted("transfer.export.title", count, cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(export.clone())
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(shown.clone())
     });
+    export.update(cx, |export, _| export.dialog = Some(dialog));
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     fields.update(cx, |fields, cx| fields.focus(0, window, cx));
 }
@@ -69,6 +74,7 @@ impl Export {
             fields,
             is_busy: false,
             problem: None,
+            dialog: None,
             _subscription: subscription,
         }
     }
@@ -128,19 +134,22 @@ impl Export {
         });
         let name = format!("{}.{EXTENSION}", file_name(&name));
         let place = cx.prompt_for_new_path(&usual_folder(), Some(&name));
-        let ids = self.ids.clone();
-        window
-            .spawn(cx, async move |cx| {
-                // No answer: the person has closed the window of Windows and is back here.
-                let Ok(Ok(Some(path))) = place.await else {
+        cx.spawn_in(window, async move |this, cx| {
+            // No answer: the person has closed the window of Windows and is back here.
+            let Ok(Ok(Some(path))) = place.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if is_busy(window, cx) {
                     return;
-                };
-                let _ = cx.update(|window, cx| {
-                    window.close_dialog(cx);
-                    begin(ids, &path, password, cx);
-                });
-            })
-            .detach();
+                }
+                if let Some(dialog) = this.dialog {
+                    window.close_dialog_by_id(dialog, cx);
+                }
+                begin(this.ids.clone(), &path, password, cx);
+            });
+        })
+        .detach();
     }
 
     fn choices(&self, cx: &mut Context<Self>) -> Choices {

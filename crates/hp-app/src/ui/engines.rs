@@ -486,7 +486,7 @@ fn controls(version: &EngineVersion, only_choice: bool, cx: &App) -> Vec<AnyElem
 impl Render for EnginesScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let versions = self.store.read(cx).versions.clone();
+        let versions = &self.store.read(cx).versions;
         // Nothing works without a browser, and nothing here is on its way yet.
         let nothing_yet = !versions.is_empty()
             && versions

@@ -19,7 +19,6 @@ use hp_domain::command::settings::SettingsGeneralSet;
 use hp_domain::command::{Caller, Command, CommandBus as _, CommandName, Envelope, Reply};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
-use hp_domain::settings::Settings;
 use hp_domain::{AgentId, AskId, Clock, ErrorCode, ProfileId};
 use hp_mcp::{Guest, Host, KEY_PREFIX, Refusal};
 use hp_platform::paths::AppMode;
@@ -31,6 +30,7 @@ use tokio::sync::broadcast;
 use crate::app_env::AppEnv;
 use crate::bus::{Core, WeakCore};
 use crate::error::{CoreError, command_error};
+use crate::settings::SettingsService;
 use asks::{Asks, Told};
 
 const KEY_BYTES: usize = 32;
@@ -118,12 +118,14 @@ impl AgentsService {
     }
 
     /// Opens or closes the door, as the settings say.
-    pub async fn follow(&self, settings: &Settings) {
+    pub async fn follow(&self, settings: &SettingsService) {
+        let mut open = self.inner.open.lock().await;
+        // Read when nobody else is at the door: of two changes the later one counts.
+        let settings = settings.view().await.db;
         let port = settings.mcp_port;
         if std::mem::replace(&mut self.state().1, port) != port {
             self.tell();
         }
-        let mut open = self.inner.open.lock().await;
         let is_right = match &*open {
             // One that did not get its port tries again.
             Some((door, at)) => settings.mcp_enabled && *at == port && door.problem.is_none(),
@@ -149,8 +151,8 @@ impl AgentsService {
         } else {
             Door::Closed
         };
-        drop(open);
         self.state().0 = state;
+        drop(open);
         self.tell();
     }
 

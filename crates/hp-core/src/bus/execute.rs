@@ -738,27 +738,17 @@ impl Core {
     }
 
     async fn settings_set(&self, request: SettingsGeneralSet) -> Result<Reply, CommandError> {
-        let before = self.inner.settings.view().await;
-        match self.inner.settings.set(request).await {
-            Ok(view) => {
-                if view.db.network_app_route != before.db.network_app_route {
-                    self.inner.way_out.leave();
-                }
-                self.publish(CoreEvent::SettingsChanged {
-                    revision: view.revision,
-                });
-                self.inner.agents.follow(&view.db).await;
-                done(&view)
-            }
-            Err(e) => {
-                // One half may have been saved before the other failed: subscribers still
-                // have to learn about the change that happened.
-                let after = self.inner.settings.view().await.revision;
-                if after != before.revision {
-                    self.publish(CoreEvent::SettingsChanged { revision: after });
-                }
-                Err(command_error(&e))
-            }
+        let settings = &self.inner.settings;
+        let before = settings.view().await.revision;
+        let saved = settings.set(request).await;
+        // One half may have been saved before the other failed: whoever goes by it still has to
+        // learn about the change that happened.
+        let revision = settings.view().await.revision;
+        if revision != before {
+            self.inner.way_out.follow().await;
+            self.publish(CoreEvent::SettingsChanged { revision });
+            self.inner.agents.follow(settings).await;
         }
+        done(&saved.map_err(|e| command_error(&e))?)
     }
 }

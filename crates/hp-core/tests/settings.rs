@@ -8,7 +8,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{cli_env, next_event, test_core, test_core_with_events};
+use common::{cli_env, next_event, test_core, test_core_with_events, ui_env};
 use hp_core::{load_file_settings, save_file_settings};
 use hp_domain::SystemClock;
 use hp_domain::command::{CommandBus, Reply};
@@ -330,4 +330,10 @@ async fn half_saved_set_still_tells_subscribers_about_the_change() {
         next_event(&mut events).await,
         CoreEvent::SettingsChanged { revision: 1 }
     ));
+    // The door for agents goes by it as well.
+    let agents = core.dispatch(ui_env("agent_list", json!({}))).await;
+    let Ok(Reply::Done(agents)) = agents else {
+        panic!("no agents: {agents:?}");
+    };
+    assert_eq!(agents["door"]["state"], "open");
 }

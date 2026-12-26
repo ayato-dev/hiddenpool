@@ -3,8 +3,9 @@
 
 mod machine;
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
+use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -197,16 +198,7 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         add(format!("--window-size={},{}", window.width, window.height));
         add(format!("--window-position={},{}", window.x, window.y));
     }
-    if !launch.extensions.is_empty() {
-        let mut folders = OsString::from("--load-extension=");
-        for (ix, folder) in launch.extensions.iter().enumerate() {
-            if ix > 0 {
-                folders.push(",");
-            }
-            folders.push(folder);
-        }
-        args.push(folders);
-    }
+    args.extend(extensions(launch.extensions));
     let mut add = |arg: String| args.push(arg.into());
     if launch.has_channel() {
         add("--remote-debugging-pipe".to_owned());
@@ -225,6 +217,22 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         args.extend(launch.pages().map(OsString::from));
     }
     args
+}
+
+/// Chromium parts the folders at every comma, whatever stands around it.
+fn extensions(folders: &[PathBuf]) -> Option<OsString> {
+    let folders = folders.iter().map(|folder| folder.as_os_str());
+    let (whole, parted): (Vec<_>, Vec<_>) =
+        folders.partition(|folder| !folder.to_string_lossy().contains(','));
+    if !parted.is_empty() {
+        tracing::warn!(folders = ?parted, "extensions do not load from a folder with a comma");
+    }
+    if whole.is_empty() {
+        return None;
+    }
+    let mut arg = OsString::from("--load-extension=");
+    arg.push(whole.join(OsStr::new(",")));
+    Some(arg)
 }
 
 /// In front of the title of every window; pages do not see it.
@@ -390,6 +398,15 @@ mod tests {
                 "https://a.example/?q=1"
             ]
         );
+    }
+
+    #[test]
+    fn a_folder_with_a_comma_does_not_spoil_the_others() {
+        let folders = ["ext/one", "a, b/ext/two", "ext/three"].map(PathBuf::from);
+        let wanted = OsString::from("--load-extension=ext/one,ext/three");
+        assert_eq!(extensions(&folders), Some(wanted));
+        assert_eq!(extensions(&folders[1..2]), None);
+        assert_eq!(extensions(&[]), None);
     }
 
     #[test]

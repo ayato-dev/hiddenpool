@@ -60,7 +60,7 @@ pwsh installer/package.ps1 -Build target/release -Out dist -Repo owner/hiddenpoo
 cargo build --release -p hp-app --bin hiddenpool
 cargo about generate --workspace --fail -o target/licenses.txt about.hbs
 installer/package.sh --build target/release --out dist --repo owner/hiddenpool --licenses target/licenses.txt
-installer/test.sh dist/HiddenPool-0.1.0-macos-arm64.dmg
+installer/test.sh dist/HiddenPool-*-macos-arm64.dmg
 ```
 
 Везде нужен `cargo install cargo-about --features cli`, на Windows ещё

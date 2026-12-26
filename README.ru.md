@@ -17,11 +17,11 @@
 <a href="#агенты"><img alt="MCP: Claude, Cursor, Codex" src="docs/media/badge-mcp.svg" height="28"></a>
 <a href="#лицензия"><img alt="Лицензия: MIT, Apache 2.0" src="docs/media/badge-license.ru.svg" height="28"></a>
 
-<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/windows-ru-dark.svg"><img alt="Скачать для Windows" src="docs/media/windows-ru-light.svg" height="64"></picture></a>
+<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-windows-x64-setup.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/windows-ru-dark.svg"><img alt="Скачать для Windows" src="docs/media/windows-ru-light.svg" height="64"></picture></a>
 &nbsp;
-<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-macos-arm64.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/macos-ru-dark.svg"><img alt="Скачать для macOS" src="docs/media/macos-ru-light.svg" height="64"></picture></a>
+<a href="https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-macos-arm64.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/macos-ru-dark.svg"><img alt="Скачать для macOS" src="docs/media/macos-ru-light.svg" height="64"></picture></a>
 
-[Портативная версия](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-portable.zip) &nbsp;•&nbsp;
+[Портативная версия](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-windows-x64-portable.zip) &nbsp;•&nbsp;
 [Все файлы и версии](https://github.com/ayato-dev/hiddenpool/releases) &nbsp;•&nbsp;
 [Руководство](docs/guide.ru.md) &nbsp;•&nbsp;
 [In English](README.md)
@@ -132,7 +132,7 @@ HiddenPool работает с двумя браузерами. [AliasMode](http
 
 Windows 10 22H2 или новее, 64-разрядная. Права администратора не нужны.
 
-1. Скачайте [установщик](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-setup.exe) или [портативный архив](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-windows-x64-portable.zip).
+1. Скачайте [установщик](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-windows-x64-setup.exe) или [портативный архив](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-windows-x64-portable.zip).
 2. У программы пока нет сертификата подписи кода, поэтому SmartScreen покажет предупреждение. Нажмите «Подробнее», затем «Выполнить в любом случае».
 
 Если включён Smart App Control, запустить программу не получится: исключений он не поддерживает.
@@ -141,7 +141,7 @@ Windows 10 22H2 или новее, 64-разрядная. Права админ�
 
 Mac с процессором Apple (M1 и новее), macOS 13 или новее.
 
-1. Скачайте [`.dmg`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/HiddenPool-0.1.0-macos-arm64.dmg), откройте его и перетащите HiddenPool в «Программы».
+1. Скачайте [`.dmg`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/HiddenPool-0.2.0-macos-arm64.dmg), откройте его и перетащите HiddenPool в «Программы».
 2. Программа не заверена в Apple, и первый запуск macOS заблокирует. Нажмите «Готово», откройте «Системные настройки» → «Конфиденциальность и безопасность» и внизу нажмите «Всё равно открыть». Это нужно сделать один раз.
 
 <details>
@@ -149,17 +149,17 @@ Mac с процессором Apple (M1 и новее), macOS 13 или нове
 
 <br>
 
-Сравните хеш файла со строкой в [`SHA256SUMS.txt`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/SHA256SUMS.txt):
+Сравните хеш файла со строкой в [`SHA256SUMS.txt`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/SHA256SUMS.txt):
 
 ```powershell
-Get-FileHash .\HiddenPool-0.1.0-windows-x64-setup.exe
+Get-FileHash .\HiddenPool-0.2.0-windows-x64-setup.exe
 ```
 
 ```sh
-shasum -a 256 ~/Downloads/HiddenPool-0.1.0-macos-arm64.dmg
+shasum -a 256 ~/Downloads/HiddenPool-0.2.0-macos-arm64.dmg
 ```
 
-Сам `SHA256SUMS.txt` подписан ключом [minisign](https://jedisct1.github.io/minisign/). Положите рядом [`SHA256SUMS.txt.minisig`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.1.0/SHA256SUMS.txt.minisig) и выполните:
+Сам `SHA256SUMS.txt` подписан ключом [minisign](https://jedisct1.github.io/minisign/). Положите рядом [`SHA256SUMS.txt.minisig`](https://github.com/ayato-dev/hiddenpool/releases/download/v0.2.0/SHA256SUMS.txt.minisig) и выполните:
 
 ```sh
 minisign -V -P RWQuJ9w7oPwNTZjlAvXqL5IXtH37Ik7WTrMoaRUd3HVdGl86CkAm1n92 -m SHA256SUMS.txt

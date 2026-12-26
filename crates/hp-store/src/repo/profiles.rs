@@ -36,6 +36,11 @@ fn bad_row(reason: impl Display) -> StoreError {
     StoreError::bad_row(TABLE, reason)
 }
 
+/// Of a row that begins with it.
+fn id_of(row: &Row<'_>) -> Result<ProfileId, StoreError> {
+    row.get::<_, String>(0)?.parse().map_err(bad_row)
+}
+
 /// The part of a sealed profile that lies in the open.
 fn open_part(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
     let group_id: Option<String> = row.get(2)?;
@@ -44,7 +49,7 @@ fn open_part(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
         size: row.get(21)?,
         sealed_at: row.get(22)?,
     };
-    let id = row.get::<_, String>(0)?.parse().map_err(bad_row)?;
+    let id = id_of(row)?;
     let name = ProfileName::new(&row.get::<_, String>(1)?).map_err(bad_row)?;
     Ok(ProfileCard {
         group_id: group_id.map(|id| id.parse().map_err(bad_row)).transpose()?,
@@ -62,7 +67,7 @@ fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
     }
     let optional_id = |index: usize| row.get::<_, Option<String>>(index);
     Ok(ProfileCard {
-        id: row.get::<_, String>(0)?.parse().map_err(bad_row)?,
+        id: id_of(row)?,
         name: ProfileName::new(&row.get::<_, String>(1)?).map_err(bad_row)?,
         group_id: optional_id(2)?
             .map(|id| id.parse().map_err(bad_row))
@@ -147,6 +152,15 @@ pub(super) fn exists(conn: &Connection, table: &str, id: String) -> Result<bool,
     Ok(conn
         .prepare_cached(&sql)?
         .query_row([id], |row| row.get(0))?)
+}
+
+/// Whether the link leads somewhere. No link at all is a good one too.
+fn is_good(
+    conn: &Connection,
+    table: &str,
+    link: Option<impl ToString>,
+) -> Result<bool, StoreError> {
+    link.map_or(Ok(true), |id| exists(conn, table, id.to_string()))
 }
 
 /// The profile with this id, wherever it is.
@@ -676,8 +690,8 @@ impl ProfilesRepo {
             .await
     }
 
-    /// Gives the profiles the group, the stage, the pin and the tags of `before` back. What has
-    /// been deleted since is left out, and so is what has been locked.
+    /// Gives the profiles the group, the stage, the proxy, the pin, the extensions and the tags
+    /// of `before` back. What has been deleted since is left out, and so is what has been locked.
     pub async fn revert(&self, before: Vec<ProfileCard>) -> Result<(), StoreError> {
         let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
@@ -690,18 +704,22 @@ impl ProfilesRepo {
                     let Some(old) = old.remove(&card.id) else {
                         continue;
                     };
-                    card.group_id = old.group_id;
+                    if is_good(conn, "profile_group", old.group_id)? {
+                        card.group_id = old.group_id;
+                    }
                     if !card.is_locked() && !old.is_locked() {
-                        card.stage_id = old.stage_id;
+                        if is_good(conn, "profile_stage", old.stage_id)? {
+                            card.stage_id = old.stage_id;
+                        }
+                        if is_good(conn, "route", Some(old.route_id))? {
+                            card.route_id = old.route_id;
+                        }
                         card.pinned = old.pinned;
-                        card.route_id = old.route_id;
                         card.extensions = old.extensions;
                         card.tags = distinct(old.tags)?;
                         write_tags(conn, &card)?;
                     }
-                    if check_links(conn, &card, None).is_ok() {
-                        write_card(conn, &keys, &card, now)?;
-                    }
+                    write_card(conn, &keys, &card, now)?;
                 }
                 drop_unused_tags(conn)?;
                 Ok(((), changed(ids)))
@@ -836,9 +854,7 @@ impl ProfilesRepo {
             .read(move |conn| {
                 let mut statement =
                     conn.prepare_cached("SELECT id FROM profile WHERE deleted_at <= ?1")?;
-                let ids = statement.query_and_then([moment], |row| {
-                    row.get::<_, String>(0)?.parse().map_err(bad_row)
-                })?;
+                let ids = statement.query_and_then([moment], id_of)?;
                 ids.collect()
             })
             .await

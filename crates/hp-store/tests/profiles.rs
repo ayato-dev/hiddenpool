@@ -315,6 +315,43 @@ async fn a_change_of_many_is_all_or_nothing_and_can_be_undone() {
     }
 }
 
+/// One link that is gone does not keep the rest from coming back.
+#[tokio::test]
+async fn what_is_undone_comes_back_without_what_is_gone() {
+    let (_dir, store) = new_store().await;
+    let stage = |name: &str| (StageName::new(name).unwrap(), LabelColor::Gray);
+    store
+        .stages()
+        .add_defaults(vec![stage("New")])
+        .await
+        .unwrap();
+    let groups = store.groups();
+    let group = |name| groups.create(group_name(name), LabelColor::Red);
+    let (gone, new) = (group("Gone").await.unwrap(), group("New").await.unwrap());
+    let of_gone = ProfileCreate {
+        group_id: Some(gone.id),
+        pinned: true,
+        ..request("A", 1)
+    };
+    let id = create(&store, of_gone).await[0].id;
+    let change = ProfileBulkUpdate {
+        profile_ids: vec![id],
+        set_group_id: Some(Some(new.id)),
+        set_stage_id: Some(None),
+        set_pinned: Some(false),
+        ..ProfileBulkUpdate::default()
+    };
+    let before = store.profiles().bulk_update(change).await.unwrap();
+    groups.delete(gone.id).await.unwrap();
+    store.profiles().revert(before.clone()).await.unwrap();
+    let card = store.profiles().get(id).await.unwrap();
+    assert!(card.pinned && card.stage_id.is_some());
+    assert_eq!(
+        (card.group_id, card.stage_id),
+        (Some(new.id), before[0].stage_id)
+    );
+}
+
 #[tokio::test]
 async fn the_bin_gives_back_and_deletes_for_good() {
     let (_dir, store) = new_store().await;

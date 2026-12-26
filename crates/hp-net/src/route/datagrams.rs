@@ -1,10 +1,13 @@
 //! Datagrams on their way out, one set of sockets for every association.
 
+use std::future::ready;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
+use hp_domain::host::Host;
 use hp_domain::route::NetProblem;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpStream, UdpSocket};
@@ -74,24 +77,49 @@ impl Datagrams {
         Ok(Self::Shadowsocks(Box::new(cryptor.datagrams(socket))))
     }
 
-    /// Sends `data` to `target`. A datagram that cannot be sent is lost, as datagrams are.
+    /// Where `target` is, to be asked before [`Self::send`]. A proxy looks names up by itself.
+    /// Elsewhere it may take a while, and nothing else has to wait for it.
+    pub fn find(&self, target: &Target) -> BoxFuture<'static, Option<Target>> {
+        let Target { host, port } = target.clone();
+        let at = move |ip| Target {
+            host: Host::Ip(ip),
+            port,
+        };
+        match self {
+            Self::Direct { dialer, six, .. } => {
+                let (dialer, has_six) = (Arc::clone(dialer), six.is_some());
+                Box::pin(async move {
+                    if dialer.is_gone() {
+                        return None;
+                    }
+                    let found = dial::addresses(&*dialer, &host, policy::allows_address).await;
+                    let mut found = found.ok()?.into_iter();
+                    found.find(|ip| ip.is_ipv4() || has_six).map(at)
+                })
+            }
+            Self::Tunnel(tunnel) => {
+                let found = tunnel.find(host);
+                Box::pin(async move { found.await.map(at) })
+            }
+            Self::Socks5 { .. } | Self::Shadowsocks(_) => {
+                Box::pin(ready(Some(Target { host, port })))
+            }
+        }
+    }
+
+    /// Sends `data` to a `target` that has been found. A datagram that cannot be sent is lost,
+    /// as datagrams are.
     pub async fn send(&mut self, target: &Target, data: &[u8]) {
         let sent = match self {
-            Self::Direct { dialer, .. } if dialer.is_gone() => Ok(()),
             Self::Direct { dialer, four, six } => {
-                let found = dial::addresses(&**dialer, &target.host, policy::allows_address).await;
-                let socket = |ip: &IpAddr| {
-                    if ip.is_ipv4() {
-                        Some(&*four)
-                    } else {
-                        six.as_ref()
-                    }
+                let socket = match target.host {
+                    _ if dialer.is_gone() => None,
+                    Host::Ip(ip) if ip.is_ipv4() => Some((&*four, ip)),
+                    Host::Ip(ip) => six.as_ref().map(|six| (six, ip)),
+                    Host::Name(_) => None,
                 };
-                let way = found
-                    .ok()
-                    .and_then(|found| found.into_iter().find_map(|ip| Some((ip, socket(&ip)?))));
-                match way {
-                    Some((ip, socket)) => socket.send_to(data, (ip, target.port)).await.map(|_| ()),
+                match socket {
+                    Some((socket, ip)) => socket.send_to(data, (ip, target.port)).await.map(|_| ()),
                     None => Ok(()),
                 }
             }
@@ -103,7 +131,9 @@ impl Datagrams {
             }
             Self::Shadowsocks(sealed) => sealed.send(target, data).await,
             Self::Tunnel(tunnel) => {
-                tunnel.send(target, data).await;
+                if let Host::Ip(ip) = target.host {
+                    tunnel.send(SocketAddr::new(ip, target.port), data);
+                }
                 Ok(())
             }
         };

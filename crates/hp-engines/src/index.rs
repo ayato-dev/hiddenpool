@@ -90,7 +90,7 @@ impl IndexEntry {
     }
 }
 
-/// Entries of engines and platforms this program does not know are left out.
+/// Versions that are not for this computer are left out.
 #[derive(Debug, Clone)]
 pub struct EngineIndex {
     entries: Vec<IndexEntry>,

@@ -81,13 +81,13 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
             json!(if launch.point().is_some() { ASK } else { BLOCK }),
         ),
     ];
-    // As in every Chrome: a call hides the address of this computer behind a made-up name. Any
-    // other value shows it, though replaced. Without anything to replace it with, only the main
-    // one is shown. Datagrams have no way past the proxy in either case.
     if !launch.extensions.is_empty() {
         // With this protection on, Chromium passes over the extensions it is told about.
         values.push(("safebrowsing.enhanced", json!(false)));
     }
+    // As in every Chrome: a call hides the address of this computer behind a made-up name. Any
+    // other value shows it, though replaced. Without anything to replace it with, only the main
+    // one is shown. Datagrams have no way past the proxy in either case.
     let handling = if launch.network.exit.is_some() {
         "default"
     } else {

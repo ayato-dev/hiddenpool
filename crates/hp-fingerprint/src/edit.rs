@@ -12,10 +12,10 @@ use hp_domain::profile::EngineId;
 use icu_locale::LanguageIdentifier;
 use tzf_rs::DefaultFinder;
 
-use crate::offer::{fitting_memory, limits};
+use crate::offer::{choices, fitting_memory, limits};
 use crate::place::current_name;
 use crate::settle::settle;
-use crate::{COMMON_CORES, Draw, devices, fonts, languages, stock_fonts};
+use crate::{Draw, devices, fonts, languages, stock_fonts};
 
 /// Every time zone there is, in the order of the alphabet.
 pub(crate) static TIME_ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -350,7 +350,8 @@ fn shows_another_computer(identity: &Identity, computer: &Computer) -> bool {
     identity.device.is_none() && identity.os.family != computer.os.family
 }
 
-/// The same fingerprint within what this computer has.
+/// The same fingerprint within what this computer has: the most of everything that goes with the
+/// rest, as if a person had chosen it.
 #[must_use]
 pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
     let mut new = identity.clone();
@@ -359,34 +360,26 @@ pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
         return new;
     }
     for change in outgrown(identity, computer) {
+        let offered = choices(&new, computer);
+        let mut parts = DeviceParts::default();
         match change {
-            ComputerChange::Cores { real, .. } => {
-                let fitting = COMMON_CORES.into_iter().rev().find(|cores| *cores <= real);
-                let fitting = fitting.unwrap_or(real);
-                match &mut new.machine {
-                    Machine::Camoucat { cores, .. } => *cores = fitting,
-                    Machine::AliasMode { cores, .. } => *cores = Some(fitting),
-                }
-            }
+            ComputerChange::Cores { .. } => parts.cores = offered.cores.into_iter().max(),
+            // Without any that fits, the browser decides.
             ComputerChange::Memory { .. } => {
-                if let Machine::AliasMode { memory, .. } = &mut new.machine {
-                    *memory = fitting_memory(identity.kind(), computer).last().copied();
-                }
+                parts.memory = Some(offered.memory.into_iter().max().unwrap_or_default());
             }
-            ComputerChange::Screen { real, .. } => {
-                let kind = identity.kind();
-                let others = devices::screens(kind, &engine_of(identity), computer);
-                let other = others.last().copied().filter(|_| kind != DeviceKind::This);
-                new.screen = Some(other.unwrap_or(real));
-            }
+            ComputerChange::Screen { .. } => parts.screen = offered.screens.last().copied(),
             ComputerChange::System { real, .. } => {
                 // Another version of Windows comes with other fonts.
                 if let Machine::Camoucat { fonts, .. } = &mut new.machine {
                     *fonts = stock_fonts(&real, &computer.fonts);
                 }
                 new.os = real;
+                continue;
             }
         }
+        // What is offered is never refused.
+        new = edited(&new, &parts.into(), computer).unwrap_or(new);
     }
     new
 }
@@ -397,7 +390,6 @@ mod tests {
     use hp_domain::profile::EngineId;
 
     use super::*;
-    use crate::choices;
 
     fn computer(cores: u16, width: u32, height: u32) -> Computer {
         Computer {

@@ -117,7 +117,7 @@ fn main() {
     if is("Vanishes") {
         return;
     }
-    if args.iter().any(|arg| arg == "--remote-debugging-pipe") {
+    if args.iter().any(|arg| arg == "--remote-debugging-pipe") && !is("Deaf") {
         let seen = seen(&args, is("Lies"));
         let data = data.clone();
         let speak = move || {

@@ -404,40 +404,46 @@ impl SessionsService {
     /// with a password are always closed and sealed, however long that takes.
     pub async fn wind_up(&self) {
         let settings = self.inner.parts.settings.view().await;
-        let mut ids: Vec<ProfileId> = self.entries().keys().copied().collect();
-        if settings.file.app.keep_browsers_on_exit {
-            let mut closed = self.with_password().await;
-            // They end with their channel, and a file with the program that writes it.
-            let entries = self.entries();
-            let is_ours = |entry: &Entry| {
-                entry.pages.is_some()
-                    || entry.dresser.is_some()
-                    || matches!(entry.state, SessionState::Moving { .. })
-            };
-            let ours = entries.iter().filter(|(_, entry)| is_ours(entry));
-            closed.extend(ours.map(|(id, _)| *id));
-            ids.retain(|id| closed.contains(id));
-        }
-        for force in [false, true] {
-            self.stop(&ids, force);
-            let closed = self.wait_while(&ids, |state| {
-                state.is_active() && !matches!(state, SessionState::Sealing { .. })
-            });
-            if tokio::time::timeout(CLOSES_IN, closed).await.is_ok() {
-                break;
+        let are_kept = settings.file.app.keep_browsers_on_exit;
+        let with_password = self.with_password().await;
+        let mut ids = with_password.clone();
+        // These end with their channel, and an archive or a file with the program that writes it.
+        let is_ours = |entry: &Entry| {
+            entry.pages.is_some()
+                || entry.dresser.is_some()
+                || matches!(
+                    entry.state,
+                    SessionState::Moving { .. } | SessionState::Sealing { .. }
+                )
+        };
+        for (id, entry) in &*self.entries() {
+            if !are_kept || is_ours(entry) {
+                ids.push(*id);
             }
         }
-        self.wait_while(&ids, |state| matches!(state, SessionState::Sealing { .. }))
-            .await;
+        let is_sealing = |state: &SessionState| matches!(state, SessionState::Sealing { .. });
+        let is_open = |state: &SessionState| state.is_active() && !is_sealing(state);
+        let mut force = false;
+        loop {
+            self.stop(&ids, force);
+            let closed = self.wait_while(&ids, is_open);
+            let are_closed = tokio::time::timeout(CLOSES_IN, closed).await.is_ok();
+            if are_closed || force && !self.any(&with_password, is_open) {
+                break;
+            }
+            force = true;
+        }
+        self.wait_while(&ids, is_sealing).await;
+    }
+
+    fn any(&self, ids: &[ProfileId], is_so: impl Fn(&SessionState) -> bool) -> bool {
+        let entries = self.entries();
+        let mut wanted = ids.iter().filter_map(|id| entries.get(id));
+        wanted.any(|entry| is_so(&entry.state))
     }
 
     async fn wait_while(&self, ids: &[ProfileId], is_so: impl Fn(&SessionState) -> bool) {
-        let any = || {
-            let entries = self.entries();
-            let mut wanted = ids.iter().filter_map(|id| entries.get(id));
-            wanted.any(|entry| is_so(&entry.state))
-        };
-        while any() {
+        while self.any(ids, &is_so) {
             tokio::time::sleep(LOOK_EVERY).await;
         }
     }
@@ -594,13 +600,21 @@ impl SessionsService {
                 };
                 // It may open its window only after it has been spoken to.
                 let (view, first_pages) = phone.unzip();
-                let speaks = tokio::spawn(Pages::connect(channel, language, view));
+                let mut speaks = tokio::spawn(Pages::connect(channel, language, view));
                 let opened = opens.await;
                 if !matches!(opened, Ok(true)) {
                     speaks.abort();
                     return opened.map(|_| None);
                 }
-                match speaks.await {
+                let spoken = tokio::select! {
+                    spoken = &mut speaks => spoken,
+                    () = wishes.close.cancelled() => {
+                        // It has a window, so it is closed like any open one.
+                        speaks.abort();
+                        return Ok(Some(None));
+                    }
+                };
+                match spoken {
                     Ok(Ok(pages)) => {
                         let pages = Arc::new(pages);
                         if let Some(addresses) = first_pages {

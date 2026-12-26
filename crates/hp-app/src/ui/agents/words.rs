@@ -127,10 +127,17 @@ mod tests {
         let mut page = crate::ui::testing::Page::new(cx);
         page.window.update(|_, cx| {
             let names = CommandName::ALL.iter().filter(|name| name.area().is_some());
-            for name in names
-                .map(|name| name.as_str())
-                .chain(["profile_launch_direct", "profile_update_direct"])
-            {
+            // See `Command::wish`.
+            let beyond = [
+                "profile_create_proxies",
+                "profile_launch_direct",
+                "profile_reroute_direct",
+                "profile_update_direct",
+                "profile_update_direct_proxies",
+                "profile_update_proxies",
+                "route_delete_proxies",
+            ];
+            for name in names.map(|name| name.as_str()).chain(beyond) {
                 let words = does(name, cx);
                 assert!(!words.contains("agents.does"), "{words}");
             }

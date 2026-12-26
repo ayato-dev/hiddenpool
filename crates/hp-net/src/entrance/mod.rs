@@ -34,7 +34,8 @@ const AFTER_ERROR: Duration = Duration::from_millis(100);
 pub struct Limits {
     pub connections: usize,
     pub associations: usize,
-    /// Shared by the entrances of a process.
+    /// Shared by the entrances of a process. Whoever comes in takes from it, before a word is
+    /// said about what they want.
     pub everywhere: Arc<Semaphore>,
 }
 
@@ -174,6 +175,10 @@ impl Gate {
     }
 
     async fn serve(&self, mut stream: TcpStream) {
+        let Ok(_everywhere) = self.everywhere.try_acquire() else {
+            self.meter.turn_away();
+            return;
+        };
         // Whoever does not speak SOCKS5 gets no answer at all: a page that knocks on the ports
         // of this computer must not learn what is here.
         let Ok(Some(request)) = timeout(HANDSHAKE, handshake::read(&mut stream)).await else {
@@ -193,10 +198,7 @@ impl Gate {
         if !self.route.allows(&target.host) {
             return handshake::answer(&mut stream, Reply::Forbidden).await;
         }
-        let (Ok(_here), Ok(_everywhere)) = (
-            self.connections.try_acquire(),
-            self.everywhere.try_acquire(),
-        ) else {
+        let Ok(_here) = self.connections.try_acquire() else {
             self.meter.turn_away();
             return handshake::answer(&mut stream, Reply::Failed).await;
         };

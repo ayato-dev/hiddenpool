@@ -424,6 +424,51 @@ async fn whoever_hears_that_there_is_a_password_gets_one() {
     assert_eq!(shop.card().await.seal.is_some(), given.is_ok());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_is_busy_is_locked_afterwards() {
+    let shop = Shop::sealed().await;
+    // It does not get as far as its data.
+    shop.launch().await;
+    shop.ask("profile_lock", json!({})).await;
+    shop.close().await;
+    assert!(shop.card().await.is_locked());
+
+    // Its archive goes into a file.
+    shop.unlock(PASSWORD).await;
+    shop.open().await;
+    shop.keep("large", &vec![7; LARGE]);
+    shop.close().await;
+    let file = shop.core.dir.path().join("shop.hiddenpool");
+    let export = json!({ "profile_ids": [shop.card.id], "path": file, "password": OTHER });
+    let export = shop.core.dispatch(ui_env("profile_export", export)).await;
+    let Ok(Reply::Started(export)) = export else {
+        panic!("{export:?}")
+    };
+    shop.until(|state| matches!(state, Some(SessionState::Moving { .. })))
+        .await;
+    shop.ask("profile_lock", json!({})).await;
+    let ended = shop.core.wait(export.op_id, Duration::from_secs(40)).await;
+    ended.unwrap();
+    for _ in 0..100 {
+        if shop.card().await.is_locked() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("it is still unlocked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_locked_while_it_gets_its_password_is_locked() {
+    let shop = Shop::new().await;
+    shop.keep("large", &vec![7; LARGE]);
+    shop.ask("profile_seal", json!({ "password": PASSWORD }))
+        .await;
+    shop.ask("profile_lock", json!({})).await;
+    shop.is_closed().await;
+    assert!(shop.card().await.is_locked());
+}
+
 /// It closes to go on another way, and the person has had enough while it is being encrypted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_that_is_stopped_does_not_open_again() {

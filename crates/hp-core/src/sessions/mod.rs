@@ -786,26 +786,35 @@ impl SessionsService {
         if ended != Err(LaunchProblem::InUse) && !goes_on {
             self.erase_disposable(id).await;
         }
-        self.let_go(id, ended);
+        if self.let_go(id, ended) {
+            self.tell_of_profiles();
+        }
         self.remember();
         self.tell();
     }
 
     /// Closes a session, or begins the next one: until this moment the person could change their
-    /// mind about that.
-    fn let_go(&self, id: ProfileId, ended: Result<(), LaunchProblem>) {
+    /// mind about that. Tells whether the profile is locked now.
+    fn let_go(&self, id: ProfileId, ended: Result<(), LaunchProblem>) -> bool {
         let mut entries = self.entries();
         let Some(entry) = entries.get_mut(&id) else {
-            return;
+            return false;
         };
         match (ended, entry.next.take()) {
-            (Ok(()), Some(wishes)) => self.begin(&mut entries, id, wishes),
+            (Ok(()), Some(wishes)) => {
+                self.begin(&mut entries, id, wishes);
+                false
+            }
             (Ok(()), None) => {
                 entries.remove(&id);
+                self.seals().leave(id)
             }
             (Err(problem), _) => {
                 tracing::warn!(profile = %id, ?problem, "a profile is not open");
+                // What lies in the open is sealed with its key.
+                let is_sealed = !matches!(problem, LaunchProblem::NotSealed(_));
                 *entry = Entry::new(SessionState::Failed(problem), entry.wishes.clone());
+                is_sealed && self.seals().leave(id)
             }
         }
     }

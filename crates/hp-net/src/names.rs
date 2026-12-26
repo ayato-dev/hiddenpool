@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use futures::future::{BoxFuture, join_all};
 use futures::stream::FuturesUnordered;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, RecordType};
@@ -40,6 +41,7 @@ const SERVICES: [(&str, Ipv4Addr); 3] = [
 /// How long one of them has before the next one is tried as well.
 const HEAD_START: Duration = Duration::from_millis(400);
 const ANSWERS: Duration = Duration::from_secs(4);
+/// How often a server, or all services together, are asked about what is still not known.
 const TRIES: usize = 2;
 /// Where none of them can be reached, they are left alone for a while.
 const SILENCE: Duration = Duration::from_secs(60);
@@ -47,22 +49,22 @@ const LONGEST: usize = 64 * 1024;
 
 /// How long a server of the network itself has for an answer.
 const NEAR_ANSWERS: Duration = Duration::from_millis(1500);
-const NEAR_LONGEST: usize = 4096;
+/// More does not come in one datagram.
+pub const LARGEST: usize = 4096;
 
 /// What a server has said: the addresses and for how many seconds they are good.
-pub type Answer = (Vec<IpAddr>, u32);
+type Answer = (Vec<IpAddr>, u32);
 
-pub fn question(id: u16, name: &str, kind: RecordType) -> Option<Vec<u8>> {
-    let name = Name::from_ascii(format!("{name}.")).ok()?;
+fn question(id: u16, name: &Name, kind: RecordType) -> Option<Vec<u8>> {
     let mut question = Message::new(id, MessageType::Query, OpCode::Query);
     question.metadata.recursion_desired = true;
-    question.add_query(Query::query(name, kind));
+    question.add_query(Query::query(name.clone(), kind));
     question.to_vec().ok()
 }
 
 /// `None` when the server has said nothing useful, so that another one is asked. No addresses:
 /// there is no such name.
-pub fn answer(message: &Message) -> Option<Answer> {
+fn answer(message: &Message) -> Option<Answer> {
     match message.metadata.response_code {
         ResponseCode::NoError | ResponseCode::NXDomain => {}
         _ => return None,
@@ -77,6 +79,115 @@ pub fn answer(message: &Message) -> Option<Answer> {
             _ => None,
         });
     Some((found.collect(), lives.unwrap_or_default()))
+}
+
+/// The network the servers for names are in: that of this computer, or one inside of a tunnel.
+pub trait Network: Sync {
+    /// Sends the `question` in a datagram and waits for the answer of this very server to the
+    /// question `id`.
+    fn write<'a>(
+        &'a self,
+        server: SocketAddr,
+        id: u16,
+        question: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<Message>>;
+    fn call(&self, server: SocketAddr) -> BoxFuture<'_, io::Result<Stream>>;
+}
+
+/// The message in `bytes`, if it is about the question `id`.
+pub fn read(id: u16, bytes: &[u8]) -> Option<Message> {
+    let message = Message::from_vec(bytes).ok();
+    message.filter(|message| message.metadata.id == id)
+}
+
+/// Asks a server as every computer does. `None`: it is silent.
+async fn exchange(
+    network: &dyn Network,
+    server: SocketAddr,
+    name: &Name,
+    kind: RecordType,
+) -> Option<Message> {
+    let id = u16::from_le_bytes(random());
+    let question = question(id, name, kind)?;
+    let message = network.write(server, id, &question).await.ok()?;
+    if !message.metadata.truncation {
+        return Some(message);
+    }
+    // Over TCP an answer may have any length.
+    let mut stream = network.call(server).await.ok()?;
+    let length = u16::try_from(question.len()).ok()?;
+    stream.write_all(&length.to_be_bytes()).await.ok()?;
+    stream.write_all(&question).await.ok()?;
+    let mut whole = vec![0; stream.read_u16().await.ok()?.into()];
+    stream.read_exact(&mut whole).await.ok()?;
+    read(id, &whole)
+}
+
+/// The search for the addresses of one name, and what has come of it so far.
+pub struct Search {
+    name: Name,
+    /// The kinds of addresses nobody has told about yet.
+    missing: Vec<RecordType>,
+    answers: Vec<Answer>,
+}
+
+impl Search {
+    /// `None`: no server knows names like this.
+    pub fn new(name: &str, has_six: bool) -> Option<Self> {
+        let kinds = [Some(RecordType::A), has_six.then_some(RecordType::AAAA)];
+        Some(Self {
+            name: Name::from_ascii(format!("{name}.")).ok()?,
+            missing: kinds.into_iter().flatten().collect(),
+            answers: Vec::new(),
+        })
+    }
+
+    /// Asks about everything that is missing at once. `false`: nobody has said a word.
+    async fn ask<F>(&mut self, ask: impl Fn(Name, RecordType) -> F) -> bool
+    where
+        F: Future<Output = Option<Message>>,
+    {
+        let asked = self
+            .missing
+            .iter()
+            .map(|kind| ask(self.name.clone(), *kind));
+        let told = join_all(asked).await;
+        let is_heard = told.iter().any(Option::is_some);
+        for (kind, message) in std::mem::take(&mut self.missing).into_iter().zip(told) {
+            match message.as_ref().and_then(answer) {
+                Some(answer) => self.answers.push(answer),
+                None => self.missing.push(kind),
+            }
+        }
+        is_heard
+    }
+
+    /// Asks the servers one after another, and all of them again, until there is enough.
+    /// `false`: nobody has said a word.
+    pub async fn ask_servers(
+        &mut self,
+        network: &dyn Network,
+        servers: &[SocketAddr],
+        patience: Duration,
+    ) -> bool {
+        let mut is_heard = false;
+        for server in servers.iter().cycle().take(servers.len() * TRIES) {
+            let ask = |name, kind| async move {
+                let asked = exchange(network, *server, &name, kind);
+                timeout(patience, asked).await.ok().flatten()
+            };
+            is_heard |= self.ask(ask).await;
+            if self.is_enough() {
+                break;
+            }
+        }
+        is_heard
+    }
+
+    /// There are addresses, or it is known that there are none.
+    fn is_enough(&self) -> bool {
+        self.missing.is_empty() || self.answers.iter().any(|(found, _)| !found.is_empty())
+    }
 }
 
 /// The names that have been asked about lately.
@@ -94,9 +205,9 @@ impl Known {
     }
 
     /// Puts the answers about one name together and remembers them.
-    pub fn put(&self, name: &str, answers: impl IntoIterator<Item = Answer>) -> Vec<IpAddr> {
+    pub fn put(&self, name: &str, search: Search) -> Vec<IpAddr> {
         let (mut found, mut lives) = (Vec::new(), LIVES.1);
-        for (addresses, seconds) in answers {
+        for (addresses, seconds) in search.answers {
             if !addresses.is_empty() {
                 lives = lives.min(seconds.max(LIVES.0));
                 found.extend(addresses);
@@ -179,23 +290,13 @@ impl Names {
         if let Some(found) = self.known.get(name) {
             return Ok(found);
         }
-        let kinds = [Some(RecordType::A), has_six.then_some(RecordType::AAAA)];
-        let kinds = || kinds.into_iter().flatten();
-        if let Some(answers) = self.ask_near(dialer, name, kinds().collect()).await {
-            return Ok(self.known.put(name, answers));
+        let mut search = Search::new(name, has_six).ok_or(io::ErrorKind::NotFound)?;
+        self.ask_near(dialer, &mut search).await;
+        if !search.is_enough() {
+            self.ask_services(dialer, &mut search).await;
         }
-        for _ in 0..TRIES {
-            let Some(line) = self.line(dialer).await else {
-                break;
-            };
-            let asked = kinds().map(|kind| line.ask(name, kind));
-            let answers = futures::future::join_all(asked).await;
-            if answers.iter().any(Option::is_some) {
-                self.state.lock().await.is_heard = true;
-                return Ok(self.known.put(name, answers.into_iter().flatten()));
-            }
-            // The connection may have died without a word. The next try opens another one.
-            self.state.lock().await.line = None;
+        if search.is_enough() {
+            return Ok(self.known.put(name, search));
         }
         if self.state.lock().await.is_heard {
             return Err(io::ErrorKind::NotFound.into());
@@ -203,32 +304,38 @@ impl Names {
         otherwise.lookup(name).await
     }
 
-    /// `None`: there are no such servers, or they are silent.
-    async fn ask_near(
-        &self,
-        dialer: &dyn Dialer,
-        name: &str,
-        kinds: Vec<RecordType>,
-    ) -> Option<Vec<Answer>> {
+    async fn ask_near(&self, dialer: &dyn Dialer, search: &mut Search) {
         let silent = self.state.lock().await.near_silent_until;
         if self.near.is_empty() || silent.is_some_and(|until| Instant::now() < until) {
-            return None;
+            return;
         }
+        let asked = search.ask_servers(&dialer, &self.near, NEAR_ANSWERS);
+        let is_heard = asked.await;
+        let mut state = self.state.lock().await;
+        if is_heard {
+            state.is_heard = true;
+        } else {
+            state.near_silent_until = Some(Instant::now() + SILENCE);
+        }
+    }
+
+    async fn ask_services(&self, dialer: &dyn Dialer, search: &mut Search) {
         for _ in 0..TRIES {
-            for server in &self.near {
-                let asked = kinds.iter().map(|kind| async move {
-                    let asked = near(dialer, *server, name, *kind);
-                    timeout(NEAR_ANSWERS, asked).await.ok().flatten()
-                });
-                let answers = futures::future::join_all(asked).await;
-                if answers.iter().any(Option::is_some) {
-                    self.state.lock().await.is_heard = true;
-                    return Some(answers.into_iter().flatten().collect());
-                }
+            let Some(line) = self.line(dialer).await else {
+                return;
+            };
+            let is_heard = search.ask(|name, kind| line.ask(name, kind)).await;
+            let mut state = self.state.lock().await;
+            if is_heard {
+                state.is_heard = true;
+            } else {
+                // The connection may have died without a word. The next try opens another one.
+                state.line = None;
+            }
+            if search.is_enough() {
+                return;
             }
         }
-        self.state.lock().await.near_silent_until = Some(Instant::now() + SILENCE);
-        None
     }
 
     async fn line(&self, dialer: &dyn Dialer) -> Option<Line> {
@@ -270,38 +377,32 @@ impl Names {
     }
 }
 
-/// Asks a server as every computer does.
-async fn near(
-    dialer: &dyn Dialer,
-    server: SocketAddr,
-    name: &str,
-    kind: RecordType,
-) -> Option<Answer> {
-    let id = u16::from_le_bytes(random());
-    let question = question(id, name, kind)?;
-    let socket = dialer.datagrams(server.ip()).await.ok()?;
-    // From now on nobody else's datagrams come in.
-    socket.connect(server).await.ok()?;
-    socket.send(&question).await.ok()?;
-    let mut buffer = vec![0; NEAR_LONGEST];
-    let message = loop {
-        let length = socket.recv(&mut buffer).await.ok()?;
-        let message = Message::from_vec(&buffer[..length]).ok();
-        if let Some(message) = message.filter(|message| message.metadata.id == id) {
-            break message;
-        }
-    };
-    if !message.metadata.truncation {
-        return answer(&message);
+/// The network of this computer.
+impl Network for &dyn Dialer {
+    fn write<'a>(
+        &'a self,
+        server: SocketAddr,
+        id: u16,
+        question: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<Message>> {
+        Box::pin(async move {
+            let socket = self.datagrams(server.ip()).await?;
+            // From now on nobody else's datagrams come in.
+            socket.connect(server).await?;
+            socket.send(question).await?;
+            let mut buffer = vec![0; LARGEST];
+            loop {
+                let length = socket.recv(&mut buffer).await?;
+                if let Some(message) = read(id, &buffer[..length]) {
+                    return Ok(message);
+                }
+            }
+        })
     }
-    // Over TCP an answer may have any length.
-    let mut stream = dialer.connect(server).await.ok()?;
-    let length = u16::try_from(question.len()).ok()?;
-    stream.write_all(&length.to_be_bytes()).await.ok()?;
-    stream.write_all(&question).await.ok()?;
-    let mut whole = vec![0; stream.read_u16().await.ok()?.into()];
-    stream.read_exact(&mut whole).await.ok()?;
-    answer(&Message::from_vec(&whole).ok()?)
+
+    fn call(&self, server: SocketAddr) -> BoxFuture<'_, io::Result<Stream>> {
+        Box::pin(async move { Ok(Box::new(self.connect(server).await?) as Stream) })
+    }
 }
 
 impl Line {
@@ -325,10 +426,10 @@ impl Line {
         })
     }
 
-    async fn ask(&self, name: &str, kind: RecordType) -> Option<Answer> {
+    async fn ask(&self, name: Name, kind: RecordType) -> Option<Message> {
         const MESSAGE: &str = "application/dns-message";
         // The same question is the same request, whoever asks it (RFC 8484).
-        let question = question(0, name, kind)?;
+        let question = question(0, &name, kind)?;
         let request = Request::post(format!("https://{}/dns-query", self.service))
             .header(header::CONTENT_TYPE, MESSAGE)
             .header(header::ACCEPT, MESSAGE)
@@ -339,8 +440,8 @@ impl Line {
             let response = sender.send_request(request).await.ok()?;
             let is_good = response.status() == StatusCode::OK;
             let body = Limited::new(response.into_body(), LONGEST).collect().await;
-            let message = Message::from_vec(&body.ok()?.to_bytes()).ok()?;
-            answer(&message).filter(|_| is_good)
+            let message = Message::from_vec(&body.ok()?.to_bytes()).ok();
+            message.filter(|_| is_good)
         };
         timeout(ANSWERS, talk).await.ok().flatten()
     }
@@ -351,7 +452,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use futures::future::BoxFuture;
     use hickory_proto::rr::Record;
     use hickory_proto::rr::rdata::A;
     use hyper::Response;
@@ -396,15 +496,27 @@ mod tests {
         Ok(Response::new(Full::new(Bytes::from(reply))))
     }
 
+    /// Every site is at the same address, but for one the server cannot tell about.
     fn answer_to(asked: &[u8]) -> io::Result<Vec<u8>> {
         let asked = Message::from_vec(asked).map_err(io::Error::other)?;
         let query = asked.queries[0].clone();
         let mut reply = Message::new(asked.metadata.id, MessageType::Response, OpCode::Query);
-        if query.query_type() == RecordType::A {
+        if query.name().to_ascii() == "broken.test." {
+            reply.metadata.response_code = ResponseCode::ServFail;
+        } else if query.query_type() == RecordType::A {
             let site = RData::A(A(SITE));
             reply.add_answer(Record::from_rdata(query.name().clone(), 60, site));
         }
         reply.to_vec().map_err(io::Error::other)
+    }
+
+    /// The servers of the network, and nobody else who could be asked.
+    fn only_near(router: &UdpSocket) -> Names {
+        let nobody = ("dns.test".to_owned(), (Ipv4Addr::LOCALHOST, 9).into());
+        Names {
+            near: vec![router.local_addr().unwrap()],
+            ..Names::of(vec![nobody], Trust::Anything)
+        }
     }
 
     /// A service that says that every site is at the same address.
@@ -450,12 +562,7 @@ mod tests {
     #[tokio::test]
     async fn the_network_of_the_pages_is_asked_first() {
         let router = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        // Nobody is there: whoever asked it would wait in vain.
-        let service = ("dns.test".to_owned(), (Ipv4Addr::LOCALHOST, 9).into());
-        let names = Names {
-            near: vec![router.local_addr().unwrap()],
-            ..Names::of(vec![service], Trust::Anything)
-        };
+        let names = only_near(&router);
         let answers = async {
             let mut buffer = [0; 512];
             for _ in 0..2 {
@@ -469,6 +576,96 @@ mod tests {
         let (found, ()) = tokio::join!(asks, answers);
         assert_eq!(found.unwrap(), [IpAddr::V4(SITE)]);
         assert_eq!(computer.0.load(Ordering::Relaxed), 0);
+    }
+
+    /// The answer about IPv6 says nothing of IPv4.
+    #[tokio::test]
+    async fn an_answer_that_was_lost_is_asked_for_again() {
+        let router = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let names = only_near(&router);
+        let answers = async {
+            let (mut buffer, mut lost) = ([0; 512], 0);
+            loop {
+                let (length, from) = router.recv_from(&mut buffer).await.unwrap();
+                let asked = Message::from_vec(&buffer[..length]).unwrap();
+                if lost == 0 && asked.queries[0].query_type() == RecordType::A {
+                    lost += 1;
+                    continue;
+                }
+                let reply = answer_to(&buffer[..length]).unwrap();
+                router.send_to(&reply, from).await.unwrap();
+            }
+        };
+        let computer = Computer::default();
+        tokio::select! {
+            found = names.look_up(&computer, "shop.test", true, &computer) => {
+                assert_eq!(found.unwrap(), [IpAddr::V4(SITE)]);
+            }
+            () = answers => {}
+        }
+    }
+
+    /// Whoever cannot tell about one name is asked about the next one all the same.
+    #[tokio::test]
+    async fn a_name_that_fails_does_not_silence_the_others() {
+        let router = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let names = only_near(&router);
+        let answers = async {
+            let mut buffer = [0; 512];
+            loop {
+                let (length, from) = router.recv_from(&mut buffer).await.unwrap();
+                let reply = answer_to(&buffer[..length]).unwrap();
+                router.send_to(&reply, from).await.unwrap();
+            }
+        };
+        let computer = Computer::default();
+        let asks = async {
+            let ask = |name| names.look_up(&computer, name, true, &computer);
+            assert_eq!(ask("other.test").await.unwrap(), [IpAddr::V4(SITE)]);
+            // A browser takes the second one, and no server does.
+            for name in ["broken.test", "a!b.test"] {
+                assert!(ask(name).await.is_err(), "{name}");
+            }
+            assert_eq!(ask("shop.test").await.unwrap(), [IpAddr::V4(SITE)]);
+        };
+        tokio::select! {
+            () = asks => {}
+            () = answers => {}
+        }
+        assert_eq!(computer.0.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn an_answer_too_long_for_a_datagram_comes_by_a_connection() {
+        let router = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let door = TcpListener::bind(router.local_addr().unwrap())
+            .await
+            .unwrap();
+        let names = only_near(&router);
+        let answers = async {
+            let mut buffer = [0; 512];
+            let (length, from) = router.recv_from(&mut buffer).await.unwrap();
+            let mut short = Message::from_vec(&buffer[..length]).unwrap();
+            short.metadata.truncation = true;
+            let short = short.to_vec().unwrap();
+            router.send_to(&short, from).await.unwrap();
+            let (mut stream, _) = door.accept().await.unwrap();
+            let length = stream.read_u16().await.unwrap();
+            stream
+                .read_exact(&mut buffer[..length.into()])
+                .await
+                .unwrap();
+            let whole = answer_to(&buffer[..length.into()]).unwrap();
+            stream
+                .write_u16(whole.len().try_into().unwrap())
+                .await
+                .unwrap();
+            stream.write_all(&whole).await.unwrap();
+        };
+        let computer = Computer::default();
+        let asks = names.look_up(&computer, "shop.test", false, &computer);
+        let (found, ()) = tokio::join!(asks, answers);
+        assert_eq!(found.unwrap(), [IpAddr::V4(SITE)]);
     }
 
     #[tokio::test]

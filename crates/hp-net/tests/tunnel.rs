@@ -66,6 +66,16 @@ async fn a_site_opens_through_the_tunnel_and_nothing_goes_past_it() {
     }
 }
 
+/// Whether there is such a site nobody knows then.
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_servers_of_names_are_no_missing_site() {
+    let outside = Outside::with_a_site().await;
+    let mut vpn = vpn(&outside, None).await;
+    vpn.written.dns = vec![Ipv4Addr::new(10, 66, 0, 9).into()];
+    let route = through(&vpn, &Spy::default()).await;
+    assert_eq!(browse(&entrance(&route), SITE, 80).await.unwrap_err(), 6);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_large_file_arrives_whole() {
     const SIZE: usize = 32 * 1024 * 1024;

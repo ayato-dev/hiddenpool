@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::EngineId;
+use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
 use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
@@ -480,7 +481,13 @@ impl Packages {
         };
         let part = self.part(key);
         tokio::fs::create_dir_all(&self.inner.downloads).await?;
-        self.make_sure_it_fits(&part, &file)?;
+        let arrived = std::fs::metadata(&part).map_or(0, |part| part.len());
+        make_sure_it_fits(
+            &file,
+            arrived,
+            free_space(&self.inner.downloads),
+            free_space(&self.inner.engines),
+        )?;
         let this = self.clone();
         let about = key.clone();
         download::download(
@@ -520,18 +527,6 @@ impl Packages {
             delete_file(&part);
         }
         finished
-    }
-
-    fn make_sure_it_fits(&self, part: &Path, file: &IndexFile) -> Result<(), Failure> {
-        let arrived = std::fs::metadata(part).map_or(0, |part| part.len());
-        let needed = file.size.saturating_sub(arrived) + file.unpacked_size + RESERVE;
-        // Both folders are on one disk unless the person has moved one of them; then a little
-        // more than necessary is asked for.
-        let free = hp_platform::os::free_space(&self.inner.engines);
-        if free.is_some_and(|free| free < needed) {
-            return Err(Failure::NoSpace { needed });
-        }
-        Ok(())
     }
 
     /// The last step: until now there was no such version.
@@ -669,6 +664,25 @@ impl Packages {
     }
 }
 
+/// `for_download`, `for_version`: what is free on the disks of the two folders, if somebody knows.
+fn make_sure_it_fits(
+    file: &IndexFile,
+    arrived: u64,
+    for_download: Option<u64>,
+    for_version: Option<u64>,
+) -> Result<(), Failure> {
+    let archive = file.size.saturating_sub(arrived) + RESERVE;
+    // Both folders are on one disk unless the person has moved one of them; then a little more than
+    // necessary is asked for.
+    let whole = archive + file.unpacked_size;
+    for (free, needed) in [(for_version, whole), (for_download, archive)] {
+        if free.is_some_and(|free| free < needed) {
+            return Err(Failure::NoSpace { needed });
+        }
+    }
+    Ok(())
+}
+
 /// All or nothing. Fails while a program runs from the folder.
 async fn move_away(folder: &Path, trash: &Path) -> std::io::Result<()> {
     if cfg!(target_os = "macos") {
@@ -762,5 +776,34 @@ fn delete_folder(path: &Path) {
             tracing::warn!(error = %e, "cannot delete a folder of a browser");
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_disks_need_room() {
+        let index = EngineIndex::sample().unwrap();
+        let file = index.entries()[0].file().unwrap();
+        let (archive, whole) = (
+            file.size + RESERVE,
+            file.size + file.unpacked_size + RESERVE,
+        );
+        let lacks = |arrived, for_download, for_version| match make_sure_it_fits(
+            file,
+            arrived,
+            for_download,
+            for_version,
+        ) {
+            Err(Failure::NoSpace { needed }) => Some(needed),
+            _ => None,
+        };
+        assert_eq!(lacks(0, Some(archive), Some(whole)), None);
+        assert_eq!(lacks(0, Some(archive), Some(whole - 1)), Some(whole));
+        assert_eq!(lacks(0, Some(archive - 1), Some(whole)), Some(archive));
+        assert_eq!(lacks(1, Some(archive - 1), Some(whole - 1)), None);
+        assert_eq!(lacks(0, None, None), None);
     }
 }

@@ -21,7 +21,7 @@ use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::parts::part;
 use super::words::{changes, text};
-use crate::ui::{Ui, card, window};
+use crate::ui::{Ui, card, i18n, window};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Purpose {
@@ -203,6 +203,27 @@ impl Typed {
         .detach();
     }
 
+    /// Saves what has been understood, or says why there is nothing to save.
+    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edit) = self.edit() {
+            return self.save(edit, window, cx);
+        }
+        let key = match self.purpose {
+            _ if self.written(cx).is_empty() => "proxies.refused.empty",
+            Purpose::Point(_) => "profiles.fingerprint.point_wrong",
+            // The core has told already.
+            Purpose::Whole | Purpose::Agent { .. } => return,
+        };
+        self.problem = Some(i18n::text(key, cx));
+        cx.notify();
+    }
+
+    /// What the text would change, if anything.
+    fn edit(&self) -> Option<IdentityEdit> {
+        let edit = &self.found.as_ref()?.edit;
+        (*edit != IdentityEdit::default()).then(|| edit.clone())
+    }
+
     fn save(&mut self, edit: IdentityEdit, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_busy {
             return;
@@ -273,7 +294,7 @@ impl Typed {
                 .collect();
             let key = "profiles.fingerprint.left_out";
             let names = names.join(", ");
-            let words = crate::ui::i18n::text_with(key, "names", &names, cx);
+            let words = i18n::text_with(key, "names", &names, cx);
             parts.push(card::words(words, cx).into_any_element());
         }
         parts
@@ -310,18 +331,14 @@ fn named(field: EditField, cx: &App) -> SharedString {
 
 impl Render for Typed {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let edit = self.found.as_ref().map(|found| found.edit.clone());
-        let edit = edit.filter(|edit| *edit != IdentityEdit::default());
-        let look = if edit.is_some() && !self.is_busy {
+        let look = if self.edit().is_some() && !self.is_busy {
             ActionLook::Main
         } else {
             ActionLook::Quiet
         };
         let this = cx.entity();
         let save = Action::new("typed-save", text("apply", cx), look, move |window, cx| {
-            if let Some(edit) = edit.clone() {
-                this.update(cx, |this, cx| this.save(edit, window, cx));
-            }
+            this.update(cx, |this, cx| this.apply(window, cx));
         });
         // The way back to the usual words.
         let is_own = matches!(self.purpose, Purpose::Agent { is_own: true, .. });
@@ -353,6 +370,29 @@ impl Render for Typed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A button that does nothing would be a riddle.
+    #[cfg(feature = "test-support")]
+    #[gpui_kit::test]
+    fn what_is_no_point_is_told(cx: &mut gpui_kit::TestAppContext) {
+        let mut page = crate::ui::testing::Page::new(cx);
+        let id = page.create("Shop", 1)[0].id;
+        page.window.update(|window, cx| {
+            let purpose = Purpose::Point(Geolocation::Blocked);
+            let typed = cx.new(|cx| Typed::new(id, purpose, window, cx));
+            typed.update(cx, |typed, cx| {
+                for text in ["", "Berlin"] {
+                    typed
+                        .text
+                        .update(cx, |field, cx| field.set_value(text, window, cx));
+                    typed.look(window, cx);
+                    assert_eq!(typed.problem, None);
+                    typed.apply(window, cx);
+                    assert!(typed.problem.is_some());
+                }
+            });
+        });
+    }
 
     #[test]
     fn a_point_is_read_as_maps_write_it() {

@@ -6,6 +6,7 @@ use std::time::Duration;
 use hp_domain::event::CoreEvent;
 use hp_engines::{ENGINES, EngineIndex, GeoFiles, Packages};
 use hp_platform::instance::{current_user_id, instance_id};
+use hp_platform::process::Process;
 use hp_store::Vault;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 
@@ -23,7 +24,7 @@ use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService};
 use crate::request_cache::RequestCache;
 use crate::routes::RoutesService;
-use crate::run_state::StateFile;
+use crate::run_state::{SessionRecord, StateFile};
 use crate::seal::{SealParts, SealService};
 use crate::sessions::{Parts, SessionsService};
 use crate::subscriptions::SubscriptionsService;
@@ -158,12 +159,13 @@ impl Core {
             events.clone(),
             deps.settings.clone(),
         );
+        let still_open = state.still_open();
         let seals = SealService::new(SealParts {
             store: deps.store.clone(),
             vault: vault.clone(),
             folders: folders.clone(),
             clock: Arc::clone(&deps.clock),
-            running: state.still_open(),
+            running: still_open.iter().map(|(it, _)| it.profile_id).collect(),
             measure: deps.measure_password,
         });
         let parts = Parts {
@@ -233,15 +235,16 @@ impl Core {
                 hooks: deps.hooks,
             }),
         };
-        core.look_after_itself();
+        core.look_after_itself(still_open);
         Ok(core)
     }
 
-    /// What goes on by itself from the start to the end.
-    fn look_after_itself(&self) {
+    /// What goes on by itself from the start to the end. `still_open`: the browsers that have
+    /// outlived the program.
+    fn look_after_itself(&self, still_open: Vec<(SessionRecord, Process)>) {
         self.inner.profiles.drop_leftovers();
         // Browsers that are still open from the last time come before everything else.
-        self.inner.sessions.find_again();
+        self.inner.sessions.find_again(still_open);
         self.inner.sessions.follow_browsers();
         self.inner.sessions.seal_what_is_left();
         self.inner.subscriptions.keep_fresh(self.weak());

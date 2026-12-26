@@ -9,7 +9,7 @@ use hp_domain::Secret;
 use serde::{Deserialize, Serialize};
 
 use crate::PlatformError;
-use crate::paths::canonical_root;
+use crate::paths::{canonical_root, starts_with_ignore_case};
 use crate::pipe::ServerEnd;
 use crate::sys::system::{browsers, process as sys, start};
 
@@ -122,13 +122,19 @@ pub fn tree(root: &Identity) -> Vec<Process> {
 /// Mac does.
 #[must_use]
 pub fn is_run_from(folder: &Path) -> bool {
+    running_from(folder).next().is_some()
+}
+
+/// The programs from this folder that run.
+pub fn running_from(folder: &Path) -> impl Iterator<Item = Identity> + use<> {
     // As the system spells the programs of its processes.
-    let Ok(folder) = canonical_root(folder, false) else {
-        return false;
-    };
-    let running = sys::parents().into_iter();
-    let mut running = running.filter_map(|(pid, _)| Process::open(pid));
-    running.any(|process| process.identity().program.starts_with(&folder))
+    let folder = canonical_root(folder, false).ok();
+    let running = folder.map(|folder| {
+        let running = sys::parents().into_iter();
+        let running = running.filter_map(|(pid, _)| Some(Process::open(pid)?.identity().clone()));
+        running.filter(move |one| starts_with_ignore_case(&one.program, &folder))
+    });
+    running.into_iter().flatten()
 }
 
 /// The environment of this process without the variables `unwanted` tells about.

@@ -4,6 +4,7 @@ use gpui_kit::{App, SharedString};
 
 use super::{Setup, Stage, Work};
 use crate::ui::i18n;
+use crate::uninstall;
 
 /// What a text is, which tells how it looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +48,7 @@ impl Setup {
             Stage::Asks => ("asks", Some(("text", Kind::Plain))),
             Stage::Waits => ("waits", Some(("text", Kind::Plain))),
             Stage::Works => ("works", None),
-            Stage::Done if self.data_stay_behind() => ("partly", Some(("text", Kind::Warning))),
+            Stage::Done if !self.left().is_empty() => ("partly", Some(("text", Kind::Warning))),
             Stage::Done if self.with_data => ("done", Some(("text_with_data", Kind::Plain))),
             Stage::Done => ("done", Some(("text", Kind::Plain))),
             Stage::Failed(_) => ("failed", Some(("text", Kind::Warning))),
@@ -56,11 +57,11 @@ impl Setup {
             Stage::Failed(code) => code.to_string(),
             _ => String::new(),
         };
-        let data = self.data.as_deref().map(|data| data.display().to_string());
+        let left = uninstall::told(self.left());
         let values = [
             ("version", env!("CARGO_PKG_VERSION")),
             ("code", &*code),
-            ("folder", data.as_deref().unwrap_or_default()),
+            ("folder", &*left),
         ];
         let part = part(&self.work, self.is_update);
         let fill = |key: &str| -> SharedString {

@@ -37,6 +37,7 @@ fn draw_title(title: &SharedString, _: &App) -> Div {
         .child(title.clone())
 }
 
+/// Each line takes one line: of a path too long for it both ends are shown.
 fn draw_text(text: &Text, cx: &App) -> Div {
     let t = tokens(cx);
     let (role, color) = match text.kind {
@@ -44,6 +45,13 @@ fn draw_text(text: &Text, cx: &App) -> Div {
         Kind::Warning => (TextRole::Body, t.signal.fg),
         Kind::Percent => (TextRole::Heading, t.text.primary),
     };
+    let lines = text.words.lines().map(|line| {
+        div()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_middle()
+            .child(line.to_owned())
+    });
     div()
         .mx_auto()
         .max_w(TEXT_WIDTH)
@@ -51,16 +59,15 @@ fn draw_text(text: &Text, cx: &App) -> Div {
         .text_role(role)
         .even_digits()
         .text_color(color)
-        .child(text.words.clone())
+        .children(lines)
 }
 
 impl Setup {
     fn words_view(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lines = match self.text.now() {
-            None => 0.,
-            Some(Text { words, .. }) if words.contains('\n') => 2.,
-            Some(_) => 1.,
-        };
+        let text = self.text.now().as_ref();
+        let lines = text.map_or(0, |text| text.words.lines().count());
+        #[allow(clippy::cast_precision_loss, reason = "a few lines")]
+        let lines = lines as f32;
         let height = motion::stride("setup-text", "height", lines * LINE_HEIGHT, window, cx);
         let title = self.title.show("setup-title", draw_title, window, cx);
         let draw = |text: &Option<Text>, cx: &App| {

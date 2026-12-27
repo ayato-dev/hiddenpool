@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 use hp_platform::desktop;
 use hp_platform::instance::InstanceLock;
+use hp_platform::paths::starts_with_ignore_case;
 use hp_ui::components::pool::Mood;
 use hp_ui::components::swap::Swap;
 use hp_ui::components::window_bar;
@@ -59,6 +60,14 @@ pub enum Work {
     Remove {
         folder: PathBuf,
     },
+}
+
+/// Where the program keeps its data.
+#[derive(Debug, Clone)]
+pub struct DataFolder {
+    pub path: PathBuf,
+    /// Otherwise the first start is going to make it.
+    pub is_there: bool,
 }
 
 impl Work {
@@ -121,8 +130,7 @@ struct Ended {
     left: Vec<PathBuf>,
 }
 
-/// `data`: the folder the program works with, when there is one already.
-pub fn run(work: Work, data: Option<PathBuf>, is_hidden: bool) -> ExitCode {
+pub fn run(work: Work, data: DataFolder, is_hidden: bool) -> ExitCode {
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let report = std::rc::Rc::clone(&failed);
     let app = gpui_kit::application().with_assets(hp_ui::Icons);
@@ -146,12 +154,7 @@ pub fn run(work: Work, data: Option<PathBuf>, is_hidden: bool) -> ExitCode {
     }
 }
 
-fn open(
-    work: Work,
-    data: Option<PathBuf>,
-    is_hidden: bool,
-    cx: &mut App,
-) -> Task<gpui_kit::Result<()>> {
+fn open(work: Work, data: DataFolder, is_hidden: bool, cx: &mut App) -> Task<gpui_kit::Result<()>> {
     let bounds = Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -178,7 +181,7 @@ fn open(
 
 pub struct Setup {
     work: Work,
-    data: Option<PathBuf>,
+    data: DataFolder,
     stage: Stage,
     /// The program is in this folder already.
     is_update: bool,
@@ -196,7 +199,7 @@ pub struct Setup {
 }
 
 impl Setup {
-    fn new(work: Work, data: Option<PathBuf>, cx: &App) -> Self {
+    fn new(work: Work, data: DataFolder, cx: &App) -> Self {
         let mut setup = Self {
             work,
             data,
@@ -251,7 +254,8 @@ impl Setup {
         self.progress = 0.;
         self.ended = None;
         self.problem = None;
-        let (work, with_data, data) = (self.work.clone(), self.with_data, self.data.clone());
+        let (work, with_data) = (self.work.clone(), self.with_data);
+        let data = self.data.is_there.then(|| self.data.path.clone());
         self.working = cx.spawn(async move |this, cx| {
             loop {
                 let (asked, data) = (work.clone(), data.clone());
@@ -373,7 +377,8 @@ impl Setup {
             return;
         }
         let chosen = own_folder(chosen);
-        if self.data.iter().any(|data| chosen.starts_with(data)) {
+        // A removal together with the data deletes their folder as a whole.
+        if starts_with_ignore_case(&chosen, &self.data.path) {
             self.problem = Some(i18n::text("setup.folder_taken", cx));
             cx.notify();
             return;
@@ -425,7 +430,11 @@ impl Setup {
     /// For pictures: how it looks at some moment. `works-70` is 70 % of the way.
     #[cfg(feature = "test-support")]
     pub fn pretend(work: Work, moment: &str, cx: &App) -> Self {
-        let mut setup = Self::new(work, None, cx);
+        let data = DataFolder {
+            path: r"C:\Users\Alice\AppData\Local\HiddenPool".into(),
+            is_there: false,
+        };
+        let mut setup = Self::new(work, data, cx);
         let (moment, percent) = moment.split_once('-').unwrap_or((moment, "55"));
         (setup.stage, setup.progress) = match moment {
             "works" => (Stage::Works, percent.parse().unwrap_or(0.) / 100.),
@@ -525,6 +534,30 @@ mod tests {
         assert!((nearer(0.2, 0.9) - (0.2 + STEP)).abs() < 0.001);
         assert!((nearer(0.5, 0.1) - 0.5).abs() < 0.001);
         assert!((nearer(0.99, 1.) - 1.).abs() < 0.001);
+    }
+
+    /// On a new computer the folder of the data is not there yet.
+    #[cfg(feature = "test-support")]
+    #[gpui_kit::test]
+    fn the_program_does_not_lie_among_its_data(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(appearance::init_alone);
+        let (local, games) = (Path::new("Local"), Path::new("Games"));
+        let work = Work::Install {
+            installer: PathBuf::new(),
+            folder: games.join(NAME),
+            size: None,
+        };
+        let data = DataFolder {
+            path: local.join("hiddenpool"),
+            is_there: false,
+        };
+        let setup = cx.new(|cx| Setup::new(work, data, cx));
+        setup.update(cx, |setup, cx| {
+            setup.take_folder(local, cx);
+            assert!(setup.problem.is_some() && setup.folder() == games.join(NAME));
+            setup.take_folder(Path::new("Tools"), cx);
+            assert!(setup.problem.is_none());
+        });
     }
 
     #[test]

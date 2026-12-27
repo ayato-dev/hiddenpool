@@ -108,7 +108,7 @@ setup:
   start: "Launch HiddenPool"
   again: "Try again"
   change_folder: "Change folder"
-  folder_taken: "This folder contains HiddenPool data. Choose another folder."
+  folder_taken: "HiddenPool keeps its data in this folder. Choose another folder."
 
 removal:
   asks:

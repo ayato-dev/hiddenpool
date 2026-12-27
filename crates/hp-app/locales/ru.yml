@@ -108,7 +108,7 @@ setup:
   start: "Запустить HiddenPool"
   again: "Повторить"
   change_folder: "Изменить папку"
-  folder_taken: "В этой папке хранятся данные HiddenPool. Выберите другую папку."
+  folder_taken: "В этой папке HiddenPool хранит данные. Выберите другую папку."
 
 removal:
   asks:

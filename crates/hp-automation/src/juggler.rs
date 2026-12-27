@@ -320,7 +320,10 @@ pub async fn follow(wire: Arc<Wire>, mut events: mpsc::UnboundedReceiver<Event>,
                         });
                     }
                     "Page.crashed" => tabs.remove(tab),
-                    "Network.requestWillBeSent" if params["url"] == EMPTY => {
+                    // Pages ask for this address too, but then nobody waits for our answer.
+                    "Network.requestWillBeSent"
+                        if params["url"] == EMPTY && params["isIntercepted"] == true =>
+                    {
                         answer_from_here(link, params);
                     }
                     _ => {

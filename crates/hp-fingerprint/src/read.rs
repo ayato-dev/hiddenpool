@@ -190,9 +190,9 @@ fn fit(
         left_out: Vec::new(),
     };
     let parts = wish.parts;
-    if let Some(kind) = parts.device {
-        trial.put(EditField::Device, |edit| edit.parts.device = Some(kind));
-    }
+    let is_that_kind = parts
+        .device
+        .is_none_or(|kind| trial.put(EditField::Device, |edit| edit.parts.device = Some(kind)));
     let kind = trial.so_far().kind();
     let gpu = parts.gpu.as_ref();
     let gpu = gpu.and_then(|gpu| devices::fitting_gpu(gpu, kind, &engine, computer));
@@ -202,7 +202,7 @@ fn fit(
     let model = parts.model.filter(is_ours);
     let is_known = model
         .is_some_and(|model| trial.put(EditField::Model, |edit| edit.parts.model = Some(model)));
-    // Until now it is a phone that chance has given, and that one has a card and a screen of its own.
+    // Until now it is a phone that chance has given, with a card and a screen of its own.
     if kind.is_phone() && !is_known {
         let mut draw = Draw::new(&identity.seed, "phone");
         let (screen, density) = (parts.screen, parts.density);
@@ -216,7 +216,11 @@ fn fit(
         None if parts.gpu.is_some() => trial.left_out.push(EditField::Gpu),
         None => {}
     }
-    if let Some(system) = parts.system.filter(|system| !system.is_empty()) {
+    // The 10 of an Android is not that of a Windows.
+    let system = parts
+        .system
+        .filter(|system| is_that_kind && !system.is_empty());
+    if let Some(system) = system {
         trial.put(EditField::System, |edit| edit.parts.system = Some(system));
     }
     if let Some(agent) = parts.user_agent {
@@ -495,6 +499,13 @@ mod tests {
         let (identity, left_out) = after(phone, &EngineId::CAMOUCAT);
         assert_eq!(identity.kind(), DeviceKind::This);
         assert!(left_out.contains(&EditField::Device), "{left_out:?}");
+        // Firefox cannot be a phone, and Android 10 is no Windows 10.
+        let own = profile(&EngineId::CAMOUCAT, DeviceKind::Windows, 1);
+        let mut newer = own.clone();
+        newer.os.version = "11".into();
+        let (edit, left_out) = read(&old.replace("14", "10"), &newer, &computer()).unwrap();
+        assert_eq!(edited(&newer, &edit, &computer()).unwrap(), newer);
+        assert_eq!(left_out, [EditField::Device, EditField::UserAgent]);
     }
 
     #[test]

@@ -939,6 +939,65 @@ async fn camoucat_moves_with_its_cookies() {
     moves_with_its_cookies("camoucat").await;
 }
 
+/// An extension of the second manifest stops what a page asks for, and its button counts.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_lets_an_old_extension_stop_requests() {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let page = "<!doctype html><title>Site</title><script>
+        const ask = () => fetch('/ad').then(() => setTimeout(ask, 300), () => fetch('/tell?stopped'));
+        ask();
+    </script>";
+    let site = server(page.to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("site.test", site.address);
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+
+    let work = core.dir.path().join("work");
+    let manifest = json!({ "manifest_version": 2, "name": "Blocker", "version": "1.0",
+        "minimum_chrome_version": "120", "browser_action": { "default_title": "Blocker" },
+        "background": { "scripts": ["block.js"] },
+        "permissions": ["webRequest", "webRequestBlocking", "http://site.test/*"] });
+    let script = "let count = 0;
+        const { browserAction: button, webRequest } = chrome;
+        webRequest.onBeforeRequest.addListener(() => {
+            button.setBadgeText({ text: String(++count) }, () => {
+                button.getBadgeText({}, text => fetch('http://site.test/tell?badge-' + text));
+            });
+            return { cancel: true };
+        }, { urls: ['http://site.test/ad'] }, ['blocking']);";
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("manifest.json"), manifest.to_string()).unwrap();
+    std::fs::write(work.join("block.js"), script).unwrap();
+    let added = ask(&core, "extension_add", json!({ "source": work })).await;
+    assert_eq!(added["family"], "chromium");
+
+    let pages = json!({ "pages": ["http://site.test/"] });
+    let profile = json!({ "name": "Real", "engine": "aliasmode", "route_ids": [route],
+        "extensions": { "added": [added["id"]] }, "launch": { "startup": pages } });
+    let profile = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let ids = json!({ "profile_ids": [profile] });
+    ask(&core, "profile_launch", ids.clone()).await;
+    let since = Instant::now();
+    while !["stopped", "badge-1"]
+        .iter()
+        .all(|word| site.told().contains(word))
+    {
+        let state = state(&core).await;
+        assert!(!matches!(state, Some(SessionState::Failed(_))), "{state:?}");
+        assert!(since.elapsed() < PATIENCE, "{state:?} {}", site.told());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    eprintln!(
+        "an old extension stops requests after {:?}",
+        since.elapsed()
+    );
+    ask(&core, "profile_stop", ids).await;
+}
+
 /// Puts the new files into the library as the next version of the extension that is there.
 async fn newer(core: &TestCore, work: &Path, folder: &Path, engine: &str) {
     std::fs::create_dir_all(folder).unwrap();

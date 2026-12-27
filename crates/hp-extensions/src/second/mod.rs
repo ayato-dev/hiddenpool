@@ -116,7 +116,7 @@ fn with_button(
     // The extension may choose another page for its button at any time.
     let shown: Vec<Entry> = files
         .iter()
-        .filter(|file| file.path.ends_with(".html") || file.path.ends_with(".htm"))
+        .filter(|file| is_page(&file.path))
         .map(|page| {
             let (folder, name) = page.path.rsplit_once('/').unwrap_or(("", &page.path));
             let slash = if folder.is_empty() { "" } else { "/" };
@@ -147,6 +147,15 @@ fn with_button(
         }
     }
     changed
+}
+
+fn is_page(path: &str) -> bool {
+    let ending = path.rsplit_once('.').map(|(_, ending)| ending);
+    ending.is_some_and(|ending| {
+        ["html", "htm"]
+            .iter()
+            .any(|page| ending.eq_ignore_ascii_case(page))
+    })
 }
 
 /// Before all the scripts of the page.

@@ -8,6 +8,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 ### Added
 
 - When the traffic of a profile is stopped, you can wait for the connection and turn off reminders until the profile closes. HiddenPool goes on trying by itself.
+- Extensions of Manifest V2 work in AliasMode, the full uBlock Origin among them: they block requests, and their button, counter and shortcuts are in their place.
 - A proxy that has moved to another place: "Continue with the new IP address" restarts the browser with the settings of the new place.
 
 ### Changed

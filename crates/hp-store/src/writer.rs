@@ -171,6 +171,15 @@ fn commit_group(conn: &mut Connection, jobs: Vec<Job>, stats: &WriterStats) {
     };
     let mut done = Vec::with_capacity(jobs.len());
     for job in jobs {
+        // A full disk makes SQLite take back all of it in the middle. Whatever came after that
+        // would be written on its own, and its caller would hear that it has failed.
+        if tx.is_autocommit() {
+            job(Step::Abort(StoreError::CommitFailed {
+                code: None,
+                message: "the transaction was taken back".to_owned(),
+            }));
+            continue;
+        }
         match tx.savepoint() {
             Ok(sp) => {
                 // A job that fails leaves `sp` to roll back on drop; its neighbours stay.

@@ -14,7 +14,8 @@ use hp_domain::command::extensions::{
 use hp_domain::command::profiles::ProfilesOutput;
 use hp_domain::event::CoreEvent;
 use hp_domain::extension::{
-    ExtensionCard, ExtensionSet, Family, Origin, PackageProblem, Waiting, compare_versions,
+    Description, ExtensionCard, ExtensionSet, Family, Origin, PackageProblem, Waiting,
+    compare_versions,
 };
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::subscription::FetchProblem;
@@ -246,13 +247,10 @@ impl ExtensionsService {
     }
 
     /// An extension that has come with profiles from another computer; its files lie in the
-    /// folder `from`. What it says of itself is read anew: the file may come from anybody.
-    pub async fn take_in(
-        &self,
-        card: &ExtensionCard,
-        from: &Path,
-    ) -> Result<Stored, PackageProblem> {
-        let told = &card.description;
+    /// folder `from`. The file may come from anybody, so what the extension says of itself is read
+    /// anew, it is one more in the library whatever it was called there, and no store is told to
+    /// have sent it.
+    pub async fn take_in(&self, told: &Description, from: &Path) -> Result<Stored, PackageProblem> {
         let files = match told.family {
             Family::Chromium => Files::Folder(from.join(UNPACKED)),
             Family::Firefox => {
@@ -265,14 +263,18 @@ impl ExtensionsService {
             browser_id: Some(told.browser_id.clone()),
         };
         let (folder, prepared) = self.prepare(files, asked).await?;
+        let now = self.inner.clock.now_ms();
         Ok(Stored {
             card: ExtensionCard {
+                id: ExtensionId::new(),
                 description: prepared.description,
+                origin: Origin::File,
+                added_at: now,
+                updated_at: now,
                 size: prepared.size,
                 icon: prepared.icon,
                 waiting: None,
                 problem: None,
-                ..card.clone()
             },
             folder,
             waiting: None,

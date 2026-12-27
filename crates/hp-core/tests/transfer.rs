@@ -147,11 +147,7 @@ impl Shop {
 
     /// Gives the profile an extension of the person's own, in a set.
     async fn extend(&self) -> Value {
-        let files = tempfile::tempdir().unwrap();
-        let manifest = r#"{ "manifest_version": 3, "name": "Counter", "version": "1.2" }"#;
-        std::fs::write(files.path().join("manifest.json"), manifest).unwrap();
-        let add = json!({ "source": files.path() });
-        let extension = ask(&self.core, "extension_add", add).await;
+        let extension = add_extension(&self.core, "Counter").await;
         let set = json!({ "name": "Basics", "extension_ids": [extension["id"]] });
         let set = ask(&self.core, "extension_set_create", set).await;
         let choose = json!({ "profile_ids": [self.id], "add_sets": [set["id"]] });
@@ -168,6 +164,13 @@ impl Shop {
 fn tells(file: &str, word: &str) -> bool {
     let file = std::fs::read(file).unwrap();
     file.windows(word.len()).any(|part| part == word.as_bytes())
+}
+
+async fn add_extension(core: &TestCore, name: &str) -> Value {
+    let files = tempfile::tempdir().unwrap();
+    let manifest = json!({ "manifest_version": 3, "name": name, "version": "1.2" });
+    std::fs::write(files.path().join("manifest.json"), manifest.to_string()).unwrap();
+    ask(core, "extension_add", json!({ "source": files.path() })).await
 }
 
 async fn add_proxy(core: &TestCore, address: &str) -> Value {
@@ -636,6 +639,34 @@ async fn extensions_and_chains_come_along() {
     );
     let folders = std::fs::read_dir(there.dir.path().join("extensions")).unwrap();
     assert_eq!(folders.count(), 1);
+}
+
+/// Whoever has made the file may have written anything into it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_of_a_file_does_not_take_the_place_of_another() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    shop.extend().await;
+    let own = add_extension(&there, "Blocker").await;
+    let id = own["id"].as_str().unwrap();
+    let forge = format!(
+        "UPDATE extension SET id = '{id}', card = json_set(card, '$.id', '{id}', \
+         '$.origin', 'chrome_store'); UPDATE extension_set SET extensions = '[\"{id}\"]'"
+    );
+    shop.core
+        .store
+        .write_raw_for_test(forge.leak())
+        .await
+        .unwrap();
+    shop.export(PASSWORD).await;
+    shop.import(&there, PASSWORD).await.unwrap();
+    let library = ask(&there, "extension_list", json!({})).await;
+    let [first, second] = &library["extensions"].as_array().unwrap()[..] else {
+        panic!("{library}")
+    };
+    assert_eq!(first, &own);
+    assert_eq!(second["name"]["first"], "Counter");
+    assert_eq!(second["origin"], "file", "no store has said so");
+    assert_eq!(library["sets"][0]["extensions"], json!([second["id"]]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -11,7 +11,7 @@ use hp_domain::command::transfer::{
     FileContents, FilePart, FileProfile, ProfileExport, ProfileExportOutput, ProfileImport,
     ProfileImportLook, ProfileImportOutput,
 };
-use hp_domain::extension::ExtensionCard;
+use hp_domain::extension::Description;
 use hp_domain::route::Password;
 use hp_domain::session::{SealProblem, SessionState};
 use hp_domain::{Clock, ProfileId};
@@ -274,11 +274,11 @@ impl TransferService {
         for part in &without {
             luggage.leave(*part);
         }
-        let new: HashMap<Uuid, ExtensionCard> = luggage
+        let new: HashMap<Uuid, Description> = luggage
             .extensions
             .iter()
             .filter(|extension| !known.extensions.contains(&extension.card.id))
-            .map(|extension| (extension.folder, extension.card.clone()))
+            .map(|extension| (extension.folder, extension.card.description.clone()))
             .collect();
         let chosen: HashSet<ProfileId> = luggage.profiles.iter().map(|one| one.card().id).collect();
         let has_data = !without.contains(&FilePart::BrowserData);
@@ -291,9 +291,9 @@ impl TransferService {
         });
         let brought = brought.await?;
         let mut extensions = Vec::new();
-        for (folder, card) in new {
+        for (folder, told) in new {
             let from = brought.extension(folder);
-            match parts.extensions.take_in(&card, &from).await {
+            match parts.extensions.take_in(&told, &from).await {
                 Ok(extension) => extensions.push(extension),
                 // The profile is worth more than one of its extensions.
                 Err(problem) => tracing::warn!(?problem, "an extension of a file is left out"),

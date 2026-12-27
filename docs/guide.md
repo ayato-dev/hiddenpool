@@ -43,7 +43,11 @@ While a profile waits, its row says **Traffic is stopped** and shows a **Fix** b
 
 ### When a proxy changes its address
 
-Many residential proxies change their IP address every few minutes. As long as the new one is in the same country and time zone, the profile goes on. Otherwise HiddenPool stops the traffic: the browser still tells sites the old time zone, and sites would see the two disagree. **Continue with the new IP address** restarts the browser with the same tabs and the settings of the new place. The real IP address stays hidden all the time.
+Many residential proxies change their IP address every few minutes. As long as the new one is in the same country, the profile goes on and HiddenPool tells you about it. If the browser still tells sites the old time zone, the window offers **Restart**: the tabs are kept, and the settings are those of the new place.
+
+If you don't want to hear of it, tick **Ignore IP changes within the country** and choose for what: this session, this profile or this proxy. To take the last two back, open the settings of the profile or the proxy and find **IP changes**.
+
+If the proxy comes out in another country, HiddenPool stops the traffic. **Continue with the new IP address** restarts the browser with the same tabs and the settings of the new place. The real IP address stays hidden all the time.
 
 In a call (WebRTC), a page sees the address the proxy has now. If the proxy carries no UDP, a page sees none, as in any network that blocks UDP. In Chrome, HiddenPool shows the address of such a proxy once all of its latest checks, over at least an hour, have seen the same one.
 

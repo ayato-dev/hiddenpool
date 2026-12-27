@@ -33,6 +33,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 
 Kill switch:
 
+- On Windows, the buttons of the window "Traffic is stopped" did not answer to the mouse: Windows took every press for the beginning of a drag.
 - A local client such as Happ, or a VPN of the whole computer, could let a few requests past its server when it was switched off. New connections of the profile wait now until the address has been checked.
 - A profile makes sure itself that it goes out at the address that was checked, before its first page and after every restart of its network. A VPN that broke off in between went unnoticed.
 - A client that was switched off could be taken for its server when both were in the same city.

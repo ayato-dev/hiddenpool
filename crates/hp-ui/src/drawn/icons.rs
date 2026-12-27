@@ -1,27 +1,13 @@
 //! The icons of the program and of the disk image.
 
 use image::ExtendedColorType::Rgba8;
-use image::ImageEncoder as _;
 use image::codecs::ico::{IcoEncoder, IcoFrame};
-use image::codecs::png::PngEncoder;
 
 use super::file;
-use crate::Mark;
+use crate::{Mark, icns};
 
 /// The sizes Windows asks for between 100 % and 400 % of scale.
 const SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
-/// What a Mac asks for: the name in the file and the side of the picture.
-const MAC_SIZES: [(&[u8; 4], u32); 8] = [
-    (b"ic11", 32),
-    (b"ic12", 64),
-    (b"ic07", 128),
-    (b"ic13", 256),
-    (b"ic08", 256),
-    (b"ic14", 512),
-    (b"ic09", 512),
-    (b"ic10", 1024),
-];
-
 /// The disk image on the desktop of a Mac: the mark hides in a pool, and the pool is in a disk.
 /// The mark is behind the water and in front of the air.
 const DISK: [&str; 20] = [
@@ -67,34 +53,16 @@ fn the_icon_of_the_program_is_its_mark() {
 
 #[test]
 fn the_icon_for_a_mac_is_the_mark_on_a_tile() {
-    is_the_same("crates/hp-app/resources/hiddenpool.icns", &icns(tile));
+    is_the_same("crates/hp-app/resources/hiddenpool.icns", &for_a_mac(tile));
 }
 
 #[test]
 fn the_icon_of_the_disk_image_is_the_mark_in_a_pool() {
-    is_the_same("installer/macos/disk.icns", &icns(disk));
+    is_the_same("installer/macos/disk.icns", &for_a_mac(disk));
 }
 
-fn icns(draw: fn(u32) -> Vec<u8>) -> Vec<u8> {
-    let mut pictures = Vec::new();
-    for (name, size) in MAC_SIZES {
-        let mut picture = Vec::new();
-        PngEncoder::new(&mut picture)
-            .write_image(&draw(size), size, size, Rgba8)
-            .unwrap();
-        pictures.extend(name);
-        pictures.extend(length(&picture));
-        pictures.extend(picture);
-    }
-    let mut file = b"icns".to_vec();
-    file.extend(length(&pictures));
-    file.extend(pictures);
-    file
-}
-
-/// The length of a part of the file together with its name and the length itself.
-fn length(part: &[u8]) -> [u8; 4] {
-    u32::try_from(part.len() + 8).unwrap().to_be_bytes()
+fn for_a_mac(draw: fn(u32) -> Vec<u8>) -> Vec<u8> {
+    icns::file(1024, |side| Some(draw(side))).unwrap()
 }
 
 /// The mark on a white tile of the shape and the size every program of a Mac has.

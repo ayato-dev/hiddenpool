@@ -5,10 +5,11 @@ use std::borrow::Cow;
 
 use gpui_kit::{App, Result};
 
+pub(crate) const BOLD: &[u8] = include_bytes!("../assets/fonts/Onest-Bold.ttf");
 const FACES: [&[u8]; 3] = [
     include_bytes!("../assets/fonts/Onest-Medium.ttf"),
     include_bytes!("../assets/fonts/Onest-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/Onest-Bold.ttf"),
+    BOLD,
 ];
 
 pub(crate) fn load(cx: &App) -> Result<()> {

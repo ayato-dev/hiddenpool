@@ -4542,6 +4542,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "png",
+ "resvg",
  "sha2 0.11.3",
 ]
 

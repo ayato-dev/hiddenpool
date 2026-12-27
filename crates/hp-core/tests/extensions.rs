@@ -216,6 +216,53 @@ async fn an_extension_whose_files_are_gone_is_told_and_brought_again() {
     assert!(files(&core).await.exists());
 }
 
+/// The person has not said yes to the newer version, and its files are gone as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_waits_for_the_person_is_brought_again_too() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("1.0", &json!(["storage"]));
+    let core = core_with_stores(shelf.stores()).await;
+    let source = json!({ "source": "https://addons.mozilla.org/en-US/firefox/addon/notes/" });
+    let id = ask(&core, "extension_add", source).await["id"].take();
+    shelf.put_addon("2.0", &json!(["storage", "tabs"]));
+    let look = async || ask(&core, "extension_check_updates", json!({})).await["waiting"].take();
+    assert_eq!(look().await, 1);
+    let waits = async || {
+        let known = core.store.extensions().list().await.unwrap().remove(0);
+        let extensions = core.dir.path().join("extensions");
+        extensions.join(known.waiting.unwrap().folder.to_string())
+    };
+    let first = waits().await;
+    assert_eq!(look().await, 1);
+    assert_eq!(waits().await, first, "it is there already");
+    std::fs::remove_dir_all(files(&core).await).unwrap();
+    std::fs::remove_dir_all(&first).unwrap();
+    assert_eq!(look().await, 1);
+    assert!(waits().await.exists());
+    let accepted = json!({ "extension_id": id });
+    let accepted = ask(&core, "extension_accept_update", accepted).await;
+    assert_eq!(accepted["problem"], Value::Null);
+}
+
+/// A copy of the database may name files that were deleted since.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_tells_which_of_its_extensions_has_no_files() {
+    let core = test_core().await;
+    let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+    let engines = core.dir.path().join(hp_engines::ENGINES);
+    Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
+    let source = unpacked(&core.dir.path().join("work"), "1.0");
+    let clock = ask(&core, "extension_add", json!({ "source": source })).await["id"].take();
+    let id = profile(&core, "aliasmode", json!({ "added": [clock] })).await;
+    std::fs::remove_dir_all(files(&core).await).unwrap();
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    let opened = ask(&core, "profile_launch", launch).await[0].to_string();
+    assert!(
+        opened.contains("no_extension") && opened.contains("Clock"),
+        "{opened}"
+    );
+}
+
 /// Whoever puts the copy back finds everything it names.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_files_a_backup_needs_stay() {

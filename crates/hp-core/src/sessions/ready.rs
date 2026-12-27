@@ -15,7 +15,7 @@ use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_engines::{Hands, Launch, Network, PackagesError};
-use hp_extensions::{Installed, foreign_with_proxy, install};
+use hp_extensions::{Installed, foreign_with_proxy, has_files, install};
 use hp_platform::held::is_held;
 use hp_platform::process::{Process, SpawnSpec};
 use hp_store::StoreError;
@@ -192,9 +192,14 @@ impl Parts {
         }
         let ours = self.extensions.of_profile(card, &program.browser_version);
         let ours = ours.await.map_err(internal(card.id))?;
+        let (ours, names): (Vec<_>, Vec<_>) = ours.into_iter().unzip();
         let (folder, remove) = (self.folders.path(card.id), wishes.remove_foreign);
         let family = Family::of(&card.engine);
         let looked = tokio::task::spawn_blocking(move || {
+            let mut named = ours.iter().zip(names);
+            if let Some((_, name)) = named.find(|(one, _)| !has_files(&folder, family, one)) {
+                return Err(LaunchProblem::NoExtension { name });
+            }
             let foreign = foreign_with_proxy(&folder, family, &ours);
             if foreign.is_empty() {
                 return Ok(ours);

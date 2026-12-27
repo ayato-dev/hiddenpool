@@ -14,5 +14,5 @@ mod second;
 pub mod store;
 
 pub use crx::{ChromeId, Crx};
-pub use install::{Foreign, Installed, foreign_with_proxy, install};
+pub use install::{Foreign, Installed, foreign_with_proxy, has_files, install};
 pub use package::{Asked, Files, Prepared, UNPACKED, XPI, prepare};

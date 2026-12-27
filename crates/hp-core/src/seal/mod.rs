@@ -6,7 +6,7 @@ pub(crate) mod files;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::password::Effort;
@@ -14,6 +14,7 @@ use hp_crypto::{CryptoError, Key};
 use hp_domain::profile::EngineId;
 use hp_domain::session::{LaunchProblem, SealProblem};
 use hp_domain::{Clock, ProfileId};
+use hp_platform::sync::lock as locked;
 use hp_store::{SealRow, Store, StoreError, Unlocked, Vault, Written};
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, OwnedMutexGuard, Semaphore};
 use zeroize::Zeroizing;
@@ -65,10 +66,6 @@ pub(crate) struct SealParts {
 #[derive(Clone)]
 pub(crate) struct SealService {
     inner: Arc<Inner>,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn of_store(id: ProfileId, error: &StoreError) -> SealProblem {

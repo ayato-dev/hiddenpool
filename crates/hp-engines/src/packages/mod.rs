@@ -11,13 +11,14 @@ mod unpack;
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::EngineId;
 use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
+use hp_platform::sync::lock;
 use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -630,29 +631,19 @@ impl Packages {
         if let Some(job) = self.jobs().get_mut(key) {
             job.state = state;
         }
-        let due = {
-            let told = self.inner.told.lock();
-            told.unwrap_or_else(PoisonError::into_inner).elapsed() >= TELL_EVERY
-        };
-        if due {
+        let since = lock(&self.inner.told).elapsed();
+        if since >= TELL_EVERY {
             self.tell();
         }
     }
 
     fn tell(&self) {
-        *self
-            .inner
-            .told
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        *lock(&self.inner.told) = Instant::now();
         (self.inner.on_change)();
     }
 
     fn jobs(&self) -> MutexGuard<'_, HashMap<Key, Job>> {
-        self.inner
-            .jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.jobs)
     }
 
     fn folder(&self, (engine, version): &Key) -> PathBuf {

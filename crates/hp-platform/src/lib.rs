@@ -16,6 +16,7 @@ pub mod os;
 pub mod paths;
 pub mod pipe;
 pub mod process;
+pub mod sync;
 pub mod sys;
 #[cfg(feature = "test-support")]
 pub mod test_support;

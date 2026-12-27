@@ -1,7 +1,7 @@
 //! Subscriptions: added by hand, read again by themselves (03 §9.7).
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use hp_domain::command::subscriptions::{SubscriptionAdd, SubscriptionListOutput};
@@ -10,6 +10,7 @@ use hp_domain::profile::RouteName;
 use hp_domain::subscription::{Answer, FetchProblem, SubscriptionCard, USUAL_HOURS, address_of};
 use hp_domain::{Clock, SubscriptionId};
 use hp_engines::{Page, WayOut};
+use hp_platform::sync::lock;
 use hp_store::{Fetched, Store, Vault};
 use tokio::sync::{Semaphore, broadcast};
 use tokio::time::{MissedTickBehavior, interval};
@@ -175,8 +176,7 @@ impl SubscriptionsService {
     }
 
     fn refreshing(&self) -> MutexGuard<'_, HashSet<SubscriptionId>> {
-        let refreshing = self.inner.refreshing.lock();
-        refreshing.unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.refreshing)
     }
 
     fn tell(&self) {

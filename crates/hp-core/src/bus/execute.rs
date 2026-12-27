@@ -515,6 +515,10 @@ impl Core {
                 self.inner.checks.begin(request.route_ids);
                 done(&Ack {})
             }
+            Command::PlacesBring(_) => {
+                self.inner.checks.bring_places();
+                done(&Ack {})
+            }
             Command::RouteGet(request) => answer(store.routes().get(request.route_id)).await,
             Command::RouteLink(request) => answer(routes.link(request)).await,
             Command::RouteCreate(request) => {

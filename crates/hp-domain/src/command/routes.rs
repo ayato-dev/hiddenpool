@@ -174,6 +174,21 @@ pub struct RouteCheck {
 
 request!(RouteCheck, "route_check", READ, Ack);
 
+/// Brings the base that tells the countries, or a newer one. Answers at once; `route_list` tells
+/// how far it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PlacesBring {}
+
+request!(
+    PlacesBring,
+    "places_bring",
+    CommandMeta {
+        ui_only: true,
+        ..READ
+    },
+    Ack
+);
+
 /// Gives proxies to profiles: one to each in turn, from the beginning again when there are fewer
 /// proxies. Answers with the profiles as they were before.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

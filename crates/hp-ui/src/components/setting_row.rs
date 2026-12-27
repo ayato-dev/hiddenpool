@@ -3,9 +3,10 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled as _, Window,
-    div, px, relative,
+    div, px,
 };
 
+use super::progress::Progress;
 use super::tile::Tile;
 use crate::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 
@@ -98,20 +99,10 @@ impl RenderOnce for SettingRow {
                                 .child(text),
                         )
                     })
-                    .children(self.progress.map(|progress| {
-                        div()
-                            .mt(px(10.))
-                            .h(metrics::PROGRESS)
-                            .rounded(metrics::PROGRESS / 2.)
-                            .bg(t.bg.hover)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(progress))
-                                    .rounded(metrics::PROGRESS / 2.)
-                                    .bg(t.accent.fill),
-                            )
-                    })),
+                    .children(
+                        self.progress
+                            .map(|share| div().mt(px(10.)).child(Progress::new(share))),
+                    ),
             )
             .when(!self.control.is_empty(), |this| {
                 this.child(

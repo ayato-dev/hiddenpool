@@ -7,7 +7,7 @@ use gpui_kit::{
     div, px,
 };
 use hp_domain::RouteId;
-use hp_domain::command::routes::RouteCheck;
+use hp_domain::command::routes::PlacesBring;
 use hp_domain::geo::GeoBaseState;
 use hp_domain::settings::{DirectPolicy, Language, Theme};
 use hp_ui::components::action::{Action, ActionLook};
@@ -172,16 +172,7 @@ pub fn places_row(title: SharedString, cx: &App) -> AnyElement {
                 "places-again",
                 "proxies.places.again",
                 cx,
-                |_, cx| {
-                    // Asking to check nothing asks for the base again.
-                    send(
-                        RouteCheck {
-                            route_ids: Vec::new(),
-                        },
-                        cx,
-                        |_, _, _| {},
-                    );
-                },
+                |_, cx| send(PlacesBring {}, cx, |_, _, _| {}),
             )),
     }
     .into_any_element()

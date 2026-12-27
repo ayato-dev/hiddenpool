@@ -9,11 +9,11 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, ExternalPaths,
     FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
     Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, div, px, relative, uniform_list,
+    Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{
-    RouteCheck, RouteCreate, RouteDelete, RouteLink, RouteUpdate, VaultReset,
+    PlacesBring, RouteCheck, RouteCreate, RouteDelete, RouteLink, RouteUpdate, VaultReset,
 };
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
@@ -24,6 +24,7 @@ use hp_ui::components::banner::Banner;
 use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::menu::{MenuButton, context_menu};
+use hp_ui::components::progress::Progress;
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
@@ -44,7 +45,7 @@ use crate::ui::list_page::{chosen_bar, island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::{Selection, Step};
-use crate::ui::{Ui, i18n, profiles};
+use crate::ui::{Ui, format, i18n, profiles};
 
 /// Whom the license of the base wants to be named wherever a place is shown.
 const PLACES_BY: (&str, &str) = ("IP Geolocation by DB-IP", "https://db-ip.com");
@@ -538,21 +539,12 @@ impl ProxiesScreen {
             GeoBaseState::Downloading { done, total } => {
                 notes.push(downloading(*done, *total, cx).into_any_element());
             }
-            // Asking to check nothing asks for the base again.
             GeoBaseState::Failed { .. } if !store.cards().is_empty() => {
                 let again = Action::new(
                     "places-again",
                     i18n::text("proxies.places.again", cx),
                     ActionLook::Raised,
-                    |_, cx| {
-                        send(
-                            RouteCheck {
-                                route_ids: Vec::new(),
-                            },
-                            cx,
-                            |_, _, _| {},
-                        );
-                    },
+                    |_, cx| send(PlacesBring {}, cx, |_, _, _| {}),
                 );
                 let text = i18n::text("proxies.places.failed", cx);
                 let banner = Banner::new("places-failed", text).child(again.small());
@@ -832,7 +824,6 @@ fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {
             .fill("proxies.places.downloading", &values)
             .into()
     };
-    let line = metrics::PROGRESS / 2.;
     div()
         .flex()
         .flex_col()
@@ -844,19 +835,7 @@ fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {
         .bg(t.bg.island)
         .text_role(TextRole::Body)
         .child(text)
-        .child(
-            div()
-                .h(metrics::PROGRESS)
-                .rounded(line)
-                .bg(t.bg.hover)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(crate::ui::format::share(done, total)))
-                        .rounded(line)
-                        .bg(t.accent.fill),
-                ),
-        )
+        .child(Progress::new(format::share(done, total)))
 }
 
 fn copy_link(route_id: RouteId, with_password: bool, cx: &mut App) {

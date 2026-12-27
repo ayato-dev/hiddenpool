@@ -430,11 +430,11 @@ impl Import {
 
     fn content(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.state {
-            State::Reading => {
+            State::Reading if self.password.is_empty() => {
                 card::words(i18n::text("transfer.import.reading", cx), cx).into_any_element()
             }
             State::Useless(problem) => card::trouble(problem.clone(), cx).into_any_element(),
-            State::Locked => self.fields.clone().into_any_element(),
+            State::Reading | State::Locked => self.fields.clone().into_any_element(),
             State::Known(contents) => {
                 let wishes = self.wishes(contents, cx);
                 let besides = self.besides(contents, cx);
@@ -454,12 +454,16 @@ impl Import {
     fn main_action(&self, cx: &mut Context<Self>) -> Option<Action> {
         let this = cx.entity();
         match &self.state {
-            State::Locked => Some(Action::new(
-                "import-unlock",
-                i18n::text("transfer.import.unlock", cx),
-                ActionLook::Main,
-                move |window, cx| this.update(cx, |this, cx| this.unlock(window, cx)),
-            )),
+            State::Reading if self.password.is_empty() => None,
+            State::Reading | State::Locked => {
+                let unlock = Action::new(
+                    "import-unlock",
+                    i18n::text("transfer.import.unlock", cx),
+                    ActionLook::Main,
+                    move |window, cx| this.update(cx, |this, cx| this.unlock(window, cx)),
+                );
+                Some(unlock.busy(matches!(self.state, State::Reading)))
+            }
             State::Known(_) => {
                 let count = self.chosen.len();
                 let (label, look) = if count == 0 {
@@ -472,7 +476,7 @@ impl Import {
                     this.update(cx, |this, cx| this.begin(window, cx));
                 }))
             }
-            State::Reading | State::Useless(_) => None,
+            State::Useless(_) => None,
         }
     }
 }

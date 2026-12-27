@@ -13,10 +13,11 @@ use hp_domain::command::profiles::{
     ProfileBulkUpdate, ProfileCreate, ProfilePart, ProfilePatch, ProfileRevert, ProfileUpdate,
 };
 use hp_domain::identity::{
-    Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, WebRtc,
+    Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, SelfCheck,
+    WebRtc,
 };
 use hp_domain::profile::{
-    GroupName, LabelColor, ProfileCard, ProfileName, RouteName, StageName, Tag,
+    GroupName, LabelColor, ProfileCard, ProfileName, RouteName, StageName, Tag, VersionId,
 };
 use hp_domain::route::{Line, Password, Protocol, parse_line};
 use hp_domain::subscription::Usage;
@@ -239,6 +240,17 @@ async fn an_unlocked_profile_changes_like_any_other() {
     let renamed = profiles.replace_tag(Tag::new("three").unwrap(), to).await;
     assert_eq!(renamed.unwrap(), 1);
     let identities = store.identities();
+    let check = SelfCheck {
+        checked_at: 5,
+        findings: Vec::new(),
+    };
+    let (own, _) = identities.get(id).await.unwrap();
+    identities.note_check(id, own, check).await.unwrap();
+    let old = profiles.get(id).await.unwrap().engine_version;
+    let new = VersionId::try_from("160.0".to_owned()).unwrap();
+    let changed = profiles.change_version(card.engine.clone(), old, new).await;
+    changed.unwrap();
+    assert_eq!(identities.last_check(id).await.unwrap(), None);
     let other = identity("Asia/Tokyo");
     let replaced = identities
         .replace(id, other, ReplaceReason::Regenerate)

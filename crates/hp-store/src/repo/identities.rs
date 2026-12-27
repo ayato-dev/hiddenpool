@@ -157,6 +157,12 @@ fn open_check(conn: &Connection, profile: ProfileId) -> Result<Option<SelfCheck>
     Ok(check.transpose()?)
 }
 
+pub fn forget_check(conn: &Connection, profile: ProfileId) -> Result<(), StoreError> {
+    conn.prepare_cached("UPDATE identity SET checked = NULL WHERE profile_id = ?1")?
+        .execute([profile.to_string()])?;
+    Ok(())
+}
+
 fn note(conn: &Connection, profile: ProfileId, check: &SelfCheck) -> Result<(), StoreError> {
     conn.prepare_cached("UPDATE identity SET checked = ?2 WHERE profile_id = ?1")?
         .execute((profile.to_string(), serde_json::to_string(check)?))?;

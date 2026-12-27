@@ -8,7 +8,7 @@
 | `hp-core` | Application logic behind a single command bus, shared by the window, the command line and agents |
 | `hp-app` | The app itself: the GPUI window, the tray icon, `hiddenpool cli` and `hiddenpool mcp` |
 | `hp-ui` | Design tokens, typography and UI components |
-| `hp-net` | The network process that runs next to each open profile |
+| `hp-net` | The network process of a proxy, with an entrance for each open profile |
 | `hp-engines` | Downloading and launching the browsers |
 | `hp-fingerprint` | Generating, editing and checking fingerprints |
 | `hp-automation` | Controlling pages in open browsers over CDP and Juggler |

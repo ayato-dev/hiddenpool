@@ -47,8 +47,8 @@ impl AppEnv {
         .join(", ")
     }
 
-    /// The command the system runs at sign-in; `None` in portable mode, which leaves no traces
-    /// in the system (08 §1.4).
+    /// The command the system runs at sign-in; `None` in portable mode: its folder may be
+    /// gone by then (08 §1.4).
     fn autostart_command(&self) -> Option<Vec<String>> {
         let mut command = vec![self.exe.display().to_string(), "--background".to_owned()];
         match self.roots.mode {

@@ -182,7 +182,7 @@ type Failure = Rc<Cell<Option<UiError>>>;
 fn launch(start: Start, failure: Failure, cx: &mut App) {
     // The program outlives its window: it goes on next to the clock.
     cx.set_quit_mode(QuitMode::Explicit);
-    // Windows writes the name down for notifications, and a portable program leaves no traces.
+    // Windows writes the name down for notifications, and a portable program tells it nothing.
     // A Mac takes the name from the program itself.
     if !start.headless && start.env.roots.mode != AppMode::Portable {
         cx.set_app_identity("HiddenPool", "HiddenPool");

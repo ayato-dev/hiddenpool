@@ -33,6 +33,8 @@ jobs:
         run: |
           cargo build --locked -p hp-app --all-features --bins
           cargo test --locked -p hp-core --all-features --test real_browsers --no-run
+          cargo test --locked -p hp-automation --all-features --test real --no-run
+          cargo test --locked -p hp-net --all-features --test real_programs --no-run
       - name: Install the browsers with the program itself
         run: |
           export HIDDENPOOL_DATA_DIR="$RUNNER_TEMP/browsers" HIDDENPOOL_HEADLESS=1
@@ -61,3 +63,24 @@ jobs:
           export HIDDENPOOL_BROWSERS="$RUNNER_TEMP/browsers"
           if [ "$RUNNER_OS" = Windows ]; then export HIDDENPOOL_NO_CARD=1 HIDDENPOOL_HEADLESS=1; fi
           cargo test --locked -p hp-core --all-features --test real_browsers -- --ignored --test-threads 1 --nocapture
+      - name: Work in them as an agent does
+        if: ${{ !cancelled() }}
+        run: |
+          export HIDDENPOOL_BROWSERS="$RUNNER_TEMP/browsers"
+          cargo test --locked -p hp-automation --all-features --test real -- --ignored --test-threads 1 --nocapture
+      - name: Go through every kind of server
+        if: ${{ !cancelled() }}
+        run: |
+          case "$RUNNER_OS" in Windows) here=windows-x64;; *) here=macos-arm64;; esac
+          for id in xray tor; do
+            file=$(jq -c --arg id $id --arg here $here '.components[] | select(.id == $id) | .platforms[$here]' index/tools-index.json)
+            read -r url sum program root < <(jq -r '[.url, .sha256, .executable, .archive_root] | join(" ")' <<< "$file" | tr -d '\r')
+            curl -sSfL --retry 3 -o "$id.archive" "$url"
+            echo "$sum *$id.archive" | shasum -a 256 -c
+            mkdir -p "tools/$id"
+            case "$url" in *.zip) unzip -q "$id.archive" -d "tools/$id";; *) tar xzf "$id.archive" -C "tools/$id";; esac
+            declare "$id=$PWD/tools/$id/${root:+$root/}$program"
+          done
+          if [ "$RUNNER_OS" = Windows ]; then xray=$(cygpath -w "$xray"); tor=$(cygpath -w "$tor"); fi
+          export HIDDENPOOL_XRAY="$xray" HIDDENPOOL_TOR="$tor"
+          cargo test --locked -p hp-net --all-features --test real_programs -- --ignored --test-threads 1 --nocapture

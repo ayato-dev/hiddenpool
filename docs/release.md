@@ -29,12 +29,12 @@ updates is off, and a release is built without the list of versions. This reposi
    like `## 0.2.0 - 2027-01-15`.
 2. Update the list of browsers in `index/engine-index.json` if there are new ones: it comes with the program.
 3. Check with real browsers: on GitHub, "Actions", "browsers", "Run workflow". The program installs them itself
-   there and checks them on both systems without windows. The beginning of
+   there and checks them on both systems without windows, and Xray and Tor too. The beginning of
    [real_browsers.rs](../crates/hp-core/tests/real_browsers.rs) tells how to do it on your computer.
 4. Push everything to `main` and start the build: on GitHub, "Actions", "release", "Run workflow". It takes the
-   version from `Cargo.toml`, runs the tests, builds and packs the program for Windows and the Mac, scans it with
-   Microsoft Defender and fresh definitions, then installs, starts and removes it on clean machines. If there is a
-   draft of this version already, delete it first.
+   version from `Cargo.toml`, runs the tests, builds and packs the program for Windows and the Mac, scans the files
+   for Windows with Microsoft Defender and fresh definitions, then installs, starts and removes the program on clean
+   machines. If there is a draft of this version already, delete it first.
 5. With approval turned on, approve the `publish` step. A draft of the release appears, with one signed list of
    versions for both systems.
 6. Download the installer and the `.dmg` from the draft, install them and have a look. Then publish the draft:

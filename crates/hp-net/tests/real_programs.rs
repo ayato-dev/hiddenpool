@@ -1,5 +1,7 @@
 //! Every kind of server with the real Xray at both ends, and the real Tor. `HIDDENPOOL_XRAY`
-//! and `HIDDENPOOL_TOR` are the ways to the programs. Only Tor leaves this computer.
+//! and `HIDDENPOOL_TOR` are the ways to the programs, and the tests are started by
+//! `cargo test -p hp-net --all-features --test real_programs -- --ignored`. Only Tor leaves this
+//! computer.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,

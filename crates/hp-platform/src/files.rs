@@ -49,12 +49,21 @@ pub fn is_safe_name(name: &str) -> bool {
 
 /// Replaces the file at once or leaves it as it was.
 pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    put(path, content, File::sync_all)
+}
+
+/// The same without waiting for the disk, for a file that means nothing after a power failure.
+pub fn replace_unflushed(path: &Path, content: &[u8]) -> io::Result<()> {
+    put(path, content, |_| Ok(()))
+}
+
+fn put(path: &Path, content: &[u8], flush: fn(&File) -> io::Result<()>) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".hp-new");
     let new = path.with_file_name(name);
-    let mut file = fs::File::create(&new)?;
+    let mut file = File::create(&new)?;
     file.write_all(content)?;
-    file.sync_all()?;
+    flush(&file)?;
     drop(file);
     fs::rename(&new, path)
 }
@@ -114,6 +123,20 @@ pub fn patiently<T, E>(mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_replaced_and_nothing_is_left_beside_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("state.json");
+        for (content, put) in [
+            ("one", replace as fn(&Path, &[u8]) -> _),
+            ("two", replace_unflushed),
+        ] {
+            put(&file, content.as_bytes()).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), content);
+            assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        }
+    }
 
     #[test]
     fn whatever_is_held_for_a_moment_is_tried_again() {

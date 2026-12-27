@@ -6,19 +6,44 @@ use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSPropertyListFormat, NSPropertyListMutabilityOptions,
-    NSPropertyListSerialization, NSString, ns_string,
+    NSArray, NSData, NSDictionary, NSInteger, NSPropertyListFormat,
+    NSPropertyListMutabilityOptions, NSPropertyListSerialization, NSString, NSURL, ns_string,
 };
 
 use crate::PlatformError;
 
+/// `SMAppServiceStatusRequiresApproval`.
+const REFUSED: NSInteger = 2;
+
+#[link(name = "ServiceManagement", kind = "framework")]
+unsafe extern "C" {}
+
 pub fn is_on(name: &str, command: &[String]) -> Result<bool, PlatformError> {
-    Ok(read_in(&folder()?, name)?.is_some_and(|stored| stored == command))
+    let folder = folder()?;
+    let is_there = read_in(&folder, name)?.is_some_and(|stored| stored == command);
+    Ok(is_there && !is_refused(&file(&folder, name)))
 }
 
+/// What the person has switched off among the login items of the system only they can switch on
+/// again: they are taken there.
 pub fn turn_on(name: &str, command: &[String]) -> Result<(), PlatformError> {
-    write_in(&folder()?, name, Some(command))
+    let folder = folder()?;
+    write_in(&folder, name, Some(command))?;
+    if is_refused(&file(&folder, name)) {
+        // SAFETY: the method takes nothing and answers with nothing.
+        let () = unsafe { msg_send![class!(SMAppService), openSystemSettingsLoginItems] };
+    }
+    Ok(())
+}
+
+/// Whether the system does not start what is in the file because the person has said so.
+fn is_refused(file: &Path) -> bool {
+    let place = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));
+    // SAFETY: the method takes the place of a list of properties and answers with a number.
+    let status: NSInteger = unsafe { msg_send![class!(SMAppService), statusForLegacyURL: &*place] };
+    status == REFUSED
 }
 
 pub fn turn_off(name: &str) -> Result<(), PlatformError> {

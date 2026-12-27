@@ -18,6 +18,7 @@ use hp_core::AfterQuit;
 
 pub use self::place::tidy;
 use crate::args::Args;
+use crate::paths::{data_arguments, folder_for_others};
 #[cfg(target_os = "macos")]
 use crate::uninstall;
 
@@ -29,8 +30,8 @@ pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
         AfterQuit::Install(installer) => {
             // Without questions, and it starts the program when it is done.
             let mut silently: Vec<OsString> = vec!["/S".into(), "/R".into()];
-            if let Some(folder) = &args.data_dir {
-                silently.extend(["/DATA".into(), std::path::absolute(folder)?.into()]);
+            if let Some(folder) = folder_for_others(args)? {
+                silently.extend(["/DATA".into(), folder.into()]);
             }
             let begun = hp_platform::desktop::launch(&installer, &silently);
             if begun.is_err() {
@@ -57,9 +58,6 @@ pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
 }
 
 fn start(exe: &Path, args: &Args) -> anyhow::Result<()> {
-    let mut arguments: Vec<OsString> = Vec::new();
-    if let Some(folder) = &args.data_dir {
-        arguments.extend(["--data-dir".into(), folder.clone().into_os_string()]);
-    }
+    let arguments = data_arguments(args)?;
     hp_platform::desktop::launch(exe, &arguments).context("the program does not start again")
 }

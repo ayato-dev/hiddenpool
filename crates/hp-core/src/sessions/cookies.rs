@@ -11,8 +11,10 @@ use hp_domain::command::cookies::{
     CookieImportOutput, CookieList,
 };
 use hp_domain::cookie::{Cookie, ReadCookies, parse_cookies, write_cookies};
+use hp_domain::extension::Family;
 use hp_domain::profile::ProfileKind;
 use hp_domain::session::{LaunchProblem, SessionState};
+use hp_engines::bring_tabs_back;
 use tokio::fs::File;
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::oneshot;
@@ -161,13 +163,8 @@ impl SessionsService {
         }
         // Held first: what is true of the card now has to be true when the browser starts.
         let held = self.hold_all(&[id], &SessionState::Starting)?;
-        let card = self.inner.parts.store.profiles().get(id).await?;
-        if card.deleted_at.is_some() {
-            return Err(hp_store::StoreError::ProfileInTrash(id).into());
-        }
-        if card.is_locked() {
-            return Err(hp_store::StoreError::Locked(id).into());
-        }
+        self.make_sure_not_ending()?;
+        let card = self.usable(id).await?;
         if card.kind == ProfileKind::Disposable {
             return Err(invalid("cookies_disposable"));
         }
@@ -195,9 +192,6 @@ impl SessionsService {
             purpose: Purpose::Cookies,
             ..Wishes::default()
         };
-        if let Some(entry) = self.entries().get_mut(&id) {
-            entry.wishes = wishes.clone();
-        }
         self.tell();
         let (told, hears) = oneshot::channel();
         self.see_to_the_end(id, move |this| async move {
@@ -205,10 +199,6 @@ impl SessionsService {
             let ended = done.as_ref().map(|_| ()).map_err(Clone::clone);
             // Whoever has asked may not wait any more.
             let _ = told.send(done);
-            // A person who has changed their mind has not met a problem.
-            if wishes.close.is_cancelled() {
-                return Ok(());
-            }
             ended
         });
         let done = hears.await.unwrap_or(Err(LaunchProblem::Internal));
@@ -227,11 +217,7 @@ impl SessionsService {
         work: CookieWork,
     ) -> Result<CookiesDone, LaunchProblem> {
         let parts = &self.inner.parts;
-        let unsealing = |done, whole| SessionState::Unsealing { done, whole };
-        let close = wishes.close.clone();
-        let hears = self.hears(id, unsealing, move || !close.is_cancelled());
-        let ready = parts.make_ready(id, wishes, hears).await?;
-        self.set(id, SessionState::Starting);
+        let (ready, entrance) = wishes.unless_closed(self.get_ready(id, wishes)).await?;
         parts.seals.touched(id);
         let work = async move |driver: Driver| {
             let done = work.run(&driver).await;
@@ -239,8 +225,14 @@ impl SessionsService {
             let _ = driver.close().await;
             done
         };
-        self.unseen(ready, parts.folders.path(id), &wishes.close, work)
-            .await
+        let (folder, family) = (parts.folders.path(id), Family::of(&ready.card.engine));
+        let done = self.unseen(ready, entrance, folder.clone(), &wishes.close, work);
+        let done = done.await;
+        let back = tokio::task::spawn_blocking(move || bring_tabs_back(&folder, family));
+        if let Err(error) = back.await.map_err(std::io::Error::from).flatten() {
+            tracing::warn!(profile = %id, %error, "the tabs come back only with the next start");
+        }
+        done
     }
 
     pub async fn cookie_list(

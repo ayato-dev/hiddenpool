@@ -14,7 +14,7 @@ use hp_domain::route::{DatagramCheck, Exit, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
-use hp_engines::{Hands, Launch, Network, PackagesError};
+use hp_engines::{Hands, Launch, Network, PackagesError, bring_tabs_back, keep_tabs};
 use hp_extensions::{Installed, foreign_with_proxy, has_files, install};
 use hp_platform::held::is_held;
 use hp_platform::memory;
@@ -31,7 +31,7 @@ use crate::seal::Hears;
 /// A profile nothing stands in the way of.
 pub struct Ready {
     /// The entrance it is going to have.
-    pub listener_id: Uuid,
+    listener_id: Uuid,
     /// Whether it goes through Tor, where other sites are.
     onion: bool,
     pub card: ProfileCard,
@@ -386,6 +386,18 @@ impl Parts {
         Ok(())
     }
 
+    /// The port of the profile into its network. The program behind it may take long to start.
+    pub(super) async fn entrance(&self, ready: &Ready) -> Result<Entrance, LaunchProblem> {
+        let Ready {
+            card, surroundings, ..
+        } = ready;
+        let (datagrams, exit) = (surroundings.datagrams, surroundings.exit);
+        let network = &self.network;
+        network
+            .open(card.route_id, ready.listener_id, datagrams, exit)
+            .await
+    }
+
     /// A profile that leaves nothing behind begins with an empty folder: in memory, where the
     /// system has such folders.
     async fn begin_anew(&self, id: ProfileId, folder: &Path) -> Result<(), LaunchProblem> {
@@ -430,6 +442,10 @@ impl Parts {
         let prepared = tokio::task::spawn_blocking(move || {
             let card = &ready.card;
             let family = Family::of(&card.engine);
+            bring_tabs_back(&folder, family)?;
+            if hands == Hands::Ours {
+                keep_tabs(&folder, family)?;
+            }
             let extensions = install(&folder, family, &ready.extensions)?;
             let nothing = LaunchOptions::default();
             let launch = Launch {

@@ -1,6 +1,8 @@
 //! The windows of other programs. Without a permission of the person one may only look where
 //! they are, hide a whole program and ask it to quit; and that is enough.
 
+use std::collections::HashSet;
+
 use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
@@ -18,35 +20,33 @@ const SMALLEST: (f64, f64) = (200., 100.);
 
 type Window = CFDictionary<CFString, CFType>;
 
-/// Whether any of these processes has a window. It may lie in the Dock or on another desktop.
+/// The processes with a window for people. It may lie in the Dock or on another desktop.
 #[must_use]
-pub fn has_window(pids: &[u32]) -> bool {
-    let pids = ids(pids);
+pub fn owners_of_windows() -> HashSet<u32> {
     let options = CGWindowListOption::OptionAll;
     let Some(windows) = CGWindowListCopyWindowInfo(options, 0) else {
         // Nobody is signed in at the screen.
-        return false;
+        return HashSet::new();
     };
     // SAFETY: the answer is documented as a list of dictionaries with these keys.
     let windows: CFRetained<CFArray<Window>> = unsafe { CFRetained::cast_unchecked(windows) };
-    windows.iter().any(|window| {
-        let number = |key: &CFString| window.get(key)?.downcast_ref::<CFNumber>()?.as_i64();
-        // SAFETY: all of them are constants of the system.
-        let (layer, owner, place) = unsafe { (kCGWindowLayer, kCGWindowOwnerPID, kCGWindowBounds) };
-        let is_for_people = || {
-            let place = window.get(place)?.downcast::<CFDictionary>().ok()?;
-            // SAFETY: the place of a window is documented as words with numbers.
-            let place: CFRetained<CFDictionary<CFString, CFNumber>> =
-                unsafe { CFRetained::cast_unchecked(place) };
-            let side = |name| place.get(&CFString::from_static_str(name))?.as_f64();
-            Some(side("Width")? >= SMALLEST.0 && side("Height")? >= SMALLEST.1)
-        };
-        number(layer) == Some(ORDINARY)
-            && is_for_people() == Some(true)
-            && number(owner)
-                .and_then(|pid| libc::pid_t::try_from(pid).ok())
-                .is_some_and(|pid| pids.contains(&pid))
-    })
+    windows.iter().filter_map(|window| owner(&window)).collect()
+}
+
+/// `None`: the window is not for people.
+fn owner(window: &Window) -> Option<u32> {
+    let number = |key: &CFString| window.get(key)?.downcast_ref::<CFNumber>()?.as_i64();
+    // SAFETY: all of them are constants of the system.
+    let (layer, owner, place) = unsafe { (kCGWindowLayer, kCGWindowOwnerPID, kCGWindowBounds) };
+    let place = window.get(place)?.downcast::<CFDictionary>().ok()?;
+    // SAFETY: the place of a window is documented as words with numbers.
+    let place: CFRetained<CFDictionary<CFString, CFNumber>> =
+        unsafe { CFRetained::cast_unchecked(place) };
+    let side = |name| place.get(&CFString::from_static_str(name))?.as_f64();
+    let is_for_people = number(layer) == Some(ORDINARY)
+        && side("Width")? >= SMALLEST.0
+        && side("Height")? >= SMALLEST.1;
+    u32::try_from(number(owner)?).ok().filter(|_| is_for_people)
 }
 
 /// Those of the processes that the person sees as programs. The helpers of a browser are not.
@@ -71,7 +71,9 @@ pub fn close_windows(pids: &[u32]) {
     // write its data down.
     let pids = ids(pids);
     let is_helper = |pid| parent(pid).is_some_and(|parent| pids.contains(&parent));
-    for pid in pids.iter().copied().filter(|pid| !is_helper(*pid)) {
+    // Told apart before the first is asked: with it they lose their parent.
+    let programs: Vec<_> = pids.iter().filter(|pid| !is_helper(**pid)).collect();
+    for &pid in programs {
         if let Err(error) = signal(pid, libc::SIGTERM) {
             tracing::debug!(%error, "a program cannot be asked to quit");
         }

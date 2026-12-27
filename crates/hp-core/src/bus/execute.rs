@@ -526,6 +526,7 @@ impl Core {
                 self.change_routes(acked(deleted)).await
             }
             Command::VaultReset(_) => self.change_routes(acked(routes.forget_passwords())).await,
+            Command::VaultOpen(_) => self.change_routes(routes.ask_for_the_key()).await,
             Command::EngineList(_) => answer(engines.list()).await,
             Command::EngineInstall(EngineInstall { engine, version }) => {
                 let begun = engines.packages.install(&engine, &version);

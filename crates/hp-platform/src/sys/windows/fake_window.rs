@@ -1,15 +1,17 @@
-//! A window for the made-up browser of the tests. It counts as visible, but it stands far
-//! outside of every monitor and never takes the keyboard.
+//! What the tests do with windows. The one of the made-up browser counts as visible, but it stands
+//! far outside of every monitor and never takes the keyboard.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostQuitMessage,
-    RegisterClassW, WM_CLOSE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassW, WM_CLOSE, WM_ENDSESSION, WNDCLASSW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 use ::windows::core::w;
 
+use super::browsers::all_windows;
 use super::os_error;
 use crate::PlatformError;
 
@@ -64,4 +66,12 @@ pub fn show_until_closed(stubborn: bool) -> Result<(), PlatformError> {
         unsafe { DispatchMessageW(&raw const message) };
     }
     Ok(())
+}
+
+/// Tells a program what Windows tells it when it shuts down.
+pub fn end_session(pid: u32) {
+    for (_, window) in all_windows().into_iter().filter(|(owner, _)| *owner == pid) {
+        // SAFETY: a window that has gone meanwhile only makes the call fail.
+        let _ = unsafe { PostMessageW(Some(window), WM_ENDSESSION, WPARAM(1), LPARAM(0)) };
+    }
 }

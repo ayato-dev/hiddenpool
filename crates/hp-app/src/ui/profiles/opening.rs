@@ -299,6 +299,7 @@ mod tests {
             LaunchProblem::NoMemory,
             LaunchProblem::NoNetwork,
             LaunchProblem::PasswordLost,
+            LaunchProblem::KeyRefused,
             LaunchProblem::ExitUnknown,
             LaunchProblem::ExitChanging,
             LaunchProblem::NoGeoBase,

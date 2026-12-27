@@ -4,7 +4,6 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use hp_domain::backup::{Copy, CopyKind};
-use hp_domain::event::CoreEvent;
 
 use super::{Core, Inner};
 
@@ -33,9 +32,7 @@ pub(super) async fn keep_trash_tidy(core: Weak<Inner>) {
         match profiles.purge_older_than(days).await {
             Ok(purged) if purged.count > 0 => {
                 tracing::info!(count = purged.count, "expired profiles left the bin");
-                core.publish(CoreEvent::ProfilesChanged {
-                    revision: profiles.bump(),
-                });
+                core.publish_profiles();
             }
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "cannot empty the bin"),

@@ -188,6 +188,28 @@ async fn ending_the_job_ends_what_the_program_has_started() {
 }
 
 #[tokio::test]
+async fn those_a_program_has_left_behind_are_still_its_family() {
+    let line = if cfg!(windows) {
+        "start /b cmd /c ping -n 60 127.0.0.1"
+    } else {
+        "sleep 60 &"
+    };
+    let child = spawn(shell(line), true).await.unwrap();
+    let root = child.process.identity().clone();
+    child.process.exited().await.unwrap();
+    let family = family_with_long(&root).await;
+    assert!(!family.is_empty());
+    for one in &family {
+        assert_ne!(one.identity().pid, root.pid);
+        one.terminate().unwrap();
+        gone(one.identity()).await;
+        // It has ended already, and that is fine.
+        one.terminate().unwrap();
+    }
+    assert_eq!(tree(&root).len(), 0);
+}
+
+#[tokio::test]
 async fn a_program_outlives_us_only_when_it_should() {
     for outlives in [false, true] {
         let child = spawn(long(30), outlives).await.unwrap();

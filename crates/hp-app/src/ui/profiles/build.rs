@@ -75,7 +75,7 @@ impl Build {
             this.shown = Some(built.into());
             cx.notify();
         };
-        exchange::tell(self.edits.make(request, show, cx), cx);
+        exchange::tell(self.edits.make(self, request, show, cx), cx);
     }
 
     fn save(cx: &mut Context<Self>) -> Save {

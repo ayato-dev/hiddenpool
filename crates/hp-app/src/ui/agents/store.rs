@@ -93,7 +93,7 @@ impl AgentsStore {
                 forget: None,
             })
         };
-        exchange::tell(self.edits.make(request, Self::learn, cx), cx);
+        exchange::tell(self.edits.make(self, request, Self::learn, cx), cx);
     }
 
     /// Reads everything again.

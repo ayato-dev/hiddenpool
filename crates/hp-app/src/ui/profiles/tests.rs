@@ -506,10 +506,23 @@ fn an_open_profile_is_asked_about_another_proxy_only(cx: &mut TestAppContext) {
     page.write("socks5://198.51.100.1:1080");
     page.press("enter");
     let own = page.lists().profiles[0].route_id;
-    for (route, is_another) in [(own, false), (RouteId::DIRECT, true)] {
-        page.hear(vec![session(id, SessionState::Running { since: 0 })]);
+    let goes = |route_id| Session {
+        route_id: Some(route_id),
+        ..session(id, SessionState::Running { since: 0 })
+    };
+    // Until it closes it goes the way it has opened with, whatever it has got since.
+    for (route, is_another) in [
+        (own, false),
+        (RouteId::DIRECT, true),
+        (RouteId::DIRECT, true),
+        (own, false),
+    ] {
+        page.hear(vec![goes(own)]);
+        assert_eq!(page.lists().way_of(id), Some(own));
         give(&mut page, route);
         assert_eq!(page.has_dialog(), is_another);
+        page.press("escape");
+        assert_eq!(page.lists().profiles[0].route_id, route);
     }
 }
 
@@ -649,7 +662,32 @@ fn what_is_being_typed_outlives_the_window_and_the_program(cx: &mut TestAppConte
     page.reopen();
     assert_eq!(page.names(), ["Store"]);
     rename(&mut page, "Market");
-    assert_eq!(page.quit()[0].name.as_str(), "Market");
+    assert_eq!(page.quit().profiles[0].name.as_str(), "Market");
+}
+
+fn typing_a_name(cx: &mut TestAppContext) -> Page {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("f2");
+    page.write("Market");
+    page
+}
+
+/// The person types while a new version waits for its turn.
+#[gpui_kit::test]
+fn what_is_being_typed_outlives_an_end_nobody_in_the_window_has_asked_for(cx: &mut TestAppContext) {
+    let page = typing_a_name(cx);
+    assert_eq!(page.end_by_the_core().profiles[0].name.as_str(), "Market");
+}
+
+#[gpui_kit::test]
+fn the_program_saves_everything_before_the_system_ends_it(cx: &mut TestAppContext) {
+    let page = typing_a_name(cx);
+    assert_eq!(
+        page.end_with_the_system().profiles[0].name.as_str(),
+        "Market"
+    );
 }
 
 #[gpui_kit::test]

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use ::windows::Win32::Foundation::HANDLE;
 use ::windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use ::windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+use ::windows::Win32::System::Shutdown::ShutdownBlockReasonCreate;
 use ::windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use ::windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -17,6 +18,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 };
 use ::windows::core::{PCWSTR, w};
 
+use super::browsers::windows_of;
 use super::registry::{self, Hive};
 use super::{os_error, wide, wide_os};
 use crate::PlatformError;
@@ -145,6 +147,21 @@ pub(super) fn quoted(argument: &OsStr) -> String {
     line
 }
 
+/// Tells Windows why it has to wait for this program before it shuts down. After some seconds it
+/// shows that to the person, as long as a window of the program is visible. Call on the thread of
+/// the windows.
+pub fn explain_shutdown(reason: &str) {
+    let reason = wide(reason);
+    for window in windows_of(&[std::process::id()]) {
+        // SAFETY: the text is NUL-terminated and outlives the call, which fails for a window that
+        // has gone or belongs to another thread.
+        let told = unsafe { ShutdownBlockReasonCreate(window, PCWSTR(reason.as_ptr())) };
+        if let Err(error) = told {
+            tracing::debug!(%error, "Windows is not told why it has to wait");
+        }
+    }
+}
+
 /// Lets another process of this person bring its window to the front once. Windows gives that
 /// right only to the program the person has just started, which a second launch passes on.
 pub fn hand_over_foreground() {
@@ -165,6 +182,39 @@ mod tests {
             "{language}"
         );
         assert!(windows_build().unwrap().parse::<u32>().is_ok());
+    }
+
+    #[test]
+    fn windows_is_told_why_it_has_to_wait() {
+        use ::windows::Win32::System::Shutdown::ShutdownBlockReasonQuery;
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            WS_VISIBLE,
+        };
+        use ::windows::core::PWSTR;
+
+        let style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let (class, place) = (w!("STATIC"), -32_000);
+        // SAFETY: the class is one of the system; the other pointers are absent.
+        let window = unsafe {
+            let shown = WS_POPUP | WS_VISIBLE;
+            CreateWindowExW(
+                style, class, None, shown, place, place, 10, 10, None, None, None, None,
+            )
+        };
+        let window = window.unwrap();
+        explain_shutdown("Закрываем");
+        let mut told = [0; 64];
+        let mut length = 64;
+        // SAFETY: the buffer is writable, its length goes along, and the window is of this thread.
+        unsafe {
+            let place = Some(PWSTR(told.as_mut_ptr()));
+            ShutdownBlockReasonQuery(window, place, &raw mut length).unwrap();
+            DestroyWindow(window).unwrap();
+        }
+        let told = told.iter().copied().take_while(|unit| *unit != 0);
+        let told: Vec<u16> = told.collect();
+        assert_eq!(String::from_utf16_lossy(&told), "Закрываем");
     }
 
     #[test]

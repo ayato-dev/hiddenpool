@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use hp_domain::route::Proxy;
 use hp_domain::{ProfileId, RouteId};
-use hp_platform::files::replace;
+use hp_platform::files::replace_unflushed;
 use hp_platform::process::{Identity, Process};
 use hp_platform::sync::lock;
 use serde::{Deserialize, Serialize};
@@ -167,5 +167,6 @@ fn write(path: &Path, state: &RunState) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    replace(path, &serde_json::to_vec(state)?)
+    // Nothing it tells of outlives a power failure.
+    replace_unflushed(path, &serde_json::to_vec(state)?)
 }

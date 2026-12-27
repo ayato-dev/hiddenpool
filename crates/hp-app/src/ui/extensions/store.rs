@@ -126,7 +126,7 @@ impl ExtensionsStore {
                 extension_ids: Some(inside),
             })
         };
-        exchange::tell(self.edits.make(request, Self::learn_set, cx), cx);
+        exchange::tell(self.edits.make(self, request, Self::learn_set, cx), cx);
     }
 
     fn know(&mut self, library: ExtensionListOutput, cx: &mut Context<Self>) {

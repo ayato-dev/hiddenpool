@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use hp_crypto::{Key, Sealed};
 use hp_domain::Secret;
+use hp_domain::command::routes::KeyState;
 use hp_platform::keychain::Keychain;
 use rusqlite::{Connection, OptionalExtension as _};
 use tokio::sync::Mutex;
@@ -126,7 +127,14 @@ pub struct Vault {
     keychain: Arc<dyn Keychain>,
     /// Keeps the keys of two data folders apart.
     instance: String,
-    key: Arc<Mutex<Option<Arc<VaultKey>>>>,
+    kept: Arc<Mutex<Kept>>,
+}
+
+/// What the system has answered.
+#[derive(Debug, Default)]
+struct Kept {
+    key: Option<Arc<VaultKey>>,
+    is_refused: bool,
 }
 
 fn entry(instance: &str, version: i64) -> String {
@@ -145,7 +153,7 @@ impl Vault {
             store,
             keychain,
             instance: instance.to_owned(),
-            key: Arc::default(),
+            kept: Arc::default(),
         }
     }
 
@@ -155,34 +163,43 @@ impl Vault {
 
     /// The key; a new one when there has never been a secret.
     pub async fn key(&self) -> Result<Arc<VaultKey>, StoreError> {
-        let mut kept = self.key.lock().await;
-        if let Some(key) = &*kept {
+        let mut kept = self.kept.lock().await;
+        if let Some(key) = &kept.key {
             return Ok(Arc::clone(key));
         }
         let key = match self.check_value().await? {
-            Some((version, check)) => self.find(version, &check).await?,
-            None => self.make().await?,
+            Some((version, check)) => self.find(version, &check).await,
+            None => self.make().await,
         };
-        let key = Arc::new(key);
-        *kept = Some(Arc::clone(&key));
+        kept.is_refused = matches!(key, Err(StoreError::Keychain(_)));
+        let key = Arc::new(key?);
+        kept.key = Some(Arc::clone(&key));
         Ok(key)
     }
 
-    /// Whether the secrets that are there can be read. `true` when there are none.
-    pub async fn is_readable(&self) -> Result<bool, StoreError> {
-        if self.key.lock().await.is_none() && self.check_value().await?.is_none() {
-            return Ok(true);
+    /// Whether the secrets that are there can be read. Whoever has refused the key is not asked for
+    /// it again only because somebody wants to know.
+    pub async fn state(&self) -> Result<KeyState, StoreError> {
+        {
+            let kept = self.kept.lock().await;
+            if kept.key.is_some() || self.check_value().await?.is_none() {
+                return Ok(KeyState::Known);
+            }
+            if kept.is_refused {
+                return Ok(KeyState::Refused);
+            }
         }
         match self.key().await {
-            Ok(_) => Ok(true),
-            Err(StoreError::VaultKeyMissing | StoreError::Keychain(_)) => Ok(false),
+            Ok(_) => Ok(KeyState::Known),
+            Err(StoreError::VaultKeyMissing) => Ok(KeyState::Lost),
+            Err(StoreError::Keychain(_)) => Ok(KeyState::Refused),
             Err(error) => Err(error),
         }
     }
 
     /// Forgets every secret, for when the key is gone. What had one asks for it again.
     pub async fn reset(&self) -> Result<(), StoreError> {
-        let mut kept = self.key.lock().await;
+        let mut kept = self.kept.lock().await;
         let version = self.check_value().await?.map(|(version, _)| version);
         self.store
             .write(|conn| {
@@ -190,7 +207,7 @@ impl Vault {
                 Ok(())
             })
             .await?;
-        *kept = None;
+        *kept = Kept::default();
         if let Some(version) = version {
             let (keychain, entry) = (Arc::clone(&self.keychain), self.entry(version));
             blocking(move || Ok(keychain.remove(&entry)?)).await?;

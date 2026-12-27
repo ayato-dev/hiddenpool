@@ -435,7 +435,7 @@ fn count(count: usize) -> f32 {
 
 /// The way a profile goes online: its picture, its name and whether it is another one than the
 /// person has chosen. Until it closes, an open profile may go another way than its own.
-fn way_of(card: &ProfileCard, lists: &Lists, cx: &App) -> (AnyElement, SharedString, bool) {
+pub fn way_of(card: &ProfileCard, lists: &Lists, cx: &App) -> (AnyElement, SharedString, bool) {
     let route = lists.way_of(card.id).unwrap_or(card.route_id);
     let is_other = route != card.route_id;
     let icon = |icon| Glyph::new(icon, metrics::ICON_SMALL).into_any_element();

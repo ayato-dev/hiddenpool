@@ -14,6 +14,15 @@ pub enum AppMode {
     CustomDir,
 }
 
+impl AppMode {
+    /// The folder with the `data`, if another start of the program has to be told of it: by itself
+    /// it would look for them elsewhere.
+    #[must_use]
+    pub fn chosen_folder(self, data: &Path) -> Option<&Path> {
+        (self == Self::CustomDir).then_some(data)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataRoots {
     pub data: PathBuf,

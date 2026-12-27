@@ -9,6 +9,7 @@ mod launch;
 mod made_again;
 mod packages;
 mod page;
+mod tabs;
 mod way_out;
 
 pub use cookie_key::{bind_cookie_key, cookie_key};
@@ -19,4 +20,5 @@ pub use launch::{Hands, Launch, Network, refusal};
 pub use made_again::is_made_again;
 pub use packages::{ENGINES, Packages, PackagesError};
 pub use page::{Loaded, Page, load};
+pub use tabs::{bring_tabs_back, keep_tabs};
 pub use way_out::{Line, NoLine, Opening, WayOut};

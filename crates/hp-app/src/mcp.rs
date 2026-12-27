@@ -14,7 +14,7 @@ use hp_platform::pipe::PipeClient;
 use crate::args::Args;
 use crate::locale::Locale;
 use crate::output::err;
-use crate::paths::{control_pipe_name, mcp_pipe_name, resolve_existing_root};
+use crate::paths::{control_pipe_name, data_arguments, mcp_pipe_name, resolve_existing_root};
 
 /// Arguments are seen by every program of the computer, the environment is not.
 pub const KEY_ENV: &str = "HIDDENPOOL_MCP_KEY";
@@ -95,9 +95,7 @@ async fn carry(args: &Args) -> anyhow::Result<Result<(), Failure>> {
 fn start_the_program(args: &Args) -> anyhow::Result<()> {
     let program = std::env::current_exe()?.with_file_name(crate::PROGRAM);
     let mut arguments = vec!["--background".into()];
-    if let Some(folder) = &args.data_dir {
-        arguments.extend(["--data-dir".into(), folder.clone().into_os_string()]);
-    }
+    arguments.extend(data_arguments(args)?);
     hp_platform::desktop::launch(&program, &arguments)?;
     Ok(())
 }

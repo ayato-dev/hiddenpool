@@ -41,6 +41,8 @@ pub enum LaunchProblem {
     NoProgram { reason: InstallProblem },
     /// The password of the proxy is gone or cannot be read.
     PasswordLost,
+    /// The system does not give the key to the password of the proxy.
+    KeyRefused,
     /// The proxy does not let through, so sites cannot be reached.
     Proxy {
         /// The place of the proxy in its chain, from zero.
@@ -112,6 +114,7 @@ impl LaunchProblem {
             Self::NoNetwork => "no_network",
             Self::NoProgram { .. } => "no_program",
             Self::PasswordLost => "password_lost",
+            Self::KeyRefused => "key_refused",
             Self::Proxy { .. } => "proxy",
             Self::ExitUnknown => "exit_unknown",
             Self::ExitChanging => "exit_changing",

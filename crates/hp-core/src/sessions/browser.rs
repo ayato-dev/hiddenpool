@@ -10,13 +10,18 @@ use hp_platform::process::{self, Child, Identity, Job, Process};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::sync::oneshot;
 
+use super::windows::Windows;
+
 /// How often something without a signal is looked at.
 pub const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// The helpers of a browser end a little later than the browser.
 const HELPERS_LEAVE_IN: Duration = Duration::from_secs(10);
 /// The last lines before a refusal, for the log.
 const TAIL: usize = 20;
-/// On a Mac a browser goes on without windows. A person may be about to open another one.
+/// On a Mac a browser goes on without windows. How often somebody looks whether it still has one,
+/// and how long the person may take to open another.
+#[cfg(target_os = "macos")]
+const GLANCES_EVERY: Duration = Duration::from_secs(1);
 #[cfg(target_os = "macos")]
 const STAYS_WITHOUT_WINDOWS: Duration = Duration::from_secs(2);
 /// A page may print a line of any length.
@@ -26,27 +31,30 @@ pub struct Browser {
     main: Process,
     /// `None` for one that was found again after a crash of HiddenPool.
     job: Option<Job>,
+    windows: Windows,
     /// Tests keep theirs away from the person at the computer.
     is_unseen: bool,
 }
 
 impl Browser {
     /// The browser and the first reason to refuse it prints.
-    pub fn started(child: Child) -> (Self, oneshot::Receiver<String>) {
+    pub fn started(child: Child, windows: Windows) -> (Self, oneshot::Receiver<String>) {
         let (tell, told) = oneshot::channel();
         tokio::spawn(listen(child.output, tell));
         let browser = Self {
             main: child.process,
             job: Some(child.job),
+            windows,
             is_unseen: false,
         };
         (browser, told)
     }
 
-    pub fn found(main: Process) -> Self {
+    pub fn found(main: Process, windows: Windows) -> Self {
         Self {
             main,
             job: None,
+            windows,
             is_unseen: false,
         }
     }
@@ -70,8 +78,12 @@ impl Browser {
         }
     }
 
-    pub fn has_window(&self) -> bool {
-        self.is_unseen || process::has_window(&self.processes())
+    pub async fn has_window(&self) -> bool {
+        self.had_window(LOOK_EVERY).await
+    }
+
+    async fn had_window(&self, within: Duration) -> bool {
+        self.is_unseen || self.windows.are_of(&self.processes(), within).await
     }
 
     /// Waits until the person has closed the last window. Where a browser ends by itself then,
@@ -79,12 +91,13 @@ impl Browser {
     pub async fn abandoned(&self) {
         #[cfg(target_os = "macos")]
         loop {
-            tokio::time::sleep(LOOK_EVERY).await;
-            if self.has_window() {
+            tokio::time::sleep(GLANCES_EVERY).await;
+            // One look of the system is enough for all browsers.
+            if self.had_window(GLANCES_EVERY).await {
                 continue;
             }
             tokio::time::sleep(STAYS_WITHOUT_WINDOWS).await;
-            if !self.has_window() {
+            if !self.has_window().await {
                 return;
             }
         }
@@ -114,10 +127,11 @@ impl Browser {
         let ended = if let Some(job) = &self.job {
             job.terminate()
         } else {
-            let mut tree = process::tree(self.identity());
-            // Children first: a parent would start them again.
-            tree.reverse();
-            tree.iter().try_for_each(Process::terminate)
+            // Children first: a parent would start them again. One that stays must not save the
+            // others.
+            let tree = process::tree(self.identity());
+            let ended = tree.iter().rev().map(Process::terminate);
+            ended.fold(Ok(()), Result::and)
         };
         if let Err(e) = ended {
             tracing::warn!(error = %e, "cannot end a browser");
@@ -126,11 +140,8 @@ impl Browser {
 
     /// Call after the main process has ended: nobody may write to the profile afterwards.
     pub async fn everybody_left(&self) {
-        let Some(job) = &self.job else {
-            return;
-        };
         let empty = async {
-            while !job.processes().is_empty() {
+            while !self.processes().is_empty() {
                 tokio::time::sleep(LOOK_EVERY).await;
             }
         };

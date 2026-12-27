@@ -5,7 +5,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 
 use gpui_kit::{App, Context, EventEmitter, Task};
-use hp_domain::command::routes::{RouteList, RouteListOutput, RouteUpdate};
+use hp_domain::command::routes::{KeyState, RouteList, RouteListOutput, RouteUpdate};
 use hp_domain::command::subscriptions::{SubscriptionList, SubscriptionListOutput};
 use hp_domain::engine::{EngineState, EngineVersion};
 use hp_domain::error::CommandError;
@@ -55,7 +55,7 @@ pub struct ProxiesStore {
     programs: Vec<EngineVersion>,
     subscriptions: Vec<SubscriptionCard>,
     refreshing: HashSet<SubscriptionId>,
-    passwords_readable: bool,
+    key: KeyState,
     reads: Reads,
     edits: Edits,
     /// What has come while a read is under way, which may be older.
@@ -91,7 +91,7 @@ impl ProxiesStore {
             programs: Vec::new(),
             subscriptions: Vec::new(),
             refreshing: HashSet::new(),
-            passwords_readable: true,
+            key: KeyState::Known,
             reads: Reads::of("proxies"),
             edits: Edits::default(),
             checked: Vec::new(),
@@ -152,8 +152,9 @@ impl ProxiesStore {
         })
     }
 
-    pub fn passwords_readable(&self) -> bool {
-        self.passwords_readable
+    /// How it stands with the key to the passwords.
+    pub fn key(&self) -> KeyState {
+        self.key
     }
 
     pub fn reading(&self) -> &Reading {
@@ -192,7 +193,7 @@ impl ProxiesStore {
         cx: &Context<Self>,
     ) -> Task<Result<(), CommandError>> {
         let request = move |this: &Self| edit(this.card(id)?);
-        self.edits.make(request, Self::learn, cx)
+        self.edits.make(self, request, Self::learn, cx)
     }
 
     /// Reads everything again.
@@ -257,7 +258,7 @@ impl ProxiesStore {
         let waited = std::mem::replace(&mut self.checking, checking);
         self.places = answer.places;
         self.programs = answer.programs;
-        self.passwords_readable = answer.passwords_readable;
+        self.key = answer.key;
         let (direct, cards): (Vec<_>, Vec<_>) =
             answer.items.into_iter().partition(RouteCard::is_built_in);
         self.direct = direct.into_iter().next();

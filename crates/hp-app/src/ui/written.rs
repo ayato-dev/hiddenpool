@@ -3,13 +3,36 @@
 use gpui_kit::component::input::{AnyInputState, InputEvent};
 use gpui_kit::{App, AsyncApp, Context, EventEmitter, SharedString, Subscription, Task, Window};
 use hp_domain::error::CommandError;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
+use super::core_link::CoreLink;
 use super::{Ui, exchange, window};
 
-/// Tells that the program is about to end.
+/// The program is about to end.
 pub struct End;
 
-impl EventEmitter<Self> for End {}
+/// Tells of the [`End`]. The core waits until everybody has heard of it and has sent what they have.
+pub struct Ending {
+    core: Option<TaskTrackerToken>,
+}
+
+impl EventEmitter<End> for Ending {}
+
+impl Ending {
+    pub fn new(core: &CoreLink) -> Self {
+        Self {
+            core: Some(core.hold()),
+        }
+    }
+
+    /// Tells it once: afterwards nobody would listen to what is saved.
+    pub fn tell(&mut self, cx: &mut Context<Self>) {
+        if let Some(core) = self.core.take() {
+            cx.emit(End);
+            cx.defer(move |_| drop(core));
+        }
+    }
+}
 
 /// A window with such fields.
 pub trait SavesFields: Sized + 'static {
@@ -86,10 +109,10 @@ pub trait SavesFields: Sized + 'static {
     /// Saves what has been written when the fields go away with their window and when the program
     /// ends: nobody tells the one the person is typing in that it has been left.
     fn save_at_the_end(cx: &mut Context<Self>) -> [Subscription; 2] {
-        let end = Ui::global(cx).end.clone();
+        let ending = Ui::global(cx).ending.clone();
         [
             cx.on_release(Self::save_the_rest),
-            cx.subscribe(&end, |this, _, _: &End, cx| this.save_the_rest(cx)),
+            cx.subscribe(&ending, |this, _, _: &End, cx| this.save_the_rest(cx)),
         ]
     }
 

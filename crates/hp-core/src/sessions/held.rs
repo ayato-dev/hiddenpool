@@ -2,15 +2,12 @@
 //! something is found out about them first.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::Instant;
 
 use hp_domain::ProfileId;
 use hp_domain::session::SessionState;
-use hp_platform::sync::lock;
 use tokio_util::sync::CancellationToken;
 
-use super::sealed::TELLS_EVERY;
+use super::sealed::Pace;
 use super::{Entries, Entry, SessionsService, Wishes, is_active};
 use crate::error::CoreError;
 
@@ -18,7 +15,7 @@ use crate::error::CoreError;
 pub(crate) struct Held {
     sessions: SessionsService,
     places: HashMap<ProfileId, Place>,
-    told: Mutex<Option<Instant>>,
+    pace: Pace,
 }
 
 /// Of one profile in the list of sessions.
@@ -58,7 +55,7 @@ impl SessionsService {
         Held {
             sessions: self.clone(),
             places,
-            told: Mutex::default(),
+            pace: Pace::default(),
         }
     }
 }
@@ -85,12 +82,8 @@ impl Held {
     /// Shows how far their way into a file is. `false`: the person wants one of them, or the end
     /// of the program.
     pub fn tell(&self, done: u64, whole: u64) -> bool {
-        {
-            let mut told = lock(&self.told);
-            if told.is_some_and(|told| told.elapsed() < TELLS_EVERY) {
-                return true;
-            }
-            *told = Some(Instant::now());
+        if !self.pace.is_time() {
+            return true;
         }
         {
             let mut entries = self.sessions.entries();

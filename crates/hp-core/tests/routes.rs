@@ -7,9 +7,10 @@
 
 mod common;
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use common::{TestCore, core_in, env_for, test_core, ui_env};
+use common::{TestCore, core_after, core_in, env_for, test_core, ui_env};
 use hp_core::TestHooks;
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
@@ -400,6 +401,31 @@ async fn an_agent_puts_no_password_behind_another_proxy() {
     as_agent("route_update", change(open, way("own.example.com")))
         .await
         .unwrap();
+}
+
+/// Whoever opens the keychain may find that the key is not there any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_is_asked_for_again_may_turn_out_to_be_lost() {
+    let core = test_core().await;
+    import(&core, "socks5://alice:secret@proxy.example.com:1080").await;
+    let key = async |core: &TestCore| {
+        let mut list = ask(core, "route_list", json!({})).await.unwrap();
+        list["key"].take()
+    };
+    let ask_again = async |core: &TestCore| ask(core, "vault_open", json!({})).await;
+    let TestCore { dir, keychain, .. } = core;
+    keychain.is_locked.store(true, Ordering::Relaxed);
+    let core = core_after(dir, keychain).await;
+    assert_eq!(key(&core).await, "refused");
+    let refused = ask_again(&core).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::VaultLocked);
+
+    core.keychain.is_locked.store(false, Ordering::Relaxed);
+    core.keychain.forget();
+    let mut events = core.subscribe();
+    ask_again(&core).await.unwrap();
+    while events.recv().await.unwrap() != CoreEvent::RoutesChanged {}
+    assert_eq!(key(&core).await, "lost");
 }
 
 #[tokio::test(flavor = "multi_thread")]

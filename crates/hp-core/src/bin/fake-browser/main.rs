@@ -1,11 +1,17 @@
 //! A browser for the tests of sessions. It reads the arguments of `AliasMode` and behaves as
 //! the name of its profile says. With `net-worker` it is a network process, as the program
 //! itself is, with `run` it is Xray, and with `--defaults-torrc` Tor.
-#![allow(clippy::print_stderr, clippy::exit, reason = "a program for tests")]
+#![allow(
+    clippy::print_stderr,
+    clippy::exit,
+    clippy::disallowed_methods,
+    reason = "a program for tests"
+)]
 
 mod pages;
 
 use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
 use std::time::Duration;
 
 use hp_platform::test_support::show_until_closed;
@@ -27,7 +33,11 @@ fn exit_after(pause: Duration, code: u32) {
 fn net_worker() {
     let runtime = tokio::runtime::Runtime::new();
     if let (Ok(runtime), Ok(init)) = (runtime, hp_net::worker::read_init(std::io::stdin())) {
-        // A test carries the computer away with a file.
+        // A test holds the way up with a file.
+        while init.folder.join("stuck").exists() {
+            std::thread::sleep(PATIENCE / 100);
+        }
+        // Another one carries the computer away.
         let sign = init.folder.join("moves");
         hp_net::world::read_names_in(init.folder.join("atlas"));
         std::thread::spawn(move || {
@@ -68,6 +78,32 @@ fn hold(data: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(format!("mac.local-{}", std::process::id()), link)
 }
 
+/// As Chromium does it: a start that does not go on with the last tabs begins with an empty one,
+/// and that is what the next start goes on with.
+fn open_tabs(data: &Path, args: &[String]) -> std::io::Result<()> {
+    let sessions = data.join("Default").join("Sessions");
+    if args.iter().any(|arg| arg == "--restore-last-session") {
+        return Ok(());
+    }
+    let _ = std::fs::remove_dir_all(&sessions);
+    std::fs::create_dir_all(&sessions)?;
+    std::fs::write(sessions.join("Session_1"), "one empty tab")
+}
+
+/// As the helpers of Chromium do it: this one writes a moment after its browser has ended.
+fn help(data: &Path) {
+    let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+    std::thread::sleep(MOMENT);
+    let _ = std::fs::write(data.join("late.txt"), "");
+}
+
+/// The helper hears of the end of this program when the input goes away.
+fn start_helper(data: &Path) -> std::io::Result<Option<ChildStdin>> {
+    let mut helper = Command::new(std::env::current_exe()?);
+    let helper = helper.arg("helper").arg(data).stdin(Stdio::piped());
+    Ok(helper.spawn()?.stdin)
+}
+
 /// What a page would see of a browser with these arguments.
 fn seen(args: &[String], lies: bool) -> Value {
     let value = |name: &str| {
@@ -104,11 +140,17 @@ fn main() {
     if role.as_deref() == Some("--defaults-torrc") {
         return hp_net::world::pretend_tor();
     }
+    if role.as_deref() == Some("helper") {
+        return help(&PathBuf::from(
+            std::env::args_os().nth(2).unwrap_or_default(),
+        ));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().find_map(|arg| arg.strip_prefix(name));
     let data = PathBuf::from(value("--user-data-dir=").unwrap_or_default());
     let label = value("--aliasmode-window-label=").unwrap_or_default();
     let _lock = hold(&data);
+    let _ = open_tabs(&data, &args);
     let _ = std::fs::write(data.join("args.txt"), args.join("\n"));
     let is = |name: &str| label.starts_with(name);
     if is("Refuses") {
@@ -134,6 +176,7 @@ fn main() {
         }
         std::thread::spawn(speak);
     }
+    let _helper = is("Helped").then(|| start_helper(&data));
     if is("Slow") {
         std::thread::sleep(MOMENT * 3);
     }

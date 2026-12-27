@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use common::{TestCore, core_in, core_with, portable_env, test_core, ui_env};
 use hp_core::TestHooks;
+use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::profile::{EngineId, ProfileCard};
@@ -104,6 +105,13 @@ async fn until(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("{}: still {:?}", card.name, state(core, card).await);
+}
+
+/// The browsers the next start of the program would look for.
+fn written_down(core: &TestCore) -> Vec<Value> {
+    let file = std::fs::read(core.dir.path().join("run/state.json"));
+    let state: Value = serde_json::from_slice(&file.unwrap_or_default()).unwrap_or_default();
+    state["sessions"].as_array().cloned().unwrap_or_default()
 }
 
 fn runs(state: Option<&SessionState>) -> bool {
@@ -353,14 +361,55 @@ async fn a_browser_outlives_a_crash_and_is_found_again() {
     assert_eq!(sessions(&core).await, []);
 }
 
+/// The network and the storage of a browser are processes of their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_everything() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Helped").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let TestCore { dir, core: old, .. } = core;
+    let core = core_in(dir, TestHooks::default()).await;
+    assert!(runs(state(&core, &card).await.as_ref()));
+    stop(&core, &card, false).await;
+    until(&core, &card, |state| state.is_none()).await;
+    assert!(data(&core, &card).join("late.txt").exists());
+    drop(old);
+}
+
+/// Tor may need minutes to find its way again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_found_again_can_be_closed_while_its_network_begins() {
+    for (name, force) in [("Shop", false), ("Stubborn", true)] {
+        let core = core_with_browser().await;
+        let card = one(&core, name).await;
+        launch(&core, &card).await;
+        until(&core, &card, runs).await;
+        let way = core
+            .dir
+            .path()
+            .join("tor")
+            .join(RouteId::DIRECT.to_string());
+        std::fs::write(way.join("stuck"), "").unwrap();
+        crash_the_network(&core).await;
+        let TestCore { dir, core: old, .. } = core;
+        let core = core_in(dir, TestHooks::default()).await;
+        assert!(runs(state(&core, &card).await.as_ref()));
+        let since = std::time::Instant::now();
+        stop(&core, &card, force).await;
+        until(&core, &card, |state| state.is_none()).await;
+        assert!(since.elapsed() < Duration::from_secs(5), "{name}");
+        drop(old);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_without_a_window_yet_outlives_a_crash_too() {
     let core = core_with_browser().await;
     let card = one(&core, "Slow").await;
     launch(&core, &card).await;
-    let begun = data(&core, &card).join("args.txt");
-    while !begun.exists() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    while written_down(&core).is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(!runs(state(&core, &card).await.as_ref()));
     let TestCore { dir, core: old, .. } = core;
@@ -468,24 +517,42 @@ async fn a_browser_does_not_talk_to_whoever_took_its_port() {
     until(&core, &card, |state| state.is_none()).await;
 }
 
+/// Its network does not stay up.
+async fn falls_for_good(core: &TestCore) {
+    loop {
+        if let Some(worker) = workers(core).pop() {
+            let _ = worker.terminate();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// It asks the person something, and they do not answer: it goes on working all the while.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_does_not_close_is_ended_when_its_network_is_lost() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Stubborn").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    stop(&core, &card, false).await;
+    tokio::select! {
+        // The person wanted it closed, so nothing has gone wrong.
+        _ = until(&core, &card, |state| state.is_none()) => {}
+        () = falls_for_good(&core) => {}
+    }
+    assert!(is_free(&data(&core, &card)));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_network_that_does_not_stay_up_ends_the_browser() {
     let core = core_with_browser().await;
     let card = one(&core, "Shop").await;
     launch(&core, &card).await;
     until(&core, &card, runs).await;
-    let falls = async {
-        loop {
-            if let Some(worker) = workers(&core).pop() {
-                let _ = worker.terminate();
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
     let failed = |state: Option<&SessionState>| matches!(state, Some(SessionState::Failed(_)));
     let ended = tokio::select! {
         ended = until(&core, &card, failed) => ended,
-        () = falls => None,
+        () = falls_for_good(&core) => None,
     };
     assert_eq!(
         ended,
@@ -678,17 +745,59 @@ async fn a_program_that_ends_opens_nothing_more() {
             matches!(state, Some(SessionState::Closing { .. }))
         })
         .await;
-        ask(
-            &core,
-            "profile_launch",
-            json!({ "profile_ids": [other.id] }),
-        )
-        .await
+        let launch = json!({ "profile_ids": [other.id] });
+        let cookies = json!({ "profile_id": other.id });
+        let another_way = json!({ "profile_ids": [slow.id], "route_id": RouteId::DIRECT });
+        [
+            ask(&core, "profile_launch", launch).await,
+            ask(&core, "cookie_list", cookies).await,
+            ask(&core, "profile_reroute", another_way).await,
+        ]
     };
     let (quits, opens) = tokio::join!(quits, opens);
     quits.unwrap();
-    assert_eq!(opens.unwrap_err().code, ErrorCode::Busy);
+    for opens in opens {
+        assert_eq!(opens.unwrap_err().code, ErrorCode::Busy);
+    }
     assert!(!data(&core, &other).join("args.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_leaves_its_browsers_opens_no_more_of_them() {
+    let core = core_with_browser().await;
+    let keep = json!({ "file": { "app": { "keep_browsers_on_exit": true } } });
+    ask(&core, "settings_general_set", keep).await.unwrap();
+    let new = json!({ "name": "Slow", "count": 6, "engine": "aliasmode" });
+    let cards = create(&core, new).await;
+    let ids: Vec<_> = cards.iter().map(|card| card.id).collect();
+    let launch = json!({ "profile_ids": ids, "allow_direct": true });
+    ask(&core, "profile_launch", launch).await.unwrap();
+    let begun = || {
+        let begun = cards.iter();
+        let begun = begun.filter(|card| data(&core, card).join("args.txt").exists());
+        begun.count()
+    };
+    while written_down(&core).len() < 4 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    ask(&core, "app_quit", json!({})).await.unwrap();
+    for card in &cards {
+        // Those that have begun have their windows after a while.
+        until(&core, card, |state| {
+            state.is_none_or(|state| runs(Some(state)))
+        })
+        .await;
+    }
+    assert_eq!(begun(), 4);
+    let left = written_down(&core);
+    assert_eq!(left.len(), 4);
+    for browser in left {
+        let pid = browser["process"]["pid"].as_u64().unwrap();
+        Process::open(pid.try_into().unwrap())
+            .unwrap()
+            .terminate()
+            .unwrap();
+    }
 }
 
 /// Whether the made-up browser that worked in this folder has ended.

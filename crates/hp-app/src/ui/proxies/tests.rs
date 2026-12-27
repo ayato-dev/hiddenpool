@@ -459,6 +459,26 @@ fn quick_changes_do_not_undo_each_other(cx: &mut TestAppContext) {
     assert_eq!(address(&mut page), "198.51.100.8:1091");
 }
 
+/// The core is asked in the message of the system: no task of the window runs after it.
+#[gpui_kit::test]
+fn an_address_is_saved_before_the_system_ends_the_program(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    page.press("tab");
+    page.press("tab");
+    page.press("secondary-a");
+    page.write("198.51.100.9");
+    let routes = page.end_with_the_system().routes;
+    let paris = routes.iter().find(|card| card.name.as_str() == "Paris");
+    let address = match &paris.unwrap().way {
+        Way::Proxy(proxy) => proxy.address(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(address, "198.51.100.9:1080");
+}
+
 /// What the last one of the window says about a proxy is told where it is seen.
 #[gpui_kit::test]
 fn a_complaint_stays_with_what_it_is_about(cx: &mut TestAppContext) {

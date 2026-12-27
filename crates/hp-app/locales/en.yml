@@ -239,6 +239,7 @@ closing:
   about: "In the tray, HiddenPool keeps running: profiles stay open and agents stay connected. Your choice is saved and can be changed in Settings."
   keep: "Minimize to tray"
   quit: "Quit"
+  system_waits: "Closing browsers and saving profiles"
 
 palette:
   name: "Commands"
@@ -321,7 +322,7 @@ errors:
   ROUTE_NOT_FOUND: "Proxy not found."
   EXTENSION_NOT_FOUND: "Extension or set not found."
   ROUTE_IN_USE: "The proxy is part of a chain. Delete the chain first."
-  VAULT_LOCKED: "Proxy passwords are unavailable: the encryption key is lost."
+  VAULT_LOCKED: "Proxy passwords are unavailable: the encryption key could not be read."
 
 form:
   name: "Name"
@@ -589,6 +590,7 @@ profiles:
     stuck: "The browser is not closing. It may be waiting for an answer in its window."
     no_network: "The profile’s network could not be started. Try again."
     password_lost: "The proxy password is lost. Enter it again on the Proxies page."
+    key_refused: "Windows did not provide the key to the proxy password. Try again."
     exit_unknown: "The external IP address could not be determined, so the browser was not started."
     exit_changing: "The external IP address switches between locations. A static address is needed."
     no_geo_base: "The GeoIP database is not downloaded yet, so the proxy’s country is unknown."
@@ -945,6 +947,8 @@ proxies:
   forget_title: "Delete the passwords of all proxies?"
   forget_text: "The encryption key is lost, so these passwords cannot be read. The proxies will stay, but you will need to enter the passwords again."
   passwords_lost: "Proxy passwords cannot be decrypted: the key is stored in another Windows installation."
+  key_refused: "Proxy passwords are unavailable: Windows did not provide the key to them."
+  key_again: "Try again"
   places:
     begins: "Downloading the GeoIP database. It is used to determine the country of proxies."
     downloading: "Downloading the GeoIP database, %{done} of %{total}. It is used to determine the country of proxies."
@@ -2068,8 +2072,10 @@ on_mac:
   profiles:
     problem:
       blocked: "macOS blocked the browser. Download it again on the Browsers page."
+      key_refused: "The proxy password cannot be read: the keychain is locked or access to it was denied. Try again."
   proxies:
     passwords_lost: "Proxy passwords cannot be decrypted: the key is stored on another computer."
+    key_refused: "Proxy passwords are unavailable: the keychain is locked or access to it was denied."
     problem:
       program_blocked: "macOS blocked the program for this connection. Check your antivirus."
   start:

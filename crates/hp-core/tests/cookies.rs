@@ -273,6 +273,53 @@ async fn whoever_breaks_a_change_off_does_not_lose_the_other_cookies() {
     panic!("there is {:?}", shop.names().await);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_goes_on_with_its_tabs_after_somebody_has_looked_at_its_cookies() {
+    let shop = Shop::new("persistent").await;
+    shop.names().await;
+    let profiles = shop.core.dir.path().join("profiles");
+    let sessions = profiles.join(shop.id.as_str().unwrap());
+    let sessions = sessions.join("browser/Default/Sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join("Session_7"), "twenty tabs").unwrap();
+    shop.cookies("import", json!({ "text": text() }))
+        .await
+        .unwrap();
+    assert_eq!(shop.names().await.len(), 3);
+    let kept: Vec<_> = std::fs::read_dir(&sessions).unwrap().collect();
+    assert_eq!(kept.len(), 1);
+    let tabs = std::fs::read_to_string(sessions.join("Session_7")).unwrap();
+    assert_eq!(tabs, "twenty tabs");
+}
+
+/// The proxy takes the call and never answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_with_cookies_can_be_given_up_while_the_proxy_is_silent() {
+    let shop = Shop::new("persistent").await;
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let list = json!({ "text": format!("socks5://{}", silent.local_addr().unwrap()) });
+    let route = shop.ask("route_import", list).await["lines"][0]["route_id"].take();
+    let ids = json!([shop.id]);
+    let give = json!({ "profile_ids": ids, "route_ids": [route] });
+    shop.ask("route_distribute", give).await;
+    let stop = async {
+        while shop.sessions().await == json!([]) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let since = std::time::Instant::now();
+        shop.ask("profile_stop", json!({ "profile_ids": ids }))
+            .await;
+        while shop.sessions().await != json!([]) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        since.elapsed()
+    };
+    let import = shop.cookies("import", json!({ "text": text() }));
+    let (put, took) = tokio::join!(import, stop);
+    assert_eq!(put.unwrap_err(), "cookies_not_opened");
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
+
 /// Its browsers may outlive the program, but not one that is open only for the cookies.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_program_ends_after_a_change_of_cookies() {

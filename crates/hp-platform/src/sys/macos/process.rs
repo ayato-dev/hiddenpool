@@ -101,9 +101,8 @@ impl Job {
     pub fn processes(&self) -> Vec<u32> {
         let group = self.group();
         let guard = self.guard.as_ref().map(|_| group);
-        // SAFETY: the buffer is writable and has the size that goes along.
-        let pids = listed(|buffer, size| unsafe { libc::proc_listpgrppids(group, buffer, size) });
-        pids.into_iter()
+        members(group)
+            .into_iter()
             .filter(|pid| Some(*pid) != guard && info(*pid, false).is_some())
             .filter_map(|pid| u32::try_from(pid).ok())
             .collect()
@@ -334,6 +333,21 @@ fn listed(list: impl Fn(*mut libc::c_void, c_int) -> c_int) -> Vec<pid_t> {
         // The buffer is full: there may be more of them.
         pids.resize(pids.len() * 2, 0);
     }
+}
+
+/// The processes of a group.
+fn members(group: pid_t) -> Vec<pid_t> {
+    // SAFETY: the buffer is writable and has the size that goes along.
+    listed(|buffer, size| unsafe { libc::proc_listpgrppids(group, buffer, size) })
+}
+
+/// What a process that has ended has started and left behind. The system gives them to another
+/// parent, but the group a program was started in keeps its id.
+pub fn orphans(of: &Identity) -> Vec<Process> {
+    let group = pid_t::try_from(of.pid).ok().filter(|group| *group > 0);
+    let pids = group.map_or_default(members).into_iter();
+    pids.filter_map(|pid| Process::open(u32::try_from(pid).ok()?))
+        .collect()
 }
 
 /// Every process of this person by its id with the id of its parent.

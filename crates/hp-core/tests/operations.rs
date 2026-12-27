@@ -209,6 +209,25 @@ async fn app_quit_breaks_off_what_goes_on_and_waits_for_it() {
     assert!(matches!(ended, Ok(OperationOutcome::Succeeded(_))));
 }
 
+/// The interface hears of the end and sends what is still being typed.
+#[tokio::test]
+async fn app_quit_waits_for_whoever_has_something_to_save() {
+    let core = test_core().await;
+    let saves = core.shutdown_signal().hold();
+    let Reply::Started(quit) = core.dispatch(cli_env("app_quit", json!({}))).await.unwrap() else {
+        panic!("expected Started");
+    };
+    core.shutdown_signal().begins().await;
+    let late = core.wait(quit.op_id, Duration::from_millis(300)).await;
+    assert_eq!(late.unwrap_err().code, ErrorCode::Timeout);
+    core.dispatch(ui_env("group_create", json!({ "name": "Last" })))
+        .await
+        .unwrap();
+    drop(saves);
+    let ended = core.wait(quit.op_id, Duration::from_secs(5)).await;
+    assert!(matches!(ended, Ok(OperationOutcome::Succeeded(_))));
+}
+
 #[tokio::test]
 async fn second_app_quit_joins_the_running_one() {
     let core = test_core().await;

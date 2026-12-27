@@ -15,7 +15,7 @@ use crate::paths::{canonical_root, starts_with_ignore_case};
 use crate::pipe::ServerEnd;
 use crate::sys::system::{browsers, process as sys, start};
 
-pub use browsers::{close_windows, has_window, put_windows_aside};
+pub use browsers::{close_windows, owners_of_windows, put_windows_aside};
 pub use sys::{Job, Process};
 
 /// How often a process is looked at whose end the system does not tell by itself.
@@ -113,15 +113,15 @@ pub async fn spawn_with_input(
 }
 
 /// The process and everything it has started, for one that was found again after a crash of
-/// HiddenPool and has no job any more.
+/// HiddenPool and has no job any more. When it has ended itself, those that have outlived it.
 #[must_use]
 pub fn tree(root: &Identity) -> Vec<Process> {
-    let Some(root) = root.find() else {
-        return Vec::new();
+    let mut tree = match root.find() {
+        Some(root) => vec![root],
+        None => sys::orphans(root),
     };
     let parents = sys::parents();
-    let mut seen = HashSet::from([root.identity().pid]);
-    let mut tree = vec![root];
+    let mut seen: HashSet<u32> = tree.iter().map(|process| process.identity().pid).collect();
     let mut next = 0;
     while let Some(parent) = tree.get(next).map(|process| process.identity().clone()) {
         next += 1;

@@ -33,8 +33,26 @@ fn cli_without_running_app_exits_3() {
 fn second_instance_activates_first_and_exits_0() {
     let dir = tempfile::tempdir().unwrap();
     let app = start_hiddenpool_background(dir.path());
+    let second = run_hiddenpool(&["--data-dir", app.data_dir()]);
+    assert_eq!(second.code, 0, "{second:?}");
+    assert_eq!(app.wait_activations(1), 1);
+}
+
+/// The system and the programs with agents start it so, at the same moment perhaps.
+#[test]
+fn a_second_start_in_the_background_leaves_the_first_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        // It has not got as far as its channel.
+        let _starting = InstanceLock::try_acquire(dir.path()).unwrap().unwrap();
+        let second = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap(), "--background"]);
+        assert_eq!(second.code, 0, "{second:?}");
+    }
+    let app = start_hiddenpool_background(dir.path());
     let second = run_hiddenpool(&["--data-dir", app.data_dir(), "--background"]);
     assert_eq!(second.code, 0, "{second:?}");
+    // The first one the program hears of is this one.
+    run_hiddenpool(&["--data-dir", app.data_dir()]);
     assert_eq!(app.wait_activations(1), 1);
 }
 
@@ -44,7 +62,7 @@ fn second_instance_exits_1_with_a_clear_text_when_the_first_is_hung() {
     // A process that holds the lock but never opens the channel.
     let _lock = InstanceLock::try_acquire(dir.path()).unwrap().unwrap();
     let started = Instant::now();
-    let out = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap(), "--background"]);
+    let out = run_hiddenpool(&["--data-dir", dir.path().to_str().unwrap()]);
     assert_eq!(out.code, 1, "{out:?}");
     assert!(says(&out.stderr, "start.hung"), "{out:?}");
     assert!(started.elapsed() < Duration::from_secs(20));
@@ -106,6 +124,19 @@ fn started_operation_is_reported_without_wait() {
         "{out:?}"
     );
     assert_eq!(app.wait_exit(Duration::from_secs(15)), 0);
+}
+
+/// Whatever the program puts off until after that is never done.
+#[cfg(windows)]
+#[test]
+fn the_core_has_ended_when_windows_goes_on_with_its_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = start_hiddenpool_background(dir.path());
+    let journal = dir.path().join("hiddenpool.db-wal");
+    assert!(journal.exists());
+    app.end_session();
+    assert_eq!(app.wait_exit(Duration::from_secs(15)), 0);
+    assert!(!journal.exists(), "nobody has closed the database");
 }
 
 #[test]
@@ -201,7 +232,7 @@ fn every_spelling_of_the_data_folder_reaches_the_same_instance() {
         assert_eq!(out.code, 0, "{spelling}: {out:?}");
     }
     let started = Instant::now();
-    let second = run_hiddenpool(&["--data-dir", &spellings[0], "--background"]);
+    let second = run_hiddenpool(&["--data-dir", &spellings[0]]);
     assert_eq!(second.code, 0, "{second:?}");
     assert!(started.elapsed() < Duration::from_secs(3), "{second:?}");
 }

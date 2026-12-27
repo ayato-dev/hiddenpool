@@ -191,9 +191,7 @@ impl Core {
     }
 
     fn publish_profiles(&self) {
-        self.publish(CoreEvent::ProfilesChanged {
-            revision: self.inner.profiles.bump(),
-        });
+        self.inner.sessions.tell_of_profiles();
     }
 
     /// Does a command of the program itself.

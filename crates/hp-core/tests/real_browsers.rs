@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{TestCore, core_with_real_browsers, put_base, ui_env};
+use common::{TestCore, core_with_real_browsers, env_for, put_base, ui_env};
 use hp_domain::AgentId;
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, OperationOutcome, Reply};
 use hp_domain::error::ErrorCode;
@@ -859,6 +859,66 @@ async fn closes_with_its_last_window(engine: &str) {
         let apart = hp_platform::paths::caches_apart(&folder.unwrap()).unwrap();
         assert!(!apart.exists(), "caches lie outside the profile");
     }
+}
+
+/// A profile has two windows when it is closed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_comes_back_with_all_its_windows() {
+    needs_windows();
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let page = "<!doctype html><title>Shop</title><a href='/two'>Two</a><script>
+        fetch('/seen' + location.pathname, { cache: 'no-store' });
+    </script>";
+    let site = server(page.to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("site.test", site.address);
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let profile = json!({ "name": "Real", "engine": "aliasmode", "route_ids": [route],
+        "launch": { "startup": "restore_last" } });
+    let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let agent = Caller::Mcp {
+        agent_id: AgentId::new(),
+        name: "Agent".to_owned(),
+    };
+    let call = async |name: &str, params: Value| match core
+        .dispatch(env_for(agent.clone(), name, params))
+        .await
+    {
+        Ok(Reply::Done(value)) => value,
+        other => panic!("{name}: {other:?}"),
+    };
+    let until_seen = async |times: usize| {
+        let since = Instant::now();
+        while ["/seen/one", "/seen/two"].map(|page| site.count(page)) != [times; 2] {
+            assert!(since.elapsed() < PATIENCE, "{:?}", site.asked.lock());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let launch = json!({ "profile_ids": [id], "wait_s": 60 });
+    call("profile_launch", launch.clone()).await;
+    let go = json!({ "profile_id": id, "url": "http://site.test/one" });
+    call("page_navigate", go).await;
+    let seen = call("page_snapshot", json!({ "profile_id": id })).await;
+    let elements = seen["elements"].as_str().unwrap();
+    let link = elements.lines().find(|line| line.contains("link")).unwrap();
+    let is_name = |word: &&str| word.starts_with('e') && word[1..].parse::<u32>().is_ok();
+    let link = link.split(' ').find(is_name).unwrap();
+    // As a person does it to get a new window.
+    let click = json!({ "profile_id": id, "ref": link, "modifiers": ["Shift"] });
+    call("page_click", click).await;
+    until_seen(1).await;
+    ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
+    let since = Instant::now();
+    while state(&core).await.is_some() {
+        assert!(since.elapsed() < PATIENCE, "it does not close");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    call("profile_launch", launch).await;
+    until_seen(2).await;
 }
 
 /// Some things are only seen with a window.

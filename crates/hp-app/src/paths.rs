@@ -1,5 +1,6 @@
 //! Where the data lives and how to find the running instance.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use hp_platform::PlatformError;
@@ -15,6 +16,20 @@ const DATA_DIR_ENV: &str = "HIDDENPOOL_DATA_DIR";
 pub fn resolve_root(args: &Args) -> anyhow::Result<(PathBuf, AppMode)> {
     let (root, mode) = chosen_root(args)?;
     Ok((canonical_root(&root, true)?, mode))
+}
+
+/// The folder with the data for another start of the program, if it would not find them by itself. It
+/// may begin in another folder and with another environment than this one.
+pub fn folder_for_others(args: &Args) -> anyhow::Result<Option<PathBuf>> {
+    let (data, mode) = resolve_root(args)?;
+    Ok(mode.chosen_folder(&data).map(Path::to_path_buf))
+}
+
+/// What to start the program with so that it works with the same data.
+pub fn data_arguments(args: &Args) -> anyhow::Result<Vec<OsString>> {
+    let folder = folder_for_others(args)?.into_iter();
+    let arguments = folder.flat_map(|folder| ["--data-dir".into(), folder.into_os_string()]);
+    Ok(arguments.collect())
 }
 
 /// The data root of the CLI client. `None` when the folder does not exist: nothing can be
@@ -71,4 +86,24 @@ pub fn control_pipe_name(data_root: &Path) -> Result<String, PlatformError> {
 /// Where agents come in through `hiddenpool mcp`.
 pub fn mcp_pipe_name(data_root: &Path) -> Result<String, PlatformError> {
     Ok(pipe_name(&instance_of(data_root)?, "mcp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Mac starts a program in the root of the disk, wherever this one was started.
+    #[test]
+    fn another_start_is_told_the_whole_path_of_the_data() {
+        let folder = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let args = Args {
+            background: false,
+            data_dir: folder.path().file_name().map(PathBuf::from),
+            command: None,
+        };
+        let whole = canonical_root(folder.path(), false).unwrap();
+        assert!(whole.is_absolute());
+        let wanted: [OsString; 2] = ["--data-dir".into(), whole.into()];
+        assert_eq!(data_arguments(&args).unwrap(), wanted);
+    }
 }

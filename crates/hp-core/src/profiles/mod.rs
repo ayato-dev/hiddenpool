@@ -17,7 +17,7 @@ use hp_domain::command::profiles::{
 };
 use hp_domain::identity::{
     Computer, DeviceKind, EditProblem, Geo, Identity, IdentityEdit, IdentitySeed, ReplaceReason,
-    user_agent,
+    WebRtc, user_agent,
 };
 use hp_domain::profile::{
     EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup, VersionId,
@@ -207,7 +207,11 @@ impl ProfilesService {
         let computer = self.read_computer().await?;
         let device = old.kind().nearest(its);
         let mut identity = self.generator(computer)(its, device);
-        identity.noise = old.noise && *its == EngineId::ALIASMODE;
+        keep_choices(&mut identity, &old);
+        // Firefox knows nothing of it, so there the person has said nothing about it either.
+        if *its == source.engine {
+            identity.noise = old.noise;
+        }
         let engine = engine
             .map(|engine| Ok::<_, CoreError>((self.recommended(&engine)?, engine)))
             .transpose()?;
@@ -316,20 +320,10 @@ impl ProfilesService {
             let card = self.store.profiles().get(id).await?;
             let (old, _) = self.store.identities().get(id).await?;
             let mut new = generate(&card.engine, old.kind().nearest(&card.engine));
-            // Another device in the same place, and what the person has said stays.
-            new.webrtc = old.webrtc;
+            keep_choices(&mut new, &old);
             // With the pictures of this computer all of its new devices would look the same.
             let can = card.engine == EngineId::ALIASMODE;
             new.noise = can && (old.noise || card.has_new_fingerprint_each_time());
-            new.has_own_place = old.has_own_place;
-            if let Some(geo) = old.geo
-                && let Some(main) = geo.languages.first()
-            {
-                new.geo = Some(Geo {
-                    languages: hp_fingerprint::languages(main, &new.seed),
-                    ..geo
-                });
-            }
             identities.push((id, new));
         }
         let rows = self.store.identities();
@@ -433,6 +427,25 @@ impl ProfilesService {
         let known = known.into_iter().map(|card| card.id).collect();
         let folders = self.folders.clone();
         Ok(tokio::task::spawn_blocking(move || folders.tidy(&known)).await?)
+    }
+}
+
+/// Another device in the same place as the `old` one, and what the person has said of its calls and
+/// of where it is stays.
+fn keep_choices(new: &mut Identity, old: &Identity) {
+    new.webrtc = match old.webrtc {
+        // The nearest it can do.
+        WebRtc::Off if new.engine() == EngineId::ALIASMODE => WebRtc::Connections,
+        webrtc => webrtc,
+    };
+    new.has_own_place = old.has_own_place;
+    if let Some(geo) = &old.geo
+        && let Some(main) = geo.languages.first()
+    {
+        new.geo = Some(Geo {
+            languages: hp_fingerprint::languages(main, &new.seed),
+            ..geo.clone()
+        });
     }
 }
 

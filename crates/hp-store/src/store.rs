@@ -1,5 +1,5 @@
-use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -28,8 +28,11 @@ use crate::writer::{Msg, WriterStats, erase, run_writer};
 const QUEUE_CAPACITY: usize = 1024;
 /// A write-free stretch this long ends with a passive WAL checkpoint (08 §2.2).
 const IDLE_CHECKPOINT: Duration = Duration::from_secs(30);
+/// How long another program may hold an older copy before it is tried again.
+const HIDES_AGAIN_IN: Duration = Duration::from_mins(5);
 
 struct Inner {
+    root: PathBuf,
     queue: mpsc::Sender<Msg>,
     readers: Arc<ReadPool>,
     clock: Arc<dyn Clock>,
@@ -37,6 +40,11 @@ struct Inner {
     stats: Arc<WriterStats>,
     writer: Mutex<Option<JoinHandle<()>>>,
     keys: Keyring,
+    /// Asks for [`hide_in_copies`].
+    to_hide: mpsc::Sender<()>,
+    /// Whoever works with the older copies does it alone: one that is just being made knows nothing
+    /// of the password a profile gets meanwhile.
+    copies: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for Inner {
@@ -72,8 +80,10 @@ impl Store {
             .spawn(move || run_writer(conn, receiver, &writer_stats))
             .map_err(StoreError::WriterThread)?;
         tokio::spawn(idle_checkpoints(idle_queue, idle_stats, IDLE_CHECKPOINT));
-        Ok(Self {
+        let (to_hide, asked) = mpsc::channel(1);
+        let store = Self {
             inner: Arc::new(Inner {
+                root: data_root.to_path_buf(),
                 queue,
                 readers,
                 clock,
@@ -81,8 +91,14 @@ impl Store {
                 stats,
                 writer: Mutex::new(Some(writer)),
                 keys: Keyring::default(),
+                to_hide,
+                copies: Arc::default(),
             }),
-        })
+        };
+        tokio::spawn(hide_in_copies(asked, Arc::downgrade(&store.inner)));
+        // The last run may not have got that far.
+        store.hide_in_copies();
+        Ok(store)
     }
 
     #[must_use]
@@ -143,8 +159,27 @@ impl Store {
     /// Writes a copy of the database into the folder `data_root`.
     pub async fn back_up(&self, data_root: &Path, kind: CopyKind) -> Result<(), StoreError> {
         let (root, clock) = (data_root.to_path_buf(), Arc::clone(&self.inner.clock));
-        self.read(move |conn| backup::make(conn, &root, kind, &*clock))
+        self.with_copies(move |conn| backup::make(conn, &root, kind, &*clock))
             .await
+    }
+
+    async fn with_copies(
+        &self,
+        work: impl FnOnce(&Connection) -> Result<(), StoreError> + Send + 'static,
+    ) -> Result<(), StoreError> {
+        let copies = Arc::clone(&self.inner.copies);
+        self.read(move |conn| {
+            let _alone = copies.lock().unwrap_or_else(PoisonError::into_inner);
+            work(conn)
+        })
+        .await
+    }
+
+    /// Before long the older copies tell no more of the profiles with a password than the database
+    /// does.
+    pub(crate) fn hide_in_copies(&self) {
+        // It is asked for already, or the store is closed.
+        let _ = self.inner.to_hide.try_send(());
     }
 
     #[must_use]
@@ -307,6 +342,21 @@ async fn idle_checkpoints(queue: mpsc::WeakSender<Msg>, stats: Arc<WriterStats>,
             return;
         }
         seen = now;
+    }
+}
+
+/// See [`Store::hide_in_copies`]. Ends with the store.
+async fn hide_in_copies(mut asked: mpsc::Receiver<()>, store: Weak<Inner>) {
+    while asked.recv().await.is_some() {
+        while let Some(inner) = store.upgrade() {
+            let root = inner.root.clone();
+            let work = move |conn: &Connection| backup::hide(conn, &root);
+            let hidden = Store { inner }.with_copies(work).await;
+            if matches!(hidden, Ok(()) | Err(StoreError::Closed)) {
+                break;
+            }
+            tokio::time::sleep(HIDES_AGAIN_IN).await;
+        }
     }
 }
 

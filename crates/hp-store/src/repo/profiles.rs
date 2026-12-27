@@ -346,17 +346,30 @@ fn write_sealed(
     Ok(())
 }
 
-/// The profile gets a password: its columns must not tell anything any more.
+/// Those of the profiles that are here and have no password here.
+pub(crate) fn without_password(
+    conn: &Connection,
+    ids: &[ProfileId],
+) -> Result<Vec<ProfileId>, StoreError> {
+    let sql = format!("SELECT id FROM profile {IN_LIST} AND sealed = 0");
+    let mut statement = conn.prepare(&sql)?;
+    let open = statement.query_and_then([id_list(ids)?], id_of)?;
+    open.collect()
+}
+
+/// The profile gets a password: nothing but what is named here may tell anything any more (09 §5.1).
+/// An older copy of the database has fewer columns.
 pub(super) fn empty_open_columns(conn: &Connection, id: ProfileId) -> Result<(), StoreError> {
+    let nothing: String = conn
+        .prepare_cached(
+            "SELECT group_concat(name || ' = ' || iif(\"notnull\", dflt_value, 'NULL')) \
+             FROM pragma_table_info('profile') WHERE name NOT IN ('id', 'name', 'name_key', \
+             'group_id', 'sealed', 'dir_name', 'created_at', 'updated_at', 'deleted_at')",
+        )?
+        .query_row([], |row| row.get(0))?;
     let id = id.to_string();
-    conn.prepare_cached(
-        "UPDATE profile SET sealed = 1, stage_id = NULL, pinned = NULL, note = NULL, \
-         engine = NULL, engine_version = NULL, route_id = NULL, kind = NULL, \
-         launch_mode = NULL, skip_direct_prompt = NULL, launch = NULL, launch_schema = NULL, \
-         last_launch_at = NULL, last_stop_at = NULL, last_exit = NULL, extensions = '{}', \
-         accepted_place = NULL, picture = NULL WHERE id = ?1",
-    )?
-    .execute([&id])?;
+    let sql = format!("UPDATE profile SET sealed = 1, {nothing} WHERE id = ?1");
+    conn.prepare_cached(&sql)?.execute([&id])?;
     conn.prepare_cached("DELETE FROM profile_tag WHERE profile_id = ?1")?
         .execute([&id])?;
     drop_unused_tags(conn)

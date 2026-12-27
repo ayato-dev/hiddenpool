@@ -1,13 +1,14 @@
 //! Profiles with a password: what is hidden, and that nothing else changes for whoever knows it.
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hp_crypto::Key;
 use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::password::Effort;
+use hp_domain::backup::CopyKind;
 use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileCreate, ProfilePatch, ProfileUpdate};
 use hp_domain::identity::{
     Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, WebRtc,
@@ -19,7 +20,7 @@ use hp_domain::route::{Line, Password, Protocol, parse_line};
 use hp_domain::subscription::Usage;
 use hp_domain::{ProfileId, SystemClock};
 use hp_platform::test_support::MemoryKeychain;
-use hp_store::{Fetched, Store, StoreError, Unlocked, Vault, Written};
+use hp_store::{Fetched, Store, StoreError, Unlocked, Vault, Written, want_back};
 use serde_json::json;
 
 const WRITTEN: Written = Written {
@@ -114,16 +115,24 @@ fn plain(mut card: ProfileCard) -> ProfileCard {
     card
 }
 
+/// Whether the file tells what [`create`] has made.
+fn tells(file: &Path) -> bool {
+    let content = std::fs::read(file).unwrap();
+    let words: [&[u8]; 4] = [
+        b"Secret/Zone",
+        b"secret-note",
+        b"secret-tag",
+        b"\"megaphone",
+    ];
+    let is_there = |word: &[u8]| content.windows(word.len()).any(|part| part == word);
+    words.into_iter().any(is_there)
+}
+
 #[tokio::test]
 async fn nothing_but_the_name_is_left_in_the_open() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await;
     let card = create(&store).await;
-    let zone = |text: &[u8]| text.windows(11).any(|part| part == b"Secret/Zone");
-    let words = |text: &[u8]| {
-        let is_told = |part: &[u8]| part == b"secret-not" || part == b"\"megaphone";
-        text.windows(10).any(is_told)
-    };
     let password = seal(&store, card.id).await;
 
     // Whoever knows the password sees the same profile as before.
@@ -146,9 +155,7 @@ async fn nothing_but_the_name_is_left_in_the_open() {
     // Neither do the files of the database tell more.
     store.close().await.unwrap();
     for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
-        if let Ok(content) = std::fs::read(file.path()) {
-            assert!(!zone(&content) && !words(&content), "{:?}", file.path());
-        }
+        assert!(!tells(&file.path()), "{:?}", file.path());
     }
 
     // Another start, the same password.
@@ -157,6 +164,56 @@ async fn nothing_but_the_name_is_left_in_the_open() {
     unlock(&store, card.id, &password).await;
     let shown = store.profiles().get(card.id).await.unwrap();
     assert_eq!(shown.note, card.note);
+}
+
+async fn until_nothing_tells(files: &[PathBuf]) {
+    let since = Instant::now();
+    while files.iter().any(|file| tells(file)) {
+        let waited = since.elapsed();
+        assert!(waited < Duration::from_secs(5), "it is still told");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_older_copy_tells_no_more_than_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let (card, other) = (create(&store).await, create(&store).await.id);
+    let backups = dir.path().join("backups");
+    store.back_up(dir.path(), CopyKind::Daily).await.unwrap();
+    store
+        .back_up(dir.path(), CopyKind::PreUpdate)
+        .await
+        .unwrap();
+    // Neither a broken one nor one from before there were passwords is in the way of the others.
+    std::fs::write(backups.join("daily").join("a-broken.db"), "no database").unwrap();
+    let ancient = rusqlite::Connection::open(backups.join("daily").join("b.db")).unwrap();
+    let schema = "CREATE TABLE profile AS SELECT ?1 AS id, 0 AS sealed";
+    ancient.execute(schema, [other.to_string()]).unwrap();
+    let copies = hp_store::copies(dir.path());
+    let files: Vec<PathBuf> = copies.iter().map(|copy| backups.join(&copy.name)).collect();
+    assert!(files.len() == 2 && files.iter().all(|file| tells(file)));
+    let before = std::fs::read(&files[0]).unwrap();
+    let password = seal(&store, card.id).await;
+    seal(&store, other).await;
+    until_nothing_tells(&files).await;
+
+    // A copy the program did not get to, whatever was in the way.
+    store.close().await.unwrap();
+    std::fs::write(&files[0], before).unwrap();
+    let store = open(dir.path()).await;
+    until_nothing_tells(&files).await;
+    store.close().await.unwrap();
+
+    // It is still good for what it is there for.
+    want_back(dir.path(), &copies[0].name).unwrap();
+    let store = open(dir.path()).await;
+    let shown = store.profiles().get(card.id).await.unwrap();
+    assert!(shown.is_locked() && shown.name == card.name);
+    unlock(&store, card.id, &password).await;
+    let shown = store.profiles().get(card.id).await.unwrap();
+    assert_eq!(plain(shown), plain(card));
 }
 
 #[tokio::test]

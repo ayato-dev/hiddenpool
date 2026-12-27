@@ -94,6 +94,16 @@ pub struct SealRow {
     pub sealed_at: i64,
 }
 
+impl SealRow {
+    fn written(&self) -> Written {
+        Written {
+            generation: self.generation,
+            archive_bytes: self.archive_bytes,
+            open_bytes: self.open_bytes,
+        }
+    }
+}
+
 /// An archive that lies whole on the disk.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Written {
@@ -162,6 +172,41 @@ mod in_text {
             })
         }
     }
+}
+
+/// The profiles with a password.
+pub(crate) fn ids(conn: &Connection) -> Result<Vec<ProfileId>, StoreError> {
+    let mut statement = conn.prepare_cached("SELECT profile_id FROM profile_seal")?;
+    let ids = statement.query_and_then([], |row| {
+        let id: String = row.get(0)?;
+        id.parse().map_err(|e| StoreError::bad_row(TABLE, e))
+    })?;
+    ids.collect()
+}
+
+/// In an older `copy` of the database the profile becomes what it is `now`.
+pub(crate) fn close_in(
+    copy: &Connection,
+    now: &Connection,
+    id: ProfileId,
+) -> Result<(), StoreError> {
+    let (row, hidden) = {
+        // Both of one moment: the profile may be getting another password.
+        let now = now.unchecked_transaction()?;
+        (find(&now, id)?, sealed_part(&now, id)?)
+    };
+    let Some((row, hidden)) = row.zip(hidden) else {
+        return Ok(());
+    };
+    let written = row.written();
+    write_sealed(copy, id, &row.envelope, hidden, written, row.sealed_at)?;
+    empty_open_part(copy, id)
+}
+
+/// Of a profile that has a password from now on.
+fn empty_open_part(conn: &Connection, id: ProfileId) -> Result<(), StoreError> {
+    profiles::empty_open_columns(conn, id)?;
+    identities::delete(conn, id)
 }
 
 const SELECT: &str = "SELECT profile_id, envelope, generation, archive_bytes, open_bytes, \
@@ -325,12 +370,8 @@ pub(super) fn pack(conn: &Connection, card: &ProfileCard) -> Result<PackedSeal, 
     let row = find(conn, card.id)?.ok_or_else(missing)?;
     Ok(PackedSeal {
         card: card.concealed(),
+        written: row.written(),
         envelope: row.envelope,
-        written: Written {
-            generation: row.generation,
-            archive_bytes: row.archive_bytes,
-            open_bytes: row.open_bytes,
-        },
         sealed_at: row.sealed_at,
         hidden: sealed_part(conn, card.id)?.ok_or_else(missing)?,
     })
@@ -522,12 +563,11 @@ impl SealsRepo {
                     None => collect(conn, &keys, id)?,
                 };
                 write_new(conn, id, &envelope, &new, &hidden, written, now)?;
-                profiles::empty_open_columns(conn, id)?;
-                identities::delete(conn, id)?;
-                Ok(())
+                empty_open_part(conn, id)
             })
             .await?;
         self.store.keys().put(id, key);
+        self.store.hide_in_copies();
         // What lay in the open is not only forgotten but overwritten, in the journal as well.
         self.store.wipe_journal().await
     }

@@ -1,18 +1,19 @@
 //! Copies of the database (08 §2.11): made once a day and before anything that changes all of
 //! it, and put back when the person wants it or when the database is broken. The data of the
-//! browsers are not in them.
+//! browsers are not in them, and what a password hides now lies open in none of them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hp_domain::Clock;
 use hp_domain::backup::{Copy, CopyKind};
 use hp_domain::clock::format_utc_dashed;
-use rusqlite::{Connection, OpenFlags};
+use hp_domain::{Clock, ProfileId};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::error::StoreError;
 use crate::open::{APPLICATION_ID, database_path};
+use crate::repo::{profiles, seals};
 
 const FOLDER: &str = "backups";
 /// Names the copy that takes the place of the database at the next start.
@@ -96,7 +97,9 @@ fn change(
     work: impl FnOnce(&Connection) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
     let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.execute_batch("PRAGMA journal_mode = OFF; PRAGMA secure_delete = ON;")?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA secure_delete = ON;",
+    )?;
     work(&conn)?;
     conn.close().map_err(|(_, error)| error)?;
     flush(copy).map_err(StoreError::io_at(copy))
@@ -144,6 +147,63 @@ fn doubt_seals(copy: &Connection) -> Result<(), StoreError> {
         copy.execute_batch("UPDATE profile_seal SET is_open = 1")?;
     }
     Ok(())
+}
+
+/// Closes in every older copy what has a password in the database behind `conn`. For everything else
+/// the copies are as good as before. On failure it is worth trying again.
+pub(crate) fn hide(conn: &Connection, data_root: &Path) -> Result<(), StoreError> {
+    let sealed = seals::ids(conn)?;
+    if sealed.is_empty() {
+        return Ok(());
+    }
+    let mut hidden = Ok(());
+    for copy in CopyKind::ALL.map(|kind| folder(data_root, kind)) {
+        for copy in files(&copy).unwrap_or_default() {
+            let Err(error) = hide_in(&copy, conn, &sealed) else {
+                continue;
+            };
+            tracing::warn!(%error, copy = %copy.display(), "a copy tells what a password hides");
+            // A broken one does not change, nor does one from before there were passwords.
+            if !is_hopeless(&error) {
+                hidden = Err(error);
+            }
+        }
+    }
+    hidden
+}
+
+fn hide_in(copy: &Path, now: &Connection, sealed: &[ProfileId]) -> Result<(), StoreError> {
+    let open = {
+        let copy = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        profiles::without_password(&copy, sealed)?
+    };
+    if open.is_empty() {
+        return Ok(());
+    }
+    let half = copy.with_extension(HALF);
+    let written = fs::copy(copy, &half)
+        .map_err(StoreError::io_at(copy))
+        .and_then(|_| {
+            change(&half, |copy| {
+                let mut open = open.iter();
+                open.try_for_each(|id| seals::close_in(copy, now, *id))
+            })
+        })
+        .and_then(|()| fs::rename(&half, copy).map_err(StoreError::io_at(copy)));
+    if written.is_err() {
+        let _ = fs::remove_file(&half);
+    }
+    written
+}
+
+fn is_hopeless(error: &StoreError) -> bool {
+    let StoreError::Sqlite(error) = error else {
+        return false;
+    };
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt | ErrorCode::Unknown)
+    )
 }
 
 /// Names sort by their UTC stamp, so the oldest copies are the first ones.

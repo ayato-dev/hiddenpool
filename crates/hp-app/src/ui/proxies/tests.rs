@@ -3,15 +3,15 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Modifiers, Pixels, TestAppContext, Window};
-use hp_domain::SubscriptionId;
 use hp_domain::command::profiles::ProfileUpdate;
 use hp_domain::command::routes::{RouteDelete, RouteImport};
 use hp_domain::command::sessions::ProfileStop;
-use hp_domain::profile::ProfileCard;
+use hp_domain::profile::{ProfileCard, RouteName};
 use hp_domain::route::tor::Bridges;
 use hp_domain::route::{PasswordState, Protocol, RouteCard, Way};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::DirectPolicy;
+use hp_domain::{RouteId, SubscriptionId};
 use hp_ui::metrics;
 use serde_json::json;
 
@@ -302,6 +302,25 @@ fn every_word_of_the_search_narrows_the_list(cx: &mut TestAppContext) {
     assert_eq!(page.proxy_names(), ["Paris", "Rome"]);
     page.write(" rom");
     assert_eq!(page.proxy_names(), ["Rome"]);
+}
+
+#[gpui_kit::test]
+fn a_proxy_is_found_by_its_id_wherever_its_name_puts_it(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import(THREE);
+    let mut first = page.proxies().remove(0);
+    first.name = RouteName::new("Zagreb").unwrap();
+    page.window.update(|_, cx| {
+        let store = Ui::global(cx).proxies.clone();
+        store.update(cx, |store, cx| store.learn(first.clone(), cx));
+        let store = store.read(cx);
+        assert_eq!(store.cards().last(), Some(&first));
+        for card in store.cards().iter() {
+            assert_eq!(store.card(card.id), Some(card));
+        }
+        assert!(store.card(RouteId::new()).is_none());
+    });
+    assert_eq!(page.proxy_names().last().unwrap(), "Zagreb");
 }
 
 #[gpui_kit::test]

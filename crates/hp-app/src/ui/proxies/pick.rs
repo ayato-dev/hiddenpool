@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{LineResult, RouteCheck, RouteImport};
-use hp_domain::route::{Line, Password, Protocol, RouteCard, Way, parse_list};
+use hp_domain::route::{Line, Password, Protocol, Way, parse_list};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::{self, Contents};
@@ -18,6 +18,7 @@ use hp_ui::{Glyph, Icon, metrics, tokens};
 
 use super::add::{self, Added};
 use super::screen::picture;
+use super::store::Cards;
 use super::words;
 use crate::locale::Locale;
 use crate::ui::choose::{self, SearchList};
@@ -91,7 +92,7 @@ fn open_among(
 }
 
 /// What the rows of the list are made of.
-type MadeOf = (SharedString, Rc<Vec<RouteCard>>, Locale);
+type MadeOf = (SharedString, Rc<Cards>, Locale);
 
 /// The saved proxies with a search that takes new ones as well.
 pub struct ProxyList {

@@ -72,17 +72,17 @@ pub enum Opened {
 }
 
 /// The widths of the values in a row.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Widths {
     kind: Pixels,
-    /// `None`: there is no room for it.
-    used: Option<Pixels>,
+    used: Pixels,
 }
 
 pub struct ProxiesScreen {
     store: Entity<ProxiesStore>,
     search: Entity<InputState>,
     rows: Vec<RouteId>,
+    widths: Widths,
     selection: Selection<RouteId>,
     list: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -111,13 +111,13 @@ impl ProxiesScreen {
         let close = Self::closer(cx);
         let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
-            cx.subscribe(&store, |this, _, _: &Changed, cx| {
+            cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.close_after_one_that_is_gone(cx);
-                this.choose_rows(cx);
+                this.choose_rows(window, cx);
             }),
-            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            cx.subscribe_in(&search, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.choose_rows(cx);
+                    this.choose_rows(window, cx);
                 }
             }),
             cx.subscribe_in(&add, window, |this, _, event: &Added, window, cx| {
@@ -150,13 +150,14 @@ impl ProxiesScreen {
                 this.search.update(cx, |search, cx| {
                     search.set_placeholder(placeholder, window, cx);
                 });
-                cx.notify();
+                this.choose_rows(window, cx);
             }),
         ];
         let mut screen = Self {
             store,
             search,
             rows: Vec::new(),
+            widths: Widths::default(),
             selection: Selection::default(),
             list: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -165,7 +166,7 @@ impl ProxiesScreen {
             add,
             _subscriptions: subscriptions,
         };
-        screen.choose_rows(cx);
+        screen.choose_rows(window, cx);
         screen
     }
 
@@ -189,12 +190,12 @@ impl ProxiesScreen {
     fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
-        self.choose_rows(cx);
+        self.choose_rows(window, cx);
         window.focus(&self.list, cx);
     }
 
     /// Every word of the search has to be somewhere in what is known of a proxy.
-    fn choose_rows(&mut self, cx: &mut Context<Self>) {
+    fn choose_rows(&mut self, window: &Window, cx: &mut Context<Self>) {
         let query = search_key(&self.search.read(cx).value());
         let asked: Vec<&str> = query.split_whitespace().collect();
         let fits = |card: &RouteCard| {
@@ -205,10 +206,12 @@ impl ProxiesScreen {
             asked.iter().all(|word| known.contains(word))
         };
         let cards = self.store.read(cx).cards().iter();
-        self.rows = cards
-            .filter(|card| fits(card))
-            .map(|card| card.id)
-            .collect();
+        let cards: Vec<&RouteCard> = cards.filter(|card| fits(card)).collect();
+        self.rows = cards.iter().map(|card| card.id).collect();
+        self.widths = Widths {
+            kind: widest(cards.iter().map(|card| words::kind(card, cx)), window),
+            used: widest(cards.iter().map(|card| words::used(card, cx)), window),
+        };
         self.selection.keep_only(&self.rows);
         if let Some(awaited) = self.awaited
             && let Some(ix) = self.rows.iter().position(|id| *id == awaited)
@@ -555,18 +558,11 @@ impl ProxiesScreen {
         notes
     }
 
-    fn list(
-        &self,
-        room: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn list(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let content = if self.rows.is_empty() {
             self.nothing(cx)
         } else {
-            island(cx)
-                .child(self.rows(room, window, cx))
-                .into_any_element()
+            island(cx).child(self.rows(room, cx)).into_any_element()
         };
         div()
             .id("proxy-list")
@@ -596,18 +592,7 @@ impl ProxiesScreen {
     }
 
     /// `room`: there is room to tell how many profiles go through a proxy.
-    fn rows(
-        &self,
-        room: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let store = self.store.read(cx);
-        let cards = || self.rows.iter().filter_map(|id| store.card(*id));
-        let widths = Widths {
-            kind: widest(cards().map(|card| words::kind(card, cx)), window),
-            used: room.then(|| widest(cards().map(|card| words::used(card, cx)), window)),
-        };
+    fn rows(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         uniform_list(
             "proxies",
             self.rows.len(),
@@ -627,7 +612,7 @@ impl ProxiesScreen {
                             open: open == Some(card.id),
                             under_cursor: keyboard && this.selection.cursor() == Some(card.id),
                         };
-                        this.row(&card, state, widths, cx)
+                        this.row(&card, state, room, cx)
                     })
                     .collect::<Vec<_>>()
             }),
@@ -640,7 +625,7 @@ impl ProxiesScreen {
         &self,
         card: &RouteCard,
         state: RowState,
-        widths: Widths,
+        room: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = card.id;
@@ -680,9 +665,9 @@ impl ProxiesScreen {
         )
         .detail(detail)
         .trouble(trouble)
-        .told(widths.kind, words::kind(card, cx))
-        .when_some(widths.used, |row, width| {
-            row.told(width, words::used(card, cx))
+        .told(self.widths.kind, words::kind(card, cx))
+        .when(room, |row| {
+            row.told(self.widths.used, words::used(card, cx))
         });
         let row = if checking {
             row.end(
@@ -903,7 +888,7 @@ impl Render for ProxiesScreen {
             .child(self.head(cx))
             .children(has_proxies.then(|| self.finder(cx)))
             .children(self.notes(cx))
-            .child(self.list(room, window, cx))
+            .child(self.list(room, cx))
             .children((knows_places && !self.rows.is_empty()).then(|| places_by(cx)))
             .children(chosen)
             .children(opened)

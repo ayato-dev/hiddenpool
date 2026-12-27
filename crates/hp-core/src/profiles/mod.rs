@@ -23,8 +23,8 @@ use hp_domain::profile::{
     EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, ProfileKind, RunState, Startup,
     VersionId,
 };
-use hp_domain::query::{Now, ProfileQuery, Subject};
-use hp_domain::{Clock, ProfileId, RouteId};
+use hp_domain::query::{Names, Now, ProfileQuery, Subject};
+use hp_domain::{Clock, ProfileId};
 use hp_engines::{Packages, PackagesError};
 use hp_store::Store;
 
@@ -107,38 +107,23 @@ impl ProfilesService {
         let revision = self.revision();
         let mut items = self.store.profiles().list(request.in_trash).await?;
         if !query.is_empty() {
-            let groups = names(self.store.groups().list().await?, |group| {
-                (group.id, group.name.to_string())
-            });
-            let stages = names(self.store.stages().list().await?, |stage| {
-                (stage.id, stage.name.to_string())
-            });
-            let routes = names(self.store.routes().list().await?, |route| {
-                (route.id, route.name.to_string())
-            });
-            let sets = self.store.extensions().sets().await?;
-            let extensions = names(self.store.extensions().list().await?, |known| {
-                (known.card.id, known.card.description.name.first)
-            });
+            let extensions = self.store.extensions();
+            let names = Names::new(
+                &self.store.groups().list().await?,
+                &self.store.stages().list().await?,
+                &self.store.routes().list().await?,
+                extensions.list().await?.iter().map(|known| &known.card),
+                extensions.sets().await?,
+            );
             let now = Now {
                 unix_ms: self.clock.now_ms(),
                 utc_offset_ms: hp_platform::os::utc_offset_ms,
             };
             items.retain(|card| {
-                let of_card = card.extensions.all(&sets);
-                let of_card: Vec<&str> = of_card
-                    .iter()
-                    .filter_map(|id| Some(extensions.get(id)?.as_str()))
-                    .collect();
                 let subject = Subject {
-                    extensions: &of_card,
                     card,
-                    group: card.group_id.and_then(|id| Some(groups.get(&id)?.as_str())),
-                    stage: card.stage_id.and_then(|id| Some(stages.get(&id)?.as_str())),
-                    route: Some(card.route_id)
-                        .filter(|id| *id != RouteId::DIRECT)
-                        .and_then(|id| Some(routes.get(&id)?.as_str())),
                     state: states.get(&card.id).copied().unwrap_or_default(),
+                    names: &names,
                 };
                 query.matches(&subject, now)
             });
@@ -442,13 +427,6 @@ fn keep_choices(new: &mut Identity, old: &Identity) {
             ..geo.clone()
         });
     }
-}
-
-fn names<T, K: std::hash::Hash + Eq>(
-    items: Vec<T>,
-    name: impl Fn(T) -> (K, String),
-) -> HashMap<K, String> {
-    items.into_iter().map(name).collect()
 }
 
 fn check_launch(launch: &LaunchOptions) -> Result<(), CoreError> {

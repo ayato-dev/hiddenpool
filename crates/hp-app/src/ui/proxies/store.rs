@@ -119,12 +119,6 @@ impl ProxiesStore {
         self.route(id)?.last_check.as_ref()?.place.as_ref()
     }
 
-    /// What the proxies are called, for the search among profiles.
-    pub fn names(&self) -> HashMap<RouteId, String> {
-        let names = self.cards.iter();
-        names.map(|card| (card.id, card.name.to_string())).collect()
-    }
-
     pub fn is_checking(&self, id: RouteId) -> bool {
         self.checking.contains(&id)
     }

@@ -4,10 +4,14 @@ mod date;
 pub mod edit;
 mod parse;
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::profile::{ProfileCard, RunState, VersionId};
+use crate::extension::{ExtensionCard, ExtensionSet};
+use crate::profile::{Group, ProfileCard, RunState, Stage, VersionId};
+use crate::route::RouteCard;
 use crate::text::search_key;
+use crate::{ExtensionId, GroupId, RouteId, StageId};
 
 use date::DateTest;
 
@@ -125,13 +129,48 @@ pub enum QueryErrorKind {
 #[derive(Debug, Clone, Copy)]
 pub struct Subject<'a> {
     pub card: &'a ProfileCard,
-    pub group: Option<&'a str>,
-    pub stage: Option<&'a str>,
-    /// The name of the proxy; nothing for the direct way.
-    pub route: Option<&'a str>,
-    /// The names of its extensions.
-    pub extensions: &'a [&'a str],
     pub state: RunState,
+    pub names: &'a Names,
+}
+
+/// How the things are called that a profile only points to.
+#[derive(Debug, Clone, Default)]
+pub struct Names {
+    pub groups: HashMap<GroupId, String>,
+    pub stages: HashMap<StageId, String>,
+    /// Those of the proxies; the direct way has none.
+    pub routes: HashMap<RouteId, String>,
+    /// An extension has one in every language of its author.
+    pub extensions: HashMap<ExtensionId, Vec<String>>,
+    pub sets: Vec<ExtensionSet>,
+}
+
+impl Names {
+    #[must_use]
+    pub fn new<'a>(
+        groups: &[Group],
+        stages: &[Stage],
+        routes: &[RouteCard],
+        extensions: impl IntoIterator<Item = &'a ExtensionCard>,
+        sets: Vec<ExtensionSet>,
+    ) -> Self {
+        let groups = groups.iter().map(|it| (it.id, it.name.to_string()));
+        let stages = stages.iter().map(|it| (it.id, it.name.to_string()));
+        let routes = routes.iter().filter(|it| it.id != RouteId::DIRECT);
+        let routes = routes.map(|it| (it.id, it.name.to_string()));
+        let extensions = extensions.into_iter().map(|it| {
+            let name = &it.description.name;
+            let names = std::iter::once(&name.first).chain(name.others.values());
+            (it.id, names.cloned().collect())
+        });
+        Self {
+            groups: groups.collect(),
+            stages: stages.collect(),
+            routes: routes.collect(),
+            extensions: extensions.collect(),
+            sets,
+        }
+    }
 }
 
 /// The present moment, and how the clock on the wall goes.
@@ -233,18 +272,23 @@ fn found_anywhere(word: &str, subject: &Subject<'_>) -> bool {
 impl TextField {
     /// Empty texts are left out: `note:none` finds the profiles without a note.
     fn values(self, subject: &Subject<'_>) -> Vec<String> {
-        let card = subject.card;
+        let Subject { card, names, .. } = subject;
         let one = |text: &str| vec![text.to_owned()];
+        let some = |name: Option<&String>| name.cloned().into_iter().collect();
         let mut values = match self {
             Self::Name => one(card.name.as_str()),
             Self::Tag => card.tags.iter().map(ToString::to_string).collect(),
-            Self::Group => subject.group.into_iter().map(str::to_owned).collect(),
-            Self::Stage => subject.stage.into_iter().map(str::to_owned).collect(),
+            Self::Group => some(card.group_id.and_then(|id| names.groups.get(&id))),
+            Self::Stage => some(card.stage_id.and_then(|id| names.stages.get(&id))),
             Self::Note => one(card.note.as_str()),
             Self::Id => one(&card.id.to_string()),
             Self::Engine => one(card.engine.as_str()),
-            Self::Route => subject.route.map(search_key).into_iter().collect(),
-            Self::Extension => subject.extensions.iter().map(ToString::to_string).collect(),
+            Self::Route => some(names.routes.get(&card.route_id)),
+            Self::Extension => {
+                let all = card.extensions.all(&names.sets).into_iter();
+                let all = all.filter_map(|id| names.extensions.get(&id));
+                all.flatten().cloned().collect()
+            }
         };
         values.retain(|value| !value.is_empty());
         values

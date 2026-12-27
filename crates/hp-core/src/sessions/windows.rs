@@ -3,12 +3,11 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hp_platform::process::owners_of_windows;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
-
-use super::browser::LOOK_EVERY;
 
 type Owners = Arc<HashSet<u32>>;
 
@@ -33,16 +32,16 @@ impl Windows {
         }
     }
 
-    /// Whether one of the processes has a window, or had one a moment ago.
-    pub async fn are_of(&self, processes: &[u32]) -> bool {
-        let owners = self.owners().await;
+    /// Whether one of the processes has a window, or had one within this time.
+    pub async fn are_of(&self, processes: &[u32], within: Duration) -> bool {
+        let owners = self.owners(within).await;
         processes.iter().any(|pid| owners.contains(pid))
     }
 
-    async fn owners(&self) -> Owners {
+    async fn owners(&self, within: Duration) -> Owners {
         let mut last = self.last.lock().await;
         if let Some((at, owners)) = &*last
-            && at.elapsed() < LOOK_EVERY
+            && at.elapsed() < within
         {
             return Arc::clone(owners);
         }
@@ -64,17 +63,23 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_system_is_asked_once_for_all_browsers() {
+        const SECOND: Duration = Duration::from_secs(1);
         static ASKED: AtomicU32 = AtomicU32::new(0);
         let windows = Windows::told_by(|| HashSet::from([ASKED.fetch_add(1, Ordering::Relaxed)]));
         let all = (0..50).map(|browser| {
             let windows = windows.clone();
-            async move { windows.are_of(&[browser]).await }
+            async move {
+                // They have not opened at the same moment.
+                tokio::time::sleep(SECOND / 50 * browser).await;
+                windows.are_of(&[browser], SECOND).await
+            }
         });
         let have = futures::future::join_all(all).await;
         assert_eq!(have.iter().filter(|has| **has).count(), 1);
-        assert!(windows.are_of(&[7, 0]).await && !windows.are_of(&[1]).await);
-        tokio::time::sleep(LOOK_EVERY).await;
-        assert!(windows.are_of(&[1]).await);
+        assert!(windows.are_of(&[7, 0], SECOND).await);
+        assert!(!windows.are_of(&[1], SECOND).await);
+        // Whoever cannot wait gets a newer answer.
+        assert!(windows.are_of(&[1], SECOND / 4).await);
         assert_eq!(ASKED.load(Ordering::Relaxed), 2);
     }
 }

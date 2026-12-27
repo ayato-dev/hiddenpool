@@ -79,7 +79,11 @@ impl Browser {
     }
 
     pub async fn has_window(&self) -> bool {
-        self.is_unseen || self.windows.are_of(&self.processes()).await
+        self.had_window(LOOK_EVERY).await
+    }
+
+    async fn had_window(&self, within: Duration) -> bool {
+        self.is_unseen || self.windows.are_of(&self.processes(), within).await
     }
 
     /// Waits until the person has closed the last window. Where a browser ends by itself then,
@@ -88,7 +92,8 @@ impl Browser {
         #[cfg(target_os = "macos")]
         loop {
             tokio::time::sleep(GLANCES_EVERY).await;
-            if self.has_window().await {
+            // One look of the system is enough for all browsers.
+            if self.had_window(GLANCES_EVERY).await {
                 continue;
             }
             tokio::time::sleep(STAYS_WITHOUT_WINDOWS).await;

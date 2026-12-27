@@ -6,7 +6,6 @@ use gpui_kit::{
     App, Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
 };
 use hp_domain::ProfileId;
-use hp_domain::profile::ProfileCard;
 use hp_domain::query::{QueryError, QueryErrorKind};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::icon_button::IconButton;
@@ -90,9 +89,7 @@ impl ProfilesScreen {
     /// Whoever leaves the computer locks everything with one press. There is nothing to press
     /// when nothing is unlocked.
     fn lock_all(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let lists = self.lists(cx);
-        let is_unlocked = |card: &ProfileCard| card.seal.is_some() && !card.is_locked();
-        lists.profiles.iter().any(is_unlocked).then(|| {
+        self.lists(cx).profiles.has_unlocked().then(|| {
             let label = i18n::text("password.lock_all", cx);
             let lock = |_: &mut Window, cx: &mut App| password::lock_all(cx);
             Action::new("lock-all", label, ActionLook::Raised, lock).icon(Icon::Lock)

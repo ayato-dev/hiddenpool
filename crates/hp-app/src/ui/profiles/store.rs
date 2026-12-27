@@ -29,6 +29,7 @@ pub struct Cards {
     places: HashMap<ProfileId, usize>,
     /// How many each group has, and how many have none.
     in_groups: HashMap<Option<GroupId>, usize>,
+    has_unlocked: bool,
 }
 
 impl From<Vec<ProfileCard>> for Cards {
@@ -39,7 +40,9 @@ impl From<Vec<ProfileCard>> for Cards {
         for card in &all {
             *in_groups.entry(card.group_id).or_default() += 1;
         }
+        let is_unlocked = |card: &ProfileCard| card.seal.is_some() && !card.is_locked();
         Self {
+            has_unlocked: all.iter().any(is_unlocked),
             all,
             places,
             in_groups,
@@ -63,6 +66,11 @@ impl Cards {
     /// `None` is for those without a group.
     pub fn count_in(&self, group: Option<GroupId>) -> usize {
         self.in_groups.get(&group).copied().unwrap_or(0)
+    }
+
+    /// Whether there is one with a password that has been given.
+    pub fn has_unlocked(&self) -> bool {
+        self.has_unlocked
     }
 }
 

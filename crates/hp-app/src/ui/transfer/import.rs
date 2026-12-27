@@ -1,13 +1,14 @@
 //! What is in a file with profiles, and which of them to take in.
 
 use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div,
+    SharedString, Styled as _, Subscription, Window, div, uniform_list,
 };
 use hp_domain::command::transfer::{
     EXTENSION, FileContents, FilePart, FileProfile, ProfileImport, ProfileImportLook,
@@ -231,6 +232,28 @@ impl Import {
         run(Kind::Import(count), request, cx, tell);
     }
 
+    /// The list of all, which may be thousands: only those in sight are drawn.
+    fn profiles(count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        /// So many rows are in sight at once.
+        const MOST: usize = 6;
+        let rows = cx.processor(|this: &mut Self, range: Range<usize>, _, cx| {
+            let State::Known(contents) = &this.state else {
+                return Vec::new();
+            };
+            let shown = range.filter_map(|ix| Some((ix, contents.profiles.get(ix)?)));
+            let row = |(ix, profile)| {
+                let row = this.profile(ix, profile, cx);
+                // What lies between the rows belongs to them: all are of one height.
+                div().w_full().pb(metrics::LINE_SPACE).child(row)
+            };
+            shown.map(row).collect()
+        });
+        uniform_list("file-profiles", count, rows)
+            .h((metrics::CONTROL + metrics::LINE_SPACE) * count.min(MOST))
+            // Under the last one there is nothing to be apart from.
+            .mb(-metrics::LINE_SPACE)
+    }
+
     fn profile(&self, ix: usize, profile: &FileProfile, cx: &mut Context<Self>) -> CheckRow {
         let t = tokens(cx);
         let (this, id) = (cx.entity(), profile.id);
@@ -413,10 +436,6 @@ impl Import {
             State::Useless(problem) => card::trouble(problem.clone(), cx).into_any_element(),
             State::Locked => self.fields.clone().into_any_element(),
             State::Known(contents) => {
-                let profiles = contents.profiles.iter().enumerate();
-                let rows: Vec<_> = profiles
-                    .map(|(ix, profile)| self.profile(ix, profile, cx))
-                    .collect();
                 let wishes = self.wishes(contents, cx);
                 let besides = self.besides(contents, cx);
                 let besides = besides.into_iter().map(|text| card::words(text, cx));
@@ -424,10 +443,9 @@ impl Import {
                     .flex()
                     .flex_col()
                     .gap(metrics::PART_SPACE)
-                    // The list may be long, and nobody looks for more below its end.
                     .child(wishes)
                     .children(besides)
-                    .child(dialog::lines().children(rows))
+                    .child(Self::profiles(contents.profiles.len(), cx))
                     .into_any_element()
             }
         }

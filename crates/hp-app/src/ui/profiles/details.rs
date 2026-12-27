@@ -8,7 +8,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ProfileId;
-use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
+use hp_domain::command::profiles::ProfilePatch;
 use hp_domain::profile::{LaunchMode, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag};
 use hp_domain::session::{Hold, SessionState};
 use hp_domain::text::TextProblem;
@@ -33,7 +33,7 @@ use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::section::Section;
 use crate::ui::written::Written;
-use crate::ui::{Ui, card, format, i18n, window};
+use crate::ui::{Ui, card, exchange, format, i18n, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -224,28 +224,20 @@ impl Details {
         let new = new.filter(|field| self.written.problem(*field).is_none());
         let patches: Vec<_> = new.filter_map(|field| self.patch(field, cx).ok()).collect();
         for patch in patches {
-            let profile_id = self.id;
-            super::send(ProfileUpdate { profile_id, patch }, cx, |_, _, _| {});
+            self.change(patch, cx);
         }
     }
 
     fn send(&self, field: Field, patch: ProfilePatch, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.written.value(field, cx);
-        let answer = Ui::global(cx).core.call(ProfileUpdate {
-            profile_id: self.id,
-            patch,
-        });
+        let (id, text) = (self.id, self.written.value(field, cx));
+        let store = self.store.clone();
+        let answer = store.update(cx, |store, cx| store.change(id, patch, cx));
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             // The window may be closed by now; what was refused is then simply not saved.
             let _ = this.update_in(cx, |this, window, cx| {
                 match answer {
-                    Ok(card) => {
-                        this.store
-                            .update(cx, |store, cx| store.learn(vec![card], cx));
-                        this.fill(window, cx);
-                        this.written.settle(field, &text, window, cx);
-                    }
+                    Ok(()) => this.written.settle(field, &text, window, cx),
                     Err(error) => {
                         let problem = window::explain(&error, cx);
                         this.written.refuse(field, problem);
@@ -257,15 +249,11 @@ impl Details {
         .detach();
     }
 
-    fn change(&mut self, patch: ProfilePatch, cx: &mut Context<Self>) {
-        super::send(
-            ProfileUpdate {
-                profile_id: self.id,
-                patch,
-            },
-            cx,
-            |_, _, _| {},
-        );
+    fn change(&self, patch: ProfilePatch, cx: &mut App) {
+        let (id, store) = (self.id, self.store.clone());
+        store.update(cx, |store, cx| {
+            exchange::tell(store.change(id, patch, cx), cx);
+        });
     }
 
     /// What is seldom done with the profile, and the one big thing.

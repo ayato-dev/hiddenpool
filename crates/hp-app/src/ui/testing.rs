@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, TestAppContext,
+    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, TestAppContext,
     VisualTestContext, Window, px,
 };
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
@@ -166,7 +166,7 @@ impl Page {
     /// Lets the core, the disk and the interface answer each other. Real time passes for the
     /// first two and pretended time for the last.
     pub fn settle(&mut self) {
-        // The core collects its events for 80 ms before it tells them.
+        // What follows an event of the core is told up to 80 ms later.
         const QUIET_ROUNDS: usize = 24;
         // Some answers come only at the end of something long.
         const PATIENCE: Duration = Duration::from_secs(10);
@@ -288,15 +288,18 @@ impl Page {
         self.settle();
     }
 
-    /// Presses the button with this id as the mouse does.
-    pub fn click(&mut self, button: &'static str) {
-        // What was moving when it was last drawn has come to its place by now.
+    /// Where this element is. What was moving when it was last drawn has come to its place by now.
+    pub fn bounds(&mut self, element: &'static str) -> Bounds<Pixels> {
         self.window.update(|window, _| window.refresh());
         self.window.run_until_parked();
-        let bounds = self.window.debug_bounds(button);
-        let bounds = bounds.unwrap_or_else(|| panic!("there is no {button} on the screen"));
-        self.window
-            .simulate_click(bounds.center(), Modifiers::default());
+        let bounds = self.window.debug_bounds(element);
+        bounds.unwrap_or_else(|| panic!("there is no {element} on the screen"))
+    }
+
+    /// Presses the button with this id as the mouse does.
+    pub fn click(&mut self, button: &'static str) {
+        let place = self.bounds(button).center();
+        self.window.simulate_click(place, Modifiers::default());
         self.settle();
     }
 
@@ -304,9 +307,7 @@ impl Page {
     /// not tell: GPUI hands it out by another order than the one it paints in.
     pub fn is_seen(&mut self, element: &'static str) -> bool {
         const ROUNDING: Pixels = px(1.);
-        self.window.update(|window, _| window.refresh());
-        self.window.run_until_parked();
-        let bounds = self.window.debug_bounds(element).unwrap();
+        let bounds = self.bounds(element);
         self.window.update(|window, _| {
             let scale = window.scale_factor();
             let (place, middle) = (bounds.dilate(ROUNDING), bounds.center().scale(scale));

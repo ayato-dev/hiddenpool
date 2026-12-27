@@ -25,7 +25,7 @@ use crate::ui::card::{cancel, words};
 use crate::ui::confirm::{self, Question};
 use crate::ui::proxies::{self, pick};
 use crate::ui::settings_store::SettingsStore;
-use crate::ui::{engines, i18n, window};
+use crate::ui::{Ui, engines, i18n, window};
 
 /// Opens the profiles; asks first about browsers that are not here and about those that would
 /// show this computer to sites.
@@ -106,7 +106,15 @@ fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bo
         allow_direct,
         ..ProfileLaunch::default()
     };
-    send(request, cx, |_, _, _| {});
+    begin(request, cx);
+}
+
+/// The rows tell how the profiles are as soon as the core has answered.
+fn begin(request: ProfileLaunch, cx: &mut App) {
+    send(request, cx, |sessions, _, cx| {
+        let profiles = Ui::global(cx).profiles.clone();
+        profiles.update(cx, |profiles, cx| profiles.learn_sessions(sessions, cx));
+    });
 }
 
 fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
@@ -326,7 +334,7 @@ fn ask_about_foreign(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
             allow_direct: true,
             ..ProfileLaunch::default()
         };
-        send(request, cx, |_, _, _| {});
+        begin(request, cx);
     };
     confirm::ask(question, remove, window, cx);
 }
@@ -356,7 +364,7 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
                     allow_direct: true,
                     ..ProfileLaunch::default()
                 };
-                send(request, cx, |_, _, _| {});
+                begin(request, cx);
             },
         );
         let title = i18n::text("gate.computer.title", cx);

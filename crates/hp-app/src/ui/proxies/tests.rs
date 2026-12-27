@@ -650,10 +650,9 @@ fn a_question_has_one_left_edge_and_one_right_edge(cx: &mut TestAppContext) {
     page.in_window(move |_, cx| opening::press(opening::Press::Open, vec![id], cx));
     // The browser comes first: it is not here yet.
     page.click("browser-yes");
-    let mut bounds = |id: &'static str| page.window.debug_bounds(id).unwrap();
-    let window = bounds("dialog-0");
-    let row = bounds("gate-never-again");
-    let (first, last) = (bounds("gate-cancel"), bounds("gate-choose"));
+    let window = page.bounds("dialog-0");
+    let row = page.bounds("gate-never-again");
+    let (first, last) = (page.bounds("gate-cancel"), page.bounds("gate-choose"));
     let space = metrics::WINDOW_SPACE;
     assert_eq!(window.size.width, metrics::WINDOW);
     for (left, right) in [(row, row), (first, last)] {

@@ -30,7 +30,8 @@ use super::{Ui, window};
 
 /// The core answers simple commands at once; silence for this long means it is stuck.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
-/// Events are collected for this long after the first one, so that a burst redraws once.
+/// After every piece of news the next one is collected for this long, so that a burst does not
+/// redraw without end.
 const BATCH: Duration = Duration::from_millis(80);
 
 #[derive(Clone)]
@@ -311,6 +312,7 @@ pub fn watch(cx: &mut App) {
     .detach();
 }
 
+/// What comes after a pause is told at once: somebody may have pressed a button and looks at it.
 async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::UnboundedSender<News>) {
     loop {
         let mut news = News::default();
@@ -319,7 +321,6 @@ async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::Unbo
             Err(RecvError::Lagged(_)) => news.assume_everything_changed(),
             Err(RecvError::Closed) => return,
         }
-        tokio::time::sleep(BATCH).await;
         loop {
             match events.try_recv() {
                 Ok(event) => news.add(&event),
@@ -331,6 +332,7 @@ async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::Unbo
         if batches.send(news).is_err() {
             return;
         }
+        tokio::time::sleep(BATCH).await;
     }
 }
 
@@ -464,6 +466,27 @@ mod tests {
                 .unwrap();
         }
         assert!(ready.recv().await.unwrap().settings_changed);
+        tokio::time::sleep(BATCH * 3).await;
+        assert!(ready.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_event_is_told_at_once_and_what_follows_together() {
+        let (events, received) = broadcast::channel(1000);
+        let (batches, mut ready) = mpsc::unbounded_channel();
+        tokio::spawn(collect(received, batches));
+        let started = tokio::time::Instant::now();
+        events.send(CoreEvent::SessionsChanged).unwrap();
+        assert!(ready.recv().await.unwrap().sessions_changed);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        for revision in 0..500 {
+            events
+                .send(CoreEvent::SettingsChanged { revision })
+                .unwrap();
+        }
+        let news = ready.recv().await.unwrap();
+        assert!(news.settings_changed && !news.sessions_changed);
+        assert_eq!(started.elapsed(), BATCH);
         tokio::time::sleep(BATCH * 3).await;
         assert!(ready.try_recv().is_err());
     }

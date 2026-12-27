@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use gpui_kit::{App, Context, EventEmitter};
+use gpui_kit::{App, Context, EventEmitter, Task};
 use hp_domain::command::fingerprints::PresetList;
-use hp_domain::command::profiles::{GroupList, ProfileList, StageList, TagList, TagUse};
+use hp_domain::command::profiles::{
+    GroupList, ProfileList, ProfilePatch, ProfileUpdate, StageList, TagList, TagUse,
+};
 use hp_domain::command::sessions::SessionList;
 use hp_domain::error::CommandError;
 use hp_domain::identity::Preset;
@@ -139,12 +141,33 @@ impl Lists {
             other_ways: Arc::clone(&self.other_ways),
         }
     }
+
+    /// The same lists with what the profiles are doing now.
+    fn with(self, doing: Doing) -> Self {
+        let Doing {
+            sessions,
+            networks,
+            holds,
+            cuts,
+            other_ways,
+        } = doing;
+        Self {
+            sessions,
+            networks,
+            holds,
+            cuts,
+            other_ways,
+            ..self
+        }
+    }
 }
 
 pub struct ProfilesStore {
     core: CoreLink,
     lists: Lists,
     reads: Reads,
+    /// What the profiles are doing is read by itself.
+    session_reads: Reads,
 }
 
 /// The lists have changed, or a profile has opened or closed. Whoever shows more than that of a
@@ -163,6 +186,7 @@ impl ProfilesStore {
             core,
             lists: Lists::default(),
             reads: Reads::default(),
+            session_reads: Reads::default(),
         };
         store.refresh(cx);
         store
@@ -192,8 +216,24 @@ impl ProfilesStore {
         cx.notify();
     }
 
+    /// Changes one profile. The pages show it as soon as the core has agreed.
+    pub fn change(
+        &self,
+        profile_id: ProfileId,
+        patch: ProfilePatch,
+        cx: &Context<Self>,
+    ) -> Task<Result<(), CommandError>> {
+        let answer = self.core.call(ProfileUpdate { profile_id, patch });
+        cx.spawn(async move |this, cx| {
+            let card = answer.await?;
+            let _ = this.update(cx, |this, cx| this.learn(vec![card], cx));
+            Ok(())
+        })
+    }
+
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_sessions(cx);
         if !self.reads.begin() {
             return;
         }
@@ -202,8 +242,8 @@ impl ProfilesStore {
             let answer = read(&core).await;
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
-                if let Some((lists, doing)) = this.reads.take(answer, "profiles") {
-                    this.take(Some(lists), doing, cx);
+                if let Some(lists) = this.reads.take(answer, "profiles") {
+                    this.lists = lists.with(this.lists.doing());
                 }
                 cx.emit(Changed);
                 cx.notify();
@@ -215,29 +255,59 @@ impl ProfilesStore {
         .detach();
     }
 
-    /// Both reads end here, so whichever comes first asks about the profiles that did not open.
-    /// `lists`: everything else, when it was read as well.
-    fn take(&mut self, lists: Option<Lists>, doing: Doing, cx: &mut Context<Self>) {
+    /// Reads only what the profiles are doing: that changes much more often than the rest.
+    pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
+        if !self.session_reads.begin() {
+            return;
+        }
+        let answer = self.core.call(SessionList {});
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(sessions) = this.session_reads.take(answer, "sessions") {
+                    this.take_sessions(sessions, cx);
+                }
+                if this.session_reads.end() {
+                    this.refresh_sessions(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Takes in how these profiles are, as the core has just answered. A profile that waits for a
+    /// word of the person and is opened once more is heard of again when it has to wait again.
+    pub fn learn_sessions(&mut self, sessions: Vec<Session>, cx: &mut Context<Self>) {
+        let mut doing = self.lists.doing();
+        let states = sessions.into_iter();
+        let states = states.map(|session| (session.profile_id, session.state));
+        Arc::make_mut(&mut doing.sessions).extend(states);
+        self.session_reads.learn();
+        self.take(doing, cx);
+        // What has been read meanwhile may be newer.
+        self.refresh_sessions(cx);
+    }
+
+    pub(super) fn take_sessions(&mut self, sessions: Vec<Session>, cx: &mut Context<Self>) {
+        self.take(by_profile(sessions), cx);
+    }
+
+    fn take(&mut self, doing: Doing, cx: &mut Context<Self>) {
+        let before = self.lists.doing();
+        if doing == before {
+            return;
+        }
+        // The traffic of an open profile changes every second, and no list with it.
+        if doing.sessions != before.sessions {
+            cx.emit(Changed);
+        }
         self.hear(&doing.sessions, cx);
         let asked = self.newly_asked(&doing.sessions);
         if !asked.is_empty() {
             cx.emit(Asked(asked));
         }
-        if let Some(lists) = lists {
-            self.lists = lists;
-        }
-        let Doing {
-            sessions,
-            networks,
-            holds,
-            cuts,
-            other_ways,
-        } = doing;
-        self.lists.sessions = sessions;
-        self.lists.networks = networks;
-        self.lists.holds = holds;
-        self.lists.cuts = cuts;
-        self.lists.other_ways = other_ways;
+        self.lists = std::mem::take(&mut self.lists).with(doing);
+        cx.notify();
     }
 }
 
@@ -416,31 +486,6 @@ impl ProfilesStore {
         cx.notify();
     }
 
-    /// Reads only what the profiles are doing: that changes much more often than the rest.
-    pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
-        let answer = self.core.call(SessionList {});
-        cx.spawn(async move |this, cx| match answer.await {
-            Ok(sessions) => {
-                let _ = this.update(cx, |this, cx| this.take_sessions(sessions, cx));
-            }
-            Err(error) => tracing::error!(%error, "cannot read which profiles are open"),
-        })
-        .detach();
-    }
-
-    pub(super) fn take_sessions(&mut self, sessions: Vec<Session>, cx: &mut Context<Self>) {
-        let (doing, before) = (by_profile(sessions), self.lists.doing());
-        if doing == before {
-            return;
-        }
-        // The traffic of an open profile changes every second, and no list with it.
-        if doing.sessions != before.sessions {
-            cx.emit(Changed);
-        }
-        self.take(None, doing, cx);
-        cx.notify();
-    }
-
     fn newly_asked(&self, new: &HashMap<ProfileId, SessionState>) -> Vec<ProfileId> {
         let is_asked = |state| super::gate::is_asked(state);
         let asked = new
@@ -502,7 +547,7 @@ fn by_profile(all: Vec<Session>) -> Doing {
     }
 }
 
-async fn read(core: &CoreLink) -> Result<(Lists, Doing), CommandError> {
+async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
     let list = |in_trash| {
         core.call(ProfileList {
             query: None,
@@ -515,7 +560,7 @@ async fn read(core: &CoreLink) -> Result<(Lists, Doing), CommandError> {
     let stages = core.call(StageList {});
     let tags = core.call(TagList {});
     let presets = core.call(PresetList {});
-    let lists = Lists {
+    Ok(Lists {
         profiles: Arc::new(profiles.await?.items.into()),
         bin: Arc::new(bin.await?.items.into()),
         groups: Arc::new(groups.await?),
@@ -523,10 +568,7 @@ async fn read(core: &CoreLink) -> Result<(Lists, Doing), CommandError> {
         tags: tags.await?,
         presets: Arc::new(presets.await?),
         ..Lists::default()
-    };
-    // Last: this is also read by itself, and the older answer must not come after the newer.
-    let sessions = core.call(SessionList {}).await?;
-    Ok((lists, by_profile(sessions)))
+    })
 }
 
 /// A proxy in Berlin and a fingerprint of New York.

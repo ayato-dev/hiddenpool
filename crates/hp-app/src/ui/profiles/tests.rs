@@ -326,6 +326,30 @@ fn questions_wait_for_each_other(cx: &mut TestAppContext) {
     assert!(!page.has_dialog());
 }
 
+/// The browser has met the same extension again before anybody has looked.
+#[gpui_kit::test]
+fn a_question_that_comes_back_at_once_is_asked_again(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let asks = || {
+        let names = vec!["Switch".to_owned()];
+        let problem = LaunchProblem::ForeignExtensions { names };
+        vec![session(id, SessionState::Failed(problem))]
+    };
+    page.hear(asks());
+    page.press("escape");
+    assert!(!page.has_dialog());
+    page.window.update(|_, cx| {
+        let profiles = Ui::global(cx).profiles.clone();
+        profiles.update(cx, |profiles, cx| {
+            profiles.learn_sessions(vec![session(id, SessionState::Queued)], cx);
+            profiles.take_sessions(asks(), cx);
+        });
+    });
+    page.settle();
+    assert!(page.has_dialog());
+}
+
 #[gpui_kit::test]
 fn a_profile_that_got_its_proxy_goes_on_to_open(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);

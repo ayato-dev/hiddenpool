@@ -6,9 +6,10 @@ pub(crate) mod files;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hp_crypto::envelope::{DataKey, Envelope};
+use hp_crypto::envelope::{DataKey, Envelope, KeyId};
 use hp_crypto::password::Effort;
 use hp_crypto::{CryptoError, Key};
 use hp_domain::profile::EngineId;
@@ -50,6 +51,7 @@ struct Inner {
     running: Vec<ProfileId>,
     /// What the last run has left has been put in order; these can be sealed now.
     left_open: OnceCell<Vec<ProfileId>>,
+    has_learnt: AtomicBool,
 }
 
 pub(crate) type Measure = fn() -> Result<Effort, CryptoError>;
@@ -119,6 +121,7 @@ impl SealService {
                 survivors: Mutex::default(),
                 running,
                 left_open: OnceCell::new(),
+                has_learnt: AtomicBool::new(false),
             }),
         }
     }
@@ -177,8 +180,15 @@ impl SealService {
             };
             match row.envelope.open(key) {
                 Ok(data) => {
-                    seals.unlock(row.profile_id, Unlocked::new(data, Some(Arc::clone(key)))?);
-                    open.push(row.profile_id);
+                    let id = row.profile_id;
+                    let key = Arc::new(Unlocked::new(data, Some(Arc::clone(key)))?);
+                    if let Err(problem) = self.complete(row, &key).await {
+                        // The others have nothing to do with it.
+                        tracing::error!(profile = %id, ?problem, "a profile stays locked");
+                        continue;
+                    }
+                    seals.unlock(id, key);
+                    open.push(id);
                 }
                 Err(CryptoError::DoesNotOpen) => {}
                 Err(error) => return Err(StoreError::from(error).into()),
@@ -193,6 +203,20 @@ impl SealService {
         );
         locked(&self.inner.leaving).retain(|id| !open.contains(id));
         Ok(open)
+    }
+
+    /// After [`Self::learn`] what the password hides is still only in the archive.
+    async fn complete(&self, row: &SealRow, key: &Arc<Unlocked>) -> Result<(), SealProblem> {
+        if row.has_hidden {
+            return Ok(());
+        }
+        let (id, generation) = (row.profile_id, row.generation);
+        let (folders, archive) = (self.inner.folders.clone(), Arc::clone(key));
+        let settings = move || files::settings(&folders, id, generation, &archive.key);
+        let settings = blocking(settings).await?;
+        let seals = self.inner.store.seals();
+        let hidden = seals.hide(id, Arc::clone(key), settings).await;
+        hidden.map_err(|error| of_store(id, &error))
     }
 
     /// Whoever sits down at the computer has to know the password again. A profile that lies
@@ -233,7 +257,13 @@ impl SealService {
         self.left_open().await;
         let turn = self.turn(id).await;
         let Some(row) = self.row(id).await? else {
-            return Ok(());
+            // The start may have met something that held the archives.
+            let is_sealed = self.learn(id, None).await?;
+            return if is_sealed {
+                Err(SealProblem::Locked)
+            } else {
+                Ok(())
+            };
         };
         let seals = self.inner.store.seals();
         let unlocked = seals.key(id).ok_or(SealProblem::Locked)?;
@@ -257,10 +287,7 @@ impl SealService {
         locked(&self.inner.fresh).insert(id);
         let opened = blocking(move || {
             let _turn = turn;
-            let generation = match row.generation {
-                0 => 0,
-                _ => files::find(&folders, id, unlocked.key.id).ok_or(SealProblem::Missing)?,
-            };
+            let generation = files::to_open(&folders, id, row.generation, unlocked.key.id)?;
             let mut hears = |done, whole| hears(done, whole);
             files::unpack(
                 &folders,
@@ -415,6 +442,7 @@ impl SealService {
         }
         let _slot = self.inner.slots.acquire().await;
         let (envelope, unlocked) = with.new_key(id)?;
+        files::spare(&self.inner.folders, id, self.inner.clock.now_ms())?;
         let generation = files::next(&self.inner.folders, id, 0);
         let packed = self.pack(
             id,
@@ -424,7 +452,11 @@ impl SealService {
             hears,
         );
         let written = packed.await?;
-        self.takes_over(id, envelope, unlocked, written).await
+        let given = self.takes_over(id, envelope, unlocked, written).await;
+        if given.is_err() && matches!(self.row(id).await, Ok(None)) {
+            files::drop_archives(&self.inner.folders, id);
+        }
+        given
     }
 
     /// Another password and another key: whoever has an old copy and knows the old password
@@ -443,20 +475,19 @@ impl SealService {
         let old = seals.key(id).ok_or(SealProblem::Locked)?;
         let (envelope, unlocked) = with.new_key(id)?;
         let folders = self.inner.folders.clone();
-        let found = files::find(&folders, id, old.key.id);
-        let is_there = folders.path(id).exists();
-        if found.is_none() && !is_there && row.generation > 0 {
-            // There were data. An empty archive in their place would hide that they are gone.
-            return Err(SealProblem::Missing);
-        }
-        let written = match found.filter(|_| !is_there) {
-            // Open data are newer than their archive; a new profile has neither.
-            None => {
+        // Open data are newer than their archive; a new profile has neither.
+        let known = if folders.path(id).exists() {
+            0
+        } else {
+            files::to_open(&folders, id, row.generation, old.key.id)?
+        };
+        let written = match known {
+            0 => {
                 let next = files::next(&folders, id, row.generation);
                 let (envelope, unlocked) = (envelope.clone(), Arc::clone(&unlocked));
                 self.pack(id, next, envelope, unlocked, hears).await?
             }
-            Some(known) => {
+            known => {
                 let settings = seals.settings(id).await;
                 let settings = settings.map_err(|error| of_store(id, &error))?;
                 let (envelope, new) = (envelope.clone(), Arc::clone(&unlocked));
@@ -554,13 +585,27 @@ impl SealService {
             .await
     }
 
+    /// Whether some profiles have turned out to have a password.
+    pub fn has_learnt(&self) -> bool {
+        self.inner.has_learnt.load(Ordering::Acquire)
+    }
+
     async fn put_in_order(&self) -> Vec<ProfileId> {
-        let rows = self.inner.store.seals().list().await;
-        let rows = rows.unwrap_or_else(|error| {
-            tracing::error!(%error, "what the last start has left stays as it is");
-            Vec::new()
-        });
         let mut left_open = Vec::new();
+        let rows = match self.inner.store.seals().list().await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!(%error, "what the last start has left stays as it is");
+                return left_open;
+            }
+        };
+        let keys = rows.iter().map(|row| (row.profile_id, row.envelope.key_id));
+        let keys: HashMap<ProfileId, KeyId> = keys.collect();
+        for id in self.inner.folders.with_archives() {
+            if let Err(problem) = self.learn(id, keys.get(&id).copied()).await {
+                tracing::error!(profile = %id, ?problem, "nobody knows whose the archives are");
+            }
+        }
         for row in rows {
             let id = row.profile_id;
             match self.put_one_in_order(&row).await {
@@ -573,6 +618,27 @@ impl SealService {
             }
         }
         left_open
+    }
+
+    /// A database that was a copy may be older than the archives of a profile, and then it has never
+    /// heard of their password. It learns of it from the newest one. `known`: the key it has.
+    async fn learn(&self, id: ProfileId, known: Option<KeyId>) -> Result<bool, SealProblem> {
+        let folders = self.inner.folders.clone();
+        let unknown = blocking(move || files::unknown(&folders, id, known)).await?;
+        let Some((header, archive_bytes)) = unknown else {
+            return Ok(false);
+        };
+        let written = Written {
+            generation: header.generation,
+            archive_bytes,
+            open_bytes: archive_bytes,
+        };
+        let seals = self.inner.store.seals();
+        let learnt = seals.learn(id, header.envelope, written, header.sealed_at);
+        learnt.await.map_err(|error| of_store(id, &error))?;
+        tracing::warn!(profile = %id, "the database learns of a password from the archive");
+        self.inner.has_learnt.store(true, Ordering::Release);
+        Ok(true)
     }
 
     /// Whether the data of the profile lie open and can be sealed now.
@@ -595,7 +661,7 @@ impl SealService {
         let Some(key) = key.filter(|key| key.id == row.envelope.key_id) else {
             return Ok(false);
         };
-        seals.unlock(id, Unlocked::new(key, None)?);
+        seals.unlock(id, Arc::new(Unlocked::new(key, None)?));
         locked(&self.inner.leaving).insert(id);
         Ok(!is_running)
     }

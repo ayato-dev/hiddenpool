@@ -192,3 +192,89 @@ async fn after_a_crash_the_archive_before_stays_until_the_next_one_was_opened() 
     assert!(seals.close(id, nobody()).await.unwrap());
     assert_eq!(archives(&seals, id), [3]);
 }
+
+/// Puts the only copy there is in the place of the database.
+async fn go_back(desk: &Desk, seals: SealService) -> SealService {
+    seals.inner.store.clone().close().await.unwrap();
+    let copies = hp_store::copies(desk.dir.path());
+    let first = copies.last().unwrap();
+    hp_store::want_back(desk.dir.path(), &first.name).unwrap();
+    desk.start().await
+}
+
+/// The copies of an earlier version, and one that something has held, do not know of a password.
+#[tokio::test]
+async fn a_copy_from_before_the_password_learns_of_it_from_the_archive() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    let before = seals.inner.store.profiles().get(id).await.unwrap();
+    let store = seals.inner.store.clone();
+    store
+        .back_up(desk.dir.path(), CopyKind::Daily)
+        .await
+        .unwrap();
+    let copy = hp_store::copies(desk.dir.path()).remove(0).name;
+    let copy = desk.dir.path().join("backups").join(copy);
+    let of_then = std::fs::read(&copy).unwrap();
+    seals.give(id, &lock, nobody()).await.unwrap();
+    store.close().await.unwrap();
+    std::fs::write(&copy, of_then).unwrap();
+
+    let seals = go_back(&desk, seals).await;
+    seals.left_open().await;
+    let shown = seals.inner.store.profiles().get(id).await.unwrap();
+    assert!(shown.is_locked());
+    assert_eq!(seals.open(id, nobody()).await, Err(SealProblem::Locked));
+    unlock(&seals, id).await;
+    let shown = seals.inner.store.profiles().get(id).await.unwrap();
+    assert_eq!(shown.engine_version, before.engine_version);
+    seals.open(id, nobody()).await.unwrap();
+    let cookies = seals.inner.folders.path(id).join("cookies");
+    assert_eq!(std::fs::read(cookies).unwrap(), b"cookies");
+}
+
+#[tokio::test]
+async fn a_copy_with_the_old_password_takes_the_new_one() {
+    const NEW: &str = "eleven loud trains above clouds";
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let store = seals.inner.store.clone();
+    store
+        .back_up(desk.dir.path(), CopyKind::Daily)
+        .await
+        .unwrap();
+    let lock = seals.prepare(Zeroizing::new(NEW.to_owned())).await.unwrap();
+    seals.change(id, &lock, nobody()).await.unwrap();
+
+    let seals = go_back(&desk, seals).await;
+    let password = |word: &str| Zeroizing::new(word.to_owned());
+    let old = seals.unlock(&[id], password(PASSWORD)).await.unwrap();
+    assert_eq!(old, []);
+    let new = seals.unlock(&[id], password(NEW)).await.unwrap();
+    assert_eq!(new, [id]);
+    seals.open(id, nobody()).await.unwrap();
+    let cookies = seals.inner.folders.path(id).join("cookies");
+    assert_eq!(std::fs::read(cookies).unwrap(), b"cookies");
+}
+
+/// An earlier version has opened the profile empty after its database had gone back, and nobody
+/// can tell what is in the archive.
+#[tokio::test]
+async fn a_new_password_does_not_cost_an_archive_nobody_knows_of() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    let folder = seals.inner.folders.archives(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("7.hpa"), "older data").unwrap();
+    seals.give(id, &lock, nobody()).await.unwrap();
+    assert_eq!(archives(&seals, id), [1]);
+    seals.take(id, nobody()).await.unwrap();
+    let left = std::fs::read_dir(&folder).unwrap().map(Result::unwrap);
+    let left: Vec<_> = left.map(|file| std::fs::read(file.path())).collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].as_ref().unwrap(), b"older data");
+}

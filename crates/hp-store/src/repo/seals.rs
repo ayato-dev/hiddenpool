@@ -92,6 +92,8 @@ pub struct SealRow {
     pub open_bytes: u64,
     pub is_open: bool,
     pub sealed_at: i64,
+    /// `false` after [`SealsRepo::learn`] until somebody has given the password.
+    pub has_hidden: bool,
 }
 
 impl SealRow {
@@ -174,9 +176,10 @@ mod in_text {
     }
 }
 
-/// The profiles with a password.
+/// The profiles with a password, as far as the database knows what it hides.
 pub(crate) fn ids(conn: &Connection) -> Result<Vec<ProfileId>, StoreError> {
-    let mut statement = conn.prepare_cached("SELECT profile_id FROM profile_seal")?;
+    let sql = "SELECT profile_id FROM profile_seal WHERE length(hidden) > 0";
+    let mut statement = conn.prepare_cached(sql)?;
     let ids = statement.query_and_then([], |row| {
         let id: String = row.get(0)?;
         id.parse().map_err(|e| StoreError::bad_row(TABLE, e))
@@ -210,7 +213,7 @@ fn empty_open_part(conn: &Connection, id: ProfileId) -> Result<(), StoreError> {
 }
 
 const SELECT: &str = "SELECT profile_id, envelope, generation, archive_bytes, open_bytes, \
-     is_open, sealed_at FROM profile_seal";
+     is_open, sealed_at, length(hidden) > 0 FROM profile_seal";
 
 /// `None`: the profile has no password.
 fn find(conn: &Connection, id: ProfileId) -> Result<Option<SealRow>, StoreError> {
@@ -232,6 +235,7 @@ fn read_row(row: &Row<'_>) -> Result<SealRow, StoreError> {
         open_bytes: row.get(4)?,
         is_open: row.get(5)?,
         sealed_at: row.get(6)?,
+        has_hidden: row.get(7)?,
     })
 }
 
@@ -280,7 +284,16 @@ pub(super) fn hide(
     hidden: &Hidden,
 ) -> Result<(), StoreError> {
     let key = keys.get(id).ok_or(StoreError::Locked(id))?;
-    let sealed = seal(id, &key, hidden)?;
+    hide_with(conn, &key, id, hidden)
+}
+
+fn hide_with(
+    conn: &Connection,
+    key: &Unlocked,
+    id: ProfileId,
+    hidden: &Hidden,
+) -> Result<(), StoreError> {
+    let sealed = seal(id, key, hidden)?;
     conn.prepare_cached("UPDATE profile_seal SET nonce = ?2, hidden = ?3 WHERE profile_id = ?1")?
         .execute((id.to_string(), sealed.nonce, sealed.ciphertext))?;
     Ok(())
@@ -425,8 +438,8 @@ impl SealsRepo {
     }
 
     /// From now on the profile is like any other.
-    pub fn unlock(&self, id: ProfileId, key: Unlocked) {
-        self.store.keys().put(id, Arc::new(key));
+    pub fn unlock(&self, id: ProfileId, key: Arc<Unlocked>) {
+        self.store.keys().put(id, key);
     }
 
     pub fn lock(&self, id: ProfileId) {
@@ -446,6 +459,49 @@ impl SealsRepo {
                 Ok(Zeroizing::new(serde_json::to_vec(&hidden)?))
             })
             .await
+    }
+
+    /// An archive tells what password the profile has. What that hides is in there too, for
+    /// [`Self::hide`]; it is newer than what the tables know.
+    pub async fn learn(
+        &self,
+        id: ProfileId,
+        envelope: Envelope,
+        written: Written,
+        sealed_at: i64,
+    ) -> Result<(), StoreError> {
+        self.store
+            .write(move |conn| {
+                // A password that is there and cannot be read stays as it is.
+                find(conn, id)?;
+                if !profiles::exists(conn, "profile", id.to_string())? {
+                    return Ok(());
+                }
+                let nothing = Sealed {
+                    nonce: Default::default(),
+                    ciphertext: Vec::new(),
+                };
+                write_sealed(conn, id, &envelope, nothing, written, sealed_at)?;
+                empty_open_part(conn, id)
+            })
+            .await
+    }
+
+    /// Hides the [`Self::settings`] an archive has carried.
+    pub async fn hide(
+        &self,
+        id: ProfileId,
+        key: Arc<Unlocked>,
+        settings: Zeroizing<Vec<u8>>,
+    ) -> Result<(), StoreError> {
+        self.store
+            .write(move |conn| {
+                let hidden = serde_json::from_slice(&settings)?;
+                hide_with(conn, &key, id, &hidden)
+            })
+            .await?;
+        self.store.hide_in_copies();
+        Ok(())
     }
 
     /// Before the first byte is unpacked. `vault`: keeps the key until the profile is sealed

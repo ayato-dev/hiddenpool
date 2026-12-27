@@ -98,7 +98,7 @@ async fn unlock(store: &Store, id: ProfileId, password: &Arc<Key>) {
     let row = store.seals().get(id).await.unwrap().unwrap();
     let key = row.envelope.open(password).unwrap();
     let key = Unlocked::new(key, Some(Arc::clone(password))).unwrap();
-    store.seals().unlock(id, key);
+    store.seals().unlock(id, Arc::new(key));
 }
 
 fn patch(id: ProfileId, patch: serde_json::Value) -> ProfileUpdate {

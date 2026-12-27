@@ -261,7 +261,8 @@ pub struct DataSize {
     pub bytes: u64,
 }
 
-request!(ProfileDataSize, "profile_data_size", READ, DataSize);
+// Files are counted for as long as it takes.
+request!(ProfileDataSize, "profile_data_size", READ.slow(), DataSize);
 
 /// Removes profiles from the bin together with the data of their browsers. No way back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

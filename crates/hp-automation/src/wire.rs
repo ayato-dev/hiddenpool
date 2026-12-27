@@ -31,6 +31,18 @@ pub struct Event {
 
 type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
+/// A question. Nobody waits for its answer any more when it is dropped.
+struct Asked<'a> {
+    id: u64,
+    waiting: &'a Waiting,
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        lock(self.waiting).remove(&self.id);
+    }
+}
+
 #[derive(Debug)]
 pub struct Wire {
     /// Written by a task of its own: a question that nobody waits for any more must not stop in
@@ -113,6 +125,10 @@ impl Wire {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (reply, answer) = oneshot::channel();
         lock(&self.waiting).insert(id, reply);
+        let _asked = Asked {
+            id,
+            waiting: &self.waiting,
+        };
         self.send(id, session, method, &params)?;
         let answered = tokio::select! {
             biased;
@@ -126,10 +142,7 @@ impl Wire {
                 reason,
             }),
             Ok(Err(_)) => Err(DriveError::Gone),
-            Err(_) => {
-                lock(&self.waiting).remove(&id);
-                Err(DriveError::Silent(method.to_owned()))
-            }
+            Err(_) => Err(DriveError::Silent(method.to_owned())),
         }
     }
 }
@@ -147,15 +160,19 @@ async fn write(mut to: ServerEnd, mut messages: mpsc::UnboundedReceiver<Vec<u8>>
 async fn read(from: ServerEnd, waiting: &Waiting, events: &mpsc::UnboundedSender<Event>) {
     let mut from = BufReader::new(from);
     let mut message = Vec::new();
+    // Of a message that is too long.
+    let mut is_rest = false;
     while let Ok(1..) = (&mut from).take(LARGEST).read_until(0, &mut message).await {
-        if message.pop() != Some(0) {
+        let is_whole = message.pop() == Some(0);
+        if !is_whole {
             tracing::warn!("a message of a browser is too long");
-            break;
+        } else if !is_rest {
+            match serde_json::from_slice::<Map<String, Value>>(&message) {
+                Ok(told) => hear(told, waiting, events),
+                Err(error) => tracing::warn!(%error, "a browser speaks nonsense"),
+            }
         }
-        match serde_json::from_slice::<Map<String, Value>>(&message) {
-            Ok(told) => hear(told, waiting, events),
-            Err(error) => tracing::warn!(%error, "a browser speaks nonsense"),
-        }
+        is_rest = !is_whole;
         message.clear();
     }
 }
@@ -181,5 +198,30 @@ fn hear(mut told: Map<String, Value>, waiting: &Waiting, events: &mpsc::Unbounde
         };
         // Nobody may be listening.
         let _ = events.send(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_question_nobody_waits_for_any_more_is_forgotten() {
+        let (to, _questions) = mpsc::unbounded_channel();
+        let nobody = || tokio::spawn(async {});
+        let wire = Wire {
+            to,
+            waiting: Waiting::default(),
+            next: AtomicU64::new(1),
+            gone: CancellationToken::new(),
+            workers: [nobody(), nobody()],
+        };
+        let asked = wire.call(None, "Page.enable", json!({}), Duration::from_secs(60));
+        let left = timeout(Duration::from_millis(10), asked).await;
+        assert!(left.is_err() && lock(&wire.waiting).is_empty());
+        wire.gone.cancel();
+        let asked = wire.call(None, "Page.enable", json!({}), Duration::from_secs(60));
+        assert_eq!(asked.await, Err(DriveError::Gone));
+        assert!(lock(&wire.waiting).is_empty());
     }
 }

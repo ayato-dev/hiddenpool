@@ -2,6 +2,9 @@
 // looks at things; whatever is done to a page is done with the mouse and the keys.
 (globalThis.hp ??= (() => {
   const LONG = 100;
+  const LONG_TITLE = 300;
+  // However its letters are written, this much still goes into one message.
+  const LONG_TEXT = 5e6;
   const OPTIONS = 30;
   const numbers = new WeakMap();
   const elements = new Map();
@@ -66,10 +69,10 @@
   ]);
   const SILENT = new Set(['script', 'style', 'noscript', 'template', 'head', 'svg']);
 
-  const short = (text, most = LONG) => {
-    const line = (text ?? '').replace(/\s+/g, ' ').trim();
-    return line.length > most ? `${line.slice(0, most)}…` : line;
-  };
+  // Half a letter, whether we have cut it or the page has, would spoil the whole answer.
+  const cut = (text, most) =>
+    (text.length > most ? `${text.slice(0, most)}…` : text).toWellFormed();
+  const short = (text, most = LONG) => cut((text ?? '').replace(/\s+/g, ' ').trim(), most);
   const quoted = (text) => JSON.stringify(text);
 
   const role = (e) => {
@@ -132,12 +135,19 @@
     return e;
   };
 
+  // The window without its scrollbars.
+  const room = () => {
+    const { clientWidth, clientHeight } = document.scrollingElement ?? document.documentElement;
+    return [Math.min(clientWidth, innerWidth), Math.min(clientHeight, innerHeight)];
+  };
+
   const seen = (rect) => rect.bottom > 0 && rect.right > 0
     && rect.top < innerHeight && rect.left < innerWidth;
 
   // What lies on top at a point of the window, if it is not `e` or a part of it.
   const cover = (e, x, y) => {
-    let top = document.elementFromPoint(x, y);
+    // Nothing is where a scrollbar is.
+    let top = document.elementFromPoint(x, y) ?? document.documentElement;
     while (top?.shadowRoot) {
       const deeper = top.shadowRoot.elementFromPoint(x, y);
       if (!deeper || deeper === top) break;
@@ -271,7 +281,7 @@
         for (const child of inside(node)) walk(child, depth, hand || points, is_named);
       };
       walk(document.documentElement, 0, false, false);
-      return { lines, next, is_cut, title: document.title };
+      return { lines, next, is_cut, title: short(document.title, LONG_TITLE) };
     },
 
     // Where an element is, and how far it has to be scrolled to be seen.
@@ -282,19 +292,20 @@
       const told = { ...describe(e), is_disabled: disabled(e), is_editable: editable(e) };
       if (!rect) return told;
       const { y, height } = rect;
+      const [across, down] = room();
       // As much of it as the window shows.
-      const [left, right] = [Math.max(rect.left, 0), Math.min(rect.right, innerWidth)];
-      const [upper, lower] = [Math.max(rect.top, 0), Math.min(rect.bottom, innerHeight)];
+      const [left, right] = [Math.max(rect.left, 0), Math.min(rect.right, across)];
+      const [upper, lower] = [Math.max(rect.top, 0), Math.min(rect.bottom, down)];
       told.box = { x: left, y: upper, width: right - left, height: lower - upper };
       const around = scroller(e);
       const frame = around?.getBoundingClientRect();
       const top = Math.max(0, frame?.top ?? 0);
-      const bottom = Math.min(innerHeight, frame?.bottom ?? innerHeight);
+      const bottom = Math.min(down, frame?.bottom ?? down);
       const [middle, height_seen] = [y + height / 2, bottom - top];
       if (middle < top + 4 || middle > bottom - 4) {
         told.away = middle - (top + height_seen / 2);
         told.wheel = {
-          x: frame ? Math.min(Math.max(frame.x + frame.width / 2, 1), innerWidth - 1) : innerWidth / 2,
+          x: frame ? Math.min(Math.max(frame.x + frame.width / 2, 1), across - 1) : across / 2,
           y: top + height_seen / 2,
         };
       } else if (right - left < 1) {
@@ -322,11 +333,6 @@
 
     focus(target) {
       find(target)?.focus();
-    },
-
-    value(target) {
-      const e = find(target);
-      return e ? (e.value ?? e.innerText) : null;
     },
 
     // How often to press the arrow for every wanted option of a list, from its first one.
@@ -383,7 +389,7 @@
         left: scrollX,
         top: scrollY,
         whole: document.documentElement?.scrollHeight ?? 0,
-        title: document.title,
+        title: short(document.title, LONG_TITLE),
         is_hidden: document.visibilityState === 'hidden',
         stage: document.readyState,
       };
@@ -434,7 +440,7 @@
       };
       if (start) walk(start);
       end(false);
-      return told.join('\n').trim();
+      return cut(told.join('\n').trim(), LONG_TEXT);
     },
 
     // The element a frame sits in: where its page begins, in the window of the one around it.

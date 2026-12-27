@@ -7,8 +7,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement,
+    Styled as _, Window, div, px,
 };
 
 use super::Callback;
@@ -420,7 +420,10 @@ impl RenderOnce for ListRow {
             .role(Role::ListBoxOption)
             .aria_label(self.name.clone())
             .aria_selected(state.checked)
-            .when(state.under_cursor, |row| row.aria_active_descendant())
+            .when(
+                state.under_cursor,
+                StatefulInteractiveElement::aria_active_descendant,
+            )
             .relative()
             .flex()
             .w_full()

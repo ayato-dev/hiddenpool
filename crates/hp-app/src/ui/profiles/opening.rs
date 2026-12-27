@@ -212,7 +212,7 @@ pub fn explain(problem: &LaunchProblem, cx: &App) -> SharedString {
         }
         LaunchProblem::NoProgram {
             reason: InstallProblem::Damaged,
-        } => "program_damaged",
+        } => i18n::text("profiles.problem.program_damaged", cx),
         LaunchProblem::NoProgram { reason } => {
             let reason = engines::explain(*reason, cx);
             i18n::text_with("profiles.problem.no_program", "problem", &reason, cx)

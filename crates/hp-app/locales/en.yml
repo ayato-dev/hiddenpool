@@ -473,7 +473,6 @@ broken:
     proxy: "The proxy is not working. %{problem}"
     moved: "The proxy has changed its IP address. New location: %{place}."
     own_moved: "The computer’s IP has changed: the VPN may be off. New location: %{place}."
-    changing: "The IP address keeps changing."
     bare: "The proxy is switched off and lets traffic through directly."
     unclear: "The IP address the profile goes out with could not be verified."
   safe: "The real IP is hidden."

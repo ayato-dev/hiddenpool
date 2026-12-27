@@ -158,12 +158,11 @@ fn reason(cut: &Cut, cx: &App) -> SharedString {
             let problem = words::net_problem(*problem, cx);
             i18n::text_with("broken.why.proxy", "problem", &problem, cx)
         }
-        CutReason::Moved { place: Some(place) } => {
+        CutReason::Moved { place } => {
             let key = if is_straight { "own_moved" } else { "moved" };
             let place = words::place(place, cx);
             i18n::text_with(&format!("broken.why.{key}"), "place", &place, cx)
         }
-        CutReason::Moved { place: None } => i18n::text("broken.why.changing", cx),
         CutReason::Bare => i18n::text("broken.why.bare", cx),
         CutReason::Unclear => i18n::text("broken.why.unclear", cx),
     }
@@ -653,6 +652,7 @@ mod tests {
                         problem: NetProblem::ServerSilent,
                     },
                 }),
+                new_address: None,
                 route_id: None,
                 hold: None,
             }

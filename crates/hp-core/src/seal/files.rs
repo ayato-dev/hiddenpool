@@ -675,7 +675,7 @@ mod tests {
         mark_foreign(&desk.folders, desk.id, 3).unwrap();
         desk.pack(3).unwrap();
         assert_eq!(open_and_read(&desk, 3), [true, true]);
-        drop_archives(&desk.folders, desk.id);
+        drop_archives(&desk.folders, desk.id).unwrap();
         assert!(!desk.folders.archives(desk.id).exists());
     }
 

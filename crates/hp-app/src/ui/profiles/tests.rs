@@ -285,6 +285,7 @@ fn session(profile_id: ProfileId, state: SessionState) -> Session {
         state,
         network: None,
         cut: None,
+        new_address: None,
         route_id: None,
         hold: None,
     }

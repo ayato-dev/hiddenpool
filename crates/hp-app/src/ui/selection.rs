@@ -67,6 +67,15 @@ impl<I: Copy + Eq + Hash> Selection<I> {
         self.chosen.is_empty()
     }
 
+    pub fn len(&self) -> usize {
+        self.chosen.len()
+    }
+
+    /// The chosen rows, in no order.
+    pub fn iter(&self) -> impl Iterator<Item = I> + '_ {
+        self.chosen.iter().copied()
+    }
+
     pub fn cursor(&self) -> Option<I> {
         self.cursor
     }

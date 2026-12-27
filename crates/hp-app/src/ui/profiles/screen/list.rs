@@ -126,7 +126,7 @@ impl ProfilesScreen {
                 let open = this.open_profile(cx);
                 let keyboard = this.list.is_focused(window) && window.last_input_was_keyboard();
                 range
-                    .filter_map(|ix| this.rows.get(ix).cloned())
+                    .filter_map(|ix| this.rows.get(ix))
                     .map(|card| {
                         let state = RowState {
                             checked: this.selection.contains(card.id),
@@ -134,7 +134,7 @@ impl ProfilesScreen {
                             open: open == Some(card.id),
                             under_cursor: keyboard && this.selection.cursor() == Some(card.id),
                         };
-                        this.row(&card, state, &columns, dense, cx)
+                        this.row(card, state, &columns, dense, cx)
                     })
                     .collect::<Vec<_>>()
             }),
@@ -301,8 +301,7 @@ impl ProfilesScreen {
         let this = cx.entity();
         let lists = self.lists(cx);
         let is_open = |id| lists.session(id).is_some_and(SessionState::is_active);
-        let chosen = || self.rows.ids().filter(|id| self.selection.contains(*id));
-        let (count, all_open) = (chosen().count(), chosen().all(is_open));
+        let (count, all_open) = (self.selection.len(), self.selection.iter().all(is_open));
         let work = |id: &'static str, label: &str, icon: Icon, work: Work| {
             let this = this.clone();
             let run = move |window: &mut Window, cx: &mut App| {

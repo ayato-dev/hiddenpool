@@ -2,7 +2,7 @@
 //! it is being done. What is wrong is told in the window, or by a toast when the person has closed
 //! it meanwhile.
 
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::WindowExt;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::{
     App, AsyncApp, Context, Entity, ParentElement as _, Render, SharedString, WeakEntity, Window,
@@ -98,7 +98,7 @@ pub async fn hear<T: Awaits, O>(
 fn refuse<T: Awaits>(this: &WeakEntity<T>, error: &CommandError, cx: &mut App) {
     let problem = window::explain(error, cx);
     // One that is on its way out is still there, but nobody reads it any more.
-    let is_open = window::with_window(cx, |window, cx| window.has_active_dialog(cx));
+    let is_open = window::with_window(cx, WindowExt::has_active_dialog);
     match this.upgrade().filter(|_| is_open == Some(true)) {
         Some(this) => this.update(cx, |this, cx: &mut Context<T>| {
             this.awaited().end();

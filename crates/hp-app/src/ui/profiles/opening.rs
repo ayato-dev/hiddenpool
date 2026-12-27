@@ -13,7 +13,7 @@ use hp_ui::Icon;
 use super::store::Asked;
 use super::{broken, entries, gate, password, send};
 use crate::ui::proxies::words;
-use crate::ui::section::Section;
+use crate::ui::section::{self, Section};
 use crate::ui::{Ui, engines, i18n, window};
 
 /// What a press does.
@@ -98,12 +98,7 @@ pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
         // Whoever has pressed something holds the window until the press is over.
         Press::GoOn => cx.defer(broken::show),
         Press::Seal => seal_again(profile_ids, cx),
-        Press::GetBrowser => {
-            Ui::global(cx).section.clone().update(cx, |section, cx| {
-                *section = Section::Engines;
-                cx.notify();
-            });
-        }
+        Press::GetBrowser => section::open(Section::Engines, cx),
     }
 }
 

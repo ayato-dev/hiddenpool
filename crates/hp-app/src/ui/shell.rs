@@ -30,6 +30,7 @@ use super::actions::{
     SwitchTheme, keys_of,
 };
 use super::agents::{AgentsScreen, asks};
+use super::core_link::send;
 use super::engines::EnginesScreen;
 use super::extensions::ExtensionsScreen;
 use super::profiles::{ProfilesScreen, password};
@@ -405,24 +406,10 @@ fn switch_theme(cx: &mut App) {
 }
 
 /// Puts the text for a bug report on the clipboard.
-pub fn copy_report(window: &mut Window, cx: &mut App) {
-    let report = Ui::global(cx).core.call(SystemReport {});
-    window
-        .spawn(cx, async move |cx| {
-            let report = report.await;
-            // The window may be closed by now; then nobody waits for the answer.
-            let _ = cx.update(|window, cx| match report {
-                Ok(report) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(report.text));
-                    let text = i18n::text("settings.report.copied", cx);
-                    toast::show(ToastKind::Info, text, None, window, cx);
-                }
-                Err(error) => {
-                    let text = window::explain(&error, cx);
-                    toast::show(ToastKind::Error, text, None, window, cx);
-                    sounds::play(Sound::Failed, cx);
-                }
-            });
-        })
-        .detach();
+pub fn copy_report(_: &mut Window, cx: &mut App) {
+    send(SystemReport {}, cx, |report, window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(report.text));
+        let text = i18n::text("settings.report.copied", cx);
+        toast::show(ToastKind::Info, text, None, window, cx);
+    });
 }

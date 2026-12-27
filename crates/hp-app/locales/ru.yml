@@ -621,6 +621,7 @@ profiles:
   create_many_many: "Создать %{count}\u00a0профилей"
   fingerprint:
     title: "Отпечаток"
+    failed: "Не удалось загрузить отпечаток"
     group_device: "Устройство"
     group_hardware: "Оборудование"
     group_place: "Язык и геолокация"

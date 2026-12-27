@@ -35,6 +35,7 @@ use super::presets::Source;
 use super::store::Changed;
 use super::{device, entries, presets, send};
 use crate::ui::confirm::{self, Question};
+use crate::ui::exchange::Reads;
 use crate::ui::{Ui, card, exchange, format, i18n};
 use parts::{Parts, Save, Take, part};
 use typed::Purpose;
@@ -45,6 +46,9 @@ use words::text;
 pub use checkup::checkup;
 #[cfg(feature = "test-support")]
 pub use typed::pretend as pretend_paste;
+
+/// The key of what to say when it could not be read.
+const FAILED: &str = "profiles.fingerprint.failed";
 
 /// What the core has told. The rows and the buttons take it along instead of copying it with every
 /// picture.
@@ -66,6 +70,7 @@ impl From<FingerprintOutput> for Shown {
 pub struct Fingerprint {
     id: ProfileId,
     shown: Option<Shown>,
+    reads: Reads,
     _subscription: Subscription,
 }
 
@@ -75,24 +80,32 @@ impl Fingerprint {
         let mut this = Self {
             id,
             shown: None,
+            reads: Reads::default(),
             _subscription: cx.subscribe(&store, |this, _, _: &Changed, cx| this.read(cx)),
         };
         this.read(cx);
         this
     }
 
+    /// The card of a profile does not tell that its fingerprint or the check of it has changed, so
+    /// it is read after every change of the lists.
     fn read(&mut self, cx: &mut Context<Self>) {
+        if !self.reads.begin() {
+            return;
+        }
         let answer = Ui::global(cx).core.call(FingerprintGet {
             profile_id: self.id,
         });
         cx.spawn(async move |this, cx| {
-            // A profile that has just been deleted has nothing to show.
-            let Ok(output) = answer.await else {
-                return;
-            };
+            let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
-                this.shown = Some(output.into());
+                if let Some(output) = this.reads.take(answer, "a fingerprint") {
+                    this.shown = Some(output.into());
+                }
                 cx.notify();
+                if this.reads.end() {
+                    this.read(cx);
+                }
             });
         })
         .detach();
@@ -245,6 +258,7 @@ impl Fingerprint {
             send(request, cx, move |shown, _, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.shown = Some(shown.into());
+                    this.reads.learn();
                     cx.notify();
                 });
             });
@@ -325,9 +339,15 @@ impl Render for Fingerprint {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lists = entries::lists(cx);
         let is_open = lists.session(self.id).is_some_and(SessionState::is_active);
-        let card = lists.profile(self.id).cloned();
-        let (Some(card), Some(shown)) = (card, self.shown.clone()) else {
+        // One that has just gone to the bin has nothing to show.
+        let Some(card) = lists.profile(self.id).cloned() else {
             return div().into_any_element();
+        };
+        let Some(shown) = self.shown.clone() else {
+            let this = cx.entity();
+            let again = move |cx: &mut App| this.update(cx, Self::read);
+            let instead = self.reads.reading().instead(FAILED, again, cx);
+            return instead.unwrap_or_else(|| div().into_any_element());
         };
         let output = &shown.output;
         let save = self.save(cx);
@@ -361,5 +381,31 @@ impl Render for Fingerprint {
             .child(card::body("fingerprint").children(parts).children(groups))
             .child(self.foot(output, is_open, cx))
             .into_any_element()
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::*;
+    use crate::ui::exchange::Reading;
+    use crate::ui::testing::Page;
+
+    /// An empty page would be a riddle.
+    #[gpui_kit::test]
+    fn a_fingerprint_that_cannot_be_read_is_told_of(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let unknown = ProfileId::new();
+        let fingerprint = page
+            .window
+            .update(|_, cx| cx.new(|cx| Fingerprint::new(unknown, cx)));
+        page.settle();
+        page.window.update(|_, cx| {
+            let fingerprint = fingerprint.read(cx);
+            assert!(fingerprint.shown.is_none());
+            let reading = fingerprint.reads.reading();
+            assert!(matches!(reading, Reading::Failed { .. }));
+        });
     }
 }

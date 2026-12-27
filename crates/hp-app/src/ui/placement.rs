@@ -180,16 +180,16 @@ mod tests {
         }
     }
 
-    fn spot(display: u64, bounds: Bounds<Pixels>) -> Option<Spot> {
-        Some(Spot {
+    fn spot(display: u64, bounds: Bounds<Pixels>) -> Spot {
+        Spot {
             display: DisplayId::new(display),
             bounds: WindowBounds::Windowed(bounds),
-        })
+        }
     }
 
     #[test]
     fn the_first_window_is_centred_on_the_primary_monitor() {
-        let expected = spot(1, area(320., 120., 1280., 800.));
+        let expected = Some(spot(1, area(320., 120., 1280., 800.)));
         assert_eq!(place(&[], &two_screens()), expected);
     }
 
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn a_window_of_a_missing_monitor_opens_on_the_primary_one() {
-        let expected = spot(1, area(320., 120., 1280., 800.));
+        let expected = Some(spot(1, area(320., 120., 1280., 800.)));
         assert_eq!(
             place(&[saved("gone", 5000, 5000, 1000, 700)], &two_screens()),
             expected
@@ -235,9 +235,9 @@ mod tests {
     #[test]
     fn a_window_outside_its_monitor_is_pulled_back_whole() {
         let far = place(&[saved("main", 1900, 1000, 1280, 800)], &two_screens());
-        assert_eq!(far, spot(1, area(640., 240., 1280., 800.)));
+        assert_eq!(far, Some(spot(1, area(640., 240., 1280., 800.))));
         let huge = place(&[saved("main", -50, -50, 9000, 9000)], &two_screens());
-        assert_eq!(huge, spot(1, area(0., 0., 1920., 1040.)));
+        assert_eq!(huge, Some(spot(1, area(0., 0., 1920., 1040.))));
     }
 
     #[test]

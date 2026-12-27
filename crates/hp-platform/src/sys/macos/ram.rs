@@ -10,6 +10,7 @@ use std::process::Command;
 
 use super::computer::memory_gb;
 use crate::PlatformError;
+use crate::files::patiently;
 
 /// A disk is as long as so many of these.
 const SECTORS_IN_GB: u32 = 1 << 21;
@@ -59,12 +60,11 @@ pub fn uncover(folder: &Path) -> Result<(), PlatformError> {
     device_over(folder)?.map_or(Ok(()), |device| detach(&device))
 }
 
+/// The system itself may look at a new disk for a moment, and nobody finds one again that is not over
+/// its folder any more. So this goes on until the disk is gone.
 fn detach(device: &str) -> Result<(), PlatformError> {
-    run(
-        "/usr/bin/hdiutil",
-        &["detach", "-force", device].map(OsStr::new),
-    )
-    .map(drop)
+    let args = ["detach", "-force", device].map(OsStr::new);
+    patiently(|| run("/usr/bin/hdiutil", &args)).map(drop)
 }
 
 /// The disk that begins right at the `folder`.

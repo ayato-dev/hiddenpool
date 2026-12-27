@@ -636,7 +636,7 @@ impl SessionsService {
                 place: start.surroundings.place.clone(),
                 own: hp_platform::net::way_out(),
                 is_near: start.surroundings.is_near,
-                is_changing: start.surroundings.stays == Stays::ForOneConnection,
+                is_changing: start.surroundings.stays == Stays::OneConnection,
             };
             let parts = &self.inner.parts;
             let mode = wishes.launch_mode.unwrap_or(start.card.launch_mode);

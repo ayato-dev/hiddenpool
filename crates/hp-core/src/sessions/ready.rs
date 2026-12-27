@@ -61,17 +61,17 @@ pub(super) struct Program {
 pub enum Stays {
     /// An earlier check has seen another one.
     #[default]
-    ForAWhile,
+    AWhile,
     /// Every check so far has seen the same one.
-    ForLong,
+    Long,
     /// The next connection shows another one.
-    ForOneConnection,
+    OneConnection,
 }
 
 impl Surroundings {
     /// The address calls are told. What is told stays what it was at the start.
     pub fn told_to_calls(&self) -> Option<IpAddr> {
-        self.exit.filter(|_| self.stays == Stays::ForLong)
+        self.exit.filter(|_| self.stays == Stays::Long)
     }
 }
 
@@ -316,9 +316,9 @@ impl Parts {
                 let surroundings = Surroundings {
                     exit: report.ip(),
                     stays: match &report.exit {
-                        Exit::Changing { .. } => Stays::ForOneConnection,
-                        _ if self.checks.keeps_its_address(card.route_id).await => Stays::ForLong,
-                        _ => Stays::ForAWhile,
+                        Exit::Changing { .. } => Stays::OneConnection,
+                        _ if self.checks.keeps_its_address(card.route_id).await => Stays::Long,
+                        _ => Stays::AWhile,
                     },
                     is_near,
                     place: Some(place),

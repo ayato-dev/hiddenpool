@@ -15,7 +15,7 @@ use hp_domain::update::{Release, UpdateProblem, UpdateState};
 use hp_domain::{Clock, settings::Settings};
 use hp_engines::{PLATFORM, WayOut, load};
 use hp_platform::digits;
-use hp_platform::files::make_executable;
+use hp_platform::files::{make_executable, remove_folder};
 use hp_platform::sync::lock;
 #[cfg(target_os = "macos")]
 use hp_platform::{desktop::bundle_of, paths::is_writable};
@@ -235,7 +235,7 @@ impl UpdatesService {
             return;
         }
         // What this version has come from. An installer that still runs goes at the next start.
-        let _ = std::fs::remove_dir_all(self.folder());
+        drop_versions(&self.folder());
         let this = self.clone();
         tokio::spawn(async move {
             let mut pause = FIRST_LOOK_IN;
@@ -431,17 +431,16 @@ impl UpdatesService {
         }
         let kind = self.0.kind;
         // Neither of them becomes a path of its own.
-        let is_plain = |name: &str| {
-            let good = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
-            !name.starts_with('.') && name.chars().all(good) && !name.is_empty()
-        };
-        if !is_plain(&package.name) || !is_plain(&release.version) {
+        let is_good = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+        let is_plain = package.name.starts_with(|c: char| c != '.' && is_good(c))
+            && package.name.chars().all(is_good);
+        if !is_plain || !is_version(&release.version) {
             return Err(UpdateProblem::Damaged);
         }
         let (name, version) = (package.name.clone(), release.version.clone());
         let put = move || {
             // Older ones are not needed any more.
-            let _ = std::fs::remove_dir_all(&folder);
+            drop_versions(&folder);
             let folder = folder.join(version);
             std::fs::create_dir_all(&folder)?;
             if kind == Some(Kind::Portable) {
@@ -459,6 +458,25 @@ impl UpdatesService {
             UpdateProblem::Disk
         })
     }
+}
+
+/// Whether a folder with a newer version may be called so: all three numbers are there. Anything else
+/// is of the person, who may have chosen where all this lies.
+#[must_use]
+pub fn is_version(name: &str) -> bool {
+    let is_number = |part: &str| part.parse::<u32>().is_ok();
+    name.split('.').count() == 3 && name.split('.').all(is_number)
+}
+
+fn drop_versions(folder: &Path) {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    for entry in entries {
+        if entry.file_name().to_str().is_some_and(is_version) {
+            let _ = remove_folder(&entry.path());
+        }
+    }
+    // It stays when something else is in it.
+    let _ = std::fs::remove_dir(folder);
 }
 
 fn check_signature(list: &[u8], signature: &[u8], keys: &[String]) -> Result<(), UpdateProblem> {
@@ -502,4 +520,21 @@ fn unpack(package: &[u8], into: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_versions_of_the_program_are_dropped() {
+        let folder = tempfile::tempdir().unwrap();
+        let names = ["0.2.2", "2024", "2024.12", "1.2.3-notes", "drivers"];
+        for name in names {
+            std::fs::create_dir(folder.path().join(name)).unwrap();
+        }
+        drop_versions(folder.path());
+        let is_there = names.map(|name| folder.path().join(name).exists());
+        assert_eq!(is_there, [false, true, true, true, true]);
+    }
 }

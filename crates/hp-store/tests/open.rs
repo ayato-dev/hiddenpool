@@ -185,11 +185,15 @@ fn half_a_copy_goes_at_the_next_start() {
     let d = tempfile::tempdir().unwrap();
     let folder = d.path().join("backups/daily");
     std::fs::create_dir_all(&folder).unwrap();
-    for name in ["a.db", "b.db.tmp", "b.db.tmp-journal"] {
+    let whole = "hiddenpool-a.db";
+    let halves = ["hiddenpool-b.db.tmp", "hiddenpool-b.db.tmp-journal"];
+    for name in [whole, "films.db.tmp"].iter().chain(&halves) {
         std::fs::write(folder.join(name), "").unwrap();
     }
     open_database(d.path(), &FakeClock::at(0)).unwrap();
-    assert_eq!(names(&folder), ["a.db"]);
+    let mut left = names(&folder);
+    left.sort();
+    assert_eq!(left, ["films.db.tmp", whole]);
 }
 
 /// Whatever a copy has replaced lies there only for a while, even when nobody could read it. What
@@ -210,15 +214,18 @@ fn only_the_three_latest_broken_databases_are_kept() {
     std::fs::copy(&database, daily.join("good.db")).unwrap();
     let label = r#"{ "created_at": 0, "schema": 1, "app_version": "" }"#;
     std::fs::write(daily.join("good.json"), label).unwrap();
+    let aside = d.path().join("backups/pre-restore");
+    std::fs::create_dir(&aside).unwrap();
+    std::fs::write(aside.join("of the person.db"), "").unwrap();
     for i in 1..=5 {
         std::fs::write(&database, format!("broken {i}")).unwrap();
         std::fs::write(&journal, &last).unwrap();
         want_back(d.path(), "daily/good.db").unwrap();
         open_database(d.path(), &FakeClock::at(i * 1000)).unwrap();
     }
-    let aside = d.path().join("backups/pre-restore");
     let mut kept = names(&aside);
     kept.sort();
+    assert_eq!(kept.pop().unwrap(), "of the person.db");
     let stamps = ["000003", "000004", "000005"];
     let wanted = stamps.map(|stamp| format!("hiddenpool-19700101-{stamp}-broken.db"));
     let wanted = wanted.map(|name| [name.clone(), format!("{name}-wal")]);

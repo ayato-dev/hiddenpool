@@ -30,6 +30,7 @@ impl EngineId {
     /// Not a browser, but it comes and is kept in the same way.
     pub const XRAY: Self = Self(Cow::Borrowed("xray"));
     pub const TOR: Self = Self(Cow::Borrowed("tor"));
+    pub const ALL: [Self; 4] = [Self::ALIASMODE, Self::CAMOUCAT, Self::XRAY, Self::TOR];
 
     #[must_use]
     pub fn as_str(&self) -> &str {

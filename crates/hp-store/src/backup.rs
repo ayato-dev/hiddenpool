@@ -4,6 +4,7 @@
 //! for good. What a password hides now lies open in none of them.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -22,10 +23,18 @@ use crate::repo::{agents, extensions, identities, profiles, seals};
 const FOLDER: &str = "backups";
 /// Names the copy that takes the place of the database at the next start.
 const WANTED: &str = "restore.json";
+/// How the name of every copy begins. A person may have others beside them.
+const OURS: &str = "hiddenpool-";
 /// The ending of a copy that is not whole yet.
 const HALF: &str = "db.tmp";
 /// The ending of what has been written last and is not in the database yet.
 const JOURNAL: &str = "db-wal";
+
+/// Whether the program calls a copy of its database so, or what lies beside one.
+#[must_use]
+pub fn is_copy(name: &str) -> bool {
+    name.starts_with(OURS)
+}
 
 fn folder(data_root: &Path, kind: CopyKind) -> PathBuf {
     data_root.join(FOLDER).join(kind.as_str())
@@ -61,7 +70,7 @@ pub(crate) fn make(
     let folder = folder(data_root, kind);
     fs::create_dir_all(&folder).map_err(StoreError::io_at(&folder))?;
     let schema: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let stem = format!("hiddenpool-{}-s{schema}", format_utc_dashed(created_at));
+    let stem = format!("{OURS}{}-s{schema}", format_utc_dashed(created_at));
     let half = folder.join(format!("{stem}.{HALF}"));
     let whole = folder.join(format!("{stem}.db"));
     let written = write(conn, &half)
@@ -136,8 +145,11 @@ pub(crate) fn drop_halves(data_root: &Path) {
         .filter_map(|folder| fs::read_dir(folder).ok());
     for entry in entries.flatten().filter_map(Result::ok) {
         // SQLite may have had a file of its own beside it, with a longer name.
-        let is_half = entry.file_name().to_string_lossy().contains(HALF);
-        if is_half && let Err(error) = fs::remove_file(entry.path()) {
+        let name = entry.file_name();
+        let is_half = |name: &str| is_copy(name) && name.contains(HALF);
+        if name.to_str().is_some_and(is_half)
+            && let Err(error) = fs::remove_file(entry.path())
+        {
             tracing::warn!(%error, "half a copy of the database stays until the next start");
         }
     }
@@ -273,6 +285,11 @@ fn is_hopeless(error: &StoreError) -> bool {
 /// them.
 fn drop_old(newest: &Path, keep: usize) -> Result<(), StoreError> {
     let mut copies = files(newest.parent().unwrap_or(newest))?;
+    copies.retain(|copy| {
+        copy.file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(is_copy)
+    });
     copies.sort_by_cached_key(|copy| (copy.as_path() <= newest, copy.clone()));
     let surplus = copies.len().saturating_sub(keep);
     for copy in copies.into_iter().take(surplus) {
@@ -431,7 +448,7 @@ fn put_aside(data_root: &Path, database: &Path, clock: &dyn Clock) -> Result<(),
         tracing::warn!(%error, "the broken database is put aside as it is");
         let aside = folder(data_root, CopyKind::PreRestore);
         fs::create_dir_all(&aside).map_err(StoreError::io_at(&aside))?;
-        let name = format!("hiddenpool-{}-broken.db", format_utc_dashed(clock.now_ms()));
+        let name = format!("{OURS}{}-broken.db", format_utc_dashed(clock.now_ms()));
         let broken = aside.join(name);
         let copied = fs::copy(database, &broken).and_then(|_| flush(&broken));
         copied.map_err(StoreError::io_at(&broken))?;

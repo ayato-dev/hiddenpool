@@ -9,6 +9,8 @@ use hp_core::crash_reports;
 use hp_domain::Clock;
 use hp_domain::clock::format_utc_compact;
 
+use crate::logging::delete_first;
+
 /// Reports kept at start; older ones are deleted.
 pub const KEPT_REPORTS: usize = 20;
 /// Holds the name of the latest report the person has been told about.
@@ -53,12 +55,7 @@ pub fn take_news(dir: &Path) -> bool {
 
 /// Keeps the newest `keep` reports.
 pub fn prune(dir: &Path, keep: usize) {
-    let reports = crash_reports(dir);
-    let excess = reports.len().saturating_sub(keep);
-    for old in reports.into_iter().take(excess) {
-        // A report that cannot be deleted now is retried at the next start.
-        let _ = std::fs::remove_file(old);
-    }
+    delete_first(crash_reports(dir), keep);
 }
 
 fn payload_message(payload: &(dyn std::any::Any + Send)) -> &str {
@@ -129,17 +126,20 @@ mod tests {
             )
             .unwrap();
         }
-        std::fs::write(dir.path().join("notes.md"), "keep me").unwrap();
+        let others = ["notes.md", "2019 trip.txt"];
+        for name in others {
+            std::fs::write(dir.path().join(name), "keep me").unwrap();
+        }
         prune(dir.path(), KEPT_REPORTS);
         let mut left: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.to_lowercase().ends_with(".txt"))
+            .filter(|n| n.starts_with("2026"))
             .collect();
         left.sort();
         assert_eq!(left.len(), 20);
         assert_eq!(left[0], "20261206T000000Z-1.txt");
-        assert!(dir.path().join("notes.md").exists());
+        assert!(others.iter().all(|name| dir.path().join(name).exists()));
     }
 
     #[test]

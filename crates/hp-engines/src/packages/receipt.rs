@@ -2,6 +2,7 @@
 //! proof of an installation: a folder without one is not a version.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::{Failure, unpack};
+use crate::ours::is_beside;
 
 const NAME: &str = "install.json";
 
@@ -106,9 +108,8 @@ pub fn leftovers(root: &Path) -> Vec<PathBuf> {
 }
 
 fn is_temporary(folder: &Path) -> bool {
-    folder
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+    let name = folder.file_name().and_then(OsStr::to_str);
+    name.is_some_and(is_beside)
 }
 
 fn folders(root: &Path) -> impl Iterator<Item = PathBuf> + use<> {

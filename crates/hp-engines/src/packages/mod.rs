@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::index::{EngineIndex, IndexEntry, IndexFile};
+use crate::ours::{PART, STAGING, TRASH, is_download};
 use crate::way_out::{Line, NoLine, WayOut};
 use receipt::Receipt;
 use unpack::{Contents, Unpacked};
@@ -503,7 +504,7 @@ impl Packages {
         if self.receipt(&key).is_none() {
             return Err(not_installed(&key));
         }
-        let trash = self.beside(&key, "trash");
+        let trash = self.beside(&key, TRASH);
         if let Err(e) = move_away(&self.folder(&key), &trash).await {
             let (engine, version) = key;
             tracing::info!(error = %e, %engine, %version, "a browser is in use");
@@ -522,7 +523,8 @@ impl Packages {
             delete_folder(&folder);
         }
         let parts = std::fs::read_dir(&self.inner.downloads);
-        for part in parts.into_iter().flatten().filter_map(Result::ok) {
+        let parts = parts.into_iter().flatten().filter_map(Result::ok);
+        for part in parts.filter(|part| part.file_name().to_str().is_some_and(is_download)) {
             let age = part
                 .metadata()
                 .and_then(|file| file.modified())
@@ -572,7 +574,7 @@ impl Packages {
             return Err(Failure::WrongFile);
         }
         self.set(key, EngineState::Unpacking { done: 0 });
-        let staging = self.beside(key, "staging");
+        let staging = self.beside(key, STAGING);
         let unpacked = {
             let (this, about, entry) = (self.clone(), key.clone(), entry.clone());
             let (part, staging, stop) = (part.clone(), staging.clone(), stop.clone());
@@ -600,7 +602,7 @@ impl Packages {
         let folder = self.folder(key);
         // A damaged installation makes room for the new one.
         if folder.exists() {
-            let trash = self.beside(key, "trash");
+            let trash = self.beside(key, TRASH);
             move_away(&folder, &trash).await?;
             tokio::task::spawn_blocking(move || delete_folder(&trash));
         }
@@ -718,13 +720,13 @@ impl Packages {
         self.inner
             .engines
             .join(engine.as_str())
-            .join(format!(".{what}-{version}-{one}"))
+            .join(format!("{what}{version}-{one}"))
     }
 
     fn part(&self, (engine, version): &Key) -> PathBuf {
         self.inner
             .downloads
-            .join(format!("{engine}-{version}.zip.part"))
+            .join(format!("{engine}-{version}.zip{PART}"))
     }
 }
 

@@ -14,13 +14,13 @@ use hp_platform::sync::lock;
 use reqwest::StatusCode;
 use tokio_util::sync::CancellationToken;
 
+use crate::ours::{BASES, PART, is_geo_file};
 use crate::packages::Failure;
 use crate::packages::download::download;
 use crate::way_out::WayOut;
 
 /// Where the base comes from.
 pub const GEO_SOURCE: &str = "https://download.db-ip.com/free";
-const KINDS: [&str; 2] = ["dbip-city-lite", "dbip-asn-lite"];
 /// No base of this kind comes near: whatever is longer is not one.
 const LARGEST: u64 = 1024 * 1024 * 1024;
 /// Told about the progress no more often than after so many bytes.
@@ -157,14 +157,16 @@ impl GeoFiles {
         tokio::fs::create_dir_all(&inner.folder).await?;
         tokio::fs::create_dir_all(&inner.downloads).await?;
         let mut files = Vec::new();
-        for kind in KINDS {
+        for kind in BASES {
             let url = format!("{}/{kind}-{month}.mmdb.gz", inner.source);
             files.push((kind, self.size(&url).await?, url));
         }
         let total: u64 = files.iter().map(|(_, size, _)| size).sum();
         let mut before = 0;
         for (kind, size, url) in &files {
-            let part = inner.downloads.join(format!("{kind}-{month}.mmdb.gz.part"));
+            let part = inner
+                .downloads
+                .join(format!("{kind}-{month}.mmdb.gz{PART}"));
             let told = AtomicU64::new(0);
             let on_progress = |done: u64| {
                 if done == *size || done >= told.load(Ordering::Relaxed) + STEP {
@@ -230,7 +232,7 @@ fn new_file(folder: &Path, kind: &str, month: &str) -> PathBuf {
 }
 
 fn paths(folder: &Path, month: &str, name: fn(&Path, &str, &str) -> PathBuf) -> GeoPaths {
-    let [cities, networks] = KINDS.map(|kind| name(folder, kind, month));
+    let [cities, networks] = BASES.map(|kind| name(folder, kind, month));
     GeoPaths {
         cities,
         networks,
@@ -241,7 +243,7 @@ fn paths(folder: &Path, month: &str, name: fn(&Path, &str, &str) -> PathBuf) -> 
 fn newest(folder: &Path) -> Option<GeoPaths> {
     let months = std::fs::read_dir(folder).ok()?.filter_map(|entry| {
         let name = entry.ok()?.file_name().into_string().ok()?;
-        let month = name.strip_prefix(KINDS[0])?.strip_prefix('-')?;
+        let month = name.strip_prefix(BASES[0])?.strip_prefix('-')?;
         Some(month.strip_suffix(".mmdb")?.to_owned())
     });
     let month = months.max()?;
@@ -285,7 +287,7 @@ fn put_in_place(folder: &Path, month: &str, is_good: fn(&GeoPaths) -> bool) -> R
     std::fs::rename(&new.cities, &place.cities)?;
     for entry in std::fs::read_dir(folder)?.filter_map(Result::ok) {
         let path = entry.path();
-        let is_ours = path.extension().is_some_and(|x| x == "mmdb" || x == "new");
+        let is_ours = entry.file_name().to_str().is_some_and(is_geo_file);
         if is_ours && path != place.cities && path != place.networks {
             // An older one may be open; the next update tries again.
             let _ = std::fs::remove_file(path);

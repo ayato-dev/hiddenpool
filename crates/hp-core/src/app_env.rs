@@ -155,6 +155,13 @@ fn without_user_name(path: &Path) -> String {
     }
 }
 
+/// `20261213T101530Z-42.txt`: anything else is of the person.
+fn is_report(name: &str) -> bool {
+    let name = name.strip_suffix(".txt");
+    let parts = name.and_then(|name| name.split_once("Z-"));
+    parts.is_some_and(|(time, pid)| time.len() == 15 && pid.parse::<u32>().is_ok())
+}
+
 /// The crash reports in `dir`, the oldest first: their names start with the UTC time.
 #[must_use]
 pub fn crash_reports(dir: &Path) -> Vec<PathBuf> {
@@ -163,8 +170,8 @@ pub fn crash_reports(dir: &Path) -> Vec<PathBuf> {
     };
     let mut reports: Vec<_> = entries
         .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_report))
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|x| x == "txt"))
         .collect();
     reports.sort();
     reports

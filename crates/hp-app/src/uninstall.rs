@@ -16,6 +16,7 @@ use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::process::{Identity, running_from};
 
 use crate::args::Args;
+use crate::logging;
 use crate::output::{err, out};
 use crate::paths::{instance_of, is_usual_root, resolve_existing_root};
 
@@ -123,9 +124,12 @@ type Holder = (PathBuf, &'static str);
 
 const PROFILES: &str = "profiles";
 const TOOLS: &str = "tools";
+const BACKUPS: &str = "backups";
+/// The copies of one kind.
+const COPIES: &str = "copies";
 /// These lie nowhere else but with the settings.
 const BESIDE_SETTINGS: [&str; 8] = [
-    "backups",
+    BACKUPS,
     "downloads",
     "extensions",
     "geo",
@@ -140,6 +144,8 @@ fn holders(data: &Path) -> Vec<Holder> {
     let roots = DataRoots::new(data.to_path_buf(), AppMode::CustomDir);
     let mut holders = vec![(roots.profiles, PROFILES)];
     holders.extend([hp_core::ENGINES, TOOLS].map(|name| (roots.components.join(name), name)));
+    let backups = roots.data.join(BACKUPS);
+    holders.extend(CopyKind::ALL.map(|kind| (backups.join(kind.as_str()), COPIES)));
     holders.extend(BESIDE_SETTINGS.map(|name| (roots.data.join(name), name)));
     holders.push((roots.data, ROOT));
     holders
@@ -150,25 +156,15 @@ fn is_ours(holder: &str, name: &str) -> bool {
     let is_id = |name: &str| name.parse::<ProfileId>().is_ok();
     match holder {
         PROFILES => name == ".purge" || is_id(name.split('.').next().unwrap_or_default()),
-        hp_core::ENGINES | TOOLS => {
-            let all = [
-                EngineId::ALIASMODE,
-                EngineId::CAMOUCAT,
-                EngineId::TOR,
-                EngineId::XRAY,
-            ];
-            all.iter().any(|engine| engine.as_str() == name)
-        }
-        "backups" => {
-            let is_kind = |kind: CopyKind| kind.as_str() == name;
-            name == "restore.json" || CopyKind::ALL.into_iter().any(is_kind)
-        }
-        "downloads" => Path::new(name).extension() == Some(OsStr::new("part")),
+        hp_core::ENGINES | TOOLS => EngineId::ALL.iter().any(|engine| engine.as_str() == name),
+        BACKUPS => name == "restore.json",
+        COPIES => hp_store::is_copy(name),
+        "downloads" => hp_core::is_download(name),
         "extensions" | "tor" => is_id(name),
-        "geo" => name.contains(".mmdb"),
-        "logs" => name.starts_with("app.") || ["crash", "workers"].contains(&name),
+        "geo" => hp_core::is_geo_file(name),
+        "logs" => logging::is_ours(name) || ["crash", "workers"].contains(&name),
         "run" => name.starts_with("state.json"),
-        "updates" => name.starts_with(|c: char| c.is_ascii_digit()),
+        "updates" => hp_core::is_version(name),
         ROOT => {
             let is_file = |file| name.starts_with(file);
             ["hiddenpool.db", "instance.lock", "settings.toml"]
@@ -226,13 +222,24 @@ mod tests {
             "tools/tor/15".to_owned(),
             "logs/crash/x".to_owned(),
             "logs/app.2026-12-27.log".to_owned(),
-            "backups/daily/x.db".to_owned(),
+            "backups/daily/hiddenpool-20261227-120000-s14.db".to_owned(),
+            "backups/restore.json".to_owned(),
             "downloads/tor-15.zip.part".to_owned(),
             "run/state.json".to_owned(),
+            "updates/0.2.2/hiddenpool.exe".to_owned(),
             "hiddenpool.db".to_owned(),
             "hiddenpool.db-wal".to_owned(),
         ];
-        let others = ["Photos/1.jpg", "downloads/film", "tools/drill"];
+        let others = [
+            "Photos/1.jpg",
+            "backups/pre-update/films.db",
+            "downloads/film",
+            "downloads/film.mkv.part",
+            "geo/GeoLite2-City.mmdb",
+            "logs/app.log",
+            "tools/drill",
+            "updates/2024/drivers",
+        ];
         for name in own.iter().map(String::as_str).chain(others) {
             let file = folder.path().join(name);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -255,7 +262,7 @@ mod tests {
         let mut others = others.map(|name| folder.path().join(name));
         others.sort();
         assert_eq!(left, others);
-        for name in ["profiles", engines, "logs", "backups", "run"] {
+        for name in ["profiles", engines, "backups/daily", "run"] {
             assert!(!folder.path().join(name).exists(), "{name}");
         }
     }

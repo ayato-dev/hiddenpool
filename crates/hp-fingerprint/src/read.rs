@@ -10,9 +10,9 @@ use hp_domain::profile::EngineId;
 use hp_domain::route::Point;
 use serde_json::Value;
 
-use crate::devices;
 use crate::edit::{edited, engine_of};
 use crate::offer::limits;
+use crate::{Draw, devices};
 
 /// Nobody has a fingerprint longer than this.
 const LONGEST: usize = 1 << 20;
@@ -188,11 +188,19 @@ fn fit(
         trial.put(EditField::Device, |edit| edit.parts.device = Some(kind));
     }
     let kind = trial.so_far().kind();
+    let gpu = parts.gpu.as_ref();
+    let gpu = gpu.and_then(|gpu| devices::fitting_gpu(gpu, kind, &engine, computer));
     let is_ours = |model: &String| {
         kind == DeviceKind::Android || devices::known(kind, model, computer).is_some()
     };
-    if let Some(model) = parts.model.filter(is_ours) {
-        trial.put(EditField::Model, |edit| edit.parts.model = Some(model));
+    let model = parts.model.filter(is_ours);
+    let is_known = model
+        .is_some_and(|model| trial.put(EditField::Model, |edit| edit.parts.model = Some(model)));
+    // Until now it is a phone that chance has given, and that one has a card of its own.
+    if let Some(gpu) = gpu.as_ref().filter(|_| kind.is_phone() && !is_known) {
+        let mut draw = Draw::new(&identity.seed, "phone");
+        let model = devices::phone_with(kind, gpu, parts.screen, computer, &mut draw);
+        trial.put(EditField::Model, |edit| edit.parts.model = model);
     }
     if let Some(system) = parts.system.filter(|system| !system.is_empty()) {
         trial.put(EditField::System, |edit| edit.parts.system = Some(system));
@@ -208,13 +216,12 @@ fn fit(
             });
         }
     }
-    if let Some(gpu) = parts.gpu {
-        match devices::fitting_gpu(&gpu, kind, &engine, computer) {
-            Some(gpu) => {
-                trial.put(EditField::Gpu, |edit| edit.parts.gpu = Some(gpu));
-            }
-            None => trial.left_out.push(EditField::Gpu),
+    match gpu {
+        Some(gpu) => {
+            trial.put(EditField::Gpu, |edit| edit.parts.gpu = Some(gpu));
         }
+        None if parts.gpu.is_some() => trial.left_out.push(EditField::Gpu),
+        None => {}
     }
     let limits = limits(&trial.so_far(), computer);
     // A computer cannot do more than it has; the nearest it can do is better than nothing.
@@ -465,6 +472,56 @@ mod tests {
         let (identity, left_out) = after(phone, &EngineId::CAMOUCAT);
         assert_eq!(identity.kind(), DeviceKind::This);
         assert!(left_out.contains(&EditField::Device), "{left_out:?}");
+    }
+
+    #[test]
+    fn a_phone_is_found_by_its_card() {
+        let told = |renderer: &str, more: serde_json::Value| {
+            let mut text = json!({
+                "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like \
+                    Gecko) Chrome/150.0.0.0 Mobile Safari/537.36",
+                "webgl": { "vendor": "Google Inc. (Qualcomm)", "renderer": renderer },
+            });
+            let more = more.as_object().unwrap().clone();
+            text.as_object_mut().unwrap().extend(more);
+            text.to_string()
+        };
+        let adreno = "ANGLE (Qualcomm, Adreno (TM) 740, OpenGL ES 3.2)";
+        let screen = json!({ "screen": { "width": 384, "height": 824 } });
+        for seed in 0..20 {
+            let own = profile(&EngineId::ALIASMODE, DeviceKind::This, seed);
+            let after = |text: &str| {
+                let (edit, left_out) = read(text, &own, &computer()).unwrap();
+                let new = edited(&own, &edit, &computer()).unwrap();
+                (new.device.unwrap(), left_out)
+            };
+            let (device, left_out) = after(&told(adreno, json!({})));
+            assert_eq!(left_out, []);
+            assert_eq!(
+                (device.gpu.name(), &*device.gpu.vendor),
+                ("Adreno (TM) 740", "Qualcomm")
+            );
+            let with_it = ["SM-S918B", "SM-S916B", "SM-S911B", "2211133G"];
+            assert!(with_it.contains(&&*device.model), "{}", device.model);
+            // Of those with this card, the one with this screen.
+            let (device, left_out) = after(&told(adreno, screen.clone()));
+            assert_eq!((&*device.model, left_out), ("SM-S918B", Vec::new()));
+
+            // Nobody here knows a phone with this one, or this phone has another.
+            let unknown = told(
+                "ANGLE (Samsung Electronics Co., Ltd., Xclipse 940)",
+                json!({}),
+            );
+            let other = told(adreno, json!({ "model": "Pixel 9" }));
+            for text in [unknown, other] {
+                let (device, left_out) = after(&text);
+                assert_eq!(left_out, [EditField::Gpu]);
+                let ready = devices::known(device.kind, &device.model, &computer()).unwrap();
+                let card =
+                    devices::ready_gpu(ready, device.kind, &EngineId::ALIASMODE, &computer());
+                assert_eq!(card, Some(device.gpu));
+            }
+        }
     }
 
     #[test]

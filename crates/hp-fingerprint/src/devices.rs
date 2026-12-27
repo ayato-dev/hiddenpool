@@ -13,7 +13,7 @@ use crate::catalogue::{
     self, AMD, CARDS, FIREFOX_LINUX, FIREFOX_WINDOWS, Form, Graphics, INTEL, MONITORS, Ready, Shown,
 };
 use crate::draw::Draw;
-use crate::offer::fitting_memory;
+use crate::offer::{fitting_memory, narrow};
 use crate::{COMMON_CORES, fits, fonts};
 
 /// The monitors of Macs are looked at in full size or in half of it.
@@ -64,8 +64,25 @@ pub fn known(kind: DeviceKind, code: &str, computer: &Computer) -> Option<&'stat
     catalogue::all(kind, computer).find(|ready| ready.code == code)
 }
 
+/// The code of a phone with this card, and with this screen if one of them has it.
+pub fn phone_with(
+    kind: DeviceKind,
+    gpu: &Gpu,
+    screen: Option<ScreenSize>,
+    computer: &Computer,
+    draw: &mut Draw,
+) -> Option<String> {
+    let own = |ready| ready_gpu(ready, kind, &EngineId::ALIASMODE, computer);
+    let phones = catalogue::all(kind, computer);
+    let mut fitting: Vec<_> = phones
+        .filter(|ready| own(ready).as_ref() == Some(gpu))
+        .collect();
+    narrow(&mut fitting, |ready| Some(ready.shown.size()) == screen);
+    one(&fitting, draw).map(|ready| ready.code.to_owned())
+}
+
 /// `None`: this browser knows no such card on such a device.
-fn ready_gpu(
+pub fn ready_gpu(
     ready: &Ready,
     kind: DeviceKind,
     engine: &EngineId,
@@ -202,7 +219,10 @@ pub fn fitting_gpu(
     computer: &Computer,
 ) -> Option<Gpu> {
     let has = |words: &[&str]| words.iter().any(|word| gpu.renderer.contains(word));
-    let is_phones = has(&["Adreno", "Mali", "Xclipse", "PowerVR"]);
+    if kind.is_phone() {
+        let known = gpus(kind, engine, computer);
+        return known.into_iter().find(|known| known.name() == gpu.name());
+    }
     let is_class = has(&["or similar"]);
     if *engine != EngineId::ALIASMODE {
         // Firefox tells only a class of cards, so the class of this one is looked for.
@@ -213,15 +233,16 @@ pub fn fitting_gpu(
         return known.into_iter().find(|gpu| gpu.renderer.contains(class));
     }
     let fits = match kind {
-        DeviceKind::This => false,
+        DeviceKind::This | DeviceKind::Android | DeviceKind::Iphone => false,
         DeviceKind::Windows => has(&["Direct3D11"]),
         // The processor shows whether a chip of Apple can be there.
         DeviceKind::Mac => {
             has(&["Metal"]) && has(&["(Apple,"]) == (computer.os.family == OsFamily::Macos)
         }
-        DeviceKind::Linux => has(&["Vulkan", "OpenGL"]) && !is_phones,
-        DeviceKind::Android => is_phones,
-        DeviceKind::Iphone => gpu.renderer == "Apple GPU",
+        DeviceKind::Linux => {
+            let is_phones = has(&["Adreno", "Mali", "Xclipse", "PowerVR"]);
+            has(&["Vulkan", "OpenGL"]) && !is_phones
+        }
     };
     (fits && !is_class && gpu.is_sane()).then(|| gpu.clone())
 }

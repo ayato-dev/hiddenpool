@@ -109,30 +109,37 @@ struct Offer {
     densities: Vec<u16>,
 }
 
-impl Offer {
-    /// Keeps what `goes_with` the rest, unless nothing does.
-    fn narrow<T: Copy>(values: &mut Vec<T>, goes_with: impl Fn(T) -> bool) {
-        if values.iter().any(|value| goes_with(*value)) {
-            values.retain(|value| goes_with(*value));
-        }
+/// Keeps what `goes_with` the rest, unless nothing does.
+pub(crate) fn narrow<T: Copy>(values: &mut Vec<T>, goes_with: impl Fn(T) -> bool) {
+    if values.iter().any(|value| goes_with(*value)) {
+        values.retain(|value| goes_with(*value));
     }
+}
 
+impl Offer {
     /// Of a Mac or a phone: what this very model is sold with.
-    fn of_whole(mut self, ready: &Ready, device: &Device, engine: &EngineId) -> Self {
-        self.gpus = vec![device.gpu.clone()];
-        Self::narrow(&mut self.limits.memory, |size| ready.memory.contains(&size));
+    fn of_whole(
+        mut self,
+        ready: &Ready,
+        kind: DeviceKind,
+        engine: &EngineId,
+        computer: &Computer,
+    ) -> Self {
+        self.gpus
+            .extend(devices::ready_gpu(ready, kind, engine, computer));
+        narrow(&mut self.limits.memory, |size| ready.memory.contains(&size));
         if *engine != EngineId::ALIASMODE {
             // It stands beside a monitor of this computer.
             return self;
         }
         if ready.form == Form::Desktop {
             let monitors: Vec<_> = fits::screens(false).map(Shown::size).collect();
-            Self::narrow(&mut self.limits.screens, |screen| {
+            narrow(&mut self.limits.screens, |screen| {
                 monitors.contains(&screen)
             });
         } else {
             let own = ready.shown.size();
-            Self::narrow(&mut self.limits.screens, |screen| screen == own);
+            narrow(&mut self.limits.screens, |screen| screen == own);
             self.densities.clear();
         }
         self
@@ -160,14 +167,14 @@ impl Offer {
         let is_new = |gpu: &Gpu| self.gpus.iter().all(|known| known.name() != gpu.name());
         self.other_gpus.retain(is_new);
         let least = fits::least_memory(cores);
-        Self::narrow(&mut self.limits.memory, |size| size >= least);
+        narrow(&mut self.limits.memory, |size| size >= least);
         // Whatever was brought from elsewhere may stay as it is.
         let Some(card) = own else {
             return self;
         };
-        Self::narrow(&mut self.limits.cores, |cores| card.goes_with(cores));
+        narrow(&mut self.limits.cores, |cores| card.goes_with(cores));
         let shown: Vec<_> = fits::screens(card.is_in_laptops).map(Shown::size).collect();
-        Self::narrow(&mut self.limits.screens, |screen| shown.contains(&screen));
+        narrow(&mut self.limits.screens, |screen| shown.contains(&screen));
         self
     }
 }
@@ -206,7 +213,7 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
     let ready = device.and_then(|device| whole(device, computer));
     let is_of_parts = matches!(kind, DeviceKind::Windows | DeviceKind::Linux);
     let offer = match (device, ready, cores_of(identity)) {
-        (Some(device), Some(ready), _) => offer.of_whole(ready, device, &engine),
+        (_, Some(ready), _) => offer.of_whole(ready, kind, &engine, computer),
         (Some(device), None, Some(cores)) if is_of_parts && engine == EngineId::ALIASMODE => {
             offer.of_parts(device, cores, computer)
         }

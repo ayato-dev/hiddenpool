@@ -272,42 +272,52 @@ pub fn unpack(
             let mut done = |done| progress(done, open_bytes);
             let settings = folder::unpack(reader, &half, &mut done).map_err(of_folder)?;
             bind_cookies(&settings, &half).map_err(|e| problem(&e))?;
+            // From now on they count instead of the archive, even when the power fails.
+            patiently(|| folder::flush(&half)).map_err(of_folder)?;
         }
-        patiently(|| fs::rename(&half, folders.path(id)))
+        patiently(|| fs::rename(&half, folders.path(id))).map_err(|e| problem(&e))
     })();
     if unpacked.is_err()
-        && let Err(problem) = patiently(|| remove(&half))
+        && let Err(error) = patiently(|| remove(&half))
     {
-        tracing::error!(profile = %id, ?problem, "open data stay beside a sealed profile");
+        tracing::error!(profile = %id, %error, "open data stay beside a sealed profile");
     }
     unpacked
 }
 
+/// Waits until what lies in the open is on the disk, whatever it is that has written it.
+pub fn flush_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
+    patiently(|| folder::flush(&folders.path(id))).map_err(of_folder)
+}
+
 /// Tries again for a while: an antivirus may still be looking at the files.
-fn patiently(mut work: impl FnMut() -> io::Result<()>) -> Result<(), SealProblem> {
+fn patiently<E>(mut work: impl FnMut() -> Result<(), E>) -> Result<(), E> {
     for _ in 0..PATIENCE {
         if work().is_ok() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    work().map_err(|error| problem(&error))
+    work()
 }
 
-/// The number of the archive to open: the one the database knows, or, when the database is older
-/// than the files, the newest that belongs to this key.
-pub fn find(folders: &ProfileFolders, id: ProfileId, known: u64, key: KeyId) -> Option<u64> {
-    let belongs = |generation: u64| {
-        let file = File::open(folders.archive(id, generation, WHOLE)).ok()?;
+/// The numbers of the archives that belong to this key, the newest first.
+pub fn own(folders: &ProfileFolders, id: ProfileId, key: KeyId) -> Vec<u64> {
+    let belongs = |generation: &u64| {
+        let file = File::open(folders.archive(id, *generation, WHOLE)).ok()?;
         let (header, _) = Header::read(&mut BufReader::with_capacity(HEADER_BYTES, file)).ok()?;
-        let is_ours = header.envelope.key_id == key && header.generation == generation;
-        is_ours.then_some(generation)
+        Some(header.envelope.key_id == key && header.generation == *generation)
     };
-    belongs(known).or_else(|| {
-        let mut others = numbers(folders, id);
-        others.sort_unstable_by(|one, other| other.cmp(one));
-        others.into_iter().find_map(belongs)
-    })
+    let mut own = numbers(folders, id);
+    own.retain(|generation| belongs(generation).unwrap_or(false));
+    own.sort_unstable_by(|one, other| other.cmp(one));
+    own
+}
+
+/// The number of the archive to open. The database may be older than the files, so it is the newest
+/// that belongs to this key.
+pub fn find(folders: &ProfileFolders, id: ProfileId, key: KeyId) -> Option<u64> {
+    own(folders, id, key).first().copied()
 }
 
 fn numbers(folders: &ProfileFolders, id: ProfileId) -> Vec<u64> {
@@ -327,16 +337,17 @@ pub fn next(folders: &ProfileFolders, id: ProfileId, known: u64) -> u64 {
     newest.unwrap_or(0).max(known) + 1
 }
 
-/// The archive with this number is the only one that counts.
-pub fn keep_only(folders: &ProfileFolders, id: ProfileId, generation: u64) {
-    let kept = folders.archive(id, generation, WHOLE);
+/// Takes away every archive but those with these numbers.
+pub fn keep_only(folders: &ProfileFolders, id: ProfileId, numbers: &[u64]) {
+    let kept = |number: &u64| folders.archive(id, *number, WHOLE);
+    let kept: Vec<_> = numbers.iter().map(kept).collect();
     let entries = fs::read_dir(folders.archives(id))
         .into_iter()
         .flatten()
         .flatten();
     for path in entries
         .map(|entry| entry.path())
-        .filter(|path| *path != kept)
+        .filter(|path| !kept.contains(path))
     {
         if let Err(error) = fs::remove_file(path) {
             tracing::info!(profile = %id, %error, "an old archive stays until the next start");
@@ -349,12 +360,13 @@ pub fn keep_only(folders: &ProfileFolders, id: ProfileId, generation: u64) {
 pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
     remove(&folders.opening(id)).map_err(|e| problem(&e))?;
     let folder = folders.path(id);
-    patiently(|| {
+    let dropped = patiently(|| {
         if folder.exists() {
             folders.throw_away(&folder)?;
         }
         Ok(())
-    })
+    });
+    dropped.map_err(|e| problem(&e))
 }
 
 fn remove(folder: &Path) -> io::Result<()> {
@@ -538,11 +550,11 @@ mod tests {
         })
         .unwrap();
         // Until the database speaks, the old one is still there.
-        assert_eq!(find(&desk.folders, desk.id, 1, desk.key.id), Some(1));
-        keep_only(&desk.folders, desk.id, 2);
-        assert_eq!(find(&desk.folders, desk.id, 1, desk.key.id), None);
+        assert_eq!(find(&desk.folders, desk.id, desk.key.id), Some(1));
+        keep_only(&desk.folders, desk.id, &[2]);
+        assert_eq!(find(&desk.folders, desk.id, desk.key.id), None);
         desk.key = new;
-        assert_eq!(find(&desk.folders, desk.id, 1, desk.key.id), Some(2));
+        assert_eq!(find(&desk.folders, desk.id, desk.key.id), Some(2));
         desk.unpack(2).unwrap();
         assert_eq!(desk.read("browser/Cookies").unwrap(), b"cookies");
     }

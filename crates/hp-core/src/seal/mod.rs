@@ -43,6 +43,9 @@ struct Inner {
     fresh: Mutex<HashSet<ProfileId>>,
     /// Whoever works with the files of a profile does it alone.
     turns: Mutex<HashMap<ProfileId, Arc<AsyncMutex<()>>>>,
+    /// Their open data have been through the end of the last run, and maybe through a power
+    /// failure. The archive from before stays until somebody has opened the one made of them.
+    survivors: Mutex<HashSet<ProfileId>>,
     /// Profiles whose browser has outlived the last run of the program.
     running: Vec<ProfileId>,
     /// What the last run has left has been put in order; these can be sealed now.
@@ -113,6 +116,7 @@ impl SealService {
                 leaving: Mutex::default(),
                 fresh: Mutex::default(),
                 turns: Mutex::default(),
+                survivors: Mutex::default(),
                 running,
                 left_open: OnceCell::new(),
             }),
@@ -255,9 +259,7 @@ impl SealService {
             let _turn = turn;
             let generation = match row.generation {
                 0 => 0,
-                known => {
-                    files::find(&folders, id, known, unlocked.key.id).ok_or(SealProblem::Missing)?
-                }
+                _ => files::find(&folders, id, unlocked.key.id).ok_or(SealProblem::Missing)?,
             };
             let mut hears = |done, whole| hears(done, whole);
             files::unpack(
@@ -308,10 +310,15 @@ impl SealService {
             let _slot = self.inner.slots.acquire().await;
             let unlocked = seals.key(id).ok_or(SealProblem::Locked)?;
             let next = files::next(&self.inner.folders, id, row.generation);
-            let written = self.pack(id, next, row.envelope, unlocked, hears).await?;
+            let written = self.pack(id, next, row.envelope, Arc::clone(&unlocked), hears);
+            let written = written.await?;
             let sealed = seals.sealed(id, written).await;
             sealed.map_err(|error| of_store(id, &error))?;
-            self.clear_up(id, written.generation).await;
+            let mut kept = vec![written.generation];
+            if locked(&self.inner.survivors).remove(&id) {
+                kept.extend(files::own(&self.inner.folders, id, unlocked.key.id));
+            }
+            self.clear_up(id, kept).await;
         }
         Ok(true)
     }
@@ -350,11 +357,11 @@ impl SealService {
         Ok(card.engine)
     }
 
-    /// The archive with this number counts now: the open data and older archives may go.
-    async fn clear_up(&self, id: ProfileId, generation: u64) {
+    /// Everything is in the archives with these numbers: the open data and other archives may go.
+    async fn clear_up(&self, id: ProfileId, archives: Vec<u64>) {
         let folders = self.inner.folders.clone();
         let cleared = blocking(move || {
-            files::keep_only(&folders, id, generation);
+            files::keep_only(&folders, id, &archives);
             files::drop_open(&folders, id)
         });
         if let Err(problem) = cleared.await {
@@ -415,7 +422,7 @@ impl SealService {
         let old = seals.key(id).ok_or(SealProblem::Locked)?;
         let (envelope, unlocked) = with.new_key(id)?;
         let folders = self.inner.folders.clone();
-        let found = files::find(&folders, id, row.generation, old.key.id);
+        let found = files::find(&folders, id, old.key.id);
         let is_there = folders.path(id).exists();
         if found.is_none() && !is_there && row.generation > 0 {
             // There were data. An empty archive in their place would hide that they are gone.
@@ -461,7 +468,7 @@ impl SealService {
         let seals = self.inner.store.seals();
         let given = seals.give_key(id, envelope, unlocked, written);
         given.await.map_err(|error| of_store(id, &error))?;
-        self.clear_up(id, written.generation).await;
+        self.clear_up(id, vec![written.generation]).await;
         Ok(())
     }
 
@@ -495,13 +502,16 @@ impl SealService {
         let opened = self.open(id, hears).await;
         opened.map_err(LaunchProblem::NotOpened)?;
         let _turn = self.turn(id).await;
+        // From here on the folder is all there is of the data.
+        let folders = self.inner.folders.clone();
+        let flushed = blocking(move || files::flush_open(&folders, id)).await;
+        flushed.map_err(LaunchProblem::NotOpened)?;
         let taken = self.inner.store.seals().take_key(id).await;
         taken.map_err(|error| match error {
             // While a profile is locked nobody knows that it needs the proxy.
             StoreError::RouteNotFound(_) => LaunchProblem::NoRoute,
             error => LaunchProblem::NotOpened(of_store(id, &error)),
         })?;
-        // From here on the folder is all there is of the data.
         self.touched(id);
         let folders = self.inner.folders.clone();
         let dropped = blocking(move || {
@@ -552,13 +562,13 @@ impl SealService {
                 seals.stays_sealed(id).await?;
             }
             // A database older than the files must not throw away the only data there are.
-            let folders = &self.inner.folders;
-            let known = files::find(folders, id, row.generation, row.envelope.key_id);
-            if known == Some(row.generation) {
-                self.clear_up(id, row.generation).await;
+            let own = files::own(&self.inner.folders, id, row.envelope.key_id);
+            if own.first() == Some(&row.generation) {
+                self.clear_up(id, own).await;
             }
             return Ok(false);
         }
+        locked(&self.inner.survivors).insert(id);
         // Nobody has given the password in this run: its key goes when the data are sealed.
         let key = seals.left_key(id, self.inner.vault.key().await?).await?;
         let Some(key) = key.filter(|key| key.id == row.envelope.key_id) else {

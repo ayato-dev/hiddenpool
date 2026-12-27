@@ -542,7 +542,9 @@ fn what_a_crash_has_left_open_is_sealed_at_the_next_start() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!shop.folder().exists(), "{:?}", shop.state().await);
-        assert_eq!(shop.archives(), ["2.hpa"]);
+        let mut archives = shop.archives();
+        archives.sort();
+        assert_eq!(archives, ["1.hpa", "2.hpa"], "it may be needed yet");
         assert!(
             shop.card().await.is_locked(),
             "nobody has given the password yet"
@@ -551,6 +553,7 @@ fn what_a_crash_has_left_open_is_sealed_at_the_next_start() {
         shop.open().await;
         assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
         shop.close().await;
+        assert_eq!(shop.archives(), ["3.hpa"]);
     });
 }
 

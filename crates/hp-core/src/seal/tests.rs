@@ -53,6 +53,17 @@ impl Desk {
     }
 }
 
+/// The numbers of the archives.
+fn archives(seals: &SealService, id: ProfileId) -> Vec<u64> {
+    let key = seals.inner.store.seals().key(id).unwrap();
+    files::own(&seals.inner.folders, id, key.key.id)
+}
+
+async fn unlock(seals: &SealService, id: ProfileId) {
+    let password = Zeroizing::new(PASSWORD.to_owned());
+    assert_eq!(seals.unlock(&[id], password).await.unwrap(), [id]);
+}
+
 /// A new profile with something to protect.
 async fn profile(seals: &SealService) -> ProfileId {
     let engine = EngineId::ALIASMODE;
@@ -148,10 +159,36 @@ async fn a_copy_of_the_database_does_not_cost_what_lies_open() {
     // Nobody knows its key here.
     assert_eq!(seals.left_open().await, [] as [ProfileId; 0]);
     assert_eq!(std::fs::read(&cookies).unwrap(), b"new cookies");
-    let password = Zeroizing::new(PASSWORD.to_owned());
-    assert_eq!(seals.unlock(&[id], password).await.unwrap(), [id]);
+    unlock(&seals, id).await;
     assert!(seals.close(id, nobody()).await.unwrap());
     assert!(!cookies.exists());
     seals.open(id, nobody()).await.unwrap();
     assert_eq!(std::fs::read(&cookies).unwrap(), b"new cookies");
+}
+
+/// Nobody knows how much of the open data the end of the last run has left.
+#[tokio::test]
+async fn after_a_crash_the_archive_before_stays_until_the_next_one_was_opened() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    seals.open(id, nobody()).await.unwrap();
+    seals.touched(id);
+    seals.inner.store.clone().close().await.unwrap();
+
+    let seals = desk.start().await;
+    assert_eq!(seals.left_open().await, [id]);
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert_eq!(archives(&seals, id), [2, 1]);
+    seals.inner.store.clone().close().await.unwrap();
+
+    let seals = desk.start().await;
+    assert_eq!(seals.left_open().await, [] as [ProfileId; 0]);
+    unlock(&seals, id).await;
+    assert_eq!(archives(&seals, id), [2, 1]);
+    seals.open(id, nobody()).await.unwrap();
+    seals.touched(id);
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert_eq!(archives(&seals, id), [3]);
 }

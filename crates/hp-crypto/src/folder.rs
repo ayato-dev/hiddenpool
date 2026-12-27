@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hp_platform::files::is_safe_name;
+use hp_platform::files::{self, is_safe_name};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use tar::{Archive, Builder, EntryType, Header};
 use zeroize::Zeroizing;
@@ -56,6 +56,18 @@ pub fn weigh(folder: &Path, is_left_out: &dyn Fn(&str) -> bool) -> Result<u64, F
         Ok(())
     })?;
     Ok(size)
+}
+
+/// Waits until every file in the folder is on the disk.
+pub fn flush(folder: &Path) -> Result<(), FolderProblem> {
+    let mut files = Vec::new();
+    walk(folder, &|_| false, &mut |_, path| {
+        if path.is_file() {
+            files.push(path.to_path_buf());
+        }
+        Ok(())
+    })?;
+    Ok(files::flush(&files)?)
 }
 
 /// Visits folders and files, a folder before what is in it. The names have `/` in them. Links
@@ -303,6 +315,24 @@ pub fn read_parts(
     Ok(())
 }
 
+/// They always come first, so nothing is written for a stranger's archive.
+fn read_settings(part: &mut Part<'_>) -> Result<Zeroizing<Vec<u8>>, FolderProblem> {
+    if part.name != SETTINGS {
+        return Err(FolderProblem::Unknown);
+    }
+    part.read(LONGEST_SETTINGS)
+}
+
+/// Only the settings, without a look at the files.
+pub fn settings(from: impl Read) -> Result<Zeroizing<Vec<u8>>, FolderProblem> {
+    let mut settings = None;
+    read_parts(from, &mut |part| {
+        settings = Some(read_settings(part)?);
+        Ok(false)
+    })?;
+    settings.ok_or(FolderProblem::Unknown)
+}
+
 /// Writes the files into the empty `folder` and gives the settings back.
 pub fn unpack(
     from: impl Read,
@@ -313,11 +343,7 @@ pub fn unpack(
     let mut done = 0;
     read_parts(from, &mut |part| {
         if settings.is_none() {
-            // They always come first, so nothing is written for a stranger's archive.
-            if part.name != SETTINGS {
-                return Err(FolderProblem::Unknown);
-            }
-            settings = Some(part.read(LONGEST_SETTINGS)?);
+            settings = Some(read_settings(part)?);
             return Ok(true);
         }
         let rest = part.name.strip_prefix(FILES);
@@ -411,8 +437,10 @@ mod tests {
         let is_cache = |name: &str| name == "browser/Cache";
         assert_eq!(weigh(from.path(), &is_cache).unwrap(), 7);
         let archive = packed(from.path(), &is_cache);
+        assert_eq!(&**settings(&archive[..]).unwrap(), b"{}");
         let settings = unpack(&archive[..], to.path(), &mut |_| true).unwrap();
         assert_eq!(&**settings, b"{}");
+        flush(to.path()).unwrap();
         let there = |name: &str| to.path().join(name);
         assert_eq!(
             fs::read(there("browser/Default/Cookies")).unwrap(),

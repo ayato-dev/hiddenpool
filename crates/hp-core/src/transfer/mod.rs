@@ -121,7 +121,7 @@ impl TransferService {
                     let key = sealed.envelope.key_id;
                     let generation = sealed.written.generation;
                     // What a crash has left in the open is newer than the archive.
-                    let found = files::find(&parts.folders, id, generation, key);
+                    let found = files::find(&parts.folders, id, key);
                     if folder.exists() || found != Some(generation) {
                         without_data.push(id);
                         profile.leave_data();
@@ -384,7 +384,7 @@ impl Placed {
                 std::fs::create_dir_all(self.folders.archives(id))?;
                 let place = self.folders.archive(id, generation, files::WHOLE);
                 std::fs::rename(from, place)?;
-                let found = files::find(&self.folders, id, generation, sealed.envelope.key_id);
+                let found = files::find(&self.folders, id, sealed.envelope.key_id);
                 if found != Some(generation) {
                     return Err(TransferProblem::Damaged);
                 }

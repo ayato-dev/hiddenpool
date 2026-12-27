@@ -650,6 +650,7 @@ fn files(scene: Scene, window: &mut Window, cx: &mut App) {
                 engine: (ix != 2).then(|| card.engine.clone()),
                 has_data: true,
                 is_here: ix == 1,
+                is_in_trash: false,
             };
             let contents = FileContents {
                 is_locked: false,

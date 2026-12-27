@@ -278,7 +278,9 @@ impl Import {
     fn profile(&self, ix: usize, profile: &FileProfile, cx: &mut Context<Self>) -> CheckRow {
         let t = tokens(cx);
         let (this, id) = (cx.entity(), profile.id);
-        let about = if profile.is_here {
+        let about = if profile.is_in_trash {
+            i18n::text("transfer.import.is_in_trash", cx)
+        } else if profile.is_here {
             i18n::text("transfer.import.is_here", cx)
         } else if let Some(engine) = &profile.engine {
             engine_name(engine)

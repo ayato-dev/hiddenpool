@@ -14,6 +14,7 @@ mod sealed;
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -179,6 +180,8 @@ struct Inner {
     checking: Mutex<HashMap<ProfileId, Checking>>,
     /// Checks of fingerprints go one after another.
     turn: tokio::sync::Mutex<()>,
+    /// The program ends, and no profile opens any more.
+    is_ending: AtomicBool,
 }
 
 /// A cheap handle; clones share one state.
@@ -196,6 +199,7 @@ impl SessionsService {
                 entries: Mutex::new(HashMap::new()),
                 checking: Mutex::default(),
                 turn: tokio::sync::Mutex::default(),
+                is_ending: AtomicBool::new(false),
             }),
         }
     }
@@ -232,6 +236,10 @@ impl SessionsService {
         } = request;
         // Held first: what is true of the cards now has to be true when their browsers start.
         let mut held = self.hold(&ids, &SessionState::Queued);
+        // Looked at only now: whatever was held before the program began to end is waited for.
+        if self.inner.is_ending.load(Ordering::Relaxed) {
+            return Err(CoreError::AtWork);
+        }
         for id in &ids {
             // A profile that is not there or in the bin is refused before anything starts.
             let card = self.inner.parts.store.profiles().get(*id).await?;
@@ -417,6 +425,7 @@ impl SessionsService {
     /// Before the program ends: closes every browser, or leaves them to the next start. Those
     /// with a password are always closed and sealed, however long that takes.
     pub async fn wind_up(&self) {
+        self.inner.is_ending.store(true, Ordering::Relaxed);
         let settings = self.inner.parts.settings.view().await;
         let are_kept = settings.file.app.keep_browsers_on_exit;
         let with_password = self.with_password().await;

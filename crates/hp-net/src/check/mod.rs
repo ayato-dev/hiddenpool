@@ -244,7 +244,7 @@ impl Asker<'_> {
 
     async fn address<A: std::str::FromStr>(&self, page: &Page, patience: Duration) -> Option<A> {
         let body = self.ask(page, ADDRESS_LENGTH, patience).await?;
-        std::str::from_utf8(&body).ok()?.trim().parse().ok()
+        http::read_address(&body)
     }
 
     async fn exit(&self, probes: &Probes) -> Exit {

@@ -2,7 +2,6 @@
 //! second launch (01 §7.8). Both directions use the shared JSON-RPC framing; there is no
 //! session key because the OS admits only the current user to the pipe.
 
-use hp_domain::command::{OperationOutcome, Reply};
 use hp_domain::error::CommandError;
 use hp_domain::id::{OperationId, RequestId};
 use serde::{Deserialize, Serialize};
@@ -55,14 +54,7 @@ pub struct AppActivate {
     pub argv: Vec<String>,
 }
 
-/// `bus.list` has no parameters; the result is [`BusListResult`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BusList {}
-
-/// Names of the commands a CLI caller may use (`ui_only` ones are left out).
-pub type BusListResult = Vec<String>;
-
-/// `bus.dispatch` runs one command as `Caller::Cli`. The result is a [`Reply`]; a failed
+/// `bus.dispatch` runs one command as `Caller::Cli`. The result is a `Reply`; a failed
 /// command comes back as a JSON-RPC error with code [`COMMAND_FAILED`] and the
 /// [`CommandError`] in `data`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74,17 +66,13 @@ pub struct BusDispatch {
     pub yes: bool,
 }
 
-pub type BusDispatchResult = Reply;
-
 /// `bus.wait`: block until an operation finishes or `timeout_ms` passes. A timeout comes back
-/// as a [`CommandError`] with code `TIMEOUT`.
+/// as a [`CommandError`] with code `TIMEOUT`, an answer as an `OperationOutcome`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BusWait {
     pub op_id: OperationId,
     pub timeout_ms: u64,
 }
-
-pub type BusWaitResult = OperationOutcome;
 
 impl RpcError {
     /// Wraps a failed command for the wire.

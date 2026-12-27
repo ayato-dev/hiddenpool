@@ -64,7 +64,10 @@ async fn control_client(name: &str) -> RpcClient<ClientEnd> {
 }
 
 fn rpc_code(error: &IpcError) -> Option<i32> {
-    error.rpc_code()
+    match error {
+        IpcError::Rpc(error) => Some(error.code),
+        _ => None,
+    }
 }
 
 #[tokio::test]
@@ -90,7 +93,7 @@ async fn method_before_hello_is_rejected() {
         .call("bus.list", json!({}), CALL)
         .await
         .unwrap_err();
-    assert_eq!(err.rpc_code(), Some(-32008));
+    assert_eq!(rpc_code(&err), Some(-32008));
 }
 
 #[tokio::test]

@@ -10,8 +10,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
-use http_body_util::{BodyExt as _, Empty, Limited};
-use hyper::StatusCode;
+use http_body_util::Empty;
 use hyper::body::Bytes;
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
@@ -32,8 +31,6 @@ const USELESS: usize = 3;
 const SOON: Duration = Duration::from_secs(1);
 /// Before the next try, when the services cannot be reached or are of no use.
 const LATER: Duration = Duration::from_secs(60);
-/// An address and perhaps a line break.
-const LONGEST: usize = 64;
 
 /// `pages`: services that tell the address they see. `approved`: the one the way is known to come
 /// out at.
@@ -94,7 +91,7 @@ impl<'a> Wire<'a> {
                 let _ = connection.await;
             });
             let connection = AbortOnDropHandle::new(connection);
-            let ip = ask(&mut sender, page).await?;
+            let ip = http::ask_address(&mut sender, page).await?;
             Some(Self {
                 page,
                 sender,
@@ -110,7 +107,7 @@ impl<'a> Wire<'a> {
             tokio::select! {
                 _ = &mut self.connection => return,
                 () = sleep(SAYS_HELLO) => {
-                    let answer = timeout(ANSWERS, ask(&mut self.sender, self.page)).await;
+                    let answer = timeout(ANSWERS, http::ask_address(&mut self.sender, self.page)).await;
                     if answer != Ok(Some(self.ip)) {
                         return;
                     }
@@ -118,14 +115,4 @@ impl<'a> Wire<'a> {
             }
         }
     }
-}
-
-async fn ask(sender: &mut SendRequest<Empty<Bytes>>, page: &Page) -> Option<Ipv4Addr> {
-    let response = sender.send_request(http::request(page)?).await.ok()?;
-    if response.status() != StatusCode::OK {
-        return None;
-    }
-    let body = Limited::new(response.into_body(), LONGEST).collect().await;
-    let body = body.ok()?.to_bytes();
-    std::str::from_utf8(&body).ok()?.trim().parse().ok()
 }

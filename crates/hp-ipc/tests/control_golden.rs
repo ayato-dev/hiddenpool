@@ -6,9 +6,7 @@
 
 use hp_domain::command::{OperationOutcome, OperationRef, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
-use hp_ipc::control::{
-    self, AppActivate, BusDispatch, BusDispatchResult, BusList, BusWait, BusWaitResult, Hello,
-};
+use hp_ipc::control::{self, AppActivate, BusDispatch, BusWait, Hello};
 use hp_ipc::rpc::{RpcError, RpcRequest, RpcResponse};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -42,8 +40,8 @@ fn golden_examples() -> Vec<(&'static str, Value)> {
         op_id: op_id.parse().unwrap(),
         timeout_ms: 30_000,
     };
-    let done: BusDispatchResult = Reply::Done(json!({"revision": 1}));
-    let started: BusDispatchResult = Reply::Started(OperationRef {
+    let done: Reply = Reply::Done(json!({"revision": 1}));
+    let started: Reply = Reply::Started(OperationRef {
         op_id: op_id.parse().unwrap(),
         already_running: false,
     });
@@ -56,7 +54,7 @@ fn golden_examples() -> Vec<(&'static str, Value)> {
         3,
         RpcError::command_failed(&command_error),
     ));
-    let succeeded: BusWaitResult = OperationOutcome::Succeeded(json!({}));
+    let succeeded: OperationOutcome = OperationOutcome::Succeeded(json!({}));
     let busy: CommandError = serde_json::from_value(json!({
         "code": "BUSY",
         "message": {"key": "errors.BUSY", "args": {}},
@@ -64,8 +62,8 @@ fn golden_examples() -> Vec<(&'static str, Value)> {
         "retryable": true
     }))
     .unwrap();
-    let failed: BusWaitResult = OperationOutcome::Failed(busy);
-    let cancelled: BusWaitResult = OperationOutcome::Cancelled;
+    let failed: OperationOutcome = OperationOutcome::Failed(busy);
+    let cancelled: OperationOutcome = OperationOutcome::Cancelled;
     let mut wait_example = pair(
         &RpcRequest::call(5, control::BUS_WAIT, to_value(&wait)),
         &RpcResponse::ok(5, to_value(&succeeded)),
@@ -97,7 +95,7 @@ fn golden_examples() -> Vec<(&'static str, Value)> {
         (
             "bus_list",
             pair(
-                &RpcRequest::call(4, control::BUS_LIST, to_value(&BusList {})),
+                &RpcRequest::call(4, control::BUS_LIST, json!({})),
                 &RpcResponse::ok(4, json!(["settings_general_get", "settings_general_set"])),
             ),
         ),
@@ -150,13 +148,12 @@ fn golden_files_parse_back_into_typed_messages() {
                 let error = failed.result.unwrap_err();
                 let command_error = error.as_command_error().unwrap();
                 assert_eq!(command_error.error_id.0, "ABCD2345");
-                let done: BusDispatchResult =
-                    serde_json::from_value(response.result.unwrap()).unwrap();
+                let done: Reply = serde_json::from_value(response.result.unwrap()).unwrap();
                 assert_eq!(done, Reply::Done(json!({"revision": 1})));
                 let started: RpcResponse =
                     serde_json::from_value(golden["started_response"].clone()).unwrap();
                 assert!(matches!(
-                    serde_json::from_value::<BusDispatchResult>(started.result.unwrap()).unwrap(),
+                    serde_json::from_value::<Reply>(started.result.unwrap()).unwrap(),
                     Reply::Started(OperationRef {
                         already_running: false,
                         ..
@@ -165,12 +162,12 @@ fn golden_files_parse_back_into_typed_messages() {
             }
             "bus_wait" => {
                 let _: BusWait = serde_json::from_value(request.params).unwrap();
-                let outcome = |key: &str| -> BusWaitResult {
+                let outcome = |key: &str| -> OperationOutcome {
                     let response: RpcResponse =
                         serde_json::from_value(golden[key].clone()).unwrap();
                     serde_json::from_value(response.result.unwrap()).unwrap()
                 };
-                let succeeded: BusWaitResult =
+                let succeeded: OperationOutcome =
                     serde_json::from_value(response.result.unwrap()).unwrap();
                 assert_eq!(succeeded, OperationOutcome::Succeeded(json!({})));
                 assert!(matches!(

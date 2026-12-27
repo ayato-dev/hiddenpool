@@ -1,13 +1,16 @@
 //! One small page through a route.
 
+use std::str::FromStr;
+
 use hp_domain::route::{HopProblem, NetProblem};
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::body::Bytes;
+use hyper::client::conn::http1::SendRequest;
 use hyper::{Request, StatusCode, header};
 use hyper_util::rt::TokioIo;
 use tokio::time::Instant;
 
-use super::Page;
+use super::{ADDRESS_LENGTH, Page};
 use crate::tls::{self, Trust};
 use crate::{Route, Stream};
 
@@ -34,13 +37,31 @@ pub async fn open(route: &Route, page: &Page) -> Result<Stream, HopProblem> {
     Ok(stream)
 }
 
-pub fn request(page: &Page) -> Option<Request<Empty<Bytes>>> {
+fn request(page: &Page) -> Option<Request<Empty<Bytes>>> {
     Request::get(&page.path)
         .header(header::HOST, page.target.host.to_string())
         .header(header::USER_AGENT, AGENT)
         .header(header::ACCEPT, "*/*")
         .body(Empty::new())
         .ok()
+}
+
+/// The address an open connection to the page is seen under.
+pub async fn ask_address<A: FromStr>(
+    sender: &mut SendRequest<Empty<Bytes>>,
+    page: &Page,
+) -> Option<A> {
+    let response = sender.send_request(request(page)?).await.ok()?;
+    if response.status() != StatusCode::OK {
+        return None;
+    }
+    let body = Limited::new(response.into_body(), ADDRESS_LENGTH).collect();
+    read_address(&body.await.ok()?.to_bytes())
+}
+
+/// An address and perhaps a line break.
+pub fn read_address<A: FromStr>(body: &[u8]) -> Option<A> {
+    std::str::from_utf8(body).ok()?.trim().parse().ok()
 }
 
 /// Fails with the site when the answer is not a success or longer than `limit`.

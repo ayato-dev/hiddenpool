@@ -365,10 +365,16 @@ impl UpdatesService {
                 this.set(UpdateState::Waiting {
                     release: release.clone(),
                 });
-                while !is_free().await {
-                    tokio::time::sleep(TURN_EVERY).await;
+                loop {
+                    while !is_free().await {
+                        tokio::time::sleep(TURN_EVERY).await;
+                    }
+                    this.copy_the_data().await;
+                    // That may take long, and somebody may need the program again.
+                    if is_free().await {
+                        return Ok(after);
+                    }
                 }
-                Ok(after)
             };
             let after = tokio::select! {
                 () = stop.cancelled() => return this.set(UpdateState::Available { release }),
@@ -381,16 +387,17 @@ impl UpdatesService {
                     return this.set(UpdateState::Failed { problem, release });
                 }
             };
-            let parts = &this.0.parts;
-            let copied = parts
-                .store
-                .back_up(&parts.env.roots.data, CopyKind::PreUpdate)
-                .await;
-            if let Err(error) = copied {
-                tracing::error!(%error, "no copy of the database before a new version");
-            }
             end(after);
         });
+    }
+
+    async fn copy_the_data(&self) {
+        let parts = &self.0.parts;
+        let folder = &parts.env.roots.data;
+        let copied = parts.store.back_up(folder, CopyKind::PreUpdate).await;
+        if let Err(error) = copied {
+            tracing::error!(%error, "no copy of the database before a new version");
+        }
     }
 
     /// Whoever has changed their mind may still get it later.

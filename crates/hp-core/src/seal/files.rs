@@ -346,25 +346,20 @@ pub fn to_open(
     }
 }
 
-/// The newest archive, if the key `known` opens none of them: the database is older than they are.
-/// Data in the open are newer than any archive, so then it does not matter.
+/// What the newest archive says of itself, if it belongs to another key than the one that is `known`:
+/// then the database is older than it is. Data in the open are newer than any archive, so with them
+/// it does not matter.
 pub fn unknown(
     folders: &ProfileFolders,
     id: ProfileId,
     known: Option<KeyId>,
 ) -> Result<Option<(Header, u64)>, SealProblem> {
-    if folders.path(id).exists() {
+    let numbers = numbers(folders, id);
+    let Some(newest) = numbers.first().filter(|_| !folders.path(id).exists()) else {
         return Ok(None);
-    }
-    let mut newest = None;
-    for generation in numbers(folders, id) {
-        let found = header(folders, id, generation).map_err(|e| problem(&e))?;
-        if Some(found.0.envelope.key_id) == known {
-            return Ok(None);
-        }
-        newest.get_or_insert(found);
-    }
-    Ok(newest)
+    };
+    let (header, size) = header(folders, id, *newest).map_err(|e| problem(&e))?;
+    Ok((Some(header.envelope.key_id) != known).then_some((header, size)))
 }
 
 /// What the archive carries of the profile besides its files.

@@ -7,8 +7,8 @@ use hp_domain::backup::CopyKind;
 use hp_domain::profile::RouteName;
 use hp_domain::route::tor::{Bridges, Tor, TorProblem};
 use hp_domain::route::{
-    FullWay, Line, Listed, Password, PasswordState, Protocol, ProxyProblem, Way, WayProblem,
-    parse_line,
+    CheckReport, DatagramCheck, Exit, FullWay, Line, Listed, Password, PasswordState, Protocol,
+    ProxyProblem, Way, WayProblem, parse_line,
 };
 use hp_domain::settings::Settings;
 use hp_domain::subscription::Usage;
@@ -554,6 +554,42 @@ async fn an_odd_way_of_the_past_is_seen_and_not_used() {
     };
     routes.update(id, edit, None).await.unwrap();
     assert!(routes.full_way(id, None).await.is_ok());
+}
+
+/// Up to 0.2.2 a report could name its address twice, and no proxy could be read after it.
+#[tokio::test]
+async fn a_check_nobody_can_read_is_no_check() {
+    let setup = setup().await;
+    let routes = setup.store.routes();
+    let line = vec![new("http://1.1.1.1:80")];
+    let id = routes.add(line, None, true).await.unwrap()[0].id;
+    let doubled = r#"{"checked_at":1,"exit":"known","ip":"198.51.100.21",
+        "datagrams":"other_address","ip":"198.51.100.21"}"#;
+    let conn = rusqlite::Connection::open(setup.dir.path().join("hiddenpool.db")).unwrap();
+    let old = "INSERT INTO route_check (route_id, checked_at, report) VALUES (?1, 1, ?2)";
+    conn.execute(old, [&id.to_string(), doubled]).unwrap();
+    drop(conn);
+
+    assert_eq!(routes.list().await.unwrap().len(), 2);
+    assert!(routes.full_way(id, None).await.is_ok());
+    assert_eq!(routes.get(id).await.unwrap().last_check, None);
+    assert_eq!(routes.checks(id).await.unwrap(), []);
+    let report = CheckReport {
+        checked_at: 2,
+        exit: Exit::Known {
+            ip: [198, 51, 100, 20].into(),
+        },
+        ipv6: None,
+        latency_ms: None,
+        datagrams: DatagramCheck::OtherAddress {
+            ip: [198, 51, 100, 21].into(),
+        },
+        problem: None,
+        told: Vec::new(),
+        place: None,
+    };
+    routes.note_check(id, report.clone()).await.unwrap();
+    assert_eq!(routes.get(id).await.unwrap().last_check, Some(report));
 }
 
 #[tokio::test]

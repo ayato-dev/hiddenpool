@@ -71,8 +71,7 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
         profiles: row.get(7)?,
         last_check: row
             .get::<_, Option<String>>(10)?
-            .map(|report| serde_json::from_str(&report))
-            .transpose()?,
+            .and_then(|report| CheckReport::read(&report)),
         subscription: row
             .get::<_, Option<String>>(11)?
             .map(|id| id.parse())
@@ -383,8 +382,11 @@ impl RoutesRepo {
                      ORDER BY checked_at DESC, id DESC",
                 )?;
                 let reports = statement.query_map([id.to_string()], |row| row.get(0))?;
-                let read = |report: rusqlite::Result<String>| Ok(serde_json::from_str(&report?)?);
-                reports.map(read).collect()
+                let reports = reports.collect::<Result<Vec<String>, _>>()?;
+                let reports = reports
+                    .iter()
+                    .filter_map(|report| CheckReport::read(report));
+                Ok(reports.collect())
             })
             .await
     }

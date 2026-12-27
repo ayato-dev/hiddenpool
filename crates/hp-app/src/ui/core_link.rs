@@ -25,7 +25,7 @@ use super::agents::AgentsStore;
 use super::engines::EnginesStore;
 use super::extensions::ExtensionsStore;
 use super::profiles::ProfilesStore;
-use super::proxies::ProxiesStore;
+use super::proxies::{Checked, ProxiesStore};
 use super::settings_store::SettingsStore;
 use super::updates::UpdatesStore;
 use super::{Ui, window};
@@ -272,6 +272,10 @@ impl Turns {
         !std::mem::replace(&mut self.busy, true)
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
     /// Call after a read. Whether to read once more.
     pub fn end(&mut self) -> bool {
         self.busy = false;
@@ -291,19 +295,24 @@ struct News {
     engines_changed: bool,
     sessions_changed: bool,
     routes_changed: bool,
+    checked: Vec<Checked>,
     extensions_changed: bool,
     agents_changed: bool,
     update_changed: bool,
 }
 
 impl News {
-    fn add(&mut self, event: &CoreEvent) {
+    fn add(&mut self, event: CoreEvent) {
         match event {
             CoreEvent::SettingsChanged { .. } => self.settings_changed = true,
             CoreEvent::ProfilesChanged { .. } => self.profiles_changed = true,
             CoreEvent::EnginesChanged => self.engines_changed = true,
             CoreEvent::SessionsChanged => self.sessions_changed = true,
             CoreEvent::RoutesChanged => self.routes_changed = true,
+            CoreEvent::RouteChecked { card, is_checking } => self.checked.push(Checked {
+                card: *card,
+                is_checking,
+            }),
             CoreEvent::ExtensionsChanged => self.extensions_changed = true,
             CoreEvent::AgentsChanged => self.agents_changed = true,
             CoreEvent::UpdateChanged => self.update_changed = true,
@@ -332,7 +341,7 @@ pub fn watch(cx: &mut App) {
     link.runtime.spawn(collect(link.bus.subscribe(), batches));
     cx.spawn(async move |cx| {
         while let Some(news) = ready.recv().await {
-            cx.update(|cx| tell(&news, cx));
+            cx.update(|cx| tell(news, cx));
         }
     })
     .detach();
@@ -343,13 +352,13 @@ async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::Unbo
     loop {
         let mut news = News::default();
         match events.recv().await {
-            Ok(event) => news.add(&event),
+            Ok(event) => news.add(event),
             Err(RecvError::Lagged(_)) => news.assume_everything_changed(),
             Err(RecvError::Closed) => return,
         }
         loop {
             match events.try_recv() {
-                Ok(event) => news.add(&event),
+                Ok(event) => news.add(event),
                 Err(TryRecvError::Lagged(_)) => news.assume_everything_changed(),
                 // A closed channel is noticed by the next wait.
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
@@ -362,7 +371,7 @@ async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::Unbo
     }
 }
 
-fn tell(news: &News, cx: &mut App) {
+fn tell(news: News, cx: &mut App) {
     if news.settings_changed {
         let settings = Ui::global(cx).settings.clone();
         settings.update(cx, SettingsStore::refresh);
@@ -383,6 +392,9 @@ fn tell(news: &News, cx: &mut App) {
     if news.routes_changed || news.profiles_changed {
         let proxies = Ui::global(cx).proxies.clone();
         proxies.update(cx, ProxiesStore::refresh);
+    } else if !news.checked.is_empty() {
+        let proxies = Ui::global(cx).proxies.clone();
+        proxies.update(cx, |proxies, cx| proxies.learn_checks(news.checked, cx));
     }
     if news.extensions_changed {
         let extensions = Ui::global(cx).extensions.clone();

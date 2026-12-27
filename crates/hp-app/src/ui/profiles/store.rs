@@ -15,7 +15,7 @@ use hp_domain::command::sessions::SessionList;
 use hp_domain::command::{Command, Request};
 use hp_domain::error::CommandError;
 use hp_domain::identity::Preset;
-use hp_domain::profile::{EngineId, Group, LabelColor, ProfileCard, Stage};
+use hp_domain::profile::{EngineId, Group, LabelColor, ProfileCard, RunState, Stage};
 use hp_domain::session::{Cut, Hold, NetworkState, Session, SessionState};
 use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
@@ -76,6 +76,13 @@ impl Cards {
     }
 }
 
+/// Bytes that have gone through the network of an open profile.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Traffic {
+    pub up: u64,
+    pub down: u64,
+}
+
 /// A group or a stage.
 pub struct Label<I> {
     pub id: I,
@@ -95,7 +102,9 @@ pub struct Lists {
     pub presets: Arc<Vec<Preset>>,
     /// Profiles that are not simply closed.
     pub sessions: Arc<HashMap<ProfileId, SessionState>>,
+    /// Without the bytes: those are in the `traffic`.
     pub networks: Arc<HashMap<ProfileId, NetworkState>>,
+    pub traffic: Arc<HashMap<ProfileId, Traffic>>,
     /// Who works with the pages of the profiles agents can reach.
     pub holds: Arc<HashMap<ProfileId, Hold>>,
     /// Open profiles nothing goes out of: their proxy has broken off.
@@ -150,6 +159,11 @@ impl Lists {
     /// How the network of an open profile is doing.
     pub fn network(&self, id: ProfileId) -> Option<&NetworkState> {
         self.networks.get(&id)
+    }
+
+    /// What has gone through it since the profile was opened.
+    pub fn traffic(&self, id: ProfileId) -> Option<Traffic> {
+        self.traffic.get(&id).copied()
     }
 
     /// Browsers that run or are about to.
@@ -210,13 +224,18 @@ pub struct ProfilesStore {
 }
 
 /// The lists have changed, or a profile has opened or closed. Whoever shows more than that of a
-/// profile at work, such as its traffic, observes the store.
+/// profile at work observes the store.
 pub struct Changed;
+
+/// The traffic has gone on. Nobody else hears of that: it changes every second, and only the
+/// window of a profile shows it.
+pub struct Flowed;
 
 /// These profiles did not open: the person has to say something first.
 pub struct Asked(pub Vec<ProfileId>);
 
 impl EventEmitter<Changed> for ProfilesStore {}
+impl EventEmitter<Flowed> for ProfilesStore {}
 impl EventEmitter<Asked> for ProfilesStore {}
 
 impl ProfilesStore {
@@ -386,7 +405,12 @@ impl ProfilesStore {
     }
 
     pub(super) fn take_sessions(&mut self, sessions: Vec<Session>, cx: &mut Context<Self>) {
-        self.take(by_profile(sessions), cx);
+        let (doing, traffic) = by_profile(sessions);
+        self.take(doing, cx);
+        if self.lists.traffic != traffic {
+            self.lists.traffic = traffic;
+            cx.emit(Flowed);
+        }
     }
 
     fn take(&mut self, doing: Doing, cx: &mut Context<Self>) {
@@ -394,8 +418,9 @@ impl ProfilesStore {
         if doing == before {
             return;
         }
-        // The traffic of an open profile changes every second, and no list with it.
-        if doing.sessions != before.sessions {
+        // How far the work with the data of a profile is changes many times a second, and no list
+        // with it.
+        if doing.run_states() != before.run_states() {
             cx.emit(Changed);
         }
         self.hear(&doing.sessions, cx);
@@ -516,18 +541,16 @@ impl ProfilesStore {
         cards.sort_by_key(|card| (!card.pinned, card.name.to_string()));
         let sessions = cards.iter().map(|card| card.id).zip(states);
         self.lists.sessions = Arc::new(sessions.collect());
-        let network = NetworkState {
+        let traffic = Traffic {
             up: 1_900_000,
             down: 48_200_000,
-            ..NetworkState::default()
         };
         let open = self
             .lists
             .sessions
             .iter()
             .filter(|(_, state)| **state == SessionState::Running { since: 0 });
-        let networks = open.map(|(id, _)| (*id, network.clone())).collect();
-        self.lists.networks = Arc::new(networks);
+        self.lists.traffic = Arc::new(open.map(|(id, _)| (*id, traffic)).collect());
         cx.emit(Changed);
         cx.notify();
     }
@@ -621,21 +644,44 @@ struct Doing {
     ways: ByProfile<RouteId>,
 }
 
-fn by_profile(all: Vec<Session>) -> Doing {
+impl Doing {
+    /// All that is searched and sorted by.
+    fn run_states(&self) -> HashMap<ProfileId, RunState> {
+        let sessions = self.sessions.iter();
+        sessions
+            .map(|(id, state)| (*id, state.run_state()))
+            .collect()
+    }
+}
+
+fn by_profile(all: Vec<Session>) -> (Doing, ByProfile<Traffic>) {
     let (mut sessions, mut networks) = (HashMap::new(), HashMap::new());
+    let mut traffic = HashMap::new();
     let mut holds = HashMap::new();
     let (mut cuts, mut ways) = (HashMap::new(), HashMap::new());
     for session in all {
         let id = session.profile_id;
         if matches!(session.state, SessionState::Running { .. }) {
-            networks.extend(session.network.map(|network| (id, network)));
+            if let Some(network) = session.network {
+                let NetworkState { up, down, .. } = network;
+                traffic.insert(id, Traffic { up, down });
+                let (up, down) = (0, 0);
+                networks.insert(
+                    id,
+                    NetworkState {
+                        up,
+                        down,
+                        ..network
+                    },
+                );
+            }
             holds.extend(session.hold.map(|hold| (id, hold)));
             cuts.extend(session.cut.map(|cut| (id, cut)));
             ways.extend(session.route_id.map(|way| (id, way)));
         }
         sessions.insert(id, session.state);
     }
-    Doing {
+    let doing = Doing {
         sessions: Arc::new(sessions),
         networks: Arc::new(networks),
         holds: Arc::new(holds),

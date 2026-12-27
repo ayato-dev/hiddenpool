@@ -27,7 +27,7 @@ use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, t
 
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
-use super::store::{Changed, ProfilesStore};
+use super::store::{Changed, Flowed, ProfilesStore, Traffic};
 use super::{browser, device, entries, explain_text, gate, password, picture};
 use crate::ui::agents::asks;
 use crate::ui::extensions;
@@ -58,6 +58,7 @@ pub struct Details {
     tags: Entity<InputState>,
     note: Entity<TextareaState>,
     written: Written<Field>,
+    traffic: Option<Traffic>,
     fingerprint: Entity<Fingerprint>,
     /// What is seldom looked at is in sight too.
     more: bool,
@@ -120,8 +121,14 @@ impl Details {
             cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.fill(window, cx);
             }),
-            // Its traffic, and who works with it.
+            // What it is doing, and who works with it.
             cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.subscribe(&store, |this, store, _: &Flowed, cx| {
+                let traffic = store.read(cx).lists().traffic(this.id);
+                if std::mem::replace(&mut this.traffic, traffic) != traffic {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
                 this.on_input(Field::Name, event, window, cx);
             }),
@@ -144,6 +151,7 @@ impl Details {
         let mut details = Self {
             id,
             page: Page::Main,
+            traffic: store.read(cx).lists().traffic(id),
             store,
             written,
             name,
@@ -439,11 +447,8 @@ impl Details {
 
     /// What has gone through the proxy since the profile was opened.
     fn traffic(&self, cx: &App) -> Option<FormRow> {
-        let network = self.store.read(cx).lists().network(self.id)?;
-        let (down, up) = (
-            i18n::file_size(network.down, cx),
-            i18n::file_size(network.up, cx),
-        );
+        let Traffic { up, down } = self.traffic?;
+        let (down, up) = (i18n::file_size(down, cx), i18n::file_size(up, cx));
         let text = i18n::locale(cx).fill("proxies.traffic_of", &[("down", &*down), ("up", &*up)]);
         Some(FormRow::told(i18n::text("proxies.traffic", cx), text))
     }

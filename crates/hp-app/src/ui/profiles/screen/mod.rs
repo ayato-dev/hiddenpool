@@ -37,7 +37,7 @@ use crate::ui::card::{OpensCards, card};
 use crate::ui::cookies;
 use crate::ui::extensions;
 use crate::ui::list_page::ChoosesRows;
-use crate::ui::proxies::pick;
+use crate::ui::proxies::{self, pick};
 use crate::ui::selection::Selection;
 use crate::ui::transfer;
 use crate::ui::{Ui, engines, exchange, i18n};
@@ -190,8 +190,13 @@ impl ProfilesScreen {
                 }
             }),
             // The flags of the rows are those of their proxies.
-            cx.observe(&proxies, |this, _, cx| this.choose_rows(cx)),
-            cx.observe(&extensions, |this, _, cx| this.choose_rows(cx)),
+            cx.observe(&proxies, |_, _, cx| cx.notify()),
+            cx.subscribe(&proxies, |this, _, _: &proxies::Changed, cx| {
+                this.search_again(cx);
+            }),
+            cx.subscribe(&extensions, |this, _, _: &extensions::Changed, cx| {
+                this.search_again(cx);
+            }),
             // Profiles may wait for their browser, and a new one tells how far it is.
             cx.observe(&engines, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
@@ -333,12 +338,16 @@ impl ProfilesScreen {
             self.tab = Tab::All;
         }
         let (tab, query) = (self.tab, self.query.clone());
-        let ui = Ui::global(cx);
-        let extensions = ui.extensions.read(cx);
-        let names = Names {
-            proxies: ui.proxies.read(cx).names(),
-            extensions: extensions.names(cx),
-            sets: extensions.sets().to_vec(),
+        let names = if query.is_empty() {
+            Names::default()
+        } else {
+            let ui = Ui::global(cx);
+            let extensions = ui.extensions.read(cx);
+            Names {
+                proxies: ui.proxies.read(cx).names(),
+                extensions: extensions.names(cx),
+                sets: extensions.sets().to_vec(),
+            }
         };
         self.order = view::settings(cx).order;
         let order = self.order;
@@ -357,6 +366,14 @@ impl ProfilesScreen {
                 cx.notify();
             });
         });
+    }
+
+    /// The things of a profile that live on other pages are not what they were. Only the search
+    /// knows them by their names.
+    fn search_again(&mut self, cx: &mut Context<Self>) {
+        if !self.query.is_empty() {
+            self.choose_rows(cx);
+        }
     }
 
     fn apply_search(&mut self, cx: &mut Context<Self>) {

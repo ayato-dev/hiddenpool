@@ -203,12 +203,13 @@ impl Details {
         let (port, login) = (plain(window, cx), plain(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let bridges = cx.new(|cx| TextArea::state(3, 10, window, cx));
-        let mut subscriptions =
-            vec![
-                cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
-                    this.fill(window, cx);
-                }),
-            ];
+        let mut subscriptions = vec![
+            cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
+                this.fill(window, cx);
+            }),
+            // The last check of it.
+            cx.observe(&store, |_, _, cx| cx.notify()),
+        ];
         let lines = [
             (Field::Name, &name),
             (Field::Address, &address),

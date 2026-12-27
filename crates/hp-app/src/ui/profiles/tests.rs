@@ -491,9 +491,10 @@ fn a_field_nobody_wrote_in_follows_the_core(cx: &mut TestAppContext) {
     assert_eq!(page.names(), ["Mine"]);
 }
 
-/// The traffic of an open profile changes every second, and nothing is searched or read for that.
+/// The traffic of an open profile changes every second, and how far its data are encrypted ten times
+/// as often. Nothing is searched or read for either, and for the traffic nothing is drawn.
 #[gpui_kit::test]
-fn traffic_changes_no_list(cx: &mut TestAppContext) {
+fn what_goes_on_in_a_profile_changes_no_list(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     let id = page.create("Shop", 1)[0].id;
     let heard = Rc::new(Cell::new((0, 0)));
@@ -516,8 +517,18 @@ fn traffic_changes_no_list(cx: &mut TestAppContext) {
         }),
         ..session(id, SessionState::Running { since: 0 })
     };
-    for (down, expected) in [(0, (1, 1)), (1000, (1, 2)), (1000, (1, 2))] {
+    for down in [0, 1000, 2000] {
         page.hear(vec![with_traffic(down)]);
+        assert_eq!(heard.get(), (1, 1));
+    }
+    let traffic = page.lists().traffic(id).map(|traffic| traffic.down);
+    assert_eq!(traffic, Some(2000));
+
+    page.hear(Vec::new());
+    heard.set((0, 0));
+    for (done, expected) in [(1, (1, 1)), (2, (1, 2))] {
+        let state = SessionState::Sealing { done, whole: 9 };
+        page.hear(vec![session(id, state)]);
         assert_eq!(heard.get(), expected);
     }
 }

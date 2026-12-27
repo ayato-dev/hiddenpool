@@ -123,7 +123,7 @@ impl ChecksService {
                 if let Err(problem) = checked {
                     tracing::warn!(route = %id, ?problem, "a route was not checked");
                 }
-                this.tell();
+                this.tell_of(id).await;
             });
         }
         self.tell();
@@ -174,7 +174,7 @@ impl ChecksService {
         } else {
             checked.await?
         };
-        self.tell();
+        self.tell_of(id).await;
         Ok(report)
     }
 
@@ -247,7 +247,7 @@ impl ChecksService {
         self.find_place(&mut report, None).await;
         if self.inner.network.is_current(route_id, entrance.way_id) {
             self.remember(route_id, &report).await;
-            self.tell();
+            self.tell_of(route_id).await;
         }
         *last = Some(report.clone());
         Ok(report)
@@ -387,6 +387,19 @@ impl ChecksService {
 
     fn tell(&self) {
         let _ = self.inner.events.send(CoreEvent::RoutesChanged);
+    }
+
+    /// Tells what a check has found.
+    async fn tell_of(&self, id: RouteId) {
+        // One that is gone by now is gone from the list as well.
+        let Ok(card) = self.inner.store.routes().get(id).await else {
+            return self.tell();
+        };
+        let is_checking = lock(&self.inner.running).contains(&id);
+        let _ = self.inner.events.send(CoreEvent::RouteChecked {
+            card: Box::new(card),
+            is_checking,
+        });
     }
 }
 

@@ -1,6 +1,9 @@
 //! The page with the proxies on a platform without a screen, with a real core behind it.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Modifiers, Pixels, TestAppContext, Window};
 use hp_domain::command::profiles::ProfileUpdate;
@@ -18,6 +21,7 @@ use serde_json::json;
 use super::add::Added;
 use super::pick;
 use super::screen::{ProxiesScreen, Work};
+use super::{Changed, Checked};
 use crate::ui::Ui;
 use crate::ui::profiles::{gate, opening};
 use crate::ui::section::Section;
@@ -302,6 +306,39 @@ fn every_word_of_the_search_narrows_the_list(cx: &mut TestAppContext) {
     assert_eq!(page.proxy_names(), ["Paris", "Rome"]);
     page.write(" rom");
     assert_eq!(page.proxy_names(), ["Rome"]);
+}
+
+/// Thousands of them may be checked at once, and nobody reads or sorts all of them for each.
+#[gpui_kit::test]
+fn a_check_changes_only_its_own_proxy(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import(THREE);
+    page.press("secondary-f");
+    page.write("berlin");
+    assert_eq!(page.proxy_names(), [""; 0]);
+    let lists = Rc::new(Cell::new(0));
+    let count = Rc::clone(&lists);
+    let _subscription = page.window.update(|_, cx| {
+        let proxies = Ui::global(cx).proxies.clone();
+        cx.subscribe(&proxies, move |_, _: &Changed, _| {
+            count.set(count.get() + 1)
+        })
+    });
+    let mut card = page.proxies().remove(0);
+    let report = json!({ "checked_at": 0, "exit": "known", "ip": "198.51.100.20",
+        "datagrams": "yes", "place": { "country": "DE", "city": "Berlin" } });
+    card.last_check = serde_json::from_value(report).unwrap();
+    let is_checking = false;
+    page.in_window(move |_, cx| {
+        let proxies = Ui::global(cx).proxies.clone();
+        proxies.update(cx, |proxies, cx| {
+            proxies.learn_checks(vec![Checked { card, is_checking }], cx);
+        });
+    });
+    assert_eq!(
+        (page.proxy_names(), lists.get()),
+        (vec!["Oslo".to_owned()], 0)
+    );
 }
 
 #[gpui_kit::test]

@@ -79,6 +79,11 @@ impl Reads {
         &self.reading
     }
 
+    /// Whether a read is under way, which may know nothing of what is happening now.
+    pub fn is_under_way(&self) -> bool {
+        self.turns.is_busy()
+    }
+
     /// Whether to read now.
     fn begin(&mut self) -> bool {
         let is_turn = self.turns.begin();

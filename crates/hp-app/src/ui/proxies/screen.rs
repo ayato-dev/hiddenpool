@@ -1,6 +1,7 @@
 //! The page with the proxies: the search, the list, the bar of the chosen ones and the window
 //! about one of them.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -32,9 +33,10 @@ use hp_ui::{Flag, Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 
 use super::add::{Add, Added};
 use super::details::Details;
-use super::store::{Changed, ProxiesStore};
+use super::store::{Changed, ProxiesStore, Seen};
 use super::subscriptions::Subscriptions;
 use super::{entries, words};
+use crate::locale::Locale;
 use crate::ui::actions::{
     CheckProxies, ChooseAll, DeleteProxies, NewProxy, PROXIES, PROXY_LIST, RenameProxy,
 };
@@ -83,6 +85,10 @@ pub struct ProxiesScreen {
     search: Entity<InputState>,
     rows: Vec<RouteId>,
     widths: Widths,
+    /// What the search looks through. Made for a proxy when it is first looked for.
+    known: HashMap<RouteId, String>,
+    /// The language of these words.
+    locale: Locale,
     selection: Selection<RouteId>,
     list: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -137,11 +143,19 @@ impl ProxiesScreen {
         let subscriptions = vec![
             cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.close_after_one_that_is_gone(cx);
-                this.choose_rows(window, cx);
+                this.begin_anew(window, cx);
             }),
-            cx.subscribe_in(&search, window, |this, _, event, window, cx| {
+            cx.subscribe(&store, |this, _, seen: &Seen, cx| {
+                this.known.retain(|id, _| !seen.0.contains(id));
+                // A proxy may be found by the place it has been seen at.
+                if !this.search.read(cx).value().is_empty() {
+                    this.choose_rows(cx);
+                }
+            }),
+            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.subscribe(&search, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.choose_rows(window, cx);
+                    this.choose_rows(cx);
                 }
             }),
             cx.subscribe_in(&add, window, |this, _, event: &Added, window, cx| {
@@ -169,12 +183,16 @@ impl ProxiesScreen {
                 toast::show(ToastKind::Info, text, None, window, cx);
             }),
             cx.observe_in(&settings, window, |this, _, window, cx| {
-                // The language may have changed, and the field keeps its own copy of the text.
+                let locale = i18n::locale(cx);
+                if std::mem::replace(&mut this.locale, locale) == locale {
+                    return;
+                }
+                // The field keeps its own copy of the text.
                 let placeholder = i18n::text("proxies.search", cx);
                 this.search.update(cx, |search, cx| {
                     search.set_placeholder(placeholder, window, cx);
                 });
-                this.choose_rows(window, cx);
+                this.begin_anew(window, cx);
             }),
         ];
         let mut screen = Self {
@@ -182,6 +200,8 @@ impl ProxiesScreen {
             search,
             rows: Vec::new(),
             widths: Widths::default(),
+            known: HashMap::new(),
+            locale: i18n::locale(cx),
             selection: Selection::default(),
             list: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -190,7 +210,7 @@ impl ProxiesScreen {
             add,
             _subscriptions: subscriptions,
         };
-        screen.choose_rows(window, cx);
+        screen.begin_anew(window, cx);
         screen
     }
 
@@ -214,24 +234,14 @@ impl ProxiesScreen {
     fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
-        self.choose_rows(window, cx);
+        self.choose_rows(cx);
         window.focus(&self.list, cx);
     }
 
-    /// Every word of the search has to be somewhere in what is known of a proxy.
-    fn choose_rows(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let query = search_key(&self.search.read(cx).value());
-        let asked: Vec<&str> = query.split_whitespace().collect();
-        let fits = |card: &RouteCard| {
-            if asked.is_empty() {
-                return true;
-            }
-            let known = search_key(&words::searched(card, cx));
-            asked.iter().all(|word| known.contains(word))
-        };
-        let cards = self.store.read(cx).cards().iter();
-        let cards: Vec<&RouteCard> = cards.filter(|card| fits(card)).collect();
-        self.rows = cards.iter().map(|card| card.id).collect();
+    /// The proxies or the language are not what they were.
+    fn begin_anew(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.known.clear();
+        let cards = self.store.read(cx).cards();
         let width = |told: fn(&RouteCard, &App) -> SharedString| {
             let told = cards.iter().map(|card| told(card, cx));
             widest(TextRole::Body, told, window)
@@ -240,6 +250,26 @@ impl ProxiesScreen {
             kind: width(words::kind),
             used: width(words::used),
         };
+        self.choose_rows(cx);
+    }
+
+    /// Every word of the search has to be somewhere in what is known of a proxy.
+    fn choose_rows(&mut self, cx: &mut Context<Self>) {
+        let query = search_key(&self.search.read(cx).value());
+        let asked: Vec<&str> = query.split_whitespace().collect();
+        let mut fits = |card: &RouteCard| {
+            if asked.is_empty() {
+                return true;
+            }
+            let known = self.known.entry(card.id);
+            let known = known.or_insert_with(|| search_key(&words::searched(card, cx)));
+            asked.iter().all(|word| known.contains(word))
+        };
+        let cards = self.store.read(cx).cards().iter();
+        self.rows = cards
+            .filter(|card| fits(card))
+            .map(|card| card.id)
+            .collect();
         self.selection.keep_only(&self.rows);
         if let Some(awaited) = self.awaited
             && let Some(ix) = self.rows.iter().position(|id| *id == awaited)

@@ -207,25 +207,16 @@ def pool(theme):
     return document(width, height, "".join(out), "HiddenPool", style)
 
 
-def letters(name):
-    """A device as device.rs draws it: its rows of letters and the colour of its body."""
-    source = (ASSETS.parent / "src/device.rs").read_text()
-    picture, body = re.search(rf"Self::{name} => \(&(\w+), 0x(\w+)\)", source).groups()
-    rows = re.search(rf"const {picture}: Drawing = \[(.*?)\];", source, re.S).group(1)
-    return re.findall(r'"([^"]+)"', rows), body.replace("_", "")
-
-
-def device(name, size, x, y):
-    rows, body = letters(name)
-    colors = {"#": body, "+": blend("000000", body, 0.18), "o": blend("FFFFFF", body, 0.8)}
-    return "".join(
-        f'<path fill="#{color}" d="{cells(places, size, x, y)}"/>'
-        for letter, color in colors.items()
-        if (places := {(c, r) for r, row in enumerate(rows) for c, at in enumerate(row) if at == letter})
+def line(icon, size, x, y, color):
+    """An icon of Lucide (ISC license), as the program draws it."""
+    icon = re.sub(r"\s+", " ", icon)
+    return (
+        f'<svg x="{x}" y="{y}" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="#{color}" '
+        f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{icon}</svg>'
     )
 
 
-def button(theme, picture, title, hint):
+def button(theme, icon, title, hint):
     """The main action of the program: black, and white in the dark theme."""
     dark = theme == "dark"
     ground, text, second = ("F5F5F5", "121212", "5B5B5B") if dark else ("121212", "FFFFFF", "B4B4B4")
@@ -233,7 +224,7 @@ def button(theme, picture, title, hint):
     wide = max(SEMI.width(title, 18), MEDIUM.width(hint, 13))
     width = math.ceil((start + wide + 26) / 4) * 4
     out = [f'<path fill="#{ground}" d="{stairs(width, height)}"/>']
-    out.append(device(picture, 4, 22, 14))
+    out.append(line(icon, 32, 24, 16, text))
     out.append(f'<path fill="#{text}" d="{SEMI.path(title, 18, start, 29)}"/>')
     out.append(f'<path fill="#{second}" d="{MEDIUM.path(hint, 13, start, 48)}"/>')
     return document(width, height, "".join(out), f"{title}. {hint}")
@@ -261,7 +252,7 @@ def version():
     return re.search(r'^version = "(.+?)"', manifest, re.M).group(1)
 
 
-TILES = {  # Colours of the sections, icons of Lucide (ISC license).
+TILES = {  # Colours of the sections and their icons.
     "fingerprint": ("BDA8FF", """<path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/>
         <path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/>
         <path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/>
@@ -286,21 +277,21 @@ TILES = {  # Colours of the sections, icons of Lucide (ISC license).
 
 def tile(name):
     color, icon = TILES[name]
-    icon = re.sub(r"\s+", " ", icon)
+    drawing = line(icon, 20, 10, 10, "131313")
     shape = stairs(40, 40)
-    drawing = (
-        '<svg x="10" y="10" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#131313" '
-        f'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{icon}</svg>'
-    )
     return document(40, 40, f'<path fill="#{color}" d="{shape}"/>{drawing}', name)
 
 
 BUTTONS = {
-    "windows": ("Windows", {
+    "windows": ("""<path d="M12 3v18"/>
+        <path d="M3 12h18"/>
+        <rect x="3" y="3" width="18" height="18" rx="2"/>""", {
         "en": ("Download for Windows", "Windows 10 22H2 or newer, 64-bit"),
         "ru": ("Скачать для Windows", "Windows 10 22H2 и новее, 64 бита"),
     }),
-    "macos": ("Mac", {
+    "macos": ("""<path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068
+        2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/>
+        <path d="M20.054 15.987H3.946"/>""", {
         "en": ("Download for macOS", "macOS 13 or newer, M1 or newer"),
         "ru": ("Скачать для macOS", "macOS 13 и новее, M1 и новее"),
     }),
@@ -326,9 +317,9 @@ def main():
         (HERE / f"tile-{name}.svg").write_text(tile(name))
     for theme in THEMES:
         (HERE / f"pool-{theme}.svg").write_text(pool(theme))
-        for name, (picture, languages) in BUTTONS.items():
+        for name, (icon, languages) in BUTTONS.items():
             for language, (title, hint) in languages.items():
-                drawn = button(theme, picture, title, hint)
+                drawn = button(theme, icon, title, hint)
                 (HERE / f"{name}-{language}-{theme}.svg").write_text(drawn)
 
 

@@ -3,12 +3,23 @@
 This file follows [Keep a Changelog](https://keepachangelog.com), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## 0.2.1 - 2026-12-27
+## Unreleased
 
 ### Added
 
 - When exporting profiles, you choose what goes into the file: cookies and sign-ins, proxies, extensions, notes with tags and groups.
 - When importing profiles, you choose what to take from the file, which proxies to use instead of those in it, and the group to put the profiles into.
+
+### Changed
+
+- A release goes out only after Microsoft Defender has found nothing in it, and GitHub confirms where its files come from.
+- The disk image for the Mac is alive: a beast hops from HiddenPool to Applications. The image has its own icon on the desktop.
+
+### Fixed
+
+- A profile whose browser version is no longer offered could never be opened. It moves to the current version now.
+
+## 0.2.1 - 2026-12-26
 
 ### Changed
 
@@ -18,8 +29,6 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - A long list opens down from its field and scrolls.
 - An agent needs the permission for proxies to give a profile another proxy.
 - Up to 16 proxies are checked at once instead of 8.
-- A release goes out only after Microsoft Defender has found nothing in it, and GitHub confirms where its files come from.
-- The disk image for the Mac is alive: a beast hops from HiddenPool to Applications. The image has its own icon on the desktop.
 
 ### Fixed
 
@@ -39,7 +48,6 @@ Windows and lists:
 
 Profiles and data:
 
-- A profile whose browser version is no longer offered could never be opened. It moves to the current version now.
 - Cases in which the data of a password-protected profile could be lost or stay unencrypted.
 - One damaged password entry kept all other password-protected profiles locked.
 - "Undo" after deleting a group, stage or proxy brought back only the tags.

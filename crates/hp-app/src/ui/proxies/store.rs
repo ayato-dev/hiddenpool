@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::{Context, EventEmitter, Task};
 use hp_domain::command::routes::{RouteList, RouteListOutput, RouteUpdate};
-use hp_domain::command::subscriptions::SubscriptionList;
+use hp_domain::command::subscriptions::{SubscriptionList, SubscriptionListOutput};
 use hp_domain::engine::{EngineState, EngineVersion};
 use hp_domain::error::CommandError;
 use hp_domain::geo::GeoBaseState;
@@ -18,7 +18,7 @@ use hp_domain::text::natural_key;
 use hp_domain::{RouteId, SubscriptionId};
 
 use crate::ui::core_link::CoreLink;
-use crate::ui::exchange::{Edits, Reading, Reads};
+use crate::ui::exchange::{self, Edits, Reading, Reads};
 use crate::ui::sounds::{self, Sound};
 
 /// Proxies by name as people count, each found by its id in every row and every frame.
@@ -79,7 +79,7 @@ impl ProxiesStore {
             subscriptions: Vec::new(),
             refreshing: HashSet::new(),
             passwords_readable: true,
-            reads: Reads::default(),
+            reads: Reads::of("proxies"),
             edits: Edits::default(),
         };
         store.refresh(cx);
@@ -179,21 +179,12 @@ impl ProxiesStore {
 
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.reads.begin() {
-            return;
-        }
-        let answer = self.core.call(RouteList {});
-        let subscriptions = self.core.call(SubscriptionList {});
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let subscriptions = subscriptions.await;
-            if let Err(error) = &subscriptions {
-                tracing::error!(%error, "cannot read the subscriptions");
-            }
-            let answer = answer.map(|routes| (routes, subscriptions.ok()));
-            // The store lives as long as the program; there is nobody to tell after its end.
-            let _ = this.update(cx, |this, cx| {
-                if let Some((routes, subscriptions)) = this.reads.take(answer, "proxies") {
+        exchange::read(
+            self,
+            |this| &mut this.reads,
+            |this, _| read(this.core.clone()),
+            |this, answer, cx| {
+                if let Some((routes, subscriptions)) = answer {
                     this.hear(&routes, cx);
                     this.take(routes);
                     if let Some(all) = subscriptions {
@@ -203,12 +194,10 @@ impl ProxiesStore {
                 }
                 cx.emit(Changed);
                 cx.notify();
-                if this.reads.end() {
-                    this.refresh(cx);
-                }
-            });
-        })
-        .detach();
+            },
+            Self::refresh,
+            cx,
+        );
     }
 
     fn take(&mut self, answer: RouteListOutput) {
@@ -305,6 +294,19 @@ impl ProxiesStore {
         cx.emit(Changed);
         cx.notify();
     }
+}
+
+/// The proxies, and the subscriptions if they can be read too.
+async fn read(
+    core: CoreLink,
+) -> Result<(RouteListOutput, Option<SubscriptionListOutput>), CommandError> {
+    // Both run at once; only the waiting is one after another.
+    let (routes, subscriptions) = (core.call(RouteList {}), core.call(SubscriptionList {}));
+    let routes = routes.await?;
+    let subscriptions = subscriptions
+        .await
+        .inspect_err(|error| tracing::error!(%error, "cannot read the subscriptions"));
+    Ok((routes, subscriptions.ok()))
 }
 
 /// VPN servers of every kind with a subscription, for pictures.

@@ -19,7 +19,7 @@ use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
 use super::undo::{self, Undo};
 use crate::ui::core_link::CoreLink;
-use crate::ui::exchange::{Reading, Reads};
+use crate::ui::exchange::{self, Reading, Reads};
 use crate::ui::sounds::{self, Sound};
 
 /// Profiles, with what is asked of them for every row and every frame.
@@ -222,8 +222,8 @@ impl ProfilesStore {
         let mut store = Self {
             core,
             lists: Lists::default(),
-            reads: Reads::default(),
-            session_reads: Reads::default(),
+            reads: Reads::of("profiles"),
+            session_reads: Reads::of("sessions"),
             last_change: None,
         };
         store.refresh(cx);
@@ -292,45 +292,36 @@ impl ProfilesStore {
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.refresh_sessions(cx);
-        if !self.reads.begin() {
-            return;
-        }
-        let core = self.core.clone();
-        cx.spawn(async move |this, cx| {
-            let answer = read(&core).await;
-            // The store lives as long as the program; there is nobody to tell after its end.
-            let _ = this.update(cx, |this, cx| {
-                if let Some(lists) = this.reads.take(answer, "profiles") {
+        exchange::read(
+            self,
+            |this| &mut this.reads,
+            |this, _| read(this.core.clone()),
+            |this, lists, cx| {
+                if let Some(lists) = lists {
                     this.lists = lists.with(this.lists.doing());
                 }
                 cx.emit(Changed);
                 cx.notify();
-                if this.reads.end() {
-                    this.refresh(cx);
-                }
-            });
-        })
-        .detach();
+            },
+            Self::refresh,
+            cx,
+        );
     }
 
     /// Reads only what the profiles are doing: that changes much more often than the rest.
     pub fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
-        if !self.session_reads.begin() {
-            return;
-        }
-        let answer = self.core.call(SessionList {});
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(sessions) = this.session_reads.take(answer, "sessions") {
+        exchange::read(
+            self,
+            |this| &mut this.session_reads,
+            |this, _| this.core.call(SessionList {}),
+            |this, sessions, cx| {
+                if let Some(sessions) = sessions {
                     this.take_sessions(sessions, cx);
                 }
-                if this.session_reads.end() {
-                    this.refresh_sessions(cx);
-                }
-            });
-        })
-        .detach();
+            },
+            Self::refresh_sessions,
+            cx,
+        );
     }
 
     /// Takes in how these profiles are, as the core has just answered. A profile that waits for a
@@ -605,7 +596,7 @@ fn by_profile(all: Vec<Session>) -> Doing {
     }
 }
 
-async fn read(core: &CoreLink) -> Result<Lists, CommandError> {
+async fn read(core: CoreLink) -> Result<Lists, CommandError> {
     let list = |in_trash| {
         core.call(ProfileList {
             query: None,

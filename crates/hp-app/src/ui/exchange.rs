@@ -56,8 +56,9 @@ impl Reading {
 }
 
 /// The reads of a list, one after another.
-#[derive(Default)]
 pub struct Reads {
+    /// What the log calls the list.
+    what: &'static str,
     reading: Reading,
     turns: Turns,
     /// Something was learned after the present read had begun.
@@ -65,12 +66,21 @@ pub struct Reads {
 }
 
 impl Reads {
+    pub fn of(what: &'static str) -> Self {
+        Self {
+            what,
+            reading: Reading::First,
+            turns: Turns::default(),
+            has_learned: false,
+        }
+    }
+
     pub fn reading(&self) -> &Reading {
         &self.reading
     }
 
     /// Whether to read now.
-    pub fn begin(&mut self) -> bool {
+    fn begin(&mut self) -> bool {
         let is_turn = self.turns.begin();
         if is_turn {
             self.has_learned = false;
@@ -87,8 +97,8 @@ impl Reads {
         self.has_learned = true;
     }
 
-    /// The list to show from now on, if this answer has one. `what` names it in the log.
-    pub fn take<T>(&mut self, answer: Result<T, CommandError>, what: &str) -> Option<T> {
+    /// The list to show from now on, if this answer has one.
+    fn take<T>(&mut self, answer: Result<T, CommandError>) -> Option<T> {
         match answer {
             Ok(_) if self.has_learned => None,
             Ok(list) => {
@@ -96,7 +106,7 @@ impl Reads {
                 Some(list)
             }
             Err(error) => {
-                tracing::error!(%error, what, "cannot read a list");
+                tracing::error!(%error, what = self.what, "cannot read a list");
                 self.reading = Reading::Failed {
                     why: error,
                     is_tried_again: false,
@@ -107,10 +117,43 @@ impl Reads {
     }
 
     /// Call after a read. Whether to read once more.
-    pub fn end(&mut self) -> bool {
+    fn end(&mut self) -> bool {
         let is_wanted = self.turns.end();
         std::mem::take(&mut self.has_learned) || is_wanted
     }
+}
+
+/// Reads a list of `this`, or once more after the read that is under way. `ask` sends the request.
+/// `take` comes after every answer, with nothing when the old list stays, and `again` is how the
+/// next read begins.
+pub fn read<S, T, A>(
+    this: &mut S,
+    reads: fn(&mut S) -> &mut Reads,
+    ask: impl FnOnce(&S, &App) -> A,
+    take: impl FnOnce(&mut S, Option<T>, &mut Context<S>) + 'static,
+    again: fn(&mut S, &mut Context<S>),
+    cx: &mut Context<S>,
+) where
+    S: 'static,
+    T: 'static,
+    A: Future<Output = Result<T, CommandError>> + 'static,
+{
+    if !reads(this).begin() {
+        return;
+    }
+    let answer = ask(this, cx);
+    cx.spawn(async move |this, cx| {
+        let answer = answer.await;
+        // Whoever has asked may be gone by now.
+        let _ = this.update(cx, |this, cx| {
+            let list = reads(this).take(answer);
+            take(this, list, cx);
+            if reads(this).end() {
+                again(this, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Changes of the things in a store that are sent as a whole. Each is made to what the one before
@@ -172,27 +215,27 @@ mod tests {
 
     #[test]
     fn a_read_older_than_what_was_learned_does_not_count() {
-        let mut reads = Reads::default();
+        let mut reads = Reads::of("a list");
         assert!(reads.begin());
         reads.learn();
-        assert_eq!(reads.take(Ok(1), ""), None);
+        assert_eq!(reads.take(Ok(1)), None);
         assert!(reads.end(), "it is read once more");
         assert!(reads.begin());
-        assert_eq!(reads.take(Ok(2), ""), Some(2));
+        assert_eq!(reads.take(Ok(2)), Some(2));
         assert!(!reads.end());
         // What was learned between two reads is in the next one.
         reads.learn();
         assert!(reads.begin());
-        assert_eq!(reads.take(Ok(3), ""), Some(3));
+        assert_eq!(reads.take(Ok(3)), Some(3));
     }
 
     #[test]
     fn a_failed_read_is_told_until_the_next_answer() {
-        let mut reads = Reads::default();
+        let mut reads = Reads::of("a list");
         assert!(matches!(reads.reading(), Reading::First));
         assert!(reads.begin());
         let failed = CommandError::new(ErrorCode::Timeout, []);
-        assert_eq!(reads.take::<()>(Err(failed), ""), None);
+        assert_eq!(reads.take::<()>(Err(failed)), None);
         let is_tried_again = |reads: &Reads| match reads.reading() {
             Reading::Failed { is_tried_again, .. } => Some(*is_tried_again),
             _ => None,
@@ -200,7 +243,7 @@ mod tests {
         assert_eq!(is_tried_again(&reads), Some(false));
         assert!(!reads.end() && reads.begin());
         assert_eq!(is_tried_again(&reads), Some(true));
-        reads.take(Ok(()), "");
+        reads.take(Ok(()));
         assert!(matches!(reads.reading(), Reading::Done));
     }
 }

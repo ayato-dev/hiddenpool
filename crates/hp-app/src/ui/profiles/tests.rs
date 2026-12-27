@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use gpui_kit::component::{Root, WindowExt as _};
-use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{App, Modifiers, TestAppContext, VisualTestContext, Window, point, px, size};
 use hp_domain::command::engines::{EngineCancel, EngineList};
 use hp_domain::command::fingerprints::{
     Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate, PresetCreate,
@@ -1349,6 +1349,31 @@ fn a_press_on_the_proxy_of_a_row_changes_it(cx: &mut TestAppContext) {
         "a closed profile has nothing to ask about"
     );
     assert_ne!(page.lists().profiles[0].route_id, RouteId::DIRECT);
+}
+
+/// It was opened without a proxy, and the one it has got since is for its next start.
+#[gpui_kit::test]
+fn an_open_profile_goes_the_way_it_was_opened_with(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let give = move |routes, window: &mut Window, cx: &mut App| {
+        gate::give(vec![id], |_, _| {})(routes, window, cx);
+    };
+    page.window
+        .update(move |window, cx| pick::open(None, give, window, cx));
+    page.settle();
+    page.write("socks5://198.51.100.1:1080");
+    page.press("enter");
+    let own = page.lists().profiles[0].route_id;
+    page.hear(vec![Session {
+        route_id: Some(RouteId::DIRECT),
+        ..session(id, SessionState::Running { since: 0 })
+    }]);
+    assert_eq!(page.lists().way_of(id), Some(RouteId::DIRECT));
+    page.window
+        .update(move |window, cx| give(vec![own], window, cx));
+    page.settle();
+    assert!(page.has_dialog(), "it does not go through its proxy yet");
 }
 
 /// Whoever works in a browser does not look at the list.

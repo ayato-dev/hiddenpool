@@ -42,8 +42,14 @@ pub struct Refusal {
     pub message: String,
 }
 
-/// Whether the command does something on a page or tells what is there. Whoever has written the
-/// page has a word in the answer.
+/// Whether sites have a word in the answer of the command: whoever has written a page, and
+/// whoever has set a cookie.
+fn is_told_by_sites(name: CommandName) -> bool {
+    let cookies = [CommandName::CookieList, CommandName::CookieExport];
+    is_about_a_page(name) || cookies.contains(&name)
+}
+
+/// Whether the command does something on a page or tells what is there.
 fn is_about_a_page(name: CommandName) -> bool {
     let pages = [Area::ReadPages, Area::UsePages, Area::Scripts];
     name.area().is_some_and(|area| pages.contains(&area))

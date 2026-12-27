@@ -1,5 +1,5 @@
-//! The command pipeline (01 §4.3): request cache, visibility, confirmation, the per-caller limit,
-//! execution and the event channel.
+//! The command pipeline (01 §4.3): visibility, confirmation, the per-caller limit, execution and
+//! the event channel.
 
 mod deps;
 mod execute;
@@ -9,7 +9,7 @@ mod start;
 mod testing;
 mod upkeep;
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use hp_domain::command::registry::CommandName;
@@ -31,7 +31,6 @@ use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
 use crate::places::Places;
 use crate::profiles::ProfilesService;
-use crate::request_cache::{CacheKey, RequestCache};
 use crate::routes::RoutesService;
 use crate::sessions::SessionsService;
 use crate::settings::SettingsService;
@@ -70,7 +69,6 @@ struct Inner {
     /// The running `app_quit`, so a second call joins it instead of starting another.
     quit_op: AsyncMutex<Option<OperationId>>,
     events: broadcast::Sender<CoreEvent>,
-    cache: Mutex<RequestCache>,
     cli_slots: Arc<Semaphore>,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
@@ -169,30 +167,7 @@ impl Core {
         WeakCore(Arc::downgrade(&self.inner))
     }
 
-    fn cached(&self, key: &CacheKey) -> Option<Reply> {
-        let mut cache = self
-            .inner
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        cache.get(key)
-    }
-
-    fn remember(&self, key: CacheKey, reply: &Reply) {
-        let mut cache = self
-            .inner
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        cache.insert(key, reply.clone());
-    }
-
     async fn run(&self, env: Envelope) -> Result<Reply, CommandError> {
-        let key = CacheKey::new(&env.caller, env.request_id);
-        if let Some(reply) = self.cached(&key) {
-            tracing::debug!(request_id = %env.request_id, "repeated request answered from the cache");
-            return Ok(reply);
-        }
         let (name, meta) = (env.command.name(), env.command.meta());
         gate(meta, name, &env.caller, env.confirmed)?;
         let _slot = match env.caller {
@@ -209,12 +184,7 @@ impl Core {
             request_id = %env.request_id,
             "dispatching command"
         );
-        let reply = self.execute(&env.caller, env.command).await?;
-        // Whoever only reads may read again. Such answers are large, and some of them are secret.
-        if !meta.read_only {
-            self.remember(key, &reply);
-        }
-        Ok(reply)
+        self.execute(&env.caller, env.command).await
     }
 
     fn publish_profiles(&self) {
@@ -235,7 +205,7 @@ impl Core {
     }
 
     /// The site of the page a command is for.
-    pub(crate) fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
+    pub(crate) async fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
         let name = command.name().as_str();
         if !["page_", "dialog_"]
             .iter()
@@ -247,7 +217,17 @@ impl Core {
         let id = params["profile_id"].as_str()?.parse().ok()?;
         let tab = params["tab_id"].as_str().and_then(|tab| tab.parse().ok());
         let task = self.inner.sessions.pages(id, caller).ok()?;
-        task.pages.site(&task.worker, tab)
+        task.pages.site(&task.worker, tab).await
+    }
+
+    /// Whether the command opens a profile that goes straight to sites.
+    pub(crate) async fn goes_direct(&self, command: &Command) -> bool {
+        match command {
+            Command::ProfileLaunch(request) => {
+                self.inner.sessions.goes_direct(&request.profile_ids).await
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn is_with_person(&self, ids: &[hp_domain::ProfileId]) -> bool {

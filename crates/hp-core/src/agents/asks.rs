@@ -25,10 +25,13 @@ enum Answer {
     No,
 }
 
+/// `SHA-256` of all the parameters of a call. A yes to one password is no yes to another, though
+/// the question shows neither.
+pub type Mark = [u8; 32];
+
 struct Pending {
     ask: Ask,
-    /// The same agent asks the same: the command with all its parameters.
-    wish: String,
+    mark: Mark,
     answer: watch::Sender<Answer>,
     until: Instant,
 }
@@ -68,11 +71,12 @@ impl Asks {
 
     /// Asks the person, or goes on waiting for the answer to the same question. `changed` hears
     /// when there is something new to see.
-    pub async fn ask(&self, ask: Ask, wish: String, changed: &impl Fn()) -> Told {
+    pub async fn ask(&self, ask: Ask, mark: Mark, changed: &impl Fn()) -> Told {
         let pending = {
             let mut all = self.all();
             let same = |pending: &&Arc<Pending>| {
-                pending.ask.agent_id == ask.agent_id && pending.wish == wish
+                let known = &pending.ask;
+                (known.agent_id, &known.command, pending.mark) == (ask.agent_id, &ask.command, mark)
             };
             if let Some(known) = all.iter().find(same) {
                 Arc::clone(known)
@@ -83,7 +87,7 @@ impl Asks {
                 }
                 let new = Arc::new(Pending {
                     ask,
-                    wish,
+                    mark,
                     answer: watch::Sender::new(Answer::None),
                     until: Instant::now() + LIVES,
                 });
@@ -132,7 +136,7 @@ impl Asks {
         // The agent may come back for it a little later.
         all[place] = Arc::new(Pending {
             ask: known.ask.clone(),
-            wish: known.wish.clone(),
+            mark: known.mark,
             answer: known.answer.clone(),
             until: Instant::now() + KEPT,
         });
@@ -179,7 +183,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_same_call_finds_the_answer_later_and_only_once() {
         let (asks, agent) = (Asks::default(), AgentId::new());
-        let again = || asks.ask(ask(agent), "a".to_owned(), &|| {});
+        let again = || asks.ask(ask(agent), [1; 32], &|| {});
         assert_eq!(again().await, Told::NotYet);
         assert_eq!(again().await, Told::NotYet);
         let open = asks.open();
@@ -196,7 +200,7 @@ mod tests {
     async fn one_word_is_for_one_of_two_calls() {
         for (word, wanted) in [(true, [Told::Yes, Told::NotYet]), (false, [Told::No; 2])] {
             let (asks, agent) = (Asks::default(), AgentId::new());
-            let call = || asks.ask(ask(agent), "a".to_owned(), &|| {});
+            let call = || asks.ask(ask(agent), [1; 32], &|| {});
             let answers = async {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 asks.answer(asks.open()[0].id, word)
@@ -212,7 +216,7 @@ mod tests {
         let (asks, agent) = (Asks::default(), AgentId::new());
         let mut told = Vec::new();
         for _ in 0..6 {
-            told.push(asks.ask(ask(agent), "a".to_owned(), &|| {}).await);
+            told.push(asks.ask(ask(agent), [1; 32], &|| {}).await);
         }
         assert_eq!((told[0], told[5]), (Told::NotYet, Told::TooLate));
         assert_eq!(asks.open(), []);
@@ -221,18 +225,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_agent_that_is_shown_out_is_refused() {
         let (asks, agent) = (Asks::default(), AgentId::new());
-        let waits = asks.ask(ask(agent), "a".to_owned(), &|| {});
+        let waits = asks.ask(ask(agent), [1; 32], &|| {});
         let forgets = async {
             tokio::time::sleep(Duration::from_secs(1)).await;
             asks.forget(Some(agent));
         };
         assert_eq!(tokio::join!(waits, forgets).0, Told::No);
-        for number in 0..MOST {
-            let wish = number.to_string();
-            let waits = asks.ask(ask(agent), wish, &|| {});
+        for number in 0..u8::try_from(MOST).unwrap() {
+            let waits = asks.ask(ask(agent), [number; 32], &|| {});
             let _ = timeout(Duration::from_millis(1), waits).await;
         }
-        let one_more = asks.ask(ask(agent), "one more".to_owned(), &|| {}).await;
+        let one_more = asks.ask(ask(agent), [u8::MAX; 32], &|| {}).await;
         assert_eq!(one_more, Told::TooMany);
     }
 }

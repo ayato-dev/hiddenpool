@@ -51,6 +51,7 @@ pub fn listen(seen: &Value, data: &Path) -> Option<()> {
         seen,
         answers,
         pages: Vec::new(),
+        front: 0,
         jar: Jar(data.join("cookies.json")),
     };
     for command in BufReader::new(commands).split(0) {
@@ -84,6 +85,8 @@ struct Browser<'a, W> {
     seen: &'a Value,
     answers: W,
     pages: Vec<Page>,
+    /// The one that can be seen.
+    front: usize,
     jar: Jar,
 }
 
@@ -113,6 +116,7 @@ impl<W: Write> Browser<'_, W> {
             address: "about:blank".to_owned(),
             typed: String::new(),
         });
+        self.front = page;
         let about = json!({ "targetInfo": self.about(page) });
         self.tell(None, "Target.targetCreated", &about)?;
         Some(page)
@@ -147,6 +151,10 @@ impl<W: Write> Browser<'_, W> {
                 let about = json!({ "sessionId": session, "targetInfo": self.about(target?) });
                 self.tell(None, "Target.attachedToTarget", &about)?;
                 json!({ "sessionId": session })
+            }
+            "Target.activateTarget" => {
+                self.front = target?;
+                json!({})
             }
             "Target.closeTarget" => {
                 let session = json!({ "sessionId": format!("session-{}", target?) });
@@ -205,6 +213,7 @@ impl<W: Write> Browser<'_, W> {
 
     /// What the script beside the page would tell.
     fn look(&self, page: usize, script: &str) -> Value {
+        let is_hidden = page != self.front;
         let page = &self.pages[page];
         // Every script of ours ends with the name of a question and what it is about.
         let Some((_, question)) = script.rsplit_once("})()).") else {
@@ -213,7 +222,7 @@ impl<W: Write> Browser<'_, W> {
         match question.split('(').next().unwrap_or_default() {
             "view" => json!({
                 "width": 800, "height": 600, "left": 0, "top": 0, "whole": 600,
-                "title": page.typed, "is_hidden": false, "stage": "complete",
+                "title": page.typed, "is_hidden": is_hidden, "stage": "complete",
             }),
             "snapshot" => json!({
                 "lines": ["- button \"Go\" e1", "- textbox \"Name\" e2"],

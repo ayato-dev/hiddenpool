@@ -26,6 +26,7 @@ use hp_platform::sync::lock;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 use crate::sessions::{CookieWork, CookiesDone};
 
@@ -323,14 +324,11 @@ impl Pages {
         Ok(tab)
     }
 
-    /// Which site the worker is about to touch, as far as that is known without asking.
-    pub fn site(&self, worker: &Worker, wanted: Option<TabId>) -> Option<String> {
-        let wanted = wanted.or_else(|| lock(&self.current).get(&worker.agent).copied());
-        let tab = match wanted {
-            Some(wanted) => self.driver.tab(wanted),
-            None => self.driver.tabs().into_iter().next(),
-        };
-        tab.map(|tab| site(&tab.address()))
+    /// Which site the worker is about to touch. From now on it uses this tab, so that a yes to
+    /// the site is not for another.
+    pub async fn site(&self, worker: &Worker, wanted: Option<TabId>) -> Option<String> {
+        let tab = self.tab(worker, wanted).await.ok()?;
+        Some(site(&tab.address()))
     }
 
     fn use_tab(&self, worker: &Worker, tab: TabId) {
@@ -652,29 +650,40 @@ fn wanted(what: &What) -> Result<Target, PagesError> {
     what.target()?.ok_or(PagesError::NothingMeant)
 }
 
+/// `example.com/a` too, as people write it.
+fn parsed(address: &str) -> Result<Url, url::ParseError> {
+    if address.contains("://") {
+        Url::parse(address)
+    } else {
+        Url::parse(&format!("https://{address}"))
+    }
+}
+
 /// Neither files of this computer nor the pages of the browser itself.
 fn address(wanted: &str) -> Result<String, PagesError> {
     let wanted = wanted.trim();
     if wanted == "about:blank" {
         return Ok(wanted.to_owned());
     }
-    let address = if wanted.contains("://") {
-        wanted.to_owned()
-    } else {
-        format!("https://{wanted}")
-    };
-    let parsed = url::Url::parse(&address).map_err(|_| PagesError::Address)?;
+    let parsed = parsed(wanted).map_err(|_| PagesError::Address)?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(PagesError::Address);
     }
     Ok(parsed.into())
 }
 
-/// `https://shop.example`: who, but not what.
+/// `https://shop.example`: who, but neither what nor with which password.
 pub fn site(address: &str) -> String {
-    let host = address.find("://").map_or(0, |scheme| scheme + 3);
-    let end = address[host..].find(['/', '?', '#']);
-    end.map_or(address, |end| &address[..host + end]).to_owned()
+    let Ok(url) = parsed(address).or_else(|_| Url::parse(address)) else {
+        return String::new();
+    };
+    let origin = url.origin();
+    match url.host_str() {
+        _ if origin.is_tuple() => origin.ascii_serialization(),
+        Some(host) => format!("{}://{host}", url.scheme()),
+        None if url.scheme() == "about" => format!("about:{}", url.path()),
+        None => format!("{}:", url.scheme()),
+    }
 }
 
 #[cfg(test)]
@@ -714,6 +723,30 @@ mod tests {
             "ftp://a",
         ] {
             assert!(address(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_site_is_told_without_what_opens_it() {
+        for (address, wanted) in [
+            (
+                "https://shop.example/cart?user=ada#1",
+                "https://shop.example",
+            ),
+            ("https://ada:hunter2@shop.example/", "https://shop.example"),
+            (
+                "ada:hunter2@shop.example:8443/x",
+                "https://shop.example:8443",
+            ),
+            ("http://127.0.0.1:80/x", "http://127.0.0.1"),
+            ("blob:https://shop.example/0194", "https://shop.example"),
+            ("chrome://settings/passwords", "chrome://settings"),
+            ("about:blank", "about:blank"),
+            ("data:text/html,secret", "data:"),
+            ("file:///C:/Users/ada/x", "file:"),
+            ("", ""),
+        ] {
+            assert_eq!(site(address), wanted, "{address}");
         }
     }
 }

@@ -1,7 +1,6 @@
 //! Puts the services of the core together.
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
 use hp_domain::event::CoreEvent;
 use hp_engines::{ENGINES, EngineIndex, GeoFiles, Packages};
@@ -22,7 +21,6 @@ use crate::network::NetworkService;
 use crate::operations::OperationRegistry;
 use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService};
-use crate::request_cache::RequestCache;
 use crate::routes::RoutesService;
 use crate::run_state::{SessionRecord, StateFile};
 use crate::seal::{SealParts, SealService};
@@ -34,8 +32,6 @@ use crate::updates::{UpdateParts, UpdatesService};
 use crate::way_out::ProgramWay;
 
 const EVENT_CAPACITY: usize = 4096;
-const CACHE_TTL: Duration = Duration::from_secs(600);
-const CACHE_CAPACITY: usize = 10_000;
 /// Commands one CLI caller may have in flight (01 §4.3); the UI has no limit.
 const CLI_IN_FLIGHT: usize = 8;
 
@@ -229,7 +225,6 @@ impl Core {
                 shutdown: ShutdownSignal::default(),
                 quit_op: AsyncMutex::new(None),
                 events,
-                cache: Mutex::new(RequestCache::new(CACHE_TTL, CACHE_CAPACITY)),
                 cli_slots: Arc::new(Semaphore::new(CLI_IN_FLIGHT)),
                 #[cfg(feature = "test-support")]
                 hooks: deps.hooks,

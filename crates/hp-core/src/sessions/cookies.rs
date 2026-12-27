@@ -195,6 +195,9 @@ impl SessionsService {
             purpose: Purpose::Cookies,
             ..Wishes::default()
         };
+        if let Some(entry) = self.entries().get_mut(&id) {
+            entry.wishes = wishes.clone();
+        }
         self.tell();
         let (told, hears) = oneshot::channel();
         self.see_to_the_end(id, move |this| async move {
@@ -291,6 +294,13 @@ impl SessionsService {
         request: CookieExport,
         caller: &Caller,
     ) -> Result<CookieExportOutput, CoreError> {
+        // It could write over any file of the person.
+        if request.path.is_some() && matches!(caller, Caller::Mcp { .. }) {
+            return Err(CoreError::Invalid {
+                field: "path",
+                reason: "only_the_person",
+            });
+        }
         let done = self.with_cookies(request.profile_id, caller, CookieWork::Read);
         let mut cookies = done.await?.cookies;
         cookies.retain(|cookie| cookie.is_of(&request.sites));

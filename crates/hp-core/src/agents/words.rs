@@ -80,18 +80,19 @@ fn hint(code: ErrorCode) -> &'static str {
 /// The parameters of a call as a person may see them.
 pub fn shown(command: &Command) -> Value {
     let mut params = command.params();
-    match command {
-        // Their addresses open them to anybody.
-        Command::SubscriptionAdd(_) => params["url"] = json!("…"),
-        Command::PageType(_)
-        | Command::DialogRespond(_)
-        | Command::RouteImport(_)
-        | Command::CookieImport(_) => {
-            if let Some(text) = params["text"].as_str() {
-                params["text"] = json!(format!("… {}", text.chars().count()));
-            }
-        }
-        _ => {}
+    // Their addresses open them to anybody.
+    if let Command::SubscriptionAdd(_) = command {
+        params["url"] = json!("…");
+    }
+    let text = match command {
+        Command::PageType(request) => Some(request.text.as_str()),
+        Command::DialogRespond(request) => request.text.as_deref(),
+        Command::RouteImport(request) => Some(request.text.expose()),
+        Command::CookieImport(request) => request.text.as_deref(),
+        _ => None,
+    };
+    if let Some(text) = text {
+        params["text"] = json!(format!("… {}", text.chars().count()));
     }
     hide(&mut params);
     params
@@ -107,6 +108,11 @@ fn hide(value: &mut Value) {
                         *value = json!("…");
                     }
                     ("url", Value::String(address)) => *value = json!(site(address)),
+                    // Those a profile opens with.
+                    ("pages", Value::Array(pages)) => {
+                        let pages = pages.iter().filter_map(Value::as_str);
+                        *value = pages.map(site).collect();
+                    }
                     _ => hide(value),
                 }
             }
@@ -154,12 +160,21 @@ mod tests {
         let address = json!({ "profile_id": id, "url": "https://a.example/reset?token=abc" });
         let kept = shown(&command("page_navigate", address));
         assert_eq!(kept["url"], "https://a.example");
+        let address = json!({ "profile_id": id, "url": "ada:hunter2@a.example:8080/x" });
+        let kept = shown(&command("page_navigate", address));
+        assert_eq!(kept["url"], "https://a.example:8080");
+        let pages =
+            json!({ "startup": { "pages": ["https://ada:hunter2@a.example/x?token=abc"] } });
+        let update = json!({ "profile_id": id, "patch": { "launch": pages } });
+        let kept = shown(&command("profile_update", update));
+        let kept = &kept["patch"]["launch"]["startup"]["pages"];
+        assert_eq!(kept, &json!(["https://a.example"]));
         let proxy = json!({ "kind": "proxy", "protocol": "socks5", "host": "a.example", "port": 1,
             "login": "ada", "password": "hunter2" });
         let kept = short(&shown(&command("route_create", proxy)));
         assert!(kept.contains("ada") && !kept.contains("hunter2"), "{kept}");
         let list = json!({ "text": "1.1.1.1:80:ada:hunter2" });
-        assert!(!short(&shown(&command("route_import", list))).contains("hunter2"));
+        assert_eq!(shown(&command("route_import", list))["text"], "… 22");
         let subscription = json!({ "url": "https://a.example/sub/abc" });
         assert!(!short(&shown(&command("subscription_add", subscription))).contains("abc"));
     }

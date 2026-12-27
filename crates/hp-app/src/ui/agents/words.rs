@@ -130,12 +130,23 @@ mod tests {
             // See `Command::wish`.
             let beyond = [
                 "profile_create_proxies",
+                "profile_create_proxies_use_pages",
+                "profile_create_use_pages",
                 "profile_launch_direct",
+                "profile_reroute_delete",
                 "profile_reroute_direct",
+                "profile_reroute_direct_delete",
+                "profile_stop_delete",
                 "profile_update_direct",
                 "profile_update_direct_proxies",
+                "profile_update_direct_proxies_use_pages",
+                "profile_update_direct_use_pages",
                 "profile_update_proxies",
+                "profile_update_proxies_use_pages",
+                "profile_update_use_pages",
+                "route_delete_direct_proxies",
                 "route_delete_proxies",
+                "route_distribute_direct",
             ];
             for name in names.map(|name| name.as_str()).chain(beyond) {
                 let words = does(name, cx);

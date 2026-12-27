@@ -1,7 +1,6 @@
 //! What tests change in the core and look at.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hp_crypto::password::Effort;
@@ -21,8 +20,6 @@ type Gate = Arc<
 #[derive(Clone, Default)]
 pub struct TestHooks {
     before_handler: Option<Gate>,
-    /// How many times each handler ran.
-    calls: Arc<Mutex<HashMap<CommandName, u64>>>,
 }
 
 impl std::fmt::Debug for TestHooks {
@@ -43,12 +40,7 @@ impl TestHooks {
                     }
                 })
             })),
-            ..Self::default()
         }
-    }
-
-    fn calls(&self) -> MutexGuard<'_, HashMap<CommandName, u64>> {
-        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -126,16 +118,8 @@ impl Core {
         done.map(|(_, answer)| answer)
     }
 
-    /// How many times the handler of `name` ran (a cached repeat does not run it).
-    #[must_use]
-    pub fn handler_calls(&self, name: CommandName) -> u64 {
-        self.inner.hooks.calls().get(&name).copied().unwrap_or(0)
-    }
-
     pub(super) async fn before_handler(&self, name: CommandName) {
-        let hooks = &self.inner.hooks;
-        *hooks.calls().entry(name).or_insert(0) += 1;
-        if let Some(gate) = &hooks.before_handler {
+        if let Some(gate) = &self.inner.hooks.before_handler {
             gate(name).await;
         }
     }

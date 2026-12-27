@@ -152,36 +152,40 @@ impl Proxy {
         self.host.with_port(self.port.get())
     }
 
-    /// Checks the login and the password against what the protocol can carry.
-    pub fn check(&self, password: &str) -> Result<(), ProxyProblem> {
-        let login_fits = self.login.len() <= SOCKS_FIELD && !has_control(&self.login);
-        let password_fits = |longest| password.len() <= longest && !has_control(password);
+    /// Checks the login against what the protocol can carry.
+    pub fn check_settings(&self) -> Result<(), ProxyProblem> {
         match &self.protocol {
-            Protocol::Shadowsocks { cipher } => {
-                if !self.login.is_empty() {
-                    return Err(ProxyProblem::LoginNotUsed);
-                }
-                if password.is_empty() {
-                    return Err(ProxyProblem::PasswordMissing);
-                }
-                if let Some(bytes) = cipher.key_bytes() {
-                    return check_keys(password, bytes, cipher.takes_a_row_of_keys());
-                }
-                password_fits(LONGEST_PASSWORD)
-                    .then_some(())
-                    .ok_or(ProxyProblem::Password)
+            Protocol::Shadowsocks { .. } if !self.login.is_empty() => {
+                Err(ProxyProblem::LoginNotUsed)
             }
-            _ if !login_fits => Err(ProxyProblem::Login),
-            Protocol::Socks4 if !password.is_empty() => Err(ProxyProblem::PasswordNotUsed),
             // The colon ends the login in the header of these two.
             Protocol::Http | Protocol::Https { .. } if self.login.contains(':') => {
                 Err(ProxyProblem::Login)
             }
-            Protocol::Http | Protocol::Https { .. } if password_fits(LONGEST_PASSWORD) => Ok(()),
-            Protocol::Socks4 => Ok(()),
-            Protocol::Socks5 | Protocol::Unknown if password_fits(SOCKS_FIELD) => Ok(()),
-            _ => Err(ProxyProblem::Password),
+            _ if self.login.len() > SOCKS_FIELD || has_control(&self.login) => {
+                Err(ProxyProblem::Login)
+            }
+            _ => Ok(()),
         }
+    }
+
+    /// The same, and the password.
+    pub fn check(&self, password: &str) -> Result<(), ProxyProblem> {
+        self.check_settings()?;
+        let longest = match &self.protocol {
+            Protocol::Shadowsocks { .. } if password.is_empty() => {
+                return Err(ProxyProblem::PasswordMissing);
+            }
+            Protocol::Shadowsocks { cipher } => match cipher.key_bytes() {
+                Some(bytes) => return check_keys(password, bytes, cipher.takes_a_row_of_keys()),
+                None => LONGEST_PASSWORD,
+            },
+            Protocol::Socks4 if !password.is_empty() => return Err(ProxyProblem::PasswordNotUsed),
+            Protocol::Http | Protocol::Https { .. } => LONGEST_PASSWORD,
+            Protocol::Socks4 | Protocol::Socks5 | Protocol::Unknown => SOCKS_FIELD,
+        };
+        let fits = password.len() <= longest && !has_control(password);
+        fits.then_some(()).ok_or(ProxyProblem::Password)
     }
 }
 

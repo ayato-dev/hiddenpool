@@ -723,6 +723,21 @@ async fn a_stranger_does_not_choose_the_program_that_is_started() {
     assert_eq!(shop.card(&there).await["engine_version"], "159.0");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_does_not_write_the_settings_of_tor() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let tor = json!({ "kind": "tor", "country": "DE" });
+    let tor = ask(&shop.core, "route_create", tor).await;
+    let give = json!({ "profile_id": shop.id, "patch": { "route_id": tor["id"] } });
+    ask(&shop.core, "profile_update", give).await;
+    let odd = r#""country":"DE}\nControlPort 9051\nLog {""#;
+    changed_by_a_stranger(&shop, r#""country":"DE""#, odd).await;
+    assert_eq!(shop.import(&there, "").await.unwrap_err(), "tor_country");
+    assert_eq!(proxies(&there).await.len(), 0);
+    let left = ask(&there, "profile_list", json!({})).await;
+    assert_eq!(left["items"], json!([]));
+}
+
 /// Passwords come from the window only.
 #[test]
 fn nobody_but_the_window_moves_profiles() {

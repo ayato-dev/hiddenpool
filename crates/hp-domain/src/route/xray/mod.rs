@@ -281,13 +281,18 @@ impl Server {
         self.host.with_port(self.port.get())
     }
 
-    /// Whether the parts fit together, as far as it can be told without the server.
+    /// Whether the keys are there and the parts fit together, as far as it can be told without the
+    /// server.
     pub fn check(&self, keys: &ServerKeys) -> Result<(), ServerProblem> {
-        let is_text = |text: &str| text.len() <= LONGEST_FIELD && !text.contains(char::is_control);
         let main = keys.main.expose();
         if main.is_empty() || !is_text(main) || !is_text(keys.mask.expose()) {
             return Err(ServerProblem::Key);
         }
+        self.check_settings()
+    }
+
+    /// The same without the keys.
+    pub fn check_settings(&self) -> Result<(), ServerProblem> {
         let texts: Vec<&str> = match &self.carrier {
             Carrier::Raw => Vec::new(),
             Carrier::Ws(web) | Carrier::Httpupgrade(web) => vec![&web.path, &web.host],
@@ -349,6 +354,10 @@ impl Server {
         };
         fits.then_some(()).ok_or(ServerProblem::Settings)
     }
+}
+
+fn is_text(text: &str) -> bool {
+    text.len() <= LONGEST_FIELD && !text.contains(char::is_control)
 }
 
 fn is_hex(text: &str) -> bool {

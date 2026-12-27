@@ -111,7 +111,49 @@ pub enum Way {
     Tor(tor::Tor),
 }
 
+/// What is wrong with a way as somebody has written it down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WayProblem {
+    #[error(transparent)]
+    Proxy(#[from] ProxyProblem),
+    #[error(transparent)]
+    Tunnel(#[from] tunnel::TunnelProblem),
+    #[error(transparent)]
+    Server(#[from] xray::ServerProblem),
+    #[error(transparent)]
+    Tor(#[from] tor::TorProblem),
+}
+
 impl Way {
+    /// Whether the settings may be used. They come from links, files and agents, and Tor and Xray
+    /// are told a part of them as it stands. Whether the proxies of a chain exist is a question to
+    /// the database.
+    pub fn check_settings(&self) -> Result<(), WayProblem> {
+        match self {
+            Self::Direct | Self::Chain { .. } => {}
+            Self::Proxy(proxy) => proxy.check_settings()?,
+            Self::Tunnel(tunnel) => tunnel.check()?,
+            Self::Xray(server) => server.check_settings()?,
+            Self::Tor(tor) => tor.check_settings()?,
+        }
+        Ok(())
+    }
+
+    /// The same, and whether the `password` goes with them.
+    pub fn check(&self, password: &str) -> Result<(), WayProblem> {
+        match self {
+            Self::Direct | Self::Chain { .. } => {}
+            Self::Proxy(proxy) => proxy.check(password)?,
+            Self::Tunnel(tunnel) => {
+                tunnel.check()?;
+                tunnel::TunnelKeys::read(password, tunnel.peers.len())?;
+            }
+            Self::Xray(server) => server.check(&xray::ServerKeys::read(password))?,
+            Self::Tor(tor) => tor.check(password)?,
+        }
+        Ok(())
+    }
+
     /// The program of somebody else that has to be here to go this way.
     #[must_use]
     pub fn program(&self) -> Option<EngineId> {

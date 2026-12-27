@@ -88,7 +88,7 @@ pub struct CookieExport {
     pub sites: Vec<String>,
     #[serde(default)]
     pub format: CookieFormat,
-    /// The file to write. Missing: the answer has them.
+    /// The file to write; only the person can name one. Missing: the answer has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }

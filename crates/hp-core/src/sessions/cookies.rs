@@ -291,6 +291,13 @@ impl SessionsService {
         request: CookieExport,
         caller: &Caller,
     ) -> Result<CookieExportOutput, CoreError> {
+        // It could write over any file of the person.
+        if request.path.is_some() && matches!(caller, Caller::Mcp { .. }) {
+            return Err(CoreError::Invalid {
+                field: "path",
+                reason: "only_the_person",
+            });
+        }
         let done = self.with_cookies(request.profile_id, caller, CookieWork::Read);
         let mut cookies = done.await?.cookies;
         cookies.retain(|cookie| cookie.is_of(&request.sites));

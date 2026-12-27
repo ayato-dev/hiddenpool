@@ -158,6 +158,19 @@ async fn files_are_read_and_written() {
     let export = shop.cookies("export", json!({ "path": to })).await.unwrap();
     assert_eq!(export, json!({ "count": 3 }));
     assert!(std::fs::read_to_string(&to).unwrap().contains("secret-1"));
+    // An agent gets them as text: it could write over any file of the person.
+    std::fs::remove_file(&to).unwrap();
+    let claude = Caller::Mcp {
+        agent_id: AgentId::new(),
+        name: "Claude".to_owned(),
+    };
+    let export = json!({ "profile_id": shop.id, "path": to });
+    let refused = shop.send(claude.clone(), "cookie_export", export).await;
+    assert_eq!(refused.unwrap_err(), "only_the_person");
+    assert!(!to.exists());
+    let export = json!({ "profile_id": shop.id });
+    let export = shop.send(claude, "cookie_export", export).await.unwrap();
+    assert!(export["text"].as_str().unwrap().contains("secret-1"));
     for (params, reason) in [
         (
             json!({ "path": folder.path().join("nowhere") }),

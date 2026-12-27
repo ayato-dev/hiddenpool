@@ -21,6 +21,7 @@ pub struct EmptyState {
     title: SharedString,
     hint: SharedString,
     action: Option<(SharedString, Icon, Callback)>,
+    is_busy: bool,
 }
 
 const BEASTS: usize = 3;
@@ -31,6 +32,7 @@ impl EmptyState {
             title: title.into(),
             hint: hint.into(),
             action: None,
+            is_busy: false,
         }
     }
 
@@ -43,6 +45,13 @@ impl EmptyState {
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((label.into(), icon, Rc::new(run)));
+        self
+    }
+
+    /// See [`Action::busy`].
+    #[must_use]
+    pub fn busy(mut self, is_busy: bool) -> Self {
+        self.is_busy = is_busy;
         self
     }
 }
@@ -85,10 +94,11 @@ impl RenderOnce for EmptyState {
             })
             .children(self.action.map(|(label, icon, run)| {
                 let press = move |window: &mut Window, cx: &mut App| run(window, cx);
+                let action = Action::new("empty-action", label, ActionLook::Main, press);
                 div()
                     .flex()
                     .mt(px(26.))
-                    .child(Action::new("empty-action", label, ActionLook::Main, press).icon(icon))
+                    .child(action.icon(icon).busy(self.is_busy))
             }));
         div()
             .flex()

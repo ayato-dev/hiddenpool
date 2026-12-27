@@ -29,7 +29,7 @@ pub fn button(id: ProfileId, output: &FingerprintOutput, cx: &App) -> Action {
         ActionLook::Main,
         move |_, cx| send(FingerprintCheck { profile_id: id }, cx, |_, _, _| {}),
     );
-    press.icon(Icon::Eye).wide()
+    press.icon(Icon::Eye).wide().busy(is_running)
 }
 
 pub fn findings(output: &FingerprintOutput, cx: &App) -> Vec<AnyElement> {

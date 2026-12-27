@@ -309,6 +309,7 @@ impl Create {
             }
         };
         self.busy = true;
+        cx.notify();
         let is_kept = request.kind == ProfileKind::Persistent;
         let password = self.password.clone();
         let answer = Ui::global(cx).core.call(request);
@@ -823,7 +824,8 @@ impl Render for Create {
                     Action::new("create", press, ActionLook::Main, move |window, cx| {
                         this.update(cx, |this, cx| this.create(window, cx));
                     })
-                    .wide(),
+                    .wide()
+                    .busy(self.busy),
                 ),
             )
             .into_any_element()

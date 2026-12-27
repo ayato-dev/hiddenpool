@@ -77,6 +77,13 @@ enum Device {
     Own(Box<DeviceParts>),
 }
 
+/// A name the window has put into the field by itself.
+struct Suggested {
+    /// What the numbers come after.
+    base: ProfileName,
+    first: ProfileName,
+}
+
 /// The page where a device is put together, over the usual one.
 struct BuildPage {
     build: Entity<Build>,
@@ -93,8 +100,8 @@ pub struct Create {
     close: Callback,
     store: Entity<ProfilesStore>,
     name: Entity<InputState>,
-    /// The name the window has suggested; the person's own is never replaced.
-    suggested: String,
+    /// The person's own name is never replaced.
+    suggested: Option<Suggested>,
     count: Entity<InputState>,
     tags: Entity<InputState>,
     group: Option<GroupId>,
@@ -154,7 +161,7 @@ impl Create {
             close,
             store: Ui::global(cx).profiles.clone(),
             name,
-            suggested: String::new(),
+            suggested: None,
             count,
             tags,
             group: None,
@@ -206,8 +213,7 @@ impl Create {
         self.problem = None;
         self.scroll = ScrollHandle::new();
         self.suggest_engine(cx);
-        let typed = self.name.read(cx).value();
-        if typed.trim().is_empty() || *typed == *self.suggested {
+        if self.name.read(cx).value().trim().is_empty() || self.suggestion(cx).is_some() {
             self.suggest_name(window, cx);
         }
         self.name.update(cx, |name, cx| {
@@ -245,13 +251,21 @@ impl Create {
             None => i18n::text("profiles.default_name", cx).to_string(),
         };
         let taken = lists.profiles.iter().map(|card| card.name.as_str());
-        let name = ProfileName::new(&base)
-            .ok()
-            .and_then(|base| numbered_names(&base, taken).next());
-        self.suggested = name.map_or_else(String::new, String::from);
-        let name = self.suggested.clone();
+        self.suggested = ProfileName::new(&base).ok().and_then(|base| {
+            let first = numbered_names(&base, taken).next()?;
+            Some(Suggested { base, first })
+        });
+        let name = self.suggested.as_ref();
+        let name = name.map_or_else(String::new, |name| name.first.to_string());
         self.name
             .update(cx, |input, cx| input.set_value(name, window, cx));
+    }
+
+    /// The suggested name while the person has left it as it is.
+    fn suggestion(&self, cx: &App) -> Option<&Suggested> {
+        let shown = self.name.read(cx).value();
+        let suggested = self.suggested.as_ref();
+        suggested.filter(|name| name.first.as_str() == &*shown)
     }
 
     fn wanted_count(&self, cx: &gpui_kit::App) -> Option<u32> {
@@ -260,12 +274,16 @@ impl Create {
     }
 
     fn request(&self, cx: &gpui_kit::App) -> Result<ProfileCreate, Problem> {
-        let name = ProfileName::new(&self.name.read(cx).value()).map_err(|problem| {
-            (
-                Field::Name,
-                explain_text(problem, "profiles.name_empty", cx),
-            )
-        })?;
+        let name = match self.suggestion(cx) {
+            // The core numbers several by itself.
+            Some(suggested) if self.wanted_count(cx) > Some(1) => suggested.base.clone(),
+            _ => ProfileName::new(&self.name.read(cx).value()).map_err(|problem| {
+                (
+                    Field::Name,
+                    explain_text(problem, "profiles.name_empty", cx),
+                )
+            })?,
+        };
         let tags: Vec<Tag> = parse_tags(&self.tags.read(cx).value(), cx)
             .map_err(|problem| (Field::Tags, problem))?;
         let count = self.wanted_count(cx).ok_or_else(|| {
@@ -1004,6 +1022,31 @@ mod tests {
         page.press("escape");
         assert_eq!(page.names(), [""; 0]);
         assert_eq!(page.toasts(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn several_with_the_suggested_name_go_on_with_its_number(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.create("Профиль 1", 1);
+        for (name, count) in [("", "2"), ("Shop 1", "2")] {
+            let create = page.new_profile();
+            page.window.update(|window, cx| {
+                let input = create.read(cx).count.clone();
+                input.update(cx, |input, cx| input.set_value(count, window, cx));
+            });
+            if !name.is_empty() {
+                page.write(name);
+            }
+            page.press("enter");
+        }
+        let expected = [
+            "Shop 1 1",
+            "Shop 1 2",
+            "Профиль 1",
+            "Профиль 2",
+            "Профиль 3",
+        ];
+        assert_eq!(page.names(), expected);
     }
 
     #[gpui_kit::test]

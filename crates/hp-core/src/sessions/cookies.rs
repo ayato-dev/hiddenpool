@@ -163,7 +163,7 @@ impl SessionsService {
         }
         // Held first: what is true of the card now has to be true when the browser starts.
         let held = self.hold_all(&[id], &SessionState::Starting)?;
-        self.make_sure_to_go_on()?;
+        self.make_sure_not_ending()?;
         let card = self.usable(id).await?;
         if card.kind == ProfileKind::Disposable {
             return Err(invalid("cookies_disposable"));

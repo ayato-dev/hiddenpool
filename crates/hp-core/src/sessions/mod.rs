@@ -232,7 +232,7 @@ impl SessionsService {
         } = request;
         // Held first: what is true of the cards now has to be true when their browsers start.
         let mut held = self.hold(&ids, &SessionState::Queued);
-        self.make_sure_to_go_on()?;
+        self.make_sure_not_ending()?;
         for id in &ids {
             self.usable(*id).await?;
         }
@@ -269,7 +269,7 @@ impl SessionsService {
 
     /// Refuses when the program ends. Call when the profiles are held: whatever was held before
     /// that is waited for.
-    fn make_sure_to_go_on(&self) -> Result<(), CoreError> {
+    fn make_sure_not_ending(&self) -> Result<(), CoreError> {
         if self.inner.is_ending.load(Ordering::Relaxed) {
             return Err(CoreError::AtWork);
         }
@@ -456,8 +456,9 @@ impl SessionsService {
         let with_password = self.with_password().await;
         let mut ids = with_password.clone();
         for (id, entry) in &*self.entries() {
-            // A start, cookies on their way and an archive are work of this program.
-            if !are_kept || entry.record.is_none() {
+            // A start, cookies on their way and an archive are work of this program, and so is a
+            // browser that closes to open again.
+            if !are_kept || entry.record.is_none() || entry.next.is_some() {
                 ids.push(*id);
             }
         }

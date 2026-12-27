@@ -12,7 +12,7 @@ use hp_domain::identity::Machine;
 use hp_domain::profile::LaunchMode;
 use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
 use hp_engines::Hands;
-use hp_platform::process::{SpawnError, spawn, spawn_with_channel};
+use hp_platform::process::{Channel, Child, SpawnError, SpawnSpec, spawn, spawn_with_channel};
 use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -129,30 +129,14 @@ impl SessionsService {
             phone,
         } = prepared.await?;
         parts.seals.touched(id);
-        let started = if has_channel {
-            let started = spawn_with_channel(spec).await;
-            started.map(|(child, channel)| (child, Some(channel)))
-        } else {
-            spawn(spec, true).await.map(|child| (child, None))
-        };
-        let (child, channel) = started.map_err(|e| start_problem(id, &e))?;
+        let (child, channel) = born(id, spec, has_channel).await?;
         let (browser, refused) = Browser::started(child, self.inner.windows.clone());
         let browser = browser.unseen(parts.are_unseen);
         entrance.hold(browser.identity());
-        // After a crash the next start must not take its data away from it, even if there is no
-        // window yet. One with a channel does not outlive the crash.
-        if channel.is_none()
-            && let Some(entry) = self.entries().get_mut(&id)
-        {
-            entry.record = Some(SessionRecord {
-                profile_id: id,
-                process: browser.identity().clone(),
-                since: parts.clock.now_ms(),
-                entrance: entrance.record,
-                seen: seen.clone(),
-            });
+        // One with a channel does not outlive this program.
+        if channel.is_none() {
+            self.remember_browser(id, &browser, &entrance, &seen);
         }
-        self.remember();
         let (view, first_pages) = phone.unzip();
         // It may open its window only after it has been spoken to.
         let speaks = channel.map(|channel| {
@@ -192,6 +176,22 @@ impl SessionsService {
             entrance,
             seen,
         })
+    }
+
+    /// After a crash the next start must not take its data away from the browser, even if there is
+    /// no window yet.
+    fn remember_browser(&self, id: ProfileId, browser: &Browser, entrance: &Entrance, seen: &Seen) {
+        let record = SessionRecord {
+            profile_id: id,
+            process: browser.identity().clone(),
+            since: self.inner.parts.clock.now_ms(),
+            entrance: entrance.record,
+            seen: seen.clone(),
+        };
+        if let Some(entry) = self.entries().get_mut(&id) {
+            entry.record = Some(record);
+        }
+        self.remember();
     }
 
     /// Does the `work` in a browser nobody sees. Its data are in the `folder`.
@@ -244,6 +244,21 @@ fn language(machine: &Machine) -> Language {
         Machine::AliasMode { .. } => Language::Cdp,
         Machine::Camoucat { .. } => Language::Juggler,
     }
+}
+
+/// Starts the program of a browser, with a channel if it has one.
+async fn born(
+    id: ProfileId,
+    spec: SpawnSpec,
+    has_channel: bool,
+) -> Result<(Child, Option<Channel>), LaunchProblem> {
+    let born = if has_channel {
+        let born = spawn_with_channel(spec).await;
+        born.map(|(child, channel)| (child, Some(channel)))
+    } else {
+        spawn(spec, true).await.map(|child| (child, None))
+    };
+    born.map_err(|error| start_problem(id, &error))
 }
 
 fn start_problem(id: ProfileId, error: &SpawnError) -> LaunchProblem {

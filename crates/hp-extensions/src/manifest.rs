@@ -107,9 +107,7 @@ impl<'a> Manifest<'a> {
 
     /// The key the package has brought with it, as Chromium reads it.
     pub fn key(&self) -> Option<Vec<u8>> {
-        use base64::Engine as _;
-        let key: String = self.text("key")?.split_whitespace().collect();
-        base64::engine::general_purpose::STANDARD.decode(key).ok()
+        decoded(self.text("key")?)
     }
 
     /// The manifest with the key, so that the identifier is the same everywhere.
@@ -260,6 +258,13 @@ impl<'a> Manifest<'a> {
 pub fn encoded(key: &[u8]) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD.encode(key)
+}
+
+/// The same back into bytes. Some authors break it into lines.
+pub fn decoded(key: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let key: String = key.split_whitespace().collect();
+    base64::engine::general_purpose::STANDARD.decode(key).ok()
 }
 
 /// The name of a file in the package, as a manifest may write it.

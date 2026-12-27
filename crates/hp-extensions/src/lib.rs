@@ -3,6 +3,7 @@
 //! or with bytes.
 
 mod archive;
+pub mod catalogue;
 mod crx;
 mod install;
 mod manifest;

@@ -27,7 +27,10 @@ updates is off, and a release is built without the list of versions. This reposi
 
 1. Raise `version` in `Cargo.toml` and describe the changes in [CHANGELOG.md](../CHANGELOG.md) under a heading
    like `## 0.2.0 - 2027-01-15`.
-2. Update the list of browsers in `index/engine-index.json` if there are new ones: it comes with the program.
+2. Update the list of browsers in `index/engine-index.json` and that of ready-made extensions in
+   `index/extensions.json` if there are new ones: they come with the program. Take the size and the SHA-256 of
+   a package from the downloaded file, and never change the `key` of an extension: its data in the profiles
+   would be lost.
 3. Check with real browsers: on GitHub, "Actions", "browsers", "Run workflow". The program installs them itself
    there and checks them on both systems without windows, and Xray and Tor too. The beginning of
    [real_browsers.rs](../crates/hp-core/tests/real_browsers.rs) tells how to do it on your computer.

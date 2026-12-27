@@ -268,7 +268,7 @@ pub fn path_in(path: &str) -> &str {
     path.split(['?', '#']).next().unwrap_or(path)
 }
 
-/// Browsers let authors write comments.
+/// Browsers let authors write comments. For Firefox a line may end with `\r` as well.
 pub fn parse(content: &[u8]) -> Option<Map<String, Value>> {
     if content.len() > LONGEST {
         return None;
@@ -290,7 +290,7 @@ fn without_comments(text: &str) -> String {
             }
             is_string = character != '"';
         } else if rest.starts_with("//") {
-            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            rest = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);
             continue;
         } else if rest.starts_with("/*") {
             rest = rest.find("*/").map_or("", |end| &rest[end + 2..]);
@@ -313,6 +313,12 @@ mod tests {
     fn files(manifest: &str, others: &[(&str, &str)]) -> Vec<Entry> {
         let all = [&[(NAME, manifest)], others].concat();
         unzip(&sample::zip(&all)).unwrap()
+    }
+
+    #[test]
+    fn a_comment_ends_with_its_line() {
+        let told = parse(b"{ \"a\": 1 // one\r , \"b\": \"//\" // two\n }").unwrap();
+        assert_eq!(Value::Object(told), json!({ "a": 1, "b": "//" }));
     }
 
     #[test]

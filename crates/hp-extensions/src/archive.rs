@@ -53,6 +53,7 @@ pub fn unzip(archive: &[u8]) -> Result<Vec<Entry>, PackageProblem> {
 /// itself and believes the number of files it is told. `None`: there is no manifest, or the two would
 /// not see the same files.
 pub fn manifest_for_firefox(package: &[u8]) -> Option<Vec<u8>> {
+    const CONTENT: [u8; 4] = *b"PK\x03\x04";
     const FILE: [u8; 4] = *b"PK\x01\x02";
     const END: [u8; 4] = *b"PK\x05\x06";
     const END_LENGTH: usize = 22;
@@ -72,8 +73,9 @@ pub fn manifest_for_firefox(package: &[u8]) -> Option<Vec<u8>> {
     }
     let mut archive = ZipArchive::new(Cursor::new(package)).ok()?;
     let is_same = archive.central_directory_start() == start as u64 && archive.len() == count;
-    // With the directory in front Firefox does not look at the end at all.
-    if !is_same || is(4, FILE) {
+    // What Chromium has in front of an archive Firefox takes off before it counts, and with the
+    // directory in front it does not look at the end at all.
+    if !is_same || !is(0, CONTENT) || is(4, FILE) {
         return None;
     }
     let mut content = Vec::new();
@@ -254,6 +256,17 @@ mod tests {
         }
         assert!(manifest_for_firefox(&two).is_some());
         assert_eq!(manifest_for_firefox(&fewer), None);
+
+        // It takes off what a package of Chromium begins with, and all the numbers mean other places.
+        let head = [&b"Cr24"[..], &3_u32.to_le_bytes(), &[0; 4]].concat();
+        let mut behind = [&head[..], &one].concat();
+        for at in [head.len() + first + 42, behind.len() - 22 + 16] {
+            let number = u32::from_le_bytes(behind[at..at + 4].try_into().unwrap());
+            let moved = number + u32::try_from(head.len()).unwrap();
+            behind[at..at + 4].copy_from_slice(&moved.to_le_bytes());
+        }
+        assert!(unzip(&behind).is_ok());
+        assert_eq!(manifest_for_firefox(&behind), None);
         assert_eq!(manifest_for_firefox(b"PK"), None);
     }
 

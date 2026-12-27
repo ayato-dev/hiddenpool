@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hp_domain::host::NAMELESS;
-use hp_domain::identity::OsFamily;
+use hp_domain::identity::{DeviceKind, OsFamily};
 use hp_domain::profile::Startup;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Value, json};
@@ -26,9 +26,17 @@ const ALLOWED_PLACES: [&str; 2] = [
     "profile.content_settings.exceptions.geolocation",
     "profile.content_settings.exceptions.geolocation_with_options",
 ];
+/// Single sites that see the address of this computer in a call.
+const SHOWN_TO: [&str; 2] = ["webrtc.ip_handling_url", "webrtc.local_ips_allowed_urls"];
 /// How exact a phone or a laptop without satellites is, in metres.
 const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
+/// The screen here may answer to fingers, and that of another computer does not. A pointer as fine
+/// as that of a mouse is a 4.
+const WITHOUT_FINGERS: [&str; 2] = [
+    "--touch-events=disabled",
+    "--blink-settings=maxTouchPoints=0,availablePointerTypes=4",
+];
 /// What a phone has and a computer has not, and the other way round. Flags of Blink would do it
 /// too, but Chromium complains about them in a bar above the page.
 const PHONE: [&str; 4] = [
@@ -101,13 +109,26 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
         // With this protection on, Chromium passes over the extensions it is told about.
         values.push(("safebrowsing.enhanced", json!(false)));
     }
-    // As in every Chrome: a call hides the address of this computer behind a made-up name. Any
-    // other value shows it. Datagrams have no way past the proxy in either case.
-    values.push(("webrtc.ip_handling_policy", json!("default")));
+    // As in every Chrome: a call hides the address of this computer behind a made-up name. Any other
+    // value shows it, or leaves a call only relays. Datagrams have no way past the proxy in either
+    // case.
+    let handling = if is_call_mute(launch) {
+        "disable_non_proxied_udp"
+    } else {
+        "default"
+    };
+    values.push(("webrtc.ip_handling_policy", json!(handling)));
+    values.extend(SHOWN_TO.map(|shown| (shown, json!([]))));
     if let Some(geo) = &launch.identity.geo {
         values.push(("intl.accept_languages", json!(geo.languages.join(","))));
     }
     values
+}
+
+/// Whether a call finds nothing but a relay it reaches by TCP. To a page that may use the microphone
+/// it would show the addresses of this computer where no other one is told in their place.
+fn is_call_mute(launch: &Launch<'_>) -> bool {
+    launch.network.exit.is_none()
 }
 
 fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Vec<OsString> {
@@ -153,10 +174,13 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         // Being there is enough: any value would switch it on as well.
         add("--fingerprint-noise".to_owned());
     }
-    if identity.kind().is_phone() {
-        for arg in PHONE {
-            add(arg.to_owned());
-        }
+    let fingers: &[&str] = match identity.kind() {
+        DeviceKind::This => &[],
+        kind if kind.is_phone() => &PHONE,
+        _ => &WITHOUT_FINGERS,
+    };
+    for arg in fingers {
+        add((*arg).to_owned());
     }
     // Even when every site is refused: the person can still allow one in the browser.
     let exit = launch.network.point;
@@ -191,18 +215,16 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     // Otherwise a bar in every window says that such a flag is dangerous, and Windows keeps the
     // pages a person visits most in a menu of the taskbar. Pages do not see it.
     add("--test-type".to_owned());
+    // Calls are told the address of the proxy. It stays what it was at the start, so a proxy that is
+    // known to change its address is not told of, and then calls find nothing.
+    if let Some(exit) = network.exit {
+        add(format!("--fingerprint-webrtc-ip={exit}"));
+    }
     if !launch.has_datagrams() {
         add("--disable-quic".to_owned());
-        // Where datagrams come back, a call finds the address by itself, and always the present
-        // one. Here it is told, and stays what it was at the start: a proxy that has changed its
-        // address meanwhile would give itself away. Then the entrance loses the datagrams, and
-        // the call finds nothing, as in any network that lets none through.
-        if let Some(exit) = network.exit {
-            add(format!("--fingerprint-webrtc-ip={exit}"));
-        }
-        if network.exit.is_some() || network.datagrams {
-            add("--fingerprint-webrtc-udp=block".to_owned());
-        }
+    }
+    if !launch.has_datagrams() || is_call_mute(launch) {
+        add("--fingerprint-webrtc-udp=block".to_owned());
     }
     if !network.closed_ports.is_empty() {
         let ports: Vec<_> = network.closed_ports.iter().map(u16::to_string).collect();
@@ -268,9 +290,7 @@ mod tests {
     use super::*;
     use crate::launch::Network;
     use crate::launch::tests::{identity, launch};
-    use hp_domain::identity::{
-        Device, DeviceKind, Geolocation, Gpu, Identity, Machine, ScreenSize, WebRtc,
-    };
+    use hp_domain::identity::{Device, Geolocation, Gpu, Identity, Machine, ScreenSize, WebRtc};
     use hp_domain::profile::{LaunchOptions, StartPage, WindowSize};
     use hp_domain::route::Point;
 
@@ -392,15 +412,10 @@ mod tests {
         assert_eq!(exceptions(&identity, unknown), (emptied, false));
     }
 
-    #[test]
-    fn a_computer_that_was_a_phone_shows_pdf_files_again() {
-        let mut identity = identity(Machine::ALIASMODE);
-        let options = LaunchOptions::default();
-        let name = "plugins.always_open_pdf_externally";
-        assert_eq!(told(&launch(&identity, &options), name), Some(json!(false)));
-        identity.device = Some(Device {
-            kind: DeviceKind::Android,
-            model: "Pixel 9".to_owned(),
+    fn device(kind: DeviceKind) -> Device {
+        Device {
+            kind,
+            model: String::new(),
             gpu: Gpu {
                 vendor: "ARM".to_owned(),
                 renderer: "Mali-G715".to_owned(),
@@ -409,8 +424,38 @@ mod tests {
             battery: None,
             cameras: 2,
             microphones: 1,
-        });
+        }
+    }
+
+    #[test]
+    fn a_computer_that_was_a_phone_shows_pdf_files_again() {
+        let mut identity = identity(Machine::ALIASMODE);
+        let options = LaunchOptions::default();
+        let name = "plugins.always_open_pdf_externally";
+        assert_eq!(told(&launch(&identity, &options), name), Some(json!(false)));
+        identity.device = Some(device(DeviceKind::Android));
         assert_eq!(told(&launch(&identity, &options), name), Some(json!(true)));
+    }
+
+    #[test]
+    fn only_a_phone_and_this_computer_may_answer_to_fingers() {
+        let mut identity = identity(Machine::ALIASMODE);
+        let options = LaunchOptions::default();
+        for (kind, fingers) in [
+            (None, &[][..]),
+            (Some(DeviceKind::Windows), &WITHOUT_FINGERS),
+            (Some(DeviceKind::Mac), &WITHOUT_FINGERS),
+            (Some(DeviceKind::Linux), &WITHOUT_FINGERS),
+            (Some(DeviceKind::Android), &PHONE[..2]),
+            (Some(DeviceKind::Iphone), &PHONE[..2]),
+        ] {
+            identity.device = kind.map(device);
+            let args = arguments(&launch(&identity, &options), None, None);
+            let args = args.iter().filter_map(|arg| arg.to_str());
+            let is_told = |arg: &&str| arg.contains("touch-events") || arg.contains("Touch");
+            let told: Vec<_> = args.filter(is_told).collect();
+            assert_eq!(told, fingers, "{kind:?}");
+        }
     }
 
     #[test]
@@ -471,29 +516,40 @@ mod tests {
         ] {
             assert!(args.iter().any(|arg| arg == wanted), "no {wanted}");
         }
-        let policy = ("webrtc.ip_handling_policy", json!("default"));
-        assert!(preferences(&launch).contains(&policy));
+        assert_eq!(
+            told(&launch, "webrtc.ip_handling_policy"),
+            Some(json!("default"))
+        );
+        // Whatever the browser remembers of single sites.
+        for shown in SHOWN_TO {
+            assert_eq!(told(&launch, shown), Some(json!([])));
+        }
     }
 
     #[test]
-    fn a_call_is_told_an_address_only_where_it_cannot_find_it_and_it_stays() {
+    fn a_call_is_told_the_address_of_a_proxy_that_keeps_it() {
         let mut identity = identity(Machine::ALIASMODE);
         let options = LaunchOptions::default();
-        let told = "--fingerprint-webrtc-ip=198.51.100.20";
+        let address = "--fingerprint-webrtc-ip=198.51.100.20";
         let block = "--fingerprint-webrtc-udp=block";
         let exit = Some([198, 51, 100, 20].into());
-        for (datagrams, exit, webrtc, wanted) in [
-            (true, exit, WebRtc::Auto, vec![]),
-            (true, None, WebRtc::Auto, vec![]),
-            (false, exit, WebRtc::Auto, vec![told, block]),
-            (false, None, WebRtc::Auto, vec![]),
-            (true, None, WebRtc::Connections, vec![block]),
-            (true, exit, WebRtc::Connections, vec![told, block]),
+        let (usual, mute) = ("default", "disable_non_proxied_udp");
+        let (auto, connections) = (WebRtc::Auto, WebRtc::Connections);
+        for (datagrams, onion, exit, webrtc, wanted, handling) in [
+            (true, false, exit, auto, vec![address], usual),
+            // Otherwise a page with the microphone would see the addresses of this computer.
+            (true, false, None, auto, vec![block], mute),
+            (false, false, exit, auto, vec![address, block], usual),
+            (false, false, None, auto, vec![block], mute),
+            (true, false, None, connections, vec![block], mute),
+            (true, false, exit, connections, vec![address, block], usual),
+            (false, true, None, auto, vec![block], mute),
         ] {
             identity.webrtc = webrtc;
             let network = Network {
                 datagrams,
                 exit,
+                onion,
                 ..crate::launch::tests::NETWORK.clone()
             };
             let launch = Launch {
@@ -504,6 +560,8 @@ mod tests {
             let args = args.iter().filter_map(|arg| arg.to_str());
             let of_calls: Vec<_> = args.filter(|arg| arg.contains("webrtc")).collect();
             assert_eq!(of_calls, wanted, "{datagrams} {exit:?} {webrtc:?}");
+            let policy = told(&launch, "webrtc.ip_handling_policy");
+            assert_eq!(policy, Some(json!(handling)), "{datagrams} {exit:?}");
         }
     }
 

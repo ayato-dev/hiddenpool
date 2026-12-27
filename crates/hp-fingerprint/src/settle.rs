@@ -4,8 +4,10 @@
 use hp_domain::identity::{
     Computer, Device, DeviceKind, DeviceParts, Gpu, Identity, Machine, ScreenSize,
 };
+use hp_domain::profile::EngineId;
 
 use crate::catalogue::{Card, Form, Shown};
+use crate::edit::take_version;
 use crate::offer::{Limits, limits};
 use crate::{Draw, devices, fits};
 
@@ -44,7 +46,7 @@ pub fn settle(new: &mut Identity, named: &DeviceParts, before: &Identity, comput
             *cores = nearest(fitting, *cores).unwrap_or(*cores);
         } else if named.cores.is_some()
             && named.gpu.is_none()
-            && let Some((other, gpu)) = like(card, *cores, kind)
+            && let Some((other, gpu)) = like(card, *cores, kind, &new.os.version)
         {
             card = other;
             device.gpu = gpu;
@@ -59,6 +61,8 @@ pub fn settle(new: &mut Identity, named: &DeviceParts, before: &Identity, comput
         let fitting = limits.memory.iter().copied().filter(|size| *size >= least);
         *memory = nearest(fitting, *memory).unwrap_or(*memory);
     }
+    let has_other_card = was.is_none_or(|was| was.id != card.id);
+    let systems = devices::systems(device, &EngineId::ALIASMODE, computer);
     let shown = match (named.screen, named.density) {
         (Some(_), Some(_)) => None,
         // The same screen at another scale shows more or less.
@@ -72,6 +76,12 @@ pub fn settle(new: &mut Identity, named: &DeviceParts, before: &Identity, comput
         new.screen = Some(shown.size());
         device.density = shown.density;
     }
+    if has_other_card
+        && !systems.contains(&new.os.version)
+        && let Some(version) = systems.first()
+    {
+        take_version(new, version, computer);
+    }
 }
 
 /// The nearest to `present`.
@@ -79,9 +89,15 @@ fn nearest(values: impl Iterator<Item = u16>, present: u16) -> Option<u16> {
     values.min_by_key(|value| value.abs_diff(present))
 }
 
-/// The card most like `present` that is sold with so many `cores`.
-fn like(present: &Card, cores: u16, kind: DeviceKind) -> Option<(&'static Card, Gpu)> {
-    let fitting = fits::cards(kind).filter(|(card, _)| card.goes_with(cores));
+/// The card most like `present` that is sold with so many `cores` and goes with the system.
+fn like(
+    present: &Card,
+    cores: u16,
+    kind: DeviceKind,
+    version: &str,
+) -> Option<(&'static Card, Gpu)> {
+    let goes = |card: &Card| card.goes_with(cores) && card.runs(version);
+    let fitting = fits::cards(kind).filter(|(card, _)| goes(card));
     fitting.min_by_key(|(card, _)| {
         let is_of_other_form = card.is_in_laptops != present.is_in_laptops;
         (is_of_other_form, card.maker != present.maker)

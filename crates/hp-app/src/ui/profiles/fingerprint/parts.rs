@@ -75,7 +75,8 @@ impl Parts<'_> {
         is_fixed: bool,
         offers: Vec<Offered>,
     ) -> FormRow {
-        if is_fixed || offers.len() < 2 {
+        // The present value may be one nobody would choose any more.
+        if is_fixed || offers.iter().all(|(_, is_chosen, _)| *is_chosen) {
             return self.told(name, value);
         }
         let name = text(name, self.cx);

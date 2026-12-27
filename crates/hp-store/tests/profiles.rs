@@ -10,7 +10,9 @@ use hp_domain::command::profiles::{
     GroupUpdate, ProfileBulkUpdate, ProfileCreate, ProfilePart, ProfilePatch, ProfileRevert,
     ProfileUpdate, StageUpdate,
 };
-use hp_domain::identity::{Device, DeviceKind, DeviceParts, Gpu, Identity, ReplaceReason};
+use hp_domain::identity::{
+    Device, DeviceKind, DeviceParts, Gpu, Identity, ReplaceReason, SelfCheck,
+};
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, Note, Picture, ProfileCard, ProfileKind, ProfileName, Shape,
     StageName, Tag, VersionId,
@@ -722,4 +724,24 @@ async fn an_odd_version_of_the_past_does_not_hide_the_profiles() {
     assert_eq!(versions().await, [new.clone(), old.clone()]);
     change(old, "160.0").await.unwrap();
     assert_eq!(versions().await, [new.clone(), new]);
+}
+
+/// It was about another browser.
+#[tokio::test]
+async fn a_check_does_not_outlive_the_version_it_was_made_in() {
+    let (_dir, store) = new_store().await;
+    let id = create(&store, request("Shop", 1)).await[0].id;
+    let check = SelfCheck {
+        checked_at: 5,
+        findings: Vec::new(),
+    };
+    let identities = store.identities();
+    let (own, _) = identities.get(id).await.unwrap();
+    identities.note_check(id, own, check.clone()).await.unwrap();
+    assert_eq!(identities.last_check(id).await.unwrap(), Some(check));
+    let (old, new) = (Some(version("159.0")), version("160.0"));
+    let profiles = store.profiles();
+    let changed = profiles.change_version(EngineId::ALIASMODE, old, new).await;
+    changed.unwrap();
+    assert_eq!(identities.last_check(id).await.unwrap(), None);
 }

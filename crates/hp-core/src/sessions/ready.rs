@@ -59,9 +59,10 @@ pub(super) struct Program {
 /// How long the address of a way stays the same.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Stays {
-    /// Nobody has looked at it for long enough.
+    /// An earlier check has seen another one.
     #[default]
-    Unknown,
+    ForAWhile,
+    /// Every check so far has seen the same one.
     ForLong,
     /// The next connection shows another one.
     ForOneConnection,
@@ -183,6 +184,8 @@ impl Parts {
         let found = tokio::task::spawn_blocking(move || {
             let executable = packages.trusted_executable(&engine, &version);
             let executable = executable.map_err(|e| match e {
+                // Neither can it be brought, nor made again.
+                _ if packages.is_ahead(&engine, &version) => LaunchProblem::NewerBrowser,
                 PackagesError::NotInstalled { .. } => LaunchProblem::NotInstalled,
                 _ => LaunchProblem::Damaged,
             })?;
@@ -309,8 +312,8 @@ impl Parts {
                     exit: report.ip(),
                     stays: match &report.exit {
                         Exit::Changing { .. } => Stays::ForOneConnection,
-                        _ if self.checks.is_steady(card.route_id).await => Stays::ForLong,
-                        _ => Stays::Unknown,
+                        _ if self.checks.keeps_its_address(card.route_id).await => Stays::ForLong,
+                        _ => Stays::ForAWhile,
                     },
                     is_near,
                     place: Some(place),

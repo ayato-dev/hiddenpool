@@ -170,12 +170,16 @@ fn of_device(device: &Device) -> Vec<(&'static str, Value)> {
         ("mediaDevices:micros", json!(device.microphones)),
         ("mediaDevices:webcams", json!(device.cameras)),
         ("mediaDevices:speakers", json!(1)),
+        // The screen here may answer to fingers.
+        ("navigator.maxTouchPoints", json!(0)),
         // The voices of this computer would tell its system.
         ("voices:blockIfNotDefined", json!(true)),
         ("voices", voices(device.kind)),
     ]
 }
 
+/// The addresses are those the Firefox of the system gives its voices: a Mac has a name of its own
+/// for each, Windows only the words a person reads.
 fn voices(kind: DeviceKind) -> Value {
     const WINDOWS: [(&str, &str); 2] = [
         ("Microsoft David - English (United States)", "en-US"),
@@ -193,10 +197,15 @@ fn voices(kind: DeviceKind) -> Value {
         _ => &WINDOWS,
     };
     let voices = voices.iter().enumerate().map(|(ix, (name, lang))| {
+        let address = if kind == DeviceKind::Mac {
+            format!("urn:moz-tts:osx:com.apple.voice.compact.{lang}.{name}")
+        } else {
+            format!("urn:moz-tts:sapi:{name}?{lang}")
+        };
         json!({
             "name": name,
             "lang": lang,
-            "voiceUri": name,
+            "voiceUri": address,
             "isDefault": ix == 0,
             "isLocalService": true,
         })
@@ -228,7 +237,13 @@ fn looks(kind: DeviceKind) -> Vec<(String, Value)> {
     // With a mouse a Mac gives the bar a place of its own, and there it lies over the page.
     let is_told_here = cfg!(target_os = "macos") && !is_mac;
     let bar = is_told_here.then(|| ("ui.useOverlayScrollbars", json!(1)));
-    let looks = marked.chain([smoothing]).chain(bar);
+    // The screen here may answer to fingers. A mouse is a 2, and its pointer over a link a 4.
+    let mouse = [
+        ("dom.w3c_touch_events.enabled", json!(0)),
+        ("ui.primaryPointerCapabilities", json!(6)),
+        ("ui.allPointerCapabilities", json!(6)),
+    ];
+    let looks = marked.chain([smoothing]).chain(bar).chain(mouse);
     looks
         .map(|(name, value)| (name.to_owned(), value))
         .collect()
@@ -516,10 +531,30 @@ mod tests {
     }
 
     #[test]
+    fn a_voice_has_the_address_its_firefox_gives_it() {
+        let first = |kind| voices(kind)[0]["voiceUri"].clone();
+        assert_eq!(
+            first(DeviceKind::Windows),
+            "urn:moz-tts:sapi:Microsoft David - English (United States)?en-US"
+        );
+        assert_eq!(
+            first(DeviceKind::Mac),
+            "urn:moz-tts:osx:com.apple.voice.compact.en-US.Samantha"
+        );
+        assert_eq!(voices(DeviceKind::Linux), json!([]));
+    }
+
+    #[test]
     fn styles_do_not_tell_of_another_system() {
         let looks = |kind| Value::Object(looks(kind).into_iter().collect());
         let smoothing = "layout.css.osx-font-smoothing.enabled";
-        assert_eq!(looks(DeviceKind::Mac), json!({ smoothing: true }));
+        let of_a_mac = json!({
+            smoothing: true,
+            "dom.w3c_touch_events.enabled": 0,
+            "ui.primaryPointerCapabilities": 6,
+            "ui.allPointerCapabilities": 6,
+        });
+        assert_eq!(looks(DeviceKind::Mac), of_a_mac);
         let windows = looks(DeviceKind::Windows);
         assert_eq!(windows[smoothing], false);
         assert_eq!(windows["ui.highlight"], "#0078d7");

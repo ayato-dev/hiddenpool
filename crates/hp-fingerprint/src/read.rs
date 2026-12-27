@@ -3,8 +3,8 @@
 //! by their ends and without points and lines: `navigator.userAgent`, `navigator:user_agent`.
 
 use hp_domain::identity::{
-    Computer, DeviceKind, DeviceParts, EditField, Geolocation, Gpu, Identity, IdentityEdit,
-    ReadProblem, ScreenSize, user_agent,
+    Computer, Device, DeviceKind, DeviceParts, EditField, Geolocation, Gpu, Identity, IdentityEdit,
+    ReadProblem, ScreenSize, phone_of_agent, user_agent, without_phone,
 };
 use hp_domain::profile::EngineId;
 use hp_domain::route::Point;
@@ -71,6 +71,13 @@ pub fn read(
     if let (None, Some(agent)) = (parts.device, &parts.user_agent) {
         parts.device = Some(kind_of(agent)?);
     }
+    let agent = parts.user_agent.as_deref();
+    if let Some((version, model)) = agent.and_then(phone_of_agent) {
+        parts.system.get_or_insert_with(|| version.to_owned());
+        if !model.is_empty() {
+            parts.model.get_or_insert_with(|| model.to_owned());
+        }
+    }
     if parts.device == Some(DeviceKind::Iphone) && !DeviceKind::Iphone.fits(&identity.engine()) {
         return Err(ReadProblem::Iphone);
     }
@@ -113,7 +120,6 @@ fn wish_of_our_own(identity: Identity) -> IdentityEdit {
     // What the browser decides by itself is nothing to bring along.
     parts.cores = parts.cores.filter(|cores| *cores != 0);
     parts.memory = parts.memory.filter(|memory| *memory != 0);
-    parts.user_agent = parts.user_agent.filter(|agent| !agent.is_empty());
     let mut wish = IdentityEdit {
         webrtc: Some(identity.webrtc),
         ..parts.into()
@@ -184,9 +190,9 @@ fn fit(
         left_out: Vec::new(),
     };
     let parts = wish.parts;
-    if let Some(kind) = parts.device {
-        trial.put(EditField::Device, |edit| edit.parts.device = Some(kind));
-    }
+    let is_that_kind = parts
+        .device
+        .is_none_or(|kind| trial.put(EditField::Device, |edit| edit.parts.device = Some(kind)));
     let kind = trial.so_far().kind();
     let gpu = parts.gpu.as_ref();
     let gpu = gpu.and_then(|gpu| devices::fitting_gpu(gpu, kind, &engine, computer));
@@ -196,25 +202,12 @@ fn fit(
     let model = parts.model.filter(is_ours);
     let is_known = model
         .is_some_and(|model| trial.put(EditField::Model, |edit| edit.parts.model = Some(model)));
-    // Until now it is a phone that chance has given, and that one has a card of its own.
-    if let Some(gpu) = gpu.as_ref().filter(|_| kind.is_phone() && !is_known) {
+    // Until now it is a phone that chance has given, with a card and a screen of its own.
+    if kind.is_phone() && !is_known {
         let mut draw = Draw::new(&identity.seed, "phone");
-        let model = devices::phone_with(kind, gpu, parts.screen, computer, &mut draw);
+        let (screen, density) = (parts.screen, parts.density);
+        let model = devices::phone_with(kind, gpu.as_ref(), screen, density, computer, &mut draw);
         trial.put(EditField::Model, |edit| edit.parts.model = model);
-    }
-    if let Some(system) = parts.system.filter(|system| !system.is_empty()) {
-        trial.put(EditField::System, |edit| edit.parts.system = Some(system));
-    }
-    if let Some(agent) = parts.user_agent {
-        // The usual words need not be kept: they grow older with the browser by themselves.
-        let os = trial.so_far().os;
-        let usual = user_agent(None, &os, &engine, "0");
-        let is_usual = user_agent(Some(&agent), &os, &engine, "0") == usual;
-        if !is_usual {
-            trial.put(EditField::UserAgent, |edit| {
-                edit.parts.user_agent = Some(agent);
-            });
-        }
     }
     match gpu {
         Some(gpu) => {
@@ -222,6 +215,23 @@ fn fit(
         }
         None if parts.gpu.is_some() => trial.left_out.push(EditField::Gpu),
         None => {}
+    }
+    // The 10 of an Android is not that of a Windows.
+    let system = parts
+        .system
+        .filter(|system| is_that_kind && !system.is_empty());
+    if let Some(system) = system {
+        trial.put(EditField::System, |edit| edit.parts.system = Some(system));
+    }
+    if let Some(agent) = parts.user_agent {
+        // The usual words need not be kept: they grow older with the browser by themselves.
+        let os = trial.so_far().os;
+        let usual = user_agent(None, &os, &engine, "0");
+        let is_usual = user_agent(Some(&without_phone(&agent)), &os, &engine, "0") == usual;
+        let agent = if is_usual { String::new() } else { agent };
+        trial.put(EditField::UserAgent, |edit| {
+            edit.parts.user_agent = Some(agent);
+        });
     }
     let limits = limits(&trial.so_far(), computer);
     // A computer cannot do more than it has; the nearest it can do is better than nothing.
@@ -283,6 +293,11 @@ fn fit(
 impl Told {
     fn wish(self) -> IdentityEdit {
         let vendor = self.gpu_vendor.unwrap_or_default();
+        let agent = self.agent.as_deref();
+        let is_phone = agent.is_some_and(|agent| kind_of(agent).is_ok_and(DeviceKind::is_phone));
+        // Most computers that tell of a full battery have none: pages see the same.
+        let has_none = |charge: u8| charge == Device::FULL && !is_phone;
+        let charge = |charge| if has_none(charge) { 0 } else { charge };
         let point = self.latitude.zip(self.longitude);
         let point = point
             .map(|(latitude, longitude)| Geolocation::At(Point::from_degrees(latitude, longitude)));
@@ -296,7 +311,7 @@ impl Told {
                 .zip(self.height)
                 .map(|(width, height)| ScreenSize { width, height }),
             density: self.density,
-            battery: self.battery,
+            battery: self.battery.map(charge),
             cameras: self.cameras,
             microphones: self.microphones,
             user_agent: self.agent,
@@ -469,9 +484,28 @@ mod tests {
         assert_eq!(identity.kind(), DeviceKind::Android);
         // These are the usual words.
         assert_eq!((identity.user_agent, left_out), (None, Vec::new()));
+        // Words of old name the phone, and a Chrome of today does not say them any more.
+        let old = "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) \
+                   Chrome/112.0.5615.135 Mobile Safari/537.36";
+        let (identity, left_out) = after(old, &EngineId::ALIASMODE);
+        assert_eq!((identity.user_agent, left_out), (None, Vec::new()));
+        assert_eq!(identity.os.version, "14");
+        assert_eq!(identity.device.unwrap().model, "SM-S911B");
+        let (identity, left_out) = after(&old.replace("SM-S911B", "X-1"), &EngineId::ALIASMODE);
+        assert_eq!(
+            (identity.user_agent, left_out),
+            (None, vec![EditField::Model])
+        );
         let (identity, left_out) = after(phone, &EngineId::CAMOUCAT);
         assert_eq!(identity.kind(), DeviceKind::This);
         assert!(left_out.contains(&EditField::Device), "{left_out:?}");
+        // Firefox cannot be a phone, and Android 10 is no Windows 10.
+        let own = profile(&EngineId::CAMOUCAT, DeviceKind::Windows, 1);
+        let mut newer = own.clone();
+        newer.os.version = "11".into();
+        let (edit, left_out) = read(&old.replace("14", "10"), &newer, &computer()).unwrap();
+        assert_eq!(edited(&newer, &edit, &computer()).unwrap(), newer);
+        assert_eq!(left_out, [EditField::Device, EditField::UserAgent]);
     }
 
     #[test]
@@ -521,6 +555,83 @@ mod tests {
                     devices::ready_gpu(ready, device.kind, &EngineId::ALIASMODE, &computer());
                 assert_eq!(card, Some(device.gpu));
             }
+        }
+    }
+
+    #[test]
+    fn a_phone_is_not_put_together_of_two() {
+        let told = |screen: (u32, u32), ratio: f64, memory: u16| {
+            json!({
+                "userAgent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like \
+                    Gecko) Chrome/150.0.0.0 Mobile Safari/537.36",
+                "screen": { "width": screen.0, "height": screen.1 },
+                "devicePixelRatio": ratio,
+                "deviceMemory": memory,
+            })
+            .to_string()
+        };
+        let memory_of = |identity: &Identity| match identity.machine {
+            Machine::AliasMode { memory, .. } => memory,
+            Machine::Camoucat { .. } => None,
+        };
+        for seed in 0..20 {
+            let own = profile(&EngineId::ALIASMODE, DeviceKind::This, seed);
+            let after = |text: &str| {
+                let (edit, left_out) = read(text, &own, &computer()).unwrap();
+                (edited(&own, &edit, &computer()).unwrap(), left_out)
+            };
+            // No card is told, and the screen finds a phone that has it.
+            let (identity, left_out) = after(&told((360, 800), 3., 8));
+            let shown = identity.screen.unwrap();
+            let device = identity.device.as_ref().unwrap();
+            assert_eq!((shown.width, shown.height), (360, 800));
+            assert_eq!((device.density, left_out), (30_000, Vec::new()));
+            // Nobody here knows a phone like that: it stays one people have, and that is said.
+            let (identity, left_out) = after(&told((400, 700), 2., 4));
+            let device = identity.device.as_ref().unwrap();
+            let phone = devices::known(device.kind, &device.model, &computer()).unwrap();
+            assert_eq!(
+                identity.screen,
+                Some(phone.shown.size()),
+                "{}",
+                device.model
+            );
+            assert_eq!(device.density, phone.shown.density);
+            assert!(phone.memory.contains(&memory_of(&identity).unwrap()));
+            assert!(left_out.starts_with(&[EditField::Screen, EditField::Density]));
+        }
+    }
+
+    #[test]
+    fn a_full_battery_is_none_except_that_of_a_phone() {
+        let told = |system: &str, level: f64| {
+            let agent = format!("Mozilla/5.0 ({system}) Chrome/150.0.0.0 Safari/537.36");
+            let battery = json!({ "charging": true, "level": level });
+            json!({ "userAgent": agent, "battery": battery }).to_string()
+        };
+        let windows = "Windows NT 10.0; Win64; x64";
+        for (system, level, wanted) in [
+            (windows, 1., None),
+            (windows, 0.4, Some(40)),
+            ("Linux; Android 10; K", 1., Some(Device::FULL)),
+        ] {
+            let (identity, _) = after(&told(system, level), &EngineId::ALIASMODE);
+            assert_eq!(identity.device.unwrap().battery, wanted, "{system}");
+        }
+    }
+
+    #[test]
+    fn the_usual_words_take_the_place_of_those_a_person_has_written() {
+        let engine = EngineId::ALIASMODE;
+        let mut own = profile(&engine, DeviceKind::Windows, 1);
+        let old = "Mozilla/5.0 (Windows NT 10.0; WOW64) Chrome/140.0.0.0 Safari/537.36";
+        own.user_agent = Some(old.to_owned());
+        let source = profile(&engine, DeviceKind::Windows, 2);
+        let usual = user_agent(None, &source.os, &engine, "150.0.7000.12");
+        for text in [json!({ "identity": source }).to_string(), usual] {
+            let (edit, left_out) = read(&text, &own, &computer()).unwrap();
+            let new = edited(&own, &edit, &computer()).unwrap();
+            assert_eq!((new.user_agent, left_out), (None, Vec::new()));
         }
     }
 

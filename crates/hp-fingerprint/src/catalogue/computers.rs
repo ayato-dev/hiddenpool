@@ -3,8 +3,6 @@
 use super::{Form, Graphics, Ready, Shown};
 
 pub const WINDOWS: [&str; 2] = ["11", "10"];
-/// Windows 11 does not take processors of the seventh generation and older.
-const WINDOWS_10: [&str; 1] = ["10"];
 
 const HD: Shown = Shown::new(1366, 768, 10_000);
 /// 1920 by 1080 at 125 %, as laptops of 15 inches come out of the box, at 150 %, as those of 14
@@ -64,13 +62,6 @@ const fn desktop(
     }
 }
 
-const fn old(ready: Ready) -> Ready {
-    Ready {
-        versions: &WINDOWS_10,
-        ..ready
-    }
-}
-
 /// Without those with a touch screen, such as the Surface: a page finds out that nothing here
 /// answers to fingers.
 #[rustfmt::skip] // One device a line.
@@ -116,7 +107,7 @@ pub const LAPTOPS: [Ready; 108] = [
     laptop("victus-16", "HP", "Victus 16 (RTX 4060)", 0x28E0, &[16], &[16, 32], FHD_125),
     laptop("omen-16", "HP", "OMEN 16 (RTX 3060)", 0x2520, &[16], &[16, 32], FHD_125),
 
-    old(laptop("latitude-5480", "Dell", "Latitude 5480 (HD 620)", 0x5916, &[4], &[8], FHD_125)),
+    laptop("latitude-5480", "Dell", "Latitude 5480 (HD 620)", 0x5916, &[4], &[8], FHD_125),
     laptop("latitude-7490", "Dell", "Latitude 7490 (i5-8350U)", 0x5917, &[8], &[8, 16], FHD_150),
     laptop("latitude-5410", "Dell", "Latitude 5410 (i5-10210U)", 0x9B41, &[8], &[8, 16], FHD_150),
     laptop("latitude-5420", "Dell", "Latitude 5420 (i5-1135G7)", 0x9A49, &[8], &[8, 16], FHD_150),
@@ -261,10 +252,10 @@ pub const DESKTOPS: [Ready; 54] = [
     desktop("pc-uhd-730", "PC", "Intel UHD 730", 0x4692, &[12], &[8, 16], FHD),
     desktop("pc-uhd-770", "PC", "Intel UHD 770", 0x4680, &[20, 24], &[16, 32], FHD),
 
-    old(desktop("optiplex-3050", "Dell", "OptiPlex 3050 (i5-7500)", 0x5912, &[4], &[8], FHD)),
+    desktop("optiplex-3050", "Dell", "OptiPlex 3050 (i5-7500)", 0x5912, &[4], &[8], FHD),
     desktop("optiplex-7060", "Dell", "OptiPlex 7060 (i5-8500)", 0x3E92, &[6], &[8, 16], FHD),
     desktop("optiplex-7090", "Dell", "OptiPlex 7090 (i5-11500)", 0x4C8A, &[12], &[8, 16], FHD),
-    old(desktop("elitedesk-800-3", "HP", "EliteDesk 800 G3 (i5-6500)", 0x1912, &[4], &[8, 16], FHD)),
+    desktop("elitedesk-800-3", "HP", "EliteDesk 800 G3 (i5-6500)", 0x1912, &[4], &[8, 16], FHD),
     desktop("prodesk-600-4", "HP", "ProDesk 600 G4 (i5-8500)", 0x3E92, &[6], &[8, 16], FHD),
     desktop("thinkcentre-m720", "Lenovo", "ThinkCentre M720 (i5-8400)", 0x3E92, &[6], &[8, 16], FHD),
 ];

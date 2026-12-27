@@ -911,7 +911,8 @@ impl ProfilesRepo {
     }
 
     /// Pins every profile of the version `old` to the version `new`, those in the bin too. What
-    /// a locked one is pinned to nobody sees. `None`: those that have no version.
+    /// a locked one is pinned to nobody sees. `None`: those that have no version. What sites see
+    /// in the new one nobody has looked at yet.
     pub async fn change_version(
         &self,
         engine: EngineId,
@@ -927,11 +928,13 @@ impl ProfilesRepo {
                 for card in cards {
                     if let Some(mut hidden) = seals::hidden(conn, &keys, card.id)? {
                         hidden.card.engine_version = Some(new.clone());
+                        hidden.checked = None;
                         seals::hide(conn, &keys, card.id, &hidden)?;
                         continue;
                     }
                     conn.prepare_cached("UPDATE profile SET engine_version = ?2 WHERE id = ?1")?
                         .execute((card.id.to_string(), new.as_str()))?;
+                    identities::forget_check(conn, card.id)?;
                 }
                 Ok(())
             })

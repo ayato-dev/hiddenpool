@@ -1,5 +1,7 @@
 //! A device sites see instead of this computer, and how its browser introduces itself.
 
+use std::ops::Range;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -142,6 +144,11 @@ pub struct Device {
     pub microphones: u8,
 }
 
+impl Device {
+    /// The charge of a battery on the mains. Pages see the same as on a computer without one.
+    pub const FULL: u8 = 100;
+}
+
 /// How a page lies in the window when the browser passes for a phone. Chromium has no window as
 /// narrow as that.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,15 +261,53 @@ pub fn user_agent(own: Option<&str>, os: &Os, engine: &EngineId, version: &str) 
     format!("Mozilla/5.0 ({system}; rv:{major}.0) Gecko/20100101 Firefox/{major}.0")
 }
 
-/// Puts the `major` version in the place of the one the words name.
+/// Puts the `major` version in the place of the one the words name. No browser tells more of it.
 fn with_version(agent: &str, engine: &EngineId, major: &str) -> String {
+    let rest = if *engine == EngineId::ALIASMODE {
+        ".0.0.0"
+    } else {
+        ".0"
+    };
     let mut agent = agent.to_owned();
     for mark in [version_mark(engine), "rv:"] {
         let Some(at) = agent.find(mark).map(|at| at + mark.len()) else {
             continue;
         };
-        let digits = agent[at..].bytes().take_while(u8::is_ascii_digit).count();
-        agent.replace_range(at..at + digits, major);
+        let is_of_version = |byte: &u8| byte.is_ascii_digit() || *byte == b'.';
+        let length = agent[at..].bytes().take_while(is_of_version).count();
+        agent.replace_range(at..at + length, &format!("{major}{rest}"));
+    }
+    agent
+}
+
+/// What every Chrome on Android has said for years in the place of the version and the model.
+const ANY_PHONE: &str = "10; K";
+
+/// Where words of old name a phone: `13; SM-S911B`.
+fn phone_in(agent: &str) -> Option<Range<usize>> {
+    const MARK: &str = "Android ";
+    let start = agent.find(MARK)? + MARK.len();
+    let end = start + agent[start..].find(')')?;
+    (agent[start..end] != *ANY_PHONE).then_some(start..end)
+}
+
+/// The version of Android and the model in words of old: the headers beside them tell both too. The
+/// model may be missing. `None`: they name no phone.
+#[must_use]
+pub fn phone_of_agent(agent: &str) -> Option<(&str, &str)> {
+    let named = &agent[phone_in(agent)?];
+    let (version, model) = named.split_once("; ").unwrap_or((named, ""));
+    let version = version.split('.').next().unwrap_or(version);
+    let model = model.split(" Build/").next().unwrap_or(model);
+    Some((version, model))
+}
+
+/// The words as a Chrome of today says them of the same phone.
+#[must_use]
+pub fn without_phone(agent: &str) -> String {
+    let mut agent = agent.to_owned();
+    if let Some(named) = phone_in(&agent) {
+        agent.replace_range(named, ANY_PHONE);
     }
     agent
 }
@@ -329,6 +374,32 @@ mod tests {
             user_agent(Some(own), &phone, &EngineId::CAMOUCAT, "159.0"),
             "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0"
         );
+        // The rest of a version that has never been together with this one goes with it.
+        let own = agent.replace("159.0.0.0", "112.0.5615.135");
+        let told = user_agent(Some(&own), &phone, &EngineId::ALIASMODE, "159.0.8154.34");
+        assert_eq!(told, agent);
+    }
+
+    #[test]
+    fn words_of_old_name_a_phone() {
+        let usual = "Mozilla/5.0 (Linux; Android 10; K) Chrome/112.0.0.0 Mobile Safari/537.36";
+        assert_eq!(phone_of_agent(usual), None);
+        assert_eq!(without_phone(usual), usual);
+        for (words, version, model) in [
+            ("13; SM-S911B", "13", "SM-S911B"),
+            (
+                "8.1.0; Redmi Note 5 Build/OPM1.171019.011",
+                "8",
+                "Redmi Note 5",
+            ),
+            ("13", "13", ""),
+        ] {
+            let own = usual.replace(ANY_PHONE, words);
+            assert_eq!(phone_of_agent(&own), Some((version, model)));
+            assert_eq!(without_phone(&own), usual);
+        }
+        let computer = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/112.0.0.0";
+        assert_eq!(phone_of_agent(computer), None);
     }
 
     #[test]

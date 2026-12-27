@@ -49,7 +49,7 @@ If you don't want to hear of it, tick **Ignore IP changes within the country** a
 
 If the proxy comes out in another country, HiddenPool stops the traffic. **Continue with the new IP address** restarts the browser with the same tabs and the settings of the new place. The real IP address stays hidden all the time.
 
-In a call (WebRTC), a page sees the address the proxy has now. If the proxy carries no UDP, a page sees none, as in any network that blocks UDP. In Chrome, HiddenPool shows the address of such a proxy once all of its latest checks, over at least an hour, have seen the same one.
+In a call (WebRTC), a page sees the address the proxy has now. If the proxy carries no UDP, a page in Firefox sees none, as in any network that blocks UDP. A page in Chrome sees the address the proxy had when the profile opened. If the proxy is known to change its address, a page in Chrome sees none either. The address of your computer is never shown, not even to a page that may use the microphone.
 
 ### When a proxy passes traffic straight through
 

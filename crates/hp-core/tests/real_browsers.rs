@@ -306,9 +306,14 @@ async fn goes_only_its_way(engine: &str, through: Through) {
         told.contains("Europe/Berlin") && told.contains("de-DE"),
         "{told}"
     );
-    let shows_the_exit = format!("{} ", BERLIN.ip);
-    assert_eq!(told.contains(&shows_the_exit), has_datagrams, "{told}");
-    assert_eq!(told.contains("srflx"), has_datagrams, "{told}");
+    // AliasMode is told where its proxy comes out, Camoucat finds it only by datagrams.
+    let shows_the_exit = has_datagrams || engine == "aliasmode";
+    assert_eq!(
+        told.contains(&format!("{} ", BERLIN.ip)),
+        shows_the_exit,
+        "{told}"
+    );
+    assert_eq!(told.contains("srflx"), shows_the_exit, "{told}");
     // As in every browser: the name that stands for the address of this computer.
     assert!(told.contains(".local "), "{told}");
     // The address this computer has in its own network; nothing is sent to find it.
@@ -584,7 +589,7 @@ async fn aliasmode_goes_only_through_its_vpn() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
-async fn aliasmode_tells_no_address_a_call_cannot_find() {
+async fn aliasmode_tells_a_call_where_its_proxy_comes_out() {
     goes_only_its_way("aliasmode", Through::Http).await;
 }
 

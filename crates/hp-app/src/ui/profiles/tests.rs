@@ -7,6 +7,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Mutex;
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
@@ -18,7 +19,7 @@ use hp_domain::command::profiles::{
     GroupCreate, ProfileClone, ProfilePatch, ProfileTrash, ProfileUpdate, StageCreate,
 };
 use hp_domain::engine::EngineState;
-use hp_domain::identity::{Computer, DeviceKind, Monitor};
+use hp_domain::identity::{Computer, DeviceKind, DeviceParts, Monitor, Os, OsFamily};
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, ProfileKind, ProfileName, Shape, StageName,
 };
@@ -1267,6 +1268,45 @@ fn the_page_of_the_fingerprint_changes_the_device_and_the_habit(cx: &mut TestApp
 
     page.click("fingerprint-return");
     assert!(page.window.debug_bounds("profile-press").is_some());
+}
+
+/// The fonts of Windows 11 are not on a computer with Windows 10.
+#[gpui_kit::test]
+fn a_value_that_is_not_offered_any_more_can_be_left(cx: &mut TestAppContext) {
+    static VERSION: Mutex<&str> = Mutex::new("11");
+    let computer = || Computer {
+        os: Os {
+            family: OsFamily::Windows,
+            version: (*VERSION.lock().unwrap()).to_owned(),
+        },
+        cores: 8,
+        memory_gb: Some(16),
+        monitor: None,
+        ..hp_platform::os::computer()
+    };
+    let mut page = Page::on(computer, cx);
+    page.create("Shop", 1);
+    let id = page.lists().profiles[0].id;
+    let parts = DeviceParts {
+        device: Some(DeviceKind::Windows),
+        model: Some("optiplex-7060".to_owned()),
+        system: Some("11".to_owned()),
+        ..DeviceParts::default()
+    };
+    page.ask(FingerprintUpdate {
+        profile_id: id,
+        edit: parts.into(),
+    });
+    *VERSION.lock().unwrap() = "10";
+    page.window.simulate_resize(size(px(1280.), px(1800.)));
+    page.press("home");
+    page.press("enter");
+    page.click("profile-fingerprint");
+    page.choose("fingerprint-system", "menu-0");
+    let shown = page.ask(FingerprintGet { profile_id: id });
+    assert_eq!(shown.identity.os.version, "10");
+    // Now there is nothing to choose from.
+    assert!(page.window.debug_bounds("fingerprint-system").is_none());
 }
 
 #[gpui_kit::test]

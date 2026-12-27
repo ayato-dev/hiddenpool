@@ -270,6 +270,52 @@ async fn a_device_is_put_together_put_aside_and_given_out() {
     assert_eq!(get(&phone).await["device"], device_of(&mine));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_keeps_what_the_person_has_said() {
+    let core = test_core().await;
+    let get = async |id: &Value| {
+        let shown = ask(&core, "fingerprint_get", json!({ "profile_id": id })).await;
+        shown["identity"].clone()
+    };
+    let fox = json!({ "name": "Fox", "engine": "camoucat", "device": "windows" });
+    let id = ask(&core, "profile_create", fox).await["profiles"][0]["id"].take();
+    let said = json!({ "profile_id": id, "webrtc": "off", "language": "fr-FR",
+        "time_zone": "Europe/Paris", "geolocation": { "at": { "latitude": 48_856_600,
+        "longitude": 2_352_200 } } });
+    let old = ask(&core, "fingerprint_update", said).await["identity"].take();
+    // Only Firefox can do without calls, and only it differs from this computer by itself.
+    for (engine, webrtc, noise) in [
+        ("camoucat", "off", false),
+        ("aliasmode", "connections", true),
+    ] {
+        let copy = json!({ "profile_id": id, "name": engine, "engine": engine });
+        let copy = get(&ask(&core, "profile_clone", copy).await["id"]).await;
+        assert_ne!(copy["seed"], old["seed"]);
+        assert_eq!(copy["webrtc"], webrtc);
+        assert_eq!(copy["has_own_place"], true);
+        assert_eq!(copy["geo"]["languages"][0], "fr-FR");
+        assert_eq!(copy["geo"]["time_zone"], "Europe/Paris");
+        assert_eq!(copy["geo"]["geolocation"], old["geo"]["geolocation"]);
+        assert_eq!(
+            copy["noise"].as_bool().unwrap_or_default(),
+            noise,
+            "{engine}"
+        );
+    }
+    // What was said of the noise goes along to the same browser.
+    let chrome =
+        json!({ "name": "Chrome", "engine": "aliasmode", "device": "windows", "noise": false });
+    let id = ask(&core, "profile_create", chrome).await["profiles"][0]["id"].take();
+    let copy = ask(
+        &core,
+        "profile_clone",
+        json!({ "profile_id": id, "name": "Copy" }),
+    )
+    .await;
+    // What is not told of is off.
+    assert!(get(&copy["id"]).await["noise"].is_null());
+}
+
 /// The device of a preset in the form a fingerprint has it.
 fn device_of(preset: &Value) -> Value {
     let parts = &preset["parts"];
@@ -291,7 +337,7 @@ async fn a_fingerprint_brought_from_elsewhere_is_read_and_applied() {
     let found = ask(&core, "fingerprint_read", read).await;
     assert_eq!(
         found,
-        json!({ "edit": { "device": "android" }, "left_out": [] })
+        json!({ "edit": { "device": "android", "user_agent": "" }, "left_out": [] })
     );
     let mut edit = found["edit"].clone();
     edit["profile_id"] = id.clone();

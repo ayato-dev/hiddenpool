@@ -277,6 +277,7 @@ mod tests {
         let proxy = |reason| LaunchProblem::Proxy { hop: 0, reason };
         let mut problems = vec![
             LaunchProblem::NotInstalled,
+            LaunchProblem::NewerBrowser,
             LaunchProblem::Damaged,
             LaunchProblem::Blocked,
             LaunchProblem::InUse,
@@ -379,6 +380,8 @@ mod tests {
             (Some(SessionState::Closing { stuck: false }), Press::Close),
             (Some(SessionState::Closing { stuck: true }), Press::End),
             (failed(LaunchProblem::NotInstalled), Press::Open),
+            // There is nothing to download.
+            (failed(LaunchProblem::NewerBrowser), Press::Open),
             (failed(LaunchProblem::Damaged), Press::GetBrowser),
             (failed(LaunchProblem::NoWindow), Press::Open),
         ] {

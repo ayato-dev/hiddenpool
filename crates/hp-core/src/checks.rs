@@ -180,8 +180,14 @@ impl ChecksService {
         Ok(report)
     }
 
+    /// Whether every check so far has seen one and the same address of the way.
+    pub async fn keeps_its_address(&self, id: RouteId) -> bool {
+        let checks = self.inner.store.routes().checks(id).await;
+        checks.is_ok_and(|checks| keeps_for(&checks).is_some())
+    }
+
     /// Whether sites have seen one and the same address of the way for long enough to rely on it.
-    pub async fn is_steady(&self, id: RouteId) -> bool {
+    async fn is_steady(&self, id: RouteId) -> bool {
         let checks = self.inner.store.routes().checks(id).await;
         checks.is_ok_and(|checks| is_steady(&checks))
     }
@@ -430,15 +436,18 @@ impl ChecksService {
     }
 }
 
-/// `checks`: the latest first. One without an answer tells nothing about the address.
 fn is_steady(checks: &[CheckReport]) -> bool {
+    keeps_for(checks).is_some_and(|time| time >= STEADY_MS)
+}
+
+/// How long, in milliseconds, all of the `checks` have seen one and the same address. `None` when
+/// one of them has seen another. The latest comes first, and one without an answer tells nothing.
+fn keeps_for(checks: &[CheckReport]) -> Option<i64> {
     let seen = || checks.iter().filter(|check| check.works());
-    let (Some(last), Some(first)) = (seen().next(), seen().next_back()) else {
-        return false;
-    };
-    matches!(last.exit, Exit::Known { .. })
-        && seen().all(|check| check.exit == last.exit)
-        && last.checked_at - first.checked_at >= STEADY_MS
+    let (last, first) = (seen().next()?, seen().next_back()?);
+    let is_known = matches!(last.exit, Exit::Known { .. });
+    let is_one = is_known && seen().all(|check| check.exit == last.exit);
+    is_one.then_some(last.checked_at - first.checked_at)
 }
 
 /// A proxy that did not even let the route start is a result of the check as well.

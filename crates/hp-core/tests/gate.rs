@@ -506,8 +506,7 @@ async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
 /// A site that hears another address in a call than the one the page comes from takes the proxy
 /// for what it is.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_is_told_the_address_of_a_proxy_only_when_it_stays() {
-    const HOUR: i64 = 60 * 60 * 1000;
+async fn a_call_is_told_the_address_of_a_proxy_unless_it_is_known_to_change() {
     let shop = shop().await;
     shop.outside.exits_at(CHICAGO.ip).await;
     // Nobody answers a datagram.
@@ -520,25 +519,20 @@ async fn a_call_is_told_the_address_of_a_proxy_only_when_it_stays() {
         let of_calls = args.lines().filter(|arg| arg.contains("webrtc"));
         of_calls.map(str::to_owned).collect::<Vec<_>>()
     };
-    assert_eq!(calls().await, [""; 0], "it may be another one in a minute");
-
-    let route: RouteId = serde_json::from_value(shop.route.clone()).unwrap();
-    let seen_at = async |ip: Ipv4Addr, ago: i64| {
-        let report = json!({ "checked_at": SystemClock.now_ms() - ago, "exit": "known",
-            "ip": ip, "datagrams": "no" });
-        let report = serde_json::from_value(report).unwrap();
-        let routes = shop.core.store.routes();
-        routes.note_check(route, report).await.unwrap();
-    };
-    seen_at(CHICAGO.ip, 3 * HOUR).await;
-    let told = [
+    let [address, block] = [
         "--fingerprint-webrtc-ip=198.51.100.1",
         "--fingerprint-webrtc-udp=block",
     ];
-    assert_eq!(calls().await, told);
+    assert_eq!(calls().await, [address, block]);
 
-    seen_at(OSAKA.ip, 2 * HOUR).await;
-    assert_eq!(calls().await, [""; 0], "it has changed before");
+    let route: RouteId = serde_json::from_value(shop.route.clone()).unwrap();
+    let two_hours_ago = SystemClock.now_ms() - 2 * 60 * 60 * 1000;
+    let report = json!({ "checked_at": two_hours_ago, "exit": "known", "ip": OSAKA.ip,
+        "datagrams": "no" });
+    let report = serde_json::from_value(report).unwrap();
+    let routes = shop.core.store.routes();
+    routes.note_check(route, report).await.unwrap();
+    assert_eq!(calls().await, [block], "it may be another one in a minute");
 }
 
 /// Puts the stand-in for a program where the real one would be.

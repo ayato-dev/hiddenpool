@@ -335,11 +335,6 @@
       find(target)?.focus();
     },
 
-    value(target) {
-      const e = find(target);
-      return e ? (e.value ?? e.innerText) : null;
-    },
-
     // How often to press the arrow for every wanted option of a list, from its first one.
     options(target, wanted) {
       const e = find(target);

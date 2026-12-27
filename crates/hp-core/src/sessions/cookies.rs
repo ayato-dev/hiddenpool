@@ -195,6 +195,9 @@ impl SessionsService {
             purpose: Purpose::Cookies,
             ..Wishes::default()
         };
+        if let Some(entry) = self.entries().get_mut(&id) {
+            entry.wishes = wishes.clone();
+        }
         self.tell();
         let (told, hears) = oneshot::channel();
         self.see_to_the_end(id, move |this| async move {

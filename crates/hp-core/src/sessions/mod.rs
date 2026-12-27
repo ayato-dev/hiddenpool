@@ -434,6 +434,7 @@ impl SessionsService {
         let is_ours = |entry: &Entry| {
             entry.pages.is_some()
                 || entry.dresser.is_some()
+                || entry.wishes.purpose == Purpose::Cookies
                 || matches!(
                     entry.state,
                     SessionState::Moving { .. } | SessionState::Sealing { .. }

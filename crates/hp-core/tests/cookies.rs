@@ -9,7 +9,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{TestCore, test_core};
+use common::{TestCore, test_core, ui_env};
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::id::RequestId;
@@ -271,6 +271,37 @@ async fn whoever_breaks_a_change_off_does_not_lose_the_other_cookies() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!("there is {:?}", shop.names().await);
+}
+
+/// Its browsers may outlive the program, but not one that is open only for the cookies.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_program_ends_after_a_change_of_cookies() {
+    let shop = Shop::new("persistent").await;
+    let keep = json!({ "file": { "app": { "keep_browsers_on_exit": true } } });
+    shop.ask("settings_general_set", keep).await;
+    let cookies = json!([
+        { "name": "slow", "value": "1", "domain": "example.com", "expirationDate": 4_000_000_000_i64 },
+        { "name": "other", "value": "2", "domain": "example.org", "expirationDate": 4_000_000_000_i64 },
+    ]);
+    let import = json!({ "text": cookies.to_string() });
+    shop.cookies("import", import).await.unwrap();
+    let id = shop.id.as_str().unwrap();
+    let kept = shop.core.dir.path().join("profiles").join(id);
+    let kept = kept.join("browser/cookies.json");
+    let quits = async {
+        while std::fs::read(&kept).unwrap() != b"[]" {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let quit = ui_env("app_quit", json!({}));
+        shop.core.dispatch(quit).await.unwrap();
+        let ends = shop.core.shutdown_signal().wait();
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), ends).await;
+        ended.unwrap();
+        std::fs::read_to_string(&kept).unwrap()
+    };
+    let clear = shop.cookies("clear", json!({ "sites": ["example.com"] }));
+    let (_, kept) = tokio::join!(clear, quits);
+    assert!(kept.contains("other"), "{kept}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

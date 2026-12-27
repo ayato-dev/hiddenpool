@@ -120,10 +120,9 @@ impl ProfilesService {
             let extensions = names(self.store.extensions().list().await?, |known| {
                 (known.card.id, known.card.description.name.first)
             });
-            let unix_ms = self.clock.now_ms();
             let now = Now {
-                unix_ms,
-                utc_offset_ms: hp_platform::os::utc_offset_ms(unix_ms),
+                unix_ms: self.clock.now_ms(),
+                utc_offset_ms: hp_platform::os::utc_offset_ms,
             };
             items.retain(|card| {
                 let of_card = card.extensions.all(&sets);

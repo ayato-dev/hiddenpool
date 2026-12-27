@@ -49,11 +49,11 @@ impl DateTest {
         let Some(moment) = moment else {
             return self == Self::Never;
         };
-        let day = (moment + now.utc_offset_ms).div_euclid(DAY);
+        let day = || (moment + (now.utc_offset_ms)(moment)).div_euclid(DAY);
         match self {
             Self::Age(comparison, age) => comparison.holds((now.unix_ms - moment).cmp(&age)),
-            Self::Day(comparison, bound) => comparison.holds(day.cmp(&bound)),
-            Self::Days(from, to) => (from..=to).contains(&day),
+            Self::Day(comparison, bound) => comparison.holds(day().cmp(&bound)),
+            Self::Days(from, to) => (from..=to).contains(&day()),
             Self::Never => false,
             Self::Ever => true,
         }

@@ -134,11 +134,12 @@ pub struct Subject<'a> {
     pub state: RunState,
 }
 
-/// The present moment and how far the clock on the wall is ahead of UTC.
+/// The present moment, and how the clock on the wall goes.
 #[derive(Debug, Clone, Copy)]
 pub struct Now {
     pub unix_ms: i64,
-    pub utc_offset_ms: i64,
+    /// How far it is ahead of UTC at a moment, which in summer is not the same as in winter.
+    pub utc_offset_ms: fn(i64) -> i64,
 }
 
 impl ProfileQuery {

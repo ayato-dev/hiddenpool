@@ -79,10 +79,9 @@ impl Rows {
             Tab::Bin => &lists.bin,
             _ => &lists.profiles,
         });
-        let unix_ms = SystemClock.now_ms();
         let now = Now {
-            unix_ms,
-            utc_offset_ms: hp_platform::os::utc_offset_ms(unix_ms),
+            unix_ms: SystemClock.now_ms(),
+            utc_offset_ms: hp_platform::os::utc_offset_ms,
         };
         let wanted = |card: &ProfileCard| {
             let extensions = names.extensions_of(card);

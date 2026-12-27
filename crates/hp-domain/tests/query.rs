@@ -11,7 +11,7 @@ const DAY: i64 = 24 * 60 * 60 * 1000;
 /// 2026-12-22, 21:30 UTC: already the 23rd in Moscow.
 const NOW: Now = Now {
     unix_ms: 1_797_975_000_000,
-    utc_offset_ms: 3 * 60 * 60 * 1000,
+    utc_offset_ms: |_| 3 * 60 * 60 * 1000,
 };
 
 fn card() -> ProfileCard {
@@ -190,6 +190,32 @@ fn dates_are_ages_or_days_on_the_clock_on_the_wall() {
     ] {
         assert!(!finds(query), "{query:?}");
     }
+}
+
+#[test]
+fn a_day_in_summer_is_found_in_winter() {
+    // 2026-07-09, 22:30 UTC: half past midnight of the 10th in Berlin.
+    const NIGHT: i64 = 1_783_636_200_000;
+    let mut in_summer = card();
+    in_summer.created_at = NIGHT;
+    let subject = Subject {
+        card: &in_summer,
+        group: None,
+        stage: None,
+        route: None,
+        extensions: &[],
+        state: RunState::Stopped,
+    };
+    let in_berlin = Now {
+        utc_offset_ms: |moment| if moment < NIGHT + 90 * DAY { 2 } else { 1 } * 60 * 60 * 1000,
+        ..NOW
+    };
+    let finds = |query: &str| {
+        let query = ProfileQuery::parse(query).unwrap();
+        query.matches(&subject, in_berlin)
+    };
+    assert!(finds("created:2026-07-10") && finds("created:>=2026-07-10"));
+    assert!(!finds("created:2026-07-09"));
 }
 
 #[test]

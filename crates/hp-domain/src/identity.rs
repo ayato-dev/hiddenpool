@@ -11,10 +11,11 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::id::HistoryId;
+use crate::profile::EngineId;
 use crate::route::Point;
 
 pub use device::{
@@ -146,6 +147,35 @@ pub struct Geo {
     pub geolocation: Geolocation,
 }
 
+impl Geo {
+    /// Whether nothing of it can be more than a language and a time zone. They go into the command
+    /// line of a browser, next to what keeps it on its proxy.
+    fn is_sane(&self) -> bool {
+        const LONGEST: usize = 64;
+        const MOST_LANGUAGES: usize = 32;
+        let is_name = |text: &str, marks: &[u8]| {
+            let is_good = |byte: u8| byte.is_ascii_alphanumeric() || marks.contains(&byte);
+            (1..=LONGEST).contains(&text.len()) && text.bytes().all(is_good)
+        };
+        (1..=MOST_LANGUAGES).contains(&self.languages.len())
+            && self.languages.iter().all(|tag| is_name(tag, b"-_"))
+            && is_name(&self.time_zone, b"/_+-")
+    }
+}
+
+/// A place that makes no sense is as good as none: the next start looks where the profile goes
+/// online from.
+fn sane_place<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Geo>, D::Error> {
+    let geo = Option::<Geo>::deserialize(from)?;
+    Ok(geo.filter(Geo::is_sane))
+}
+
+/// So are words that are no User-Agent: every request of the browser carries them.
+fn sane_agent<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    let agent = Option::<String>::deserialize(from)?;
+    Ok(agent.filter(|agent| device::is_agent(agent)))
+}
+
 /// What only one of the engines understands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "engine", rename_all = "lowercase")]
@@ -187,6 +217,7 @@ pub struct Identity {
     /// `None`: as the monitor.
     pub screen: Option<ScreenSize>,
     /// `None`: the browser takes the language and the time zone of the computer.
+    #[serde(default, deserialize_with = "sane_place")]
     pub geo: Option<Geo>,
     /// The person has chosen the language or the time zone. A start does not change them
     /// without a question.
@@ -200,7 +231,11 @@ pub struct Identity {
     pub device: Option<Device>,
     /// The words of the person; the version of the browser in them is replaced by the real one.
     /// `None`: what such a browser says by itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "sane_agent",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub user_agent: Option<String>,
     /// Pictures and sound that pages make come out a little different in every profile, so
     /// that nobody finds two of them by it. Only `AliasMode`: Firefox draws differently at every
@@ -210,6 +245,15 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// The only browser that understands it.
+    #[must_use]
+    pub fn engine(&self) -> EngineId {
+        match self.machine {
+            Machine::Camoucat { .. } => EngineId::CAMOUCAT,
+            Machine::AliasMode { .. } => EngineId::ALIASMODE,
+        }
+    }
+
     #[must_use]
     pub fn kind(&self) -> DeviceKind {
         self.device
@@ -506,4 +550,53 @@ pub struct Computer {
     /// The language of the interface of the system, such as `de-DE`.
     pub language: Option<String>,
     pub time_zone: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) Chrome/159.0.0.0 Safari/537.36";
+
+    fn read(languages: &[&str], time_zone: &str, agent: &str) -> Identity {
+        let identity: Value = json!({
+            "seed": "07070707070707070707070707070707", "data_version": "test", "created_at": 0,
+            "os": { "family": "linux", "version": "" }, "screen": null,
+            "geo": {
+                "languages": languages, "time_zone": time_zone, "geolocation": "blocked"
+            },
+            "machine": { "engine": "aliasmode" }, "user_agent": agent,
+        });
+        serde_json::from_value(identity).unwrap()
+    }
+
+    #[test]
+    fn a_place_out_of_a_file_is_a_place_or_nothing() {
+        for zone in ["Europe/Berlin", "America/Port-au-Prince", "Etc/GMT+5"] {
+            assert!(read(&["de-DE", "de"], zone, AGENT).geo.is_some(), "{zone}");
+        }
+        let long = "a".repeat(65);
+        for (language, zone) in [
+            ("de", "Europe/Berlin\0"),
+            ("de", "Europe/Berlin\" --no-proxy-server"),
+            ("de", ""),
+            ("de", long.as_str()),
+            ("de\0", "Europe/Berlin"),
+            ("de,en --lang=x", "Europe/Berlin"),
+        ] {
+            let identity = read(&[language], zone, AGENT);
+            assert_eq!(identity.geo, None, "{language:?} {zone:?}");
+        }
+        assert_eq!(read(&[], "Europe/Berlin", AGENT).geo, None);
+    }
+
+    #[test]
+    fn a_browser_keeps_its_own_words_when_others_make_no_sense() {
+        let agent = |agent: &str| read(&["de"], "Europe/Berlin", agent).user_agent;
+        assert_eq!(agent(AGENT).as_deref(), Some(AGENT));
+        assert_eq!(agent(&format!("{AGENT}\r\nX-Any: 1")), None);
+        assert_eq!(agent(""), None);
+    }
 }

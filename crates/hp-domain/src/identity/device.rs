@@ -170,11 +170,16 @@ pub enum AgentProblem {
     OtherBrowser,
 }
 
+/// Whether the text looks like a User-Agent at all.
+pub(super) fn is_agent(text: &str) -> bool {
+    (20..=LONGEST_AGENT).contains(&text.len())
+        && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())
+        && text.starts_with("Mozilla/5.0 (")
+}
+
 /// What a User-Agent tells: the device.
 pub fn device_of_agent(agent: &str, engine: &EngineId) -> Result<OsFamily, AgentProblem> {
-    let is_text = (20..=LONGEST_AGENT).contains(&agent.len())
-        && agent.chars().all(|c| c == ' ' || c.is_ascii_graphic());
-    if !is_text || !agent.starts_with("Mozilla/5.0 (") {
+    if !is_agent(agent) {
         return Err(AgentProblem::Nonsense);
     }
     if agent.contains("iPhone") {

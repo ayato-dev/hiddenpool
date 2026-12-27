@@ -92,6 +92,10 @@ impl Parts {
         self.may_open(&card, wishes).await?;
         let program = self.program(&card, wishes).await?;
         let (identity, monitor) = self.fit_to_computer(&card, wishes).await?;
+        if identity.engine() != card.engine {
+            // Told in the words of another browser, it would not even hear of its proxy.
+            return Err(internal(id)("the fingerprint is for another browser"));
+        }
         let way = self.store.routes().get(card.route_id).await;
         let way = way.map_err(|error| match error {
             // While a profile is locked nobody knows that it needs the proxy.

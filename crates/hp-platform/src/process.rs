@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use hp_domain::Secret;
@@ -43,6 +44,20 @@ pub struct SpawnSpec {
     pub env: Vec<(OsString, OsString)>,
 }
 
+impl SpawnSpec {
+    /// The system reads a text up to its first zero. What stands behind it would be lost without
+    /// a word, and that may be what keeps a browser on its proxy.
+    fn check(&self) -> Result<(), SpawnError> {
+        let env = self.env.iter().flat_map(|(name, value)| [name, value]);
+        let is_whole = |text: &OsString| !text.as_encoded_bytes().contains(&0);
+        if self.args.iter().chain(env).all(is_whole) {
+            return Ok(());
+        }
+        let problem = io::Error::new(io::ErrorKind::InvalidInput, "a text with a zero in it");
+        Err(PlatformError::from(problem).into())
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SpawnError {
     #[error("the program is not there")]
@@ -73,6 +88,7 @@ pub struct Channel {
 
 /// Starts a program that is spoken to through a [`Channel`]. It ends together with this one.
 pub async fn spawn_with_channel(spec: SpawnSpec) -> Result<(Child, Channel), SpawnError> {
+    spec.check()?;
     start::start_with_channel(spec).await
 }
 
@@ -88,6 +104,7 @@ pub async fn spawn_with_input(
     outlives_us: bool,
     input: Secret<Vec<u8>>,
 ) -> Result<Child, SpawnError> {
+    spec.check()?;
     start::start(spec, outlives_us, input).await
 }
 
@@ -143,4 +160,24 @@ pub fn environment_without(unwanted: impl Fn(&str) -> bool) -> Vec<(OsString, Os
     std::env::vars_os()
         .filter(|(name, _)| !unwanted(&name.to_string_lossy().to_uppercase()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_cut_off_on_the_way_to_a_program() {
+        let args = |args: &[&str]| SpawnSpec {
+            args: args.iter().map(OsString::from).collect(),
+            ..SpawnSpec::default()
+        };
+        assert!(args(&["--a=b", "", "--proxy-server=x"]).check().is_ok());
+        assert!(args(&["--a=b\0", "--proxy-server=x"]).check().is_err());
+        let env = SpawnSpec {
+            env: vec![("A".into(), "b\0C=d".into())],
+            ..SpawnSpec::default()
+        };
+        assert!(env.check().is_err());
+    }
 }

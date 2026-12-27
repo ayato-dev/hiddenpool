@@ -162,8 +162,8 @@ async fn profile(store: &Store, kind: &str) -> ProfileId {
 async fn the_journal_does_not_tell_what_a_profile_hides() {
     let (_dir, store) = store().await;
     let agents = store.agents();
-    let claude = agents
-        .create(name("Claude"), Rights::default(), key(1))
+    let helper = agents
+        .create(name("Helper"), Rights::default(), key(1))
         .await
         .unwrap();
     let plain = profile(&store, "persistent").await;
@@ -173,7 +173,7 @@ async fn the_journal_does_not_tell_what_a_profile_hides() {
         let entry = JournalEntry {
             profile_ids,
             params: "{\"script\":\"1\"}".to_owned(),
-            ..entry(&claude, 1)
+            ..entry(&helper, 1)
         };
         agents.note(entry).await.unwrap();
     };
@@ -221,13 +221,13 @@ async fn the_journal_forgets_in_time_even_when_no_agent_comes() {
     const DAY: i64 = 24 * 60 * 60 * 1000;
     let (_dir, store) = store().await;
     let agents = store.agents();
-    let claude = agents
-        .create(name("Claude"), Rights::default(), key(1))
+    let helper = agents
+        .create(name("Helper"), Rights::default(), key(1))
         .await
         .unwrap();
     let now = SystemClock.now_ms();
     for days in [91, 89] {
-        agents.note(entry(&claude, now - days * DAY)).await.unwrap();
+        agents.note(entry(&helper, now - days * DAY)).await.unwrap();
     }
     agents.tidy_journal().await.unwrap();
     let kept = agents.journal(None, None, 10).await.unwrap();

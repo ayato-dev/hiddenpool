@@ -232,6 +232,9 @@ pub fn explain(problem: &LaunchProblem, cx: &App) -> SharedString {
             let names = names.join(", ");
             i18n::text_with("profiles.problem.foreign_extensions", "names", &names, cx)
         }
+        LaunchProblem::NoExtension { name } => {
+            i18n::text_with("profiles.problem.no_extension", "name", name, cx)
+        }
         LaunchProblem::Crashed { code } => {
             let code = format!("{code:#x}");
             i18n::text_with("profiles.problem.crashed", "code", &code, cx)
@@ -307,6 +310,9 @@ mod tests {
             LaunchProblem::Geo(Box::new(nowhere)),
             LaunchProblem::ForeignExtensions {
                 names: vec!["VPN".into()],
+            },
+            LaunchProblem::NoExtension {
+                name: "Notes".into(),
             },
             LaunchProblem::PortTaken,
             LaunchProblem::NetworkLost,

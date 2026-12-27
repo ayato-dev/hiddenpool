@@ -3,10 +3,9 @@
 use hp_domain::agent::{AgentCard, Allowed, JournalEntry, Rights};
 use hp_domain::profile::{AgentName, ProfileCard, ProfileKind};
 use hp_domain::{AgentId, ProfileId};
-use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension as _, Row, params_from_iter};
+use rusqlite::{Connection, OptionalExtension as _, Row};
 
-use super::{check_name_is_free, from_text, profiles, to_text};
+use super::{bring, check_name_is_free, from_text, profiles, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
 
@@ -96,19 +95,12 @@ pub(super) fn hide(conn: &Connection, profile: ProfileId) -> Result<(), StoreErr
 /// The journal of the database of `now` goes on in the copy that takes its place.
 pub(crate) fn bring_journal(copy: &Connection, now: &Connection) -> Result<(), StoreError> {
     copy.execute("DELETE FROM agent_journal", [])?;
-    let mut insert = copy.prepare(
+    let insert = copy.prepare(
         "INSERT INTO agent_journal (id, at, agent_id, agent, command, profiles, site, params, \
          consent, error, took_ms) VALUES (?1, ?2, (SELECT id FROM agent WHERE id = ?3), ?4, ?5, \
          ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
-    let mut read = now.prepare(ENTRIES)?;
-    let columns = read.column_count();
-    let mut entries = read.query([])?;
-    while let Some(entry) = entries.next()? {
-        let values = (0..columns).map(|column| entry.get::<_, Value>(column));
-        insert.execute(params_from_iter(values.collect::<Result<Vec<_>, _>>()?))?;
-    }
-    Ok(())
+    bring(now.prepare(ENTRIES)?, [], insert)
 }
 
 #[derive(Debug, Clone)]

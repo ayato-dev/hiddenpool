@@ -212,7 +212,6 @@ fn remove(place: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     #[test]

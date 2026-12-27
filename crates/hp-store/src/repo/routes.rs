@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension as _, Params, Row};
 
 use super::seals::Keyring;
 use super::transfer::PackedRoute;
-use super::{check_name_is_free, profiles, settings};
+use super::{bring, check_name_is_free, profiles, settings};
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
@@ -760,6 +760,18 @@ pub(super) fn settle(
         key.put(conn, password_of(&packed.id.to_string()), password, now)?;
     }
     Ok(packed.id)
+}
+
+/// The password of a route that has just come from another database of this computer: both are
+/// encrypted with the same key.
+pub(super) fn bring_password(
+    from: &Connection,
+    into: &Connection,
+    id: RouteId,
+) -> Result<(), StoreError> {
+    let read = "SELECT * FROM secret WHERE owner_kind = 'route' AND owner_id = ?1";
+    let insert = "INSERT INTO secret VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+    bring(from.prepare(read)?, [id.to_string()], into.prepare(insert)?)
 }
 
 /// A route of a subscription, as far as it is needed to find it in the next answer.

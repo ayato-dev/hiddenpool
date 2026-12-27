@@ -63,6 +63,8 @@ pub enum LaunchProblem {
     Geo(Box<GeoQuestion>),
     /// The person has put extensions into the browser that may lead it past its proxy.
     ForeignExtensions { names: Vec<String> },
+    /// The files of one of its extensions are gone.
+    NoExtension { name: String },
     /// The computer is not what the fingerprint promises. The person decides.
     Computer { changes: Vec<ComputerChange> },
     /// Another program has taken the port of the profile while its network was down.
@@ -119,6 +121,7 @@ impl LaunchProblem {
             Self::DirectForbidden => "direct_forbidden",
             Self::Geo(_) => "geo",
             Self::ForeignExtensions { .. } => "foreign_extensions",
+            Self::NoExtension { .. } => "no_extension",
             Self::Computer { .. } => "computer",
             Self::PortTaken => "port_taken",
             Self::NetworkLost => "network_lost",

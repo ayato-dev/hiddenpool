@@ -15,6 +15,7 @@ use hp_domain::extension::Description;
 use hp_domain::route::Password;
 use hp_domain::session::{SealProblem, SessionState};
 use hp_domain::{Clock, ProfileId};
+use hp_platform::files::patiently;
 use hp_store::{Known, Luggage, Store, Stored, Vault, VaultKey};
 use uuid::Uuid;
 
@@ -421,7 +422,7 @@ impl Placed {
         let ids = std::mem::take(&mut self.ids);
         for id in &ids {
             // An older database has forgotten a profile and not its data.
-            if let Err(error) = self.folders.spare(*id) {
+            if let Err(error) = patiently(|| self.folders.spare(*id)) {
                 tracing::warn!(profile = %id, %error, "older data stay at the place of new ones");
             }
         }

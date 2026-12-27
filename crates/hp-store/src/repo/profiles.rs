@@ -423,7 +423,7 @@ pub(crate) fn remember_deleted(conn: &Connection, ids: &[ProfileId]) -> Result<(
     Ok(())
 }
 
-/// No older copy knows of these any more.
+/// No older copy knows of these any more, or they are here again.
 pub(crate) fn forget_deleted(conn: &Connection, ids: &[ProfileId]) -> Result<(), StoreError> {
     let sql = format!("DELETE FROM {DELETED} {IN_LIST}");
     conn.execute(&sql, [id_list(ids)?])?;

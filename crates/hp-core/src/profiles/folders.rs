@@ -89,7 +89,8 @@ impl ProfileFolders {
     /// Whether something of a profile with a password is not in its archive, or is there and beside
     /// it as well.
     pub fn lies_open(&self, id: ProfileId) -> bool {
-        self.path(id).exists() || self.opening(id).exists()
+        let data = self.path(id);
+        data.exists() || self.opening(id).exists() || self.thrown(&data).next().is_some()
     }
 
     /// Everything of the profile: its place, and where it lies when it is not there.
@@ -113,19 +114,28 @@ impl ProfileFolders {
 
     /// Takes a folder away from its place at once, so nobody can mistake what is left of it for the
     /// whole, and deletes it. An error tells that something of it is still there: at its place, or
-    /// on its way out, where [`Self::tidy`] tries again.
+    /// on its way out, where the next call and [`Self::tidy`] try again.
     pub fn throw_away(&self, folder: &Path) -> std::io::Result<()> {
-        if !folder.exists() {
-            return Ok(());
+        if folder.exists() {
+            memory::uncover(folder).map_err(std::io::Error::other)?;
+            let purge = self.root.join(PURGE);
+            let aside = purge.join(format!("{}{}", Uuid::new_v4(), ending_of(folder)));
+            patiently(|| {
+                std::fs::create_dir_all(&purge)?;
+                std::fs::rename(folder, &aside)
+            })?;
         }
-        memory::uncover(folder).map_err(std::io::Error::other)?;
-        let purge = self.root.join(PURGE);
-        let aside = purge.join(Uuid::new_v4().to_string());
         patiently(|| {
-            std::fs::create_dir_all(&purge)?;
-            std::fs::rename(folder, &aside)
-        })?;
-        patiently(|| remove_folder(&aside))
+            self.thrown(folder)
+                .try_for_each(|left| remove_folder(&left))
+        })
+    }
+
+    /// What is left of the folder after [`Self::throw_away`].
+    fn thrown(&self, folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+        let ending = ending_of(folder);
+        let is_of_it = move |left: &PathBuf| left.to_string_lossy().ends_with(&ending);
+        self.on_their_way_out().filter(is_of_it)
     }
 
     /// A folder for work whose files nobody keeps. What a crash leaves of it goes at the next
@@ -242,6 +252,12 @@ impl ProfileFolders {
     }
 }
 
+/// Tells whose folder it was when it lies among others under a name of its own.
+fn ending_of(folder: &Path) -> String {
+    let name = folder.file_name().unwrap_or_default();
+    format!(".{}", name.to_string_lossy())
+}
+
 fn is_temporary(folder: &Path) -> bool {
     let name = folder.file_name().and_then(OsStr::to_str);
     name.is_some_and(|name| name.starts_with(TEMPORARY))
@@ -318,6 +334,23 @@ mod tests {
         let left: Vec<_> = folders.on_their_way_out().collect();
         std::fs::set_permissions(left[0].join("browser"), access(0o700)).unwrap();
         folders.tidy(&HashSet::new());
+        assert_eq!(folders.on_their_way_out().count(), 0);
+    }
+
+    /// Whoever tries again must not take it for gone, and what is left of others is not its own.
+    #[test]
+    fn what_is_left_of_a_thrown_away_folder_is_known_and_goes_with_the_next_try() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = ProfileFolders::new(root.path().to_path_buf());
+        let (id, other) = (ProfileId::new(), ProfileId::new());
+        let left = |id| format!("{}{}", Uuid::new_v4(), ending_of(&folders.path(id)));
+        for name in [left(id), left(id), left(other)] {
+            make(&root.path().join(PURGE).join(name));
+        }
+        assert!(folders.lies_open(id) && !folders.is_aside(id));
+        folders.throw_away(&folders.path(id)).unwrap();
+        assert!(!folders.lies_open(id) && folders.lies_open(other));
+        folders.tidy(&HashSet::from([id, other]));
         assert_eq!(folders.on_their_way_out().count(), 0);
     }
 

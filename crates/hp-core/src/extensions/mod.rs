@@ -487,8 +487,8 @@ impl ExtensionsService {
             .partition(|known| known.card.origin == Origin::ChromeStore);
         for together in chrome.chunks(TOGETHER) {
             let ids = together.iter().map(|known| {
-                let told = &known.card.description;
-                (told.browser_id.as_str(), self.version_here(known))
+                let id = known.card.description.browser_id.as_str();
+                (id, self.version_here(known))
             });
             let address = self
                 .inner
@@ -539,12 +539,8 @@ impl ExtensionsService {
         newer: Result<Option<Next>, PackageProblem>,
         round: &mut Round,
     ) -> Result<(), CoreError> {
-        let is_newer = |newer: &Next| {
-            let waiting = known.card.waiting.as_ref();
-            let than = waiting.map(|waiting| waiting.version.as_str());
-            let than = than.unwrap_or_else(|| self.version_here(&known));
-            compare_versions(newer.version(), than).is_gt()
-        };
+        let is_newer =
+            |newer: &Next| compare_versions(newer.version(), self.version_here(&known)).is_gt();
         let brought = match newer {
             Ok(newer) => match newer.filter(is_newer) {
                 Some(newer) => self.bring(&known, &newer).await.map(Some),
@@ -583,13 +579,16 @@ impl ExtensionsService {
         self.put(new, Some(known)).await
     }
 
-    /// Every version is newer than one whose files are gone.
+    /// The newest version whose files are here. One that waits for the person is newer than the
+    /// other, and every version is newer than none.
     fn version_here<'a>(&self, known: &'a Stored) -> &'a str {
-        if self.folder(known.folder).exists() {
-            &known.card.description.version
-        } else {
-            "0"
-        }
+        let waiting = known.waiting.as_ref();
+        let waiting = waiting.map(|version| (version.folder, &version.description));
+        let mut versions = waiting
+            .into_iter()
+            .chain([(known.folder, &known.card.description)]);
+        let here = versions.find(|(folder, _)| self.folder(*folder).exists());
+        here.map_or("0", |(_, description)| &description.version)
     }
 
     async fn bring(&self, known: &Stored, newer: &Next) -> Result<Version, PackageProblem> {
@@ -703,13 +702,13 @@ impl ExtensionsService {
         })
     }
 
-    /// What the browser of the profile gets. An extension it does not take is left out, and
-    /// the list where the person ticks them tells why.
+    /// What the browser of the profile gets, with the names of all that. An extension it does not
+    /// take is left out, and the list where the person ticks them tells why.
     pub async fn of_profile(
         &self,
         card: &ProfileCard,
         browser_version: &str,
-    ) -> Result<Vec<Installed>, CoreError> {
+    ) -> Result<Vec<(Installed, String)>, CoreError> {
         if card.extensions == <_>::default() {
             return Ok(Vec::new());
         }
@@ -722,9 +721,13 @@ impl ExtensionsService {
             misfit.is_none()
         });
         Ok(fits
-            .map(|known| Installed {
-                browser_id: known.card.description.browser_id.clone(),
-                folder: self.folder(known.folder),
+            .map(|known| {
+                let told = &known.card.description;
+                let installed = Installed {
+                    browser_id: told.browser_id.clone(),
+                    folder: self.folder(known.folder),
+                };
+                (installed, told.name.first.clone())
             })
             .collect())
     }

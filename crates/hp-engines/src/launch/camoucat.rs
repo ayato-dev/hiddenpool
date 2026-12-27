@@ -630,6 +630,8 @@ mod tests {
             "user_pref(\"network.proxy.http\", \"\");\n",
             "user_pref(\"network.proxy.ssl_port\", 0);\n",
             "user_pref(\"network.proxy.system_wpad\", false);\n",
+            // The pages a person visits most are nobody's business outside of the profile.
+            "user_pref(\"browser.taskbar.lists.enabled\", false);\n",
             // Nobody asks where this computer really is, even for a site that was allowed to know.
             "user_pref(\"geo.provider.use_corelocation\", false);\n",
             "user_pref(\"geo.provider.ms-windows-location\", false);\n",

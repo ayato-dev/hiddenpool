@@ -663,18 +663,18 @@ async fn a_person_changes_their_mind_about_an_agent() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_journal_does_not_know_of_disposable_profiles() {
     let core = core().await;
-    let claude = agent(&core, "Claude", "work").await;
+    let helper = agent(&core, "Helper", "work").await;
     let new = |name, kind| json!({ "name": name, "engine": "aliasmode", "kind": kind });
-    let made = claude.json("profile_create", new("Shop", "persistent"));
+    let made = helper.json("profile_create", new("Shop", "persistent"));
     let kept = made.await["profiles"][0]["id"].take();
-    let made = claude.json("profile_create", new("Guest", "disposable"));
+    let made = helper.json("profile_create", new("Guest", "disposable"));
     let guest = made.await["profiles"][0]["id"].take();
     let copy = json!({ "profile_id": kept, "name": "Guest too", "kind": "disposable" });
-    claude.json("profile_clone", copy).await;
-    claude
+    helper.json("profile_clone", copy).await;
+    helper
         .json("profile_get", json!({ "profile_id": guest }))
         .await;
-    claude.json("group_list", json!({})).await;
+    helper.json("group_list", json!({})).await;
     let is_over = |journal: &Value| journal.to_string().contains("group_list");
     let journal = until(&core, "agent_journal", json!({ "limit": 50 }), is_over).await;
     let told = journal.as_array().unwrap().iter();

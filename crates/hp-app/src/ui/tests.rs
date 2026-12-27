@@ -424,6 +424,39 @@ fn what_could_not_be_read_is_told_and_asked_for_again(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn what_went_wrong_at_the_start_stays_until_it_has_been_read(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let notes = stage.window.update(|_, cx| Ui::global(cx).notes.clone());
+    let everything = StartupNotes {
+        damaged_settings: Some("settings.toml.damaged".into()),
+        settings_out_of_reach: true,
+        copy_stayed: true,
+        log_failed: true,
+        crashed_last_time: false,
+    };
+    stage.window.update(|_, cx| {
+        notes.update(cx, |notes, cx| {
+            *notes = everything;
+            cx.notify();
+        });
+    });
+    for button in [
+        "copy-stayed-0",
+        "log-failed-0",
+        "settings-damaged-0",
+        "settings-out-of-reach-0",
+    ] {
+        stage.settle();
+        let place = stage.window.debug_bounds(button).unwrap().center();
+        stage.window.simulate_click(place, Modifiers::default());
+    }
+    stage.settle();
+    let left = stage.window.update(|_, cx| notes.read(cx).clone());
+    let is_told = left.settings_out_of_reach || left.copy_stayed || left.log_failed;
+    assert!(!is_told && left.damaged_settings.is_none(), "{left:?}");
+}
+
+#[gpui_kit::test]
 fn the_place_of_the_window_is_saved_once_it_rests(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     for width in [1000., 1100., 1200.] {

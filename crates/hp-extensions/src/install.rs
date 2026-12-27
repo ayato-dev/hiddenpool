@@ -41,14 +41,35 @@ pub fn install(profile: &Path, family: Family, wanted: &[Installed]) -> io::Resu
     }
 }
 
+/// Whether there is anything to [`install`]: the library has the files, or the profile has got them
+/// already.
+#[must_use]
+pub fn has_files(profile: &Path, family: Family, wanted: &Installed) -> bool {
+    match family {
+        Family::Chromium => {
+            let ours = own_folder(&profile.join(UNPACKED_HERE), wanted);
+            ours.exists() || wanted.folder.join(UNPACKED).exists()
+        }
+        Family::Firefox => wanted.folder.join(XPI).exists(),
+    }
+}
+
+/// Another one for each version.
+fn own_folder(folder: &Path, extension: &Installed) -> PathBuf {
+    let version = extension.folder.file_name().unwrap_or_default();
+    let name = format!("{}-{}", extension.browser_id, version.to_string_lossy());
+    folder.join(name)
+}
+
 /// Each profile has files of its own: Chromium writes beside them.
 fn for_chromium(folder: &Path, wanted: &[Installed]) -> io::Result<Vec<PathBuf>> {
-    let mut there = Vec::new();
-    for extension in wanted {
-        let version = extension.folder.file_name().unwrap_or_default();
-        let name = format!("{}-{}", extension.browser_id, version.to_string_lossy());
-        there.push((folder.join(name), extension.folder.join(UNPACKED)));
-    }
+    let there: Vec<_> = wanted
+        .iter()
+        .map(|extension| {
+            let ours = own_folder(folder, extension);
+            (ours, extension.folder.join(UNPACKED))
+        })
+        .collect();
     if folder.exists() {
         for entry in std::fs::read_dir(folder)?.flatten() {
             // A Mac puts files of its own beside them.
@@ -389,19 +410,27 @@ mod tests {
         let profile = root.path().join("profile");
         let one = library(root.path(), "one", "v1", "1");
         let two = library(root.path(), "two", "v2", "2");
-        let folders = install(&profile, Family::Chromium, &[one.clone(), two]).unwrap();
+        let both = [one, two];
+        let folders = install(&profile, Family::Chromium, &both).unwrap();
+        let [one, two] = &both;
         assert_eq!(folders.len(), 2);
         // What the browser writes there stays until the version changes.
         std::fs::write(folders[0].join("index"), "x").unwrap();
         // Finder leaves such a file in every folder somebody has looked into.
         std::fs::write(profile.join(UNPACKED_HERE).join(".DS_Store"), "").unwrap();
         assert_eq!(
-            install(&profile, Family::Chromium, &[one]).unwrap(),
+            install(&profile, Family::Chromium, &both[..1]).unwrap(),
             folders[..1]
         );
         assert!(folders[0].join("index").exists() && !folders[1].exists());
 
         let newer = library(root.path(), "one", "v3", "3");
+        // What the profile has got does not need the library any more.
+        for gone in ["library/v1", "library/v2"] {
+            std::fs::remove_dir_all(root.path().join(gone)).unwrap();
+        }
+        let has = |one: &Installed| has_files(&profile, Family::Chromium, one);
+        assert!(has(one) && has(&newer) && !has(two));
         let now = install(&profile, Family::Chromium, &[newer]).unwrap();
         assert_eq!(std::fs::read(now[0].join("js").join("a.js")).unwrap(), b"3");
         assert!(!folders[0].exists());

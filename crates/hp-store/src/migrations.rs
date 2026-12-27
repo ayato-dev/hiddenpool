@@ -79,8 +79,8 @@ mod tests {
     fn the_traces_of_disposable_and_protected_profiles_go() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
         migrations().to_version(&mut conn, 12).unwrap();
-        let ids = [1, 2, 3].map(|number| format!("{number:036}"));
-        let [plain, disposable, sealed] = &ids;
+        let ids = [1, 2, 3, 4].map(|number| format!("{number:036}"));
+        let [plain, disposable, sealed, gone] = &ids;
         conn.execute_batch(&format!(
             "INSERT INTO profile (id, name, name_key, dir_name, engine, engine_version, route_id, \
              pinned, kind, launch_mode, skip_direct_prompt, launch, launch_schema, created_at, \
@@ -97,6 +97,7 @@ mod tests {
             vec![disposable],
             vec![sealed],
             vec![plain, disposable],
+            vec![gone],
         ] {
             conn.execute(
                 "INSERT INTO agent_journal (at, agent, command, profiles, site, params, took_ms) \
@@ -121,6 +122,7 @@ mod tests {
                 (list(&[plain]), false, kept),
                 (list(&[sealed]), true, "{}".to_owned()),
                 (list(&[plain]), true, "{}".to_owned()),
+                (list(&[gone]), true, "{}".to_owned()),
             ]
         );
         let history = "SELECT profile_id, 0, '' FROM identity_history ORDER BY profile_id";

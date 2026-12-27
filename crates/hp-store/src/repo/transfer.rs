@@ -398,6 +398,8 @@ impl TransferRepo {
                     }
                     added.push(id);
                 }
+                // One of them may have been deleted for good before.
+                profiles::forget_deleted(conn, &added)?;
                 Ok(added)
             })
             .await
@@ -477,6 +479,28 @@ fn settle(
         here.sets.insert(set.id, id);
     }
     Ok(here)
+}
+
+/// A profile goes from one database of this computer into another, and its proxy goes along unless it
+/// is there. Answers with the way it goes there.
+pub(super) fn bring_way(
+    from: &Connection,
+    into: &Connection,
+    card: &ProfileCard,
+) -> Result<RouteId, StoreError> {
+    let needs = needs(from, card)?;
+    let mut there = HashMap::new();
+    for route in routes::pack(from, |id| needs.contains(&id.0), None)? {
+        let is_there = profiles::exists(into, "route", route.id.to_string())?;
+        let id = routes::settle(into, &route, &there, None, card.updated_at)?;
+        if id == route.id && !is_there {
+            routes::bring_password(from, into, id)?;
+        }
+        there.insert(route.id, id);
+    }
+    // Nobody packs the direct way: it has the same id everywhere.
+    let way = there.get(&card.route_id).copied();
+    Ok(way.unwrap_or(card.route_id))
 }
 
 /// The card with everything it names as it is called here.

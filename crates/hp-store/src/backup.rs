@@ -186,12 +186,8 @@ fn tells_of_past(copy: &Connection) -> Result<bool, StoreError> {
 /// everything else the copies are as good as before. Answers with the deleted profiles that are in
 /// none of them now. On failure it is worth trying again.
 pub(crate) fn hide(conn: &Connection, data_root: &Path) -> Result<Vec<ProfileId>, StoreError> {
-    let (sealed, deleted) = (seals::ids(conn)?, profiles::deleted(conn)?);
-    // One of them may have come back in a file.
-    let here = profiles::here(conn, &deleted)?;
-    let mut gone = deleted.clone();
-    gone.retain(|id| !here.contains(id));
-    let mut hidden = Ok(deleted);
+    let (sealed, gone) = (seals::ids(conn)?, profiles::deleted(conn)?);
+    let mut hidden = Ok(());
     for copy in CopyKind::ALL.map(|kind| folder(data_root, kind)) {
         for copy in files(&copy).unwrap_or_default() {
             let Err(error) = hide_in(&copy, conn, &sealed, &gone) else {
@@ -204,7 +200,7 @@ pub(crate) fn hide(conn: &Connection, data_root: &Path) -> Result<Vec<ProfileId>
             }
         }
     }
-    hidden
+    hidden.map(|()| gone)
 }
 
 fn hide_in(

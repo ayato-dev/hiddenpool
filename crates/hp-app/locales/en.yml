@@ -548,6 +548,7 @@ profiles:
     refused: "The browser rejected the fingerprint: %{reason}"
     no_window: "The browser window did not appear. Try again."
     silent: "The browser started but is not responding. Try again."
+    no_extension: "Extension files are missing: %{name}. Add the extension again or turn it off in the profile."
     foreign_extensions: "Extension can change the proxy: %{names}"
     no_program: "The program for this connection could not be downloaded. %{problem}"
     program_damaged: "The program for this connection is damaged. Check your antivirus."

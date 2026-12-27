@@ -114,18 +114,20 @@ struct Wishes {
     way: Option<RouteId>,
     /// It has been open a moment ago, and the person goes on with the same pages.
     goes_on: bool,
-    /// A person has opened it, and has not given it to agents since.
+    /// A person has opened or taken it, and has not given it to agents since.
     is_of_person: bool,
+    /// Who had its pages before it closed to open again.
+    hold: Option<Hold>,
 }
 
 impl Wishes {
-    /// Whether they are the answer to what an earlier start has asked.
+    /// Whether they are the answer to what an earlier start has asked. About a start without a
+    /// proxy the window asks before every start of the person, so that is no answer to an agent.
     fn answers(&self, before: &SessionState) -> bool {
         let SessionState::Failed(problem) = before else {
             return false;
         };
         match problem {
-            LaunchProblem::DirectAsks => self.allow_direct,
             LaunchProblem::Geo(_) => self.on_mismatch != OnMismatch::Ask,
             LaunchProblem::Computer { .. } => self.on_computer_change != OnMismatch::Ask,
             LaunchProblem::ForeignExtensions { .. } => self.remove_foreign,
@@ -347,6 +349,7 @@ impl SessionsService {
                     way: only_now.then_some(route_id),
                     goes_on: true,
                     is_of_person: entry.wishes.is_of_person,
+                    hold: entry.pages.as_deref().map(Pages::hold),
                     ..Wishes::default()
                 });
                 entry.wishes.close.cancel();
@@ -421,9 +424,9 @@ impl SessionsService {
             task.pages.take(None);
         } else {
             task.pages.give_back();
-            if let Some(entry) = self.entries().get_mut(&id) {
-                entry.wishes.is_of_person = false;
-            }
+        }
+        if let Some(entry) = self.entries().get_mut(&id) {
+            entry.wishes.is_of_person = is_taken;
         }
         self.tell();
         Ok(Ack {})
@@ -689,6 +692,10 @@ impl SessionsService {
                 };
                 match spoken {
                     Ok(Ok(pages)) => {
+                        // What the person has taken stays with them.
+                        if let Some(Hold::Person { reason }) = &wishes.hold {
+                            pages.take(reason.clone());
+                        }
                         let pages = Arc::new(pages);
                         if let Some(addresses) = first_pages {
                             let opens = Arc::clone(&pages);

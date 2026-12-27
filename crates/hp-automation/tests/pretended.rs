@@ -4,8 +4,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use hp_automation::{DriveError, Driver, Language};
-use hp_domain::page::Scroll;
+use hp_automation::{Click, DriveError, Driver, Language};
+use hp_domain::page::{Point, Scroll, Target};
 use hp_platform::pipe::{ClientEnd, PipeClient, PipeServer, ServerEnd, pipe_name};
 use hp_platform::process::Channel;
 use serde_json::{Value, json};
@@ -34,8 +34,8 @@ async fn browser(frames: Value) -> Driver {
     pretend(frames).await.0
 }
 
-/// The same browser, and its end: it works until its channel is closed.
-async fn pretend(frames: Value) -> (Driver, JoinHandle<()>) {
+/// The same browser, and everything it was told: it works until its channel is closed.
+async fn pretend(frames: Value) -> (Driver, JoinHandle<Vec<Value>>) {
     let (to, reads) = pipe().await;
     let (from, writes) = pipe().await;
     let work = tokio::spawn(work(reads, writes, frames));
@@ -44,9 +44,10 @@ async fn pretend(frames: Value) -> (Driver, JoinHandle<()>) {
     (driver.await.unwrap(), work)
 }
 
-async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) {
+async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) -> Vec<Value> {
     let mut reads = BufReader::new(reads);
     let mut question = Vec::new();
+    let mut heard = Vec::new();
     while let Ok(1..) = reads.read_until(0, &mut question).await {
         question.pop();
         let asked: Value = serde_json::from_slice(&question).unwrap();
@@ -80,6 +81,12 @@ async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) {
             "Page.navigate" => {
                 Some(json!({ "method": "Inspector.targetReloadedAfterCrash", "sessionId": "S" }))
             }
+            // The page asks something as soon as the button is down.
+            "Input.dispatchMouseEvent" if asked["params"]["type"] == "mousePressed" => {
+                let question = json!({ "type": "alert", "message": "?" });
+                let method = "Page.javascriptDialogOpening";
+                Some(json!({ "method": method, "sessionId": "S", "params": question }))
+            }
             _ => None,
         };
         let answer = json!({ "id": asked["id"], "result": result });
@@ -89,7 +96,9 @@ async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) {
             // Whoever has asked hears the answer before anything else happens.
             sleep(THINKS / 5).await;
         }
+        heard.push(asked);
     }
+    heard
 }
 
 /// What the script beside the page says.
@@ -148,6 +157,22 @@ async fn a_tab_that_is_ready_too_late_does_not_keep_the_channel() {
     drop(driver);
     let is_over = timeout(SOON, work).await.is_ok();
     assert!(is_over, "the browser still waits for somebody");
+}
+
+#[tokio::test]
+async fn a_button_is_let_go_when_a_question_of_the_page_is_in_the_way() {
+    let (driver, work) = pretend(page()).await;
+    let tab = driver.first_tab().await.unwrap();
+    let at = Target::Point(Point { x: 9., y: 9. });
+    let clicked = tab.click(&at, &Click::default()).await.unwrap();
+    assert!(clicked.dialog.is_some());
+    drop((driver, tab));
+    let heard = timeout(SOON, work).await.unwrap().unwrap();
+    let kinds = heard
+        .iter()
+        .filter_map(|asked| asked["params"]["type"].as_str());
+    let kinds: Vec<_> = kinds.filter(|kind| *kind != "mouseMoved").collect();
+    assert_eq!(kinds, ["mousePressed", "mouseReleased"]);
 }
 
 #[tokio::test]

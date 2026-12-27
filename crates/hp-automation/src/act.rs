@@ -100,8 +100,9 @@ impl Drop for Grip<'_> {
         let (link, at) = (Arc::clone(&self.link), self.tab.mouse_at());
         tokio::spawn(async move {
             // The browser may be gone, and then nothing is held any more.
-            if let Some(button) = button {
-                let _ = link.mouse(up(button, at, 1, Modifiers::default())).await;
+            if button.is_some() {
+                let up = mouse(Move::Up, button, at, 1, Modifiers::default());
+                let _ = link.mouse(up).await;
             }
             for key in keys.iter().rev() {
                 let _ = link.key(key, false, Modifiers::default()).await;
@@ -110,12 +111,24 @@ impl Drop for Grip<'_> {
     }
 }
 
-fn up(button: MouseButton, at: Point, clicks: u8, modifiers: Modifiers) -> Mouse {
+/// `button`: the one it is about, or that is held along the way.
+fn mouse(
+    what: Move,
+    button: Option<MouseButton>,
+    at: Point,
+    clicks: u8,
+    modifiers: Modifiers,
+) -> Mouse {
     Mouse {
-        what: Move::Up,
+        what,
         at,
-        button: Some(button),
-        held: 0,
+        button,
+        held: match button.filter(|_| what != Move::Up) {
+            None => 0,
+            Some(MouseButton::Left) => 1,
+            Some(MouseButton::Right) => 2,
+            Some(MouseButton::Middle) => 4,
+        },
         clicks,
         modifiers,
     }
@@ -133,13 +146,16 @@ impl<'a> Grip<'a> {
     }
 
     async fn key(&mut self, key: &Key, is_down: bool) -> Result<(), DriveError> {
-        if is_down {
-            self.keys.push(key.clone());
-        } else {
-            self.keys.retain(|held| held != key);
-        }
-        let sent = self.link.key(key, is_down, self.modifiers);
-        self.tab.unless_asked(sent).await
+        let sends = async {
+            // Not before: a question of the page may be in the way of the browser hearing of it.
+            if is_down {
+                self.keys.push(key.clone());
+            } else {
+                self.keys.retain(|held| held != key);
+            }
+            self.link.key(key, is_down, self.modifiers).await
+        };
+        self.tab.unless_asked(sends).await
     }
 
     async fn hold(&mut self, modifier: Modifier, is_down: bool) -> Result<(), DriveError> {
@@ -154,28 +170,20 @@ impl<'a> Grip<'a> {
         self.key(key, false).await
     }
 
-    async fn mouse(&mut self, what: Move, at: Point, clicks: u8) -> Result<(), DriveError> {
-        let button = self.button;
-        let mouse = match (what, button) {
-            (Move::Up, Some(button)) => {
-                self.button = None;
-                up(button, at, clicks, self.modifiers)
-            }
-            _ => Mouse {
-                what,
-                at,
-                button,
-                held: match button {
-                    None => 0,
-                    Some(MouseButton::Left) => 1,
-                    Some(MouseButton::Right) => 2,
-                    Some(MouseButton::Middle) => 4,
-                },
-                clicks,
-                modifiers: self.modifiers,
-            },
+    async fn mouse(
+        &mut self,
+        what: Move,
+        button: Option<MouseButton>,
+        at: Point,
+        clicks: u8,
+    ) -> Result<(), DriveError> {
+        let sends = async {
+            // As with the keys.
+            self.button = button.filter(|_| what != Move::Up);
+            let mouse = mouse(what, button, at, clicks, self.modifiers);
+            self.link.mouse(mouse).await
         };
-        self.tab.unless_asked(self.link.mouse(mouse)).await
+        self.tab.unless_asked(sends).await
     }
 
     /// Where the mouse is, `count` times.
@@ -190,10 +198,9 @@ impl<'a> Grip<'a> {
             if click > 1 {
                 sleep(hand.pause(80., 150.)).await;
             }
-            self.button = Some(button);
-            self.mouse(Move::Down, at, click).await?;
+            self.mouse(Move::Down, Some(button), at, click).await?;
             sleep(hand.pause(40., 120.)).await;
-            self.mouse(Move::Up, at, click).await?;
+            self.mouse(Move::Up, Some(button), at, click).await?;
         }
         Ok(())
     }
@@ -202,7 +209,7 @@ impl<'a> Grip<'a> {
         let begins = Instant::now();
         for (when, at) in hand.way(self.tab.mouse_at(), to, width) {
             sleep_until(begins + when).await;
-            self.mouse(Move::Along, at, 0).await?;
+            self.mouse(Move::Along, self.button, at, 0).await?;
             *self
                 .tab
                 .mouse
@@ -685,13 +692,12 @@ impl Tab {
             }
         };
         let drags = async {
-            grip.button = Some(MouseButton::Left);
-            let at = self.mouse_at();
-            grip.mouse(Move::Down, at, 1).await?;
+            let left = Some(MouseButton::Left);
+            grip.mouse(Move::Down, left, self.mouse_at(), 1).await?;
             sleep(hand.pause(80., 200.)).await;
             grip.go_to(to, 20., &mut hand).await?;
             sleep(hand.pause(80., 200.)).await;
-            grip.mouse(Move::Up, to, 1).await
+            grip.mouse(Move::Up, left, to, 1).await
         };
         let done = drags.await;
         self.outcome(before, spot.map(|spot| spot.named()), done)

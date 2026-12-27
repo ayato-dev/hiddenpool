@@ -350,7 +350,9 @@ async fn a_locked_profile_can_be_renamed_and_thrown_away_but_not_changed() {
         .create(GroupName::new("Work").unwrap(), LabelColor::Blue)
         .await;
     let password = seal(&store, id).await;
+    assert_eq!(profiles.pins().await.unwrap().len(), 1);
     store.seals().lock(id);
+    assert_eq!(profiles.pins().await.unwrap().len(), 0, "nobody sees it");
     let group = group.unwrap().id;
     let change = json!({ "name": "Other", "group_id": group });
     let renamed = profiles.update(patch(id, change)).await.unwrap();

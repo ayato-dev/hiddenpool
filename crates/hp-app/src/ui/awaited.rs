@@ -89,14 +89,14 @@ pub async fn hear<T: Awaits, O>(
     match answer.await {
         Ok(output) => Some(output),
         Err(error) => {
-            cx.update(|cx| refuse(this, &error, cx));
+            cx.update(|cx| refuse(this, window::explain(&error, cx), cx));
             None
         }
     }
 }
 
-fn refuse<T: Awaits>(this: &WeakEntity<T>, error: &CommandError, cx: &mut App) {
-    let problem = window::explain(error, cx);
+/// Nothing has come of what `this` has asked for.
+pub fn refuse<T: Awaits>(this: &WeakEntity<T>, problem: SharedString, cx: &mut App) {
     // One that is on its way out is still there, but nobody reads it any more.
     let is_open = window::with_window(cx, WindowExt::has_active_dialog);
     match this.upgrade().filter(|_| is_open == Some(true)) {

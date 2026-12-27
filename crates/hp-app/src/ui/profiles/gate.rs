@@ -1,16 +1,19 @@
 //! Questions before a profile goes online (07 §12): without its browser, without a proxy, or
 //! with a fingerprint that tells of another place than the proxy does.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Window,
+    App, AppContext as _, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render,
+    Window,
 };
 use hp_domain::command::profiles::{ProfilePart, ProfilePatch, ProfileUpdate};
 use hp_domain::command::routes::RouteDistribute;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::engine::EngineVersion;
+use hp_domain::error::CommandError;
 use hp_domain::identity::{ComputerChange, ScreenSize};
 use hp_domain::profile::ProfileCard;
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch, SessionState};
@@ -22,10 +25,12 @@ use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::metrics;
 
+use super::broken::{self, Answer};
 use super::{entries, fingerprint, password, send, undo};
 use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::card::{cancel, trouble, words};
 use crate::ui::confirm::{self, Question};
+use crate::ui::core_link::CoreLink;
 use crate::ui::proxies::{self, pick};
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::{Ui, engines, i18n, window};
@@ -188,62 +193,83 @@ pub fn give(
     then: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl Fn(Vec<RouteId>, &mut Window, &mut App) {
     let then = Rc::new(then);
-    move |route_ids, window, cx| {
-        let lists = entries::lists(cx);
-        let is_new = |id: &ProfileId| {
-            lists
-                .way_of(*id)
-                .is_none_or(|way| !route_ids.contains(&way))
-        };
-        let changed: Vec<ProfileId> = profile_ids.iter().copied().filter(is_new).collect();
-        offer_now(&changed, &route_ids, window, cx);
-        let request = RouteDistribute {
+    move |route_ids, _, cx| {
+        let given = RouteDistribute {
             profile_ids: profile_ids.clone(),
             route_ids,
         };
         let then = Rc::clone(&then);
-        send(request, cx, move |before, window, cx| {
+        send(given.clone(), cx, move |before, window, cx| {
             undo::changed(before.profiles, [ProfilePart::Route], window, cx);
+            offer_now(&given, window, cx);
             then(window, cx);
         });
     }
 }
 
 /// A browser that is open goes on through the proxy it has opened with. The person may want the
-/// new one at once.
-pub fn offer_now(ids: &[ProfileId], routes: &[RouteId], window: &mut Window, cx: &mut App) {
-    let &[route_id] = routes else { return };
+/// one it has been given at once.
+pub fn offer_now(given: &RouteDistribute, window: &mut Window, cx: &mut App) {
     let lists = entries::lists(cx);
-    let is_open = |id: &ProfileId| matches!(lists.session(*id), Some(SessionState::Running { .. }));
-    let profile_ids: Vec<ProfileId> = ids.iter().copied().filter(is_open).collect();
-    if profile_ids.is_empty() {
+    let is_open = |id: ProfileId| matches!(lists.session(id), Some(SessionState::Running { .. }));
+    let in_turn = given.route_ids.iter().copied().cycle();
+    let mut by_way: HashMap<RouteId, Vec<ProfileId>> = HashMap::new();
+    for (id, route_id) in given.profile_ids.iter().copied().zip(in_turn) {
+        if is_open(id) && lists.way_of(id) != Some(route_id) {
+            by_way.entry(route_id).or_default().push(id);
+        }
+    }
+    if by_way.is_empty() {
         return;
     }
     let is_bare = |id: &ProfileId| lists.way_of(*id) == Some(RouteId::DIRECT);
-    let are_bare = profile_ids.iter().any(is_bare);
-    let request = ProfileReroute {
-        profile_ids,
-        route_id,
-        only_now: false,
-    };
+    let are_bare = by_way.values().flatten().any(is_bare);
     // One window cannot open while the other is still there.
     window.defer(cx, move |window, cx| {
         let offer = cx.new(|_| Reroute {
             awaited: Awaited::default(),
             are_bare,
-            request,
+            by_way: by_way.into_iter().collect(),
         });
         let title = |_: &Reroute, cx: &App| i18n::text("broken.now_title", cx);
         awaited::open(&offer, title, window, cx);
     });
 }
 
-/// Whether open profiles are to go on by their new way at once.
+/// The profiles of each way.
+pub type ByWay = Vec<(RouteId, Vec<ProfileId>)>;
+
+/// Asks for all of these ways at once: one that is refused stops nothing for the others. Answers
+/// with those that were.
+pub async fn reroute(
+    by_way: ByWay,
+    only_now: bool,
+    core: &CoreLink,
+) -> Vec<(RouteId, Vec<ProfileId>, CommandError)> {
+    let ask = |(route_id, profile_ids): (RouteId, Vec<ProfileId>)| {
+        let request = ProfileReroute {
+            profile_ids: profile_ids.clone(),
+            route_id,
+            only_now,
+        };
+        (route_id, profile_ids, core.call(request))
+    };
+    let asked: Vec<_> = by_way.into_iter().map(ask).collect();
+    let mut refused = Vec::new();
+    for (route_id, profile_ids, answer) in asked {
+        if let Err(error) = answer.await {
+            refused.push((route_id, profile_ids, error));
+        }
+    }
+    refused
+}
+
+/// Whether open profiles are to go on by their new ways at once.
 struct Reroute {
     awaited: Awaited,
     /// Some of them go without a proxy now.
     are_bare: bool,
-    request: ProfileReroute,
+    by_way: ByWay,
 }
 
 impl Awaits for Reroute {
@@ -253,17 +279,30 @@ impl Awaits for Reroute {
 }
 
 impl Reroute {
-    /// The new way is tried first, and that takes some seconds.
+    /// Every new way is tried first, and that takes some seconds. The question stays for those that
+    /// do not work.
     fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.awaited.begin() {
             return;
         }
         cx.notify();
-        let answer = Ui::global(cx).core.call(self.request.clone());
+        let (core, by_way) = (Ui::global(cx).core.clone(), self.by_way.clone());
         cx.spawn_in(window, async move |this, cx| {
-            if awaited::hear(&this, answer, cx).await.is_some() {
+            let refused = reroute(by_way, false, &core).await;
+            let Some((route_id, _, error)) = refused.first() else {
                 let _ = this.update_in(cx, |this, window, cx| this.awaited.close(window, cx));
-            }
+                return;
+            };
+            let _ = this.update(cx, |this, _| {
+                let left = refused
+                    .iter()
+                    .map(|(route_id, ids, _)| (*route_id, ids.clone()));
+                this.by_way = left.collect();
+            });
+            AsyncApp::update(cx, |cx| {
+                let problem = broken::refusal(Answer::Through(*route_id), error, cx);
+                awaited::refuse(&this, problem, cx);
+            });
         })
         .detach();
     }

@@ -6,6 +6,7 @@ use gpui_kit::component::{Root, WindowExt};
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use hp_core::ShutdownSignal;
 use hp_domain::command::routes::{RouteCreate, RouteUpdate};
+use hp_domain::command::sessions::ProfileReroute;
 use hp_domain::command::{BusFuture, Command, CommandBus, Envelope, OperationOutcome, Reply};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::OperationId;

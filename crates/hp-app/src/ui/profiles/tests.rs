@@ -526,6 +526,40 @@ fn an_open_profile_is_asked_about_another_proxy_only(cx: &mut TestAppContext) {
     }
 }
 
+/// Each of them gets a proxy of its own, and none of the open ones goes through it yet.
+#[gpui_kit::test]
+fn open_profiles_are_asked_about_several_proxies_too(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let ids: Vec<_> = page.create("Shop", 3).iter().map(|card| card.id).collect();
+    let goes_bare = |id: &ProfileId| Session {
+        route_id: Some(RouteId::DIRECT),
+        ..session(*id, SessionState::Running { since: 0 })
+    };
+    page.hear(ids[..2].iter().map(goes_bare).collect());
+    page.window
+        .update(move |window, cx| pick::open(None, gate::give(ids, |_, _| {}), window, cx));
+    page.settle();
+    // Nobody listens there.
+    page.write("socks5://127.0.0.1:1 socks5://127.0.0.1:2 socks5://127.0.0.1:3");
+    page.press("enter");
+    assert!(page.has_dialog());
+    page.click("proxy-now");
+    assert!(page.has_dialog(), "it says which of them do not work");
+}
+
+/// Nothing has been given, so there is nothing to ask about.
+#[gpui_kit::test]
+fn a_proxy_that_was_refused_is_not_asked_about(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    page.hear(vec![session(id, SessionState::Running { since: 0 })]);
+    page.window.update(|window, cx| {
+        gate::give(vec![id], |_, _| {})(vec![RouteId::new()], window, cx);
+    });
+    page.settle();
+    assert_eq!((page.has_dialog(), page.toasts()), (false, 1));
+}
+
 /// Whoever is in the name of a profile has not changed it by that.
 #[gpui_kit::test]
 fn a_field_nobody_wrote_in_follows_the_core(cx: &mut TestAppContext) {

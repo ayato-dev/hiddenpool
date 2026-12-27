@@ -22,6 +22,7 @@ use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::window_bar;
 
 use super::entries;
+use super::gate::ByWay;
 use crate::ui::Ui;
 use crate::ui::sounds::{self, Sound};
 use changed::{Changed, Wish};
@@ -31,7 +32,7 @@ use window::{Topic, Work};
 
 pub use changed::{restart_alert, restart_line, setting};
 pub use stopped::line;
-pub use window::Broken;
+pub use window::{Answer, Broken, refusal};
 #[cfg(feature = "test-support")]
 pub use window::{Moment, SIZE};
 
@@ -65,8 +66,8 @@ enum Said {
 
 /// An answer as the topic of the window takes it.
 struct Taken {
-    /// Whom it is for: each proxy with those of its profiles.
-    by_way: Vec<(RouteId, Vec<ProfileId>)>,
+    /// Whom it is for.
+    by_way: ByWay,
     /// What is to be saved first.
     wishes: Vec<Wish>,
     said: Said,

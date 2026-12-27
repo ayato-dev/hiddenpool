@@ -9,6 +9,7 @@ use gpui_kit::{
     MouseMoveEvent, Pixels, PlatformInput, Point, Render, Task, Window, WindowOptions, point, px,
     size,
 };
+use hp_domain::command::routes::RouteDistribute;
 use hp_domain::command::transfer::{FileContents, FilePart, FileProfile};
 use hp_domain::engine::EngineState;
 use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
@@ -818,8 +819,11 @@ fn break_a_proxy(scene: Scene, window: &mut Window, cx: &mut App) {
     let route = profiles.update(cx, super::profiles::ProfilesStore::pretend_broken);
     if let (Scene::ProxyNow, Some(route)) = (scene, route) {
         let lists = super::profiles::entries::lists(cx);
-        let ids: Vec<_> = lists.sessions.keys().copied().collect();
-        super::profiles::gate::offer_now(&ids, &[route], window, cx);
+        let given = RouteDistribute {
+            profile_ids: lists.sessions.keys().copied().collect(),
+            route_ids: vec![route],
+        };
+        super::profiles::gate::offer_now(&given, window, cx);
     }
 }
 

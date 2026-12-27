@@ -8,7 +8,8 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, Window, div, px,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, px,
 };
 use hp_domain::command::fingerprints::{DeviceModels, ModelsOfDevice};
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate, ProfilesOutput};
@@ -117,6 +118,7 @@ pub struct Create {
     password: Password,
     /// What is seldom chosen is in sight too.
     more: bool,
+    scroll: ScrollHandle,
     problem: Option<Problem>,
     /// The core is creating the profiles; a second press must not create more.
     busy: bool,
@@ -170,6 +172,7 @@ impl Create {
             extensions: Chosen::default(),
             password: Password::default(),
             more: false,
+            scroll: ScrollHandle::new(),
             problem: None,
             busy: false,
             _subscriptions: subscriptions,
@@ -201,6 +204,7 @@ impl Create {
         }
         self.build = None;
         self.problem = None;
+        self.scroll = ScrollHandle::new();
         self.suggest_engine(cx);
         let typed = self.name.read(cx).value();
         if typed.trim().is_empty() || *typed == *self.suggested {
@@ -352,9 +356,14 @@ impl Create {
         .detach();
     }
 
-    /// Says what is wrong where it is seen.
+    /// Says what is wrong, and brings the field it is about into sight.
     fn blame(&mut self, problem: Problem, cx: &mut Context<Self>) {
-        self.more |= problem.0 != Field::Name;
+        if problem.0 == Field::Name {
+            self.scroll.scroll_to_item(0);
+        } else {
+            self.more = true;
+            self.scroll.scroll_to_bottom();
+        }
         self.problem = Some(problem);
         cx.notify();
     }
@@ -846,6 +855,7 @@ impl Render for Create {
             .child(card::head(title, Rc::clone(&self.close), cx))
             .child(
                 card::body("new-profile-fields")
+                    .track_scroll(&self.scroll)
                     .child(div().flex_none().flex().child(self.engines(cx)))
                     .child(self.devices(cx))
                     .children(risk.map(|risk| card::hint(risk, cx)))
@@ -943,11 +953,14 @@ mod tests {
     fn a_profile_is_not_created_without_the_password_it_was_to_have(cx: &mut TestAppContext) {
         let mut page = Page::new(cx);
         let create = page.new_profile();
+        page.window.simulate_resize(size(px(1200.), px(760.)));
         page.write("Main wallet of Alice");
         // Good enough for any other profile.
         page.seal_new(&create, "Main wallet of Alice 2026");
         page.press("enter");
         assert_eq!(page.names(), [""; 0]);
+        let refused = page.bounds("new-password");
+        assert!(refused.bottom() < page.bounds("create").top(), "it is seen");
         page.window.update(|_, cx| {
             let create = create.read(cx);
             assert_eq!(create.problem.as_ref().unwrap().0, Field::Password);

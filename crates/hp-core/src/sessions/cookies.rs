@@ -10,7 +10,7 @@ use hp_domain::command::cookies::{
     CookieAbout, CookieClear, CookieClearOutput, CookieExport, CookieExportOutput, CookieImport,
     CookieImportOutput, CookieList,
 };
-use hp_domain::cookie::{Cookie, ReadCookies, parse_cookies, write_cookies};
+use hp_domain::cookie::{Cookie, Partition, ReadCookies, parse_cookies, write_cookies};
 use hp_domain::extension::Family;
 use hp_domain::profile::ProfileKind;
 use hp_domain::session::{LaunchProblem, SessionState};
@@ -57,8 +57,8 @@ impl CookieWork {
         matches!(self, Self::Read)
     }
 
-    /// Goes on to its end even when nobody waits for it any more: in the middle of a change
-    /// cookies are missing that have nothing to do with it.
+    /// Goes on to its end even when nobody waits for it any more: in the middle of a change the old
+    /// cookies are gone and the new ones are not there yet.
     pub async fn run(&self, driver: &Driver) -> Result<CookiesDone, DriveError> {
         let (work, jar) = (self.clone(), driver.jar());
         let done = tokio::spawn(async move { work.run_in(&jar).await });
@@ -86,12 +86,8 @@ impl CookieWork {
                     removed = clear(jar, &sites).await?;
                 }
                 jar.put(cookies).await?;
-                // A browser may drop some of them without a word.
-                let there = jar.cookies().await?;
-                let there: HashSet<_> = there.iter().map(mark).collect();
-                let is_missing = |cookie: &&Cookie| !there.contains(&mark(cookie));
                 CookiesDone {
-                    refused: cookies.iter().filter(is_missing).count(),
+                    refused: count_missing(jar, cookies).await?,
                     removed,
                     ..CookiesDone::default()
                 }
@@ -105,19 +101,34 @@ impl CookieWork {
 }
 
 /// What makes two cookies the same one.
-fn mark(cookie: &Cookie) -> (&str, &str, &str) {
-    (&cookie.name, &cookie.path, cookie.site())
+fn mark(cookie: &Cookie) -> (&str, &str, &str, Option<&Partition>) {
+    let partition = cookie.partition.as_ref();
+    (&cookie.name, &cookie.path, cookie.site(), partition)
 }
 
-/// Neither browser removes only some of them: the others are put back.
+/// How many of these the browser does not have: it drops some without a word.
+async fn count_missing(jar: &Jar, cookies: &[Cookie]) -> Result<usize, DriveError> {
+    let there = jar.cookies().await?;
+    let there: HashSet<_> = there.iter().map(mark).collect();
+    let is_missing = |cookie: &&Cookie| !there.contains(&mark(cookie));
+    Ok(cookies.iter().filter(is_missing).count())
+}
+
+/// Removes the cookies of these sites, or all when there are none, and tells how many are gone.
 async fn clear(jar: &Jar, sites: &[String]) -> Result<usize, DriveError> {
-    let all = jar.cookies().await?;
-    let (removed, kept): (Vec<_>, Vec<_>) = all.into_iter().partition(|cookie| cookie.is_of(sites));
-    if !removed.is_empty() {
+    let mut old = jar.cookies().await?;
+    old.retain(|cookie| cookie.is_of(sites));
+    if sites.is_empty() {
         jar.clear().await?;
-        jar.put(&kept).await?;
+    } else {
+        // No browser has a word for removing some of them. One that has ended long ago takes the
+        // place of the same one and is gone at once.
+        for cookie in &mut old {
+            cookie.expires = Some(1);
+        }
+        jar.put(&old).await?;
     }
-    Ok(removed.len())
+    count_missing(jar, &old).await
 }
 
 /// Reads no more than [`LARGEST_FILE`], whatever lies there.
@@ -295,7 +306,9 @@ impl SessionsService {
         }
         let done = self.with_cookies(request.profile_id, caller, CookieWork::Read);
         let mut cookies = done.await?.cookies;
-        cookies.retain(|cookie| cookie.is_of(&request.sites));
+        let is_wanted =
+            |cookie: &Cookie| cookie.is_of(&request.sites) && request.format.can_tell(cookie);
+        cookies.retain(is_wanted);
         let count = cookies.len();
         let text = write_cookies(&cookies, request.format);
         let Some(path) = request.path else {

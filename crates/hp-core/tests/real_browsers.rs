@@ -959,6 +959,7 @@ async fn moves_with_its_cookies(engine: &str) {
     assert_eq!(site.count("/"), 0, "a site has been visited");
     let export = ask(&old, "cookie_export", json!({ "profile_id": profile })).await;
     assert_eq!(export["count"], 2, "{export}");
+    change_one_site(&old, &profile, engine == "aliasmode").await;
 
     let visit = async |core: &TestCore, met: usize| {
         let ids = json!({ "profile_ids": [profile] });
@@ -997,6 +998,48 @@ async fn moves_with_its_cookies(engine: &str) {
     let import = json!({ "profile_ids": [profile], "path": file, "password": password });
     run(&new, "profile_import", import).await;
     visit(&new, 2).await;
+}
+
+/// Whoever clears the cookies of one site leaves the others as they are. `has_partitions`: the
+/// browser tells which cookies of a frame belong to which page.
+async fn change_one_site(core: &TestCore, profile: &Value, has_partitions: bool) {
+    let chat = |value: &str, page: Option<&str>| {
+        json!({ "name": "chat", "value": value, "domain": "chat.test", "secure": true,
+            "sameSite": "no_restriction", "expirationDate": 2_000_000_000,
+            "partitionKey": page.map(|page| json!({ "topLevelSite": page,
+                "hasCrossSiteAncestor": true })) })
+    };
+    let other = json!({ "name": "other", "value": "1", "domain": "other.test", "httpOnly": true });
+    let cookies = json!([
+        chat("own", None),
+        chat("a", Some("https://a.test")),
+        chat("b", Some("https://b.test")),
+        other,
+    ]);
+    let import = json!({ "profile_id": profile, "text": cookies.to_string() });
+    let put = ask(core, "cookie_import", import).await;
+    let count = if has_partitions { 4 } else { 2 };
+    assert_eq!(put, json!({ "count": count, "skipped": 4 - count }));
+    let clear = json!({ "profile_id": profile, "sites": ["other.test"] });
+    let cleared = ask(core, "cookie_clear", clear).await;
+    assert_eq!(cleared, json!({ "count": 1 }));
+    let export = ask(core, "cookie_export", json!({ "profile_id": profile })).await;
+    let left: Vec<Value> = serde_json::from_str(export["text"].as_str().unwrap()).unwrap();
+    let told = left.iter().map(|cookie| {
+        let page = cookie["partitionKey"]["topLevelSite"].as_str();
+        let words = [cookie["name"].as_str(), cookie["value"].as_str(), page];
+        words
+            .map(|word| word.unwrap_or_default().to_owned())
+            .join(" ")
+    });
+    let mut told: Vec<_> = told.collect();
+    told.sort();
+    let mut wanted = vec!["below too ", "chat own ", "signed in "];
+    if has_partitions {
+        wanted.extend(["chat a https://a.test", "chat b https://b.test"]);
+        wanted.sort_unstable();
+    }
+    assert_eq!(told, wanted);
 }
 
 /// Waits for the end of a long command.

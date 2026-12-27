@@ -27,13 +27,19 @@ impl Jar {
 
     fn put(&self, new: &Value) {
         let mut all = self.all();
+        let has_slow = |all: &[Value]| all.iter().any(|cookie| cookie["name"] == "slow");
+        let had_slow = has_slow(&all);
         for cookie in new.as_array().into_iter().flatten() {
             let same = |other: &Value| {
-                ["name", "domain", "path"]
+                ["name", "domain", "path", "partitionKey"]
                     .iter()
                     .all(|part| other[*part] == cookie[*part])
             };
             all.retain(|other| !same(other));
+            // It has ended long ago.
+            if cookie["expires"] == 1 {
+                continue;
+            }
             let mut cookie = cookie.clone();
             if cookie.get("expires").is_none() {
                 cookie["expires"] = json!(-1);
@@ -41,6 +47,9 @@ impl Jar {
             all.push(cookie);
         }
         self.keep(&all);
+        if had_slow && !has_slow(&all) {
+            std::thread::sleep(crate::MOMENT);
+        }
     }
 }
 
@@ -194,12 +203,7 @@ impl<W: Write> Browser<'_, W> {
                 json!({})
             }
             "Storage.clearCookies" => {
-                let is_slow = |cookie: &Value| cookie["name"] == "slow";
-                let is_slow = self.jar.all().iter().any(is_slow);
                 self.jar.keep(&[]);
-                if is_slow {
-                    std::thread::sleep(crate::MOMENT);
-                }
                 json!({})
             }
             "Page.createIsolatedWorld" => json!({ "executionContextId": 1 }),

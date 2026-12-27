@@ -137,6 +137,62 @@ async fn a_closed_profile_gets_cookies_and_gives_them_back() {
     assert_eq!(shop.names().await, ["new"]);
 }
 
+/// The same frame inside other sites: each has a cookie of its own, and none becomes another.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_changes_one_site_leaves_the_others_as_they_are() {
+    let shop = Shop::new("persistent").await;
+    let chat = |value: &str, page: Option<&str>| {
+        let partition = page.map(|page| json!({ "topLevelSite": page }));
+        json!({ "name": "chat", "value": value, "domain": "chat.example", "secure": true,
+            "partitionKey": partition })
+    };
+    let of_shop = json!({ "name": "sid", "value": "4", "domain": "shop.example" });
+    let chats = [
+        chat("1", None),
+        chat("2", Some("https://a.example")),
+        chat("3", Some("https://b.example")),
+    ];
+    let mut all = chats.to_vec();
+    all.push(of_shop.clone());
+    let put = shop.cookies("import", json!({ "text": json!(all).to_string() }));
+    assert_eq!(put.await.unwrap(), json!({ "count": 4, "skipped": 0 }));
+    let values = async || {
+        let export = shop.cookies("export", json!({})).await.unwrap();
+        let kept: Vec<Value> = serde_json::from_str(export["text"].as_str().unwrap()).unwrap();
+        let told = kept.iter().map(|cookie| {
+            let page = cookie["partitionKey"]["topLevelSite"].as_str();
+            (
+                cookie["value"].as_str().unwrap().to_owned(),
+                page.map(str::to_owned),
+            )
+        });
+        let mut told: Vec<_> = told.collect();
+        told.sort();
+        told
+    };
+    let page = |site: &str| Some(format!("https://{site}.example"));
+    let chats = [
+        ("1".to_owned(), None),
+        ("2".to_owned(), page("a")),
+        ("3".to_owned(), page("b")),
+    ];
+    let cleared = shop
+        .cookies("clear", json!({ "sites": ["shop.example"] }))
+        .await;
+    assert_eq!(
+        (cleared.unwrap(), values().await),
+        (json!({ "count": 1 }), chats.to_vec())
+    );
+    let new = json!({ "text": json!([of_shop]).to_string(), "replace": true });
+    shop.cookies("import", new).await.unwrap();
+    assert_eq!(values().await[..3], chats);
+    // The other format would make one cookie of all three.
+    let lines = shop
+        .cookies("export", json!({ "format": "netscape" }))
+        .await;
+    assert_eq!(lines.unwrap()["count"], 2);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn files_are_read_and_written() {
     let shop = Shop::new("persistent").await;
@@ -214,16 +270,17 @@ async fn an_open_browser_is_asked_if_it_listens() {
     assert_eq!(refused, ErrorCode::ProfileWithPerson.as_str());
 }
 
-/// Neither browser removes only some cookies, so for a moment all of them are gone.
+/// The old ones are gone for a moment before the new ones come.
 #[tokio::test(flavor = "multi_thread")]
-async fn whoever_breaks_a_change_off_does_not_lose_the_other_cookies() {
+async fn whoever_breaks_a_change_off_gets_the_new_cookies_all_the_same() {
     let shop = Shop::new("persistent").await;
     let cookies = json!([
         { "name": "slow", "value": "1", "domain": "example.com", "expirationDate": 4_000_000_000_i64 },
         { "name": "other", "value": "2", "domain": "example.org", "expirationDate": 4_000_000_000_i64 },
     ]);
     let import = json!({ "text": cookies.to_string() });
-    let clear = json!({ "profile_id": shop.id, "sites": ["example.com"] });
+    let new = json!([{ "name": "new", "value": "3", "domain": "example.com" }]);
+    let change = json!({ "profile_id": shop.id, "text": new.to_string(), "replace": true });
     let is_empty = || {
         let kept = shop
             .core
@@ -231,7 +288,8 @@ async fn whoever_breaks_a_change_off_does_not_lose_the_other_cookies() {
             .path()
             .join("profiles")
             .join(shop.id.as_str().unwrap());
-        std::fs::read(kept.join("browser/cookies.json")).is_ok_and(|kept| kept == b"[]")
+        let kept = std::fs::read_to_string(kept.join("browser/cookies.json"));
+        kept.is_ok_and(|kept| kept.contains("other") && !kept.contains("slow"))
     };
     let until_empty = async || {
         while !is_empty() {
@@ -246,9 +304,10 @@ async fn whoever_breaks_a_change_off_does_not_lose_the_other_cookies() {
         until_empty().await;
         shop.ask("profile_stop", ids.clone()).await;
     };
-    let (cleared, ()) = tokio::join!(shop.send(Caller::Ui, "cookie_clear", clear.clone()), stop);
-    assert_eq!(cleared.unwrap_err(), "cookies_not_opened");
-    assert_eq!(shop.names().await, ["other"]);
+    let changes = shop.send(Caller::Ui, "cookie_import", change.clone());
+    let (changed, ()) = tokio::join!(changes, stop);
+    assert_eq!(changed.unwrap_err(), "cookies_not_opened");
+    assert_eq!(shop.names().await, ["new", "other"]);
 
     // The person takes the profile from an agent.
     shop.cookies("import", import).await.unwrap();
@@ -262,10 +321,10 @@ async fn whoever_breaks_a_change_off_does_not_lose_the_other_cookies() {
         until_empty().await;
         shop.ask("profile_take", take).await;
     };
-    let (cleared, ()) = tokio::join!(shop.send(claude, "cookie_clear", clear), take);
-    assert_eq!(cleared.unwrap_err(), ErrorCode::ProfileWithPerson.as_str());
+    let (changed, ()) = tokio::join!(shop.send(claude, "cookie_import", change), take);
+    assert_eq!(changed.unwrap_err(), ErrorCode::ProfileWithPerson.as_str());
     for _ in 0..200 {
-        if shop.names().await == ["other"] {
+        if shop.names().await == ["new", "other"] {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -336,7 +395,7 @@ async fn the_program_ends_after_a_change_of_cookies() {
     let kept = shop.core.dir.path().join("profiles").join(id);
     let kept = kept.join("browser/cookies.json");
     let quits = async {
-        while std::fs::read(&kept).unwrap() != b"[]" {
+        while std::fs::read_to_string(&kept).unwrap().contains("slow") {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let quit = ui_env("app_quit", json!({}));
@@ -346,9 +405,10 @@ async fn the_program_ends_after_a_change_of_cookies() {
         ended.unwrap();
         std::fs::read_to_string(&kept).unwrap()
     };
-    let clear = shop.cookies("clear", json!({ "sites": ["example.com"] }));
-    let (_, kept) = tokio::join!(clear, quits);
-    assert!(kept.contains("other"), "{kept}");
+    let new = json!([{ "name": "new", "value": "3", "domain": "example.com" }]);
+    let change = json!({ "text": new.to_string(), "replace": true });
+    let (_, kept) = tokio::join!(shop.cookies("import", change), quits);
+    assert!(kept.contains("other") && kept.contains("new"), "{kept}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

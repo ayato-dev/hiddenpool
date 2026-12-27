@@ -266,7 +266,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 45] = [
+    let prefs = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -328,6 +328,8 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("extensions.enabledScopes", json!(5)),
         ("extensions.autoDisableScopes", json!(0)),
         ("extensions.update.enabled", json!(false)),
+        // An extension with an interface of its own making would have the rights of the browser.
+        ("extensions.experiments.enabled", json!(false)),
         // The cache of an ordinary Firefox; Camoucat comes without one.
         ("browser.cache.memory.enable", json!(true)),
         ("browser.cache.disk_cache_ssl", json!(true)),
@@ -592,6 +594,7 @@ mod tests {
             "user_pref(\"geo.provider.ms-windows-location\", false);\n",
             "user_pref(\"geo.provider.network.url\", \"\");\n",
             "user_pref(\"media.peerconnection.ice.proxy_only\", false);\n",
+            "user_pref(\"extensions.experiments.enabled\", false);\n",
         ] {
             assert!(user.contains(line), "no {line}");
         }

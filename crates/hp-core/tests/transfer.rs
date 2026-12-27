@@ -755,9 +755,53 @@ async fn the_cookies_open_on_the_other_computer() {
     shop.import(&there, PASSWORD).await.unwrap();
     let key = hp_engines::cookie_key(&folder(&there, &shop.id)).unwrap();
     assert_eq!(key, own);
+    // Whatever else is chosen there could be somebody else's choice.
     let state = kept(&there, &shop.id, "Local State").unwrap();
     let state: Value = serde_json::from_slice(&state).unwrap();
-    assert_eq!(state["other"], 1);
+    assert_eq!(state["other"], Value::Null);
+}
+
+/// A browser loads libraries and extensions its data name, and starts programs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_brings_data_and_nothing_a_browser_starts() {
+    let shop = Shop::new().await;
+    let programs = [
+        "pkcs11.txt",
+        "WidevineCdm/4.10/_platform_specific/win_x64/widevinecdm.dll",
+        "NativeMessagingHosts/a.json",
+    ];
+    for name in programs {
+        keep(&shop.core, &shop.id, name, b"library=a.dll");
+    }
+    let has_only_data = |core: &TestCore| {
+        let cookies = kept(core, &shop.id, "Default/Network/Cookies");
+        assert_eq!(cookies.unwrap(), b"cookies of the shop");
+        for name in programs {
+            assert_eq!(kept(core, &shop.id, name), None, "{name}");
+        }
+    };
+    shop.export(PASSWORD).await;
+    let there = computer().await;
+    shop.import(&there, PASSWORD).await.unwrap();
+    has_only_data(&there);
+
+    // Nobody can look into an archive before its password is given.
+    let password = json!({ "profile_ids": [shop.id], "password": OF_PROFILE });
+    ask(&shop.core, "profile_seal", password.clone()).await;
+    until_closed(&shop.core).await;
+    shop.export(PASSWORD).await;
+    let there = computer().await;
+    shop.import(&there, PASSWORD).await.unwrap();
+    ask(&there, "profile_unlock", password.clone()).await;
+    ask(&there, "profile_unseal", password.clone()).await;
+    until_closed(&there).await;
+    has_only_data(&there);
+
+    // At home everything is as it was.
+    ask(&shop.core, "profile_unlock", password.clone()).await;
+    ask(&shop.core, "profile_unseal", password).await;
+    until_closed(&shop.core).await;
+    assert!(kept(&shop.core, &shop.id, programs[0]).is_some());
 }
 
 /// A file without a password, which a stranger has changed: `from` is `to` in it now. A TAR knows

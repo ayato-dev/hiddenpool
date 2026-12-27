@@ -22,7 +22,7 @@ use hp_domain::subscription::FetchProblem;
 use hp_domain::{Clock, ExtensionId, ExtensionSetId};
 use hp_engines::{Packages, WayOut, load};
 use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_mozilla};
-use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, prepare};
+use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, is_picture, prepare};
 use hp_store::{Store, Stored, Version};
 use tokio::sync::{Mutex, broadcast};
 use tokio::time::{MissedTickBehavior, interval_at};
@@ -163,8 +163,9 @@ impl ExtensionsService {
     fn shown(&self, stored: Stored) -> ExtensionCard {
         let folder = self.folder(stored.folder);
         let mut card = stored.card;
-        let icon = card.icon.take();
-        card.icon = icon.map(|icon| folder.join(icon).display().to_string());
+        let icon = card.icon.take().map(|icon| folder.join(icon));
+        let icon = icon.filter(|icon| is_picture(icon));
+        card.icon = icon.map(|icon| icon.display().to_string());
         card
     }
 
@@ -178,6 +179,7 @@ impl ExtensionsService {
                 let asked = Asked {
                     family: Some(Family::Chromium),
                     browser_id: Some(id.to_string()),
+                    ..Asked::default()
                 };
                 let package = self.package(&address, None).await?;
                 (Files::Package(package), asked, Origin::ChromeStore)
@@ -189,6 +191,7 @@ impl ExtensionsService {
                 let asked = Asked {
                     family: Some(Family::Firefox),
                     browser_id: Some(addon.gecko_id),
+                    is_vouched_for: true,
                 };
                 let origin = Origin::Mozilla { slug: addon.slug };
                 (Files::Package(package), asked, origin)
@@ -261,6 +264,7 @@ impl ExtensionsService {
         let asked = Asked {
             family: Some(told.family),
             browser_id: Some(told.browser_id.clone()),
+            ..Asked::default()
         };
         let (folder, prepared) = self.prepare(files, asked).await?;
         let now = self.inner.clock.now_ms();
@@ -508,6 +512,7 @@ impl ExtensionsService {
         let asked = Asked {
             family: Some(told.family),
             browser_id: Some(told.browser_id.clone()),
+            is_vouched_for: true,
         };
         let (folder, prepared) = self.prepare(Files::Package(package), asked).await?;
         Ok(Version {

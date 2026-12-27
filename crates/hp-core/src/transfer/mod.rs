@@ -390,6 +390,7 @@ impl Placed {
             if let Some(sealed) = profile.sealed() {
                 let (from, generation) = (brought.sealed(id), sealed.written.generation);
                 std::fs::create_dir_all(aside.archives(id))?;
+                files::mark_foreign(&aside, id, generation)?;
                 std::fs::rename(from, aside.archive(id, generation, files::WHOLE))?;
                 let found = files::find(&aside, id, sealed.envelope.key_id);
                 if found != Some(generation) {
@@ -400,6 +401,7 @@ impl Placed {
             let from = brought.data(id);
             // A browser that has kept nothing has no folder in the file.
             std::fs::create_dir_all(&from)?;
+            hp_engines::keep_only_data(&from)?;
             if let Some(key) = &data.cookie_key {
                 hp_engines::bind_cookie_key(&from, key)?;
             }

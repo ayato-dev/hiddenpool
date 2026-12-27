@@ -606,6 +606,7 @@ profiles:
   create_many_many: "Create %{count}\u00a0profiles"
   fingerprint:
     title: "Fingerprint"
+    failed: "Could not load the fingerprint"
     group_device: "Device"
     group_hardware: "Hardware"
     group_place: "Language and location"

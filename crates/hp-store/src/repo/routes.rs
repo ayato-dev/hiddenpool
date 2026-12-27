@@ -160,6 +160,12 @@ fn check_way(
     Ok(())
 }
 
+/// Only a proxy can be a part of a chain, and has to stay one.
+fn is_in_a_chain(conn: &Connection, id: RouteId) -> Result<bool, StoreError> {
+    let mut statement = conn.prepare_cached("SELECT 1 FROM route_hop WHERE hop_id = ?1")?;
+    Ok(statement.exists([id.to_string()])?)
+}
+
 /// Somebody who goes through a route.
 pub(super) enum User {
     Profile,
@@ -360,6 +366,9 @@ impl RoutesRepo {
                 // The keys of a VPN are no password for a proxy: a secret goes with the kind of
                 // way it was given for.
                 let is_same_kind = discriminant(&way) == discriminant(&before.way);
+                if !is_same_kind && is_in_a_chain(conn, id)? {
+                    return Err(StoreError::BadChain);
+                }
                 let new = match edit.password {
                     None if !is_same_kind => Some(Password::default()),
                     new => new,

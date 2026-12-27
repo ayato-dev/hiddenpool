@@ -393,6 +393,10 @@ async fn an_agent_puts_no_password_behind_another_proxy() {
     };
     let refused = as_agent("route_update", change(last, way("own.example.com"))).await;
     assert!(refused.unwrap_err().contains("only the person"));
+    // Nor by way of another kind, which has no place to compare.
+    let detour = json!({ "kind": "tor" });
+    let refused = as_agent("route_update", change(last, detour)).await;
+    assert!(refused.unwrap_err().contains("different proxies"));
     as_agent("route_update", change(open, way("own.example.com")))
         .await
         .unwrap();

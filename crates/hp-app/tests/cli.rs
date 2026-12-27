@@ -126,6 +126,19 @@ fn started_operation_is_reported_without_wait() {
     assert_eq!(app.wait_exit(Duration::from_secs(15)), 0);
 }
 
+/// Whatever the program puts off until after that is never done.
+#[cfg(windows)]
+#[test]
+fn the_core_has_ended_when_windows_goes_on_with_its_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = start_hiddenpool_background(dir.path());
+    let journal = dir.path().join("hiddenpool.db-wal");
+    assert!(journal.exists());
+    app.end_session();
+    assert_eq!(app.wait_exit(Duration::from_secs(15)), 0);
+    assert!(!journal.exists(), "nobody has closed the database");
+}
+
 #[test]
 fn works_in_a_data_folder_with_cyrillic_and_spaces() {
     let parent = tempfile::tempdir().unwrap();

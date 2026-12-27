@@ -185,6 +185,39 @@ mod tests {
     }
 
     #[test]
+    fn windows_is_told_why_it_has_to_wait() {
+        use ::windows::Win32::System::Shutdown::ShutdownBlockReasonQuery;
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            WS_VISIBLE,
+        };
+        use ::windows::core::PWSTR;
+
+        let style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let (class, place) = (w!("STATIC"), -32_000);
+        // SAFETY: the class is one of the system; the other pointers are absent.
+        let window = unsafe {
+            let shown = WS_POPUP | WS_VISIBLE;
+            CreateWindowExW(
+                style, class, None, shown, place, place, 10, 10, None, None, None, None,
+            )
+        };
+        let window = window.unwrap();
+        explain_shutdown("Закрываем");
+        let mut told = [0; 64];
+        let mut length = 64;
+        // SAFETY: the buffer is writable, its length goes along, and the window is of this thread.
+        unsafe {
+            let place = Some(PWSTR(told.as_mut_ptr()));
+            ShutdownBlockReasonQuery(window, place, &raw mut length).unwrap();
+            DestroyWindow(window).unwrap();
+        }
+        let told = told.iter().copied().take_while(|unit| *unit != 0);
+        let told: Vec<u16> = told.collect();
+        assert_eq!(String::from_utf16_lossy(&told), "Закрываем");
+    }
+
+    #[test]
     fn arguments_survive_the_command_line() {
         let line = |argument: &str| quoted(OsStr::new(argument));
         assert_eq!(line("--background"), "--background");

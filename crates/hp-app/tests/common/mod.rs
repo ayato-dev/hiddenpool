@@ -80,6 +80,12 @@ impl App {
             .unwrap_or(-1)
     }
 
+    /// Windows shuts down.
+    #[cfg(windows)]
+    pub fn end_session(&self) {
+        self.process.end_session();
+    }
+
     pub fn log_text(&self) -> String {
         log_text(&self.dir)
     }

@@ -10,20 +10,15 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 };
 use ::windows::core::BOOL;
 
-/// The visible top-level windows, each with the process it belongs to.
-fn windows() -> Vec<(u32, HWND)> {
+/// The top-level windows, each with the process it belongs to. Most of them nobody sees.
+pub(super) fn all_windows() -> Vec<(u32, HWND)> {
     unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
         // SAFETY: `EnumWindows` hands back the pointer to the list below, which outlives it.
         let found = unsafe { &mut *(found.0 as *mut Vec<(u32, HWND)>) };
         let mut pid = 0;
-        // SAFETY: a window that has just gone makes both calls answer with nothing.
-        let visible = unsafe {
-            GetWindowThreadProcessId(window, Some(&raw mut pid));
-            IsWindowVisible(window).as_bool()
-        };
-        if visible {
-            found.push((pid, window));
-        }
+        // SAFETY: a window that has just gone makes the call answer with nothing.
+        unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
+        found.push((pid, window));
         true.into()
     }
     let mut found: Vec<(u32, HWND)> = Vec::new();
@@ -32,16 +27,23 @@ fn windows() -> Vec<(u32, HWND)> {
     found
 }
 
+fn visible_windows() -> impl Iterator<Item = (u32, HWND)> {
+    let all = all_windows().into_iter();
+    // SAFETY: a window that has gone meanwhile is not visible.
+    all.filter(|(_, window)| unsafe { IsWindowVisible(*window) }.as_bool())
+}
+
+/// The visible windows of these processes.
 pub(super) fn windows_of(pids: &[u32]) -> impl Iterator<Item = HWND> {
-    let all = windows().into_iter();
-    all.filter(|(pid, _)| pids.contains(pid))
+    visible_windows()
+        .filter(|(pid, _)| pids.contains(pid))
         .map(|(_, window)| window)
 }
 
 /// The processes with a visible window.
 #[must_use]
 pub fn owners_of_windows() -> HashSet<u32> {
-    windows().into_iter().map(|(pid, _)| pid).collect()
+    visible_windows().map(|(pid, _)| pid).collect()
 }
 
 /// Whether the window belongs to Chromium.

@@ -115,6 +115,12 @@ impl Spawned {
         }
     }
 
+    /// Tells the program what Windows tells it when it shuts down.
+    #[cfg(windows)]
+    pub fn end_session(&self) {
+        crate::sys::windows::fake_window::end_session(self.child.id());
+    }
+
     pub fn is_running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }

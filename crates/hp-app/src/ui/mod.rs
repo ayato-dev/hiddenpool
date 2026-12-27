@@ -79,7 +79,7 @@ use crate::ui::settings_screen::Part;
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::transfer::TransferStore;
 use crate::ui::updates::UpdatesStore;
-use crate::ui::written::End;
+use crate::ui::written::Ending;
 
 /// What went wrong before there was a window to say it in.
 #[derive(Debug, Clone, Default)]
@@ -140,7 +140,7 @@ struct Ui {
     /// Where programs with agents keep their settings.
     places: Places,
     notes: Entity<StartupNotes>,
-    end: Entity<End>,
+    ending: Entity<Ending>,
     headless: bool,
 }
 
@@ -166,6 +166,7 @@ pub(crate) fn run_and(start: Start, then: impl FnOnce(&mut App) + 'static) -> Re
     let app = mac::prepare(app, !start.headless && !start.background);
     app.run(move |cx| {
         launch(start, report, cx);
+        end_with_the_system(cx);
         #[cfg(target_os = "macos")]
         mac::follow_the_system(cx);
         then(cx);
@@ -201,6 +202,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     let real = Some(()).filter(|()| !start.headless);
     let places = real.and_then(|()| Places::of_this_person());
     let places = places.unwrap_or_else(nowhere);
+    let ending = cx.new(|_| Ending::new(&core));
     let ui = Ui {
         core,
         settings,
@@ -217,7 +219,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         env: start.env,
         places,
         notes: cx.new(|_| start.notes),
-        end: cx.new(|_| End),
+        ending,
         headless: start.headless,
     };
     cx.set_global(ui);
@@ -249,7 +251,7 @@ pub(crate) fn quit(cx: &mut App) {
         .app
         .keep_browsers_on_exit;
     if open == 0 || stays_open || ui.headless {
-        shut_down(cx);
+        ui.core.quit();
         return;
     }
     let Some(place) = confirm::once("quit", cx) else {
@@ -263,23 +265,39 @@ pub(crate) fn quit(cx: &mut App) {
     window::show_and(cx, |window, cx| {
         let quit = move |_: &mut Window, cx: &mut App| {
             let _held = &place;
-            shut_down(cx);
+            Ui::global(cx).core.quit();
         };
         confirm::ask(question, quit, window, cx);
     });
 }
 
-/// Saves what is still being typed and asks the core to shut down.
-fn shut_down(cx: &mut App) {
-    let end = Ui::global(cx).end.clone();
-    end.update(cx, |_, cx| cx.emit(End));
-    // When everybody has heard of it.
-    cx.defer(|cx| Ui::global(cx).core.quit());
+/// Saves what is still being typed.
+fn save_the_rest(cx: &mut App) {
+    let ending = Ui::global(cx).ending.clone();
+    ending.update(cx, Ending::tell);
+}
+
+/// Windows shuts down or the person signs out: GPUI hears of it, and the program is gone as soon as
+/// it has told everybody.
+fn end_with_the_system(cx: &App) {
+    let ends = cx.on_app_quit(|cx| {
+        if !Ui::global(cx).core.has_stopped() {
+            #[cfg(windows)]
+            hp_platform::desktop::explain_shutdown(&i18n::text("closing.system_waits", cx));
+            save_the_rest(cx);
+            Ui::global(cx).core.quit_now();
+        }
+        std::future::ready(())
+    });
+    ends.detach();
 }
 
 fn quit_with_the_core(cx: &mut App) {
-    let stopped = Ui::global(cx).core.stopped();
+    let core = &Ui::global(cx).core;
+    let (ends, stopped) = (core.ends(), core.stopped());
     cx.spawn(async move |cx| {
+        ends.await;
+        cx.update(save_the_rest);
         stopped.await;
         cx.update(|cx| {
             tray::remove(cx);

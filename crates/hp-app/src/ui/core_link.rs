@@ -18,7 +18,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::agents::AgentsStore;
 use super::engines::EnginesStore;
@@ -40,8 +40,6 @@ pub struct CoreLink {
     runtime: Handle,
     bus: Arc<dyn CommandBus>,
     shutdown: ShutdownSignal,
-    /// Changes that are not answered yet: the program does not end before them.
-    changes: TaskTracker,
 }
 
 impl CoreLink {
@@ -50,7 +48,6 @@ impl CoreLink {
             runtime,
             bus,
             shutdown,
-            changes: TaskTracker::new(),
         }
     }
 
@@ -76,7 +73,8 @@ impl CoreLink {
         let bus = Arc::clone(&self.bus);
         let envelope = envelope(request);
         let is_change = !R::META.read_only && !R::META.slow;
-        let change = is_change.then(|| self.changes.token());
+        // The core does not end before a change is answered.
+        let change = is_change.then(|| self.hold());
         // A list of ten thousand profiles is decoded here as well, away from the window.
         let answer = self.run(async move {
             let _change = change;
@@ -122,15 +120,39 @@ impl CoreLink {
         (watching, answer)
     }
 
-    /// Asks the core to shut down as soon as it has made the changes it was asked for before;
-    /// [`Self::stopped`] tells when it has.
+    /// See [`ShutdownSignal::hold`].
+    pub fn hold(&self) -> TaskTrackerToken {
+        self.shutdown.hold()
+    }
+
+    /// Asks the core to shut down; [`Self::ends`] and [`Self::stopped`] tell when it does and when
+    /// it has.
     pub fn quit(&self) {
         let link = self.clone();
-        self.runtime.spawn(async move {
-            link.changes.close();
-            link.changes.wait().await;
-            hp_core::quit(&*link.bus, &link.shutdown, Caller::Ui).await;
+        self.runtime
+            .spawn(async move { hp_core::quit(&*link.bus, &link.shutdown, Caller::Ui).await });
+    }
+
+    /// The same for when the program is gone as soon as this returns.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the system ends the program, and there is no window to hold up any more"
+    )]
+    pub fn quit_now(&self) {
+        self.runtime.block_on(async {
+            hp_core::quit(&*self.bus, &self.shutdown, Caller::System).await;
+            self.shutdown.wait().await;
         });
+    }
+
+    pub fn has_stopped(&self) -> bool {
+        self.shutdown.is_triggered()
+    }
+
+    /// Waits until the core begins to shut down, whoever asked it to.
+    pub fn ends(&self) -> impl Future<Output = Option<()>> + use<> {
+        let shutdown = self.shutdown.clone();
+        self.run(async move { shutdown.begins().await })
     }
 
     /// The same, and then the program goes from this computer.
@@ -141,7 +163,7 @@ impl CoreLink {
         self.quit();
     }
 
-    /// Waits until the core has shut down, whoever asked it to.
+    /// Waits until the core has shut down.
     pub fn stopped(&self) -> impl Future<Output = Option<()>> + use<> {
         let shutdown = self.shutdown.clone();
         self.run(async move { shutdown.wait().await })
@@ -429,16 +451,21 @@ mod tests {
 
     /// Needs a second for every change and writes down what it has done.
     #[derive(Default)]
-    struct SlowCore(Mutex<Vec<CommandName>>);
+    struct SlowCore {
+        done: Mutex<Vec<CommandName>>,
+        shutdown: ShutdownSignal,
+    }
 
     impl CommandBus for SlowCore {
         fn dispatch(&self, envelope: Envelope) -> BusFuture<'_, Reply> {
             Box::pin(async move {
                 let name = envelope.command.name();
-                if name != CommandName::AppQuit {
+                if name == CommandName::AppQuit {
+                    self.shutdown.begin().await;
+                } else {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
-                self.0.lock().unwrap().push(name);
+                self.done.lock().unwrap().push(name);
                 Ok(Reply::Done(serde_json::json!({})))
             })
         }
@@ -456,12 +483,12 @@ mod tests {
     async fn the_core_ends_after_the_changes_it_was_asked_for_before() {
         let slow = Arc::new(SlowCore::default());
         let bus = Arc::clone(&slow) as Arc<dyn CommandBus>;
-        let core = CoreLink::new(Handle::current(), bus, ShutdownSignal::default());
+        let core = CoreLink::new(Handle::current(), bus, slow.shutdown.clone());
         // Nobody waits for the answer: the window is gone.
         drop(core.call(ProfileRestore::default()));
         core.quit();
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let done = slow.0.lock().unwrap().clone();
+        let done = slow.done.lock().unwrap().clone();
         assert_eq!(done, [CommandName::ProfileRestore, CommandName::AppQuit]);
     }
 

@@ -2,13 +2,36 @@
 
 use gpui_kit::component::input::AnyInputState;
 use gpui_kit::{App, Context, EventEmitter, SharedString, Subscription, Window};
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::Ui;
+use super::core_link::CoreLink;
 
-/// Tells that the program is about to end.
+/// The program is about to end.
 pub struct End;
 
-impl EventEmitter<Self> for End {}
+/// Tells of the [`End`]. The core waits until everybody has heard of it and has sent what they have.
+pub struct Ending {
+    core: Option<TaskTrackerToken>,
+}
+
+impl EventEmitter<End> for Ending {}
+
+impl Ending {
+    pub fn new(core: &CoreLink) -> Self {
+        Self {
+            core: Some(core.hold()),
+        }
+    }
+
+    /// Tells it once: afterwards nobody would listen to what is saved.
+    pub fn tell(&mut self, cx: &mut Context<Self>) {
+        if let Some(core) = self.core.take() {
+            cx.emit(End);
+            cx.defer(move |_| drop(core));
+        }
+    }
+}
 
 /// Calls `save` when the fields go away with their window and when the program ends: nobody tells
 /// the one the person is typing in that it has been left.
@@ -16,10 +39,10 @@ pub fn save_at_the_end<T: 'static>(
     save: fn(&mut T, &mut App),
     cx: &mut Context<T>,
 ) -> [Subscription; 2] {
-    let end = Ui::global(cx).end.clone();
+    let ending = Ui::global(cx).ending.clone();
     [
         cx.on_release(save),
-        cx.subscribe(&end, move |this, _, _: &End, cx| save(this, cx)),
+        cx.subscribe(&ending, move |this, _, _: &End, cx| save(this, cx)),
     ]
 }
 

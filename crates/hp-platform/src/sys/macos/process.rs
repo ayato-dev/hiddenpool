@@ -335,7 +335,7 @@ fn members(group: pid_t) -> Vec<pid_t> {
 /// parent, but the group a program was started in keeps its id.
 pub fn orphans(of: &Identity) -> Vec<Process> {
     let group = pid_t::try_from(of.pid).ok().filter(|group| *group > 0);
-    let pids = group.map(members).unwrap_or_default().into_iter();
+    let pids = group.map_or_default(members).into_iter();
     pids.filter_map(|pid| Process::open(u32::try_from(pid).ok()?))
         .collect()
 }

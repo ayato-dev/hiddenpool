@@ -1,6 +1,7 @@
 //! The end of the program: who asks for it, what is closed on the way and what comes after.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use hp_domain::command::app::AppQuit;
 use hp_domain::command::registry::CommandName;
@@ -10,25 +11,54 @@ use hp_domain::event::{OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
 use hp_platform::sync::lock;
 use serde_json::json;
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::Core;
 use crate::error::{CoreError, command_error};
 use crate::updates::AfterQuit;
 
-/// Fires once when the application has finished its shutdown work and may exit.
+/// Whoever has something to save at the end has done it by then. The interface gives up a command
+/// after the same time.
+const SAVES_IN: Duration = Duration::from_secs(10);
+
+/// The end of the program, whoever has asked for it: it is announced, everybody saves what they
+/// have, the core does its work, and the program may exit.
 #[derive(Debug, Clone, Default)]
 pub struct ShutdownSignal {
+    announced: CancellationToken,
+    savers: TaskTracker,
     fired: CancellationToken,
     after: Arc<Mutex<Option<AfterQuit>>>,
 }
 
 impl ShutdownSignal {
+    /// The core does its work only after this is dropped.
+    pub fn hold(&self) -> TaskTrackerToken {
+        self.savers.token()
+    }
+
+    /// Announces the end and waits until everybody has saved what they have.
+    pub async fn begin(&self) {
+        self.announced.cancel();
+        self.savers.close();
+        if timeout(SAVES_IN, self.savers.wait()).await.is_err() {
+            tracing::error!("the program ends, and somebody has not saved everything");
+        }
+    }
+
+    /// Waits until the end is announced.
+    pub async fn begins(&self) {
+        self.announced.cancelled().await;
+    }
+
     pub fn trigger(&self) {
+        self.announced.cancel();
         self.fired.cancel();
     }
 
-    #[cfg(feature = "test-support")]
     #[must_use]
     pub fn is_triggered(&self) -> bool {
         self.fired.is_cancelled()
@@ -119,6 +149,7 @@ impl Core {
             detail: ProgressDetail::None,
         };
         self.inner.registry.progress(report(0.0)).await;
+        self.inner.shutdown.begin().await;
         self.inner.agents.wind_up().await;
         self.inner.registry.wind_up(op_id).await;
         self.inner.sessions.wind_up().await;
@@ -132,5 +163,22 @@ impl Core {
         // closing connections while the caller of `app_quit --wait` still gets its answer.
         self.inner.shutdown.trigger();
         self.inner.registry.finish(op_id, outcome).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that cannot be closed is worse than a lost word.
+    #[tokio::test(start_paused = true)]
+    async fn nobody_holds_the_end_up_for_ever() {
+        let signal = ShutdownSignal::default();
+        let _hangs = signal.hold();
+        assert!(
+            timeout(Duration::from_hours(1), signal.begin())
+                .await
+                .is_ok()
+        );
     }
 }

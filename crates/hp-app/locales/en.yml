@@ -238,6 +238,7 @@ closing:
   about: "In the tray, HiddenPool keeps running: profiles stay open and agents stay connected. Your choice is saved and can be changed in Settings."
   keep: "Minimize to tray"
   quit: "Quit"
+  system_waits: "Closing browsers and saving profiles"
 
 palette:
   name: "Commands"

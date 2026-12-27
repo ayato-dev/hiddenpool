@@ -14,11 +14,11 @@ use gpui_kit::{
     Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent, MouseUpEvent,
     Pixels, Point, TestAppContext, VisualTestContext, Window, px,
 };
-use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
+use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, ShutdownSignal};
 use hp_domain::SystemClock;
 use hp_domain::command::profiles::ProfileCreate;
 use hp_domain::command::{
-    BusFuture, Command, CommandBus, Envelope, OperationOutcome, Reply, Request,
+    BusFuture, Caller, Command, CommandBus, Envelope, OperationOutcome, Reply, Request,
 };
 use hp_domain::event::CoreEvent;
 use hp_domain::id::OperationId;
@@ -78,9 +78,8 @@ pub struct Page {
     runtime: Runtime,
     awaited: Arc<AtomicUsize>,
     pub window: VisualTestContext,
-    /// Only a Mac removes the program from its own settings.
-    #[cfg(target_os = "macos")]
-    pub shutdown: hp_core::ShutdownSignal,
+    core: Arc<dyn CommandBus>,
+    pub shutdown: ShutdownSignal,
     data: TempDir,
 }
 
@@ -141,8 +140,7 @@ impl Page {
                 headless: true,
             }
         });
-        #[cfg(target_os = "macos")]
-        let shutdown = start.shutdown.clone();
+        let (core, shutdown) = (Arc::clone(&start.core), start.shutdown.clone());
         cx.update(|cx| launch(start, std::rc::Rc::default(), cx));
         cx.run_until_parked();
         let window = VisualTestContext::from_window(cx.windows()[0], cx);
@@ -150,7 +148,7 @@ impl Page {
             runtime,
             awaited,
             window,
-            #[cfg(target_os = "macos")]
+            core,
             shutdown,
             data,
         };
@@ -362,6 +360,32 @@ impl Page {
     pub fn quit(mut self) -> Vec<ProfileCard> {
         self.window.update(|_, cx| super::quit(cx));
         self.settle();
+        self.left()
+    }
+
+    /// The core ends the program by itself, as for an update.
+    pub fn end_by_the_core(mut self) -> Vec<ProfileCard> {
+        let quits = hp_core::quit(&*self.core, &self.shutdown, Caller::System);
+        self.runtime.block_on(quits);
+        self.settle();
+        self.left()
+    }
+
+    /// The system ends the program and does not wait for anything it does later, as Windows does
+    /// when it shuts down.
+    pub fn end_with_the_system(self) -> Vec<ProfileCard> {
+        let cx: &TestAppContext = &self.window;
+        cx.update(|cx| super::end_with_the_system(cx));
+        // Answers come from another thread now: the runtime of the program has its own.
+        cx.executor().allow_parking();
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.runtime.block_on(self.shutdown.wait()));
+            cx.quit();
+        });
+        self.left()
+    }
+
+    fn left(self) -> Vec<ProfileCard> {
         let opened = Store::open(self.data.path(), Arc::new(SystemClock));
         self.runtime
             .block_on(async { opened.await.unwrap().profiles().list(false).await.unwrap() })

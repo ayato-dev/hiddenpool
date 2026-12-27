@@ -581,6 +581,28 @@ fn what_is_being_typed_outlives_the_window_and_the_program(cx: &mut TestAppConte
     assert_eq!(page.quit()[0].name.as_str(), "Market");
 }
 
+fn typing_a_name(cx: &mut TestAppContext) -> Page {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("f2");
+    page.write("Market");
+    page
+}
+
+/// The person types while a new version waits for its turn.
+#[gpui_kit::test]
+fn what_is_being_typed_outlives_an_end_nobody_in_the_window_has_asked_for(cx: &mut TestAppContext) {
+    let page = typing_a_name(cx);
+    assert_eq!(page.end_by_the_core()[0].name.as_str(), "Market");
+}
+
+#[gpui_kit::test]
+fn the_program_saves_everything_before_the_system_ends_it(cx: &mut TestAppContext) {
+    let page = typing_a_name(cx);
+    assert_eq!(page.end_with_the_system()[0].name.as_str(), "Market");
+}
+
 #[gpui_kit::test]
 fn a_copy_has_a_name_of_its_own(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);

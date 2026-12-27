@@ -32,7 +32,7 @@ fn windows() -> Vec<(u32, HWND)> {
     found
 }
 
-fn windows_of(pids: &[u32]) -> impl Iterator<Item = HWND> {
+pub(super) fn windows_of(pids: &[u32]) -> impl Iterator<Item = HWND> {
     let all = windows().into_iter();
     all.filter(|(pid, _)| pids.contains(pid))
         .map(|(_, window)| window)

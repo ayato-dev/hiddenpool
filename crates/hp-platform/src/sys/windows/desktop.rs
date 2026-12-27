@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use ::windows::Win32::Foundation::HANDLE;
 use ::windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use ::windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+use ::windows::Win32::System::Shutdown::ShutdownBlockReasonCreate;
 use ::windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 use ::windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -17,6 +18,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 };
 use ::windows::core::{PCWSTR, w};
 
+use super::browsers::windows_of;
 use super::registry::{self, Hive};
 use super::{os_error, wide, wide_os};
 use crate::PlatformError;
@@ -143,6 +145,21 @@ pub(super) fn quoted(argument: &OsStr) -> String {
     line.extend(std::iter::repeat_n('\\', backslashes));
     line.push('"');
     line
+}
+
+/// Tells Windows why it has to wait for this program before it shuts down. After some seconds it
+/// shows that to the person, as long as a window of the program is visible. Call on the thread of
+/// the windows.
+pub fn explain_shutdown(reason: &str) {
+    let reason = wide(reason);
+    for window in windows_of(&[std::process::id()]) {
+        // SAFETY: the text is NUL-terminated and outlives the call, which fails for a window that
+        // has gone or belongs to another thread.
+        let told = unsafe { ShutdownBlockReasonCreate(window, PCWSTR(reason.as_ptr())) };
+        if let Err(error) = told {
+            tracing::debug!(%error, "Windows is not told why it has to wait");
+        }
+    }
 }
 
 /// Lets another process of this person bring its window to the front once. Windows gives that

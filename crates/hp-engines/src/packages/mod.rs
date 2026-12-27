@@ -340,8 +340,9 @@ impl Packages {
         self.index().find(engine, version).is_some() || is_here()
     }
 
-    /// Whether the version is newer than all this program knows. An older browser may damage what it
-    /// has written, so whoever has worked in it has to wait for a newer program.
+    /// Whether the version is gone from the list and newer than the one a profile would get in its
+    /// place. An older browser may damage what a newer one has written, so whoever has worked in
+    /// it has to wait for a newer program.
     #[must_use]
     pub fn is_ahead(&self, engine: &EngineId, version: &VersionId) -> bool {
         // The rest tells which build of the browser it is.
@@ -351,11 +352,11 @@ impl Packages {
                 .split_once('-')
                 .map_or(version, |(browser, _)| browser)
         }
-        let newest = self.index().recommended(engine);
+        let index = self.index();
         let is_newer = |entry: &IndexEntry| {
             compare_versions(browser(version), browser(&entry.version)).is_gt()
         };
-        self.index().find(engine, version).is_none() && newest.is_some_and(is_newer)
+        index.find(engine, version).is_none() && index.recommended(engine).is_some_and(is_newer)
     }
 
     /// The version for a profile that has none, or whose own one does not open here and has left

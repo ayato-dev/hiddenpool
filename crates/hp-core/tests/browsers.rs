@@ -377,8 +377,14 @@ async fn a_profile_of_a_newer_program_waits_for_it() {
     let core = next_start(newer).await;
     open(&core, &[id]).await;
     let ahead = SessionState::Failed(LaunchProblem::NewerBrowser);
-    until_is(&core, id, Some(ahead)).await;
+    until_is(&core, id, Some(ahead.clone())).await;
     assert_eq!(version_of(&core, id).await, "160.0");
+
+    // It was here once and is broken: this program cannot bring it again either.
+    std::fs::write(put_browser(&core, "160.0"), "nothing").unwrap();
+    let core = next_start(core).await;
+    open(&core, &[id]).await;
+    until_is(&core, id, Some(ahead)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

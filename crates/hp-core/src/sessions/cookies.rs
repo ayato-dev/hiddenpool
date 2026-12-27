@@ -11,8 +11,10 @@ use hp_domain::command::cookies::{
     CookieImportOutput, CookieList,
 };
 use hp_domain::cookie::{Cookie, ReadCookies, parse_cookies, write_cookies};
+use hp_domain::extension::Family;
 use hp_domain::profile::ProfileKind;
 use hp_domain::session::{LaunchProblem, SessionState};
+use hp_engines::bring_tabs_back;
 use tokio::fs::File;
 use tokio::io::AsyncReadExt as _;
 use tokio::sync::oneshot;
@@ -223,9 +225,14 @@ impl SessionsService {
             let _ = driver.close().await;
             done
         };
-        let folder = parts.folders.path(id);
-        self.unseen(ready, entrance, folder, &wishes.close, work)
-            .await
+        let (folder, family) = (parts.folders.path(id), Family::of(&ready.card.engine));
+        let done = self.unseen(ready, entrance, folder.clone(), &wishes.close, work);
+        let done = done.await;
+        let back = tokio::task::spawn_blocking(move || bring_tabs_back(&folder, family));
+        if let Err(error) = back.await.map_err(std::io::Error::from).flatten() {
+            tracing::warn!(profile = %id, %error, "the tabs come back only with the next start");
+        }
+        done
     }
 
     pub async fn cookie_list(

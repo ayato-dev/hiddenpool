@@ -78,6 +78,18 @@ fn hold(data: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(format!("mac.local-{}", std::process::id()), link)
 }
 
+/// As Chromium does it: a start that does not go on with the last tabs begins with an empty one,
+/// and that is what the next start goes on with.
+fn open_tabs(data: &Path, args: &[String]) -> std::io::Result<()> {
+    let sessions = data.join("Default").join("Sessions");
+    if args.iter().any(|arg| arg == "--restore-last-session") {
+        return Ok(());
+    }
+    let _ = std::fs::remove_dir_all(&sessions);
+    std::fs::create_dir_all(&sessions)?;
+    std::fs::write(sessions.join("Session_1"), "one empty tab")
+}
+
 /// As the helpers of Chromium do it: this one writes a moment after its browser has ended.
 fn help(data: &Path) {
     let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
@@ -138,6 +150,7 @@ fn main() {
     let data = PathBuf::from(value("--user-data-dir=").unwrap_or_default());
     let label = value("--aliasmode-window-label=").unwrap_or_default();
     let _lock = hold(&data);
+    let _ = open_tabs(&data, &args);
     let _ = std::fs::write(data.join("args.txt"), args.join("\n"));
     let is = |name: &str| label.starts_with(name);
     if is("Refuses") {

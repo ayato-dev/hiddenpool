@@ -14,7 +14,7 @@ use hp_domain::route::{DatagramCheck, Exit, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
-use hp_engines::{Hands, Launch, Network, PackagesError};
+use hp_engines::{Hands, Launch, Network, PackagesError, bring_tabs_back, keep_tabs};
 use hp_extensions::{Installed, foreign_with_proxy, install};
 use hp_platform::held::is_held;
 use hp_platform::process::{Process, SpawnSpec};
@@ -393,6 +393,10 @@ impl Parts {
                 std::fs::remove_dir_all(&folder)?;
             }
             let family = Family::of(&card.engine);
+            bring_tabs_back(&folder, family)?;
+            if hands == Hands::Ours {
+                keep_tabs(&folder, family)?;
+            }
             let extensions = install(&folder, family, &ready.extensions)?;
             let nothing = LaunchOptions::default();
             let launch = Launch {

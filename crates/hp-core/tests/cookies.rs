@@ -273,6 +273,25 @@ async fn whoever_breaks_a_change_off_does_not_lose_the_other_cookies() {
     panic!("there is {:?}", shop.names().await);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_goes_on_with_its_tabs_after_somebody_has_looked_at_its_cookies() {
+    let shop = Shop::new("persistent").await;
+    shop.names().await;
+    let profiles = shop.core.dir.path().join("profiles");
+    let sessions = profiles.join(shop.id.as_str().unwrap());
+    let sessions = sessions.join("browser/Default/Sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join("Session_7"), "twenty tabs").unwrap();
+    shop.cookies("import", json!({ "text": text() }))
+        .await
+        .unwrap();
+    assert_eq!(shop.names().await.len(), 3);
+    let kept: Vec<_> = std::fs::read_dir(&sessions).unwrap().collect();
+    assert_eq!(kept.len(), 1);
+    let tabs = std::fs::read_to_string(sessions.join("Session_7")).unwrap();
+    assert_eq!(tabs, "twenty tabs");
+}
+
 /// The proxy takes the call and never answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn work_with_cookies_can_be_given_up_while_the_proxy_is_silent() {

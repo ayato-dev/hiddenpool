@@ -135,12 +135,19 @@
     return e;
   };
 
+  // The window without its scrollbars.
+  const room = () => {
+    const { clientWidth, clientHeight } = document.scrollingElement ?? document.documentElement;
+    return [Math.min(clientWidth, innerWidth), Math.min(clientHeight, innerHeight)];
+  };
+
   const seen = (rect) => rect.bottom > 0 && rect.right > 0
     && rect.top < innerHeight && rect.left < innerWidth;
 
   // What lies on top at a point of the window, if it is not `e` or a part of it.
   const cover = (e, x, y) => {
-    let top = document.elementFromPoint(x, y);
+    // Nothing is where a scrollbar is.
+    let top = document.elementFromPoint(x, y) ?? document.documentElement;
     while (top?.shadowRoot) {
       const deeper = top.shadowRoot.elementFromPoint(x, y);
       if (!deeper || deeper === top) break;
@@ -285,19 +292,20 @@
       const told = { ...describe(e), is_disabled: disabled(e), is_editable: editable(e) };
       if (!rect) return told;
       const { y, height } = rect;
+      const [across, down] = room();
       // As much of it as the window shows.
-      const [left, right] = [Math.max(rect.left, 0), Math.min(rect.right, innerWidth)];
-      const [upper, lower] = [Math.max(rect.top, 0), Math.min(rect.bottom, innerHeight)];
+      const [left, right] = [Math.max(rect.left, 0), Math.min(rect.right, across)];
+      const [upper, lower] = [Math.max(rect.top, 0), Math.min(rect.bottom, down)];
       told.box = { x: left, y: upper, width: right - left, height: lower - upper };
       const around = scroller(e);
       const frame = around?.getBoundingClientRect();
       const top = Math.max(0, frame?.top ?? 0);
-      const bottom = Math.min(innerHeight, frame?.bottom ?? innerHeight);
+      const bottom = Math.min(down, frame?.bottom ?? down);
       const [middle, height_seen] = [y + height / 2, bottom - top];
       if (middle < top + 4 || middle > bottom - 4) {
         told.away = middle - (top + height_seen / 2);
         told.wheel = {
-          x: frame ? Math.min(Math.max(frame.x + frame.width / 2, 1), innerWidth - 1) : innerWidth / 2,
+          x: frame ? Math.min(Math.max(frame.x + frame.width / 2, 1), across - 1) : across / 2,
           y: top + height_seen / 2,
         };
       } else if (right - left < 1) {

@@ -101,6 +101,10 @@ impl TransferService {
         held.tell(0, 0);
         let mut without_data = read.to_vec();
         without_data.retain(|id| !held.has(*id));
+        for id in read.iter().filter(|id| held.has(**id)) {
+            let brought = parts.seals.bring_in(*id).await;
+            brought.map_err(TransferProblem::from)?;
+        }
         let mut luggage = parts.store.transfer().pack(ids, secrets).await?;
         for part in without {
             luggage.leave(part);

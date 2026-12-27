@@ -424,6 +424,20 @@ async fn whoever_gets_the_file_takes_what_they_want() {
     assert_eq!(left["items"], json!([]));
 }
 
+/// Something has held the folder when the profile came, and nobody has opened it since.
+#[tokio::test(flavor = "multi_thread")]
+async fn data_that_still_lie_beside_their_place_go_along() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let place = folder(&shop.core, &shop.id);
+    let aside = place.with_file_name(".purge");
+    std::fs::create_dir_all(&aside).unwrap();
+    std::fs::rename(&place, aside.join(shop.id.as_str().unwrap())).unwrap();
+    shop.export(PASSWORD).await;
+    shop.import(&there, PASSWORD).await.unwrap();
+    let cookies = kept(&there, &shop.id, "Default/Network/Cookies");
+    assert_eq!(cookies.unwrap(), b"cookies of the shop");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn own_proxies_are_given_out_in_turn() {
     let (shop, there) = (Shop::new().await, computer().await);

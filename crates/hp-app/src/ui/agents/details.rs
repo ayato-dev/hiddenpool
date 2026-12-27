@@ -73,11 +73,13 @@ impl Details {
             return;
         }
         self.is_busy = true;
+        cx.notify();
         let joining = connect::renew(self.id, program, cx);
         cx.spawn(async move |this, cx| {
             let joined = joining.await;
             let _ = this.update(cx, |this, cx| {
                 this.is_busy = false;
+                cx.notify();
                 if joined.is_some() {
                     this.has_joined(cx);
                 }
@@ -256,7 +258,8 @@ impl Details {
         let quiet = |id: &'static str, key: &str| (id, i18n::text(key, cx), ActionLook::Quiet);
         let again = self.is_here.then(|| {
             let (id, label, look) = quiet("agent-again", "agents.again");
-            Action::new(id, label, look, again).wide()
+            let again = Action::new(id, label, look, again);
+            again.wide().busy(self.is_busy)
         });
         let (renew, label, look) = quiet("agent-renew", "agents.new_key");
         let renew = Action::new(renew, label, look, by_hand);

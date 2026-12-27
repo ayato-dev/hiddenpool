@@ -518,7 +518,7 @@ impl SessionsService {
                 let entrance = tokio::select! {
                     entrance = network.find_again(entrance, browser.identity()) => entrance,
                     code = browser.exited() => return has_ended(id, &browser, code).await,
-                    () = wishes.close.cancelled() => {
+                    () = is_unwanted(&browser, &wishes) => {
                         this.set(id, SessionState::Closing { stuck: false });
                         this.end(&browser, &wishes).await;
                         return Ok(());
@@ -591,8 +591,7 @@ impl SessionsService {
         });
         tokio::select! {
             code = browser.exited() => return has_ended(id, browser, code).await,
-            () = wishes.close.cancelled() => {}
-            () = browser.abandoned() => {}
+            () = is_unwanted(browser, wishes) => {}
             problem = &mut lost => {
                 self.end(browser, wishes).await;
                 return Err(problem);
@@ -621,7 +620,7 @@ impl SessionsService {
         Ok(())
     }
 
-    /// Ends a browser that has lost its network: what it goes to next may be another's.
+    /// Ends a browser that has no network: what it goes to next may be another's.
     async fn end(&self, browser: &Browser, wishes: &Wishes) {
         browser.ask_to_close();
         tokio::select! {
@@ -747,6 +746,14 @@ fn cannot_follow(id: ProfileId) -> impl FnOnce(PlatformError) -> LaunchProblem {
     move |error| {
         tracing::error!(profile = %id, %error, "cannot follow a browser");
         LaunchProblem::Internal
+    }
+}
+
+/// Waits until the person closes the browser, here or by its last window.
+async fn is_unwanted(browser: &Browser, wishes: &Wishes) {
+    tokio::select! {
+        () = wishes.close.cancelled() => {}
+        () = browser.abandoned() => {}
     }
 }
 

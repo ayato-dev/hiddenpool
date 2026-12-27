@@ -4,7 +4,7 @@ use hp_domain::command::CommandName;
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::Value;
 
-use crate::{Refusal, is_told_by_sites};
+use crate::{Refusal, is_about_a_page, is_told_by_sites};
 
 /// What a page says comes between these.
 const PAGE: &str = "page_content";
@@ -67,7 +67,7 @@ pub fn done(name: CommandName, value: &Value) -> CallToolResult {
 pub fn refused(name: CommandName, refusal: &Refusal) -> CallToolResult {
     let Refusal { code, message } = refusal;
     // It may repeat what a page has written, such as the name of a button.
-    let message = if is_told_by_sites(name) {
+    let message = if is_about_a_page(name) {
         of_page(message)
     } else {
         message.clone()

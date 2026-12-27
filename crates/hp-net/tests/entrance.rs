@@ -390,7 +390,8 @@ async fn datagrams_are_refused_where_they_cannot_go() {
     // The proxy could, but the check saw no answer.
     let route = through(&spy, vec![hop(Kind::Socks5, socks, "", "")]);
     let listener = hp_platform::net::listen_on_loopback(0).unwrap();
-    let unchecked = Entrance::open(listener, route, false, Vec::new(), limits(), false).unwrap();
+    let probes = Outside::unwatched();
+    let unchecked = Entrance::open(listener, route, false, &probes, limits(), false).unwrap();
     assert_eq!(Radio::open(&unchecked).await.err(), Some(7));
     assert_eq!(spy.seen(), Vec::<String>::new());
 }

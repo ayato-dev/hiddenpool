@@ -50,6 +50,13 @@ pub fn share_adapter(one: IpAddr, other: IpAddr) -> bool {
     adapter(one).is_some_and(|one| adapter(other) == Some(one))
 }
 
+/// Whether this address of the computer belongs to no network card but to a program, as that of a
+/// VPN does. `false` when nobody knows.
+#[must_use]
+pub fn is_virtual(own: IpAddr) -> bool {
+    crate::sys::system::computer::is_virtual(own)
+}
+
 /// The servers for names of the network this address of the computer belongs to: of a VPN, when it
 /// brings its own, or of the router. Empty when that network names none.
 #[must_use]
@@ -97,6 +104,9 @@ mod tests {
         // Nobody has it: it is kept for examples.
         assert!(!share_adapter(loopback, [192, 0, 2, 50].into()));
         assert_eq!(name_servers([192, 0, 2, 50].into()), [] as [IpAddr; 0]);
+        // No card is behind it, as behind the address of a VPN.
+        assert!(is_virtual(loopback));
+        assert!(!is_virtual([192, 0, 2, 50].into()));
     }
 
     #[test]

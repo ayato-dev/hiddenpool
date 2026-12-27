@@ -135,6 +135,17 @@ pub enum ProxyProblem {
 }
 
 impl Proxy {
+    /// Whether it is a program of this computer or of the home network. Such a one is switched on
+    /// and off by hand.
+    #[must_use]
+    pub fn is_near(&self) -> bool {
+        match &self.host {
+            Host::Ip(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+            Host::Ip(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+            Host::Name(name) => name == "localhost" || name.rsplit('.').next() == Some("local"),
+        }
+    }
+
     /// `host:port`, an IPv6 address in brackets.
     #[must_use]
     pub fn address(&self) -> String {

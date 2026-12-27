@@ -22,7 +22,8 @@ use crate::network::Entrance;
 const FIRST_LOOK_IN: Duration = Duration::from_secs(3);
 /// How often the address is looked at, as long as pages use the network.
 const LOOKS_EVERY: Duration = Duration::from_secs(60);
-/// The same for a program on this computer: one press switches it off.
+/// The same for a program on this computer: one press switches it off, and not every one of them
+/// breaks its connections then.
 const LOOKS_OFTEN: Duration = Duration::from_secs(5);
 /// One connection that fails may be a hiccup of the proxy.
 const HICCUP: Duration = Duration::from_secs(1);
@@ -64,7 +65,7 @@ struct Guard<'a> {
     entrance: &'a Entrance,
     seen: &'a Seen,
     is_tor: bool,
-    /// The first proxy is a program of this computer or of the home network.
+    /// The way begins with a program of this computer or of the home network.
     is_near: bool,
     /// Addresses the way may show: the one of the start, and others of the same place.
     known: Mutex<HashSet<IpAddr>>,
@@ -97,11 +98,7 @@ impl SessionsService {
             known: Mutex::new(seen.ip.into_iter().collect()),
         };
         let every = if is_near { LOOKS_OFTEN } else { LOOKS_EVERY };
-        let may_lead_elsewhere = if guard.is_straight() {
-            !guard.is_at_home()
-        } else {
-            is_near
-        };
+        let may_lead_elsewhere = is_near || guard.is_straight() && !guard.is_at_home();
         guard.stand(every, is_found && may_lead_elsewhere).await;
     }
 }
@@ -122,7 +119,8 @@ impl Guard<'_> {
                 }
                 next = every;
                 // Its process alone has fallen over, and the computer is where it was.
-                if self.entrance.is_unsure() && self.is_straight() && self.is_at_home() {
+                let is_at_home = self.is_straight() && !self.is_near && self.is_at_home();
+                if self.entrance.is_unsure() && is_at_home {
                     self.entrance.open_again().await;
                     continue;
                 }
@@ -149,7 +147,10 @@ impl Guard<'_> {
                 Look::Unknown => {
                     riddles += 1;
                     // Nothing goes out meanwhile, and that may last for ever.
-                    let is_shut = is_unsure || self.is_straight() || self.entrance.is_unsure();
+                    let is_shut = is_unsure
+                        || self.is_near
+                        || self.is_straight()
+                        || self.entrance.is_unsure();
                     if riddles >= RIDDLES && is_shut && way_out().is_some() {
                         self.cut(CutReason::Moved { place: None }).await;
                         (is_unsure, riddles) = (false, 0);

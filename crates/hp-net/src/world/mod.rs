@@ -34,7 +34,7 @@ use shadowsocks::relay::udprelay::ProxySocket;
 use shadowsocks::relay::udprelay::proxy_socket::UdpSocketType;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig as TlsConfig;
 use tokio_rustls::rustls::pki_types::PrivateKeyDer;
@@ -128,6 +128,14 @@ impl Outside {
         }
     }
 
+    /// The same for an entrance without a tripwire, which would ask for pages of its own.
+    pub fn unwatched() -> Probes {
+        Probes {
+            v4: Vec::new(),
+            ..Self::probes()
+        }
+    }
+
     /// Everybody who leaves this world is seen under `ip`.
     pub async fn exits_at(&self, ip: Ipv4Addr) {
         let answer = page_with(&ip.to_string());
@@ -142,6 +150,66 @@ impl Outside {
     pub fn find(&self, name: &str) -> Option<SocketAddr> {
         self.asked.lock().unwrap().push(name.into());
         self.names.lock().unwrap().get(name).copied()
+    }
+}
+
+/// A service that tells the address it sees and does not hang up by itself.
+#[derive(Debug, Clone)]
+pub struct Teller {
+    ip: Arc<Mutex<Ipv4Addr>>,
+    /// How many connections it holds, and what ends them all.
+    open: Arc<AtomicUsize>,
+    tears: Arc<Notify>,
+}
+
+impl Teller {
+    pub async fn at(outside: &Outside, name: &str, ip: Ipv4Addr) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        outside.names(name, listener.local_addr().unwrap());
+        let teller = Self {
+            ip: Arc::new(Mutex::new(ip)),
+            open: Arc::default(),
+            tears: Arc::default(),
+        };
+        let this = teller.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let this = this.clone();
+                tokio::spawn(async move {
+                    this.open.fetch_add(1, Ordering::Relaxed);
+                    tokio::select! {
+                        () = this.tears.notified() => {}
+                        () = this.talk(stream) => {}
+                    }
+                    this.open.fetch_sub(1, Ordering::Relaxed);
+                });
+            }
+        });
+        teller
+    }
+
+    async fn talk(&self, mut stream: TcpStream) {
+        let mut request = [0; 1024];
+        while let Ok(1..) = stream.read(&mut request).await {
+            let answer = page_with(&self.ip.lock().unwrap().to_string());
+            if stream.write_all(answer.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Waits until somebody keeps a connection to it.
+    pub async fn is_held(&self) {
+        while self.open.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The program on the way is switched off, or on again: whatever goes through it ends, and
+    /// from now on everybody is seen under `ip`.
+    pub fn switches(&self, ip: Ipv4Addr) {
+        *self.ip.lock().unwrap() = ip;
+        self.tears.notify_waiters();
     }
 }
 
@@ -628,8 +696,8 @@ pub fn limits() -> Limits {
 
 pub fn entrance_with(route: &Arc<Route>, limits: Limits) -> Entrance {
     let listener = hp_platform::net::listen_on_loopback(0).unwrap();
-    let stun = Outside::probes().stun;
-    Entrance::open(listener, Arc::clone(route), true, stun, limits, false).unwrap()
+    let probes = Outside::unwatched();
+    Entrance::open(listener, Arc::clone(route), true, &probes, limits, false).unwrap()
 }
 
 /// A browser at the door: says hello, asks for `name` and gets a connection or the code of

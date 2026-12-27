@@ -103,7 +103,7 @@ flowchart LR
   C[Profile 3] --> N3[Network process 3] -. proxy is down .-x S
 ```
 
-There is one catch. When a local client such as Happ, v2ray or Clash disconnects, it may start passing traffic straight through. HiddenPool notices because the external IP changes. It checks local proxies every 5 seconds and remote ones once a minute, so a site may see your real address for a few seconds. The [guide](docs/guide.md#if-a-proxy-stops-working) has the details.
+There is one catch. When a local client such as Happ, v2ray or Clash disconnects, it may start passing traffic straight through. Starting with 0.2.3, HiddenPool always keeps one connection open through such a client: when the client is switched off, that connection breaks, and new connections of the profile wait until the address has been checked. It also compares the external IP every 5 seconds. Rules of the client itself, such as "local sites go direct", are beyond its reach: those sites see your real address. The [guide](docs/guide.md#if-a-proxy-stops-working) has the details.
 
 ## Fingerprints
 

@@ -18,7 +18,7 @@ use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use hp_fingerprint::sample::Entry;
-use hp_net::world::{Kind, Outside, proxy};
+use hp_net::world::{Kind, Outside, Teller, page_with, proxy};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -119,24 +119,28 @@ fn args(core: &TestCore, id: &Value) -> String {
     std::fs::read_to_string(folder.join("browser").join("args.txt")).unwrap()
 }
 
-/// What a page of the profile gets from a site; `None`: there is no way.
 async fn page(core: &TestCore, id: &Value) -> Option<String> {
+    page_of(core, id, "a.test").await
+}
+
+/// What a page of the profile gets from the site with this name; `None`: there is no way.
+async fn page_of(core: &TestCore, id: &Value, name: &str) -> Option<String> {
     let args = args(core, id);
     let mark = "--proxy-server=socks5://127.0.0.1:";
     let port = args.lines().find_map(|arg| arg.strip_prefix(mark)).unwrap();
     let port: u16 = port.parse().unwrap();
     let read = async {
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.ok()?;
-        let name = b"a.test";
-        let hello = [&[5, 1, 0, 5, 1, 0, 3, 6], &name[..], &[0, 80]].concat();
+        let length = u8::try_from(name.len()).ok()?;
+        let hello = [&[5, 1, 0, 5, 1, 0, 3, length], name.as_bytes(), &[0, 80]].concat();
         stream.write_all(&hello).await.ok()?;
         let mut answer = [0; 12];
         stream.read_exact(&mut answer).await.ok()?;
         if answer[3] != 0 {
             return None;
         }
-        let request = b"GET / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n";
-        stream.write_all(request).await.ok()?;
+        let request = format!("GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.ok()?;
         let mut page = String::new();
         stream.read_to_string(&mut page).await.ok()?;
         Some(page)
@@ -178,6 +182,43 @@ async fn a_proxy_that_lets_through_past_its_server_is_shut_off() {
     outside.exits_at(CHICAGO.ip).await;
     until(&core, "it is back", |session| !is_cut(session)).await;
     assert!(page(&core, &id).await.unwrap().contains("198.51.100.1"));
+}
+
+/// Its connections break when it is switched off, and that is enough to stop the next ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_page_opens_past_a_program_that_breaks_off() {
+    let core = core_with_browser().await;
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    outside.says("shop.test", page_with("a shop")).await;
+    let teller = Teller::at(&outside, "a.test", CHICAGO.ip).await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = route(&core, server).await;
+    let id = open(&core, &route).await;
+    tokio::time::timeout(PATIENCE, teller.is_held())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let shop = page_of(&core, &id, "shop.test").await;
+    assert!(shop.unwrap().contains("a shop"));
+
+    outside.exits_at(TOKYO.ip).await;
+    outside.asked();
+    teller.switches(TOKYO.ip);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut asked = Vec::new();
+    while !is_cut(&session(&core).await) {
+        let late = page_of(&core, &id, "shop.test");
+        let late = tokio::time::timeout(Duration::from_millis(300), late).await;
+        assert!(!matches!(late, Ok(Some(_))), "a page has opened");
+        asked.extend(outside.asked());
+    }
+    assert!(!asked.iter().any(|name| name == "shop.test"));
+    assert_eq!(session(&core).await["cut"]["place"]["country"], "JP");
+
+    outside.exits_at(CHICAGO.ip).await;
+    until(&core, "it is back", |session| !is_cut(session)).await;
+    assert!(page_of(&core, &id, "shop.test").await.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]

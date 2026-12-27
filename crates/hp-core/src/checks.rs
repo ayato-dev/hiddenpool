@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
-use hp_domain::host::Host;
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, Way};
 use hp_domain::session::LaunchProblem;
 use hp_domain::{Clock, RouteId};
 use hp_fingerprint::agreed;
 use hp_ipc::worker::{CheckDepth, RouteCheck};
+use hp_platform::net::{is_virtual, way_out};
 use hp_store::Store;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore, broadcast};
 use tokio::time::timeout;
@@ -166,17 +166,18 @@ impl ChecksService {
         Ok(report)
     }
 
-    /// Whether the first proxy is a program of this computer or of the home network. Such a one
-    /// is switched on and off by hand.
+    /// Whether the way begins with a program that is switched on and off by hand: a proxy of this
+    /// computer or of the home network, or the VPN of the system.
     pub async fn is_near(&self, way: &Way) -> bool {
         let first = match way {
-            Way::Proxy(proxy) => return is_at_home(proxy),
+            Way::Direct => return way_out().is_some_and(is_virtual),
+            Way::Proxy(proxy) => return proxy.is_near(),
             Way::Chain { hops } => hops.first(),
             _ => None,
         };
         let Some(first) = first else { return false };
         let first = self.inner.store.routes().get(*first).await;
-        first.is_ok_and(|card| matches!(&card.way, Way::Proxy(proxy) if is_at_home(proxy)))
+        first.is_ok_and(|card| matches!(&card.way, Way::Proxy(proxy) if proxy.is_near()))
     }
 
     /// Only the address an open profile shows, as one service sees it. Costs next to nothing.
@@ -385,14 +386,6 @@ fn broken_at(
             place: None,
         }),
         checked => checked,
-    }
-}
-
-fn is_at_home(proxy: &Proxy) -> bool {
-    match &proxy.host {
-        Host::Ip(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-        Host::Ip(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
-        Host::Name(name) => name == "localhost" || name.rsplit('.').next() == Some("local"),
     }
 }
 

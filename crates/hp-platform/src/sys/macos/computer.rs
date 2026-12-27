@@ -109,6 +109,19 @@ pub fn adapter_of(ip: IpAddr) -> Option<u32> {
     found.filter(|index| *index != 0)
 }
 
+/// Whether the adapter with this address is made by a program: every card is called `en` and a
+/// number.
+#[must_use]
+pub fn is_virtual(ip: IpAddr) -> bool {
+    let Some(index) = adapter_of(ip) else {
+        return false;
+    };
+    let mut name = [0; libc::IF_NAMESIZE];
+    // SAFETY: the buffer is as long as the call wants it.
+    let told = unsafe { libc::if_indextoname(index, name.as_mut_ptr()) };
+    !told.is_null() && name[..2] != [b'e'.cast_signed(), b'n'.cast_signed()]
+}
+
 /// The version of macOS, for example `26.1`, and its build.
 #[must_use]
 pub fn version() -> Option<(String, String)> {

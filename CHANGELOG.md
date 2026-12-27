@@ -3,6 +3,13 @@
 This file follows [Keep a Changelog](https://keepachangelog.com), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Fixed
+
+- A local client such as Happ, or a VPN of the whole computer, could let a few requests past its server when it was switched off. New connections of the profile wait now until the address has been checked.
+- The address behind a VPN of the whole computer is compared every 5 seconds instead of once a minute.
+
 ## 0.2.2 - 2026-12-27
 
 ### Added

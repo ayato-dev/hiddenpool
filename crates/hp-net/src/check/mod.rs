@@ -1,6 +1,6 @@
 //! Checks a route by the same way the connections of profiles go (03 §8).
 
-mod http;
+pub(crate) mod http;
 mod place;
 pub(crate) mod stun;
 

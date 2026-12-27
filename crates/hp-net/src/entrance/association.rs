@@ -21,7 +21,8 @@ const LARGEST: usize = 64 * 1024;
 const AFTER_ERROR: Duration = Duration::from_millis(10);
 
 /// Works until the browser closes `control`, the way out is gone or nothing happens for long.
-/// `stun`: servers that tell the address of our datagrams.
+/// `stun`: servers that tell the address of our datagrams. While it `is_held` nothing goes out: a
+/// datagram that is lost is sent again by whoever needs it.
 pub async fn serve(
     mut control: TcpStream,
     relay: &UdpSocket,
@@ -29,6 +30,7 @@ pub async fn serve(
     mut way: Datagrams,
     stun: &[Target],
     meter: &Meter,
+    is_held: &(dyn Fn() -> bool + Sync),
 ) {
     // Only one program may use the association: the one that asked for it.
     let mut browser = (port != 0).then(|| SocketAddr::from(([127, 0, 0, 1], port)));
@@ -51,6 +53,9 @@ pub async fn serve(
                     continue;
                 }
                 let Some((target, start)) = unpack(&outgoing[..length]) else { continue };
+                if is_held() {
+                    continue;
+                }
                 let data = &outgoing[start..length];
                 let targets = if Nameless::is(&target) && nameless.remembers(data, target.port) {
                     stun
@@ -74,7 +79,7 @@ pub async fn serve(
                 }
             }
             Some((found, data)) = searches.next() => {
-                if let Some(target) = found {
+                if let Some(target) = found && !is_held() {
                     way.send(&target, &data).await;
                 }
             }

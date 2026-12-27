@@ -42,7 +42,16 @@ If the proxy comes back, the window closes and pages continue loading. If you cl
 
 ### When a proxy passes traffic straight through
 
-This happens when a local client (Happ, v2ray, Clash) loses its server but keeps accepting connections. HiddenPool notices because the external IP address changes. It checks local proxies every 5 seconds and others once a minute, and only while you are using sites. Until the check runs, a site may see your real address.
+This happens when a local client (Happ, v2ray, Clash) loses its server but keeps accepting connections. The same can happen with a VPN of the whole computer.
+
+Starting with 0.2.3, HiddenPool keeps one connection open through such a program. When the program is switched off or over, that connection breaks. New connections of the profile wait at that moment: if the address is the same, pages go on loading within a fraction of a second; if it isn't, the profile goes offline and HiddenPool asks what to do. It also compares the external IP address while you are using sites: every 5 seconds for local proxies and a VPN of the computer, once a minute for other proxies.
+
+There are two cases HiddenPool can't close:
+
+- **Bypass rules in the client itself.** Happ and similar programs often come with a rule such as "Russian sites go direct". Those sites see your real address although all the others see the VPN. Turn the rule off.
+- **The client starts passing traffic straight through without breaking a single connection.** A site may then see your real address until the next comparison, up to 5 seconds.
+
+It is safer not to depend on another program: add your subscription link or your VLESS, Trojan, Shadowsocks or WireGuard server to HiddenPool itself. Then the profile has no other way out at all.
 
 ## Going without a proxy, or through a VPN
 

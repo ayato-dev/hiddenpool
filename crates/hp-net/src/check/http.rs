@@ -19,16 +19,33 @@ pub struct Answer {
     pub body: Vec<u8>,
 }
 
-/// Fails with the site when the answer is not a success or longer than `limit`.
-pub async fn get(route: &Route, page: &Page, limit: usize) -> Result<Answer, HopProblem> {
-    let site = |problem| HopProblem { hop: 0, problem };
+fn site(problem: NetProblem) -> HopProblem {
+    HopProblem { hop: 0, problem }
+}
+
+/// A connection to the server of the page, ready to be asked.
+pub async fn open(route: &Route, page: &Page) -> Result<Stream, HopProblem> {
     let mut stream = route.connect(&page.target).await?;
     if page.secure {
         let connector = tls::connector(Trust::System).map_err(|_| site(NetProblem::SiteSilent))?;
         let wrapped = tls::wrap(&connector, &page.target.host, stream).await;
         stream = Box::new(wrapped.map_err(|_| site(NetProblem::SiteSilent))?);
     }
-    ask(stream, page, limit)
+    Ok(stream)
+}
+
+pub fn request(page: &Page) -> Option<Request<Empty<Bytes>>> {
+    Request::get(&page.path)
+        .header(header::HOST, page.target.host.to_string())
+        .header(header::USER_AGENT, AGENT)
+        .header(header::ACCEPT, "*/*")
+        .body(Empty::new())
+        .ok()
+}
+
+/// Fails with the site when the answer is not a success or longer than `limit`.
+pub async fn get(route: &Route, page: &Page, limit: usize) -> Result<Answer, HopProblem> {
+    ask(open(route, page).await?, page, limit)
         .await
         .ok_or(site(NetProblem::SiteSilent))
 }
@@ -36,12 +53,7 @@ pub async fn get(route: &Route, page: &Page, limit: usize) -> Result<Answer, Hop
 async fn ask(stream: Stream, page: &Page, limit: usize) -> Option<Answer> {
     let handshake = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await;
     let (mut sender, connection) = handshake.ok()?;
-    let request = Request::get(&page.path)
-        .header(header::HOST, page.target.host.to_string())
-        .header(header::USER_AGENT, AGENT)
-        .header(header::ACCEPT, "*/*")
-        .body(Empty::<Bytes>::new())
-        .ok()?;
+    let request = request(page)?;
     let talk = async {
         let response = sender.send_request(request).await.ok()?;
         let first_byte = Instant::now();

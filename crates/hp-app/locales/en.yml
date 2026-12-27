@@ -911,7 +911,7 @@ proxies:
     speaks_socks5: "The server responds as SOCKS5. Change the type."
     nonsense: "The proxy returned an invalid response. Check the type."
     unknown_kind: "The server is neither SOCKS5 nor HTTP. Choose the type manually."
-    hung_up: "The proxy closes the connection."
+    hung_up: "The connection breaks off."
     program_missing: "Xray is not installed. Click Check to download it."
     program_blocked: "Windows blocked Xray. Check your antivirus."
     program_failed: "Xray could not be started. There may be an error in the link."

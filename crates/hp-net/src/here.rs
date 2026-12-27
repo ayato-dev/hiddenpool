@@ -25,6 +25,8 @@ pub struct Here {
     four: Option<IpAddr>,
     /// Not every computer has IPv6.
     six: Option<IpAddr>,
+    /// The address belongs to a VPN and to no network card.
+    is_near: bool,
     seen: Mutex<Seen>,
     names: Names,
 }
@@ -53,6 +55,7 @@ impl Here {
         Self {
             four,
             six,
+            is_near: four.or(six).is_some_and(hp_platform::net::is_virtual),
             seen: Mutex::new(Seen::At(Instant::now())),
             names: Names::new(four.map_or_else(Vec::new, hp_platform::net::name_servers)),
         }
@@ -85,6 +88,10 @@ impl Dialer for Here {
 
     fn datagrams(&self, to: IpAddr) -> BoxFuture<'_, io::Result<UdpSocket>> {
         Box::pin(async move { UdpSocket::bind(self.own(to)?).await })
+    }
+
+    fn is_near(&self) -> bool {
+        self.is_near
     }
 
     fn is_gone(&self) -> bool {

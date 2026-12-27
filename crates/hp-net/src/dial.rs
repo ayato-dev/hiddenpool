@@ -35,6 +35,11 @@ pub trait Dialer: fmt::Debug + Send + Sync {
     fn is_gone(&self) -> bool {
         false
     }
+
+    /// Whether everything goes through another program of this computer: a VPN of the system.
+    fn is_near(&self) -> bool {
+        false
+    }
 }
 
 /// The network of this computer.

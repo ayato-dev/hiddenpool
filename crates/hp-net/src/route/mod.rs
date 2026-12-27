@@ -316,6 +316,15 @@ impl Route {
         Ok(stream)
     }
 
+    /// Whether the way begins with another program of this computer or of the home network, which
+    /// is switched on and off by hand. Our own ones go nowhere without their server.
+    pub fn is_near(&self) -> bool {
+        match self.hops.first() {
+            Some(first) => self.program.is_none() && first.hop.proxy.is_near(),
+            None => self.tunnel.is_none() && self.dialer.is_near(),
+        }
+    }
+
     /// Whether datagrams may go this way at all. Whether the proxy lets them through shows
     /// only a check.
     pub fn carries_datagrams(&self) -> bool {

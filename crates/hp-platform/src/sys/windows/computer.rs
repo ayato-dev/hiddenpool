@@ -14,7 +14,8 @@ use ::windows::Win32::Graphics::Gdi::{
 };
 use ::windows::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
-    GetUnicastIpAddressTable, IP_ADAPTER_ADDRESSES_LH, MIB_UNICASTIPADDRESS_ROW,
+    GetIfEntry2, GetUnicastIpAddressTable, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
+    MIB_UNICASTIPADDRESS_ROW,
 };
 use ::windows::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_INET, SOCKET_ADDRESS,
@@ -132,6 +133,23 @@ pub fn adapter_of(ip: IpAddr) -> Option<u32> {
     // SAFETY: the table came from the call above and is not used any more.
     unsafe { FreeMibTable(table.cast()) };
     index
+}
+
+/// Whether the adapter with this address is made by a program: there is no card behind it.
+pub fn is_virtual(ip: IpAddr) -> bool {
+    /// The first of the flags the system keeps in one byte: `HardwareInterface`.
+    const IS_CARD: u8 = 1;
+
+    let Some(index) = adapter_of(ip) else {
+        return false;
+    };
+    let mut row = MIB_IF_ROW2 {
+        InterfaceIndex: index,
+        ..MIB_IF_ROW2::default()
+    };
+    // SAFETY: `row` is writable and says which adapter is meant.
+    let told = unsafe { GetIfEntry2(&raw mut row) };
+    told.ok().is_ok() && row.InterfaceAndOperStatusFlags._bitfield & IS_CARD == 0
 }
 
 /// The monitor with the task bar.

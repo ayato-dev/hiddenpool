@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
+use hp_domain::extension::compare_versions;
 use hp_domain::profile::{EngineId, VersionId};
 use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
@@ -339,9 +340,27 @@ impl Packages {
         self.index().find(engine, version).is_some() || is_here()
     }
 
+    /// Whether the version is newer than all this program knows. An older browser may damage what it
+    /// has written, so whoever has worked in it has to wait for a newer program.
+    #[must_use]
+    pub fn is_ahead(&self, engine: &EngineId, version: &VersionId) -> bool {
+        // The rest tells which build of the browser it is.
+        fn browser(version: &VersionId) -> &str {
+            let version = version.as_str();
+            version
+                .split_once('-')
+                .map_or(version, |(browser, _)| browser)
+        }
+        let newest = self.index().recommended(engine);
+        let is_newer = |entry: &IndexEntry| {
+            compare_versions(browser(version), browser(&entry.version)).is_gt()
+        };
+        self.index().find(engine, version).is_none() && newest.is_some_and(is_newer)
+    }
+
     /// The version for a profile that has none, or whose own one does not open here and has left
-    /// the list, so that nobody can bring it any more. `None`: it can stay where it is. Reads the
-    /// disk.
+    /// the list, so that nobody can bring it any more. `None`: it can stay where it is, or has to.
+    /// Reads the disk.
     #[must_use]
     pub fn successor(&self, engine: &EngineId, version: Option<&VersionId>) -> Option<VersionId> {
         let index = self.index();
@@ -349,7 +368,7 @@ impl Packages {
             index.find(engine, version).is_some()
                 || self.trusted_executable(engine, version).is_ok()
         };
-        if version.is_some_and(is_good) {
+        if version.is_some_and(|version| is_good(version) || self.is_ahead(engine, version)) {
             return None;
         }
         Some(index.recommended(engine)?.version.clone())

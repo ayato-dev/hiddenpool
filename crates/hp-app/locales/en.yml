@@ -537,6 +537,7 @@ profiles:
     no_route: "The proxy of this profile was deleted. Choose another one."
     locked: "The profile is locked."
     not_installed: "The browser is not installed."
+    newer_browser: "The profile needs a newer browser. Update HiddenPool."
     damaged: "Browser files are damaged. Reinstall the browser."
     blocked: "Windows blocked the browser. Check Smart App Control and your antivirus."
     in_use: "The profile is already open in another program."

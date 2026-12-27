@@ -17,6 +17,8 @@ use crate::route::{HopProblem, NetProblem, Place};
 pub enum LaunchProblem {
     /// The browser of the profile has not been downloaded.
     NotInstalled,
+    /// The profile has worked in a newer browser than this version of the program knows.
+    NewerBrowser,
     /// Files of the browser are not what was installed.
     Damaged,
     /// Smart App Control or an antivirus.

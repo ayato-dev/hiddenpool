@@ -649,6 +649,30 @@ async fn a_version_is_there_only_by_its_own_name() {
 }
 
 #[tokio::test]
+async fn nobody_goes_back_to_an_older_browser() {
+    let (shop, _server) = open(good_archive(), vec![]).await;
+    let successor = |version: &str| shop.packages.successor(&ENGINE, Some(&id_of(version)));
+    // The list has 1.0. The same browser in another build is no older one.
+    for (version, wanted) in [
+        ("0.9", Some(the_version())),
+        ("0.9.7-beta.43", Some(the_version())),
+        ("1.0-beta.43", Some(the_version())),
+        ("1.0", None),
+        ("1.0.1-beta.1", None),
+        ("2.0", None),
+    ] {
+        assert_eq!(successor(version), wanted, "{version}");
+        let is_ahead = shop.packages.is_ahead(&ENGINE, &id_of(version));
+        assert_eq!(
+            is_ahead,
+            version != VERSION && wanted.is_none(),
+            "{version}"
+        );
+    }
+    assert_eq!(shop.packages.successor(&ENGINE, None), Some(the_version()));
+}
+
+#[tokio::test]
 async fn the_rest_of_an_interrupted_installation_is_swept_away() {
     let (shop, _server) = open(good_archive(), vec![]).await;
     shop.install().await;

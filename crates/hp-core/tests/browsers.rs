@@ -300,13 +300,13 @@ async fn the_next_start_of_the_program_remembers_no_waiting_and_no_failure() {
     }
 }
 
-/// A core of an older program: the next one has only `AliasMode` 159.0 in its list.
-async fn older_core() -> TestCore {
+/// A core of another program: the next one has only `AliasMode` 159.0 in its list.
+async fn core_that_knows(version: &str) -> TestCore {
     let file = json!({
         "url": "https://example.invalid/browser.zip", "size": 1, "sha256": "0".repeat(64),
         "archive_root": "", "executable": "browser.exe", "unpacked_size": 1, "entries": 1,
     });
-    core_with_index(index_of(OLD, &file)).await
+    core_with_index(index_of(version, &file)).await
 }
 
 const OLD: &str = "150.0";
@@ -353,7 +353,7 @@ async fn unlock(core: &TestCore, id: ProfileId) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_leaves_a_version_nobody_can_bring() {
-    let core = older_core().await;
+    let core = core_that_knows(OLD).await;
     let ids = create(&core, 2).await;
     assert_eq!(version_of(&core, ids[0]).await, OLD);
     ask(&core, "profile_trash", json!({ "profile_ids": [ids[1]] })).await;
@@ -369,9 +369,21 @@ async fn a_profile_leaves_a_version_nobody_can_bring() {
     until_is(&core, ids[0], None).await;
 }
 
+/// An older browser would damage what a newer one has written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_of_a_newer_program_waits_for_it() {
+    let newer = core_that_knows("160.0").await;
+    let id = create(&newer, 1).await[0];
+    let core = next_start(newer).await;
+    open(&core, &[id]).await;
+    let ahead = SessionState::Failed(LaunchProblem::NewerBrowser);
+    until_is(&core, id, Some(ahead)).await;
+    assert_eq!(version_of(&core, id).await, "160.0");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_locked_profile_leaves_it_when_its_password_is_given() {
-    let core = older_core().await;
+    let core = core_that_knows(OLD).await;
     let ids = create(&core, 2).await;
     for id in &ids {
         seal(&core, *id).await;
@@ -394,7 +406,7 @@ async fn a_locked_profile_leaves_it_when_its_password_is_given() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_out_of_a_file_leaves_it_as_well() {
-    let old = older_core().await;
+    let old = core_that_knows(OLD).await;
     let ids = create(&old, 2).await;
     seal(&old, ids[1]).await;
     let path = old.dir.path().join("shops.hiddenpool");
@@ -414,7 +426,7 @@ async fn a_profile_out_of_a_file_leaves_it_as_well() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_version_that_is_still_here_keeps_its_profiles_until_it_breaks() {
-    let core = older_core().await;
+    let core = core_that_knows(OLD).await;
     let id = create(&core, 1).await[0];
     let program = put_browser(&core, OLD);
     let core = next_start(core).await;

@@ -165,6 +165,9 @@ impl Parts {
         let found = tokio::task::spawn_blocking(move || {
             let executable = packages.trusted_executable(&engine, &version);
             let executable = executable.map_err(|e| match e {
+                PackagesError::NotInstalled { .. } if packages.is_ahead(&engine, &version) => {
+                    LaunchProblem::NewerBrowser
+                }
                 PackagesError::NotInstalled { .. } => LaunchProblem::NotInstalled,
                 _ => LaunchProblem::Damaged,
             })?;

@@ -195,6 +195,7 @@ pub fn trouble(
 pub fn explain(problem: &LaunchProblem, cx: &App) -> SharedString {
     let key = match problem {
         LaunchProblem::NotInstalled => "not_installed",
+        LaunchProblem::NewerBrowser => "newer_browser",
         LaunchProblem::Damaged => "damaged",
         LaunchProblem::Blocked => "blocked",
         LaunchProblem::InUse => "in_use",
@@ -288,6 +289,7 @@ mod tests {
         let proxy = |reason| LaunchProblem::Proxy { hop: 0, reason };
         let mut problems = vec![
             LaunchProblem::NotInstalled,
+            LaunchProblem::NewerBrowser,
             LaunchProblem::Damaged,
             LaunchProblem::Blocked,
             LaunchProblem::InUse,
@@ -385,6 +387,8 @@ mod tests {
             (Some(SessionState::Closing { stuck: false }), Press::Close),
             (Some(SessionState::Closing { stuck: true }), Press::End),
             (failed(LaunchProblem::NotInstalled), Press::Open),
+            // There is nothing to download.
+            (failed(LaunchProblem::NewerBrowser), Press::Open),
             (failed(LaunchProblem::Damaged), Press::GetBrowser),
             (failed(LaunchProblem::NoWindow), Press::Open),
         ] {

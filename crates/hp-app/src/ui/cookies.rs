@@ -144,7 +144,7 @@ impl Load {
 
     fn title(&self, cx: &App) -> SharedString {
         let card = lists(cx).profile(self.id);
-        let name = card.map(|card| card.name.to_string()).unwrap_or_default();
+        let name = card.map_or_default(|card| card.name.to_string());
         i18n::text_with("cookies.title", "name", &name, cx)
     }
 

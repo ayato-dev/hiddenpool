@@ -36,7 +36,7 @@ use hp_ui::theme::Labels;
 use hp_ui::{Figure, Logo, LogoPicture, Picture, TextRole, TextStyled as _, metrics, tokens};
 
 use super::core_link::send;
-use super::section::Section;
+use super::section::{self, Section};
 use super::{Ui, i18n};
 
 pub use details::chosen;
@@ -208,12 +208,8 @@ fn figure(shape: Shape) -> Figure {
 /// Opens the page of the profiles with those whose `field` of the search has exactly this name.
 pub fn show_with(field: &str, name: &str, cx: &mut App) {
     let query = filter(field, name);
-    let ui = Ui::global(cx);
-    let (section, wanted) = (ui.section.clone(), ui.wanted_profiles.clone());
-    section.update(cx, |section, cx| {
-        *section = Section::Profiles;
-        cx.notify();
-    });
+    section::open(Section::Profiles, cx);
+    let wanted = Ui::global(cx).wanted_profiles.clone();
     wanted.update(cx, |wanted, cx| {
         *wanted = Some(query);
         cx.notify();

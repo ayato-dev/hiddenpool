@@ -87,6 +87,11 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
             "profile.default_content_setting_values.geolocation",
             json!(if is_place_told { ASK } else { BLOCK }),
         ),
+        // A phone hands such files to another program and says so.
+        (
+            "plugins.always_open_pdf_externally",
+            json!(launch.identity.kind().is_phone()),
+        ),
     ];
     if !is_place_told {
         // A site that was allowed before would hear where this computer really is.
@@ -105,10 +110,6 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
         "default_public_interface_only"
     };
     values.push(("webrtc.ip_handling_policy", json!(handling)));
-    if launch.identity.kind().is_phone() {
-        // A phone hands such files to another program and says so.
-        values.push(("plugins.always_open_pdf_externally", json!(true)));
-    }
     if let Some(geo) = &launch.identity.geo {
         values.push(("intl.accept_languages", json!(geo.languages.join(","))));
     }
@@ -263,7 +264,9 @@ mod tests {
     use super::*;
     use crate::launch::Network;
     use crate::launch::tests::{identity, launch};
-    use hp_domain::identity::{Geolocation, Identity, Machine, ScreenSize, WebRtc};
+    use hp_domain::identity::{
+        Device, DeviceKind, Geolocation, Gpu, Identity, Machine, ScreenSize, WebRtc,
+    };
     use hp_domain::profile::{LaunchOptions, StartPage, WindowSize};
     use hp_domain::route::Point;
 
@@ -383,6 +386,27 @@ mod tests {
         assert_eq!(exceptions(&identity, &known), (emptied.clone(), can_name));
         let unknown = &crate::launch::tests::NETWORK;
         assert_eq!(exceptions(&identity, unknown), (emptied, false));
+    }
+
+    #[test]
+    fn a_computer_that_was_a_phone_shows_pdf_files_again() {
+        let mut identity = identity(Machine::ALIASMODE);
+        let options = LaunchOptions::default();
+        let name = "plugins.always_open_pdf_externally";
+        assert_eq!(told(&launch(&identity, &options), name), Some(json!(false)));
+        identity.device = Some(Device {
+            kind: DeviceKind::Android,
+            model: "Pixel 9".to_owned(),
+            gpu: Gpu {
+                vendor: "ARM".to_owned(),
+                renderer: "Mali-G715".to_owned(),
+            },
+            density: 26_250,
+            battery: None,
+            cameras: 2,
+            microphones: 1,
+        });
+        assert_eq!(told(&launch(&identity, &options), name), Some(json!(true)));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use hp_domain::profile::EngineId;
 use hp_platform::files::remove_folder;
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
-use hp_platform::paths::{AppMode, DataRoots};
+use hp_platform::paths::{AppMode, DataRoots, canonical_root};
 use hp_platform::process::{Identity, running_from};
 
 use crate::args::Args;
@@ -30,13 +30,32 @@ const MOST_TOLD: usize = 3;
 
 /// Answers the installer: 0 when nobody uses the program.
 pub fn status(args: &Args) -> anyhow::Result<ExitCode> {
-    let Some(data) = resolve_existing_root(args)? else {
-        return Ok(ExitCode::SUCCESS);
-    };
-    Ok(match InstanceLock::try_acquire(&data)? {
-        Some(_) => ExitCode::SUCCESS,
-        None => ExitCode::from(RUNS),
-    })
+    status_of(resolve_existing_root(args)?.as_slice())
+}
+
+/// Whether nobody uses any of these folders with data.
+fn status_of(data: &[PathBuf]) -> anyhow::Result<ExitCode> {
+    for data in data {
+        if InstanceLock::try_acquire(data)?.is_none() {
+            return Ok(ExitCode::from(RUNS));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The folders with data that go with the program: the one it finds by itself, and those the person
+/// has chosen when they started it.
+pub fn data_folders(args: &Args) -> anyhow::Result<Vec<PathBuf>> {
+    let mut folders = Vec::from_iter(resolve_existing_root(args)?);
+    for folder in hp_platform::installed::data_folders()? {
+        // It may be gone, or on a disk that is not here now.
+        if let Ok(folder) = canonical_root(&folder, false)
+            && !folders.contains(&folder)
+        {
+            folders.push(folder);
+        }
+    }
+    Ok(folders)
 }
 
 /// Whether the program in this `folder` does something without its window: for a browser that
@@ -53,7 +72,8 @@ fn is_at_work_there(one: &Identity, own: u32) -> bool {
 
 /// Before the files of the program go. Tells what it could not delete.
 pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
-    let status = status(args)?;
+    let folders = data_folders(args)?;
+    let status = status_of(&folders)?;
     if status != ExitCode::SUCCESS {
         return Ok(status);
     }
@@ -68,13 +88,16 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
     }
     #[cfg(target_os = "macos")]
     hp_platform::desktop::forget_notes();
-    let Some(data) = resolve_existing_root(args)?.filter(|_| remove_data) else {
+    if !remove_data {
         return Ok(ExitCode::SUCCESS);
-    };
-    if let Err(error) = hp_store::forget_key(&SystemKeychain, &instance_of(&data)?) {
-        err(&format!("HiddenPool: {error}"));
     }
-    let left = delete(&data);
+    let mut left = Vec::new();
+    for data in &folders {
+        if let Err(error) = hp_store::forget_key(&SystemKeychain, &instance_of(data)?) {
+            err(&format!("HiddenPool: {error}"));
+        }
+        left.extend(delete(data));
+    }
     if left.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }

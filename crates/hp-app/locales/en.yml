@@ -114,7 +114,7 @@ removal:
   asks:
     title: "Uninstall HiddenPool"
     text: "Your profiles, proxies and settings will stay on this computer."
-    text_with_data: "The program and all its data will be permanently deleted."
+    text_with_data: "The program and its data will be permanently deleted:\n%{folder}"
     "yes": "Uninstall"
   with_data: "Also delete profiles, proxies, settings and browsers"
   for_good: "They cannot be recovered"
@@ -126,7 +126,7 @@ removal:
   done:
     title: "HiddenPool has been uninstalled"
     text: "Your profiles, proxies and settings are still on this computer."
-    text_with_data: "Profiles, proxies, settings and browsers have been deleted too."
+    text_with_data: "Profiles, proxies, settings and browsers have been deleted too:\n%{folder}"
   partly:
     title: "Uninstalled, but some data is left"
     text: "A browser may still be open. Close it and delete manually:\n%{folder}"

@@ -18,6 +18,8 @@ mod start_error;
 pub mod ui;
 mod uninstall;
 
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Context as _;
@@ -25,7 +27,7 @@ use clap::Parser as _;
 
 use crate::args::{Args, CliArgs, Command};
 #[cfg(windows)]
-use crate::ui::setup::{DataFolder, Work};
+use crate::ui::setup::{DataFolders, Work};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -54,12 +56,20 @@ pub fn run() -> ExitCode {
                 folder: folder.clone(),
                 size: size.map(|size| size * 1024),
             };
-            show_setup(args, work)
+            show_setup(
+                args,
+                work,
+                paths::resolve_existing_root(args)?.into_iter().collect(),
+            )
         }
         #[cfg(windows)]
         Some(Command::RemovalWindow { folder }) => {
             let folder = folder.clone();
-            show_setup(args, Work::Remove { folder })
+            show_setup(
+                args,
+                Work::Remove { folder },
+                uninstall::data_folders(args)?,
+            )
         }
         _ => Ok(app::run(args)),
     })
@@ -83,15 +93,11 @@ pub fn run_in_console() -> ExitCode {
     })
 }
 
+/// `present`: the folders with data the work is about.
 #[cfg(windows)]
-fn show_setup(args: &Args, work: Work) -> anyhow::Result<ExitCode> {
-    let present = paths::resolve_existing_root(args)?;
-    let is_there = present.is_some();
-    let path = match present {
-        Some(path) => path,
-        None => paths::chosen_root(args)?.0,
-    };
-    let data = DataFolder { path, is_there };
+fn show_setup(args: &Args, work: Work, present: Vec<PathBuf>) -> anyhow::Result<ExitCode> {
+    let (usual, _) = paths::chosen_root(args)?;
+    let data = DataFolders { usual, present };
     Ok(ui::setup::run(work, data, app::is_headless()))
 }
 

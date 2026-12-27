@@ -94,6 +94,7 @@ impl Setup {
             (FOLDER_WIDTH, FOLDER_HEIGHT)
         };
         let target = match (self.stage, &self.problem) {
+            _ if !self.has_choice() => 0.,
             (Stage::Asks, None) => GAP + full,
             (Stage::Asks, Some(_)) => GAP + full + PROBLEM_HEIGHT,
             _ => 0.,

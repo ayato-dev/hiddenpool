@@ -248,8 +248,11 @@ impl RoutesService {
 
     /// Asks the system for the key to the passwords, even if it has refused before.
     pub async fn ask_for_the_key(&self) -> Result<Ack, CoreError> {
-        self.vault.key().await?;
-        Ok(Ack {})
+        match self.vault.key().await {
+            // That it is gone is an answer too: the list tells of it and of the way on.
+            Ok(_) | Err(StoreError::VaultKeyMissing) => Ok(Ack {}),
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// The proxy every program of this computer is asked to use: some VPN programs work so.

@@ -25,11 +25,11 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 use super::store::{Changed, Label, Lists, ProfilesStore};
 use super::{entries, explain_text, label_color, send};
 use crate::ui::confirm::{self, Question};
-use crate::ui::written::{self, Written};
+use crate::ui::written::{SavesFields, Written};
 use crate::ui::{Ui, exchange, i18n, window};
 
 /// The answer to a change that is on its way.
-type Sent<T> = Task<Result<T, CommandError>>;
+type Sent = Task<Result<(), CommandError>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum List {
@@ -39,17 +39,9 @@ pub enum List {
 
 /// A row of either list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Id {
+pub enum Id {
     Group(GroupId),
     Stage(StageId),
-}
-
-/// Where a name is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Field {
-    /// That of the next one.
-    New,
-    Of(Id),
 }
 
 /// What to change in a row; the rest stays.
@@ -58,6 +50,32 @@ struct Edit<'a> {
     name: Option<&'a str>,
     color: Option<LabelColor>,
     order: Option<usize>,
+}
+
+/// The same, ready to be sent.
+pub enum Change {
+    Group(GroupUpdate),
+    Stage(StageUpdate),
+}
+
+impl Edit<'_> {
+    fn of(self, id: Id) -> Result<Change, TextProblem> {
+        let Self { name, color, order } = self;
+        Ok(match id {
+            Id::Group(group_id) => Change::Group(GroupUpdate {
+                group_id,
+                name: name.map(GroupName::new).transpose()?,
+                color,
+                order,
+            }),
+            Id::Stage(stage_id) => Change::Stage(StageUpdate {
+                stage_id,
+                name: name.map(StageName::new).transpose()?,
+                color,
+                order,
+            }),
+        })
+    }
 }
 
 struct Row {
@@ -74,9 +92,10 @@ struct Labels {
     store: Entity<ProfilesStore>,
     rows: Vec<Row>,
     /// The names of the rows.
-    written: Written<Field>,
-    /// The name of the next one.
+    written: Written<Id>,
+    /// The name of the next one, and what is wrong with it.
     new: Entity<InputState>,
+    problem: Option<SharedString>,
     /// The core is adding it; a second press must not add another.
     is_adding: bool,
     _subscriptions: Vec<Subscription>,
@@ -123,34 +142,8 @@ fn read(list: List, lists: &Lists) -> Vec<(Label<Id>, usize)> {
     }
 }
 
-/// Sends a change of a row. Ends with the name the core has for it now.
-fn send_edit(id: Id, edit: &Edit<'_>, cx: &App) -> Result<Sent<SharedString>, TextProblem> {
-    let Edit { name, color, order } = *edit;
-    let core = &Ui::global(cx).core;
-    Ok(match id {
-        Id::Group(group_id) => {
-            let answer = core.call(GroupUpdate {
-                group_id,
-                name: name.map(GroupName::new).transpose()?,
-                color,
-                order,
-            });
-            cx.spawn(async move |_| Ok(answer.await?.name.to_string().into()))
-        }
-        Id::Stage(stage_id) => {
-            let answer = core.call(StageUpdate {
-                stage_id,
-                name: name.map(StageName::new).transpose()?,
-                color,
-                order,
-            });
-            cx.spawn(async move |_| Ok(answer.await?.name.to_string().into()))
-        }
-    })
-}
-
 /// Sends a new one.
-fn send_new(list: List, name: &str, color: LabelColor, cx: &App) -> Result<Sent<()>, TextProblem> {
+fn send_new(list: List, name: &str, color: LabelColor, cx: &App) -> Result<Sent, TextProblem> {
     let core = &Ui::global(cx).core;
     Ok(match list {
         List::Groups => {
@@ -164,6 +157,40 @@ fn send_new(list: List, name: &str, color: LabelColor, cx: &App) -> Result<Sent<
             cx.spawn(async move |_| answer.await.map(|_| ()))
         }
     })
+}
+
+impl SavesFields for Labels {
+    type Field = Id;
+    type Change = Change;
+
+    fn written(&mut self) -> &mut Written<Id> {
+        &mut self.written
+    }
+
+    /// The name of a deleted one is forgotten at once.
+    fn is_there(&self, _: &App) -> bool {
+        true
+    }
+
+    fn change_of(&self, id: Id, cx: &App) -> Result<Change, SharedString> {
+        let name = self.written.value(id, cx);
+        let edit = Edit {
+            name: Some(&name),
+            ..Edit::default()
+        };
+        edit.of(id).map_err(|problem| refused(problem, cx))
+    }
+
+    fn change(&self, change: Change, cx: &mut App) -> Sent {
+        self.store.clone().update(cx, |store, cx| match change {
+            Change::Group(request) => store.change_group(request, cx),
+            Change::Stage(request) => store.change_stage(request, cx),
+        })
+    }
+}
+
+fn refused(problem: TextProblem, cx: &App) -> SharedString {
+    explain_text(problem, "form.name_empty", cx)
 }
 
 impl Labels {
@@ -180,17 +207,22 @@ impl Labels {
             }),
             cx.subscribe_in(&new, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.add(window, cx),
-                InputEvent::Change => this.forgive(Field::New, cx),
+                InputEvent::Change => {
+                    if this.problem.take().is_some() {
+                        cx.notify();
+                    }
+                }
                 InputEvent::Focus | InputEvent::Blur => {}
             }),
         ];
-        subscriptions.extend(written::save_at_the_end(Self::save_the_rest, cx));
+        subscriptions.extend(Self::save_at_the_end(cx));
         let mut labels = Self {
             list,
             store,
             rows: Vec::new(),
             written: Written::new([]),
             new,
+            problem: None,
             is_adding: false,
             _subscriptions: subscriptions,
         };
@@ -206,28 +238,26 @@ impl Labels {
             let kept = old.iter().position(|row| row.id == id);
             let kept = kept.map(|ix| old.swap_remove(ix));
             let row = kept.unwrap_or_else(|| self.row(id, window, cx));
-            self.written.follow(Field::Of(id), name, window, cx);
+            self.written.follow(id, name, window, cx);
             self.rows.push(Row { color, used, ..row });
         }
         for gone in old {
-            self.written.forget(Field::Of(gone.id));
+            self.written.forget(gone.id);
         }
         cx.notify();
     }
 
     fn row(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) -> Row {
         let name = cx.new(|cx| InputState::new(window, cx));
-        self.written.add(Field::Of(id), name.clone().into());
-        let subscription =
-            cx.subscribe_in(
-                &name,
-                window,
-                move |this, _, event, window, cx| match event {
-                    InputEvent::Blur | InputEvent::PressEnter { .. } => this.rename(id, window, cx),
-                    InputEvent::Change => this.forgive(Field::Of(id), cx),
-                    InputEvent::Focus => {}
-                },
-            );
+        self.written.add(id, name.clone().into());
+        let subscription = cx.subscribe_in(&name, window, move |this, _, event, window, cx| {
+            let is_left = matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. });
+            if is_left && this.written.value(id, cx).trim().is_empty() {
+                // An emptied name is a change of mind, not a wish for no name.
+                this.written.give_up(id, window, cx);
+            }
+            this.on_input(id, event, window, cx);
+        });
         Row {
             id,
             color: LabelColor::default(),
@@ -237,79 +267,10 @@ impl Labels {
         }
     }
 
-    fn rename(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        let field = Field::Of(id);
-        if !self.written.is_new(field, cx) {
-            return;
-        }
-        let name = self.written.value(field, cx);
-        if name.trim().is_empty() {
-            // An emptied name is a change of mind, not a wish for no name.
-            self.written.give_up(field, window, cx);
-            return;
-        }
-        let edit = Edit {
-            name: Some(&name),
-            ..Edit::default()
-        };
-        self.edit(id, &edit, window, cx);
-    }
-
-    /// See [`written::save_at_the_end`].
-    fn save_the_rest(&mut self, cx: &mut App) {
-        for field in self.written.new_ones(cx) {
-            let name = self.written.value(field, cx);
-            let edit = Edit {
-                name: Some(&name),
-                ..Edit::default()
-            };
-            if let Field::Of(id) = field
-                && self.written.problem(field).is_none()
-                && let Ok(sent) = send_edit(id, &edit, cx)
-            {
-                exchange::tell(sent, cx);
-            }
-        }
-    }
-
-    fn edit(&mut self, id: Id, edit: &Edit<'_>, window: &mut Window, cx: &mut Context<Self>) {
-        let field = Field::Of(id);
-        let sent = match send_edit(id, edit, cx) {
-            Ok(sent) => sent,
-            Err(problem) => return self.refuse(field, problem, cx),
-        };
-        let written = edit.name.map(str::to_owned);
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = sent.await;
-            // The dialog may be closed by now.
-            let _ = this.update_in(cx, |this, window, cx| {
-                match (answer, written) {
-                    (Ok(name), Some(written)) => {
-                        this.written.follow(field, name, window, cx);
-                        this.written.settle(field, &written, window, cx);
-                    }
-                    (Ok(_), None) => {}
-                    (Err(error), _) => {
-                        let problem = window::explain(&error, cx);
-                        this.written.refuse(field, problem);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn refuse(&mut self, field: Field, problem: TextProblem, cx: &mut Context<Self>) {
-        let problem = explain_text(problem, "form.name_empty", cx);
-        self.written.refuse(field, problem);
-        cx.notify();
-    }
-
-    /// What is being corrected needs no blame.
-    fn forgive(&mut self, field: Field, cx: &mut Context<Self>) {
-        if self.written.forgive(field) {
-            cx.notify();
+    /// Only a name can be wrong, and the names are saved as fields.
+    fn edit(&self, id: Id, edit: Edit<'_>, cx: &mut App) {
+        if let Ok(change) = edit.of(id) {
+            exchange::tell(self.change(change, cx), cx);
         }
     }
 
@@ -329,7 +290,11 @@ impl Labels {
             .unwrap_or_default();
         let sent = match send_new(self.list, &name, color, cx) {
             Ok(sent) => sent,
-            Err(problem) => return self.refuse(Field::New, problem, cx),
+            Err(problem) => {
+                self.problem = Some(refused(problem, cx));
+                cx.notify();
+                return;
+            }
         };
         self.is_adding = true;
         cx.notify();
@@ -344,10 +309,7 @@ impl Labels {
                             .update(cx, |field, cx| field.set_value("", window, cx));
                     }
                     Ok(()) => {}
-                    Err(error) => {
-                        let problem = window::explain(&error, cx);
-                        this.written.refuse(Field::New, problem);
-                    }
+                    Err(error) => this.problem = Some(window::explain(&error, cx)),
                 }
                 cx.notify();
             });
@@ -368,26 +330,26 @@ impl Labels {
             }
         };
         let recolor = this.clone();
-        let colors = entries::colors(row.color, move |color, window, cx| {
+        let colors = entries::colors(row.color, move |color, _, cx| {
             let edit = Edit {
                 color: Some(color),
                 ..Edit::default()
             };
-            recolor.update(cx, |this, cx| this.edit(id, &edit, window, cx));
+            recolor.update(cx, |this, cx| this.edit(id, edit, cx));
         });
         let mover = |part: &str, icon: Icon, name: &str, to: Option<usize>| {
             let this = this.clone();
-            IconButton::new(key(part), icon, i18n::text(name, cx), move |window, cx| {
+            IconButton::new(key(part), icon, i18n::text(name, cx), move |_, cx| {
                 let edit = Edit {
                     order: to,
                     ..Edit::default()
                 };
-                this.update(cx, |this, cx| this.edit(id, &edit, window, cx));
+                this.update(cx, |this, cx| this.edit(id, edit, cx));
             })
             .enabled(to.is_some())
         };
         let below = (ix + 1 < self.rows.len()).then_some(ix + 1);
-        let (used, name) = (row.used, self.written.kept(Field::Of(id)));
+        let (used, name) = (row.used, self.written.kept(id));
         div()
             .flex()
             .flex_none()
@@ -465,6 +427,7 @@ impl Render for Labels {
         let rows: Vec<_> = (0..self.rows.len())
             .map(|ix| self.row_element(ix, cx).into_any_element())
             .collect();
+        let problem = self.written.any_problem().or_else(|| self.problem.clone());
         let add = i18n::text("form.add", cx);
         let add = Action::new("add-label", add, ActionLook::Main, move |window, cx| {
             this.update(cx, |this, cx| this.add(window, cx));
@@ -476,7 +439,7 @@ impl Render for Labels {
             .child(add.icon(Icon::Plus).busy(self.is_adding));
         Contents::new()
             .child(dialog::lines().children(rows))
-            .children(self.written.any_problem().map(Problem::new))
+            .children(problem.map(Problem::new))
             .child(new)
     }
 }

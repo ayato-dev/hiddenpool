@@ -8,9 +8,11 @@ use std::time::Instant;
 use gpui_kit::{App, Context, EventEmitter, SharedString, Task};
 use hp_domain::command::fingerprints::PresetList;
 use hp_domain::command::profiles::{
-    GroupList, ProfileList, ProfilePatch, ProfileUpdate, StageList, TagList, TagUse,
+    GroupList, GroupUpdate, ProfileList, ProfilePatch, ProfileUpdate, StageList, StageUpdate,
+    TagList, TagUse,
 };
 use hp_domain::command::sessions::SessionList;
+use hp_domain::command::{Command, Request};
 use hp_domain::error::CommandError;
 use hp_domain::identity::Preset;
 use hp_domain::profile::{EngineId, Group, LabelColor, ProfileCard, Stage};
@@ -284,6 +286,52 @@ impl ProfilesStore {
             let _ = this.update(cx, |this, cx| {
                 this.keep(undo, cx);
                 this.learn(vec![card], cx);
+            });
+            Ok(())
+        })
+    }
+
+    /// The same with a group. Nothing is kept to take it back.
+    pub fn change_group(
+        &self,
+        request: GroupUpdate,
+        cx: &Context<Self>,
+    ) -> Task<Result<(), CommandError>> {
+        let is_same = |one: &Group, other: &Group| one.id == other.id;
+        self.change_label(request, |lists| &mut lists.groups, is_same, cx)
+    }
+
+    /// The same with a stage.
+    pub fn change_stage(
+        &self,
+        request: StageUpdate,
+        cx: &Context<Self>,
+    ) -> Task<Result<(), CommandError>> {
+        let is_same = |one: &Stage, other: &Stage| one.id == other.id;
+        self.change_label(request, |lists| &mut lists.stages, is_same, cx)
+    }
+
+    fn change_label<R>(
+        &self,
+        request: R,
+        list: fn(&mut Lists) -> &mut Arc<Vec<R::Output>>,
+        is_same: fn(&R::Output, &R::Output) -> bool,
+        cx: &Context<Self>,
+    ) -> Task<Result<(), CommandError>>
+    where
+        R: Request<Output: Clone> + Into<Command>,
+    {
+        let answer = self.core.call(request);
+        cx.spawn(async move |this, cx| {
+            let label = answer.await?;
+            let _ = this.update(cx, |this, cx| {
+                let labels = Arc::make_mut(list(&mut this.lists));
+                if let Some(known) = labels.iter_mut().find(|known| is_same(known, &label)) {
+                    *known = label;
+                }
+                this.reads.learn();
+                cx.emit(Changed);
+                cx.notify();
             });
             Ok(())
         })

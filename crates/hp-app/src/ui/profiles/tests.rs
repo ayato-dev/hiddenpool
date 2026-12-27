@@ -709,6 +709,34 @@ fn a_renamed_group_is_saved_when_the_dialog_is_closed(cx: &mut TestAppContext) {
     assert_eq!(page.lists().groups[0].name.as_str(), "Store");
 }
 
+/// The name is on its way to the core when its dialog is closed.
+#[gpui_kit::test]
+fn a_refused_name_of_a_closed_dialog_is_told_once(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.window.update(|_, cx| cx.set_reduce_motion(true));
+    for name in ["Ads", "Shop"] {
+        page.ask(GroupCreate {
+            name: GroupName::new(name).unwrap(),
+            color: LabelColor::Blue,
+        });
+    }
+    page.window
+        .update(|window, cx| labels::open(labels::List::Groups, window, cx));
+    page.settle();
+    // By the buttons that delete the last one and move it up to its name.
+    for _ in 0..3 {
+        page.press("shift-tab");
+    }
+    page.press("secondary-a");
+    page.write("Ads");
+    page.key("enter");
+    page.press("escape");
+    let toasts = page
+        .window
+        .update(|window, cx| window.notifications(cx).len());
+    assert_eq!((page.has_dialog(), toasts), (false, 1));
+}
+
 /// The answer comes when the dialog it belongs to is on its way out and another one is open.
 #[gpui_kit::test]
 fn an_answer_closes_only_its_own_dialog(cx: &mut TestAppContext) {

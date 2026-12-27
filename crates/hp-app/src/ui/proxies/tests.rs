@@ -434,6 +434,44 @@ fn a_complaint_stays_with_what_it_is_about(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_second_mistake_does_not_hide_the_first(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    page.press("tab");
+    page.press("tab");
+    let write = |page: &mut Page, text: &str| {
+        page.press("secondary-a");
+        page.write(text);
+        page.press("enter");
+        page.top("proxy-kind")
+    };
+    let with_one = write(&mut page, "198.51.100.9:99999");
+    page.press("tab");
+    assert!(write(&mut page, "99999") > with_one, "each has its line");
+    assert_eq!(write(&mut page, "1090"), with_one, "the first one is left");
+}
+
+#[gpui_kit::test]
+fn a_refusal_after_the_window_is_told_once(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://alice:s3cret@198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    page.click("proxy-kind");
+    // SOCKS4 has no passwords, and the window is closed before the core has said so.
+    let socks4 = page.bounds("menu-3").center();
+    page.window.simulate_click(socks4, Modifiers::default());
+    page.press("escape");
+    assert!(page.window.debug_bounds("proxy-kind").is_none());
+    let toasts = page
+        .window
+        .update(|window, cx| window.notifications(cx).len());
+    assert_eq!(toasts, 1);
+}
+
+#[gpui_kit::test]
 fn a_choice_that_is_refused_is_told(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);
     page.import("socks5://alice:s3cret@198.51.100.1:1080#Paris");

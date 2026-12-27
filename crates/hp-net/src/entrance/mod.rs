@@ -2,6 +2,7 @@
 
 mod association;
 mod handshake;
+mod judge;
 mod meter;
 mod nameless;
 mod wire;
@@ -20,10 +21,11 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use self::handshake::{Reply, Request};
+use self::judge::Judge;
 use self::meter::{Meter, Metered};
 use crate::check::Probes;
 use crate::route::Datagrams;
-use crate::{Route, Target, address};
+use crate::{Route, Stream, Target, address};
 
 pub use self::meter::Counts;
 
@@ -82,6 +84,7 @@ pub struct Opening {
 #[derive(Debug)]
 struct Gate {
     route: Arc<Route>,
+    judge: Judge,
     /// Whether the check of the route saw datagrams come back.
     datagrams: bool,
     /// Servers that tell the address of datagrams.
@@ -128,6 +131,18 @@ impl Entrance {
         probes: &Probes,
         limits: Limits,
     ) -> io::Result<Self> {
+        let judge = Judge::of(&route);
+        Self::judged(listener, route, judge, opening, probes, limits)
+    }
+
+    fn judged(
+        listener: StdListener,
+        route: Arc<Route>,
+        judge: Judge,
+        opening: Opening,
+        probes: &Probes,
+        limits: Limits,
+    ) -> io::Result<Self> {
         let Opening {
             datagrams,
             is_shut,
@@ -140,6 +155,7 @@ impl Entrance {
         let gate = Arc::new(Gate {
             datagrams: datagrams && route.carries_datagrams(),
             route,
+            judge,
             stun: probes.stun.clone(),
             connections: Semaphore::new(limits.connections),
             associations: Semaphore::new(limits.associations),
@@ -317,7 +333,7 @@ impl Gate {
             return handshake::answer(&mut stream, Reply::Failed).await;
         };
         let _open = self.meter.connection();
-        let site = self.beyond(|| self.route.connect(target));
+        let site = self.beyond(|| self.visit(target));
         let mut site = match timeout(CONNECTED, site).await {
             Ok(Ok(site)) => {
                 self.trouble
@@ -340,6 +356,14 @@ impl Gate {
             }
             () = is_abandoned => Ok(()),
         }
+    }
+
+    async fn visit(&self, target: &Target) -> Result<Stream, HopProblem> {
+        if !self.judge.lets(&self.route, &target.host).await {
+            let problem = NetProblem::Forbidden;
+            return Err(HopProblem { hop: 0, problem });
+        }
+        self.route.connect(target).await
     }
 
     async fn associate(&self, mut stream: TcpStream, port: u16) -> io::Result<()> {
@@ -369,8 +393,7 @@ impl Gate {
         stream.write_all(&answer).await?;
 
         let _open = self.meter.association();
-        let is_held = || self.is_held();
-        association::serve(stream, &relay, port, way, &self.stun, &self.meter, &is_held).await;
+        association::serve(stream, &relay, port, way, self).await;
         Ok(())
     }
 

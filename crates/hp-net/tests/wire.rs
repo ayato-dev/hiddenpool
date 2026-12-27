@@ -13,8 +13,8 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 
 use hp_net::world::{
-    Kind, Outside, PUBLIC, SITE, Spy, Teller, ask, browse, hop, limits, named_hop, proxy, talk,
-    through,
+    Kind, NAME_SERVICES, Outside, PUBLIC, SITE, Spy, Teller, ask, browse, hop, limits, named_hop,
+    proxy, talk, through,
 };
 
 const SHORT: Duration = Duration::from_millis(300);
@@ -130,6 +130,22 @@ async fn nothing_goes_out_before_the_way_has_shown_the_address_it_was_checked_wi
         entrance.shut(false);
         opens(&entrance).await;
     }
+}
+
+/// They are asked about the names of pages. Whoever watches the way would come too late with them.
+#[tokio::test]
+async fn the_wire_does_not_wait_for_the_services_that_tell_names() {
+    let outside = Outside::with_a_site().await;
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    for service in NAME_SERVICES {
+        outside.names(service, silent.local_addr().unwrap());
+    }
+    let teller = Teller::at(&outside, "a.test", SERVER).await;
+    let socks = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, socks, "", "")]);
+    let _entrance = watched(route, "a.test", Some(SERVER));
+    let tied = timeout(Duration::from_secs(1), teller.is_held()).await;
+    assert!(tied.is_ok(), "it waits for them");
 }
 
 #[tokio::test]

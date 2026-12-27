@@ -22,10 +22,10 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::Stream;
 use crate::dial::Dialer;
 use crate::tls::{self, Trust};
 use crate::tunnel::random;
+use crate::{Route, Stream};
 use hp_domain::host::Host;
 
 /// How long an answer is remembered, whatever it says itself.
@@ -440,6 +440,26 @@ impl Network for &dyn Dialer {
 
     fn call(&self, server: SocketAddr) -> BoxFuture<'_, io::Result<Stream>> {
         Box::pin(async move { Ok(Box::new(self.connect(server).await?) as Stream) })
+    }
+}
+
+/// The network at the other end of a route.
+impl Network for Route {
+    fn write<'a>(
+        &'a self,
+        _: SocketAddr,
+        _: u16,
+        _: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<Message>> {
+        // Not every proxy carries datagrams, and the services are asked without them.
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
+    fn call(&self, server: SocketAddr) -> BoxFuture<'_, io::Result<Stream>> {
+        Box::pin(async move {
+            let stream = self.connect(&server.into()).await;
+            stream.map_err(|_| io::ErrorKind::NetworkUnreachable.into())
+        })
     }
 }
 

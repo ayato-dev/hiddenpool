@@ -341,7 +341,11 @@ impl AgentsService {
             Ok(reply) => {
                 call.error = None;
                 Ok(match reply {
-                    Reply::Done(value) => value,
+                    Reply::Done(value) => {
+                        // They may be of those that leave nothing behind.
+                        call.profile_ids.extend(words::made(call.name, &value));
+                        value
+                    }
                     Reply::Started(operation) => json!({ "op_id": operation.op_id }),
                 })
             }

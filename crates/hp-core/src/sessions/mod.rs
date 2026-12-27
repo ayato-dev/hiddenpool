@@ -4,6 +4,7 @@
 mod browser;
 mod check;
 mod cookies;
+mod disposable;
 mod gate;
 mod guard;
 mod held;
@@ -12,7 +13,6 @@ mod ready;
 mod sealed;
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -26,7 +26,7 @@ use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::command::{Ack, Caller};
 use hp_domain::event::CoreEvent;
 use hp_domain::identity::Machine;
-use hp_domain::profile::{LaunchMode, ProfileKind};
+use hp_domain::profile::LaunchMode;
 use hp_domain::session::{
     Cut, Hold, LaunchProblem, OnMismatch, SealProblem, Session, SessionState,
 };
@@ -860,24 +860,6 @@ impl SessionsService {
                 *entry = Entry::new(SessionState::Failed(problem), entry.wishes.clone());
                 is_sealed && self.seals().leave(id)
             }
-        }
-    }
-
-    /// A disposable profile leaves nothing behind.
-    async fn erase_disposable(&self, id: ProfileId) {
-        let parts = &self.inner.parts;
-        let card = parts.store.profiles().get(id).await;
-        if !card.is_ok_and(|card| card.kind == ProfileKind::Disposable) {
-            return;
-        }
-        let folder = parts.folders.path(id);
-        let erased = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&folder) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        });
-        // The next start erases once more before it begins.
-        if let Ok(Err(e)) = erased.await {
-            tracing::warn!(profile = %id, error = %e, "the data of a profile are not erased yet");
         }
     }
 

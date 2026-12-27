@@ -19,7 +19,9 @@ use hp_domain::command::profiles::{
 };
 use hp_domain::engine::EngineState;
 use hp_domain::identity::{Computer, DeviceKind, Monitor};
-use hp_domain::profile::{EngineId, GroupName, LabelColor, ProfileName, Shape, StageName};
+use hp_domain::profile::{
+    EngineId, GroupName, LabelColor, ProfileKind, ProfileName, Shape, StageName,
+};
 use hp_domain::session::{LaunchProblem, NetworkState, Session, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
@@ -51,6 +53,32 @@ fn a_profile_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
     page.press("secondary-n");
     page.press("enter");
     assert_eq!(page.names(), ["Shop", "Профиль 1", "Профиль 2"]);
+}
+
+/// Whoever quits hears whether something is going to be deleted.
+#[gpui_kit::test]
+fn an_open_disposable_profile_is_known_before_the_end(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let kept = page.create("Shop", 1).remove(0).id;
+    let copy = page.ask(ProfileClone {
+        profile_id: kept,
+        name: ProfileName::new("Guest").unwrap(),
+        engine: None,
+        kind: Some(ProfileKind::Disposable),
+    });
+    page.settle();
+    let mut with_open = |id: ProfileId| {
+        page.window.update(|_, cx| {
+            let store = Ui::global(cx).profiles.clone();
+            store.update(cx, |store, cx| {
+                let runs = SessionState::Running { since: 0 };
+                store.take_sessions(vec![session(id, runs)], cx);
+                store.lists().is_disposable_open()
+            })
+        })
+    };
+    assert!(!with_open(kept));
+    assert!(with_open(copy.id));
 }
 
 #[gpui_kit::test]

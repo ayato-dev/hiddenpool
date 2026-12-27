@@ -20,7 +20,8 @@ use hp_domain::identity::{
     user_agent,
 };
 use hp_domain::profile::{
-    EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup, VersionId,
+    EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, ProfileKind, RunState, Startup,
+    VersionId,
 };
 use hp_domain::query::{Now, ProfileQuery, Subject};
 use hp_domain::{Clock, ProfileId, RouteId};
@@ -29,7 +30,7 @@ use hp_store::Store;
 
 use crate::error::CoreError;
 
-pub(crate) use folders::ProfileFolders;
+pub(crate) use folders::{ProfileFolders, remove};
 
 /// Reads the computer the profiles run on; [`hp_platform::os::computer`] outside the tests.
 pub type ReadComputer = fn() -> Computer;
@@ -316,13 +317,15 @@ impl ProfilesService {
             let card = self.store.profiles().get(id).await?;
             let (old, _) = self.store.identities().get(id).await?;
             let mut new = generate(&card.engine, old.kind().nearest(&card.engine));
-            // Another device in the same place, and what the person has said stays.
+            // Another device, and what the person has said stays.
             new.webrtc = old.webrtc;
             // With the pictures of this computer all of its new devices would look the same.
             let can = card.engine == EngineId::ALIASMODE;
             new.noise = can && (old.noise || card.has_new_fingerprint_each_time());
             new.has_own_place = old.has_own_place;
-            if let Some(geo) = old.geo
+            // Where a disposable profile has been nobody is to know. The next start fits it anew.
+            let stays_there = old.has_own_place || card.kind == ProfileKind::Persistent;
+            if let Some(geo) = old.geo.filter(|_| stays_there)
                 && let Some(main) = geo.languages.first()
             {
                 new.geo = Some(Geo {

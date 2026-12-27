@@ -241,6 +241,7 @@ impl Core {
         // Browsers that are still open from the last time come before everything else.
         self.inner.sessions.find_again(still_open);
         self.inner.sessions.follow_browsers();
+        self.inner.sessions.erase_what_is_left();
         self.inner.sessions.seal_what_is_left();
         self.inner.subscriptions.keep_fresh(self.weak());
         self.inner.extensions.keep_fresh();

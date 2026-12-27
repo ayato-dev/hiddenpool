@@ -374,11 +374,16 @@ impl Parts {
             onion: ready.onion,
             point: point.map(|point| hp_fingerprint::around(point, &ready.identity.seed)),
         };
-        let are_unseen = self.are_unseen;
+        let (are_unseen, folders) = (self.are_unseen, self.folders.clone());
         let prepared = tokio::task::spawn_blocking(move || {
             let card = &ready.card;
-            if card.kind == ProfileKind::Disposable && !ready.goes_on && folder.exists() {
-                std::fs::remove_dir_all(&folder)?;
+            if card.kind == ProfileKind::Disposable
+                && !ready.goes_on
+                && let Err(error) = folders.throw_away(&folder)
+                // What has left its place is in nobody's way.
+                && folder.exists()
+            {
+                return Err(error);
             }
             let family = Family::of(&card.engine);
             let extensions = install(&folder, family, &ready.extensions)?;
@@ -401,7 +406,7 @@ impl Parts {
                 extensions: &extensions,
             };
             let mut spec = launch.prepare()?;
-            if card.seal.is_some() {
+            if card.seal.is_some() || card.kind == ProfileKind::Disposable {
                 keep_inside(&mut spec, &folder)?;
             }
             Ok::<_, std::io::Error>(Prepared {
@@ -428,7 +433,8 @@ pub(super) struct Prepared {
     pub phone: Option<(PhoneView, Vec<String>)>,
 }
 
-/// What the browser throws down while it runs goes away with the rest of its open data.
+/// What the browser throws down while it runs goes away with the rest of its data. Chromium on a Mac
+/// asks the system for the place and goes on throwing it there.
 fn keep_inside(spec: &mut SpawnSpec, folder: &Path) -> std::io::Result<()> {
     let place = folder.join("tmp");
     std::fs::create_dir_all(&place)?;

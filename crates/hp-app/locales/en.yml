@@ -234,6 +234,7 @@ closing:
   open_few: "Close %{count}\u00a0open profiles and quit?"
   open_many: "Close %{count}\u00a0open profiles and quit?"
   open_text: "The browsers will close together with the program. Tabs and sign-ins are kept in the profiles."
+  open_text_disposable: "The browsers will close together with the program. The data of disposable profiles will be deleted, downloaded files too. Tabs and sign-ins of the other profiles are kept."
   title: "Minimize to tray or quit?"
   about: "In the tray, HiddenPool keeps running: profiles stay open and agents stay connected. Your choice is saved and can be changed in Settings."
   keep: "Minimize to tray"
@@ -736,7 +737,7 @@ profiles:
     title: "Profile type"
     persistent: "Regular"
     disposable: "Disposable"
-    about_disposable: "A new fingerprint is created on every launch. Cookies and history are deleted when the profile is closed."
+    about_disposable: "A new fingerprint is created on every launch. Cookies, history and downloaded files are deleted when the profile is closed."
 
 proxies:
   change: "Proxy: %{name}. Change"

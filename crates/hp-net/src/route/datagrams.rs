@@ -13,8 +13,8 @@ use tokio::io::AsyncReadExt;
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::sleep;
 
-use super::shadowsocks::{Cryptor, Sealed};
-use super::{Ready, socks5};
+use super::shadowsocks::Sealed;
+use super::{Kit, Proxies, Ready, reach, socks5};
 use crate::address;
 use crate::dial::{self, Dialer, Miss};
 use crate::{Stream, Target, policy, tunnel};
@@ -49,34 +49,25 @@ impl Datagrams {
         Ok(Self::Direct { dialer, four, six })
     }
 
-    pub(super) async fn socks5(
-        dialer: &dyn Dialer,
-        hop: &Ready,
-        control: TcpStream,
-    ) -> Result<Self, NetProblem> {
-        let server = control.peer_addr().map_err(|_| NetProblem::HungUp)?;
-        let mut control: Stream = Box::new(control);
-        let relay = socks5::associate(&mut control, hop.login()).await?;
-        // Many servers answer "at my own address" with zeros, some with an address of their
-        // home network. Neither may send our datagrams to this computer or its neighbours: they
-        // go where the server has answered.
-        let found = dial::addresses(dialer, &relay.host, policy::allows_address).await;
-        let first = found.ok().and_then(|found| found.first().copied());
-        let relay = SocketAddr::new(first.unwrap_or(server.ip()), relay.port);
-        Ok(Self::Socks5 {
-            socket: connected(dialer, relay).await?,
-            control,
-        })
-    }
-
-    pub(super) async fn shadowsocks(
-        dialer: &dyn Dialer,
-        cryptor: &Cryptor,
-        server: &Target,
-    ) -> Result<Self, NetProblem> {
-        let server = dial::server(dialer, server).await;
-        let socket = connected(dialer, server.map_err(Miss::of_server)?).await?;
-        Ok(Self::Shadowsocks(Box::new(cryptor.datagrams(socket))))
+    /// Through the only proxy of the `way`: no chain carries them.
+    pub(super) async fn beyond(way: &Proxies) -> Result<Self, NetProblem> {
+        let [hop] = &*way.hops else {
+            return Err(NetProblem::NoNetwork);
+        };
+        let dialer = &*way.dialer;
+        match &hop.kit {
+            Kit::Socks5 => {
+                let control = reach(dialer, &hop.server).await?;
+                let (socket, control) = associated(dialer, hop, control).await?;
+                Ok(Self::Socks5 { socket, control })
+            }
+            Kit::Shadowsocks(cryptor) => {
+                let server = dial::server(dialer, &hop.server).await;
+                let socket = connected(dialer, server.map_err(Miss::of_server)?).await?;
+                Ok(Self::Shadowsocks(Box::new(cryptor.datagrams(socket))))
+            }
+            Kit::Http | Kit::Https(_) | Kit::Socks4 => Err(NetProblem::NoNetwork),
+        }
     }
 
     /// Where `target` is, to be asked before [`Self::send`]. A proxy looks names up by itself.
@@ -215,6 +206,24 @@ async fn from_either(
             Err(_) => sleep(AFTER_ERROR).await,
         }
     }
+}
+
+/// The socket for the datagrams, and the connection the proxy remembers it by.
+async fn associated(
+    dialer: &dyn Dialer,
+    hop: &Ready,
+    control: TcpStream,
+) -> Result<(UdpSocket, Stream), NetProblem> {
+    let server = control.peer_addr().map_err(|_| NetProblem::HungUp)?;
+    let mut control: Stream = Box::new(control);
+    let relay = socks5::associate(&mut control, hop.login()).await?;
+    // Many servers answer "at my own address" with zeros, some with an address of their home
+    // network. Neither may send our datagrams to this computer or its neighbours: they go where
+    // the server has answered.
+    let found = dial::addresses(dialer, &relay.host, policy::allows_address).await;
+    let first = found.ok().and_then(|found| found.first().copied());
+    let relay = SocketAddr::new(first.unwrap_or(server.ip()), relay.port);
+    Ok((connected(dialer, relay).await?, control))
 }
 
 async fn connected(dialer: &dyn Dialer, server: SocketAddr) -> Result<UdpSocket, NetProblem> {

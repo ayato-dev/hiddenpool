@@ -12,8 +12,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestCore, core_after, core_with_system_proxy, put_base, test_core, ui_env};
+use common::{
+    TestCore, core_after, core_with_system_proxy, next_event, put_base, test_core, ui_env,
+};
 use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::event::CoreEvent;
 use hp_domain::profile::EngineId;
 use hp_domain::route::NetProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
@@ -227,6 +230,22 @@ async fn no_more_proxies_are_checked_at_once_than_the_settings_allow() {
     held.answer();
     held.are_asked().await;
     assert_eq!(shop.checked().await["ip"], json!(CHICAGO.ip));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_is_told_together_with_its_proxy() {
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    let mut events = shop.core.subscribe();
+    shop.begin_check().await;
+    let card = loop {
+        if let CoreEvent::RouteChecked { card, is_checking } = next_event(&mut events).await {
+            assert!(!is_checking);
+            break card;
+        }
+    };
+    assert_eq!(json!(card.id), shop.route);
+    assert_eq!(card.last_check.unwrap().ip(), Some(CHICAGO.ip.into()));
 }
 
 /// The browser that is open keeps the process of the old proxy, and a check goes on there.

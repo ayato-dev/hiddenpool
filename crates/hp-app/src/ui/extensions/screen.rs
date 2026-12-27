@@ -89,8 +89,7 @@ impl ExtensionsScreen {
                     this.choose_rows(cx);
                 }
             }),
-            cx.subscribe_in(&add, window, |this, add, event: &Added, window, cx| {
-                add.update(cx, |add, cx| add.clear(window, cx));
+            cx.subscribe_in(&add, window, |this, _, event: &Added, window, cx| {
                 // The person may have gone on to another window meanwhile.
                 if !matches!(this.opened, Some(Opened::Add)) {
                     return;
@@ -160,6 +159,13 @@ impl ExtensionsScreen {
         self.opened = Some(Opened::Add);
         self.add.update(cx, |add, cx| add.focus(window, cx));
         cx.notify();
+    }
+
+    /// Adds the extensions in these files and folders.
+    pub fn take(&mut self, sources: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_add(window, cx);
+        self.add
+            .update(cx, |add, cx| add.add_from(sources, window, cx));
     }
 
     pub fn show_sets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,17 +238,14 @@ impl ExtensionsScreen {
 
     fn finder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let sets = cx.entity();
-        let label = if self.store.read(cx).is_checking() {
-            "extensions.checking"
-        } else {
-            "extensions.check"
-        };
         let look = ActionLook::Raised;
         let title = i18n::text("extensions.sets.title", cx);
         let sets = Action::new("extension-sets-open", title, look, move |window, cx| {
             sets.update(cx, |this, cx| this.show_sets(window, cx));
         });
-        let check = Action::new("extensions-check", i18n::text(label, cx), look, check_all);
+        let check = i18n::text("extensions.check", cx);
+        let check = Action::new("extensions-check", check, look, check_all);
+        let check = check.busy(self.store.read(cx).is_checking());
         let name = i18n::text("proxies.search", cx);
         div()
             .flex()
@@ -441,10 +444,9 @@ impl Render for ExtensionsScreen {
             .on_action(cx.listener(|this, _: &NewExtension, window, cx| this.show_add(window, cx)))
             // A package or a folder may be thrown anywhere on the page.
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                this.show_add(window, cx);
                 let paths = files.paths().iter();
                 let sources = paths.map(|path| path.display().to_string()).collect();
-                this.add.update(cx, |add, cx| add.add_from(sources, cx));
+                this.take(sources, window, cx);
             }))
             .flex()
             .flex_col()

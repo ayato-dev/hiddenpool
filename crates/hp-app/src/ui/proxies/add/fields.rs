@@ -343,8 +343,7 @@ impl Fields {
         i18n::text(&format!("proxies.refused.{key}"), cx)
     }
 
-    fn request(&self, cx: &App) -> Result<RouteCreate, (Slot, SharedString)> {
-        let draft = self.written(cx);
+    fn request(draft: &Draft, cx: &App) -> Result<RouteCreate, (Slot, SharedString)> {
         let text = |slot| draft.texts.get(&slot).map_or("", String::as_str);
         let (way, password) = draft
             .build()
@@ -369,7 +368,8 @@ impl Fields {
             return;
         }
         cx.notify();
-        let request = match self.request(cx) {
+        let sent = self.written(cx);
+        let request = match Self::request(&sent, cx) {
             Ok(request) => request,
             Err(problem) => {
                 self.focus(problem.0, window, cx);
@@ -386,9 +386,11 @@ impl Fields {
                 this.busy = false;
                 match answer {
                     Ok(card) => {
-                        // The next one is likely to be of the same kind.
-                        let kind = this.draft.kind;
-                        this.fill(Draft::new(kind), window, cx);
+                        // What was written since then is about the next one, and that is likely to
+                        // be of the same kind.
+                        if this.written(cx) == sent {
+                            this.fill(Draft::new(sent.kind), window, cx);
+                        }
                         cx.emit(Filled::Added(card.id));
                     }
                     // Nothing but the name may be refused after all that was looked at here.
@@ -675,8 +677,7 @@ impl Fields {
 impl Render for Fields {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
-        let press = if self.busy { "adding" } else { "add_and_check" };
-        let press = i18n::text(&format!("proxies.{press}"), cx);
+        let press = i18n::text("proxies.add_and_check", cx);
         let add = Action::new("add-proxy", press, ActionLook::Main, move |window, cx| {
             this.update(cx, |this, cx| this.add(window, cx));
         });
@@ -691,6 +692,6 @@ impl Render for Fields {
                     .child(self.about(cx))
                     .child(FormGroup::new(self.rows(cx))),
             )
-            .child(card::foot(cx).child(add.wide()))
+            .child(card::foot(cx).child(add.wide().busy(self.busy)))
     }
 }

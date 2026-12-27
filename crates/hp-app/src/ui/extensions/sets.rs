@@ -30,6 +30,7 @@ pub struct Sets {
     /// The name of the next one.
     name: Entity<InputState>,
     problem: Option<SharedString>,
+    is_busy: bool,
     _changes: [Subscription; 2],
 }
 
@@ -58,6 +59,7 @@ impl Sets {
             store,
             name,
             problem: None,
+            is_busy: false,
         }
     }
 
@@ -68,7 +70,11 @@ impl Sets {
 
     /// The new set is empty, so the next thing is to fill it.
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = match GroupName::new(&self.name.read(cx).value()) {
+        if self.is_busy {
+            return;
+        }
+        let sent = self.name.read(cx).value();
+        let name = match GroupName::new(&sent) {
             Ok(name) => name,
             Err(problem) => {
                 self.problem = Some(explain_text(problem, "form.name_empty", cx));
@@ -79,14 +85,20 @@ impl Sets {
             name,
             extension_ids: Vec::new(),
         };
+        self.is_busy = true;
+        cx.notify();
         let created = Ui::global(cx).core.call(request);
         cx.spawn_in(window, async move |this, cx| {
             let created = created.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.is_busy = false;
                 match created {
                     Ok(set) => {
-                        this.name
-                            .update(cx, |name, cx| name.set_value("", window, cx));
+                        // What was written since then is the name of the next one.
+                        if this.name.read(cx).value() == sent {
+                            this.name
+                                .update(cx, |name, cx| name.set_value("", window, cx));
+                        }
                         choice::for_set(&set, window, cx);
                         this.store.update(cx, |store, cx| store.learn_set(set, cx));
                     }
@@ -197,7 +209,7 @@ impl Render for Sets {
             .child(
                 card::foot(cx)
                     .child(TextField::new(&self.name, name))
-                    .child(create.icon(Icon::Plus)),
+                    .child(create.icon(Icon::Plus).busy(self.is_busy)),
             )
     }
 }

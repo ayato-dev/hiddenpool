@@ -654,12 +654,8 @@ impl Render for Details {
         // What is known of it stands with what it is.
         let rows = FormGroup::some(rows.into_iter().chain(from));
         let id = self.id;
-        let (label, look) = if checking {
-            ("proxies.checking", ActionLook::Quiet)
-        } else {
-            ("proxies.check", ActionLook::Main)
-        };
-        let check = Action::new("check-proxy", i18n::text(label, cx), look, move |_, cx| {
+        let label = i18n::text("proxies.check", cx);
+        let check = Action::new("check-proxy", label, ActionLook::Main, move |_, cx| {
             let route_ids = vec![id];
             send(RouteCheck { route_ids }, cx, |_, _, _| {});
         });
@@ -682,7 +678,11 @@ impl Render for Details {
                     .children(rows)
                     .children(exit),
             )
-            .child(card::foot(cx).child(more).child(check.wide()))
+            .child(
+                card::foot(cx)
+                    .child(more)
+                    .child(check.wide().busy(checking)),
+            )
             .into_any_element()
     }
 }

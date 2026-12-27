@@ -279,7 +279,7 @@ impl ExtensionsScreen {
         ListRow::new(
             id.to_string(),
             words::name(card, cx),
-            words::picture(card, metrics::TILE),
+            words::picture(card.icon.as_deref(), metrics::TILE),
             state,
             move |_, window, cx| on_click(window, cx),
             move |_, window, cx| on_picture(window, cx),

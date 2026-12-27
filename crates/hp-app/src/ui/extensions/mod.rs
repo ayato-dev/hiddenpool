@@ -14,4 +14,4 @@ mod words;
 pub use choice::{Gift, give};
 pub use choice::{for_new, for_profiles, summary};
 pub use screen::ExtensionsScreen;
-pub use store::ExtensionsStore;
+pub use store::{Changed, ExtensionsStore};

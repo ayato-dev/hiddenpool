@@ -42,11 +42,12 @@ fn store(cx: &App) -> &ExtensionsStore {
 }
 
 fn line(card: &ExtensionCard, is_on: bool, cx: &App) -> Line {
+    let icon = card.icon.clone();
     Line {
         id: card.id.to_string().into(),
         label: words::name(card, cx),
         detail: Some(words::browser(card.description.family)),
-        picture: words::picture(card, metrics::TILE_SMALL),
+        picture: Rc::new(move || words::picture(icon.as_deref(), metrics::TILE_SMALL)),
         is_on,
         is_enabled: true,
     }
@@ -107,9 +108,11 @@ fn parts(
                 count => i18n::text_counted("extensions.count", count, cx),
             }
         }),
-        picture: Tile::new(Icon::Folder, Tone::Peach)
-            .size(metrics::TILE_SMALL)
-            .into_any_element(),
+        picture: Rc::new(|| {
+            Tile::new(Icon::Folder, Tone::Peach)
+                .size(metrics::TILE_SMALL)
+                .into_any_element()
+        }),
         is_on: is_set_on(set.id),
         is_enabled: true,
     });

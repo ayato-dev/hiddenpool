@@ -67,14 +67,14 @@ pub fn page(card: &ExtensionCard) -> Option<String> {
     }
 }
 
-/// The picture its author has drawn, or ours.
-pub fn picture(card: &ExtensionCard, size: Pixels) -> AnyElement {
+/// The picture its author has drawn, by its file, or ours.
+pub fn picture(icon: Option<&str>, size: Pixels) -> AnyElement {
     let ours = move || {
         Tile::new(Icon::Puzzle, Tone::Rose)
             .size(size)
             .into_any_element()
     };
-    match &card.icon {
+    match icon {
         Some(file) => {
             use gpui_kit::StyledImage as _;
             img(std::path::PathBuf::from(file))

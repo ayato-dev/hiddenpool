@@ -5,7 +5,7 @@ use std::time::Duration;
 use hp_domain::subscription::FetchProblem;
 use tokio::time::timeout;
 
-use crate::way_out::{NoLine, WayOut};
+use crate::way_out::{Line, NoLine, WayOut};
 
 const ANSWERS_IN: Duration = Duration::from_secs(30);
 /// Tens of thousands of servers take less.
@@ -48,18 +48,32 @@ pub struct Loaded {
     headers: reqwest::header::HeaderMap,
 }
 
-/// Loads `url` along the way the program goes now, at most `largest` bytes. `agent`: whom the
-/// server is to see.
+/// Loads `url` along the way the program goes now, at most `largest` bytes. Begins again when
+/// another one is chosen meanwhile. `agent`: whom the server is to see.
 pub async fn load(
     way_out: &dyn WayOut,
     url: &str,
     agent: &str,
     largest: usize,
 ) -> Result<Loaded, FetchProblem> {
-    let line = way_out.open().await.map_err(|NoLine(cause)| {
-        tracing::warn!(cause, "no way to a server");
-        FetchProblem::Proxy
-    })?;
+    loop {
+        let line = way_out.open().await.map_err(|NoLine(cause)| {
+            tracing::warn!(cause, "no way to a server");
+            FetchProblem::Proxy
+        })?;
+        tokio::select! {
+            loaded = load_along(&line, url, agent, largest) => return loaded,
+            () = line.left.cancelled() => {}
+        }
+    }
+}
+
+async fn load_along(
+    line: &Line,
+    url: &str,
+    agent: &str,
+    largest: usize,
+) -> Result<Loaded, FetchProblem> {
     let broken = |error: reqwest::Error| {
         tracing::warn!(error = %error.without_url(), "a page is not read");
         if line.is_proxied {

@@ -1,6 +1,5 @@
 //! A proxy server: where it is, how to speak to it and what it asks for.
 
-use std::net::IpAddr;
 use std::num::NonZeroU16;
 
 use base64::Engine as _;
@@ -139,11 +138,7 @@ impl Proxy {
     /// and off by hand.
     #[must_use]
     pub fn is_near(&self) -> bool {
-        match &self.host {
-            Host::Ip(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
-            Host::Ip(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
-            Host::Name(name) => name == "localhost" || name.rsplit('.').next() == Some("local"),
-        }
+        self.host.is_near()
     }
 
     /// `host:port`, an IPv6 address in brackets.

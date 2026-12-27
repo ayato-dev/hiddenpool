@@ -337,6 +337,7 @@ form:
   too_long_one: "Не более %{count}\u00a0символа."
   too_long_few: "Не более %{count}\u00a0символов."
   too_long_many: "Не более %{count}\u00a0символов."
+  used_in_bin: "Из них в корзине: %{count}."
 
 view:
   title: "Сортировка и фильтры"
@@ -455,6 +456,7 @@ stages:
   delete_text_one: "%{count}\u00a0профиль останется без этапа."
   delete_text_few: "%{count}\u00a0профиля останутся без этапа."
   delete_text_many: "%{count}\u00a0профилей останутся без этапа."
+  delete_locked: "Этап заблокированных профилей не виден: он может быть и у них."
   delete_yes: "Удалить этап"
   default:
     new: "Новый"

@@ -872,6 +872,34 @@ fn a_double_click_on_the_bin_deletes_one_group(cx: &mut TestAppContext) {
     assert_eq!(page.lists().groups[..], groups[1..]);
 }
 
+/// The row of the group tells of none.
+#[gpui_kit::test]
+fn a_group_is_not_taken_from_profiles_in_the_bin_without_a_question(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let group = page.ask(GroupCreate {
+        name: GroupName::new("Shop").unwrap(),
+        color: LabelColor::Blue,
+    });
+    let profile_id = page.create("Shop", 1)[0].id;
+    page.ask(ProfileUpdate {
+        profile_id,
+        patch: ProfilePatch {
+            group_id: Some(Some(group.id)),
+            ..ProfilePatch::default()
+        },
+    });
+    page.ask(ProfileTrash {
+        profile_ids: vec![profile_id],
+    });
+    page.window
+        .update(|window, cx| labels::open(labels::List::Groups, window, cx));
+    page.settle();
+    page.click(format!("group-{}-delete", group.id).leak());
+    assert_eq!(page.lists().groups.len(), 1);
+    page.click("confirm-yes");
+    assert_eq!(page.lists().groups.len(), 0);
+}
+
 /// Many people open everything with a double click.
 #[gpui_kit::test]
 fn a_double_click_on_a_row_opens_its_window(cx: &mut TestAppContext) {

@@ -337,6 +337,7 @@ form:
   too_long_one: "No more than %{count}\u00a0character."
   too_long_few: "No more than %{count}\u00a0characters."
   too_long_many: "No more than %{count}\u00a0characters."
+  used_in_bin: "Of these, in Trash: %{count}."
 
 view:
   title: "Sort and filter"
@@ -455,6 +456,7 @@ stages:
   delete_text_one: "%{count}\u00a0profile will be left without a stage."
   delete_text_few: "%{count}\u00a0profiles will be left without a stage."
   delete_text_many: "%{count}\u00a0profiles will be left without a stage."
+  delete_locked: "The stage of locked profiles is hidden: they may have it too."
   delete_yes: "Delete stage"
   default:
     new: "New"

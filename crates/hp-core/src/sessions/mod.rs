@@ -11,6 +11,7 @@ mod needed;
 mod opening;
 mod ready;
 mod sealed;
+mod windows;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -51,6 +52,7 @@ pub(crate) use guard::Seen;
 use held::Place;
 use opening::STOPPED;
 pub(crate) use sealed::judge;
+use windows::Windows;
 
 /// A browser that has not closed after this long is probably asking the person something.
 const CLOSES_IN: Duration = Duration::from_secs(10);
@@ -173,6 +175,7 @@ struct Inner {
     turn: tokio::sync::Mutex<()>,
     /// The program ends, and no profile opens any more.
     is_ending: AtomicBool,
+    windows: Windows,
 }
 
 /// A cheap handle; clones share one state.
@@ -191,6 +194,7 @@ impl SessionsService {
                 checking: Mutex::default(),
                 turn: tokio::sync::Mutex::default(),
                 is_ending: AtomicBool::new(false),
+                windows: Windows::default(),
             }),
         }
     }
@@ -499,7 +503,7 @@ impl SessionsService {
                 ..Entry::new(state, wishes.clone())
             };
             self.entries().insert(id, entry);
-            let browser = Browser::found(process);
+            let browser = Browser::found(process, self.inner.windows.clone());
             self.see_to_the_end(id, move |this| async move {
                 let network = &this.inner.parts.network;
                 // It may take minutes to begin again.

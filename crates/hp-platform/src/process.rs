@@ -14,7 +14,7 @@ use crate::paths::{canonical_root, starts_with_ignore_case};
 use crate::pipe::ServerEnd;
 use crate::sys::system::{browsers, process as sys, start};
 
-pub use browsers::{close_windows, has_window, put_windows_aside};
+pub use browsers::{close_windows, owners_of_windows, put_windows_aside};
 pub use sys::{Job, Process};
 
 /// Names a process for good: an id alone is given to another process later.

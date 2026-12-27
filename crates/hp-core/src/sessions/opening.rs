@@ -136,7 +136,7 @@ impl SessionsService {
             spawn(spec, true).await.map(|child| (child, None))
         };
         let (child, channel) = started.map_err(|e| start_problem(id, &e))?;
-        let (browser, refused) = Browser::started(child);
+        let (browser, refused) = Browser::started(child, self.inner.windows.clone());
         let browser = browser.unseen(parts.are_unseen);
         entrance.hold(browser.identity());
         // After a crash the next start must not take its data away from it, even if there is no
@@ -214,7 +214,7 @@ impl SessionsService {
         let view = phone.map(|(view, _)| view);
         let started = spawn_with_channel(spec).await;
         let (child, channel) = started.map_err(|error| start_problem(id, &error))?;
-        let (browser, refused) = Browser::started(child);
+        let (browser, refused) = Browser::started(child, self.inner.windows.clone());
         entrance.hold(browser.identity());
         let work = async {
             // Nobody looks at how its mouse moves.
@@ -266,7 +266,7 @@ async fn until_open(
     // The browser may close its output long before its window appears.
     let mut refused = refused.fuse();
     let window = async {
-        while !browser.has_window() {
+        while !browser.has_window().await {
             tokio::time::sleep(LOOK_EVERY).await;
         }
     };

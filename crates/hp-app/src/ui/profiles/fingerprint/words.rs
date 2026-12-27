@@ -113,7 +113,12 @@ pub fn changes(edit: &IdentityEdit, cx: &App) -> Vec<(SharedString, SharedString
     say("device", parts.device.map(|kind| device::name(kind, cx)));
     say("model", parts.model.clone().map(Into::into));
     say("system", parts.system.clone().map(Into::into));
-    say("agent", parts.user_agent.clone().map(Into::into));
+    let usual = || text("agent_usual", cx);
+    let agent = parts.user_agent.clone();
+    say(
+        "agent",
+        agent.map(|own| if own.is_empty() { usual() } else { own.into() }),
+    );
     let gpu = parts.gpu.as_ref().map(|gpu| gpu.name().to_owned().into());
     say("gpu", gpu);
     say("cpu", parts.cores.map(|count| cores(count, cx)));
@@ -132,4 +137,24 @@ pub fn changes(edit: &IdentityEdit, cx: &App) -> Vec<(SharedString, SharedString
     say("noise", parts.noise.map(|own| noise(own, cx)));
     say("webrtc", edit.webrtc.map(|mode| webrtc(mode, cx)));
     lines
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use hp_domain::identity::DeviceParts;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn the_usual_words_of_a_browser_have_a_name(cx: &mut gpui_kit::TestAppContext) {
+        let mut page = crate::ui::testing::Page::new(cx);
+        let parts = DeviceParts {
+            user_agent: Some(String::new()),
+            ..DeviceParts::default()
+        };
+        page.window.update(|_, cx| {
+            let told = changes(&parts.into(), cx);
+            assert_eq!(told, [(text("agent", cx), text("agent_usual", cx))]);
+        });
+    }
 }

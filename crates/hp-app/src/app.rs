@@ -13,7 +13,7 @@ use hp_core::{
 use hp_domain::command::{Caller, CommandBus as _};
 use hp_domain::event::CoreEvent;
 use hp_domain::profile::{LabelColor, StageName};
-use hp_domain::settings::{FileSettings, Language};
+use hp_domain::settings::Language;
 use hp_domain::{Clock, SystemClock};
 use hp_ipc::RpcClient;
 use hp_ipc::control::{AppActivate, Hello};
@@ -100,7 +100,7 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     let wer = hp_platform::dumps::no_heap_in_reports();
 
     // Step 2.
-    let roots = DataRoots::from(data.clone(), mode, &FileSettings::default());
+    let roots = DataRoots::new(data.clone(), mode);
     let exe = std::env::current_exe().context("cannot find the program file")?;
     let exe_dir = exe.parent().map_or_else(PathBuf::new, Path::to_path_buf);
     startup_checks(&roots, &exe_dir, &std::env::temp_dir())?;
@@ -138,6 +138,9 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     if let Err(e) = wer {
         tracing::warn!(error = %e, "crash reports may include the process heap");
     }
+    if loaded.is_out_of_reach {
+        tracing::warn!("settings.toml could not be read, defaults applied");
+    }
     if let Some(backup) = &loaded.damaged_backup {
         tracing::warn!(backup = %backup.display(), "settings.toml was damaged, defaults applied");
     }
@@ -147,6 +150,8 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     tracing::info!(step = "settings", "settings.toml read");
     let notes = StartupNotes {
         damaged_settings: loaded.damaged_backup.clone(),
+        settings_out_of_reach: loaded.is_out_of_reach,
+        copy_stayed: false,
         log_failed: log.is_err(),
         crashed_last_time: crash::take_news(&roots.crash_reports()),
     };
@@ -176,6 +181,10 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
                 runtime.spawn(follow_log_level(running.core.clone(), level));
             }
             let shutdown = running.core.shutdown_signal().clone();
+            let notes = StartupNotes {
+                copy_stayed: running.has_copy_stayed,
+                ..notes
+            };
             show(args, &runtime, running, env, notes).map(|()| shutdown.after())
         });
     runtime.shutdown_timeout(Duration::from_secs(2));
@@ -206,6 +215,8 @@ pub(crate) struct Running {
     pub core: Core,
     pub control: ControlServer,
     pub activations: mpsc::UnboundedReceiver<()>,
+    /// The person has wanted a copy in the place of the database, and it has not got there.
+    pub has_copy_stayed: bool,
 }
 
 /// Steps 7 to 9. An error says why to stop.
@@ -225,6 +236,7 @@ pub(crate) async fn start_core(
             source: source.into(),
         })?;
     tracing::info!(step = "database", "database opened");
+    let has_copy_stayed = store.is_as_before();
 
     // Step 8.
     let settings = SettingsService::open(&store, settings_path, loaded)
@@ -269,6 +281,7 @@ pub(crate) async fn start_core(
         core,
         control,
         activations,
+        has_copy_stayed,
     })
 }
 
@@ -298,6 +311,7 @@ fn show(
         core,
         control,
         activations,
+        ..
     } = running;
     runtime.spawn(quit_on_signal(core.clone()));
     let logs = env.roots.logs();

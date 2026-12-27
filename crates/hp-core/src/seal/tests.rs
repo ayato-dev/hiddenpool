@@ -62,7 +62,7 @@ fn archives(seals: &SealService, id: ProfileId) -> Vec<u64> {
 
 async fn unlock(seals: &SealService, id: ProfileId) {
     let password = Zeroizing::new(PASSWORD.to_owned());
-    assert_eq!(seals.unlock(&[id], password).await.unwrap(), [id]);
+    assert_eq!(seals.unlock(&[id], password).await.unwrap().open, [id]);
 }
 
 fn identity() -> Identity {
@@ -261,9 +261,9 @@ async fn a_copy_with_the_old_password_takes_the_new_one() {
     let seals = go_back(&desk, seals).await;
     let password = |word: &str| Zeroizing::new(word.to_owned());
     let old = seals.unlock(&[id], password(PASSWORD)).await.unwrap();
-    assert_eq!(old, []);
+    assert_eq!(old.open, []);
     let new = seals.unlock(&[id], password(NEW)).await.unwrap();
-    assert_eq!(new, [id]);
+    assert_eq!(new.open, [id]);
     seals.open(id, nobody()).await.unwrap();
     let cookies = seals.inner.folders.path(id).join("cookies");
     assert_eq!(std::fs::read(cookies).unwrap(), b"cookies");
@@ -288,6 +288,111 @@ async fn a_new_password_does_not_cost_an_archive_nobody_knows_of() {
     assert_eq!(left[0].as_ref().unwrap(), b"older data");
 }
 
+/// The archive is what the password was given to, whatever the database knows of it.
+#[tokio::test]
+async fn a_profile_that_has_a_password_after_all_gets_no_other() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let path = seals.inner.folders.archive(id, 1, files::WHOLE);
+    let archive = std::fs::read(&path).unwrap();
+    seals.take(id, nobody()).await.unwrap();
+    // The start has not got to it: something has held it.
+    files::drop_open(&seals.inner.folders, id).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, archive).unwrap();
+    let given = seals.give(id, &lock, nobody()).await;
+    assert_eq!(given, Err(SealProblem::Locked));
+    unlock(&seals, id).await;
+    seals.open(id, nobody()).await.unwrap();
+    let cookies = seals.inner.folders.path(id).join("cookies");
+    assert_eq!(std::fs::read(cookies).unwrap(), b"cookies");
+}
+
+#[tokio::test]
+async fn the_right_password_is_not_called_wrong() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    seals.lock(id, false);
+    // Its settings are only in the archive, and that is damaged.
+    let store = &seals.inner.store;
+    let forget = "UPDATE profile_seal SET hidden = x''";
+    store.write_raw_for_test(forget).await.unwrap();
+    let path = seals.inner.folders.archive(id, 1, files::WHOLE);
+    let mut archive = std::fs::read(&path).unwrap();
+    let last = archive.len() - 1;
+    archive[last] ^= 1;
+    std::fs::write(&path, archive).unwrap();
+    let password = |word: &str| Zeroizing::new(word.to_owned());
+    let right = seals.unlock(&[id], password(PASSWORD)).await.unwrap();
+    assert_eq!(right.open, []);
+    assert_eq!(right.failed, [(id, SealProblem::Damaged)]);
+    let wrong = seals.unlock(&[id], password("another")).await.unwrap();
+    assert_eq!((wrong.open, wrong.failed), (vec![], vec![]));
+}
+
+/// The next crash finds the key even when this start has not.
+#[tokio::test]
+async fn data_that_lie_open_already_get_a_key_for_a_crash() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    seals.open(id, nobody()).await.unwrap();
+    seals.touched(id);
+    let store = &seals.inner.store;
+    let forget = "UPDATE profile_seal SET left_version = NULL, left_nonce = NULL, left_key = NULL";
+    store.write_raw_for_test(forget).await.unwrap();
+    seals.open(id, nobody()).await.unwrap();
+    let left = "SELECT COUNT(*) FROM profile_seal WHERE left_key IS NOT NULL";
+    assert_eq!(store.count_for_test(left).await.unwrap(), 1);
+}
+
+/// It was held when the opening was given up.
+#[tokio::test]
+async fn half_an_opening_is_found_and_taken_away() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let half = seals.inner.folders.opening(id);
+    std::fs::create_dir_all(&half).unwrap();
+    std::fs::write(half.join("cookies"), "cookies").unwrap();
+    let row = seals.row(id).await.unwrap().unwrap();
+    assert!(seals.lies_open(&row));
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert!(!half.exists() && !seals.lies_open(&row));
+    assert_eq!(archives(&seals, id), [1]);
+}
+
+/// Something stands where an archive is on its way out.
+#[tokio::test]
+async fn a_password_is_not_taken_away_before_its_archives_are() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let folder = seals.inner.folders.archives(id);
+    std::fs::create_dir_all(folder.join("held").join("x")).unwrap();
+    let taken = seals.take(id, nobody()).await;
+    assert!(
+        matches!(taken, Err(LaunchProblem::NotOpened(_))),
+        "{taken:?}"
+    );
+    assert!(seals.row(id).await.unwrap().is_some());
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert!(!seals.inner.folders.path(id).exists());
+
+    std::fs::remove_dir_all(folder.join("held")).unwrap();
+    seals.take(id, nobody()).await.unwrap();
+    assert!(!folder.exists() && seals.row(id).await.unwrap().is_none());
+    let cookies = seals.inner.folders.path(id).join("cookies");
+    assert_eq!(std::fs::read(cookies).unwrap(), b"cookies");
+}
+
 #[tokio::test]
 async fn a_disposable_profile_with_a_password_leaves_nothing_behind() {
     let desk = Desk::new();
@@ -306,6 +411,20 @@ async fn a_disposable_profile_with_a_password_leaves_nothing_behind() {
         assert!(seals.close(copy, nobody()).await.unwrap());
         assert!(!folder.exists() && archives(&seals, copy).is_empty());
     }
+
+    // What has not gone at once goes at the next start: nobody has forgotten that it lies open.
+    seals.open(copy, nobody()).await.unwrap();
+    seals.touched(copy);
+    let way_out = desk.dir.path().join("profiles/.purge");
+    std::fs::remove_dir_all(&way_out).unwrap();
+    std::fs::write(&way_out, "").unwrap();
+    assert!(seals.close(copy, nobody()).await.is_err());
+    std::fs::remove_file(way_out).unwrap();
+    seals.inner.store.clone().close().await.unwrap();
+    let seals = desk.start().await;
+    assert_eq!(seals.left_open().await, [copy]);
+    assert!(seals.close(copy, nobody()).await.unwrap());
+    assert!(!folder.exists());
 }
 
 /// Not even before the program has tidied up after the last run.

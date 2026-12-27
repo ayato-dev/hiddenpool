@@ -22,6 +22,7 @@ use hp_domain::profile::{
 };
 use hp_domain::route::Password;
 use hp_domain::{GroupId, RouteId, StageId};
+use hp_platform::memory;
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
@@ -741,8 +742,12 @@ impl Create {
     fn rest(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let text = |key: &str, cx: &App| i18n::text(key, cx);
         let is_disposable = self.kind == ProfileKind::Disposable;
-        let about_kind =
-            is_disposable.then(|| card::hint(text("profiles.kind.about_disposable", cx), cx));
+        let about_disposable = if memory::IS_OFFERED {
+            "profiles.kind.about_in_memory"
+        } else {
+            "profiles.kind.about_disposable"
+        };
+        let about_kind = is_disposable.then(|| card::hint(text(about_disposable, cx), cx));
         let password = (!is_disposable).then(|| self.password_row(cx));
         // A disposable profile has a new one each time anyway.
         let fresh = (!is_disposable).then(|| self.freshness(cx));

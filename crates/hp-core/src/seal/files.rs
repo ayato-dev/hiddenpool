@@ -5,8 +5,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
@@ -15,7 +14,8 @@ use hp_crypto::envelope::{DataKey, Envelope, KeyId};
 use hp_crypto::folder::{self, FolderProblem};
 use hp_domain::ProfileId;
 use hp_domain::session::SealProblem;
-use hp_platform::files::remove_folder;
+use hp_platform::files::{patiently, remove_folder};
+use hp_platform::held::tells_of_holder;
 use hp_store::Written;
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -24,8 +24,6 @@ use crate::profiles::ProfileFolders;
 
 /// The disk must not be filled to the last byte: Windows and the browsers need some too.
 const SPARE: u64 = 256 << 20;
-/// How long another program may hold a file of ours, in tries of a second.
-const PATIENCE: u32 = 5;
 
 /// Hears how much is done of how much, and answers whether to go on.
 pub type Progress<'a> = &'a mut dyn FnMut(u64, u64) -> bool;
@@ -40,6 +38,7 @@ fn problem(error: &io::Error) -> SealProblem {
         io::ErrorKind::NotFound => SealProblem::Missing,
         io::ErrorKind::StorageFull => SealProblem::NoRoom,
         io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => SealProblem::Busy,
+        _ if tells_of_holder(error) => SealProblem::Busy,
         _ => {
             tracing::error!(%error, "the data of a profile are neither sealed nor opened");
             SealProblem::Disk
@@ -249,7 +248,8 @@ fn check(
     }
 }
 
-/// Gives the new archive its name when all of it can be read.
+/// Gives the new archive its name when all of it can be read. Otherwise nothing is left of it: the
+/// database does not know its number yet.
 fn settle(
     folders: &ProfileFolders,
     id: ProfileId,
@@ -257,17 +257,19 @@ fn settle(
     key: &DataKey,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> Result<(), SealProblem> {
-    let new = folders.archive(id, generation, NEW);
-    if let Err(problem) = check(&new, key, progress) {
-        let _ = fs::remove_file(new);
-        return Err(problem);
+    let [new, whole] = [NEW, WHOLE].map(|ending| folders.archive(id, generation, ending));
+    let settled = check(&new, key, progress).and_then(|()| {
+        patiently(|| fs::rename(&new, &whole))
+            // The name has to reach the disk as well, before the database speaks of it.
+            .and_then(|()| patiently(|| File::options().write(true).open(&whole)?.sync_all()))
+            .map_err(|e| problem(&e))
+    });
+    if settled.is_err() {
+        for archive in [new, whole] {
+            let _ = fs::remove_file(archive);
+        }
     }
-    let whole = folders.archive(id, generation, WHOLE);
-    fs::rename(new, &whole).map_err(|e| problem(&e))?;
-    // The name has to reach the disk as well, before the database speaks of it.
-    let file = File::options().write(true).open(whole);
-    file.and_then(|file| file.sync_all())
-        .map_err(|e| problem(&e))
+    settled
 }
 
 /// Unpacks an archive into the folder of the profile, all of it or nothing.
@@ -311,17 +313,6 @@ pub fn unpack(
 /// Waits until what lies in the open is on the disk, whatever it is that has written it.
 pub fn flush_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
     patiently(|| folder::flush(&folders.path(id))).map_err(of_folder)
-}
-
-/// Tries again for a while: an antivirus may still be looking at the files.
-fn patiently<E>(mut work: impl FnMut() -> Result<(), E>) -> Result<(), E> {
-    for _ in 0..PATIENCE {
-        if work().is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    }
-    work()
 }
 
 /// What an archive says of itself, and its size.
@@ -426,37 +417,39 @@ pub fn spare(folders: &ProfileFolders, id: ProfileId, now: i64) -> Result<(), Se
     Ok(())
 }
 
-/// Takes away every archive but those with these numbers and those that are [`spare`]d.
-pub fn keep_only(folders: &ProfileFolders, id: ProfileId, numbers: &[u64]) {
+/// Every archive but those with these numbers and those that are [`spare`]d.
+fn others(
+    folders: &ProfileFolders,
+    id: ProfileId,
+    numbers: &[u64],
+) -> impl Iterator<Item = PathBuf> + use<> {
     let kept = |number: &u64| [WHOLE, FOREIGN].map(|ending| folders.archive(id, *number, ending));
     let kept: Vec<_> = numbers.iter().flat_map(kept).collect();
-    let entries = fs::read_dir(folders.archives(id))
-        .into_iter()
-        .flatten()
-        .flatten();
+    let entries = fs::read_dir(folders.archives(id)).into_iter().flatten();
     let is_spared = |path: &Path| path.to_string_lossy().ends_with(SPARED);
-    for path in entries
-        .map(|entry| entry.path())
-        .filter(|path| !kept.contains(path) && !is_spared(path))
-    {
+    let paths = entries.flatten().map(|entry| entry.path());
+    paths.filter(move |path| !kept.contains(path) && !is_spared(path))
+}
+
+/// Takes the [`others`] away.
+pub fn keep_only(folders: &ProfileFolders, id: ProfileId, numbers: &[u64]) {
+    for path in others(folders, id, numbers) {
         if let Err(error) = fs::remove_file(path) {
-            tracing::info!(profile = %id, %error, "an old archive stays until the next start");
+            tracing::info!(profile = %id, %error, "an old archive stays until the next one is made");
         }
     }
 }
 
-/// Takes the open data away. They leave their place at once, so nobody can mistake what is left
-/// of them for the profile.
+/// Takes the open data away.
 pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
-    remove_folder(&folders.opening(id)).map_err(|e| problem(&e))?;
-    let folder = folders.path(id);
-    let dropped = patiently(|| {
-        if folder.exists() {
-            folders.throw_away(&folder)?;
-        }
-        Ok(())
-    });
+    drop_half(folders, id)?;
+    let dropped = folders.throw_away(&folders.path(id));
     dropped.map_err(|e| problem(&e))
+}
+
+/// Takes away what was not unpacked to its end. All of it is in the archive.
+pub fn drop_half(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
+    patiently(|| remove_folder(&folders.opening(id))).map_err(|e| problem(&e))
 }
 
 fn remove_file(file: &Path) -> io::Result<()> {
@@ -466,11 +459,14 @@ fn remove_file(file: &Path) -> io::Result<()> {
     }
 }
 
-/// All archives of a profile that has no password any more.
-pub fn drop_archives(folders: &ProfileFolders, id: ProfileId) {
-    keep_only(folders, id, &[]);
+/// All archives of a profile whose data lie in the open for good.
+pub fn drop_archives(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
+    for archive in others(folders, id, &[]) {
+        patiently(|| fs::remove_file(&archive)).map_err(|e| problem(&e))?;
+    }
     // It stays while something is in it.
     let _ = fs::remove_dir(folders.archives(id));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -681,6 +677,17 @@ mod tests {
         assert_eq!(open_and_read(&desk, 3), [true, true]);
         drop_archives(&desk.folders, desk.id);
         assert!(!desk.folders.archives(desk.id).exists());
+    }
+
+    #[test]
+    fn nothing_is_left_of_an_archive_that_does_not_get_its_name() {
+        let desk = Desk::new();
+        desk.write("browser/Cookies", b"cookies");
+        let taken = desk.folders.archive(desk.id, 1, WHOLE);
+        fs::create_dir_all(taken.join("x")).unwrap();
+        assert!(desk.pack(1).is_err());
+        assert!(!desk.folders.archive(desk.id, 1, NEW).exists());
+        assert!(desk.read("browser/Cookies").is_some());
     }
 
     #[test]

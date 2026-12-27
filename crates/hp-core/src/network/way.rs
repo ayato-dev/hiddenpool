@@ -721,7 +721,6 @@ fn lost_port(error: &IpcError) -> LaunchProblem {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use hp_domain::SystemClock;
-    use hp_domain::settings::FileSettings;
     use hp_platform::paths::{AppMode, DataRoots};
     use hp_platform::test_support::MemoryKeychain;
     use hp_store::{Store, Vault};
@@ -741,11 +740,7 @@ mod tests {
         let store = store.unwrap();
         let vault = Vault::new(store.clone(), Arc::new(MemoryKeychain::default()), "0123");
         let events = broadcast::Sender::new(16);
-        let roots = DataRoots::from(
-            dir.path().to_path_buf(),
-            AppMode::Portable,
-            &FileSettings::default(),
-        );
+        let roots = DataRoots::new(dir.path().to_path_buf(), AppMode::Portable);
         let env = AppEnv {
             exe: dir.path().join("nobody"),
             roots,

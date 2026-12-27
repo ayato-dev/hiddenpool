@@ -10,7 +10,7 @@ use gpui_kit::{
     Subscription, Task, Window,
 };
 use hp_domain::ProfileId;
-use hp_domain::command::seals::ProfileSeal;
+use hp_domain::command::seals::PasswordCheck;
 use hp_domain::command::transfer::{EXTENSION, FilePart, ProfileExport, ProfileExportOutput};
 use hp_domain::route::Password;
 use hp_domain::session::SessionState;
@@ -118,10 +118,9 @@ impl Export {
         }
         self.awaited.begin();
         cx.notify();
-        // For no profiles it only judges the password.
         let judged = (!password.is_empty()).then(|| {
-            Ui::global(cx).core.call(ProfileSeal {
-                profile_ids: Vec::new(),
+            Ui::global(cx).core.call(PasswordCheck {
+                profile_ids: self.ids.clone(),
                 password: password.clone(),
             })
         });
@@ -170,9 +169,15 @@ impl Export {
         };
         let (count, path) = (request.profile_ids.len(), path.to_path_buf());
         let tell = move |done: ProfileExportOutput, window: &mut Window, cx: &mut App| {
-            let text = i18n::text_counted("transfer.exported", done.count, cx);
+            let exported = i18n::text_counted("transfer.exported", done.count, cx);
             let show = Some(show_file(&path, cx));
-            toast::show(ToastKind::Info, text, show, window, cx);
+            let left = done.without_data.len();
+            if left == 0 {
+                return toast::show(ToastKind::Info, exported, show, window, cx);
+            }
+            let left = i18n::text_counted("transfer.without_data", left, cx);
+            let text = format!("{exported} {left}");
+            toast::show(ToastKind::Error, text, show, window, cx);
         };
         run(Kind::Export(count), request, cx, tell);
     }

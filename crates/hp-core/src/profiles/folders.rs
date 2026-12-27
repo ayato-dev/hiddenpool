@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hp_domain::ProfileId;
-use hp_platform::files::remove_folder;
+use hp_platform::files::{patiently, remove_folder};
+use hp_platform::memory;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
@@ -19,6 +20,9 @@ const PURGE: &str = ".purge";
 const SEALED: &str = ".sealed";
 /// The ending of the folder where an archive is unpacked.
 const OPENING: &str = ".opening";
+/// The ending of the folder with what lay at the places of a profile when it came back in a file: its
+/// database had forgotten it.
+const FORGOTTEN: &str = ".old";
 /// How the names of temporary folders begin. Whatever else lies beside them waits only to be
 /// deleted.
 const TEMPORARY: &str = "check-";
@@ -82,22 +86,46 @@ impl ProfileFolders {
         self.root.join(format!("{id}{OPENING}"))
     }
 
+    /// Whether something of a profile with a password is not in its archive, or is there and beside
+    /// it as well.
+    pub fn lies_open(&self, id: ProfileId) -> bool {
+        self.path(id).exists() || self.opening(id).exists()
+    }
+
     /// Everything of the profile: its place, and where it lies when it is not there.
-    fn places(&self, id: ProfileId) -> [(PathBuf, PathBuf); 3] {
+    fn places(&self, id: ProfileId) -> [(PathBuf, PathBuf); 4] {
         let purge = self.root.join(PURGE);
-        ["", SEALED, OPENING].map(|ending| {
+        ["", SEALED, OPENING, FORGOTTEN].map(|ending| {
             let name = format!("{id}{ending}");
             (self.root.join(&name), purge.join(name))
         })
     }
 
-    /// Takes a folder away from its place at once and deletes it after that.
+    /// An empty folder at the place of what is there.
+    pub fn begin_anew(&self, folder: &Path) -> std::io::Result<()> {
+        let gone = self.throw_away(folder);
+        // What has left its place is in nobody's way.
+        if folder.exists() {
+            gone?;
+        }
+        std::fs::create_dir_all(folder)
+    }
+
+    /// Takes a folder away from its place at once, so nobody can mistake what is left of it for the
+    /// whole, and deletes it. An error tells that something of it is still there: at its place, or
+    /// on its way out, where [`Self::tidy`] tries again.
     pub fn throw_away(&self, folder: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(self.root.join(PURGE))?;
-        let aside = self.root.join(PURGE).join(Uuid::new_v4().to_string());
-        std::fs::rename(folder, &aside)?;
-        delete_folder(&aside);
-        Ok(())
+        if !folder.exists() {
+            return Ok(());
+        }
+        memory::uncover(folder).map_err(std::io::Error::other)?;
+        let purge = self.root.join(PURGE);
+        let aside = purge.join(Uuid::new_v4().to_string());
+        patiently(|| {
+            std::fs::create_dir_all(&purge)?;
+            std::fs::rename(folder, &aside)
+        })?;
+        patiently(|| remove_folder(&aside))
     }
 
     /// A folder for work whose files nobody keeps. What a crash leaves of it goes at the next
@@ -149,7 +177,29 @@ impl ProfileFolders {
         ids.into_iter().filter(is_set_aside).collect()
     }
 
-    /// Whether all of it is at its place now.
+    /// Moves everything that lies at the places of the profile out of the way of what comes back in
+    /// a file. It may be newer, so it stays as long as the profile.
+    pub fn spare(&self, id: ProfileId) -> std::io::Result<()> {
+        let [data, archives, opening, _] = self.places(id);
+        [data, archives, opening]
+            .iter()
+            .try_for_each(|(place, _)| self.spare_place(id, place))
+    }
+
+    fn spare_place(&self, id: ProfileId, place: &Path) -> std::io::Result<()> {
+        let Some(name) = place.file_name().filter(|_| place.exists()) else {
+            return Ok(());
+        };
+        let forgotten = self.root.join(format!("{id}{FORGOTTEN}"));
+        let forgotten = forgotten.join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&forgotten)?;
+        std::fs::rename(place, forgotten.join(name))?;
+        tracing::warn!(profile = %id, "data nobody knows of are put aside");
+        Ok(())
+    }
+
+    /// Whether all of it is at its place now. Only a crash can have left something there: nobody
+    /// has got to [`Self::spare`] it.
     pub fn put_back(&self, ids: &[ProfileId]) -> bool {
         let mut is_back = true;
         for (id, (place, aside)) in ids
@@ -157,7 +207,9 @@ impl ProfileFolders {
             .flat_map(|id| self.places(*id).map(|at| (id, at)))
         {
             if aside.exists()
-                && let Err(e) = std::fs::rename(&aside, place)
+                && let Err(e) = self
+                    .spare_place(*id, &place)
+                    .and_then(|()| std::fs::rename(&aside, &place))
             {
                 tracing::error!(profile = %id, error = %e, "cannot put the data of a profile back");
                 is_back = false;
@@ -203,7 +255,7 @@ fn profile_of(folder: &Path) -> Option<ProfileId> {
 
 pub(super) fn delete_folder(path: &Path) {
     if let Err(error) = remove_folder(path) {
-        tracing::warn!(%error, "the data of a deleted profile stays until the next start");
+        tracing::warn!(%error, "the data of a deleted profile stay for now");
     }
 }
 
@@ -236,6 +288,62 @@ mod tests {
         assert_eq!(folders.all_temporary(), left);
     }
 
+    /// What cannot be deleted leaves its place all the same.
+    #[cfg(unix)]
+    #[test]
+    fn whatever_is_thrown_away_leaves_its_place_and_goes_later() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let folders = ProfileFolders::new(root.path().to_path_buf());
+        let folder = folders.path(ProfileId::new());
+        folders.throw_away(&folder).unwrap();
+        make(&folder);
+        folders.throw_away(&folder).unwrap();
+        assert_eq!(
+            (folder.exists(), folders.on_their_way_out().count()),
+            (false, 0)
+        );
+
+        // Nobody but the administrator of the computer can take anything out of such a folder.
+        make(&folder);
+        let held = folder.join("browser");
+        std::fs::write(held.join("Cookies"), "").unwrap();
+        let access = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&held, access(0o500)).unwrap();
+        if std::fs::write(held.join("x"), "").is_ok() {
+            return;
+        }
+        assert!(folders.throw_away(&folder).is_err());
+        assert!(!folder.exists());
+        let left: Vec<_> = folders.on_their_way_out().collect();
+        std::fs::set_permissions(left[0].join("browser"), access(0o700)).unwrap();
+        folders.tidy(&HashSet::new());
+        assert_eq!(folders.on_their_way_out().count(), 0);
+    }
+
+    /// Its database has forgotten a profile, and then it comes back in a file.
+    #[test]
+    fn whatever_lies_at_the_place_of_a_profile_is_spared() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = ProfileFolders::new(root.path().to_path_buf());
+        let id = ProfileId::new();
+        for round in 1..=2 {
+            make(&folders.path(id));
+            make(&folders.archives(id));
+            make(&folders.aside().path(id));
+            // The second time a crash has come before that.
+            if round == 1 {
+                folders.spare(id).unwrap();
+            }
+            assert!(folders.put_back(&[id]));
+        }
+        let spared = root.path().join(format!("{id}{FORGOTTEN}"));
+        assert_eq!(std::fs::read_dir(&spared).unwrap().count(), 3);
+        // It goes with the profile.
+        assert_eq!(folders.set_aside(vec![id]), [id]);
+        assert!(!spared.exists() && !folders.path(id).exists());
+    }
+
     #[test]
     fn a_profile_is_set_aside_as_a_whole_or_not_at_all() {
         let root = tempfile::tempdir().unwrap();
@@ -244,7 +352,7 @@ mod tests {
         make(&folders.path(id));
         make(&folders.archives(id));
         // Something is in the way of the second one.
-        let [_, (_, in_the_way), _] = folders.places(id);
+        let [_, (_, in_the_way), ..] = folders.places(id);
         make(&in_the_way);
         assert_eq!(folders.set_aside(vec![id]), []);
         assert!(folders.path(id).exists() && folders.archives(id).exists());

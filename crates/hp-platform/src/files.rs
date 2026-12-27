@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The system may run the file from now on. On Windows its name says so.
 #[cfg(windows)]
@@ -86,9 +87,33 @@ fn write_out(file: &File) -> io::Result<()> {
 #[cfg(target_os = "macos")]
 use crate::sys::macos::write_out;
 
+/// Tries again for a while. An antivirus may be looking at the files, and Windows holds those of a
+/// program a moment longer than it runs.
+pub fn patiently<T, E>(mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    const PATIENCE: Duration = Duration::from_secs(5);
+    const PAUSE: Duration = Duration::from_millis(250);
+    let since = Instant::now();
+    loop {
+        match work() {
+            Err(_) if since.elapsed() < PATIENCE => std::thread::sleep(PAUSE),
+            done => return done,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whatever_is_held_for_a_moment_is_tried_again() {
+        let mut tries = 0;
+        let done = patiently(|| {
+            tries += 1;
+            if tries == 3 { Ok(tries) } else { Err(()) }
+        });
+        assert_eq!(done, Ok(3));
+    }
 
     #[test]
     fn many_files_are_flushed_and_a_missing_one_is_told() {

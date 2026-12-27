@@ -14,7 +14,6 @@ use hp_domain::command::profiles::{
     Changed, GroupCreate, ProfilesOutput, StageCreate, StageDelete, TagRename,
 };
 use hp_domain::command::registry::CommandName;
-use hp_domain::command::seals::ProfileUnlockOutput;
 use hp_domain::command::settings::{SettingsGeneralGet, SettingsGeneralSet};
 use hp_domain::command::system::{
     OperationCancel, OperationGet, StorageUsageOutput, SystemReportOutput, SystemSnapshotOutput,
@@ -443,6 +442,10 @@ impl Core {
             Command::ProfileCreateSealed(request) => {
                 self.change(sessions.create_sealed(request)).await
             }
+            Command::PasswordCheck(request) => {
+                let good = sessions.check_password(&request);
+                answer(async { good.await.map(|()| Ack {}) }).await
+            }
             Command::ProfileSeal(request) => {
                 closed(&request.profile_ids)?;
                 answer(async { sessions.seal(request).await.map(|()| Ack {}) }).await
@@ -455,13 +458,7 @@ impl Core {
                 closed(&request.profile_ids)?;
                 answer(async { sessions.unseal(request).await.map(|()| Ack {}) }).await
             }
-            Command::ProfileUnlock(request) => {
-                let opened = async {
-                    let profiles = sessions.unlock(request).await?;
-                    Ok::<_, CoreError>(ProfileUnlockOutput { profiles })
-                };
-                self.change(opened).await
-            }
+            Command::ProfileUnlock(request) => self.change(sessions.unlock(request)).await,
             Command::ProfileLock(request) => {
                 let locked = sessions.lock(&request.profile_ids);
                 self.change(async { locked.await.map(|()| Ack {}) }).await

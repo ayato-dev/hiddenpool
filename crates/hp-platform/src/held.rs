@@ -8,17 +8,28 @@
 )]
 
 use std::fs::File;
+use std::io;
 use std::path::Path;
+
+/// Whether the error tells that another program holds the file: the standard library has no kind
+/// for what Windows says then.
+#[must_use]
+pub fn tells_of_holder(error: &io::Error) -> bool {
+    /// `ERROR_SHARING_VIOLATION` and `ERROR_LOCK_VIOLATION`.
+    const HELD: [i32; 2] = [32, 33];
+    cfg!(windows)
+        && error
+            .raw_os_error()
+            .is_some_and(|code| HELD.contains(&code))
+}
 
 /// Whether another program holds the file.
 #[cfg(windows)]
 #[must_use]
 pub fn is_held(path: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt as _;
-    /// `ERROR_SHARING_VIOLATION`.
-    const SHARING: i32 = 32;
     let opened = File::options().read(true).share_mode(0).open(path);
-    opened.is_err_and(|e| e.raw_os_error() == Some(SHARING))
+    opened.is_err_and(|error| tells_of_holder(&error))
 }
 
 /// Whether another program holds the file.
@@ -57,6 +68,16 @@ mod tests {
         assert_eq!(is_held(&path), cfg!(windows));
         drop(ours);
         assert!(!is_held(&path));
+    }
+
+    #[test]
+    fn only_windows_tells_of_a_holder_by_these_numbers() {
+        for code in [32, 33] {
+            let error = io::Error::from_raw_os_error(code);
+            assert_eq!(tells_of_holder(&error), cfg!(windows));
+        }
+        let no_access = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(!tells_of_holder(&no_access));
     }
 
     /// Perl is a part of every Mac and can hold a file as Firefox does.

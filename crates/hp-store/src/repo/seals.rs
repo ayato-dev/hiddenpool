@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{identities, profiles, transfer};
+use super::{agents, identities, profiles, transfer};
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
@@ -208,6 +208,40 @@ pub(crate) fn close_in(
     empty_open_part(copy, id)
 }
 
+/// The opposite: the password was taken away after the `copy` was made. The profile is there what it
+/// is `now`, but for its name and group. When its proxy is not there it stays as it was.
+pub(crate) fn open_in(
+    copy: &Connection,
+    now: &Connection,
+    id: ProfileId,
+) -> Result<(), StoreError> {
+    let keys = Keyring::default();
+    let hidden = collect(now, &keys, id)?;
+    if !profiles::exists(copy, "route", hidden.card.route_id.to_string())? {
+        tracing::warn!(profile = %id, "a profile asks for the password it had");
+        return Ok(());
+    }
+    let open = profiles::get(copy, &keys, id)?;
+    let card = profiles::merged(copy, open, hidden.card.clone())?;
+    let moment = card.updated_at;
+    lay_open(copy, &keys, &card, &hidden, moment)
+}
+
+/// The profile has no password any more: everything goes back into its tables.
+fn lay_open(
+    conn: &Connection,
+    keys: &Keyring,
+    card: &ProfileCard,
+    hidden: &Hidden,
+    now: i64,
+) -> Result<(), StoreError> {
+    conn.prepare_cached("DELETE FROM profile_seal WHERE profile_id = ?1")?
+        .execute([card.id.to_string()])?;
+    let place = hidden.accepted_place.as_deref();
+    profiles::fill_open_columns(conn, keys, card, place, now)?;
+    identities::fill(conn, card.id, hidden, now)
+}
+
 /// Of a profile that has a password from now on.
 fn empty_open_part(conn: &Connection, id: ProfileId) -> Result<(), StoreError> {
     profiles::empty_open_columns(conn, id)?;
@@ -280,7 +314,10 @@ pub(super) fn hidden(
 
 fn reveal(id: ProfileId, key: &Unlocked, sealed: &Sealed) -> Result<Hidden, StoreError> {
     let text = key.settings.open(place(id), sealed)?;
-    Ok(serde_json::from_slice(&text)?)
+    let mut hidden: Hidden = serde_json::from_slice(&text)?;
+    // Whoever has made a file may have given it the id of another profile in there.
+    hidden.card.id = id;
+    Ok(hidden)
 }
 
 /// Puts the changed hidden part back.
@@ -494,7 +531,8 @@ impl SealsRepo {
                     ciphertext: Vec::new(),
                 };
                 write_sealed(conn, id, &envelope, nothing, written, sealed_at)?;
-                empty_open_part(conn, id)
+                empty_open_part(conn, id)?;
+                agents::hide(conn, id)
             })
             .await?;
         self.store.wipe_journal().await
@@ -648,7 +686,8 @@ impl SealsRepo {
                     None => collect(conn, &keys, id)?,
                 };
                 write_new(conn, id, &envelope, &new, &hidden, written, now)?;
-                empty_open_part(conn, id)
+                empty_open_part(conn, id)?;
+                agents::hide(conn, id)
             })
             .await?;
         self.store.keys().put(id, key);
@@ -666,12 +705,7 @@ impl SealsRepo {
                     return Ok(());
                 };
                 let card = profiles::get(conn, &keys, id)?;
-                conn.prepare_cached("DELETE FROM profile_seal WHERE profile_id = ?1")?
-                    .execute([id.to_string()])?;
-                let place = hidden.accepted_place.as_deref();
-                profiles::fill_open_columns(conn, &keys, &card, place, now)?;
-                identities::fill(conn, id, &hidden, now)?;
-                Ok(())
+                lay_open(conn, &keys, &card, &hidden, now)
             })
             .await?;
         self.lock(id);

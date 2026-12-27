@@ -1,16 +1,16 @@
 #![allow(clippy::unwrap_used, reason = "helpers of integration tests")]
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Instant;
 
+use common::{identity, seal};
 use hp_domain::command::profiles::{
     GroupUpdate, ProfileBulkUpdate, ProfileCreate, ProfilePart, ProfilePatch, ProfileRevert,
     ProfileUpdate, StageUpdate,
 };
-use hp_domain::identity::{
-    Device, DeviceKind, DeviceParts, Geo, Geolocation, Gpu, Identity, IdentitySeed, Machine, Os,
-    OsFamily, ReplaceReason, WebRtc,
-};
+use hp_domain::identity::{Device, DeviceKind, DeviceParts, Gpu, Identity, ReplaceReason};
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, Note, Picture, ProfileCard, ProfileKind, ProfileName, Shape,
     StageName, Tag, VersionId,
@@ -70,33 +70,6 @@ async fn create(store: &Store, request: ProfileCreate) -> Vec<ProfileCard> {
         .create(request, version, identities.collect())
         .await
         .unwrap()
-}
-
-fn identity(time_zone: &str) -> Identity {
-    Identity {
-        seed: IdentitySeed::random(),
-        data_version: "test".to_owned(),
-        created_at: 1,
-        os: Os {
-            family: OsFamily::Windows,
-            version: "11".to_owned(),
-        },
-        screen: None,
-        geo: Some(Geo {
-            languages: vec!["de-DE".to_owned()],
-            time_zone: time_zone.to_owned(),
-            geolocation: Geolocation::Blocked,
-        }),
-        has_own_place: false,
-        webrtc: WebRtc::default(),
-        machine: Machine::Camoucat {
-            cores: 8,
-            fonts: vec!["Arial".to_owned()],
-        },
-        device: None,
-        user_agent: None,
-        noise: false,
-    }
 }
 
 fn tags(names: &[&str]) -> Vec<Tag> {
@@ -617,6 +590,27 @@ async fn every_profile_has_its_own_identity_and_keeps_the_last_five() {
     // And the way back again.
     identities.restore(cards[0].id, after[0].id).await.unwrap();
     assert_eq!(identities.get(cards[0].id).await.unwrap().0, new[6]);
+}
+
+/// Neither in the tables nor, once it has a password, in what that hides.
+#[tokio::test]
+async fn nobody_knows_what_a_disposable_profile_has_passed_for() {
+    let (_dir, store) = new_store().await;
+    let disposable = ProfileCreate {
+        kind: ProfileKind::Disposable,
+        ..request("Shop", 1)
+    };
+    let id = create(&store, disposable).await[0].id;
+    let identities = store.identities();
+    for is_sealed in [false, true] {
+        if is_sealed {
+            seal(&store, id).await;
+        }
+        let new = identity("Etc/1");
+        let replaced = identities.replace(id, new.clone(), REGENERATE);
+        replaced.await.unwrap();
+        assert_eq!(identities.get(id).await.unwrap(), (new, Vec::new()));
+    }
 }
 
 #[tokio::test]

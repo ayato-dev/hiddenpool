@@ -20,6 +20,8 @@ struct State {
     db: Settings,
     revision: u64,
     corrections: Vec<Correction>,
+    /// The file has settings nobody could read at the start: it stays as it is.
+    is_file_out_of_reach: bool,
 }
 
 #[derive(Debug)]
@@ -47,6 +49,7 @@ impl SettingsService {
                     db,
                     revision: 0,
                     corrections: Vec::new(),
+                    is_file_out_of_reach: false,
                 }),
             }),
         }
@@ -63,7 +66,11 @@ impl SettingsService {
         let repo = store.settings();
         let db = repo.get().await?;
         let service = Self::new(repo, path, loaded.settings, db);
-        service.inner.state.lock().await.corrections = loaded.corrections;
+        {
+            let mut state = service.inner.state.lock().await;
+            state.corrections = loaded.corrections;
+            state.is_file_out_of_reach = loaded.is_out_of_reach;
+        }
         Ok(service)
     }
 
@@ -75,7 +82,8 @@ impl SettingsService {
     /// are computed and checked first. They live in different stores and are not saved
     /// atomically: the database goes first and the file, the cheaper one to repeat, second. A
     /// failure of the second leaves the first saved; the revision already moved then, which
-    /// the caller sees through [`Self::view`].
+    /// the caller sees through [`Self::view`]. A file nobody could read at the start is not written
+    /// at all: what it would have is true until the end of the program.
     pub async fn set(&self, request: SettingsGeneralSet) -> Result<GeneralSettingsView, CoreError> {
         let mut state = self.inner.state.lock().await;
         let db = request
@@ -96,12 +104,13 @@ impl SettingsService {
             bumped = true;
         }
         if let Some((file, corrections)) = file {
-            let path = self.inner.path.clone();
-            let to_save = file.clone();
-            let saved = tokio::task::spawn_blocking(move || save_file_settings(&path, &to_save))
-                .await
-                .map_err(|e| hp_store::StoreError::Task(e.to_string()))?;
-            saved?;
+            if !state.is_file_out_of_reach {
+                let path = self.inner.path.clone();
+                let to_save = file.clone();
+                let save = move || save_file_settings(&path, &to_save);
+                let saved = tokio::task::spawn_blocking(save).await;
+                saved.map_err(|e| hp_store::StoreError::Task(e.to_string()))??;
+            }
             state.file = file;
             state.corrections = corrections;
             if !bumped {

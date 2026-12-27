@@ -28,6 +28,9 @@ use crate::profiles::ProfileFolders;
 use crate::seal::{Hears, SealService, files};
 use crate::sessions::SessionsService;
 
+/// No profile has been sealed that often: whoever says so has made the number up.
+const LAST_GENERATION: u64 = u32::MAX as u64;
+
 /// What the service works with.
 pub(crate) struct TransferParts {
     pub store: Store,
@@ -110,29 +113,27 @@ impl TransferService {
                 continue;
             }
             let folder = parts.folders.path(id);
-            let source = match profile.sealed() {
-                None => Source::Data {
-                    id,
-                    engine: profile.card().engine.clone(),
-                    folder,
-                },
-                // Nobody has opened it yet, so it has nothing to take along.
-                Some(sealed) if sealed.written.generation == 0 => continue,
-                Some(sealed) => {
-                    let key = sealed.envelope.key_id;
-                    let generation = sealed.written.generation;
-                    // What a crash has left in the open is newer than the archive.
-                    let found = files::find(&parts.folders, id, key);
-                    if folder.exists() || found != Some(generation) {
-                        without_data.push(id);
-                        profile.leave_data();
-                        continue;
-                    }
-                    let archive = parts.folders.archive(id, generation, files::WHOLE);
-                    Source::Sealed { id, archive }
-                }
+            let engine = profile.card().engine.clone();
+            let Some(sealed) = profile.sealed_mut() else {
+                data.push(Source::Data { id, engine, folder });
+                continue;
             };
-            data.push(source);
+            let (key, written) = (sealed.envelope.key_id, &mut sealed.written);
+            match files::to_open(&parts.folders, id, written.generation, key) {
+                // Nobody has opened it yet, so it has nothing to take along.
+                Ok(0) if !folder.exists() => {}
+                // The database may be older than the files.
+                Ok(newest) if !folder.exists() => {
+                    written.generation = newest;
+                    let archive = parts.folders.archive(id, newest, files::WHOLE);
+                    data.push(Source::Sealed { id, archive });
+                }
+                // What a crash has left in the open is newer than the archive.
+                _ => {
+                    without_data.push(id);
+                    profile.leave_data();
+                }
+            }
         }
         let count = luggage.profiles.len();
         let mut about = About::new(env!("CARGO_PKG_VERSION"), parts.clock.now_ms(), luggage);
@@ -284,6 +285,12 @@ impl TransferService {
         let chosen: HashSet<ProfileId> = luggage.profiles.iter().map(|one| one.card().id).collect();
         let has_data = !without.contains(&FilePart::BrowserData);
         data.retain(|data| has_data && chosen.contains(&data.profile_id));
+        for profile in &mut luggage.profiles {
+            let id = profile.card().id;
+            if !data.iter().any(|data| data.profile_id == id) {
+                profile.leave_data();
+            }
+        }
         let ids = data.iter().map(|data| data.profile_id).collect();
         let (folders, into) = (new.keys().copied().collect(), parts.folders.temporary());
         let brought = blocking(move || {
@@ -380,16 +387,14 @@ impl Placed {
                 continue;
             };
             // Nobody knows of a profile with this id, so what lies there is left of a crash.
-            for folders in [&self.folders, &aside] {
-                for place in [folders.path(id), folders.archives(id)] {
-                    if place.exists() {
-                        self.folders.throw_away(&place)?;
-                    }
-                }
-            }
+            self.folders.delete_set_aside(&[id]);
             self.ids.push(id);
             if let Some(sealed) = profile.sealed() {
                 let (from, generation) = (brought.sealed(id), sealed.written.generation);
+                // The next ones have to fit into the database as well.
+                if generation > LAST_GENERATION {
+                    return Err(TransferProblem::Damaged);
+                }
                 std::fs::create_dir_all(aside.archives(id))?;
                 files::mark_foreign(&aside, id, generation)?;
                 std::fs::rename(from, aside.archive(id, generation, files::WHOLE))?;
@@ -413,7 +418,14 @@ impl Placed {
 
     /// The database knows of them. What cannot be moved now is moved before somebody needs it.
     fn stay(mut self) {
-        self.folders.put_back(&std::mem::take(&mut self.ids));
+        let ids = std::mem::take(&mut self.ids);
+        for id in &ids {
+            // An older database has forgotten a profile and not its data.
+            if let Err(error) = self.folders.spare(*id) {
+                tracing::warn!(profile = %id, %error, "older data stay at the place of new ones");
+            }
+        }
+        self.folders.put_back(&ids);
     }
 }
 

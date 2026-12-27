@@ -2,7 +2,7 @@
 //! way, tells what a page sees. The data of the profile and its open browser are not touched.
 
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,11 +13,11 @@ use hp_domain::command::fingerprints::Checking;
 use hp_domain::event::CoreEvent;
 use hp_domain::identity::{Identity, SelfCheck};
 use hp_domain::session::LaunchProblem;
-use hp_platform::files::remove_folder;
+use hp_platform::files::{patiently, remove_folder};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::{LOOK_EVERY, Purpose, SessionsService, Wishes};
+use super::{Purpose, SessionsService, Wishes};
 use crate::error::CoreError;
 
 const ANSWERS_IN: Duration = Duration::from_secs(30);
@@ -143,18 +143,10 @@ struct Folder(PathBuf);
 impl Drop for Folder {
     fn drop(&mut self) {
         let path = std::mem::take(&mut self.0);
-        tokio::task::spawn_blocking(move || delete(&path));
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = patiently(|| remove_folder(&path)) {
+                tracing::warn!(%error, "the folder of a check stays until the next start");
+            }
+        });
     }
-}
-
-/// Windows and antiviruses hold the files of a browser a moment longer than it runs.
-fn delete(path: &Path) {
-    const ATTEMPTS: usize = 20;
-    for _ in 0..ATTEMPTS {
-        if remove_folder(path).is_ok() {
-            return;
-        }
-        std::thread::sleep(LOOK_EVERY);
-    }
-    tracing::warn!("the folder of a check stays until the next start");
 }

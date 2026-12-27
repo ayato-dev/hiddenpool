@@ -1,11 +1,12 @@
 //! Reading and writing `settings.toml` (01 §13): a damaged file never stops the start.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use hp_domain::Clock;
 use hp_domain::clock::format_utc_compact;
 use hp_domain::settings::{Correction, FileSettings};
-use hp_platform::files;
+use hp_platform::files::{self, patiently};
 
 use crate::error::CoreError;
 
@@ -14,8 +15,11 @@ pub struct FileSettingsLoad {
     pub settings: FileSettings,
     /// Values that were out of range and now sit at their nearest bound.
     pub corrections: Vec<Correction>,
-    /// Where an unreadable file was moved to; the defaults are in effect then.
+    /// Where a file that makes no sense was moved to; the defaults are in effect then.
     pub damaged_backup: Option<PathBuf>,
+    /// The file is there, and something holds it. The defaults are in effect, and nobody may write
+    /// them over it.
+    pub is_out_of_reach: bool,
 }
 
 fn defaults(damaged_backup: Option<PathBuf>) -> FileSettingsLoad {
@@ -23,11 +27,19 @@ fn defaults(damaged_backup: Option<PathBuf>) -> FileSettingsLoad {
         settings: FileSettings::default(),
         corrections: Vec::new(),
         damaged_backup,
+        is_out_of_reach: false,
     }
 }
 
-fn parse(path: &Path) -> Result<(FileSettings, Vec<Correction>), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read: {e}"))?;
+/// `None`: there is no file yet.
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    patiently(|| match std::fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
+    })
+}
+
+fn parse(bytes: Vec<u8>) -> Result<(FileSettings, Vec<Correction>), String> {
     let text = String::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))?;
     let value: serde_json::Value = toml::from_str(&text).map_err(|e| e.to_string())?;
     FileSettings::from_value(value).map_err(|e| e.to_string())
@@ -58,23 +70,26 @@ fn move_aside(path: &Path, clock: &dyn Clock) -> Option<PathBuf> {
     None
 }
 
-/// Never fails: a missing file means defaults, an unreadable one is moved aside and replaced by
+/// Never fails: a missing file means defaults, one that makes no sense is moved aside and replaced by
 /// the defaults, unknown keys are ignored and ranged or enumerated values are brought to a valid one.
 #[must_use]
 pub fn load_file_settings(path: &Path, clock: &dyn Clock) -> FileSettingsLoad {
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return defaults(None),
+    let bytes = match read(path) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return defaults(None),
         Err(e) => {
-            tracing::warn!(error = %e, "cannot inspect settings.toml, using the defaults");
-            return defaults(None);
+            tracing::warn!(error = %e, "cannot read settings.toml, using the defaults");
+            return FileSettingsLoad {
+                is_out_of_reach: true,
+                ..defaults(None)
+            };
         }
-        Ok(_) => {}
-    }
-    match parse(path) {
+    };
+    match parse(bytes) {
         Ok((settings, corrections)) => FileSettingsLoad {
             settings,
             corrections,
-            damaged_backup: None,
+            ..defaults(None)
         },
         Err(reason) => {
             tracing::warn!(%reason, "settings.toml is damaged, using the defaults");

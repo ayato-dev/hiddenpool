@@ -421,7 +421,7 @@ impl Guard<'_> {
     /// browser first.
     async fn cut(&self, mut why: CutReason) {
         self.entrance.shut().await;
-        tracing::warn!(profile = %self.id, ?why, "the way of a profile has broken off");
+        tracing::warn!(profile = %self.id, why = why.name(), "the way of a profile has broken off");
         let parts = &self.sessions.inner.parts;
         let since = parts.clock.now_ms();
         let mut pauses = RETRIES.into_iter().chain(std::iter::repeat(RETRIES[3]));

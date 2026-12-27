@@ -4,6 +4,7 @@
 mod browser;
 mod check;
 mod cookies;
+mod disposable;
 mod gate;
 mod guard;
 mod held;
@@ -26,14 +27,13 @@ use hp_domain::command::{Ack, Caller};
 use hp_domain::event::CoreEvent;
 use hp_domain::extension::Family;
 use hp_domain::identity::Machine;
-use hp_domain::profile::{LaunchMode, ProfileKind};
+use hp_domain::profile::LaunchMode;
 use hp_domain::session::{
     Cut, Hold, LaunchProblem, NewAddress, OnMismatch, SealProblem, Session, SessionState,
 };
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_engines::Hands;
-use hp_platform::files::remove_folder;
 use hp_platform::process::{Process, SpawnError, spawn, spawn_with_channel};
 use hp_platform::sync::lock;
 use hp_store::Store;
@@ -57,6 +57,7 @@ pub(crate) use cookies::{CookieWork, CookiesDone};
 pub(crate) use guard::Seen;
 use held::Place;
 use ready::{Prepared, Ready, Stays};
+use sealed::is_sealing;
 pub(crate) use sealed::judge;
 
 /// A browser that has not closed after this long is probably asking the person something.
@@ -449,7 +450,7 @@ impl SessionsService {
         self.inner.is_ending.store(true, Ordering::Relaxed);
         let settings = self.inner.parts.settings.view().await;
         let are_kept = settings.file.app.keep_browsers_on_exit;
-        let with_password = self.with_password().await;
+        let with_password = self.seal_before_the_end().await;
         let mut ids = with_password.clone();
         // These end with their channel, and an archive or a file with the program that writes it.
         let is_ours = |entry: &Entry| {
@@ -466,7 +467,6 @@ impl SessionsService {
                 ids.push(*id);
             }
         }
-        let is_sealing = |state: &SessionState| matches!(state, SessionState::Sealing { .. });
         let is_open = |state: &SessionState| state.is_active() && !is_sealing(state);
         let mut force = false;
         loop {
@@ -860,27 +860,12 @@ impl SessionsService {
                 self.seals().leave(id)
             }
             (Err(problem), _) => {
-                tracing::warn!(profile = %id, ?problem, "a profile is not open");
+                tracing::warn!(profile = %id, problem = problem.name(), "a profile is not open");
                 // What lies in the open is sealed with its key.
                 let is_sealed = !matches!(problem, LaunchProblem::NotSealed(_));
                 *entry = Entry::new(SessionState::Failed(problem), entry.wishes.clone());
                 is_sealed && self.seals().leave(id)
             }
-        }
-    }
-
-    /// A disposable profile leaves nothing behind.
-    async fn erase_disposable(&self, id: ProfileId) {
-        let parts = &self.inner.parts;
-        let card = parts.store.profiles().get(id).await;
-        if !card.is_ok_and(|card| card.kind == ProfileKind::Disposable) {
-            return;
-        }
-        let folder = parts.folders.path(id);
-        let erased = tokio::task::spawn_blocking(move || remove_folder(&folder));
-        // The next start erases once more before it begins.
-        if let Ok(Err(e)) = erased.await {
-            tracing::warn!(profile = %id, error = %e, "the data of a profile are not erased yet");
         }
     }
 

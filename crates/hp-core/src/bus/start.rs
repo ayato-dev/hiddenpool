@@ -234,13 +234,28 @@ impl Core {
         Ok(core)
     }
 
+    fn sweep_traces(&self) {
+        let roots = self.inner.env.roots.clone();
+        tokio::task::spawn_blocking(move || {
+            let engines = roots.components.join(hp_engines::ENGINES);
+            if let Err(error) = hp_platform::traces::sweep(&engines, &roots.profiles) {
+                tracing::warn!(%error, "traces of earlier versions stay until the next start");
+            }
+        });
+    }
+
     /// What goes on by itself from the start to the end. `still_open`: the browsers that have
     /// outlived the program.
     fn look_after_itself(&self, still_open: Vec<(SessionRecord, Process)>) {
         self.inner.profiles.drop_leftovers();
+        // One of an earlier version, still open, would only leave the same again.
+        if still_open.is_empty() {
+            self.sweep_traces();
+        }
         // Browsers that are still open from the last time come before everything else.
         self.inner.sessions.find_again(still_open);
         self.inner.sessions.follow_browsers();
+        self.inner.sessions.erase_what_is_left();
         self.inner.sessions.seal_what_is_left();
         self.inner.subscriptions.keep_fresh(self.weak());
         self.inner.extensions.keep_fresh();

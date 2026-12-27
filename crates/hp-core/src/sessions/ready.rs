@@ -17,6 +17,7 @@ use hp_domain::{ProfileId, RouteId};
 use hp_engines::{Hands, Launch, Network, PackagesError};
 use hp_extensions::{Installed, foreign_with_proxy, install};
 use hp_platform::held::is_held;
+use hp_platform::memory;
 use hp_platform::process::{Process, SpawnSpec};
 use hp_store::StoreError;
 use uuid::Uuid;
@@ -321,7 +322,7 @@ impl Parts {
             // enough, unless there is a VPN.
             Err(problem) if is_direct && !self.checks.is_hidden() => {
                 tracing::warn!(
-                    ?problem,
+                    problem = problem.name(),
                     "the place of this computer is taken from its own clock"
                 );
                 let here = self.profiles.here().await.map_err(internal(card.id))?;
@@ -372,6 +373,23 @@ impl Parts {
         Ok(())
     }
 
+    /// A profile that leaves nothing behind begins with an empty folder: in memory, where the
+    /// system has such folders.
+    async fn begin_anew(&self, id: ProfileId, folder: &Path) -> Result<(), LaunchProblem> {
+        let (folders, folder) = (self.folders.clone(), folder.to_path_buf());
+        let begun = tokio::task::spawn_blocking(move || {
+            folders.begin_anew(&folder).map_err(|error| {
+                tracing::error!(profile = %id, %error, "cannot begin a profile anew");
+                LaunchProblem::Disk
+            })?;
+            memory::cover(&folder).map_err(|error| {
+                tracing::error!(profile = %id, %error, "cannot put a profile into memory");
+                LaunchProblem::NoMemory
+            })
+        });
+        begun.await.map_err(internal(id))?.map(drop)
+    }
+
     /// Writes what the browser reads and tells how to start it, and how long its window may
     /// take. [`Hands::Ours`]: with nothing of the profile but its fingerprint and its way.
     pub(super) async fn prepare(
@@ -382,6 +400,9 @@ impl Parts {
         hands: Hands,
     ) -> Result<Prepared, LaunchProblem> {
         let id = ready.card.id;
+        if ready.card.kind == ProfileKind::Disposable && !ready.goes_on {
+            self.begin_anew(id, &folder).await?;
+        }
         let place = ready.surroundings.place.as_ref();
         let point = place.and_then(|place| place.point);
         let network = Network {
@@ -395,9 +416,6 @@ impl Parts {
         let are_unseen = self.are_unseen;
         let prepared = tokio::task::spawn_blocking(move || {
             let card = &ready.card;
-            if card.kind == ProfileKind::Disposable && !ready.goes_on && folder.exists() {
-                std::fs::remove_dir_all(&folder)?;
-            }
             let family = Family::of(&card.engine);
             let extensions = install(&folder, family, &ready.extensions)?;
             let nothing = LaunchOptions::default();
@@ -419,7 +437,7 @@ impl Parts {
                 extensions: &extensions,
             };
             let mut spec = launch.prepare()?;
-            if card.seal.is_some() {
+            if card.seal.is_some() || card.kind == ProfileKind::Disposable {
                 keep_inside(&mut spec, &folder)?;
             }
             Ok::<_, std::io::Error>(Prepared {
@@ -446,7 +464,8 @@ pub(super) struct Prepared {
     pub phone: Option<(PhoneView, Vec<String>)>,
 }
 
-/// What the browser throws down while it runs goes away with the rest of its open data.
+/// What the browser throws down while it runs goes away with the rest of its data. Chromium on a Mac
+/// asks the system for the place and goes on throwing it there.
 fn keep_inside(spec: &mut SpawnSpec, folder: &Path) -> std::io::Result<()> {
     let place = folder.join("tmp");
     std::fs::create_dir_all(&place)?;

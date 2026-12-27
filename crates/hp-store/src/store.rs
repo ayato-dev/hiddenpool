@@ -11,14 +11,14 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::backup;
 use crate::error::StoreError;
-use crate::open::{database_path, open_database};
+use crate::open::{Opened, database_path, open};
 use crate::read_pool::ReadPool;
 use crate::repo::agents::AgentsRepo;
 use crate::repo::extensions::ExtensionsRepo;
 use crate::repo::identities::IdentitiesRepo;
 use crate::repo::labels::{GroupsRepo, StagesRepo};
 use crate::repo::presets::PresetsRepo;
-use crate::repo::profiles::ProfilesRepo;
+use crate::repo::profiles::{self, ProfilesRepo};
 use crate::repo::routes::RoutesRepo;
 use crate::repo::seals::{Keyring, SealsRepo};
 use crate::repo::settings::SettingsRepo;
@@ -46,6 +46,7 @@ struct Inner {
     /// Whoever works with the older copies does it alone: one that is just being made knows nothing
     /// of the password a profile gets meanwhile.
     copies: Arc<Mutex<()>>,
+    is_as_before: bool,
 }
 
 impl std::fmt::Debug for Inner {
@@ -63,13 +64,14 @@ impl Store {
     pub async fn open(data_root: &Path, clock: Arc<dyn Clock>) -> Result<Self, StoreError> {
         let root = data_root.to_path_buf();
         let open_clock = Arc::clone(&clock);
-        let (conn, readers) = tokio::task::spawn_blocking(move || {
-            let conn = open_database(&root, open_clock.as_ref())?;
+        let (opened, readers) = tokio::task::spawn_blocking(move || {
+            let opened = open(&root, open_clock.as_ref())?;
             let readers = ReadPool::open(&database_path(&root))?;
-            Ok::<_, StoreError>((conn, readers))
+            Ok::<_, StoreError>((opened, readers))
         })
         .await
         .map_err(|e| StoreError::Task(e.to_string()))??;
+        let Opened { conn, is_as_before } = opened;
 
         let (queue, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let stats = Arc::new(WriterStats::default());
@@ -94,12 +96,19 @@ impl Store {
                 keys: Keyring::default(),
                 to_hide,
                 copies: Arc::default(),
+                is_as_before,
             }),
         };
         tokio::spawn(hide_in_copies(asked, Arc::downgrade(&store.inner)));
         // The last run may not have got that far.
         store.hide_in_copies();
         Ok(store)
+    }
+
+    /// Whether the copy the person has wanted in the place of the database has not got there.
+    #[must_use]
+    pub fn is_as_before(&self) -> bool {
+        self.inner.is_as_before
     }
 
     #[must_use]
@@ -164,10 +173,15 @@ impl Store {
             .await
     }
 
-    async fn with_copies(
+    /// The folder of all the data.
+    pub(crate) fn root(&self) -> PathBuf {
+        self.inner.root.clone()
+    }
+
+    pub(crate) async fn with_copies<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&Connection) -> Result<(), StoreError> + Send + 'static,
-    ) -> Result<(), StoreError> {
+        work: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
         let copies = Arc::clone(&self.inner.copies);
         self.read(move |conn| {
             let _alone = lock(&copies);
@@ -176,8 +190,8 @@ impl Store {
         .await
     }
 
-    /// Before long the older copies tell no more of the profiles with a password than the database
-    /// does.
+    /// Before long the older copies tell no more of the profiles with a password, and of those that
+    /// were deleted for good, than the database does.
     pub(crate) fn hide_in_copies(&self) {
         // It is asked for already, or the store is closed.
         let _ = self.inner.to_hide.try_send(());
@@ -345,12 +359,25 @@ async fn idle_checkpoints(queue: mpsc::WeakSender<Msg>, stats: Arc<WriterStats>,
 async fn hide_in_copies(mut asked: mpsc::Receiver<()>, store: Weak<Inner>) {
     while asked.recv().await.is_some() {
         while let Some(inner) = store.upgrade() {
-            let root = inner.root.clone();
-            let work = move |conn: &Connection| backup::hide(conn, &root);
-            let hidden = Store { inner }.with_copies(work).await;
-            if matches!(hidden, Ok(()) | Err(StoreError::Closed)) {
+            let store = Store { inner };
+            let root = store.root();
+            let hidden = store.with_copies(move |conn| backup::hide(conn, &root));
+            let done = match hidden.await {
+                Ok(deleted) if deleted.is_empty() => Ok(()),
+                Ok(deleted) => {
+                    let forget = move |conn: &Connection| profiles::forget_deleted(conn, &deleted);
+                    store.write(forget).await
+                }
+                Err(error) => Err(error),
+            };
+            if matches!(
+                done,
+                Ok(()) | Err(StoreError::Closed | StoreError::WriterGone)
+            ) {
                 break;
             }
+            // The store may be closed meanwhile.
+            drop(store);
             tokio::time::sleep(HIDES_AGAIN_IN).await;
         }
     }

@@ -15,7 +15,7 @@ use hp_domain::command::sessions::SessionList;
 use hp_domain::command::{Command, Request};
 use hp_domain::error::CommandError;
 use hp_domain::identity::Preset;
-use hp_domain::profile::{EngineId, Group, LabelColor, ProfileCard, RunState, Stage};
+use hp_domain::profile::{EngineId, Group, LabelColor, ProfileCard, ProfileKind, RunState, Stage};
 use hp_domain::session::{Cut, Hold, NetworkState, Session, SessionState};
 use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
@@ -170,6 +170,14 @@ impl Lists {
     pub fn open_count(&self) -> usize {
         let active = self.sessions.values().filter(|state| state.is_active());
         active.count()
+    }
+
+    /// Whether the end of the browsers is the end of something they keep.
+    pub fn is_disposable_open(&self) -> bool {
+        self.profiles.iter().any(|card| {
+            let session = self.session(card.id);
+            card.kind == ProfileKind::Disposable && session.is_some_and(SessionState::is_active)
+        })
     }
 
     /// The way an open profile goes online, which until it closes may be another than its own.

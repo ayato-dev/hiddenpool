@@ -1,7 +1,7 @@
 //! What agents are told when something does not work, and what is kept of their calls: neither
 //! passwords, nor what they type, nor where exactly on a site they are.
 
-use hp_domain::command::Command;
+use hp_domain::command::{Command, CommandName};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::id::ProfileId;
 use hp_mcp::Refusal;
@@ -139,6 +139,17 @@ pub fn profiles(command: &Command) -> Vec<ProfileId> {
     let many = params["profile_ids"].as_array().into_iter().flatten();
     let all = params.get("profile_id").into_iter().chain(many);
     all.filter_map(|id| id.as_str()?.parse().ok()).collect()
+}
+
+/// The profiles a command has made, from its `answer`.
+pub fn made(command: CommandName, answer: &Value) -> Vec<ProfileId> {
+    let cards = match command.as_str() {
+        "profile_create" => answer["profiles"].as_array().map_or(&[][..], Vec::as_slice),
+        "profile_clone" => std::slice::from_ref(answer),
+        _ => &[],
+    };
+    let ids = cards.iter().map(|card| &card["id"]);
+    ids.filter_map(|id| id.as_str()?.parse().ok()).collect()
 }
 
 #[cfg(test)]

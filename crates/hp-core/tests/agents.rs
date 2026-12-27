@@ -425,6 +425,42 @@ async fn a_person_changes_their_mind_about_an_agent() {
     until(&core, "agent_journal", json!({ "limit": 50 }), is_kept).await;
 }
 
+/// Neither its making nor what was done with it, and not its name either.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_journal_does_not_know_of_disposable_profiles() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let new = |name, kind| json!({ "name": name, "engine": "aliasmode", "kind": kind });
+    let made = claude.json("profile_create", new("Shop", "persistent"));
+    let kept = made.await["profiles"][0]["id"].take();
+    let made = claude.json("profile_create", new("Guest", "disposable"));
+    let guest = made.await["profiles"][0]["id"].take();
+    let copy = json!({ "profile_id": kept, "name": "Guest too", "kind": "disposable" });
+    claude.json("profile_clone", copy).await;
+    claude
+        .json("profile_get", json!({ "profile_id": guest }))
+        .await;
+    claude.json("group_list", json!({})).await;
+    let is_over = |journal: &Value| journal.to_string().contains("group_list");
+    let journal = until(&core, "agent_journal", json!({ "limit": 50 }), is_over).await;
+    let told = journal.as_array().unwrap().iter();
+    let told: Vec<_> = told
+        .map(|entry| (&entry["command"], &entry["profile_ids"]))
+        .collect();
+    let command = |name| json!(name);
+    let (list, clone, create) = (
+        command("group_list"),
+        command("profile_clone"),
+        command("profile_create"),
+    );
+    let of_kept = json!([kept]);
+    assert_eq!(
+        told,
+        [(&list, &json!([])), (&clone, &of_kept), (&create, &of_kept)]
+    );
+    assert!(!journal.to_string().contains("Guest"), "{journal}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_switch_stops_everybody_at_once() {
     let core = core().await;

@@ -200,6 +200,38 @@ async fn open_combines_file_corrections_and_stored_database_keys() {
     assert_eq!(view.revision, 0);
 }
 
+/// Something has held the file at the start. A folder cannot be read either.
+#[tokio::test]
+async fn settings_nobody_could_read_are_not_written_over() {
+    use hp_core::SettingsService;
+    use hp_domain::command::settings::SettingsGeneralSet;
+    use hp_domain::settings::Theme;
+    use hp_store::Store;
+    use std::sync::Arc;
+
+    let own = "[ui]\ntheme = \"dark\"\n";
+    let (dir, path) = write_toml(own);
+    let held = path.with_extension("held");
+    std::fs::rename(&path, &held).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let loaded = load_file_settings(&path, &SystemClock);
+    assert!(loaded.is_out_of_reach && loaded.damaged_backup.is_none());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(held, &path).unwrap();
+
+    let store = Store::open(dir.path(), Arc::new(SystemClock));
+    let store = store.await.unwrap();
+    let service = SettingsService::open(&store, path.clone(), loaded).await;
+    let service = service.unwrap();
+    let change = SettingsGeneralSet {
+        file: Some(json!({ "ui": { "theme": "light" } })),
+        db: None,
+    };
+    let view = service.set(change).await.unwrap();
+    assert_eq!(view.file.ui.theme, Theme::Light);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), own);
+}
+
 async fn view_of(core: &common::TestCore) -> serde_json::Value {
     let Reply::Done(view) = core
         .dispatch(cli_env("settings_general_get", json!({})))
@@ -249,29 +281,6 @@ async fn null_is_a_value_not_a_deletion() {
 }
 
 #[tokio::test]
-async fn paths_cannot_be_set_here() {
-    let core = test_core().await;
-    for patch in [
-        json!({"file": {"paths": {"profiles_dir": "D:\\moved"}}}),
-        json!({"file": {"paths": {"components_dir": "D:\\c"}}}),
-    ] {
-        let err = core
-            .dispatch(cli_env("settings_general_set", patch))
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, ErrorCode::ValidationError);
-    }
-    assert_eq!(core.settings().view().await.revision, 0);
-    // Handing back the unchanged values, as a settings screen would, is fine.
-    core.dispatch(cli_env(
-        "settings_general_set",
-        json!({"file": {"paths": {"profiles_dir": ""}}}),
-    ))
-    .await
-    .unwrap();
-}
-
-#[tokio::test]
 async fn set_that_is_not_an_object_is_a_validation_error() {
     let core = test_core().await;
     let err = core
@@ -294,7 +303,6 @@ fn a_bad_enum_value_is_corrected_and_the_rest_of_the_file_is_kept() {
         hp_domain::settings::Language::System
     );
     assert_eq!(load.settings.ui.theme, hp_domain::settings::Theme::Dark);
-    assert_eq!(load.settings.paths.profiles_dir, "D:\\moved\\profiles");
     let keys: Vec<_> = load.corrections.iter().map(|c| c.key.as_str()).collect();
     assert_eq!(keys, ["ui.language", "log.level"]);
     assert_eq!(load.corrections[1].value, "info");

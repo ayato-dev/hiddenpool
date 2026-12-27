@@ -102,7 +102,7 @@ impl Page {
         file.ui.theme = Theme::Light;
         let env = AppEnv {
             exe: data.path().join("hiddenpool.exe"),
-            roots: DataRoots::from(data.path().to_path_buf(), AppMode::Portable, &file),
+            roots: DataRoots::new(data.path().to_path_buf(), AppMode::Portable),
             version: "1.2.3",
             commit: "",
             built_at: None,

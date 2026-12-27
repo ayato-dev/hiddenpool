@@ -2,8 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use hp_domain::settings::FileSettings;
-
 use crate::PlatformError;
 
 /// Windows takes the rest of such a path as it is written.
@@ -84,23 +82,12 @@ fn strip_verbatim(path: &Path) -> PathBuf {
 }
 
 impl DataRoots {
-    /// Empty `paths.*` keys of `settings.toml` mean "inside the data root".
     #[must_use]
-    pub fn from(data: PathBuf, mode: AppMode, file: &FileSettings) -> Self {
-        let profiles = if file.paths.profiles_dir.is_empty() {
-            data.join("profiles")
-        } else {
-            PathBuf::from(&file.paths.profiles_dir)
-        };
-        let components = if file.paths.components_dir.is_empty() {
-            data.clone()
-        } else {
-            PathBuf::from(&file.paths.components_dir)
-        };
+    pub fn new(data: PathBuf, mode: AppMode) -> Self {
         Self {
+            profiles: data.join("profiles"),
+            components: data.clone(),
             data,
-            profiles,
-            components,
             mode,
         }
     }

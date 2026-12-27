@@ -1,7 +1,9 @@
 //! Copies of the database (08 §2.11): made once a day and before anything that changes all of
 //! it, and put back when the person wants it or when the database is broken. The data of the
-//! browsers are not in them, and what a password hides now lies open in none of them.
+//! browsers and the journal of agents are not in them, and neither are profiles that were deleted
+//! for good. What a password hides now lies open in none of them.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -10,10 +12,12 @@ use hp_domain::clock::format_utc_dashed;
 use hp_domain::{Clock, ProfileId};
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::error::StoreError;
+use crate::migrations::migrations;
 use crate::open::{APPLICATION_ID, database_path};
-use crate::repo::{profiles, seals};
+use crate::repo::{agents, extensions, identities, profiles, seals};
 
 const FOLDER: &str = "backups";
 /// Names the copy that takes the place of the database at the next start.
@@ -77,7 +81,7 @@ pub(crate) fn make(
     };
     let beside = whole.with_extension("json");
     fs::write(&beside, serde_json::to_vec(&label)?).map_err(StoreError::io_at(&beside))?;
-    drop_old(&folder, kept(kind))
+    drop_old(&whole, kept(kind))
 }
 
 /// Writes everything that is in the database into the new file at `path`.
@@ -87,20 +91,24 @@ fn write(conn: &Connection, path: &Path) -> Result<(), StoreError> {
         source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is not UTF-8"),
     })?;
     conn.execute("VACUUM INTO ?1", [name])?;
-    change(path, forget_keys)
+    change(path, |copy| {
+        forget_keys(copy)?;
+        forget_past(copy)
+    })
 }
 
 /// Changes a copy that does not have its name yet, so it may as well stay half changed. After that
 /// all of it is on the disk.
 fn change(
     copy: &Path,
-    work: impl FnOnce(&Connection) -> Result<(), StoreError>,
+    work: impl FnOnce(&mut Connection) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
-    let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let mut conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch(
-        "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA secure_delete = ON;",
+        "PRAGMA journal_mode = MEMORY; PRAGMA synchronous = OFF; PRAGMA secure_delete = ON; \
+         PRAGMA foreign_keys = ON;",
     )?;
-    work(&conn)?;
+    work(&mut conn)?;
     conn.close().map_err(|(_, error)| error)?;
     flush(copy).map_err(StoreError::io_at(copy))
 }
@@ -109,13 +117,19 @@ fn flush(path: &Path) -> std::io::Result<()> {
     fs::OpenOptions::new().write(true).open(path)?.sync_all()
 }
 
-/// An old schema does not have the table yet.
-fn has_seals(conn: &Connection) -> bool {
-    conn.prepare("SELECT 1 FROM profile_seal").is_ok()
+/// An old schema does not have every table yet.
+fn has(conn: &Connection, table: &str) -> bool {
+    conn.prepare(&format!("SELECT 1 FROM {table}")).is_ok()
+}
+
+/// The name of a copy that is about to take the place of the database.
+fn next_database(data_root: &Path) -> PathBuf {
+    database_path(data_root).with_extension("db.new")
 }
 
 /// Deletes the copies a crash has left half written. Call before the first one is made.
 pub(crate) fn drop_halves(data_root: &Path) {
+    let _ = fs::remove_file(next_database(data_root));
     let folders = CopyKind::ALL.map(|kind| folder(data_root, kind));
     let entries = folders
         .iter()
@@ -132,7 +146,7 @@ pub(crate) fn drop_halves(data_root: &Path) {
 /// The key that a crash may leave for an open profile must not lie around for weeks: with it
 /// and the account of Windows the profile opens without its password.
 fn forget_keys(copy: &Connection) -> Result<(), StoreError> {
-    if has_seals(copy) {
+    if has(copy, "profile_seal") {
         copy.execute_batch(
             "UPDATE profile_seal SET left_version = NULL, left_nonce = NULL, left_key = NULL",
         )?;
@@ -140,29 +154,50 @@ fn forget_keys(copy: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Since the copy was made somebody may have opened a profile, and a crash may have left its newest
-/// data in the open. They are not thrown away before somebody has looked whether they are there.
-fn doubt_seals(copy: &Connection) -> Result<(), StoreError> {
-    if has_seals(copy) {
-        copy.execute_batch("UPDATE profile_seal SET is_open = 1")?;
+/// What nobody needs in a copy: where agents have been, and what disposable profiles have passed
+/// for in earlier versions of the program.
+fn forget_past(copy: &Connection) -> Result<(), StoreError> {
+    for (table, past) in PAST {
+        if has(copy, table) {
+            copy.execute(&format!("DELETE FROM {table} WHERE {past}"), [])?;
+        }
     }
     Ok(())
 }
 
-/// Closes in every older copy what has a password in the database behind `conn`. For everything else
-/// the copies are as good as before. On failure it is worth trying again.
-pub(crate) fn hide(conn: &Connection, data_root: &Path) -> Result<(), StoreError> {
-    let sealed = seals::ids(conn)?;
-    if sealed.is_empty() {
-        return Ok(());
+const PAST: [(&str, &str); 3] = [
+    (agents::JOURNAL, "TRUE"),
+    (identities::HISTORY, identities::OF_DISPOSABLE),
+    (profiles::DELETED, "TRUE"),
+];
+
+fn tells_of_past(copy: &Connection) -> Result<bool, StoreError> {
+    for (table, past) in PAST {
+        let sql = format!("SELECT 1 FROM {table} WHERE {past}");
+        if has(copy, table) && copy.prepare(&sql)?.exists([])? {
+            return Ok(true);
+        }
     }
-    let mut hidden = Ok(());
+    Ok(false)
+}
+
+/// Takes out of every older copy what nobody is to find there any more: what a password hides in
+/// the database behind `conn`, the profiles that were deleted for good, and the past. For
+/// everything else the copies are as good as before. Answers with the deleted profiles that are in
+/// none of them now. On failure it is worth trying again.
+pub(crate) fn hide(conn: &Connection, data_root: &Path) -> Result<Vec<ProfileId>, StoreError> {
+    let (sealed, deleted) = (seals::ids(conn)?, profiles::deleted(conn)?);
+    // One of them may have come back in a file.
+    let here = profiles::here(conn, &deleted)?;
+    let mut gone = deleted.clone();
+    gone.retain(|id| !here.contains(id));
+    let mut hidden = Ok(deleted);
     for copy in CopyKind::ALL.map(|kind| folder(data_root, kind)) {
         for copy in files(&copy).unwrap_or_default() {
-            let Err(error) = hide_in(&copy, conn, &sealed) else {
+            let Err(error) = hide_in(&copy, conn, &sealed, &gone) else {
                 continue;
             };
-            tracing::warn!(%error, copy = %copy.display(), "a copy tells what a password hides");
+            tracing::warn!(%error, copy = %copy.display(), "a copy tells what nobody is to know");
             // A broken one does not change, nor does one from before there were passwords.
             if !is_hopeless(&error) {
                 hidden = Err(error);
@@ -172,12 +207,21 @@ pub(crate) fn hide(conn: &Connection, data_root: &Path) -> Result<(), StoreError
     hidden
 }
 
-fn hide_in(copy: &Path, now: &Connection, sealed: &[ProfileId]) -> Result<(), StoreError> {
-    let open = {
+fn hide_in(
+    copy: &Path,
+    now: &Connection,
+    sealed: &[ProfileId],
+    gone: &[ProfileId],
+) -> Result<(), StoreError> {
+    let (open, gone, has_past) = {
         let copy = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        profiles::without_password(&copy, sealed)?
+        (
+            profiles::without_password(&copy, sealed)?,
+            profiles::here(&copy, gone)?,
+            tells_of_past(&copy)?,
+        )
     };
-    if open.is_empty() {
+    if open.is_empty() && gone.is_empty() && !has_past {
         return Ok(());
     }
     let half = copy.with_extension(HALF);
@@ -185,8 +229,11 @@ fn hide_in(copy: &Path, now: &Connection, sealed: &[ProfileId]) -> Result<(), St
         .map_err(StoreError::io_at(copy))
         .and_then(|_| {
             change(&half, |copy| {
-                let mut open = open.iter();
-                open.try_for_each(|id| seals::close_in(copy, now, *id))
+                for id in &open {
+                    seals::close_in(copy, now, *id)?;
+                }
+                profiles::forget(copy, &gone)?;
+                forget_past(copy)
             })
         })
         .and_then(|()| fs::rename(&half, copy).map_err(StoreError::io_at(copy)));
@@ -194,6 +241,25 @@ fn hide_in(copy: &Path, now: &Connection, sealed: &[ProfileId]) -> Result<(), St
         let _ = fs::remove_file(&half);
     }
     written
+}
+
+/// The folders of the versions of extensions the copies name: whoever puts one of them back needs
+/// the files.
+pub(crate) fn extension_folders(data_root: &Path) -> Result<HashSet<Uuid>, StoreError> {
+    let mut folders = HashSet::new();
+    for copy in copies(data_root) {
+        let copy = data_root.join(FOLDER).join(copy.name);
+        let read = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(StoreError::from)
+            .and_then(|copy| extensions::folders(&copy));
+        match read {
+            Ok(of_copy) => folders.extend(of_copy),
+            // Neither a broken one nor one from before there were extensions needs any.
+            Err(error) if is_hopeless(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(folders)
 }
 
 fn is_hopeless(error: &StoreError) -> bool {
@@ -206,10 +272,12 @@ fn is_hopeless(error: &StoreError) -> bool {
     )
 }
 
-/// Names sort by their UTC stamp, so the oldest copies are the first ones.
-fn drop_old(folder: &Path, keep: usize) -> Result<(), StoreError> {
-    let mut copies = files(folder)?;
-    copies.sort();
+/// Names sort by their UTC stamp, so the oldest copies are the first ones. Those with a later one
+/// than the copy that has just been made are of a time when the clock was wrong, and go before
+/// them.
+fn drop_old(newest: &Path, keep: usize) -> Result<(), StoreError> {
+    let mut copies = files(newest.parent().unwrap_or(newest))?;
+    copies.sort_by_cached_key(|copy| (copy.as_path() <= newest, copy.clone()));
     let surplus = copies.len().saturating_sub(keep);
     for copy in copies.into_iter().take(surplus) {
         fs::remove_file(&copy).map_err(StoreError::io_at(&copy))?;
@@ -272,25 +340,30 @@ pub fn want_back(data_root: &Path, name: &str) -> Result<(), StoreError> {
     fs::write(&path, serde_json::to_vec(&wanted)?).map_err(StoreError::io_at(&path))
 }
 
-/// Before the database is opened: puts the wanted copy in its place. The database of now becomes
-/// a copy itself. When that does not work, everything stays as it is.
-pub(crate) fn bring_back(data_root: &Path, clock: &dyn Clock) {
+/// Before the database is opened: puts the wanted copy in its place, if there is one. The database
+/// of now becomes a copy itself. When that does not work, everything stays as it is.
+pub(crate) fn bring_back(data_root: &Path, clock: &dyn Clock) -> Result<(), StoreError> {
     let path = data_root.join(FOLDER).join(WANTED);
     let Ok(wanted) = fs::read(&path) else {
-        return;
+        return Ok(());
     };
     // Once is enough, whatever comes of it: the program must start.
-    if let Err(error) = fs::remove_file(&path) {
-        tracing::error!(%error, "a copy of the database would come back again and again");
-        return;
+    fs::remove_file(&path).map_err(StoreError::io_at(&path))?;
+    let new = next_database(data_root);
+    let replaced = replace(data_root, &wanted, &new, clock);
+    if replaced.is_err() {
+        let _ = fs::remove_file(new);
     }
-    match replace(data_root, &wanted, clock) {
-        Ok(()) => tracing::info!("a copy has taken the place of the database"),
-        Err(error) => tracing::error!(%error, "the copy of the database does not come back"),
-    }
+    replaced
 }
 
-fn replace(data_root: &Path, wanted: &[u8], clock: &dyn Clock) -> Result<(), StoreError> {
+/// `new`: where the copy gets ready.
+fn replace(
+    data_root: &Path,
+    wanted: &[u8],
+    new: &Path,
+    clock: &dyn Clock,
+) -> Result<(), StoreError> {
     let Wanted { name } = serde_json::from_slice(wanted)?;
     if !copies(data_root).iter().any(|copy| copy.name == name) {
         return Err(StoreError::CopyGone);
@@ -304,13 +377,52 @@ fn replace(data_root: &Path, wanted: &[u8], clock: &dyn Clock) -> Result<(), Sto
         return Err(StoreError::Corrupted(verdict));
     }
     let database = database_path(data_root);
-    let new = database.with_extension("db.new");
-    let copied = fs::copy(&copy, &new).map_err(StoreError::io_at(&copy));
-    copied.and_then(|_| change(&new, doubt_seals))?;
+    let copied = fs::copy(&copy, new).map_err(StoreError::io_at(&copy));
+    copied.and_then(|_| {
+        change(new, |copy| {
+            migrations().to_latest(copy)?;
+            begin_anew(copy, clock.now_ms())?;
+            if database.exists()
+                && let Err(error) = keep(copy, &database)
+            {
+                tracing::warn!(%error, "nobody can tell what has changed since the copy was made");
+            }
+            Ok(())
+        })
+    })?;
     if database.exists() {
         put_aside(data_root, &database, clock)?;
     }
-    fs::rename(&new, &database).map_err(StoreError::io_at(&database))
+    fs::rename(new, &database).map_err(StoreError::io_at(&database))
+}
+
+/// The data of the browsers do not go back with the database, so nothing the copy tells of them may
+/// cost what is there now.
+fn begin_anew(copy: &Connection, now: i64) -> Result<(), StoreError> {
+    // Since then somebody may have opened a profile, and a crash may have left its newest data in
+    // the open. They are not thrown away before somebody has looked whether they are there.
+    copy.execute("UPDATE profile_seal SET is_open = 1", [])?;
+    // Whatever lies in the bin may have been taken out since then. It has its whole time again.
+    copy.execute(
+        "UPDATE profile SET deleted_at = ?1 WHERE deleted_at IS NOT NULL",
+        [now],
+    )?;
+    Ok(())
+}
+
+/// What does not go back with the rest: a password that was taken away is not asked for again, what
+/// was deleted for good stays so, and the journal of agents goes on.
+fn keep(copy: &mut Connection, database: &Path) -> Result<(), StoreError> {
+    let now = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let work = copy.transaction()?;
+    for id in profiles::without_password(&now, &profiles::with_password(&work)?)? {
+        seals::open_in(&work, &now, id)?;
+    }
+    let deleted = profiles::deleted(&now)?;
+    profiles::forget(&work, &deleted)?;
+    profiles::remember_deleted(&work, &deleted)?;
+    agents::bring_journal(&work, &now)?;
+    Ok(work.commit()?)
 }
 
 /// The database of now, as a copy; when it is too broken for that, as it is.
@@ -331,7 +443,7 @@ fn put_aside(data_root: &Path, database: &Path, clock: &dyn Clock) -> Result<(),
             let beside = broken.with_extension(JOURNAL);
             fs::rename(&journal, &beside).map_err(StoreError::io_at(&beside))?;
         }
-        drop_old(&aside, kept(CopyKind::PreRestore))?;
+        drop_old(&broken, kept(CopyKind::PreRestore))?;
     }
     for beside in [journal, database.with_extension("db-shm")] {
         if beside.exists() {

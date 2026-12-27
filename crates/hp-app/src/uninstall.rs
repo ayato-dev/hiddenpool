@@ -6,10 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use hp_core::load_file_settings;
+use hp_domain::ProfileId;
 use hp_domain::backup::CopyKind;
 use hp_domain::profile::EngineId;
-use hp_domain::{ProfileId, SystemClock};
 use hp_platform::files::remove_folder;
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
@@ -105,8 +104,8 @@ fn delete(data: &Path) -> Vec<PathBuf> {
     left
 }
 
-/// What to delete, the settings last: they tell where the others are. When the person has chosen the
-/// folder for the `data`, there may be something else in it.
+/// What to delete. When the person has chosen the folder for the `data`, there may be something else
+/// in it.
 pub fn places(data: &Path) -> Vec<PathBuf> {
     let is_usual = is_usual_root(data).unwrap_or(false);
     places_of(&holders(data), is_usual.then_some(data))
@@ -138,8 +137,7 @@ const BESIDE_SETTINGS: [&str; 8] = [
 const ROOT: &str = "";
 
 fn holders(data: &Path) -> Vec<Holder> {
-    let settings = load_file_settings(&data.join("settings.toml"), &SystemClock).settings;
-    let roots = DataRoots::from(data.to_path_buf(), AppMode::CustomDir, &settings);
+    let roots = DataRoots::new(data.to_path_buf(), AppMode::CustomDir);
     let mut holders = vec![(roots.profiles, PROFILES)];
     holders.extend([hp_core::ENGINES, TOOLS].map(|name| (roots.components.join(name), name)));
     holders.extend(BESIDE_SETTINGS.map(|name| (roots.data.join(name), name)));
@@ -214,8 +212,6 @@ fn remove(place: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use hp_core::save_file_settings;
-    use hp_domain::settings::FileSettings;
 
     use super::*;
 
@@ -265,21 +261,22 @@ mod tests {
         }
     }
 
+    /// The program has never followed these words of the settings, so neither may this.
     #[test]
-    fn what_lies_elsewhere_is_known_before_the_data_go() {
-        let (data, moved) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let profile = moved.path().join(ProfileId::new().to_string());
-        std::fs::create_dir(&profile).unwrap();
-        std::fs::create_dir(moved.path().join("Photos")).unwrap();
-        let mut settings = FileSettings::default();
-        settings.paths.profiles_dir = moved.path().display().to_string();
+    fn the_profiles_go_whatever_the_settings_say_of_their_place() {
+        let (data, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let id = ProfileId::new().to_string();
+        let ours = data.path().join("profiles").join(&id);
+        for profile in [&ours, &other.path().join(&id)] {
+            std::fs::create_dir_all(profile).unwrap();
+        }
         let file = data.path().join("settings.toml");
-        save_file_settings(&file, &settings).unwrap();
+        let moved = format!("[paths]\nprofiles_dir = {:?}\n", other.path());
+        std::fs::write(&file, moved).unwrap();
         let holders = holders(data.path());
-        assert_eq!(places_of(&holders, None), [profile.clone(), file]);
+        assert_eq!(places_of(&holders, None), [ours, file]);
         // Where nobody else has anything, all of it goes.
-        let all = [profile, data.path().to_path_buf()];
-        assert_eq!(places_of(&holders, Some(data.path())), all);
+        assert_eq!(places_of(&holders, Some(data.path())), [data.path()]);
     }
 
     #[test]

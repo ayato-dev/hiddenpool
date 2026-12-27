@@ -10,17 +10,18 @@ use gpui_kit::{
 };
 use hp_domain::ProfileId;
 use hp_domain::command::seals::{
-    ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal,
+    PasswordCheck, ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnlockOutput,
+    ProfileUnseal,
 };
 use hp_domain::profile::ProfileCard;
 use hp_domain::route::Password;
-use hp_domain::session::SessionState;
+use hp_domain::session::{LaunchProblem, SessionState};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog::Contents;
 use hp_ui::components::toast::{self, ToastKind};
 
-use super::{entries, gate, send};
+use super::{entries, gate, opening, send};
 use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::{Ui, card, i18n};
@@ -235,6 +236,7 @@ impl Form {
         cx.notify();
         let (core, profile_ids) = (Ui::global(cx).core.clone(), self.ids.clone());
         let (purpose, password) = (self.purpose.clone(), new.clone());
+        let nothing = ProfileUnlockOutput::default();
         let answer = async move {
             match purpose {
                 Purpose::Unlock { .. } => {
@@ -242,14 +244,21 @@ impl Form {
                         profile_ids,
                         password: old,
                     };
-                    core.call(request).await.map(|output| output.profiles)
+                    core.call(request).await
                 }
-                Purpose::Give | Purpose::New(_) => {
+                Purpose::Give => {
                     let request = ProfileSeal {
                         profile_ids,
                         password,
                     };
-                    core.call(request).await.map(|_| Vec::new())
+                    core.call(request).await.map(|_| nothing)
+                }
+                Purpose::New(_) => {
+                    let request = PasswordCheck {
+                        profile_ids,
+                        password,
+                    };
+                    core.call(request).await.map(|_| nothing)
                 }
                 Purpose::Change => {
                     let request = ProfilePassword {
@@ -257,14 +266,14 @@ impl Form {
                         old,
                         new: password,
                     };
-                    core.call(request).await.map(|_| Vec::new())
+                    core.call(request).await.map(|_| nothing)
                 }
                 Purpose::Take => {
                     let request = ProfileUnseal {
                         profile_ids,
                         password: old,
                     };
-                    core.call(request).await.map(|_| Vec::new())
+                    core.call(request).await.map(|_| nothing)
                 }
             }
         };
@@ -276,9 +285,10 @@ impl Form {
         .detach();
     }
 
+    /// `opened`: what has come of [`Purpose::Unlock`].
     fn take(
         &mut self,
-        opened: Vec<ProfileCard>,
+        opened: ProfileUnlockOutput,
         new: Password,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -286,10 +296,11 @@ impl Form {
         match self.purpose.clone() {
             Purpose::Unlock { launch } => {
                 let before = self.ids.len();
+                let ProfileUnlockOutput { profiles, failed } = opened;
                 self.ids
-                    .retain(|id| opened.iter().all(|card| card.id != *id));
+                    .retain(|id| profiles.iter().all(|card| card.id != *id));
                 let store = Ui::global(cx).profiles.clone();
-                store.update(cx, |store, cx| store.learn(opened, cx));
+                store.update(cx, |store, cx| store.learn(profiles, cx));
                 if self.ids.is_empty() {
                     self.awaited.close(window, cx);
                     // The next question cannot open while this one is still there.
@@ -301,8 +312,12 @@ impl Form {
                     return;
                 }
                 let is_wrong = self.ids.len() == before;
+                let mut failed = failed.iter();
+                let failed = failed.find(|failed| self.ids.contains(&failed.profile_id));
                 self.awaited.end();
-                self.awaited.blame(if is_wrong {
+                self.awaited.blame(if let Some(failed) = failed {
+                    opening::explain(&LaunchProblem::NotOpened(failed.problem), cx)
+                } else if is_wrong {
                     i18n::text("refusals.password_wrong", cx)
                 } else {
                     i18n::text_counted("password.others", self.ids.len(), cx)

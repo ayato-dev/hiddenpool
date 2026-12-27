@@ -82,10 +82,18 @@ use crate::ui::updates::UpdatesStore;
 use crate::ui::written::End;
 
 /// What went wrong before there was a window to say it in.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "troubles that have nothing to do with each other"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StartupNotes {
-    /// Where the unreadable `settings.toml` was moved to.
+    /// Where a `settings.toml` that makes no sense was moved to.
     pub damaged_settings: Option<PathBuf>,
+    /// Something has held `settings.toml`.
+    pub settings_out_of_reach: bool,
+    /// The person has chosen a backup, and it could not be put back.
+    pub copy_stayed: bool,
     pub log_failed: bool,
     pub crashed_last_time: bool,
 }
@@ -244,7 +252,13 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
 /// Browsers would close together with the program, so with open profiles it asks first.
 pub(crate) fn quit(cx: &mut App) {
     let ui = Ui::global(cx);
-    let open = ui.profiles.read(cx).lists().open_count();
+    let lists = ui.profiles.read(cx).lists();
+    let open = lists.open_count();
+    let text = if lists.is_disposable_open() {
+        "closing.open_text_disposable"
+    } else {
+        "closing.open_text"
+    };
     let stays_open = settings_store::SettingsStore::read(cx)
         .app
         .keep_browsers_on_exit;
@@ -257,7 +271,7 @@ pub(crate) fn quit(cx: &mut App) {
     };
     let question = confirm::Question {
         title: i18n::text_counted("closing.open", open, cx),
-        text: i18n::text("closing.open_text", cx),
+        text: i18n::text(text, cx),
         yes: i18n::text("closing.quit", cx),
     };
     window::show_and(cx, |window, cx| {

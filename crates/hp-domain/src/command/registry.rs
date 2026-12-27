@@ -40,7 +40,8 @@ use super::routes::{
     RouteLink, RouteList, RouteUpdate, VaultReset,
 };
 use super::seals::{
-    ProfileCreateSealed, ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal,
+    PasswordCheck, ProfileCreateSealed, ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock,
+    ProfileUnseal,
 };
 use super::sessions::{ProfileLaunch, ProfileReroute, ProfileStop, SessionList};
 use super::settings::{SettingsGeneralGet, SettingsGeneralSet};
@@ -196,6 +197,7 @@ commands! {
     ExtensionSetDelete(ExtensionSetDelete),
     ProfileExtensions(ProfileExtensions),
     ProfileCreateSealed(ProfileCreateSealed),
+    PasswordCheck(PasswordCheck),
     ProfileSeal(ProfileSeal),
     ProfileUnlock(ProfileUnlock),
     ProfilePassword(ProfilePassword),

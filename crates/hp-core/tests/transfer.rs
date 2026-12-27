@@ -525,6 +525,94 @@ async fn a_sealed_profile_stays_sealed_on_its_way() {
     assert_eq!(cookies.unwrap(), b"cookies of the shop");
 }
 
+/// The number in the database is that of the day the copy was made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_older_than_the_files_does_not_cost_the_data_on_their_way() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let password = json!({ "profile_ids": [shop.id], "password": OF_PROFILE });
+    ask(&shop.core, "profile_seal", password.clone()).await;
+    until_closed(&shop.core).await;
+    let older = "UPDATE profile_seal SET generation = 0";
+    shop.core.store.write_raw_for_test(older).await.unwrap();
+    assert_eq!(shop.export(PASSWORD).await["without_data"], json!([]));
+    shop.import(&there, PASSWORD).await.unwrap();
+    ask(&there, "profile_unseal", password).await;
+    until_closed(&there).await;
+    let cookies = kept(&there, &shop.id, "Default/Network/Cookies");
+    assert_eq!(cookies.unwrap(), b"cookies of the shop");
+
+    // What a crash has left in the open nobody can take along, and that is told.
+    std::fs::create_dir_all(folder(&shop.core, &shop.id)).unwrap();
+    assert_eq!(
+        shop.export(PASSWORD).await["without_data"],
+        json!([shop.id])
+    );
+}
+
+/// With the largest number there is no next one, and the profile could never be sealed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archive_with_a_number_nobody_reaches_is_refused() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let direct = json!({ "profile_id": shop.id, "patch": { "route_id": RouteId::DIRECT } });
+    ask(&shop.core, "profile_update", direct).await;
+    let ids = json!([shop.id]);
+    let password = json!({ "profile_ids": ids, "password": OF_PROFILE });
+    ask(&shop.core, "profile_seal", password).await;
+    until_closed(&shop.core).await;
+    let made_up = "UPDATE profile_seal SET generation = 5000000000";
+    shop.core.store.write_raw_for_test(made_up).await.unwrap();
+    let launch = json!({ "profile_ids": ids, "allow_direct": true, "wait_s": 30 });
+    let open = ask(&shop.core, "profile_launch", launch).await;
+    assert_eq!(open[0]["state"], "running");
+    ask(&shop.core, "profile_stop", json!({ "profile_ids": ids })).await;
+    until_closed(&shop.core).await;
+    assert_eq!(shop.export(PASSWORD).await["without_data"], json!([]));
+    let refused = shop.import(&there, PASSWORD).await.unwrap_err();
+    assert_eq!(refused, "transfer_damaged");
+}
+
+/// The database was an older copy, and the person brings the profile back from a file.
+#[tokio::test(flavor = "multi_thread")]
+async fn data_of_a_forgotten_profile_are_not_lost_to_older_ones() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    shop.export(PASSWORD).await;
+    keep(&there, &shop.id, "Cookies", b"of yesterday");
+    let gone = add_proxy(&there, "203.0.113.9:1080").await;
+    ask(&there, "route_delete", json!({ "route_ids": [gone] })).await;
+    let refused = json!({ "route_ids": [gone] });
+    let refused = shop.import_as(&there, PASSWORD, refused).await;
+    refused.unwrap_err();
+    assert_eq!(kept(&there, &shop.id, "Cookies").unwrap(), b"of yesterday");
+
+    shop.import(&there, PASSWORD).await.unwrap();
+    let cookies = kept(&there, &shop.id, "Default/Network/Cookies");
+    assert_eq!(cookies.unwrap(), b"cookies of the shop");
+    assert_eq!(kept(&there, &shop.id, "Cookies"), None);
+    let spared = folder(&there, &shop.id).with_extension("old");
+    let spared = std::fs::read_dir(spared).unwrap().next().unwrap().unwrap();
+    let spared = spared.path().join(shop.id.as_str().unwrap());
+    let cookies = std::fs::read(spared.join("browser/Cookies"));
+    assert_eq!(cookies.unwrap(), b"of yesterday");
+}
+
+/// Open data are taken for newer than an archive, and these are of another time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_profile_does_not_open_with_forgotten_data() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let password = json!({ "profile_ids": [shop.id], "password": OF_PROFILE });
+    ask(&shop.core, "profile_seal", password.clone()).await;
+    until_closed(&shop.core).await;
+    shop.export(PASSWORD).await;
+    keep(&there, &shop.id, "Cookies", b"of yesterday");
+    shop.import(&there, PASSWORD).await.unwrap();
+    assert!(!folder(&there, &shop.id).exists());
+    ask(&there, "profile_unseal", password).await;
+    until_closed(&there).await;
+    assert_eq!(kept(&there, &shop.id, "Cookies"), None);
+    let cookies = kept(&there, &shop.id, "Default/Network/Cookies");
+    assert_eq!(cookies.unwrap(), b"cookies of the shop");
+}
+
 /// Nobody could tell before what it names, and the other computer calls that something else.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sealed_profile_finds_its_things_as_soon_as_it_is_unlocked() {

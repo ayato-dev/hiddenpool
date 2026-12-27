@@ -260,14 +260,6 @@ pub struct AppSettings {
     pub keep_browsers_on_exit: bool,
 }
 
-/// Empty means "inside the data root".
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
-pub struct PathSettings {
-    pub profiles_dir: String,
-    pub components_dir: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct McpFileSettings {
@@ -319,7 +311,6 @@ pub struct FileSettings {
     pub format: u32,
     pub ui: UiSettings,
     pub app: AppSettings,
-    pub paths: PathSettings,
     pub mcp: McpFileSettings,
     pub limits: Limits,
     pub log: LogSettings,
@@ -331,7 +322,6 @@ impl Default for FileSettings {
             format: 1,
             ui: UiSettings::default(),
             app: AppSettings::default(),
-            paths: PathSettings::default(),
             mcp: McpFileSettings::default(),
             limits: Limits::default(),
             log: LogSettings::default(),
@@ -443,16 +433,9 @@ impl FileSettings {
         Ok((settings, fixes))
     }
 
-    /// These settings with `patch` merged in, corrected as in [`Self::from_value`]. `paths`
-    /// cannot be changed this way: the data would have to move with them (01 §13, 08 §1.6).
+    /// These settings with `patch` merged in, corrected as in [`Self::from_value`].
     pub fn patched(&self, patch: &Value) -> Result<(Self, Vec<Correction>), SettingsError> {
-        let (merged, fixes) = Self::from_value(merged_with(self, patch)?)?;
-        if merged.paths != self.paths {
-            return Err(SettingsError::Invalid(
-                "paths.* cannot be changed here".to_owned(),
-            ));
-        }
-        Ok((merged, fixes))
+        Self::from_value(merged_with(self, patch)?)
     }
 
     /// Brings every ranged value to its nearest bound and lists what changed, in file order.

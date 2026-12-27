@@ -33,6 +33,10 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [[test]]
+name = "copies"
+required-features = ["test-support"]
+
+[[test]]
 name = "store"
 required-features = ["test-support"]
 

@@ -143,7 +143,7 @@ impl Stage {
         let roots = data.path().to_path_buf();
         let env = AppEnv {
             exe: "hiddenpool.exe".into(),
-            roots: DataRoots::from(roots, AppMode::Installed, &FileSettings::default()),
+            roots: DataRoots::new(roots, AppMode::Installed),
             version: "1.2.3",
             commit: "",
             built_at: None,

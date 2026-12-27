@@ -337,7 +337,8 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("browser.cache.memory.enable", json!(true)),
         ("browser.cache.disk_cache_ssl", json!(true)),
         ("browser.cache.disk.smart_size.enabled", json!(true)),
-        // Windows would keep the sites in a list of its own, on the button of the taskbar.
+        // Windows would keep the pages a person visits most in a menu of the taskbar, far from the
+        // folder of the profile.
         ("browser.taskbar.lists.enabled", json!(false)),
         ("browser.download.folderList", json!(2)),
         ("browser.download.dir", json!(launch.downloads())),

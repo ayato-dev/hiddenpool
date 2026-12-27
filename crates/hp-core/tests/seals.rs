@@ -296,16 +296,23 @@ async fn weak_passwords_and_strangers_are_refused() {
     for (password, reason) in [
         ("short", "password_short"),
         ("passwordpassword", "password_guessable"),
+        ("Shop Shop Shop Shop", "password_guessable"),
     ] {
-        let answer = shop
-            .refused("profile_seal", json!({ "password": password }))
-            .await;
-        assert!(answer.contains(reason), "{answer}");
+        for name in ["password_check", "profile_seal"] {
+            let answer = shop.refused(name, json!({ "password": password })).await;
+            assert!(answer.contains(reason), "{answer}");
+        }
     }
+    // Nothing but a word: no key is made of it.
+    let begun = std::time::Instant::now();
+    shop.ask("password_check", json!({ "password": PASSWORD }))
+        .await;
+    assert!(begun.elapsed() < Duration::from_millis(200));
     assert_eq!(shop.card().await.seal, None);
     // An agent or a script cannot give a password, whatever it is.
     let params = json!({ "profile_ids": [shop.card.id], "password": PASSWORD });
     for name in [
+        "password_check",
         "profile_seal",
         "profile_create_sealed",
         "profile_unlock",
@@ -367,8 +374,22 @@ async fn a_damaged_archive_opens_nothing_and_is_not_overwritten() {
     shop.ask("profile_stop", json!({})).await;
     shop.ask("profile_password", json!({ "old": PASSWORD, "new": OTHER }))
         .await;
-    let problem = LaunchProblem::NotSealed(SealProblem::Missing);
+    let problem = LaunchProblem::PasswordNotChanged(SealProblem::Missing);
     assert_eq!(shop.failure().await, problem);
+}
+
+/// Somebody else has sat down at the computer meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_its_own_password_keeps_a_profile_that_is_to_be_locked() {
+    let shop = Shop::sealed().await;
+    for (password, count) in [(OTHER, 0), (PASSWORD, 1)] {
+        shop.open().await;
+        shop.ask("profile_lock", json!({})).await;
+        assert_eq!(shop.unlock(password).await, count);
+        shop.close().await;
+        assert_eq!(shop.card().await.is_locked(), count == 0, "{password}");
+        shop.unlock(PASSWORD).await;
+    }
 }
 
 /// The other browsers may stay open after the program: they have nothing to hide.
@@ -651,13 +672,18 @@ fn without_the_key_of_the_computer_open_data_wait_for_the_password() {
     Runtime::new().unwrap().block_on(async {
         let shop = next.await;
         assert!(shop.card().await.is_locked());
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let waits = LaunchProblem::NotSealed(SealProblem::Locked);
+        assert_eq!(shop.failure().await, waits);
         assert_eq!(
             shop.kept("Cookies").unwrap(),
             b"new cookies",
             "nothing is lost"
         );
+        assert_eq!(shop.unlock(OTHER).await, 0);
+        assert!(shop.folder().exists());
+        // Whoever gives the password finds everything in order.
         shop.unlock(PASSWORD).await;
+        assert!(!shop.folder().exists() && shop.state().await.is_none());
         shop.ask("profile_lock", json!({})).await;
         shop.is_closed().await;
         assert!(!shop.folder().exists() && shop.card().await.is_locked());

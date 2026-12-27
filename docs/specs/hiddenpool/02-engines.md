@@ -811,6 +811,7 @@ profiles\<dir_name>\           profile.dir_name, по умолчанию = id п
 | `--proxy-server=socks5://127.0.0.1:<port>` | всегда | `NetworkBinding.socks5_port`. Ровно один прокси, без `direct://`, без `user:pass@`: мост SOCKS5 без пароля у обоих движков (гл. док §9), порты приложения закрывает `--aliasmode-closed-loopback-ports` |
 | `--proxy-bypass-list=<-loopback>` | всегда | Запросы к loopback тоже идут в мост, а мост их отклоняет (04 §7) |
 | `--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1` | всегда, M0 | Запрещает локальный резолв имён. Если на спайке ломает загрузку страниц, флаг убирается: `socks5://` и так резолвит на стороне прокси |
+| `--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions` | всегда; второе не выключается, пока в профиле есть уже привязанные входы (`Device Bound Sessions`), у телефона к ним добавляются `EyeDropperAPI,WebHID` | Иначе сайт привязывает вход к ключу в TPM, и на другом компьютере профиль из аккаунта выходит |
 | `--test-type` | всегда | Убирает полосу о флаге выше, странице не виден |
 | `--disable-quic` | маршрут без UDP | Гл. док §9 |
 | `--disk-cache-size=268435456` | `ProfileStorage::SealedMemory` | Предел HTTP-кэша 256 МиБ: в режиме «в памяти» кэш живёт в памяти тома, а без предела Chromium считал бы его от свободного места тома (09 §8.5) |

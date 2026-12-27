@@ -6,6 +6,7 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use hp_domain::extension::Family;
+use hp_platform::files::remove_folder;
 
 /// Where they lie, in the folder of the profile. There they are always whole.
 const KEPT: &str = "tabs";
@@ -27,7 +28,7 @@ fn written(family: Family) -> &'static [&'static str] {
 /// Call before the browser starts. `folder`: that of the profile.
 pub fn keep_tabs(folder: &Path, family: Family) -> io::Result<()> {
     let (browser, half) = (folder.join("browser"), folder.join(HALF));
-    remove(&half)?;
+    remove_folder(&half)?;
     fs::create_dir_all(&half)?;
     for name in written(family) {
         copy(&browser.join(name), &half.join(name))?;
@@ -49,9 +50,9 @@ pub fn bring_tabs_back(folder: &Path, family: Family) -> io::Result<()> {
     }
     // Gone at once: what is left of half a copy must not take the place of the tabs.
     let half = folder.join(HALF);
-    remove(&half)?;
+    remove_folder(&half)?;
     fs::rename(kept, &half)?;
-    remove(&half)
+    remove_folder(&half)
 }
 
 /// A file or a folder with everything in it. What is not there is not copied.
@@ -72,12 +73,10 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn remove(path: &Path) -> io::Result<()> {
-    let removed = if path.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    };
-    match removed {
+    if path.is_dir() {
+        return remove_folder(path);
+    }
+    match fs::remove_file(path) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }

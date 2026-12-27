@@ -32,6 +32,9 @@ const CONNECTED: Duration = Duration::from_secs(20);
 const COPY_BUFFER: usize = 16 * 1024;
 /// How long a site may be silent after the browser has said its last word.
 const LINGERS: Duration = Duration::from_secs(60);
+/// What has been opened so shortly before a hold may have come out elsewhere already: a program on
+/// the way changes its mind a moment before anybody can notice.
+const TOO_NEW: Duration = Duration::from_secs(1);
 /// Whoever waits no longer than this has not lost anything, and nobody has to hear of it.
 const HICCUP: Duration = Duration::from_secs(1);
 /// A pause after a failed accept, which happens when the system runs out of something.
@@ -281,6 +284,18 @@ impl Gate {
         let _ = self.held.subscribe().wait_for(Option::is_none).await;
     }
 
+    /// Ends when a hold begins right after something was opened. The browser asks once more, and
+    /// waits then like everybody else.
+    async fn is_held_too_soon(&self) {
+        let mut held = self.held.subscribe();
+        if timeout(TOO_NEW, held.wait_for(Option::is_some))
+            .await
+            .is_err()
+        {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Opens something by the way, but only while it is known where it leads out.
     async fn beyond<T, F>(&self, open: impl Fn() -> F) -> Result<T, HopProblem>
     where
@@ -361,6 +376,7 @@ impl Gate {
                 copied.map(|_| ())
             }
             () = is_abandoned => Ok(()),
+            () = self.is_held_too_soon() => Ok(()),
         }
     }
 

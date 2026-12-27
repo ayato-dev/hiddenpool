@@ -9,6 +9,7 @@ use std::time::Duration;
 use hp_domain::route::NetProblem;
 use hp_net::check::Probes;
 use hp_net::{Entrance, Opening, Route};
+use tokio::io::AsyncReadExt as _;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 
@@ -64,6 +65,7 @@ async fn opens(entrance: &Entrance) -> TcpStream {
 async fn nothing_goes_past_a_program_that_was_switched_off() {
     let (outside, teller, entrance) = client().await;
     let mut before = opens(&entrance).await;
+    sleep(Duration::from_millis(1100)).await;
     let request = [5, 3, 0, 1, 0, 0, 0, 0, 0, 0];
     let (_control, port) = ask(entrance.port(), &request).await.unwrap();
     let radio = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -96,6 +98,16 @@ async fn nothing_goes_past_a_program_that_was_switched_off() {
     entrance.open_again(Some(OURS.into()));
     assert_eq!(entrance.trouble(), None);
     opens(&entrance).await;
+}
+
+/// The program has changed its mind a moment before anybody could notice.
+#[tokio::test]
+async fn what_was_opened_right_before_a_hold_ends() {
+    let (_outside, teller, entrance) = client().await;
+    let mut new = opens(&entrance).await;
+    teller.switches(OURS);
+    let ended = timeout(SHORT, new.read(&mut [0; 8])).await;
+    assert_eq!(ended.unwrap().unwrap_or_default(), 0);
 }
 
 /// The program goes through its server again, but does not end what goes past it.

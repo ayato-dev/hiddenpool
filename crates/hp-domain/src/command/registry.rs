@@ -39,7 +39,9 @@ use super::routes::{
     PlacesBring, RouteCheck, RouteCreate, RouteDelete, RouteDistribute, RouteGet, RouteImport,
     RouteLink, RouteList, RouteUpdate, VaultReset,
 };
-use super::seals::{ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal};
+use super::seals::{
+    PasswordCheck, ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal,
+};
 use super::sessions::{ProfileLaunch, ProfileReroute, ProfileStop, SessionList};
 use super::settings::{SettingsGeneralGet, SettingsGeneralSet};
 use super::subscriptions::{
@@ -193,6 +195,7 @@ commands! {
     ExtensionSetUpdate(ExtensionSetUpdate),
     ExtensionSetDelete(ExtensionSetDelete),
     ProfileExtensions(ProfileExtensions),
+    PasswordCheck(PasswordCheck),
     ProfileSeal(ProfileSeal),
     ProfileUnlock(ProfileUnlock),
     ProfilePassword(ProfilePassword),

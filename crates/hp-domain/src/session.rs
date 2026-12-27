@@ -75,6 +75,8 @@ pub enum LaunchProblem {
     NotOpened(SealProblem),
     /// Its data could not be encrypted again and lie in the open.
     NotSealed(SealProblem),
+    /// Its data are encrypted, and they open with the password they had.
+    PasswordNotChanged(SealProblem),
     /// Something nobody has foreseen; the log knows more.
     Internal,
 }
@@ -84,6 +86,44 @@ impl LaunchProblem {
     #[must_use]
     pub fn is_about_browser(&self) -> bool {
         matches!(self, Self::NotInstalled | Self::Damaged)
+    }
+
+    /// What it is called in the log and among the texts. The rest of it may tell where the profile
+    /// has been, and that is for nobody but the person.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::NotInstalled => "not_installed",
+            Self::Damaged => "damaged",
+            Self::Blocked => "blocked",
+            Self::InUse => "in_use",
+            Self::Refused { .. } => "refused",
+            Self::NoWindow => "no_window",
+            Self::Silent => "silent",
+            Self::Disk => "disk",
+            Self::NoNetwork => "no_network",
+            Self::NoProgram { .. } => "no_program",
+            Self::PasswordLost => "password_lost",
+            Self::Proxy { .. } => "proxy",
+            Self::ExitUnknown => "exit_unknown",
+            Self::ExitChanging => "exit_changing",
+            Self::NoGeoBase => "no_geo_base",
+            Self::PlaceUnknown { .. } => "place_unknown",
+            Self::DirectAsks => "direct_asks",
+            Self::DirectForbidden => "direct_forbidden",
+            Self::Geo(_) => "geo",
+            Self::ForeignExtensions { .. } => "foreign_extensions",
+            Self::Computer { .. } => "computer",
+            Self::PortTaken => "port_taken",
+            Self::NetworkLost => "network_lost",
+            Self::Crashed { .. } => "crashed",
+            Self::NoRoute => "no_route",
+            Self::Locked => "locked",
+            Self::NotOpened(_) => "not_opened",
+            Self::NotSealed(_) => "not_sealed",
+            Self::PasswordNotChanged(_) => "password_not_changed",
+            Self::Internal => "internal",
+        }
     }
 }
 
@@ -264,6 +304,19 @@ pub enum CutReason {
     Unclear,
 }
 
+impl CutReason {
+    /// As [`LaunchProblem::name`].
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Proxy { .. } => "proxy",
+            Self::Moved { .. } => "moved",
+            Self::Bare => "bare",
+            Self::Unclear => "unclear",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Session {
     pub profile_id: ProfileId,
@@ -297,4 +350,42 @@ pub enum Hold {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Whoever reads the log looks for the names they know from everywhere else.
+    #[test]
+    fn a_problem_has_one_name_and_that_tells_no_place() {
+        let place = json!({ "country": "DE", "time_zone": "Europe/Berlin" });
+        for (problem, tag) in [
+            (json!({ "problem": "in_use" }), "problem"),
+            (
+                json!({ "problem": "place_unknown", "ip": "198.51.100.7" }),
+                "problem",
+            ),
+            (json!({ "problem": "geo", "place": place }), "problem"),
+            (
+                json!({ "problem": "not_sealed", "no_room": null }),
+                "problem",
+            ),
+            (json!({ "why": "moved", "place": place }), "why"),
+            (json!({ "why": "bare" }), "why"),
+        ] {
+            let name = if tag == "why" {
+                serde_json::from_value::<CutReason>(problem.clone())
+                    .unwrap()
+                    .name()
+            } else {
+                serde_json::from_value::<LaunchProblem>(problem.clone())
+                    .unwrap()
+                    .name()
+            };
+            assert_eq!(problem[tag], name);
+        }
+    }
 }

@@ -9,6 +9,7 @@ use super::{Ack, CommandMeta, Request};
 use crate::id::ProfileId;
 use crate::profile::ProfileCard;
 use crate::route::Password;
+use crate::session::SealProblem;
 
 /// Making a key of a password takes a second or two.
 const WITH_PASSWORD: CommandMeta = CommandMeta {
@@ -16,8 +17,26 @@ const WITH_PASSWORD: CommandMeta = CommandMeta {
     ..CommandMeta::immediate(false).slow()
 };
 
+/// Whether the password is good enough for these profiles, or for ones that are not there yet.
+/// Refuses one that is not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PasswordCheck {
+    pub profile_ids: Vec<ProfileId>,
+    pub password: Password,
+}
+
+request!(
+    PasswordCheck,
+    "password_check",
+    CommandMeta {
+        ui_only: true,
+        ..CommandMeta::immediate(true)
+    },
+    Ack
+);
+
 /// Gives the profiles a password. Those that have one already and those that keep nothing are
-/// left alone. Without profiles it only tells whether the password is good enough.
+/// left alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileSeal {
     pub profile_ids: Vec<ProfileId>,
@@ -34,10 +53,19 @@ pub struct ProfileUnlock {
     pub password: Password,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileUnlockOutput {
-    /// Those that are open now. None of the wanted ones: the password is wrong.
+    /// Those that are open now.
     pub profiles: Vec<ProfileCard>,
+    /// The password is right, and they stay locked all the same. For every other profile that is
+    /// not open it is wrong.
+    pub failed: Vec<StillLocked>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StillLocked {
+    pub profile_id: ProfileId,
+    pub problem: SealProblem,
 }
 
 request!(

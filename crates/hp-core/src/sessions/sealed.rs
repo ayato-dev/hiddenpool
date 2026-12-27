@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use hp_crypto::password::{self, Weakness};
 use hp_domain::ProfileId;
-use hp_domain::command::seals::{ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal};
+use hp_domain::command::seals::{
+    PasswordCheck, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnlockOutput, ProfileUnseal,
+    StillLocked,
+};
 use hp_domain::event::CoreEvent;
 use hp_domain::profile::{ProfileCard, ProfileKind};
 use hp_domain::route::Password;
@@ -15,9 +18,9 @@ use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
 use zeroize::Zeroizing;
 
 use super::held::Held;
-use super::{SessionsService, is_active};
+use super::{Entry, SessionsService, Wishes, is_active};
 use crate::error::CoreError;
-use crate::seal::{Hears, SealService};
+use crate::seal::{Hears, Opened, SealService};
 
 /// How often the work with an archive tells how far it is.
 pub(super) const TELLS_EVERY: Duration = Duration::from_millis(100);
@@ -54,6 +57,10 @@ fn sealing(done: u64, whole: u64) -> SessionState {
     SessionState::Sealing { done, whole }
 }
 
+pub(super) fn is_sealing(state: &SessionState) -> bool {
+    matches!(state, SessionState::Sealing { .. })
+}
+
 impl SessionsService {
     pub(super) fn seals(&self) -> &SealService {
         &self.inner.parts.seals
@@ -67,19 +74,31 @@ impl SessionsService {
         Ok(cards)
     }
 
+    pub async fn check_password(&self, request: &PasswordCheck) -> Result<(), CoreError> {
+        let cards = self.cards(&request.profile_ids).await?;
+        judge(&request.password, &cards).map(|_| ())
+    }
+
     /// Gives the profiles a password. A disposable one keeps nothing there would be to protect.
     pub async fn seal(&self, request: ProfileSeal) -> Result<(), CoreError> {
         let mut cards = self.cards(&request.profile_ids).await?;
         cards.retain(|card| card.seal.is_none() && card.kind == ProfileKind::Persistent);
         let password = judge(&request.password, &cards)?;
         let ids: Vec<ProfileId> = cards.iter().map(|card| card.id).collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
         let mut held = self.hold_to_seal(&ids)?;
         let lock = Arc::new(self.seals().prepare(password).await?);
         for id in ids {
             let lock = Arc::clone(&lock);
             self.work_on(&mut held, id, move |seals, hears| async move {
                 let given = seals.give(id, &lock, hears).await;
-                given.map_err(LaunchProblem::NotSealed)
+                given.map_err(|problem| match problem {
+                    // It has turned out to have a password, and its data are safe.
+                    SealProblem::Locked => LaunchProblem::Locked,
+                    other => LaunchProblem::NotSealed(other),
+                })
             });
         }
         Ok(())
@@ -100,7 +119,7 @@ impl SessionsService {
             let lock = Arc::clone(&lock);
             self.work_on(&mut held, id, move |seals, hears| async move {
                 let changed = seals.change(id, &lock, hears).await;
-                changed.map_err(LaunchProblem::NotSealed)
+                changed.map_err(LaunchProblem::PasswordNotChanged)
             });
         }
         Ok(())
@@ -128,17 +147,39 @@ impl SessionsService {
         &self,
         ids: &[ProfileId],
         password: Zeroizing<String>,
-    ) -> Result<Vec<ProfileId>, CoreError> {
+    ) -> Result<Opened, CoreError> {
         let opened = self.seals().unlock(ids, password).await?;
         self.inner.parts.engines.leave_withdrawn().await?;
         Ok(opened)
     }
 
-    /// Answers with the profiles that are open now.
-    pub async fn unlock(&self, request: ProfileUnlock) -> Result<Vec<ProfileCard>, CoreError> {
+    pub async fn unlock(&self, request: ProfileUnlock) -> Result<ProfileUnlockOutput, CoreError> {
         let password = words(&request.password);
-        let opened = self.open_with(&request.profile_ids, password).await?;
-        self.cards(&opened).await
+        let Opened { open, failed } = self.open_with(&request.profile_ids, password).await?;
+        // What a crash has left of them has waited for this. Whoever is about to open one of them
+        // has to find it in order.
+        self.seal_late(&open).await?;
+        self.wait_while(&request.profile_ids, is_sealing).await;
+        let still_locked = |(profile_id, problem)| StillLocked {
+            profile_id,
+            problem,
+        };
+        Ok(ProfileUnlockOutput {
+            profiles: self.cards(&open).await?,
+            failed: failed.into_iter().map(still_locked).collect(),
+        })
+    }
+
+    /// Seals those of the profiles that lie in the open though nobody works with them.
+    async fn seal_late(&self, ids: &[ProfileId]) -> Result<(), CoreError> {
+        for row in self.inner.parts.store.seals().list().await? {
+            let id = row.profile_id;
+            let is_waiting = ids.contains(&id) && self.seals().lies_open(&row);
+            if is_waiting && self.seals().is_known(id) {
+                self.seal_open(id);
+            }
+        }
+        Ok(())
     }
 
     /// `ids`: nobody means everybody. What still lies in the open is sealed first.
@@ -193,6 +234,15 @@ impl SessionsService {
             for id in left_open {
                 tracing::info!(profile = %id, "the last start has left the profile open");
                 this.seal_open(*id);
+            }
+            let waiting = this.seals().left_waiting().await;
+            for id in waiting {
+                let problem = LaunchProblem::NotSealed(SealProblem::Locked);
+                let entry = Entry::new(SessionState::Failed(problem), Wishes::default());
+                this.entries().entry(*id).or_insert(entry);
+            }
+            if !waiting.is_empty() {
+                this.tell();
             }
         });
     }
@@ -280,14 +330,19 @@ impl SessionsService {
     }
 
     /// The person closes the program: open data of a profile with a password would stay in the
-    /// open until its next start.
-    pub(super) async fn with_password(&self) -> Vec<ProfileId> {
+    /// open until its next start. Answers with the profiles that have one.
+    pub(super) async fn seal_before_the_end(&self) -> Vec<ProfileId> {
         let rows = self.inner.parts.store.seals().list().await;
         let rows = rows.unwrap_or_else(|error| {
             tracing::error!(%error, "cannot tell which profiles have a password");
             Vec::new()
         });
-        rows.into_iter().map(|row| row.profile_id).collect()
+        let ids: Vec<ProfileId> = rows.into_iter().map(|row| row.profile_id).collect();
+        // Those with a browser are sealed when it has closed.
+        if let Err(error) = self.seal_late(&ids).await {
+            tracing::error!(%error, "open data stay until the next start");
+        }
+        ids
     }
 }
 

@@ -103,22 +103,31 @@ pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
 }
 
 /// What could not be encrypted is tried again. A profile that has not got its password yet has
-/// to be given it once more: nobody remembers it.
+/// to be given it once more: nobody remembers it. After a crash it may be needed for a locked one.
 fn seal_again(profile_ids: Vec<ProfileId>, cx: &mut App) {
     let lists = entries::lists(cx);
-    let has_password = |id: &ProfileId| lists.profile(*id).is_some_and(|card| card.seal.is_some());
-    let (sealed, plain): (Vec<_>, Vec<_>) = profile_ids.into_iter().partition(has_password);
+    let card = |id: &ProfileId| lists.profile(*id);
+    let (locked, others): (Vec<_>, Vec<_>) = profile_ids
+        .into_iter()
+        .partition(|id| card(id).is_some_and(ProfileCard::is_locked));
+    let (sealed, plain): (Vec<_>, Vec<_>) = others
+        .into_iter()
+        .partition(|id| card(id).is_some_and(|card| card.seal.is_some()));
     if !sealed.is_empty() {
         let request = ProfileLock {
             profile_ids: sealed,
         };
         send(request, cx, |_, _, _| {});
     }
-    if !plain.is_empty() {
-        cx.defer(|cx| {
-            window::with_window(cx, |window, cx| {
-                password::run(password::Work::Give, plain, window, cx);
-            });
+    // One window at a time.
+    let (work, ids) = if locked.is_empty() {
+        (password::Work::Give, plain)
+    } else {
+        (password::Work::Unlock, locked)
+    };
+    if !ids.is_empty() {
+        cx.defer(move |cx| {
+            window::with_window(cx, |window, cx| password::run(work, ids, window, cx));
         });
     }
 }
@@ -193,64 +202,41 @@ pub fn trouble(
 }
 
 pub fn explain(problem: &LaunchProblem, cx: &App) -> SharedString {
-    let key = match problem {
-        LaunchProblem::NotInstalled => "not_installed",
-        LaunchProblem::Damaged => "damaged",
-        LaunchProblem::Blocked => "blocked",
-        LaunchProblem::InUse => "in_use",
+    let of_seal = |part: &str, problem: SealProblem| {
+        i18n::text(&format!("password.{part}.{}", key_of(problem)), cx)
+    };
+    match problem {
         LaunchProblem::Refused { reason } => {
-            return i18n::text_with("profiles.problem.refused", "reason", reason, cx);
+            i18n::text_with("profiles.problem.refused", "reason", reason, cx)
         }
         LaunchProblem::NoProgram { reason } => {
             let reason = engines::explain(*reason, cx);
-            let key = "profiles.problem.no_program";
-            return i18n::text_with(key, "problem", &reason, cx);
+            i18n::text_with("profiles.problem.no_program", "problem", &reason, cx)
         }
-        LaunchProblem::NoWindow => "no_window",
-        LaunchProblem::Silent => "silent",
-        LaunchProblem::Disk => "disk",
-        LaunchProblem::NoNetwork => "no_network",
-        LaunchProblem::PasswordLost => "password_lost",
-        LaunchProblem::Proxy { reason, .. } => return words::net_problem(*reason, cx),
-        LaunchProblem::ExitUnknown => "exit_unknown",
-        LaunchProblem::ExitChanging => "exit_changing",
-        LaunchProblem::NoGeoBase => "no_geo_base",
+        LaunchProblem::Proxy { reason, .. } => words::net_problem(*reason, cx),
         LaunchProblem::PlaceUnknown { ip } => {
-            let ip = ip.to_string();
-            return i18n::text_with("profiles.problem.place_unknown", "ip", &ip, cx);
+            i18n::text_with("profiles.problem.place_unknown", "ip", &ip.to_string(), cx)
         }
-        LaunchProblem::DirectAsks => "direct_asks",
-        LaunchProblem::DirectForbidden => "direct_forbidden",
         LaunchProblem::Geo(question) => {
-            let place = question.place.as_ref();
-            let Some(place) = place else {
+            let Some(place) = &question.place else {
                 return i18n::text("profiles.problem.geo_direct", cx);
             };
             let country = words::country(&place.country, cx);
-            return i18n::text_with("profiles.problem.geo", "country", &country, cx);
+            i18n::text_with("profiles.problem.geo", "country", &country, cx)
         }
         LaunchProblem::ForeignExtensions { names } => {
             let names = names.join(", ");
-            return i18n::text_with("profiles.problem.foreign_extensions", "names", &names, cx);
+            i18n::text_with("profiles.problem.foreign_extensions", "names", &names, cx)
         }
-        LaunchProblem::Computer { .. } => "computer",
-        LaunchProblem::PortTaken => "port_taken",
-        LaunchProblem::NetworkLost => "network_lost",
         LaunchProblem::Crashed { code } => {
             let code = format!("{code:#x}");
-            return i18n::text_with("profiles.problem.crashed", "code", &code, cx);
+            i18n::text_with("profiles.problem.crashed", "code", &code, cx)
         }
-        LaunchProblem::NoRoute => "no_route",
-        LaunchProblem::Locked => "locked",
-        LaunchProblem::NotOpened(problem) => {
-            return i18n::text(&format!("password.not_opened.{}", key_of(*problem)), cx);
-        }
-        LaunchProblem::NotSealed(problem) => {
-            return i18n::text(&format!("password.not_sealed.{}", key_of(*problem)), cx);
-        }
-        LaunchProblem::Internal => "internal",
-    };
-    i18n::text(&format!("profiles.problem.{key}"), cx)
+        LaunchProblem::NotOpened(problem) => of_seal("not_opened", *problem),
+        LaunchProblem::NotSealed(problem) => of_seal("not_sealed", *problem),
+        LaunchProblem::PasswordNotChanged(problem) => of_seal("not_changed", *problem),
+        simple => i18n::text(&format!("profiles.problem.{}", simple.name()), cx),
+    }
 }
 
 fn key_of(problem: SealProblem) -> &'static str {
@@ -334,6 +320,7 @@ mod tests {
         ] {
             problems.push(LaunchProblem::NotOpened(problem));
             problems.push(LaunchProblem::NotSealed(problem));
+            problems.push(LaunchProblem::PasswordNotChanged(problem));
         }
         let on_the_way = [
             NetProblem::ServerNotFound,

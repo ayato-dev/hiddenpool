@@ -55,6 +55,7 @@ pub(crate) use cookies::{CookieWork, CookiesDone};
 pub(crate) use guard::Seen;
 use held::Place;
 use ready::{Prepared, Ready};
+use sealed::is_sealing;
 pub(crate) use sealed::judge;
 
 /// A browser that has not closed after this long is probably asking the person something.
@@ -446,7 +447,7 @@ impl SessionsService {
         self.inner.is_ending.store(true, Ordering::Relaxed);
         let settings = self.inner.parts.settings.view().await;
         let are_kept = settings.file.app.keep_browsers_on_exit;
-        let with_password = self.with_password().await;
+        let with_password = self.seal_before_the_end().await;
         let mut ids = with_password.clone();
         // These end with their channel, and an archive or a file with the program that writes it.
         let is_ours = |entry: &Entry| {
@@ -463,7 +464,6 @@ impl SessionsService {
                 ids.push(*id);
             }
         }
-        let is_sealing = |state: &SessionState| matches!(state, SessionState::Sealing { .. });
         let is_open = |state: &SessionState| state.is_active() && !is_sealing(state);
         let mut force = false;
         loop {
@@ -854,7 +854,7 @@ impl SessionsService {
                 self.seals().leave(id)
             }
             (Err(problem), _) => {
-                tracing::warn!(profile = %id, ?problem, "a profile is not open");
+                tracing::warn!(profile = %id, problem = problem.name(), "a profile is not open");
                 // What lies in the open is sealed with its key.
                 let is_sealed = !matches!(problem, LaunchProblem::NotSealed(_));
                 *entry = Entry::new(SessionState::Failed(problem), entry.wishes.clone());

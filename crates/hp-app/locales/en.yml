@@ -1607,12 +1607,22 @@ password:
     locked: "The profile’s data is not encrypted. Enter the password to encrypt it."
     no_room: "Not enough disk space for encryption. The profile’s data is not encrypted."
     damaged: "The new file was written with an error. The profile’s data is not encrypted."
-    missing: "The profile’s data file is missing from its folder. The password was not changed."
+    missing: "A file of the profile disappeared during encryption. The profile’s data is not encrypted."
     newer: "The profile was encrypted by a newer version of HiddenPool. Update the program."
     busy: "A profile file is in use by another program. The profile’s data is not encrypted."
     name: "The profile’s data contains a file with an invalid name. The profile’s data is not encrypted."
     disk: "The profile could not be encrypted because of a disk error. Its data is not encrypted."
     stopped: "Encryption was stopped. The profile’s data is not encrypted."
+  not_changed:
+    locked: "The profile is locked. The old password remains valid."
+    no_room: "Not enough disk space to change the password. The old password remains valid."
+    damaged: "The profile’s data file is damaged. The old password remains valid."
+    missing: "The profile’s data file is missing from its folder. The old password remains valid."
+    newer: "The profile was encrypted by a newer version of HiddenPool. The old password remains valid."
+    busy: "A profile file is in use by another program. The old password remains valid."
+    name: "The profile’s data contains a file with an invalid name. The old password remains valid."
+    disk: "The password could not be changed because of a disk error. The old password remains valid."
+    stopped: "Changing the password was stopped. The old password remains valid."
 
 transfer:
   parts:

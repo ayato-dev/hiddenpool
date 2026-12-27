@@ -300,7 +300,7 @@ impl Parts {
             // enough, unless there is a VPN.
             Err(problem) if is_direct => {
                 tracing::warn!(
-                    ?problem,
+                    problem = problem.name(),
                     "the place of this computer is taken from its own clock"
                 );
                 let here = self.profiles.here().await.map_err(internal(card.id))?;

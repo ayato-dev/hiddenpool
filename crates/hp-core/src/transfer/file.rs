@@ -15,6 +15,7 @@ use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::folder::{self, FolderProblem, Packer, Part};
 use hp_domain::ProfileId;
 use hp_domain::profile::EngineId;
+use hp_platform::held::tells_of_holder;
 use hp_store::Luggage;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -71,6 +72,7 @@ impl From<io::Error> for TransferProblem {
         match error.kind() {
             io::ErrorKind::StorageFull => Self::NoRoom,
             io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => Self::Busy,
+            _ if tells_of_holder(&error) => Self::Busy,
             _ => {
                 tracing::error!(%error, "profiles neither leave nor come");
                 Self::Disk

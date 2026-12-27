@@ -318,11 +318,11 @@ impl AgentsService {
                 return Err(refused(FORBIDDEN));
             }
         };
-        call.site = core.site_of(&command, &caller);
+        call.site = core.site_of(&command, &caller).await;
         if !is_free {
             self.ask(&command, call).await?;
             // The word was for the page the person has seen.
-            if core.site_of(&command, &caller) != call.site {
+            if core.site_of(&command, &caller).await != call.site {
                 call.error = Some(ErrorCode::PageProblem);
                 return Err(refused(MOVED));
             }

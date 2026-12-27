@@ -136,6 +136,16 @@ fn code(told: &Result<String, String>) -> &str {
     refused.split(':').next().unwrap()
 }
 
+/// The person answers the first question there is, and tells what it was.
+async fn answers(core: &TestCore, is_allowed: bool, remember: &str) -> Value {
+    let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
+    let list = until(core, "agent_list", json!({}), asks).await;
+    let asked = &list["asks"][0];
+    let word = json!({ "ask_id": asked["id"], "is_allowed": is_allowed, "remember": remember });
+    ask(core, "agent_answer", word).await;
+    asked.clone()
+}
+
 /// The readiness of the stage: an agent creates a profile, opens it and works with a page.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_creates_a_profile_opens_it_and_works_with_a_page() {
@@ -203,15 +213,7 @@ async fn the_dangerous_waits_for_the_word_of_the_person() {
         ids.push(made["profiles"][0]["id"].clone());
     }
     let trash = |id: &Value| json!({ "profile_ids": [id] });
-    let answers = async |is_allowed: bool, remember: &str| {
-        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
-        let list = until(&core, "agent_list", json!({}), asks).await;
-        let ask_of = &list["asks"][0];
-        let word =
-            json!({ "ask_id": ask_of["id"], "is_allowed": is_allowed, "remember": remember });
-        ask(&core, "agent_answer", word).await;
-        ask_of.clone()
-    };
+    let answers = |is_allowed, remember| answers(&core, is_allowed, remember);
     let (told, ask_of) = tokio::join!(
         claude.call("profile_trash", trash(&ids[0])),
         answers(false, "everywhere")
@@ -287,6 +289,31 @@ async fn the_browser_of_the_person_is_closed_only_with_their_word() {
     assert_eq!(code(&told), "CONSENT_REFUSED");
     let sessions = ask(&core, "session_list", json!({})).await;
     assert_eq!(sessions[0]["state"], "running");
+}
+
+/// The site in the question is that of the tab the agent is about to touch.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_is_asked_about_the_tab_in_front() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let new = json!({ "name": "Mine", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
+    let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30,
+        "launch_mode": "managed" });
+    ask(&core, "profile_launch", launch).await;
+    let first = json!({ "profile_id": id, "url": "https://one.example/a" });
+    ask(&core, "page_navigate", first).await;
+    let second = json!({ "profile_id": id, "url": "https://ada:hunter2@two.example/b" });
+    ask(&core, "tab_open", second).await;
+    let gives = json!({ "profile_id": id, "is_taken": false });
+    ask(&core, "profile_take", gives).await;
+    let script = json!({ "profile_id": id, "script": "return 1" });
+    let (told, asked) = tokio::join!(
+        claude.call("page_evaluate", script),
+        answers(&core, true, "no")
+    );
+    told.unwrap();
+    assert_eq!(asked["site"], "https://two.example");
 }
 
 #[tokio::test(flavor = "multi_thread")]

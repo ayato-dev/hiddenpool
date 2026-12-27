@@ -205,7 +205,7 @@ impl Core {
     }
 
     /// The site of the page a command is for.
-    pub(crate) fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
+    pub(crate) async fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
         let name = command.name().as_str();
         if !["page_", "dialog_"]
             .iter()
@@ -217,7 +217,7 @@ impl Core {
         let id = params["profile_id"].as_str()?.parse().ok()?;
         let tab = params["tab_id"].as_str().and_then(|tab| tab.parse().ok());
         let task = self.inner.sessions.pages(id, caller).ok()?;
-        task.pages.site(&task.worker, tab)
+        task.pages.site(&task.worker, tab).await
     }
 
     pub(crate) fn is_with_person(&self, ids: &[hp_domain::ProfileId]) -> bool {

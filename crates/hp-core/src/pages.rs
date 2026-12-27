@@ -324,14 +324,11 @@ impl Pages {
         Ok(tab)
     }
 
-    /// Which site the worker is about to touch, as far as that is known without asking.
-    pub fn site(&self, worker: &Worker, wanted: Option<TabId>) -> Option<String> {
-        let wanted = wanted.or_else(|| lock(&self.current).get(&worker.agent).copied());
-        let tab = match wanted {
-            Some(wanted) => self.driver.tab(wanted),
-            None => self.driver.tabs().into_iter().next(),
-        };
-        tab.map(|tab| site(&tab.address()))
+    /// Which site the worker is about to touch. From now on it uses this tab, so that a yes to
+    /// the site is not for another.
+    pub async fn site(&self, worker: &Worker, wanted: Option<TabId>) -> Option<String> {
+        let tab = self.tab(worker, wanted).await.ok()?;
+        Some(site(&tab.address()))
     }
 
     fn use_tab(&self, worker: &Worker, tab: TabId) {

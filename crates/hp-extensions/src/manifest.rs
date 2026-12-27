@@ -231,27 +231,28 @@ impl<'a> Manifest<'a> {
         })
     }
 
-    /// The smallest picture that is large enough, or the largest one.
-    pub fn icon(&self) -> Option<&'a Entry> {
+    /// The pictures of the extension, the best first: the smallest that is large enough, the larger
+    /// ones, and the others from the largest on.
+    pub fn icons(&self) -> Vec<&'a Entry> {
         let action = |name: &str| self.json.get(name)?.get("default_icon");
         let lists = [
             self.json.get("icons"),
             action("action"),
             action("browser_action"),
         ];
-        lists.into_iter().flatten().find_map(|icons| match icons {
-            Value::String(path) => self.file(path),
+        let paths = lists.into_iter().flatten().flat_map(|icons| match icons {
+            Value::String(path) => vec![path.as_str()],
             Value::Object(icons) => {
                 let mut icons: Vec<(u64, &str)> = icons
                     .iter()
                     .filter_map(|(size, path)| Some((size.parse().ok()?, path.as_str()?)))
                     .collect();
-                icons.sort_unstable();
-                let enough = icons.iter().find(|(size, _)| *size >= ENOUGH);
-                self.file(enough.or(icons.last())?.1)
+                icons.sort_unstable_by_key(|(size, _)| (*size < ENOUGH, size.abs_diff(ENOUGH)));
+                icons.into_iter().map(|(_, path)| path).collect()
             }
-            _ => None,
-        })
+            _ => Vec::new(),
+        });
+        paths.filter_map(|path| self.file(path)).collect()
     }
 }
 
@@ -352,7 +353,8 @@ mod tests {
         assert_eq!(told.rights.permissions, ["storage", "tabs"]);
         assert_eq!(told.rights.sites, [ALL_SITES]);
         assert_eq!(told.oldest_browser.as_deref(), Some("120"));
-        assert_eq!(manifest.icon().unwrap().content, b"64");
+        let icons: Vec<_> = manifest.icons().iter().map(|icon| &icon.content).collect();
+        assert_eq!(icons, [b"64".as_slice(), b"128", b"16"]);
         let with_key = manifest.with_key(b"key");
         let with_key: Value = serde_json::from_slice(&with_key).unwrap();
         assert_eq!(with_key["key"], "a2V5");

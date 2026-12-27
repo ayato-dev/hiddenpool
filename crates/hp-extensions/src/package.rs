@@ -1,7 +1,8 @@
 //! From what somebody gives to what a browser takes (05 §5, §7): the files of one version in a
 //! folder of the library.
 
-use std::io::{Cursor, Write as _};
+use std::fs::File;
+use std::io::{Cursor, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use hp_domain::extension::{Description, Family, PackageProblem};
@@ -66,7 +67,10 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
     let manifest = Manifest::read(&entries)?;
     let known = asked.family.or(crx.as_ref().map(|_| Family::Chromium));
     let family = manifest.family(known)?;
-    let icon = manifest.icon();
+    let icons = manifest.icons().into_iter();
+    let icon = icons
+        .filter(|icon| icon.content.len() <= LARGEST_ICON)
+        .find_map(|icon| Some((kind_of(&icon.content)?, &icon.content)));
     let disk = |error: std::io::Error| {
         tracing::error!(%error, "an extension cannot be written");
         PackageProblem::Disk
@@ -116,13 +120,11 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
     {
         return Err(PackageProblem::AnotherOne);
     }
-    let icon = icon.and_then(|icon| {
-        let kind = icon.path.rsplit_once('.')?.1.to_ascii_lowercase();
-        let is_known = ["png", "svg", "jpg", "jpeg", "webp"].contains(&kind.as_str());
+    let icon = icon.and_then(|(kind, content)| {
         let name = format!("icon.{kind}");
-        let is_good = is_known && icon.content.len() <= LARGEST_ICON;
         // Without its picture an extension works all the same.
-        (is_good && std::fs::write(into.join(&name), &icon.content).is_ok()).then_some(name)
+        let written = std::fs::write(into.join(&name), content);
+        written.is_ok().then_some(name)
     });
     let size = entries.iter().map(|entry| entry.content.len() as u64).sum();
     Ok(Prepared {
@@ -131,6 +133,28 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
         icon,
         is_from_store: crx.is_some_and(|crx| crx.is_from_store),
     })
+}
+
+/// Of a picture made of dots, by its first bytes. A drawing is none of them: whoever draws it opens
+/// every file and every address it names.
+fn kind_of(picture: &[u8]) -> Option<&'static str> {
+    if picture.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if picture.starts_with(b"\xff\xd8\xff") {
+        Some("jpg")
+    } else if picture.starts_with(b"RIFF") && picture.get(8..12) == Some(b"WEBP") {
+        Some("webp")
+    } else {
+        None
+    }
+}
+
+/// Whether the file is such a picture. Earlier versions have kept drawings too.
+#[must_use]
+pub fn is_picture(file: &Path) -> bool {
+    let mut start = [0; 12];
+    let read = File::open(file).and_then(|mut file| file.read_exact(&mut start));
+    read.is_ok() && kind_of(&start).is_some()
 }
 
 fn replace_manifest(entries: &mut [Entry], manifest: Vec<u8>) {
@@ -178,6 +202,9 @@ mod tests {
     const PLAIN: &str = r#"{ "manifest_version": 3, "name": "A", "version": "1",
         "icons": { "48": "a.png" } }"#;
 
+    /// Its first bytes.
+    const PICTURE: &str = "RIFF\0\0\0\0WEBP";
+
     fn made(files: &Files, asked: &Asked) -> (tempfile::TempDir, Result<Prepared, PackageProblem>) {
         let folder = tempfile::tempdir().unwrap();
         let prepared = prepare(files, asked, folder.path());
@@ -194,7 +221,7 @@ mod tests {
         let author = sample::Author::new();
         let crx = author.crx(&sample::zip(&[
             ("manifest.json", PLAIN),
-            ("a.png", "picture"),
+            ("a.png", PICTURE),
         ]));
         let asked = Asked {
             family: Some(Family::Chromium),
@@ -204,8 +231,8 @@ mod tests {
         let (folder, prepared) = made(&Files::Package(crx.clone()), &asked);
         let prepared = prepared.unwrap();
         assert_eq!(prepared.description.browser_id, author.id().to_string());
-        assert_eq!(prepared.icon.as_deref(), Some("icon.png"));
-        assert!(folder.path().join("icon.png").exists() && !prepared.is_from_store);
+        assert_eq!(prepared.icon.as_deref(), Some("icon.webp"));
+        assert!(folder.path().join("icon.webp").exists() && !prepared.is_from_store);
         assert!(manifest_of(folder.path())["key"].is_string());
 
         let another = Asked {
@@ -225,6 +252,35 @@ mod tests {
         let files = Files::Folder(folder.path().join(UNPACKED));
         let (_folder, again) = made(&files, &Asked::default());
         assert_eq!(again.unwrap().description.browser_id, id);
+    }
+
+    /// Whoever draws a drawing opens every file and every address it names.
+    #[test]
+    fn only_a_picture_made_of_dots_is_kept() {
+        let manifest = r#"{ "manifest_version": 3, "name": "A", "version": "1",
+            "icons": { "48": "a.svg", "64": "b.png", "96": "c.webp" } }"#;
+        let drawing = r#"<svg><image href="//198.51.100.7/a.png"/></svg>"#;
+        let made_of = |last: &str| {
+            made(
+                &Files::Package(sample::zip(&[
+                    ("manifest.json", manifest),
+                    ("a.svg", drawing),
+                    ("b.png", drawing),
+                    ("c.webp", last),
+                ])),
+                &Asked::default(),
+            )
+        };
+        let (folder, prepared) = made_of(PICTURE);
+        let icon = prepared.unwrap().icon.unwrap();
+        assert_eq!(icon, "icon.webp");
+        assert!(is_picture(&folder.path().join(icon)));
+        let (_folder, prepared) = made_of(drawing);
+        assert_eq!(prepared.unwrap().icon, None);
+        // An earlier version has kept it.
+        let old = folder.path().join("icon.png");
+        std::fs::write(&old, drawing).unwrap();
+        assert!(!is_picture(&old) && !is_picture(&folder.path().join("gone")));
     }
 
     #[test]

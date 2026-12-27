@@ -22,7 +22,7 @@ use hp_domain::subscription::FetchProblem;
 use hp_domain::{Clock, ExtensionId, ExtensionSetId};
 use hp_engines::{Packages, WayOut, load};
 use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_mozilla};
-use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, prepare};
+use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, is_picture, prepare};
 use hp_store::{Store, Stored, Version};
 use tokio::sync::{Mutex, broadcast};
 use tokio::time::{MissedTickBehavior, interval_at};
@@ -163,8 +163,9 @@ impl ExtensionsService {
     fn shown(&self, stored: Stored) -> ExtensionCard {
         let folder = self.folder(stored.folder);
         let mut card = stored.card;
-        let icon = card.icon.take();
-        card.icon = icon.map(|icon| folder.join(icon).display().to_string());
+        let icon = card.icon.take().map(|icon| folder.join(icon));
+        let icon = icon.filter(|icon| is_picture(icon));
+        card.icon = icon.map(|icon| icon.display().to_string());
         card
     }
 

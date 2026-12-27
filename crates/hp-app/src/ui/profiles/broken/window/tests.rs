@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::component::{Root, WindowExt};
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use hp_core::ShutdownSignal;
-use hp_domain::command::routes::{RouteCreate, RouteUpdate};
+use hp_domain::command::routes::RouteUpdate;
 use hp_domain::command::sessions::ProfileReroute;
 use hp_domain::command::{BusFuture, Command, CommandBus, Envelope, OperationOutcome, Reply};
 use hp_domain::event::CoreEvent;
@@ -73,13 +73,6 @@ impl Page {
         let mut cards = self.create("Shop", count);
         cards.sort_by_key(|card| card.name.to_string());
         cards.iter().map(|card| card.id).collect()
-    }
-
-    fn proxy(&mut self, port: u16) -> RouteId {
-        let way =
-            json!({ "kind": "proxy", "protocol": "socks5", "host": "198.51.100.1", "port": port });
-        let request = serde_json::from_value::<RouteCreate>(way).unwrap();
-        self.ask(request).id
     }
 
     fn answer(&mut self, answer: Answer) {

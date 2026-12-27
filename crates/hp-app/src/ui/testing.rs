@@ -15,8 +15,8 @@ use gpui_kit::{
     Pixels, Point, TestAppContext, VisualTestContext, Window, px,
 };
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, ShutdownSignal};
-use hp_domain::SystemClock;
 use hp_domain::command::profiles::ProfileCreate;
+use hp_domain::command::routes::RouteCreate;
 use hp_domain::command::{
     BusFuture, Caller, Command, CommandBus, Envelope, OperationOutcome, Reply, Request,
 };
@@ -26,6 +26,7 @@ use hp_domain::identity::Computer;
 use hp_domain::profile::ProfileCard;
 use hp_domain::route::RouteCard;
 use hp_domain::settings::{FileSettings, Language, Settings, Theme};
+use hp_domain::{RouteId, SystemClock};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::test_support::MemoryKeychain;
 use hp_store::Store;
@@ -252,6 +253,14 @@ impl Page {
         let request = json!({ "name": name, "count": count, "engine": "aliasmode" });
         let request: ProfileCreate = serde_json::from_value(request).unwrap();
         self.ask(request).profiles
+    }
+
+    /// Nobody answers there.
+    pub fn proxy(&mut self, port: u16) -> RouteId {
+        let way =
+            json!({ "kind": "proxy", "protocol": "socks5", "host": "198.51.100.1", "port": port });
+        let request = serde_json::from_value::<RouteCreate>(way).unwrap();
+        self.ask(request).id
     }
 
     pub fn lists(&mut self) -> Lists {

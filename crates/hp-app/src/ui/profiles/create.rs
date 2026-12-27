@@ -14,7 +14,7 @@ use gpui_kit::{
 use hp_domain::command::fingerprints::{DeviceModels, ModelsOfDevice};
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate, ProfilesOutput};
 use hp_domain::command::seals::ProfileCreateSealed;
-use hp_domain::error::CommandError;
+use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::extension::Chosen;
 use hp_domain::identity::{DeviceKind, DeviceParts, Model, Preset};
 use hp_domain::profile::{
@@ -53,6 +53,7 @@ const BUILD: &str = "profiles.fingerprint.build";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Name,
+    Proxy,
     Count,
     Tags,
     Password,
@@ -316,12 +317,9 @@ impl Create {
                 ..LaunchOptions::default()
             },
             extensions: self.extensions.clone(),
-            route_ids: {
-                // A proxy may have been deleted since it was chosen.
-                let known = Ui::global(cx).proxies.read(cx);
-                let kept = self.proxies.iter().filter(|id| known.card(**id).is_some());
-                kept.copied().collect()
-            },
+            // One may have been deleted since it was chosen. Then the core refuses: the profile
+            // must not go online without it.
+            route_ids: self.proxies.clone(),
         })
     }
 
@@ -378,7 +376,7 @@ impl Create {
 
     /// Says what is wrong, and brings the field it is about into sight.
     fn blame(&mut self, problem: Problem, cx: &mut Context<Self>) {
-        if problem.0 == Field::Name {
+        if matches!(problem.0, Field::Name | Field::Proxy) {
             self.scroll.scroll_to_item(0);
         } else {
             self.more = true;
@@ -392,10 +390,10 @@ impl Create {
     pub fn refuse(&mut self, error: &CommandError, cx: &mut Context<Self>) {
         let reason = error.message.args.get("reason");
         let is_password = reason.is_some_and(|reason| reason.starts_with("password_"));
-        let field = if is_password {
-            Field::Password
-        } else {
-            Field::Name
+        let field = match error.code {
+            _ if is_password => Field::Password,
+            ErrorCode::RouteNotFound => Field::Proxy,
+            _ => Field::Name,
         };
         self.blame((field, window::explain(error, cx)), cx);
     }
@@ -470,6 +468,7 @@ impl Create {
     fn take_proxies(&mut self, ids: Vec<RouteId>, window: &mut Window, cx: &mut Context<Self>) {
         // A number of the person's own stays with one proxy, and that of the proxies goes with them.
         let was_suggested = self.count.read(cx).value() == count_for(&self.proxies);
+        self.problem = None;
         self.proxies = ids;
         self.proxies.retain(|id| *id != RouteId::DIRECT);
         if was_suggested || self.proxies.len() > 1 {
@@ -858,10 +857,10 @@ impl Render for Create {
                     .problem(self.problem_of(Field::Name))
                     .end(self.portrait(cx)),
             ),
-            Some(FormRow::new(
-                i18n::text("proxies.one", cx),
-                self.proxy_field(cx),
-            )),
+            Some(
+                FormRow::new(i18n::text("proxies.one", cx), self.proxy_field(cx))
+                    .problem(self.problem_of(Field::Proxy)),
+            ),
         ];
         let rest = self.more.then(|| {
             let rest = div().child(self.rest(cx));
@@ -901,6 +900,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
     use gpui_kit::{TestAppContext, size};
+    use hp_domain::command::routes::RouteDelete;
 
     use super::*;
     use crate::ui::testing::Page;
@@ -1070,6 +1070,30 @@ mod tests {
             count.update(cx, |count, cx| count.set_value("7", window, cx));
         });
         assert_eq!([1, 0].map(|count| take(&mut page, count)), ["7", "7"]);
+    }
+
+    /// Without it the profile would go online from this computer.
+    #[gpui_kit::test]
+    fn a_profile_is_not_created_without_the_proxy_it_was_to_have(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let route = page.proxy(1080);
+        let create = page.new_profile();
+        page.window.update(|window, cx| {
+            create.update(cx, |create, cx| {
+                create.take_proxies(vec![route], window, cx);
+            });
+        });
+        page.press("escape");
+        page.ask(RouteDelete {
+            route_ids: vec![route],
+            reassign_to: None,
+        });
+        page.press("secondary-n");
+        page.press("enter");
+        assert_eq!(page.names(), [""; 0]);
+        page.window.update(|_, cx| {
+            assert!(create.read(cx).problem_of(Field::Proxy).is_some());
+        });
     }
 
     #[gpui_kit::test]

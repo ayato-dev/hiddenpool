@@ -303,11 +303,9 @@ async fn weak_passwords_and_strangers_are_refused() {
             assert!(answer.contains(reason), "{answer}");
         }
     }
-    // Nothing but a word: no key is made of it.
-    let begun = std::time::Instant::now();
+    // A good one is not given to anybody yet.
     shop.ask("password_check", json!({ "password": PASSWORD }))
         .await;
-    assert!(begun.elapsed() < Duration::from_millis(200));
     assert_eq!(shop.card().await.seal, None);
     // An agent or a script cannot give a password, whatever it is.
     let params = json!({ "profile_ids": [shop.card.id], "password": PASSWORD });

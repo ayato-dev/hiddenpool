@@ -102,9 +102,8 @@ pub struct Lists {
     pub presets: Arc<Vec<Preset>>,
     /// Profiles that are not simply closed.
     pub sessions: Arc<HashMap<ProfileId, SessionState>>,
-    /// Without the bytes: those are in the `traffic`.
+    /// Without the bytes, which are nothing for a list: [`ProfilesStore::traffic`].
     pub networks: Arc<HashMap<ProfileId, NetworkState>>,
-    pub traffic: Arc<HashMap<ProfileId, Traffic>>,
     /// Who works with the pages of the profiles agents can reach.
     pub holds: Arc<HashMap<ProfileId, Hold>>,
     /// Open profiles nothing goes out of: their proxy has broken off.
@@ -159,11 +158,6 @@ impl Lists {
     /// How the network of an open profile is doing.
     pub fn network(&self, id: ProfileId) -> Option<&NetworkState> {
         self.networks.get(&id)
-    }
-
-    /// What has gone through it since the profile was opened.
-    pub fn traffic(&self, id: ProfileId) -> Option<Traffic> {
-        self.traffic.get(&id).copied()
     }
 
     /// Browsers that run or are about to.
@@ -224,6 +218,7 @@ impl Lists {
 pub struct ProfilesStore {
     core: CoreLink,
     lists: Lists,
+    traffic: HashMap<ProfileId, Traffic>,
     reads: Reads,
     /// What the profiles are doing is read by itself.
     session_reads: Reads,
@@ -251,6 +246,7 @@ impl ProfilesStore {
         let mut store = Self {
             core,
             lists: Lists::default(),
+            traffic: HashMap::new(),
             reads: Reads::of("profiles"),
             session_reads: Reads::of("sessions"),
             last_change: None,
@@ -261,6 +257,11 @@ impl ProfilesStore {
 
     pub fn lists(&self) -> &Lists {
         &self.lists
+    }
+
+    /// What has gone through the network of an open profile since it was opened.
+    pub fn traffic(&self, id: ProfileId) -> Option<Traffic> {
+        self.traffic.get(&id).copied()
     }
 
     pub fn reading(&self) -> &Reading {
@@ -415,8 +416,8 @@ impl ProfilesStore {
     pub(super) fn take_sessions(&mut self, sessions: Vec<Session>, cx: &mut Context<Self>) {
         let (doing, traffic) = by_profile(sessions);
         self.take(doing, cx);
-        if self.lists.traffic != traffic {
-            self.lists.traffic = traffic;
+        if self.traffic != traffic {
+            self.traffic = traffic;
             cx.emit(Flowed);
         }
     }
@@ -558,7 +559,7 @@ impl ProfilesStore {
             .sessions
             .iter()
             .filter(|(_, state)| **state == SessionState::Running { since: 0 });
-        self.lists.traffic = Arc::new(open.map(|(id, _)| (*id, traffic)).collect());
+        self.traffic = open.map(|(id, _)| (*id, traffic)).collect();
         cx.emit(Changed);
         cx.notify();
     }
@@ -662,7 +663,7 @@ impl Doing {
     }
 }
 
-fn by_profile(all: Vec<Session>) -> (Doing, ByProfile<Traffic>) {
+fn by_profile(all: Vec<Session>) -> (Doing, HashMap<ProfileId, Traffic>) {
     let (mut sessions, mut networks) = (HashMap::new(), HashMap::new());
     let mut traffic = HashMap::new();
     let mut holds = HashMap::new();
@@ -670,18 +671,13 @@ fn by_profile(all: Vec<Session>) -> (Doing, ByProfile<Traffic>) {
     for session in all {
         let id = session.profile_id;
         if matches!(session.state, SessionState::Running { .. }) {
-            if let Some(network) = session.network {
-                let NetworkState { up, down, .. } = network;
-                traffic.insert(id, Traffic { up, down });
-                let (up, down) = (0, 0);
-                networks.insert(
-                    id,
-                    NetworkState {
-                        up,
-                        down,
-                        ..network
-                    },
-                );
+            if let Some(mut network) = session.network {
+                let bytes = Traffic {
+                    up: std::mem::take(&mut network.up),
+                    down: std::mem::take(&mut network.down),
+                };
+                traffic.insert(id, bytes);
+                networks.insert(id, network);
             }
             holds.extend(session.hold.map(|hold| (id, hold)));
             cuts.extend(session.cut.map(|cut| (id, cut)));
@@ -696,7 +692,7 @@ fn by_profile(all: Vec<Session>) -> (Doing, ByProfile<Traffic>) {
         cuts: Arc::new(cuts),
         ways: Arc::new(ways),
     };
-    (doing, Arc::new(traffic))
+    (doing, traffic)
 }
 
 async fn read(core: CoreLink) -> Result<Lists, CommandError> {

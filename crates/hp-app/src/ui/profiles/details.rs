@@ -124,7 +124,7 @@ impl Details {
             // What it is doing, and who works with it.
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe(&store, |this, store, _: &Flowed, cx| {
-                let traffic = store.read(cx).lists().traffic(this.id);
+                let traffic = store.read(cx).traffic(this.id);
                 if std::mem::replace(&mut this.traffic, traffic) != traffic {
                     cx.notify();
                 }
@@ -151,7 +151,7 @@ impl Details {
         let mut details = Self {
             id,
             page: Page::Main,
-            traffic: store.read(cx).lists().traffic(id),
+            traffic: store.read(cx).traffic(id),
             store,
             written,
             name,

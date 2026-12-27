@@ -576,8 +576,10 @@ fn what_goes_on_in_a_profile_changes_no_list(cx: &mut TestAppContext) {
         page.hear(vec![with_traffic(down)]);
         assert_eq!(heard.get(), (1, 1));
     }
-    let traffic = page.lists().traffic(id).map(|traffic| traffic.down);
-    assert_eq!(traffic, Some(2000));
+    page.window.update(|_, cx| {
+        let traffic = Ui::global(cx).profiles.read(cx).traffic(id);
+        assert_eq!(traffic.unwrap().down, 2000);
+    });
 
     page.hear(Vec::new());
     heard.set((0, 0));

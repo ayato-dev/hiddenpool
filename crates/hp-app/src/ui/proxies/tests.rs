@@ -465,10 +465,7 @@ fn a_refusal_after_the_window_is_told_once(cx: &mut TestAppContext) {
     page.window.simulate_click(socks4, Modifiers::default());
     page.press("escape");
     assert!(page.window.debug_bounds("proxy-kind").is_none());
-    let toasts = page
-        .window
-        .update(|window, cx| window.notifications(cx).len());
-    assert_eq!(toasts, 1);
+    assert_eq!(page.toasts(), 1);
 }
 
 #[gpui_kit::test]

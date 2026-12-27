@@ -731,10 +731,7 @@ fn a_refused_name_of_a_closed_dialog_is_told_once(cx: &mut TestAppContext) {
     page.write("Ads");
     page.key("enter");
     page.press("escape");
-    let toasts = page
-        .window
-        .update(|window, cx| window.notifications(cx).len());
-    assert_eq!((page.has_dialog(), toasts), (false, 1));
+    assert_eq!((page.has_dialog(), page.toasts()), (false, 1));
 }
 
 /// The answer comes when the dialog it belongs to is on its way out and another one is open.
@@ -770,21 +767,17 @@ fn a_refusal_is_told_even_when_its_window_is_closed(cx: &mut TestAppContext) {
         page.settle();
         page.write("Old one");
     };
-    let toasts = |page: &mut Page| {
-        page.window
-            .update(|window, cx| window.notifications(cx).len())
-    };
     save(&mut page);
     page.press("enter");
     assert!(page.has_dialog(), "it is told in the window");
-    assert_eq!(toasts(&mut page), 0);
+    assert_eq!(page.toasts(), 0);
     page.press("escape");
 
     save(&mut page);
     page.key("enter");
     page.key("escape");
     page.settle();
-    assert_eq!((page.has_dialog(), toasts(&mut page)), (false, 1));
+    assert_eq!((page.has_dialog(), page.toasts()), (false, 1));
 }
 
 #[gpui_kit::test]

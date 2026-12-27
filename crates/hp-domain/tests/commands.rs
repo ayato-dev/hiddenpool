@@ -41,7 +41,9 @@ fn agent() -> Caller {
 fn ui_only_commands_are_invisible_to_cli_and_mcp() {
     let sees = |caller: &Caller, name| CommandName::visible_to(caller).contains(&name);
     for caller in [Caller::Cli, agent()] {
-        assert!(!sees(&caller, CommandName::ProfileSeal), "{caller:?}");
+        for name in [CommandName::ProfileSeal, CommandName::ProfileCreateSealed] {
+            assert!(!sees(&caller, name), "{caller:?}");
+        }
         assert!(sees(&caller, CommandName::ProfileList), "{caller:?}");
     }
     assert!(sees(&Caller::Ui, CommandName::ProfileSeal));
@@ -86,7 +88,7 @@ fn names_are_unique_and_match_the_request_constants() {
         "agent_id": id, "ask_id": id, "is_allowed": true, "remember": "no", "limit": 1,
         "tab_id": "t1", "direction": "back", "keys": "Enter", "options": [], "accept": true,
         "script": "", "reason": "a", "is_taken": true, "preset_id": id,
-        "path": "C:/a",
+        "path": "C:/a", "create": { "name": "A", "engine": "aliasmode" },
     });
     for n in CommandName::ALL {
         let mut params = params.clone();

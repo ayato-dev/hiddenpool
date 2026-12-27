@@ -24,7 +24,7 @@ use hp_ui::components::Callback;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::metrics;
 
-use super::create::{Create, Created};
+use super::create::{Create, Ended};
 use super::details::{Details, Page};
 use super::opening::{self, Press};
 use super::rows::{Names, Rows, Tab};
@@ -40,7 +40,7 @@ use crate::ui::list_page::ChoosesRows;
 use crate::ui::proxies::pick;
 use crate::ui::selection::Selection;
 use crate::ui::transfer;
-use crate::ui::{Ui, engines, i18n};
+use crate::ui::{Ui, engines, exchange, i18n};
 
 /// The search waits this long for the next letter.
 const TYPING: Duration = Duration::from_millis(120);
@@ -203,12 +203,22 @@ impl ProfilesScreen {
                     });
                 }
             }),
-            cx.subscribe_in(&create, window, |this, _, event: &Created, window, cx| {
-                let Created(cards) = event;
+            cx.subscribe_in(&create, window, |this, create, event, window, cx| {
+                // The person may have gone on to another window meanwhile.
+                let is_open = matches!(this.opened, Some(Opened::Create));
+                let cards = match event {
+                    Ended::Created(cards) => cards,
+                    Ended::Refused(error) if is_open => {
+                        return create.update(cx, |create, cx| create.refuse(error, cx));
+                    }
+                    Ended::Refused(error) => {
+                        let error = error.clone();
+                        return cx.defer(move |cx| exchange::refuse(&error, cx));
+                    }
+                };
                 let Some(first) = cards.first() else { return };
                 this.awaited = Some(first.id);
-                // The person may have gone on to another window meanwhile.
-                if matches!(this.opened, Some(Opened::Create)) {
+                if is_open {
                     // Ready for the next `Ctrl+N` or for a start with the keyboard.
                     this.close_card(window, cx);
                     this.selection.put_cursor(first.id);

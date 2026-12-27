@@ -19,6 +19,7 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::agents::AgentsStore;
 use super::engines::EnginesStore;
@@ -73,10 +74,25 @@ impl CoreLink {
         &self,
         request: R,
     ) -> impl Future<Output = Result<R::Output, CommandError>> + use<R> {
+        let is_change = !R::META.read_only && !R::META.slow;
+        self.ask(request, is_change.then(|| self.changes.token()))
+    }
+
+    /// The same with a change that takes a while and must be whole when the program ends.
+    pub fn call_to_the_end<R: Request + Into<Command>>(
+        &self,
+        request: R,
+    ) -> impl Future<Output = Result<R::Output, CommandError>> + use<R> {
+        self.ask(request, Some(self.changes.token()))
+    }
+
+    fn ask<R: Request + Into<Command>>(
+        &self,
+        request: R,
+        change: Option<TaskTrackerToken>,
+    ) -> impl Future<Output = Result<R::Output, CommandError>> + use<R> {
         let bus = Arc::clone(&self.bus);
         let envelope = envelope(request);
-        let is_change = !R::META.read_only && !R::META.slow;
-        let change = is_change.then(|| self.changes.token());
         // A list of ten thousand profiles is decoded here as well, away from the window.
         let answer = self.run(async move {
             let _change = change;

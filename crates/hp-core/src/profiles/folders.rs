@@ -239,15 +239,35 @@ impl ProfileFolders {
         }
     }
 
+    /// Gives up what [`Self::set_aside`] has moved. Answers with what is to be deleted.
+    pub fn give_up(&self, ids: &[ProfileId]) -> Vec<PathBuf> {
+        let aside = ids.iter().flat_map(|id| self.places(*id));
+        let aside = aside.filter_map(|(_, aside)| aside.exists().then_some(aside));
+        aside.map(|folder| self.nameless(folder)).collect()
+    }
+
+    /// Puts back what belongs to the `known` profiles, and answers with what is to be deleted.
     /// Somebody may be at work in the temporary folders, so they stay.
-    pub fn tidy(&self, known: &HashSet<ProfileId>) {
+    pub fn tidy(&self, known: &HashSet<ProfileId>) -> Vec<PathBuf> {
+        let mut given_up = Vec::new();
         for folder in self.on_their_way_out().filter(|it| !is_temporary(it)) {
             match profile_of(&folder) {
                 Some(id) if known.contains(&id) => {
                     self.put_back(&[id]);
                 }
-                _ => delete_folder(&folder),
+                _ => given_up.push(self.nameless(folder)),
             }
+        }
+        given_up
+    }
+
+    /// Under a name nobody looks for. Gigabytes take a while to go, and meanwhile their profile may
+    /// come back in a file.
+    fn nameless(&self, folder: PathBuf) -> PathBuf {
+        let nameless = self.root.join(PURGE).join(Uuid::new_v4().to_string());
+        match std::fs::rename(&folder, &nameless) {
+            Ok(()) => nameless,
+            Err(_) => folder,
         }
     }
 }
@@ -269,7 +289,13 @@ fn profile_of(folder: &Path) -> Option<ProfileId> {
     name.split('.').next()?.parse().ok()
 }
 
-pub(super) fn delete_folder(path: &Path) {
+pub(super) fn delete_folders(folders: Vec<PathBuf>) {
+    for folder in folders {
+        delete_folder(&folder);
+    }
+}
+
+fn delete_folder(path: &Path) {
     if let Err(error) = remove_folder(path) {
         tracing::warn!(%error, "the data of a deleted profile stay for now");
     }
@@ -297,7 +323,7 @@ mod tests {
         assert_eq!(folders.set_aside(vec![known]), [known]);
         let work = folders.temporary();
         make(&work);
-        folders.tidy(&HashSet::from([known]));
+        delete_folders(folders.tidy(&HashSet::from([known])));
         assert!(folders.path(known).exists() && folders.opening(known).exists());
         let left: Vec<_> = folders.on_their_way_out().collect();
         assert_eq!(left, [work]);
@@ -333,7 +359,7 @@ mod tests {
         assert!(!folder.exists());
         let left: Vec<_> = folders.on_their_way_out().collect();
         std::fs::set_permissions(left[0].join("browser"), access(0o700)).unwrap();
-        folders.tidy(&HashSet::new());
+        delete_folders(folders.tidy(&HashSet::new()));
         assert_eq!(folders.on_their_way_out().count(), 0);
     }
 
@@ -350,8 +376,28 @@ mod tests {
         assert!(folders.lies_open(id) && !folders.is_aside(id));
         folders.throw_away(&folders.path(id)).unwrap();
         assert!(!folders.lies_open(id) && folders.lies_open(other));
-        folders.tidy(&HashSet::from([id, other]));
+        delete_folders(folders.tidy(&HashSet::from([id, other])));
         assert_eq!(folders.on_their_way_out().count(), 0);
+    }
+
+    /// They may take minutes to go, and a file with the same profile is opened meanwhile.
+    #[test]
+    fn what_is_being_deleted_is_in_nobodys_way() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = ProfileFolders::new(root.path().to_path_buf());
+        let (id, left) = (ProfileId::new(), ProfileId::new());
+        make(&folders.path(id));
+        make(&folders.aside().path(left));
+        assert_eq!(folders.set_aside(vec![id]), [id]);
+        let mut given_up = folders.give_up(&[id]);
+        given_up.extend(folders.tidy(&HashSet::new()));
+        for id in [id, left] {
+            assert!(!folders.is_aside(id));
+            make(&folders.aside().path(id));
+        }
+        delete_folders(given_up);
+        assert!(folders.is_aside(id) && folders.is_aside(left));
+        assert_eq!(folders.on_their_way_out().count(), 2);
     }
 
     /// Its database has forgotten a profile, and then it comes back in a file.

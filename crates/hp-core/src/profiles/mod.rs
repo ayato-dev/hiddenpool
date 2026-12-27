@@ -365,13 +365,16 @@ impl ProfilesService {
         let gone: HashSet<ProfileId> = deleted.iter().flatten().copied().collect();
         let (gone, staying): (Vec<_>, Vec<_>) =
             set_aside.into_iter().partition(|id| gone.contains(id));
-        let folders = self.folders.clone();
-        // Somebody may have taken one out of the bin meanwhile.
-        tokio::task::spawn_blocking(move || folders.put_back(&staying)).await?;
-        deleted?;
         let (folders, count) = (self.folders.clone(), gone.len());
+        let give_up = move || {
+            // Somebody may have taken one out of the bin meanwhile.
+            folders.put_back(&staying);
+            folders.give_up(&gone)
+        };
+        let given_up = tokio::task::spawn_blocking(give_up).await?;
+        deleted?;
         // Gigabytes may take a while; whoever asked need not wait for them.
-        tokio::task::spawn_blocking(move || folders.delete_set_aside(&gone));
+        tokio::task::spawn_blocking(move || folders::delete_folders(given_up));
         Ok(Purged { count, kept })
     }
 
@@ -391,22 +394,21 @@ impl ProfilesService {
     /// Deletes what a crash has left in temporary folders. Call before anybody needs a new one.
     pub fn drop_leftovers(&self) {
         let leftovers = self.folders.all_temporary();
-        tokio::task::spawn_blocking(move || {
-            for folder in leftovers {
-                folders::delete_folder(&folder);
-            }
-        });
+        tokio::task::spawn_blocking(move || folders::delete_folders(leftovers));
     }
 
     /// Finishes what a crash has interrupted: folders set aside come back to the profiles that
     /// still exist, the others are deleted.
     pub async fn tidy_folders(&self) -> Result<(), CoreError> {
-        let _alone = self.folders.alone().await;
+        let alone = self.folders.alone().await;
         let mut known = self.store.profiles().list(true).await?;
         known.extend(self.store.profiles().list(false).await?);
         let known = known.into_iter().map(|card| card.id).collect();
         let folders = self.folders.clone();
-        Ok(tokio::task::spawn_blocking(move || folders.tidy(&known)).await?)
+        let given_up = tokio::task::spawn_blocking(move || folders.tidy(&known)).await?;
+        // Nobody else has to wait until the last of it is gone.
+        drop(alone);
+        Ok(tokio::task::spawn_blocking(move || folders::delete_folders(given_up)).await?)
     }
 }
 

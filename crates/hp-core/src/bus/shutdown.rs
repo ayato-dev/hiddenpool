@@ -20,8 +20,7 @@ use super::Core;
 use crate::error::{CoreError, command_error};
 use crate::updates::AfterQuit;
 
-/// Whoever has something to save at the end has done it by then. The interface gives up a command
-/// after the same time.
+/// Whoever has something to save at the end has done it by then, or is stuck.
 const SAVES_IN: Duration = Duration::from_secs(10);
 
 /// The end of the program, whoever has asked for it: it is announced, everybody saves what they

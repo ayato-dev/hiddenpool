@@ -11,6 +11,7 @@ use hp_domain::ProfileId;
 use hp_domain::command::profiles::ProfilePatch;
 use hp_domain::error::CommandError;
 use hp_domain::profile::{LaunchMode, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag};
+use hp_domain::route::Way;
 use hp_domain::session::{Hold, SessionState};
 use hp_domain::text::TextProblem;
 use hp_ui::components::Callback;
@@ -445,6 +446,31 @@ impl Details {
         Some(FormRow::new(name, choices))
     }
 
+    /// Whether the person hears that its proxy shows another address. `None`: it never does, or
+    /// shows another one all the time.
+    fn new_address(card: &ProfileCard, cx: &mut Context<Self>) -> Option<FormRow> {
+        let ignores = card.ignores_new_address;
+        let proxy = Ui::global(cx).proxies.read(cx).card(card.route_id);
+        let is_told = proxy.is_some_and(|proxy| !matches!(proxy.way, Way::Tor(_)));
+        if !ignores && !is_told {
+            return None;
+        }
+        // To warn here would change nothing.
+        if !ignores && proxy.is_some_and(|proxy| proxy.ignores_new_address) {
+            let name = i18n::text("new_address.setting", cx);
+            return Some(FormRow::told(name, i18n::text("new_address.by_proxy", cx)));
+        }
+        let this = cx.entity();
+        let choose = move |ignores, _: &mut Window, cx: &mut App| {
+            let patch = ProfilePatch {
+                ignores_new_address: Some(ignores),
+                ..ProfilePatch::default()
+            };
+            this.update(cx, |this, cx| this.tell_change(patch, cx));
+        };
+        Some(broken::setting("profile-new-address", ignores, cx, choose))
+    }
+
     /// What has gone through the proxy since the profile was opened.
     fn traffic(&self, cx: &App) -> Option<FormRow> {
         let Traffic { up, down } = self.traffic?;
@@ -522,6 +548,7 @@ impl Details {
             Some(FormRow::new(extensions, Self::extensions_field(card, cx))),
             Self::password_row(card, cx),
             Self::lets_in(card, cx),
+            Self::new_address(card, cx),
             self.traffic(cx),
             Some(FormRow::told(created, format::moment(card.created_at, cx))),
         ];
@@ -567,7 +594,10 @@ impl Render for Details {
         } else {
             let this = cx.entity();
             let more = i18n::text("card.more_settings", cx);
-            let fold = Fold::new("profile-rest", more, "", self.more, move |_, cx| {
+            let ignores = card.ignores_new_address;
+            let summary = ignores.then(|| i18n::text("new_address.summary", cx));
+            let summary = summary.unwrap_or_default();
+            let fold = Fold::new("profile-rest", more, summary, self.more, move |_, cx| {
                 this.update(cx, |this, cx| {
                     this.more = !this.more;
                     cx.notify();

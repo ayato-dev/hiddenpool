@@ -28,7 +28,7 @@ use news::Heard;
 use stopped::{CutId, Stopped};
 use window::Topic;
 
-pub use changed::{restart_alert, restart_line};
+pub use changed::{restart_alert, restart_line, setting};
 pub use stopped::line;
 pub use window::Broken;
 #[cfg(feature = "test-support")]

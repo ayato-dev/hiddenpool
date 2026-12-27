@@ -1,13 +1,14 @@
 //! What the window says when proxies show other addresses of the same country and pages go on, and
 //! where that is ignored.
 
-use gpui_kit::{App, Div, ParentElement as _, SharedString, Styled as _, div};
+use gpui_kit::{App, Div, ParentElement as _, SharedString, Styled as _, Window, div};
 use hp_domain::command::profiles::ProfileBulkUpdate;
 use hp_domain::command::routes::RouteUpdate;
 use hp_domain::error::CommandError;
 use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::action::ActionLook;
 use hp_ui::components::choice::{Choice, Choices};
+use hp_ui::components::form::FormRow;
 use hp_ui::{Icon, Tone};
 
 use super::Alarm;
@@ -78,6 +79,26 @@ pub fn restart_line(id: ProfileId, cx: &App) -> Option<SharedString> {
 pub fn restart_alert(id: ProfileId, cx: &App) -> Option<SharedString> {
     let new = entries::lists(cx).new_addresses.get(&id)?;
     (!new.fits).then(|| i18n::text("new_address.alert", cx))
+}
+
+/// The row about it in the window of a profile and in that of a proxy.
+pub fn setting(
+    id: &'static str,
+    is_ignored: bool,
+    cx: &App,
+    choose: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+) -> FormRow {
+    let answers = [(false, "new_address.warn"), (true, "new_address.do_ignore")];
+    let answers = answers.map(|(ignores, key)| {
+        let choose = choose.clone();
+        Choice::new(
+            i18n::text(key, cx),
+            is_ignored == ignores,
+            move |window, cx| choose(ignores, window, cx),
+        )
+    });
+    let name = i18n::text("new_address.setting", cx);
+    FormRow::new(name.clone(), Choices::new(id, name, answers))
 }
 
 /// What is to be saved before the answer is carried out.

@@ -630,37 +630,51 @@ impl SessionsService {
         if was_open {
             self.note(id, false).await;
         }
-        let ended = self.seal_again(id, ended).await;
-        let is_wanted_again = |entry: &Entry| entry.next.is_some();
-        let goes_on = ended.is_ok() && self.entries().get(&id).is_some_and(is_wanted_again);
-        // Somebody else works with the data: they are not ours to erase now.
-        if ended != Err(LaunchProblem::InUse) && !goes_on {
-            self.erase_disposable(id).await;
-        }
-        if self.let_go(id, ended) {
-            self.tell_of_profiles();
+        // One that goes on works with the same open data.
+        if ended.is_err() || !self.opens_again(id) {
+            let ended = self.seal_again(id, ended).await;
+            // Somebody else works with the data: they are not ours to erase now.
+            if ended != Err(LaunchProblem::InUse) {
+                self.erase_disposable(id).await;
+            }
+            if self.let_go(id, ended) {
+                self.tell_of_profiles();
+            }
         }
         self.remember();
         self.tell();
     }
 
-    /// Closes a session, or begins the next one: until this moment the person could change their
-    /// mind about that. Tells whether the profile is locked now.
+    /// Begins the next session of a profile that has closed only for that: until this moment the
+    /// person could change their mind.
+    fn opens_again(&self, id: ProfileId) -> bool {
+        let mut entries = self.entries();
+        let Some(entry) = entries.get_mut(&id) else {
+            return false;
+        };
+        if let Some(wishes) = entry.next.take() {
+            self.begin(&mut entries, id, wishes);
+            return true;
+        }
+        if matches!(entry.state, SessionState::Running { .. }) {
+            // The browser has ended by itself, and it is too late to want another way for it.
+            entry.state = SessionState::Closing { stuck: false };
+        }
+        false
+    }
+
+    /// Closes a session. Tells whether the profile is locked now.
     fn let_go(&self, id: ProfileId, ended: Result<(), LaunchProblem>) -> bool {
         let mut entries = self.entries();
         let Some(entry) = entries.get_mut(&id) else {
             return false;
         };
-        match (ended, entry.next.take()) {
-            (Ok(()), Some(wishes)) => {
-                self.begin(&mut entries, id, wishes);
-                false
-            }
-            (Ok(()), None) => {
+        match ended {
+            Ok(()) => {
                 entries.remove(&id);
                 self.seals().leave(id)
             }
-            (Err(problem), _) => {
+            Err(problem) => {
                 tracing::warn!(profile = %id, ?problem, "a profile is not open");
                 // What lies in the open is sealed with its key.
                 let is_sealed = !matches!(problem, LaunchProblem::NotSealed(_));

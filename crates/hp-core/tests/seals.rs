@@ -479,16 +479,41 @@ async fn a_profile_locked_while_it_gets_its_password_is_locked() {
     assert!(shop.card().await.is_locked());
 }
 
-/// It closes to go on another way, and the person has had enough while it is being encrypted.
+/// It has nothing to encrypt or to erase on the way, whatever kind of profile it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_goes_on_another_way_keeps_its_open_data() {
+    let mut shop = Shop::sealed().await;
+    let clone = json!({ "profile_id": shop.card.id, "name": "Passing", "kind": "disposable" });
+    let clone = ask(&shop.core, "profile_clone", clone).await;
+    for card in [shop.card.clone(), serde_json::from_value(clone).unwrap()] {
+        shop.card = card;
+        shop.open().await;
+        shop.keep("Cookies", b"new cookies");
+        let (browser, archives) = (shop.browser(), shop.archives());
+        let direct = json!({ "route_id": RouteId::DIRECT, "only_now": true });
+        shop.ask("profile_reroute", direct).await;
+        while browser.find().is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        shop.until(|state| {
+            assert!(!matches!(state, Some(SessionState::Sealing { .. })));
+            matches!(state, Some(SessionState::Running { .. }))
+        })
+        .await;
+        assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
+        assert_eq!(shop.archives(), archives);
+        shop.close().await;
+        assert!(!shop.folder().exists());
+    }
+}
+
+/// It closes to go on another way, and the person has had enough.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_that_is_stopped_does_not_open_again() {
     let shop = Shop::sealed().await;
     shop.open().await;
-    shop.keep("large", &vec![7; LARGE]);
     let direct = json!({ "route_id": RouteId::DIRECT, "only_now": true });
     shop.ask("profile_reroute", direct).await;
-    shop.until(|state| matches!(state, Some(SessionState::Sealing { .. })))
-        .await;
     shop.ask("profile_stop", json!({})).await;
     shop.is_closed().await;
     tokio::time::sleep(Duration::from_millis(500)).await;

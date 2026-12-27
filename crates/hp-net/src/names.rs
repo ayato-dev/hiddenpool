@@ -1,7 +1,8 @@
-//! Names of sites for the straight way. The system asks every network this computer is in, the
-//! one beside a VPN as well, and sites see who has asked them: that is what they call a DNS leak.
-//! So only the servers of the network the pages go by are asked. Where it names none, a public
-//! service is asked over HTTPS, by the very same way.
+//! Names of sites for the straight way, and for the judge of those a proxy of this computer looks
+//! up. The system asks every network this computer is in, the one beside a VPN as well, and sites
+//! see who has asked them: that is what they call a DNS leak. So only the servers of the network
+//! the pages go by are asked. Where it names none, a public service is asked over HTTPS, by the
+//! very same way.
 
 use std::collections::HashMap;
 use std::io;

@@ -98,6 +98,7 @@ impl LaunchProblem {
     pub fn name(&self) -> &'static str {
         match self {
             Self::NotInstalled => "not_installed",
+            Self::NewerBrowser => "newer_browser",
             Self::Damaged => "damaged",
             Self::Blocked => "blocked",
             Self::InUse => "in_use",

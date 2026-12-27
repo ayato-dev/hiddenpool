@@ -151,7 +151,10 @@ impl SessionsService {
                 wanted.insert(*id, true);
             }
         }
-        wanted.extend(rows.iter().map(|row| (row.profile_id, row.is_open)));
+        wanted.extend(
+            rows.iter()
+                .map(|row| (row.profile_id, self.seals().lies_open(row))),
+        );
         for (id, is_open) in wanted {
             if !ids.is_empty() && !ids.contains(&id) {
                 continue;

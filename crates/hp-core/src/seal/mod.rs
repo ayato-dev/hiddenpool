@@ -295,9 +295,17 @@ impl SealService {
     pub async fn close(&self, id: ProfileId, hears: Hears) -> Result<bool, SealProblem> {
         self.left_open().await;
         let _turn = self.turn(id).await;
-        let Some(row) = self.row(id).await?.filter(|row| row.is_open) else {
+        let Some(row) = self.row(id).await? else {
             return Ok(false);
         };
+        if !row.is_open {
+            // Another program has held the open data when they were sealed.
+            let is_left = self.inner.folders.path(id).exists();
+            if is_left {
+                self.tidy(&row).await?;
+            }
+            return Ok(is_left);
+        }
         let seals = self.inner.store.seals();
         let is_fresh = locked(&self.inner.fresh).remove(&id);
         if is_fresh || !self.inner.folders.path(id).exists() {
@@ -318,7 +326,7 @@ impl SealService {
             if locked(&self.inner.survivors).remove(&id) {
                 kept.extend(files::own(&self.inner.folders, id, unlocked.key.id));
             }
-            self.clear_up(id, kept).await;
+            self.clear_up(id, kept).await?;
         }
         Ok(true)
     }
@@ -358,16 +366,29 @@ impl SealService {
     }
 
     /// Everything is in the archives with these numbers: the open data and other archives may go.
-    async fn clear_up(&self, id: ProfileId, archives: Vec<u64>) {
+    async fn clear_up(&self, id: ProfileId, archives: Vec<u64>) -> Result<(), SealProblem> {
         let folders = self.inner.folders.clone();
-        let cleared = blocking(move || {
+        blocking(move || {
             files::keep_only(&folders, id, &archives);
             files::drop_open(&folders, id)
-        });
-        if let Err(problem) = cleared.await {
-            // The next start sees that nothing of it is needed.
-            tracing::warn!(profile = %id, ?problem, "open data stay until the next start");
+        })
+        .await
+    }
+
+    /// Takes away what a sealed profile does not need. A database older than the files must not
+    /// throw away the only data there are.
+    async fn tidy(&self, row: &SealRow) -> Result<(), SealProblem> {
+        let id = row.profile_id;
+        let own = files::own(&self.inner.folders, id, row.envelope.key_id);
+        if own.first() == Some(&row.generation) {
+            self.clear_up(id, own).await?;
         }
+        Ok(())
+    }
+
+    /// Whether something of the profile is in the open, even if the database knows better.
+    pub fn lies_open(&self, row: &SealRow) -> bool {
+        row.is_open || self.inner.folders.path(row.profile_id).exists()
     }
 
     /// One key for all the profiles a password is given to at once: it is asked for once too.
@@ -468,7 +489,10 @@ impl SealService {
         let seals = self.inner.store.seals();
         let given = seals.give_key(id, envelope, unlocked, written);
         given.await.map_err(|error| of_store(id, &error))?;
-        self.clear_up(id, vec![written.generation]).await;
+        if let Err(problem) = self.clear_up(id, vec![written.generation]).await {
+            // It has the password, and whoever has asked closes it next: that tries again.
+            tracing::warn!(profile = %id, ?problem, "open data stay beside a sealed profile");
+        }
         Ok(())
     }
 
@@ -562,11 +586,8 @@ impl SealService {
                 seals.stays_sealed(id).await?;
             }
             // A database older than the files must not throw away the only data there are.
-            let own = files::own(&self.inner.folders, id, row.envelope.key_id);
-            if own.first() == Some(&row.generation) {
-                self.clear_up(id, own).await;
-            }
-            return Ok(false);
+            // What does not go now is taken away once more, before the eyes of the person.
+            return Ok(self.tidy(row).await.is_err());
         }
         locked(&self.inner.survivors).insert(id);
         // Nobody has given the password in this run: its key goes when the data are sealed.

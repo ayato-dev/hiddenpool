@@ -69,7 +69,7 @@ const ANDROID_VOICES: [(&str, &str); 12] = [
 ];
 
 /// What `WebGPU` can do everywhere.
-const FEATURES: [&str; 16] = [
+const FEATURES: [&str; 14] = [
     "bgra8unorm-storage",
     "clip-distances",
     "core-features-and-limits",
@@ -81,18 +81,20 @@ const FEATURES: [&str; 16] = [
     "indirect-first-instance",
     "rg11b10ufloat-renderable",
     "shader-f16",
-    "subgroup-size-control",
-    "subgroups",
     "texture-component-swizzle",
     "texture-formats-tier1",
     "texture-formats-tier2",
 ];
+/// What it can do with threads that go side by side; the first without the second where nobody can
+/// choose how many.
+const SUBGROUPS: [&str; 2] = ["subgroups", "subgroup-size-control"];
 /// Pictures packed for computers, and for phones and the chips of Apple.
 const PACKED: [&str; 2] = ["texture-compression-bc", "texture-compression-bc-sliced-3d"];
 const PACKED_FOR_PHONES: [&str; 2] = ["texture-compression-astc", "texture-compression-etc2"];
 
 /// What `WebGL` can do on a computer with Windows or Linux, and the numbers in which a Mac
-/// differs from it.
+/// differs from it. Without `WEBGL_debug_shaders`, here and for phones: it would show the shaders
+/// of a page in the language of the system here.
 const COMPUTER_EXTENSIONS: [&str; 47] = [
     "ANGLE_instanced_arrays",
     "EXT_blend_minmax",
@@ -174,7 +176,7 @@ const MAC_LIMITS: [(&str, u32); 9] = [
 ];
 
 /// The same on a phone; the engine only takes away from what this computer can do.
-const PHONE_EXTENSIONS: [&str; 24] = [
+const PHONE_EXTENSIONS: [&str; 23] = [
     "ANGLE_instanced_arrays",
     "EXT_blend_minmax",
     "EXT_color_buffer_half_float",
@@ -195,7 +197,6 @@ const PHONE_EXTENSIONS: [&str; 24] = [
     "WEBGL_compressed_texture_etc",
     "WEBGL_compressed_texture_etc1",
     "WEBGL_debug_renderer_info",
-    "WEBGL_debug_shaders",
     "WEBGL_depth_texture",
     "WEBGL_lose_context",
     "WEBGL_multi_draw",
@@ -270,10 +271,13 @@ fn screen(launch: &Launch<'_>) -> Option<Value> {
     });
     if let Some(device) = &identity.device {
         let is_mac = device.kind == DeviceKind::Mac;
+        let is_wide = is_mac || device.kind == DeviceKind::Iphone;
         screen["device_pixel_ratio"] = json!(f64::from(device.density) / 10_000.);
         screen["color_depth"] = json!(if is_mac { 30 } else { 24 });
-        screen["color_gamut"] = json!(if is_mac { "p3" } else { "srgb" });
+        screen["color_gamut"] = json!(if is_wide { "p3" } else { "srgb" });
         screen["hdr"] = json!(false);
+        // Whatever stands beside the monitor here.
+        screen["is_extended"] = json!(false);
     }
     Some(screen)
 }
@@ -281,7 +285,11 @@ fn screen(launch: &Launch<'_>) -> Option<Value> {
 fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)> {
     let family = identity.os.family;
     let version = identity.os.version.as_str();
-    let is_phone = device.kind.is_phone();
+    let (pointer, hover) = if device.kind.is_phone() {
+        ("coarse", false)
+    } else {
+        ("fine", true)
+    };
     // Only a phone tells sites its model, and every iPhone the same one.
     let model = match device.kind {
         DeviceKind::Android => &*device.model,
@@ -294,6 +302,12 @@ fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)>
         ("media", inputs(device)),
         ("speech", json!({ "voices": voices(device.kind) })),
         (
+            "audio",
+            json!({ "hardware_buffer_frames": sound_buffer(device.kind) }),
+        ),
+        ("keyboard", json!({ "layout_map": keyboard(device.kind) })),
+        ("input", json!({ "pointer_type": pointer, "hover": hover })),
+        (
             "network",
             json!({
                 "effective_type": "4g",
@@ -305,12 +319,20 @@ fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)>
         ("theme", json!({ "prefers_dark": false })),
     ];
     told.extend(card(identity, OsFamily::HERE));
-    if is_phone {
-        told.push(("input", json!({ "pointer_type": "coarse", "hover": false })));
-    } else {
-        told.push(("keyboard", json!({ "layout_map": keyboard() })));
-    }
     told
+}
+
+/// How much sound goes to the system at once, in frames: a page hears it as the delay. Computers
+/// as the engine itself knows them, phones as Android has it with most of their makers and Safari
+/// on every iPhone.
+fn sound_buffer(kind: DeviceKind) -> u16 {
+    match kind {
+        DeviceKind::This | DeviceKind::Windows => 480,
+        DeviceKind::Mac => 256,
+        DeviceKind::Linux => 512,
+        DeviceKind::Android => 192,
+        DeviceKind::Iphone => 128,
+    }
 }
 
 /// The graphics card on a computer with the system `here`.
@@ -324,26 +346,33 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
         DeviceKind::Mac if has_chip_of_apple(&gpu) => &[&PACKED, &PACKED_FOR_PHONES],
         DeviceKind::Mac | DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => &[&PACKED],
     };
+    let (vendor, architecture) = family(&gpu);
+    let (least, most, can) = subgroups(&gpu, vendor, architecture, kind);
     let features: Vec<&str> = FEATURES
         .iter()
+        .chain(can)
         .chain(packed.iter().copied().flatten())
         .copied()
         .collect();
+    let info = json!({
+        "vendor": vendor,
+        "architecture": architecture,
+        "subgroup_min_size": least,
+        "subgroup_max_size": most,
+    });
     let mut told = vec![
         (
             "gpu",
             json!({ "unmasked_vendor": gpu.vendor, "unmasked_renderer": gpu.renderer }),
         ),
         // Without the features the engine passes over the name and tells the real card.
-        (
-            "webgpu",
-            json!({ "info": webgpu(&gpu), "features": features }),
-        ),
+        ("webgpu", json!({ "info": info, "features": features })),
     ];
     let is_on_mac = here == OsFamily::Macos;
-    let mut extensions: Vec<&str> = match kind {
+    let extensions: Vec<&str> = match kind {
         DeviceKind::Android | DeviceKind::Iphone => PHONE_EXTENSIONS.to_vec(),
-        DeviceKind::Windows | DeviceKind::Linux if is_on_mac => COMPUTER_EXTENSIONS.to_vec(),
+        DeviceKind::Linux => COMPUTER_EXTENSIONS.to_vec(),
+        DeviceKind::Windows if is_on_mac => COMPUTER_EXTENSIONS.to_vec(),
         DeviceKind::Mac if !is_on_mac => {
             let mut some = COMPUTER_EXTENSIONS.to_vec();
             some.retain(|name| !NOT_ON_MACS.contains(name));
@@ -351,9 +380,6 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
         }
         _ => return told,
     };
-    // It would show the shaders of a page in the language of the system here.
-    let speaks_another = is_on_mac || kind == DeviceKind::Mac;
-    extensions.retain(|name| !speaks_another || *name != "WEBGL_debug_shaders");
     told.push(("gl_extensions", json!(extensions)));
     if !kind.is_phone() {
         let limits: &[(&str, u32)] = if kind == DeviceKind::Mac {
@@ -517,18 +543,45 @@ fn family_by_number(renderer: &str) -> Option<&'static str> {
 }
 
 /// The maker and the family of the card, as `GPUAdapterInfo` tells them.
-fn webgpu(gpu: &Gpu) -> Value {
+fn family(gpu: &Gpu) -> (&'static str, &'static str) {
     let mut known = NAMES.iter();
     let known = known.find(|(words, _, _)| gpu.name().contains(words));
     let (vendor, by_name) = known.map_or(("", ""), |(_, vendor, family)| (*vendor, *family));
     let family = family_by_number(&gpu.renderer).unwrap_or(by_name);
-    let subgroup = if vendor == "intel" { 8 } else { 32 };
-    json!({
-        "vendor": vendor,
-        "architecture": family,
-        "subgroup_min_size": subgroup,
-        "subgroup_max_size": 32,
-    })
+    (vendor, family)
+}
+
+/// How many threads of a shader go side by side, the fewest and the most, and which of
+/// [`SUBGROUPS`] there are. What Dawn makes of the driver: on Macs by its own words, on Windows and
+/// with Qualcomm as the engine knows real cards, with the others as Mesa has it. Dawn trusts no
+/// Intel of the ninth generation with it.
+fn subgroups(
+    gpu: &Gpu,
+    vendor: &str,
+    family: &str,
+    kind: DeviceKind,
+) -> (u8, u8, &'static [&'static str]) {
+    let is_old_mac = kind == DeviceKind::Mac && !has_chip_of_apple(gpu);
+    let can = match vendor {
+        _ if family == "gen-9" => &SUBGROUPS[..0],
+        _ if is_old_mac => &SUBGROUPS[..1],
+        "intel" if kind == DeviceKind::Windows => &SUBGROUPS[..0],
+        _ => &SUBGROUPS[..],
+    };
+    let (least, most) = match (vendor, family) {
+        _ if is_old_mac => (4, 64),
+        ("intel", _) if kind == DeviceKind::Linux => (8, 32),
+        ("intel", "gen-8" | "gen-9") | ("arm", "valhall") => (16, 16),
+        ("intel", _) => (8, 16),
+        ("amd", "gcn-4" | "gcn-5") | ("qualcomm", "adreno-8xx") => (64, 64),
+        ("amd", _) => (32, 64),
+        ("qualcomm", _) => (64, 128),
+        // The first of them had half as many.
+        ("arm", _) if gpu.name().starts_with("Mali-G72") => (4, 4),
+        ("arm", _) => (8, 8),
+        _ => (32, 32),
+    };
+    (least, most, can)
 }
 
 fn battery(charge: Option<u8>) -> Value {
@@ -650,16 +703,16 @@ fn generic_fonts(kind: DeviceKind) -> Value {
     })
 }
 
-/// The keys of the layout most sites expect; the real one may tell where the person is from.
-fn keyboard() -> Map<String, Value> {
-    const SIGNS: [(&str, &str); 12] = [
+/// The keys of the layout most sites expect; the real one may tell where the person is from. A phone
+/// has none, but told of none the engine would show the real one.
+fn keyboard(kind: DeviceKind) -> Map<String, Value> {
+    const SIGNS: [(&str, &str); 11] = [
         ("Backquote", "`"),
         ("Minus", "-"),
         ("Equal", "="),
         ("BracketLeft", "["),
         ("BracketRight", "]"),
         ("Backslash", "\\"),
-        ("IntlBackslash", "\\"),
         ("Semicolon", ";"),
         ("Quote", "'"),
         ("Comma", ","),
@@ -669,7 +722,14 @@ fn keyboard() -> Map<String, Value> {
     let letters =
         ('A'..='Z').map(|key| (format!("Key{key}"), key.to_ascii_lowercase().to_string()));
     let digits = ('0'..='9').map(|key| (format!("Digit{key}"), key.to_string()));
-    let signs = SIGNS.map(|(key, sign)| (key.to_owned(), sign.to_owned()));
+    // It is on no keyboard of this layout, and every system makes something else of it.
+    let extra = match kind {
+        DeviceKind::Mac | DeviceKind::Iphone => "§",
+        DeviceKind::Linux | DeviceKind::Android => "<",
+        DeviceKind::This | DeviceKind::Windows => "\\",
+    };
+    let signs = SIGNS.into_iter().chain([("IntlBackslash", extra)]);
+    let signs = signs.map(|(key, sign)| (key.to_owned(), sign.to_owned()));
     let keys = letters.chain(digits).chain(signs);
     keys.map(|(key, sign)| (key, json!(sign))).collect()
 }
@@ -789,13 +849,135 @@ mod tests {
     }
 
     #[test]
+    fn nothing_of_this_computer_shows_through() {
+        let options = LaunchOptions::default();
+        for (kind, sound, key, pointer) in [
+            (DeviceKind::Windows, 480, "\\", "fine"),
+            (DeviceKind::Mac, 256, "§", "fine"),
+            (DeviceKind::Linux, 512, "<", "fine"),
+            (DeviceKind::Android, 192, "<", "coarse"),
+            (DeviceKind::Iphone, 128, "§", "coarse"),
+        ] {
+            let identity = device(kind, "", "Apple GPU");
+            let machine = describe(&launch(&identity, &options));
+            // The monitor beside its own, the sound and the keys the person has.
+            assert_eq!(machine["screen"]["is_extended"], false, "{kind:?}");
+            assert_eq!(machine["audio"]["hardware_buffer_frames"], sound);
+            let keys = &machine["keyboard"]["layout_map"];
+            assert_eq!(keys["IntlBackslash"], key, "{kind:?}");
+            assert_eq!(machine["input"]["pointer_type"], pointer, "{kind:?}");
+            let is_apple = matches!(kind, DeviceKind::Mac | DeviceKind::Iphone);
+            let gamut = if is_apple { "p3" } else { "srgb" };
+            assert_eq!(machine["screen"]["color_gamut"], gamut, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn shaders_are_not_shown_in_the_language_of_another_system() {
+        for here in [OsFamily::Windows, OsFamily::Macos] {
+            for kind in [DeviceKind::Linux, DeviceKind::Android, DeviceKind::Iphone] {
+                let told = card(&device(kind, "", "Mali-G715"), here);
+                let named = told.iter().find(|(key, _)| *key == "gl_extensions");
+                let (_, extensions) = named.expect("a list of its own");
+                let extensions = extensions.as_array().unwrap();
+                assert!(!extensions.contains(&json!("WEBGL_debug_shaders")));
+                assert!(extensions.contains(&json!("WEBGL_debug_renderer_info")));
+            }
+        }
+    }
+
+    #[test]
+    fn threads_go_side_by_side_as_the_card_and_the_system_have_it() {
+        let direct = |maker: &str, card: &str| {
+            format!("ANGLE ({maker}, {card} Direct3D11 vs_5_0 ps_5_0, D3D11)")
+        };
+        let metal = |maker: &str, card: &str| {
+            format!("ANGLE ({maker}, ANGLE Metal Renderer: {card}, Unspecified Version)")
+        };
+        let mesa = |card: &str| format!("ANGLE (Intel, Mesa Intel(R) {card}, OpenGL 4.6)");
+        let (none, some, both): (&[&str], &[&str], &[&str]) =
+            (&[], &["subgroups"], &["subgroup-size-control", "subgroups"]);
+        let (windows, mac, linux) = (DeviceKind::Windows, DeviceKind::Mac, DeviceKind::Linux);
+        for (kind, renderer, least, most, wanted) in [
+            (
+                windows,
+                direct("NVIDIA", "NVIDIA GeForce RTX 3060 (0x00002504)"),
+                32,
+                32,
+                both,
+            ),
+            (
+                windows,
+                direct("Intel", "Intel(R) UHD Graphics 630 (0x00003E92)"),
+                16,
+                16,
+                none,
+            ),
+            (
+                windows,
+                direct("Intel", "Intel(R) Iris(R) Xe Graphics (0x00009A49)"),
+                8,
+                16,
+                none,
+            ),
+            (
+                windows,
+                direct("AMD", "Radeon RX 580 Series (0x000067DF)"),
+                64,
+                64,
+                both,
+            ),
+            (
+                windows,
+                direct("AMD", "AMD Radeon RX 6600 (0x000073FF)"),
+                32,
+                64,
+                both,
+            ),
+            (mac, metal("Apple", "Apple M3"), 32, 32, both),
+            (mac, metal("AMD", "AMD Radeon Pro 5300M"), 4, 64, some),
+            (
+                mac,
+                metal("Intel", "Intel(R) UHD Graphics 630"),
+                4,
+                64,
+                none,
+            ),
+            (
+                mac,
+                metal("Intel", "Intel(R) Iris(TM) Plus Graphics"),
+                4,
+                64,
+                some,
+            ),
+            (linux, mesa("UHD Graphics 620 (KBL GT2)"), 8, 32, none),
+            (linux, mesa("Xe Graphics (TGL GT2)"), 8, 32, both),
+            (DeviceKind::Android, "Adreno (TM) 740".into(), 64, 128, both),
+            (DeviceKind::Android, "Adreno (TM) 830".into(), 64, 64, both),
+            (DeviceKind::Android, "Mali-G715".into(), 16, 16, both),
+            (DeviceKind::Android, "Mali-G52 MC2".into(), 8, 8, both),
+            (DeviceKind::Android, "Mali-G72".into(), 4, 4, both),
+        ] {
+            let told = card(&device(kind, "", &renderer), OsFamily::Windows);
+            let (_, webgpu) = told.iter().find(|(key, _)| *key == "webgpu").unwrap();
+            let info = &webgpu["info"];
+            let sizes = (&info["subgroup_min_size"], &info["subgroup_max_size"]);
+            assert_eq!(sizes, (&json!(least), &json!(most)), "{renderer}");
+            let features = webgpu["features"].as_array().unwrap();
+            let mut features: Vec<&str> = features.iter().filter_map(Value::as_str).collect();
+            features.retain(|name| name.starts_with("subgroup"));
+            features.sort_unstable();
+            assert_eq!(features, wanted, "{renderer}");
+        }
+    }
+
+    #[test]
     fn a_card_is_of_the_family_its_number_says() {
-        let family = |renderer: &str| {
+        let told = |renderer: &str| {
             let renderer = renderer.to_owned();
             let vendor = String::new();
-            let told = webgpu(&Gpu { vendor, renderer });
-            let word = |key: &str| told[key].as_str().unwrap().to_owned();
-            (word("vendor"), word("architecture"))
+            let (vendor, architecture) = family(&Gpu { vendor, renderer });
+            (vendor.to_owned(), architecture.to_owned())
         };
         for (renderer, vendor, architecture) in [
             // One name for processors of three generations.
@@ -837,8 +1019,8 @@ mod tests {
             ("Adreno (TM) 830", "qualcomm", "adreno-8xx"),
             ("Mali-G52 MC2", "arm", "bifrost"),
         ] {
-            let told = (vendor.to_owned(), architecture.to_owned());
-            assert_eq!(family(renderer), told, "{renderer}");
+            let wanted = (vendor.to_owned(), architecture.to_owned());
+            assert_eq!(told(renderer), wanted, "{renderer}");
         }
     }
 

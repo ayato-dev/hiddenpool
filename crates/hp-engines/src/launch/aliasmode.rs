@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hp_domain::host::NAMELESS;
-use hp_domain::identity::OsFamily;
+use hp_domain::identity::{DeviceKind, OsFamily};
 use hp_domain::profile::Startup;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Value, json};
@@ -29,6 +29,12 @@ const ALLOWED_PLACES: [&str; 2] = [
 /// How exact a phone or a laptop without satellites is, in metres.
 const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
+/// The screen here may answer to fingers, and that of another computer does not. A pointer as fine
+/// as that of a mouse is a 4.
+const WITHOUT_FINGERS: [&str; 2] = [
+    "--touch-events=disabled",
+    "--blink-settings=maxTouchPoints=0,availablePointerTypes=4",
+];
 /// What a phone has and a computer has not, and the other way round. Flags of Blink would do it
 /// too, but Chromium complains about them in a bar above the page.
 const PHONE: [&str; 4] = [
@@ -150,10 +156,13 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         // Being there is enough: any value would switch it on as well.
         add("--fingerprint-noise".to_owned());
     }
-    if identity.kind().is_phone() {
-        for arg in PHONE {
-            add(arg.to_owned());
-        }
+    let fingers: &[&str] = match identity.kind() {
+        DeviceKind::This => &[],
+        kind if kind.is_phone() => &PHONE,
+        _ => &WITHOUT_FINGERS,
+    };
+    for arg in fingers {
+        add((*arg).to_owned());
     }
     // Even when every site is refused: the person can still allow one in the browser.
     let exit = launch.network.point;
@@ -264,9 +273,7 @@ mod tests {
     use super::*;
     use crate::launch::Network;
     use crate::launch::tests::{identity, launch};
-    use hp_domain::identity::{
-        Device, DeviceKind, Geolocation, Gpu, Identity, Machine, ScreenSize, WebRtc,
-    };
+    use hp_domain::identity::{Device, Geolocation, Gpu, Identity, Machine, ScreenSize, WebRtc};
     use hp_domain::profile::{LaunchOptions, StartPage, WindowSize};
     use hp_domain::route::Point;
 
@@ -388,15 +395,10 @@ mod tests {
         assert_eq!(exceptions(&identity, unknown), (emptied, false));
     }
 
-    #[test]
-    fn a_computer_that_was_a_phone_shows_pdf_files_again() {
-        let mut identity = identity(Machine::ALIASMODE);
-        let options = LaunchOptions::default();
-        let name = "plugins.always_open_pdf_externally";
-        assert_eq!(told(&launch(&identity, &options), name), Some(json!(false)));
-        identity.device = Some(Device {
-            kind: DeviceKind::Android,
-            model: "Pixel 9".to_owned(),
+    fn device(kind: DeviceKind) -> Device {
+        Device {
+            kind,
+            model: String::new(),
             gpu: Gpu {
                 vendor: "ARM".to_owned(),
                 renderer: "Mali-G715".to_owned(),
@@ -405,8 +407,38 @@ mod tests {
             battery: None,
             cameras: 2,
             microphones: 1,
-        });
+        }
+    }
+
+    #[test]
+    fn a_computer_that_was_a_phone_shows_pdf_files_again() {
+        let mut identity = identity(Machine::ALIASMODE);
+        let options = LaunchOptions::default();
+        let name = "plugins.always_open_pdf_externally";
+        assert_eq!(told(&launch(&identity, &options), name), Some(json!(false)));
+        identity.device = Some(device(DeviceKind::Android));
         assert_eq!(told(&launch(&identity, &options), name), Some(json!(true)));
+    }
+
+    #[test]
+    fn only_a_phone_and_this_computer_may_answer_to_fingers() {
+        let mut identity = identity(Machine::ALIASMODE);
+        let options = LaunchOptions::default();
+        for (kind, fingers) in [
+            (None, &[][..]),
+            (Some(DeviceKind::Windows), &WITHOUT_FINGERS),
+            (Some(DeviceKind::Mac), &WITHOUT_FINGERS),
+            (Some(DeviceKind::Linux), &WITHOUT_FINGERS),
+            (Some(DeviceKind::Android), &PHONE[..2]),
+            (Some(DeviceKind::Iphone), &PHONE[..2]),
+        ] {
+            identity.device = kind.map(device);
+            let args = arguments(&launch(&identity, &options), None, None);
+            let args = args.iter().filter_map(|arg| arg.to_str());
+            let is_told = |arg: &&str| arg.contains("touch-events") || arg.contains("Touch");
+            let told: Vec<_> = args.filter(is_told).collect();
+            assert_eq!(told, fingers, "{kind:?}");
+        }
     }
 
     #[test]

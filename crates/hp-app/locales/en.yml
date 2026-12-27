@@ -1778,7 +1778,7 @@ cookies:
   saved_many: "%{count}\u00a0cookies exported. This file gives access to your accounts, keep it like a password."
 
 copies:
-  none: "No backups yet. The first one will be created today."
+  none: "No backups yet."
   which: "Choose a backup"
   title: "Restore from the backup?"
   text: "Profiles, proxies and settings will return to this state: %{copy}. HiddenPool will restart. The current state will be kept as a backup too. Browser data of profiles created later stays on the disk."

@@ -420,11 +420,11 @@ pub fn keep_only(folders: &ProfileFolders, id: ProfileId, numbers: &[u64]) {
     }
 }
 
-/// Takes the open data away.
+/// Takes the open data away. What is held in one place does not keep what lies in the other.
 pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
-    drop_half(folders, id)?;
     let dropped = folders.throw_away(&folders.path(id));
-    dropped.map_err(|e| problem(&e))
+    let dropped = dropped.map_err(|e| problem(&e));
+    drop_half(folders, id).and(dropped)
 }
 
 /// Takes away what was not unpacked to its end. All of it is in the archive.

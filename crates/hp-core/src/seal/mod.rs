@@ -377,12 +377,13 @@ impl SealService {
             return Ok(false);
         };
         if !row.is_open {
-            // Another program has held the open data when they were sealed.
-            let is_left = self.inner.folders.lies_open(id);
-            if is_left {
-                self.tidy(&row).await?;
+            if !self.inner.folders.lies_open(id) {
+                return Ok(false);
             }
-            return Ok(is_left);
+            // Another program has held the open data when they were sealed.
+            if self.tidy(&row).await? {
+                return Ok(true);
+            }
         }
         let seals = self.inner.store.seals();
         let is_fresh = locked(&self.inner.fresh).remove(&id);
@@ -458,16 +459,16 @@ impl SealService {
         .await
     }
 
-    /// Takes away what a sealed profile does not need. A database older than the files must not
-    /// throw away the only data there are.
-    async fn tidy(&self, row: &SealRow) -> Result<(), SealProblem> {
+    /// Takes away what a sealed profile does not need. `false`: its data still lie in the open, for
+    /// the archive the database knows of is not there, and they may be the only ones.
+    async fn tidy(&self, row: &SealRow) -> Result<bool, SealProblem> {
         let id = row.profile_id;
         let own = files::own(&self.inner.folders, id, row.envelope.key_id);
         if own.first() == Some(&row.generation) || self.is_disposable(id).await? {
-            return self.clear_up(id, own).await;
+            return self.clear_up(id, own).await.map(|()| true);
         }
         let folders = self.inner.folders.clone();
-        blocking(move || files::drop_half(&folders, id)).await
+        blocking(move || files::drop_half(&folders, id).map(|()| !folders.path(id).exists())).await
     }
 
     /// Whether something of the profile is in the open, even if the database knows better.
@@ -720,12 +721,12 @@ impl SealService {
             if row.is_open {
                 seals.stays_sealed(id).await?;
             }
-            // A database older than the files must not throw away the only data there are.
-            // What does not go now is taken away once more, before the eyes of the person.
-            return Ok(match self.tidy(row).await {
-                Ok(()) => Found::InOrder,
-                Err(_) => Found::Open,
-            });
+            match self.tidy(row).await {
+                Ok(true) => return Ok(Found::InOrder),
+                Ok(false) => {}
+                // What does not go now is taken away once more, before the eyes of the person.
+                Err(_) => return Ok(Found::Open),
+            }
         }
         locked(&self.inner.survivors).insert(id);
         let key = self.left_key(row).await.unwrap_or_else(|error| {

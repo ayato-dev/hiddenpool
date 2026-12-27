@@ -188,7 +188,7 @@ impl SessionsService {
         let mut wanted: HashMap<ProfileId, bool> = HashMap::new();
         for (id, entry) in &*self.entries() {
             // One that is getting its first password has no row yet.
-            if matches!(entry.state, SessionState::Sealing { .. }) {
+            if is_sealing(&entry.state) {
                 wanted.insert(*id, true);
             }
         }

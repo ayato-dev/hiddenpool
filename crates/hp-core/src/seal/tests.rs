@@ -368,6 +368,32 @@ async fn half_an_opening_is_found_and_taken_away() {
     assert_eq!(archives(&seals, id), [1]);
 }
 
+/// The folder was held when it was to go, and nobody can read the archive the database knows of.
+#[tokio::test]
+async fn open_data_that_are_in_no_archive_are_sealed_and_not_called_so_before() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let folder = seals.inner.folders.path(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("cookies"), "held cookies").unwrap();
+    let archive = seals.inner.folders.archive(id, 1, files::WHOLE);
+    std::fs::remove_file(archive).unwrap();
+    seals.inner.store.clone().close().await.unwrap();
+
+    let seals = desk.start().await;
+    assert_eq!(seals.left_waiting().await, [id]);
+    let locked = seals.close(id, nobody()).await;
+    assert_eq!(locked, Err(SealProblem::Locked));
+    unlock(&seals, id).await;
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert!(!folder.exists());
+    seals.open(id, nobody()).await.unwrap();
+    let cookies = std::fs::read(folder.join("cookies"));
+    assert_eq!(cookies.unwrap(), b"held cookies");
+}
+
 /// Something stands where an archive is on its way out.
 #[tokio::test]
 async fn a_password_is_not_taken_away_before_its_archives_are() {

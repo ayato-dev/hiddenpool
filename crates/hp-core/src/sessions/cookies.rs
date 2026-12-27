@@ -161,13 +161,7 @@ impl SessionsService {
         }
         // Held first: what is true of the card now has to be true when the browser starts.
         let held = self.hold_all(&[id], &SessionState::Starting)?;
-        let card = self.inner.parts.store.profiles().get(id).await?;
-        if card.deleted_at.is_some() {
-            return Err(hp_store::StoreError::ProfileInTrash(id).into());
-        }
-        if card.is_locked() {
-            return Err(hp_store::StoreError::Locked(id).into());
-        }
+        let card = self.usable(id).await?;
         if card.kind == ProfileKind::Disposable {
             return Err(invalid("cookies_disposable"));
         }

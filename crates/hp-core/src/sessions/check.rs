@@ -11,7 +11,6 @@ use hp_automation::{DriveError, Driver};
 use hp_domain::ProfileId;
 use hp_domain::command::Ack;
 use hp_domain::command::fingerprints::Checking;
-use hp_domain::event::CoreEvent;
 use hp_domain::identity::{Identity, SelfCheck};
 use hp_domain::session::LaunchProblem;
 use serde_json::Value;
@@ -31,14 +30,11 @@ impl SessionsService {
 
     /// Answers at once; [`Self::checking`] tells how far it is.
     pub async fn check_fingerprint(&self, id: ProfileId) -> Result<Ack, CoreError> {
-        let card = self.inner.parts.store.profiles().get(id).await?;
-        if card.deleted_at.is_some() {
-            return Err(hp_store::StoreError::ProfileInTrash(id).into());
-        }
+        self.usable(id).await?;
         if self.checks().insert(id, Checking::Running) == Some(Checking::Running) {
             return Ok(Ack {});
         }
-        self.tell_of_check();
+        self.tell_of_profiles();
         let this = self.clone();
         let work = tokio::spawn(async move { this.check(id).await });
         let this = self.clone();
@@ -58,7 +54,7 @@ impl SessionsService {
                     (Err(_), None) => {}
                 }
             }
-            this.tell_of_check();
+            this.tell_of_profiles();
         });
         Ok(Ack {})
     }
@@ -110,13 +106,6 @@ impl SessionsService {
         let nobody_stops_it = CancellationToken::new();
         let done = self.unseen(ready, folder.0.clone(), &nobody_stops_it, work);
         Ok((stranger, done.await?))
-    }
-
-    pub(super) fn tell_of_check(&self) {
-        let parts = &self.inner.parts;
-        let revision = parts.profiles.bump();
-        // No subscriber is not an error: events are for whoever listens.
-        let _ = parts.events.send(CoreEvent::ProfilesChanged { revision });
     }
 }
 

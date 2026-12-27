@@ -225,6 +225,10 @@ async fn a_profile_with_a_password_lies_open_only_while_it_runs() {
             .await
             .contains("ProfileLocked")
     );
+    // Nobody could read what comes of a check either.
+    let check = ui_env("fingerprint_check", json!({ "profile_id": shop.card.id }));
+    let refused = shop.core.dispatch(check).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ProfileLocked);
     assert_eq!(shop.unlock(OTHER).await, 0);
     assert_eq!(shop.unlock(PASSWORD).await, 1);
     assert_eq!(shop.card().await.note.as_str(), "secret-note");

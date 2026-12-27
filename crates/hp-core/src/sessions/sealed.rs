@@ -2,16 +2,16 @@
 //! its data are being encrypted, and nothing is encrypted while a browser works with it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hp_crypto::password::{self, Weakness};
 use hp_domain::ProfileId;
 use hp_domain::command::seals::{ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal};
-use hp_domain::event::CoreEvent;
 use hp_domain::profile::{ProfileCard, ProfileKind};
 use hp_domain::route::Password;
 use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
+use hp_platform::sync::lock;
 use zeroize::Zeroizing;
 
 use super::held::Held;
@@ -20,7 +20,23 @@ use crate::error::CoreError;
 use crate::seal::{Hears, SealService};
 
 /// How often the work with an archive tells how far it is.
-pub(super) const TELLS_EVERY: Duration = Duration::from_millis(100);
+const TELLS_EVERY: Duration = Duration::from_millis(100);
+
+/// Keeps long work from telling how far it is at every step.
+#[derive(Default)]
+pub(super) struct Pace(Mutex<Option<Instant>>);
+
+impl Pace {
+    /// Whether to tell now.
+    pub fn is_time(&self) -> bool {
+        let mut told = lock(&self.0);
+        let is_time = told.is_none_or(|told| told.elapsed() >= TELLS_EVERY);
+        if is_time {
+            *told = Some(Instant::now());
+        }
+        is_time
+    }
+}
 
 fn refused(reason: &'static str) -> CoreError {
     CoreError::Invalid {
@@ -235,17 +251,9 @@ impl SessionsService {
         state: fn(u64, u64) -> SessionState,
         goes_on: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Hears {
-        let (this, told) = (self.clone(), Mutex::new(None::<Instant>));
+        let (this, pace) = (self.clone(), Pace::default());
         Arc::new(move |done, whole| {
-            let is_time = {
-                let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
-                let is_time = told.is_none_or(|told| told.elapsed() >= TELLS_EVERY);
-                if is_time {
-                    *told = Some(Instant::now());
-                }
-                is_time
-            };
-            if is_time {
+            if pace.is_time() {
                 this.set(id, state(done, whole));
             }
             goes_on()
@@ -271,12 +279,6 @@ impl SessionsService {
             }
             Err(problem) => Err(LaunchProblem::NotSealed(problem)),
         }
-    }
-
-    pub(super) fn tell_of_profiles(&self) {
-        let parts = &self.inner.parts;
-        let revision = parts.profiles.bump();
-        let _ = parts.events.send(CoreEvent::ProfilesChanged { revision });
     }
 
     /// The person closes the program: open data of a profile with a password would stay in the

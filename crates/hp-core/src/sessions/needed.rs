@@ -88,7 +88,7 @@ impl SessionsService {
         self.checks()
             .retain(|id, checking| !(cured.contains(id) && is_failed_check(checking)));
         self.tell();
-        self.tell_of_check();
+        self.tell_of_profiles();
     }
 
     async fn lacks_browser(&self, id: ProfileId) -> bool {

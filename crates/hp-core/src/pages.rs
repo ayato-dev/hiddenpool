@@ -31,7 +31,7 @@ use url::Url;
 use crate::sessions::{CookieWork, CookiesDone};
 
 /// The first start of a browser reads fonts and builds caches.
-const SPEAKS_IN: Duration = Duration::from_secs(90);
+pub(crate) const SPEAKS_IN: Duration = Duration::from_secs(90);
 /// An agent that has not done anything for so long has gone.
 const HOLDS_FOR: Duration = Duration::from_secs(300);
 const USUAL_ELEMENTS: usize = 400;

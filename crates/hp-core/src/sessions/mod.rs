@@ -26,7 +26,7 @@ use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::command::{Ack, Caller};
 use hp_domain::event::CoreEvent;
 use hp_domain::identity::Machine;
-use hp_domain::profile::{LaunchMode, ProfileKind};
+use hp_domain::profile::{LaunchMode, ProfileCard, ProfileKind};
 use hp_domain::session::{
     Cut, Hold, LaunchProblem, OnMismatch, SealProblem, Session, SessionState,
 };
@@ -34,7 +34,7 @@ use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_engines::Hands;
 use hp_platform::process::{Process, SpawnError, spawn, spawn_with_channel};
-use hp_store::Store;
+use hp_store::{Store, StoreError};
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -44,7 +44,7 @@ use crate::engines::EnginesService;
 use crate::error::CoreError;
 use crate::extensions::ExtensionsService;
 use crate::network::{Entrance, NetworkService, Watch};
-use crate::pages::{Pages, PagesError, Task, Worker};
+use crate::pages::{Pages, PagesError, SPEAKS_IN, Task, Worker};
 use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
@@ -63,8 +63,6 @@ const CLOSES_IN: Duration = Duration::from_secs(10);
 const LAST_WORDS_IN: Duration = Duration::from_secs(1);
 /// Clients of agents break a call off after a minute.
 const LONGEST_WAIT_S: u16 = 60;
-/// The first start of a browser reads fonts and builds caches.
-const SPEAKS_IN: Duration = Duration::from_secs(90);
 /// `STATUS_INVALID_IMAGE_HASH`: Windows does not trust a file of the browser.
 const UNTRUSTED: u32 = 0xC000_0428;
 
@@ -241,14 +239,7 @@ impl SessionsService {
             return Err(CoreError::AtWork);
         }
         for id in &ids {
-            // A profile that is not there or in the bin is refused before anything starts.
-            let card = self.inner.parts.store.profiles().get(*id).await?;
-            if card.deleted_at.is_some() {
-                return Err(hp_store::StoreError::ProfileInTrash(*id).into());
-            }
-            if card.is_locked() {
-                return Err(hp_store::StoreError::Locked(*id).into());
-            }
+            self.usable(*id).await?;
         }
         for id in &ids {
             // The others are open already.
@@ -279,6 +270,18 @@ impl SessionsService {
         let mut sessions = self.list();
         sessions.retain(|session| ids.contains(&session.profile_id));
         Ok(sessions)
+    }
+
+    /// The card of a profile, unless it is in the bin or locked.
+    async fn usable(&self, id: ProfileId) -> Result<ProfileCard, CoreError> {
+        let card = self.inner.parts.store.profiles().get(id).await?;
+        if card.deleted_at.is_some() {
+            return Err(StoreError::ProfileInTrash(id).into());
+        }
+        if card.is_locked() {
+            return Err(StoreError::Locked(id).into());
+        }
+        Ok(card)
     }
 
     /// Open profiles close and open again with their pages, by another way.
@@ -885,10 +888,7 @@ impl SessionsService {
     async fn note(&self, id: ProfileId, opened: bool) {
         let parts = &self.inner.parts;
         match parts.store.profiles().note_session(id, opened).await {
-            Ok(()) => {
-                let revision = parts.profiles.bump();
-                let _ = parts.events.send(CoreEvent::ProfilesChanged { revision });
-            }
+            Ok(()) => self.tell_of_profiles(),
             // The program may be ending.
             Err(e) => tracing::info!(profile = %id, error = %e, "a session is not noted"),
         }
@@ -913,6 +913,13 @@ impl SessionsService {
     fn tell(&self) {
         // No subscriber is not an error: events are for whoever listens.
         let _ = self.inner.parts.events.send(CoreEvent::SessionsChanged);
+    }
+
+    /// The cards of the profiles are not what they were.
+    pub fn tell_of_profiles(&self) {
+        let parts = &self.inner.parts;
+        let revision = parts.profiles.bump();
+        let _ = parts.events.send(CoreEvent::ProfilesChanged { revision });
     }
 
     fn checks(&self) -> MutexGuard<'_, HashMap<ProfileId, Checking>> {

@@ -58,7 +58,7 @@ HTTP, HTTPS, SOCKS4, SOCKS5, Shadowsocks и цепочки из них. WireGuar
 
 ### <img src="docs/media/tile-extensions.svg" width="32" align="top" alt=""> Расширения
 
-Из Chrome Web Store, addons.mozilla.org, файла или папки. Назначаются профилям по одному или наборами и обновляются автоматически.
+uBlock Origin, Bitwarden, Dark Reader и другие расширения с открытым кодом добавляются в один клик. Остальные берутся из Chrome Web Store, addons.mozilla.org, файла или папки. Назначаются профилям по одному или наборами и обновляются автоматически.
 
 </td>
 <td valign="top">
@@ -228,7 +228,7 @@ hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 
 В HiddenPool нет телеметрии и учётных записей. Сама программа выходит в интернет только сюда:
 
-- GitHub: обновления, браузеры и Xray; сайт Tor Project: Tor;
+- GitHub: обновления, браузеры, Xray и готовые расширения; сайт Tor Project: Tor;
 - DB-IP: база стран и городов;
 - Chrome Web Store и Firefox Add-ons: расширения, которые вы добавляете, и дважды в день их новые версии;
 - серверы подписок, которые вы добавляете;

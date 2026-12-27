@@ -395,7 +395,11 @@ impl Process {
 
     pub fn terminate(&self) -> Result<(), PlatformError> {
         // SAFETY: the handle has the right to terminate.
-        unsafe { TerminateProcess(self.raw(), 1) }.map_err(|e| os_error("TerminateProcess", &e))
+        match unsafe { TerminateProcess(self.raw(), 1) } {
+            // Windows refuses to end what has ended by itself.
+            Err(_) if self.exit_code().is_some() => Ok(()),
+            ended => ended.map_err(|e| os_error("TerminateProcess", &e)),
+        }
     }
 
     /// Waits for the end without a thread of its own.
@@ -500,6 +504,22 @@ fn image(process: HANDLE) -> Result<PathBuf, PlatformError> {
     }
     .map_err(|e| os_error("QueryFullProcessImageNameW", &e))?;
     Ok(OsString::from_wide(&buffer[..length as usize]).into())
+}
+
+/// What a process that has ended has started and left behind: Windows still tells whose children
+/// they were. Its id may belong to somebody else by now, so only those from the same program count.
+pub fn orphans(of: &Identity) -> Vec<Process> {
+    let children = parents().into_iter();
+    children
+        .filter(|(_, parent)| *parent == of.pid)
+        .filter_map(|(pid, _)| Process::open(pid))
+        .filter(|child| {
+            let Identity {
+                created, program, ..
+            } = child.identity();
+            *created >= of.created && *program == of.program
+        })
+        .collect()
 }
 
 /// Every process by its id with the id of its parent.

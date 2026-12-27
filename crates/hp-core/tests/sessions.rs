@@ -353,6 +353,21 @@ async fn a_browser_outlives_a_crash_and_is_found_again() {
     assert_eq!(sessions(&core).await, []);
 }
 
+/// The network and the storage of a browser are processes of their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_everything() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Helped").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let TestCore { dir, core: old, .. } = core;
+    let core = core_in(dir, TestHooks::default()).await;
+    stop(&core, &card, false).await;
+    until(&core, &card, |state| state.is_none()).await;
+    assert!(data(&core, &card).join("late.txt").exists());
+    drop(old);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_without_a_window_yet_outlives_a_crash_too() {
     let core = core_with_browser().await;

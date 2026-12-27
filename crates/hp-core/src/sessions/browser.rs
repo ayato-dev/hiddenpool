@@ -114,10 +114,11 @@ impl Browser {
         let ended = if let Some(job) = &self.job {
             job.terminate()
         } else {
-            let mut tree = process::tree(self.identity());
-            // Children first: a parent would start them again.
-            tree.reverse();
-            tree.iter().try_for_each(Process::terminate)
+            // Children first: a parent would start them again. One that stays must not save the
+            // others.
+            let tree = process::tree(self.identity());
+            let ended = tree.iter().rev().map(Process::terminate);
+            ended.fold(Ok(()), Result::and)
         };
         if let Err(e) = ended {
             tracing::warn!(error = %e, "cannot end a browser");
@@ -126,11 +127,8 @@ impl Browser {
 
     /// Call after the main process has ended: nobody may write to the profile afterwards.
     pub async fn everybody_left(&self) {
-        let Some(job) = &self.job else {
-            return;
-        };
         let empty = async {
-            while !job.processes().is_empty() {
+            while !self.processes().is_empty() {
                 tokio::time::sleep(LOOK_EVERY).await;
             }
         };

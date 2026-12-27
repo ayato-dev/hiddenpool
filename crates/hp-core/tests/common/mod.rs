@@ -203,6 +203,17 @@ pub async fn core_with_stores(stores: Stores) -> TestCore {
     core
 }
 
+/// A core that offers these ready extensions, on the data in `dir`.
+pub async fn core_with_catalogue(dir: TempDir, stores: Stores, catalogue: Value) -> TestCore {
+    let env = portable_env(dir.path());
+    let around = Around {
+        stores,
+        catalogue: Some(catalogue),
+        ..Around::default()
+    };
+    start(dir, env, around).await
+}
+
 /// A core that downloads the browsers of this list.
 pub async fn core_with_index(index: EngineIndex) -> TestCore {
     let around = Around {
@@ -259,6 +270,8 @@ struct Around {
     hooks: TestHooks,
     places: String,
     stores: Stores,
+    /// The list of ready extensions; the one of the program without it.
+    catalogue: Option<Value>,
     updates: UpdateSource,
     index: EngineIndex,
     computer: fn() -> Computer,
@@ -276,6 +289,7 @@ impl Default for Around {
                 chrome: NOBODY.to_owned(),
                 mozilla: NOBODY.to_owned(),
             },
+            catalogue: None,
             updates: UpdateSource {
                 address: NOBODY.to_owned(),
                 keys: Vec::new(),
@@ -304,7 +318,7 @@ async fn start(dir: TempDir, env: AppEnv, around: Around) -> TestCore {
         FileSettings::default(),
         Settings::default(),
     );
-    let deps = CoreDeps::new(
+    let mut deps = CoreDeps::new(
         store.clone(),
         clock,
         settings,
@@ -320,6 +334,9 @@ async fn start(dir: TempDir, env: AppEnv, around: Around) -> TestCore {
     .with_system_proxy(around.system_proxy)
     .with_unseen_browsers(around.are_browsers_unseen)
     .with_hooks(around.hooks);
+    if let Some(catalogue) = around.catalogue {
+        deps = deps.with_catalogue(catalogue.to_string());
+    }
     let core = Core::start(deps).unwrap();
     TestCore {
         core,

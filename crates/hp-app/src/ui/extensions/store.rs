@@ -3,7 +3,10 @@
 use std::collections::HashMap;
 
 use gpui_kit::{App, Context, EventEmitter};
-use hp_domain::command::extensions::{ExtensionList, ExtensionListOutput, ExtensionSetUpdate};
+use hp_domain::catalogue::ReadyExtension;
+use hp_domain::command::extensions::{
+    ExtensionCatalogue, ExtensionList, ExtensionListOutput, ExtensionSetUpdate,
+};
 use hp_domain::extension::{ExtensionCard, ExtensionSet};
 use hp_domain::text::natural_key;
 use hp_domain::{ExtensionId, ExtensionSetId};
@@ -16,6 +19,8 @@ pub struct ExtensionsStore {
     core: CoreLink,
     /// By name as people count.
     library: ExtensionListOutput,
+    /// What the program offers by itself.
+    ready: Vec<ReadyExtension>,
     reads: Reads,
     edits: Edits,
 }
@@ -30,6 +35,7 @@ impl ExtensionsStore {
         let mut store = Self {
             core,
             library: ExtensionListOutput::default(),
+            ready: Vec::new(),
             reads: Reads::of("extensions"),
             edits: Edits::default(),
         };
@@ -51,6 +57,15 @@ impl ExtensionsStore {
 
     pub fn set(&self, id: ExtensionSetId) -> Option<&ExtensionSet> {
         self.sets().iter().find(|set| set.id == id)
+    }
+
+    pub fn ready(&self) -> &[ReadyExtension] {
+        &self.ready
+    }
+
+    /// The one the list calls so.
+    pub fn ready_one(&self, id: &str) -> Option<&ReadyExtension> {
+        self.ready.iter().find(|entry| entry.id == id)
     }
 
     /// As the search of the profiles knows them.
@@ -78,6 +93,17 @@ impl ExtensionsStore {
             library.extensions.push(card);
         }
         self.know(library, cx);
+    }
+
+    /// The same with what a ready extension has become.
+    pub fn learn_ready(&mut self, id: &str, cards: Vec<ExtensionCard>, cx: &mut Context<Self>) {
+        let entry = self.ready.iter_mut().find(|entry| entry.id == id);
+        for build in entry.into_iter().flat_map(|entry| &mut entry.builds) {
+            let added = cards.iter();
+            let mut added = added.filter(|card| card.description.family == build.family);
+            build.extension_id = added.next().map(|card| card.id).or(build.extension_id);
+        }
+        self.learn(cards, cx);
     }
 
     /// The same with a set.
@@ -115,10 +141,15 @@ impl ExtensionsStore {
         exchange::read(
             self,
             |this| &mut this.reads,
-            |this, _| this.core.call(ExtensionList {}),
-            |this, library, cx| {
-                if let Some(library) = library {
+            |this, _| {
+                let library = this.core.call(ExtensionList {});
+                let ready = this.core.call(ExtensionCatalogue {});
+                async { Ok((library.await?, ready.await?)) }
+            },
+            |this, lists, cx| {
+                if let Some((library, ready)) = lists {
                     this.take(library);
+                    this.ready = ready;
                 }
                 cx.emit(Changed);
                 cx.notify();
@@ -167,6 +198,17 @@ impl ExtensionsStore {
             card("Наш помощник", "chromium", json!({})),
         ];
         let cards: Vec<ExtensionCard> = cards.into_iter().flatten().collect();
+        let blocker = self
+            .ready
+            .iter_mut()
+            .find(|entry| entry.id == "ublock-origin");
+        for (build, card) in blocker
+            .into_iter()
+            .flat_map(|entry| &mut entry.builds)
+            .zip(&cards)
+        {
+            build.extension_id = Some(card.id);
+        }
         let set = |name: &str, extensions: &[ExtensionCard]| {
             let extensions: Vec<_> = extensions.iter().map(|card| card.id).collect();
             let set =

@@ -15,8 +15,9 @@ use super::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
 };
 use super::extensions::{
-    ExtensionAcceptUpdate, ExtensionAdd, ExtensionCheckUpdates, ExtensionDelete, ExtensionList,
-    ExtensionSetCreate, ExtensionSetDelete, ExtensionSetUpdate, ProfileExtensions,
+    ExtensionAcceptUpdate, ExtensionAdd, ExtensionCatalogue, ExtensionCatalogueAdd,
+    ExtensionCheckUpdates, ExtensionDelete, ExtensionList, ExtensionSetCreate, ExtensionSetDelete,
+    ExtensionSetUpdate, ProfileExtensions,
 };
 use super::fingerprints::{
     DeviceBuild, DeviceModels, FingerprintCheck, FingerprintGet, FingerprintRead,
@@ -189,6 +190,8 @@ commands! {
     CookieClear(CookieClear),
     ExtensionList(ExtensionList),
     ExtensionAdd(ExtensionAdd),
+    ExtensionCatalogue(ExtensionCatalogue),
+    ExtensionCatalogueAdd(ExtensionCatalogueAdd),
     ExtensionDelete(ExtensionDelete),
     ExtensionCheckUpdates(ExtensionCheckUpdates),
     ExtensionAcceptUpdate(ExtensionAcceptUpdate),

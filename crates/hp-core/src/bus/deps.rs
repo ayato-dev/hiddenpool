@@ -5,6 +5,7 @@ use std::sync::Arc;
 use hp_crypto::password::Effort;
 use hp_domain::Clock;
 use hp_engines::{EngineIndex, GEO_SOURCE, TOOLS};
+use hp_extensions::catalogue::CATALOGUE;
 use hp_extensions::store::Stores;
 use hp_platform::keychain::Keychain;
 
@@ -25,6 +26,8 @@ pub struct CoreDeps {
     pub keychain: Arc<dyn Keychain>,
     pub(super) geo_source: String,
     pub(super) stores: Stores,
+    /// The list of ready extensions.
+    pub(super) catalogue: String,
     /// The list of the programs that ways need.
     pub(super) tools: String,
     pub(super) updates: UpdateSource,
@@ -62,6 +65,7 @@ impl CoreDeps {
             keychain,
             geo_source: GEO_SOURCE.to_owned(),
             stores: Stores::default(),
+            catalogue: CATALOGUE.to_owned(),
             tools: TOOLS.to_owned(),
             updates: UpdateSource::default(),
             system_proxy: hp_platform::os::system_proxy,

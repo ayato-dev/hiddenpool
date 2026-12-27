@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use super::profiles::ProfilesOutput;
 use super::{Ack, CommandMeta, Request};
-use crate::extension::{ExtensionCard, ExtensionSet};
+use crate::catalogue::ReadyExtension;
+use crate::error::CommandError;
+use crate::extension::{ExtensionCard, ExtensionSet, Family};
 use crate::id::{ExtensionId, ExtensionSetId, ProfileId};
 use crate::profile::GroupName;
 
@@ -35,6 +37,49 @@ pub struct ExtensionAdd {
 }
 
 request!(ExtensionAdd, "extension_add", WRITE.slow(), ExtensionCard);
+
+/// Lists the ready extensions the program offers by itself, open source and each from its author,
+/// and tells which of them the library has.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExtensionCatalogue {}
+
+request!(
+    ExtensionCatalogue,
+    "extension_catalogue",
+    READ,
+    Vec<ReadyExtension>
+);
+
+/// Puts a ready extension into the library, for every browser it is made for. What is there
+/// already stays. No profile gets it by that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExtensionCatalogueAdd {
+    /// Its `id` in `extension_catalogue`.
+    pub entry: String,
+    /// Only for the browsers of these families. Empty: for all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub families: Vec<Family>,
+}
+
+/// What of it is in the library now. When nothing is, the command is refused as a whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ExtensionCatalogueAdded {
+    pub added: Vec<ExtensionCard>,
+    pub refused: Vec<RefusedBuild>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RefusedBuild {
+    pub family: Family,
+    pub error: CommandError,
+}
+
+request!(
+    ExtensionCatalogueAdd,
+    "extension_catalogue_add",
+    WRITE.slow(),
+    ExtensionCatalogueAdded
+);
 
 /// Removes extensions from the library. Profiles lose them at their next start, together with their
 /// data.

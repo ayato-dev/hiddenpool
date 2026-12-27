@@ -66,11 +66,20 @@ impl CoreDeps {
         self
     }
 
-    /// The programs that ways need are looked for where nobody answers, and Windows has no
-    /// proxy: a test never goes to the internet.
+    /// Another list of ready extensions.
+    #[must_use]
+    pub fn with_catalogue(mut self, json: String) -> Self {
+        self.catalogue = json;
+        self
+    }
+
+    /// The programs that ways need and ready extensions are looked for where nobody answers, and
+    /// Windows has no proxy: a test never goes to the internet.
     #[must_use]
     pub fn alone(mut self) -> Self {
-        self.tools = self.tools.replace("https://", "http://127.0.0.1:1/");
+        let nobody = "http://127.0.0.1:1/";
+        self.tools = self.tools.replace("https://", nobody);
+        self.catalogue = self.catalogue.replace("https://github.com/", nobody);
         self.system_proxy = || None;
         // A real password takes a second, and tests have many of them.
         self.measure_password = || {

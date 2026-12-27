@@ -1,6 +1,8 @@
 //! The library of extensions: added by hand, brought up to date by itself (05 §7, §10), and
 //! handed to the profiles that want them.
 
+mod ready;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +23,7 @@ use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::subscription::FetchProblem;
 use hp_domain::{Clock, ExtensionId, ExtensionSetId};
 use hp_engines::{Packages, WayOut, load};
+use hp_extensions::catalogue::{Catalogue, Package};
 use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_mozilla};
 use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, is_picture, prepare};
 use hp_store::{Store, Stored, Version};
@@ -40,13 +43,26 @@ const LOOK_EVERY: Duration = Duration::from_hours(12);
 /// The Chrome Web Store is asked about this many at once.
 const TOGETHER: usize = 20;
 
+/// Where extensions come from, besides files.
+pub(crate) struct Sources {
+    stores: Stores,
+    catalogue: Catalogue,
+}
+
+impl Sources {
+    pub fn new(stores: Stores, catalogue: &str) -> Result<Self, CoreError> {
+        let catalogue = Catalogue::parse(catalogue).map_err(CoreError::Catalogue)?;
+        Ok(Self { stores, catalogue })
+    }
+}
+
 struct Inner {
     store: Store,
     packages: Packages,
     way_out: Arc<dyn WayOut>,
     clock: Arc<dyn Clock>,
     events: broadcast::Sender<CoreEvent>,
-    stores: Stores,
+    sources: Sources,
     /// With a folder for each version.
     root: PathBuf,
     /// Whoever changes the library does it alone.
@@ -66,6 +82,21 @@ struct Round {
     updated: usize,
     /// A store did not answer.
     unreachable: Option<PackageProblem>,
+}
+
+/// A newer version, and where it is.
+enum Next {
+    InStore(Newer),
+    Released(Package),
+}
+
+impl Next {
+    fn version(&self) -> &str {
+        match self {
+            Self::InStore(newer) => &newer.version,
+            Self::Released(package) => &package.version,
+        }
+    }
 }
 
 /// The page tells that newer versions are being looked for, for as long as this lives.
@@ -106,7 +137,7 @@ impl ExtensionsService {
         way_out: Arc<dyn WayOut>,
         clock: Arc<dyn Clock>,
         events: broadcast::Sender<CoreEvent>,
-        stores: Stores,
+        sources: Sources,
         root: PathBuf,
     ) -> Self {
         Self {
@@ -116,7 +147,7 @@ impl ExtensionsService {
                 way_out,
                 clock,
                 events,
-                stores,
+                sources,
                 root,
                 turn: Mutex::default(),
                 is_checking: AtomicBool::new(false),
@@ -177,12 +208,22 @@ impl ExtensionsService {
     pub async fn add(&self, source: &str) -> Result<ExtensionCard, CoreError> {
         let wanted = Wanted::read(source).ok_or(PackageProblem::Unclear)?;
         let _turn = self.inner.turn.lock().await;
+        self.add_wanted(wanted).await
+    }
+
+    /// For whoever has the turn.
+    async fn add_wanted(&self, wanted: Wanted) -> Result<ExtensionCard, CoreError> {
         let (files, asked, origin) = match wanted {
             Wanted::Chrome(id) => {
-                let address = self.inner.stores.chrome_package(id, &self.chromium());
+                let browser_id = id.to_string();
+                if let Some(twin) = self.twin(&browser_id).await? {
+                    return Ok(twin);
+                }
+                let stores = &self.inner.sources.stores;
+                let address = stores.chrome_package(id, &self.chromium());
                 let asked = Asked {
                     family: Some(Family::Chromium),
-                    browser_id: Some(id.to_string()),
+                    browser_id: Some(browser_id),
                     ..Asked::default()
                 };
                 let package = self.package(&address, None).await?;
@@ -196,6 +237,7 @@ impl ExtensionsService {
                     family: Some(Family::Firefox),
                     browser_id: Some(addon.gecko_id),
                     is_vouched_for: true,
+                    ..Asked::default()
                 };
                 let origin = Origin::Mozilla { slug: addon.slug };
                 (Files::Package(package), asked, origin)
@@ -225,6 +267,15 @@ impl ExtensionsService {
         } else {
             origin
         };
+        self.keep((folder, prepared), origin).await
+    }
+
+    /// Puts a version into the library, in the place of the one that is there.
+    async fn keep(
+        &self,
+        (folder, prepared): (Uuid, Prepared),
+        origin: Origin,
+    ) -> Result<ExtensionCard, CoreError> {
         let known = self.inner.store.extensions().list().await?;
         let known = known.into_iter().find(|known| {
             let (one, other) = (&known.card.description, &prepared.description);
@@ -374,7 +425,7 @@ impl ExtensionsService {
     ) -> Result<Vec<u8>, PackageProblem> {
         let loaded = load(&*self.inner.way_out, address, &self.agent(), LARGEST).await;
         let loaded = loaded.map_err(to_package)?;
-        if loaded.body.is_empty() || !self.inner.stores.send_from(&loaded.address) {
+        if loaded.body.is_empty() || !self.inner.sources.stores.send_from(&loaded.address) {
             return Err(PackageProblem::NotFound);
         }
         if sha256.is_some_and(|expected| !is_hash(expected, &loaded.body)) {
@@ -390,7 +441,7 @@ impl ExtensionsService {
     }
 
     async fn addon(&self, name: &str) -> Result<hp_extensions::store::Addon, PackageProblem> {
-        let page = self.inner.stores.mozilla_page(name);
+        let page = self.inner.sources.stores.mozilla_page(name);
         read_mozilla(&self.answer(&page).await?)
     }
 
@@ -439,7 +490,11 @@ impl ExtensionsService {
                 let told = &known.card.description;
                 (told.browser_id.as_str(), self.version_here(known))
             });
-            let address = self.inner.stores.chrome_versions(ids, &self.chromium());
+            let address = self
+                .inner
+                .sources
+                .stores
+                .chrome_versions(ids, &self.chromium());
             // A refusal of the whole question says nothing about any of them.
             let answer = self
                 .answer(&address)
@@ -454,14 +509,25 @@ impl ExtensionsService {
                     Ok(answer) => read_chrome_versions(answer, id),
                     Err(problem) => Err(*problem),
                 };
+                let newer = newer.map(|newer| newer.map(Next::InStore));
                 self.update(known.clone(), newer, round).await?;
             }
         }
         for known in others {
-            let Origin::Mozilla { slug } = &known.card.origin else {
-                continue;
+            let newer = match &known.card.origin {
+                Origin::Mozilla { slug } => {
+                    let addon = self.addon(slug).await;
+                    addon.map(|addon| Next::InStore(addon.newest))
+                }
+                Origin::Catalogue { entry } => {
+                    let family = known.card.description.family;
+                    let package = self.inner.sources.catalogue.package(entry, family);
+                    let package = package.cloned().map(Next::Released);
+                    package.ok_or(PackageProblem::NotFound)
+                }
+                Origin::ChromeStore | Origin::File => continue,
             };
-            let newer = self.addon(slug).await.map(|addon| Some(addon.newest));
+            let newer = newer.map(Some);
             self.update(known, newer, round).await?;
         }
         Ok(())
@@ -470,14 +536,14 @@ impl ExtensionsService {
     async fn update(
         &self,
         known: Stored,
-        newer: Result<Option<Newer>, PackageProblem>,
+        newer: Result<Option<Next>, PackageProblem>,
         round: &mut Round,
     ) -> Result<(), CoreError> {
-        let is_newer = |newer: &Newer| {
+        let is_newer = |newer: &Next| {
             let waiting = known.card.waiting.as_ref();
             let than = waiting.map(|waiting| waiting.version.as_str());
             let than = than.unwrap_or_else(|| self.version_here(&known));
-            compare_versions(&newer.version, than).is_gt()
+            compare_versions(newer.version(), than).is_gt()
         };
         let brought = match newer {
             Ok(newer) => match newer.filter(is_newer) {
@@ -526,13 +592,20 @@ impl ExtensionsService {
         }
     }
 
-    async fn bring(&self, known: &Stored, newer: &Newer) -> Result<Version, PackageProblem> {
-        let package = self.package(&newer.address, Some(&newer.sha256)).await?;
+    async fn bring(&self, known: &Stored, newer: &Next) -> Result<Version, PackageProblem> {
+        let (package, key) = match newer {
+            Next::InStore(newer) => {
+                let package = self.package(&newer.address, Some(&newer.sha256));
+                (package.await?, None)
+            }
+            Next::Released(package) => (self.released(package).await?, package.key()),
+        };
         let told = &known.card.description;
         let asked = Asked {
             family: Some(told.family),
             browser_id: Some(told.browser_id.clone()),
             is_vouched_for: true,
+            key,
         };
         let (folder, prepared) = self.prepare(Files::Package(package), asked).await?;
         Ok(Version {

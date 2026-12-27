@@ -424,6 +424,8 @@ impl Core {
             }
             Command::ExtensionList(_) => answer(extensions.list()).await,
             Command::ExtensionAdd(request) => answer(extensions.add(&request.source)).await,
+            Command::ExtensionCatalogue(_) => answer(extensions.catalogue()).await,
+            Command::ExtensionCatalogueAdd(request) => answer(extensions.add_ready(request)).await,
             Command::ExtensionDelete(request) => {
                 let deleted = extensions.delete(request.extension_ids);
                 self.change(async { deleted.await.map(|()| Ack {}) }).await

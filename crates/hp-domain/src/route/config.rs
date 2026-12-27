@@ -92,7 +92,9 @@ fn of_clash(text: &str) -> Option<Map<String, Value>> {
         file.ok()
     };
     let form = read(Form::File)?;
-    let Value::Object(file) = read(Form::Known(&form))? else {
+    let mut file = read(Form::Known(&form))?;
+    merge(&mut file);
+    let Value::Object(file) = file else {
         return None;
     };
     let is_list = match file.get("proxies") {
@@ -102,6 +104,29 @@ fn of_clash(text: &str) -> Option<Map<String, Value>> {
             .is_some_and(|rows| rows.iter().all(Value::is_object)),
     };
     is_list.then_some(file)
+}
+
+/// Under `<<` stand blocks of settings written elsewhere. What a proxy says itself goes first.
+fn merge(value: &mut Value) {
+    match value {
+        Value::Array(rows) => rows.iter_mut().for_each(merge),
+        Value::Object(settings) => {
+            let blocks = match settings.remove("<<") {
+                Some(Value::Array(blocks)) => blocks,
+                block => block.into_iter().collect(),
+            };
+            for mut block in blocks {
+                merge(&mut block);
+                if let Value::Object(block) = block {
+                    for (key, value) in block {
+                        settings.entry(key).or_insert(value);
+                    }
+                }
+            }
+            settings.values_mut().for_each(merge);
+        }
+        _ => {}
+    }
 }
 
 /// What is known of a value before it is read.
@@ -1120,12 +1145,20 @@ proxies:
 
     #[test]
     fn a_block_of_settings_may_be_repeated_in_every_proxy() {
-        let block = "udp: true, tfo: true, skip-cert-verify: false, client-fingerprint: chrome";
-        let proxy = "{ <<: *p, name: a, type: http, server: h.example, port: 1 }";
+        let block = "type: http, server: h.example, port: 1, username: u, password: 1.10";
+        let proxy = "{ <<: *p, name: a, port: 2 }";
         let proxies = vec![proxy; 40_000].join(", ");
         let text = format!("p: &p {{ {block} }}\nproxies: [{proxies}]");
-        let lines = parse_config(&text, &Protocol::Unknown, 50_000);
-        assert_eq!(lines.map(|lines| lines.len()), Some(40_000));
+        let read = parse_config(&text, &Protocol::Unknown, 50_000).unwrap();
+        assert_eq!(read.len(), 40_000);
+        let Line::Other(first) = &read[0].1 else {
+            panic!("{:?}", read[0]);
+        };
+        assert_eq!(first.password.expose(), "1.10");
+        assert_eq!(told(&read[0].1), "a, h.example:2, Http");
+        let several = "a: &a { type: http, port: 1 }\nb: &b { server: h.example, port: 2 }\n\
+                       proxies: [{ <<: [*a, *b], name: c }]";
+        assert_eq!(told(&lines(several)[0]), "c, h.example:1, Http");
     }
 
     #[test]

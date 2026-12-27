@@ -9,6 +9,13 @@
   const numbers = new WeakMap();
   const elements = new Map();
 
+  // A form answers with a field of its own that is called like something it knows of itself, such
+  // as `title` or `childNodes`. So whatever may be a form is not asked directly.
+  const own = (e, key) => Reflect.get(Object.getPrototypeOf(e), key, e);
+  const run = (e, method, ...about) => Reflect.apply(own(e, method), e, about);
+  const tag_of = (e) => own(e, 'localName');
+  const attribute = (e, name) => run(e, 'getAttribute', name);
+
   const ROLES = {
     a: (e) => (e.hasAttribute('href') ? 'link' : null),
     article: 'article',
@@ -76,54 +83,58 @@
   const quoted = (text) => JSON.stringify(text);
 
   const role = (e) => {
-    const given = e.getAttribute('role')?.trim().split(/\s+/)[0];
-    if (given && given !== 'none' && given !== 'presentation') return given;
-    const known = ROLES[e.localName];
+    const given = attribute(e, 'role')?.trim().toLowerCase().split(/\s+/)[0];
+    const is_word = given && /^[a-z-]+$/.test(given);
+    if (is_word && given !== 'none' && given !== 'presentation') return given;
+    const known = ROLES[tag_of(e)];
     return typeof known === 'function' ? known(e) : (known ?? null);
   };
 
   const inside = (node) => {
-    if (node.shadowRoot) return node.shadowRoot.childNodes;
-    if (node.localName === 'slot') {
+    const shadow = own(node, 'shadowRoot');
+    if (shadow) return shadow.childNodes;
+    if (tag_of(node) === 'slot') {
       const given = node.assignedNodes({ flatten: true });
       if (given.length > 0) return given;
     }
-    return node.childNodes;
+    return own(node, 'childNodes');
   };
 
   const words = (e) => {
-    const text = short(e.innerText ?? e.textContent);
+    const text = short(own(e, 'innerText') ?? own(e, 'textContent'));
     if (text) return text;
-    const picture = e.querySelector('[alt]:not([alt=""]), [aria-label], [title], svg title');
+    const telling = '[alt]:not([alt=""]), [aria-label], [title], svg title';
+    const picture = run(e, 'querySelector', telling);
     if (!picture) return '';
-    const { alt, title } = picture;
-    return short(picture.getAttribute('aria-label') || alt || title || picture.textContent);
+    const [alt, title] = [own(picture, 'alt'), attribute(picture, 'title')];
+    return short(attribute(picture, 'aria-label') || alt || title || own(picture, 'textContent'));
   };
 
   const name = (e, as) => {
-    const root = e.getRootNode();
-    const by = e.getAttribute('aria-labelledby');
+    const root = run(e, 'getRootNode');
+    const by = attribute(e, 'aria-labelledby');
     if (by) {
-      const parts = by.split(/\s+/).map((id) => root.getElementById?.(id)?.textContent ?? '');
-      const text = short(parts.join(' '));
+      const parts = by.split(/\s+/).map((id) => root.getElementById?.(id));
+      const text = short(parts.map((part) => part && own(part, 'textContent')).join(' '));
       if (text) return text;
     }
-    const given = short(e.getAttribute('aria-label'));
+    const given = short(attribute(e, 'aria-label'));
     if (given) return given;
-    if (e.localName === 'input' && INPUTS[e.type] === 'button') {
+    if (tag_of(e) === 'input' && INPUTS[e.type] === 'button') {
       return short(e.value || e.alt || e.title || e.type);
     }
-    const label = [...(e.labels ?? [])].map((label) => label.innerText).join(' ');
-    const said = short(label || e.alt);
+    const label = [...(own(e, 'labels') ?? [])].map((label) => label.innerText).join(' ');
+    const said = short(label || own(e, 'alt'));
     if (said) return said;
     const text = NAMED_BY_CONTENT.has(as) ? words(e) : '';
-    return text || short(e.title || e.placeholder || e.name);
+    return text || short(attribute(e, 'title') || own(e, 'placeholder') || own(e, 'name'));
   };
 
-  const field = (e) => e.localName === 'textarea' || (e.localName === 'input' && !INPUTS[e.type])
-    || ['search', 'number'].includes(e.type);
-  const editable = (e) => field(e) || e.isContentEditable;
-  const disabled = (e) => e.matches(':disabled') || e.getAttribute('aria-disabled') === 'true';
+  const field = (e) => tag_of(e) === 'textarea'
+    || (tag_of(e) === 'input' && (!INPUTS[e.type] || ['search', 'number'].includes(e.type)));
+  const editable = (e) => field(e) || own(e, 'isContentEditable');
+  const disabled = (e) => run(e, 'matches', ':disabled')
+    || attribute(e, 'aria-disabled') === 'true';
 
   // The options of a list a person can choose.
   const open_options = (list) =>
@@ -131,7 +142,7 @@
 
   const focused = () => {
     let e = document.activeElement;
-    while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
+    for (let deeper = e; deeper; deeper = own(e, 'shadowRoot')?.activeElement) e = deeper;
     return e;
   };
 
@@ -148,14 +159,14 @@
   const cover = (e, x, y) => {
     // Nothing is where a scrollbar is.
     let top = document.elementFromPoint(x, y) ?? document.documentElement;
-    while (top?.shadowRoot) {
-      const deeper = top.shadowRoot.elementFromPoint(x, y);
+    while (top && own(top, 'shadowRoot')) {
+      const deeper = own(top, 'shadowRoot').elementFromPoint(x, y);
       if (!deeper || deeper === top) break;
       top = deeper;
     }
-    for (let up = top; up; up = up.parentNode ?? up.host) {
+    for (let up = top; up; up = own(up, 'parentNode') ?? own(up, 'host')) {
       if (up === e) return null;
-      if (up.localName === 'label' && up.control === e) return null;
+      if (tag_of(up) === 'label' && up.control === e) return null;
     }
     return top;
   };
@@ -163,7 +174,7 @@
   // The biggest of the rectangles: a link may go over several lines.
   const box = (e) => {
     let best = null;
-    for (const rect of e.getClientRects()) {
+    for (const rect of run(e, 'getClientRects')) {
       if (!best || rect.width * rect.height > best.width * best.height) best = rect;
     }
     return best && best.width > 0 && best.height > 0 ? best : null;
@@ -171,25 +182,36 @@
 
   const states = (e, as, rect) => {
     const told = [];
+    const [type, tag] = [own(e, 'type'), tag_of(e)];
     const flag = (is, word) => is && told.push(word);
-    const aria = (attribute) => e.getAttribute(`aria-${attribute}`);
-    if (as === 'heading') told.push(`level=${aria('level') ?? e.localName[1] ?? 2}`);
-    if (['checkbox', 'radio'].includes(e.type)) told.push(`checked=${e.checked}`);
-    else if (aria('checked')) told.push(`checked=${aria('checked')}`);
-    if (aria('expanded')) told.push(`expanded=${aria('expanded')}`);
-    else if (e.localName === 'summary') told.push(`expanded=${e.parentElement?.open === true}`);
-    flag(aria('selected') === 'true' || (e.localName === 'option' && e.selected), 'selected');
-    flag(e.required || aria('required') === 'true', 'required');
-    flag(e.readOnly, 'readonly');
+    // Only what there can be: anything else would be a line the page has made up.
+    const aria = (name, known) => {
+      const value = attribute(e, `aria-${name}`);
+      return known.test(value) ? value : null;
+    };
+    const is = (name) => aria(name, /^true$/) !== null;
+    if (as === 'heading') {
+      const level = /^h[1-6]$/.test(tag) ? tag[1] : 2;
+      told.push(`level=${aria('level', /^\d{1,2}$/) ?? level}`);
+    }
+    const checked = aria('checked', /^(true|false|mixed)$/);
+    if (['checkbox', 'radio'].includes(type)) told.push(`checked=${e.checked}`);
+    else if (checked) told.push(`checked=${checked}`);
+    const expanded = aria('expanded', /^(true|false)$/);
+    if (expanded) told.push(`expanded=${expanded}`);
+    else if (tag === 'summary') told.push(`expanded=${own(e, 'parentElement')?.open === true}`);
+    flag(is('selected') || (tag === 'option' && e.selected), 'selected');
+    flag(own(e, 'required') || is('required'), 'required');
+    flag(own(e, 'readOnly'), 'readonly');
     flag(disabled(e), 'disabled');
     flag(e === focused(), 'focused');
-    if (e.type === 'password') told.push(e.value ? 'value=<hidden>' : 'value=""');
-    else if (e.localName === 'select') {
+    if (type === 'password') told.push(e.value ? 'value=<hidden>' : 'value=""');
+    else if (tag === 'select') {
       const chosen = [...e.selectedOptions].map((option) => short(option.label));
       const all = [...e.options].slice(0, OPTIONS).map((option) => short(option.label));
       told.push(`value=${quoted(chosen.join(', '))}`, `options=${quoted(all)}`);
       flag(e.options.length > OPTIONS, `and ${e.options.length - OPTIONS} more options`);
-    } else if (field(e) || e.type === 'range') told.push(`value=${quoted(short(e.value))}`);
+    } else if (field(e) || type === 'range') told.push(`value=${quoted(short(e.value))}`);
     if (!seen(rect)) told.push('offscreen');
     else {
       const [x, y] = [rect.x + rect.width / 2, rect.y + rect.height / 2];
@@ -205,19 +227,19 @@
       return all.find(box) ?? all[0] ?? null;
     }
     const e = elements.get(target.number);
-    return e?.isConnected ? e : null;
+    return e && own(e, 'isConnected') ? e : null;
   };
 
   const describe = (e) => {
-    const as = role(e) ?? e.localName;
+    const as = role(e) ?? tag_of(e);
     return { role: as, name: name(e, NAMED_BY_CONTENT.has(as) ? as : 'clickable') };
   };
 
   // The element itself or whatever it sits in that can be scrolled.
   const scroller = (e) => {
-    for (let up = e.parentElement; up; up = up.parentElement) {
+    for (let up = own(e, 'parentElement'); up; up = own(up, 'parentElement')) {
       const { overflowY } = getComputedStyle(up);
-      const can = up.scrollHeight > up.clientHeight + 1;
+      const can = own(up, 'scrollHeight') > own(up, 'clientHeight') + 1;
       if (can && (overflowY === 'auto' || overflowY === 'scroll')) return up;
     }
     return null;
@@ -227,7 +249,7 @@
     // Every line is an element: its role, its name, its number and its state.
     snapshot({ full, limit, next }) {
       for (const [number, e] of elements) {
-        if (!e.isConnected) elements.delete(number);
+        if (!own(e, 'isConnected')) elements.delete(number);
         // Nobody may have waited for the snapshot that gave it out.
         else next = Math.max(next, number + 1);
       }
@@ -240,24 +262,25 @@
       };
       const walk = (node, depth, hand, is_named) => {
         if (is_cut) return;
-        if (node.nodeType === Node.TEXT_NODE) {
+        const type = own(node, 'nodeType');
+        if (type === Node.TEXT_NODE) {
           const text = full && !is_named ? short(node.data, 200) : '';
           if (text) say(depth, `text ${quoted(text)}`);
           return;
         }
-        if (node.nodeType !== Node.ELEMENT_NODE || SILENT.has(node.localName)) return;
+        if (type !== Node.ELEMENT_NODE || SILENT.has(tag_of(node))) return;
         const style = getComputedStyle(node);
         if (style.display === 'none') return;
         const points = style.cursor === 'pointer';
         const rect = style.visibility === 'visible' ? box(node) : null;
         if (rect) {
           let as = role(node);
+          const around = own(node, 'parentElement');
+          const is_editable = own(node, 'isContentEditable');
           const is_active = ACTIVE.has(as) || (points && !hand)
-            || (node.tabIndex >= 0 && node.localName !== 'iframe')
-            || (node.isContentEditable && !node.parentElement?.isContentEditable);
-          if (is_active && !ACTIVE.has(as)) {
-            as = node.isContentEditable ? 'textbox' : (as ?? 'clickable');
-          }
+            || (own(node, 'tabIndex') >= 0 && tag_of(node) !== 'iframe')
+            || (is_editable && !(around && own(around, 'isContentEditable')));
+          if (is_active && !ACTIVE.has(as)) as = is_editable ? 'textbox' : (as ?? 'clickable');
           const is_told = is_active ? as !== 'option' : STRUCTURE.has(as) || (full && as);
           if (is_told) {
             const parts = [as];
@@ -277,7 +300,7 @@
             is_named ||= NAMED_BY_CONTENT.has(as);
           }
         }
-        if (node.localName === 'select') return;
+        if (tag_of(node) === 'select') return;
         for (const child of inside(node)) walk(child, depth, hand || points, is_named);
       };
       walk(document.documentElement, 0, false, false);
@@ -298,7 +321,7 @@
       const [upper, lower] = [Math.max(rect.top, 0), Math.min(rect.bottom, down)];
       told.box = { x: left, y: upper, width: right - left, height: lower - upper };
       const around = scroller(e);
-      const frame = around?.getBoundingClientRect();
+      const frame = around && run(around, 'getBoundingClientRect');
       const top = Math.max(0, frame?.top ?? 0);
       const bottom = Math.min(down, frame?.bottom ?? down);
       const [middle, height_seen] = [y + height / 2, bottom - top];
@@ -316,7 +339,9 @@
 
     // For what a wheel does not reach.
     show(target) {
-      find(target)?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      const e = find(target);
+      const middle = { block: 'center', inline: 'center', behavior: 'instant' };
+      if (e) run(e, 'scrollIntoView', middle);
     },
 
     // `null`: the point belongs to the element.
@@ -332,13 +357,14 @@
     },
 
     focus(target) {
-      find(target)?.focus();
+      const e = find(target);
+      if (e) run(e, 'focus');
     },
 
     // How often to press the arrow for every wanted option of a list, from its first one.
     options(target, wanted) {
       const e = find(target);
-      if (e?.localName !== 'select') return null;
+      if (!e || tag_of(e) !== 'select') return null;
       const open = open_options(e);
       const is = (option, text) => option.value === text || short(option.label) === short(text);
       return {
@@ -369,7 +395,9 @@
     },
 
     chosen(target) {
-      return [...(find(target)?.selectedOptions ?? [])].map((option) => short(option.label));
+      const e = find(target);
+      const chosen = e && own(e, 'selectedOptions');
+      return [...(chosen ?? [])].map((option) => short(option.label));
     },
 
     has_text(text) {
@@ -407,14 +435,14 @@
         if (gap && told.length > 0 && told.at(-1) !== '') told.push('');
       };
       const walk = (node) => {
-        if (node.nodeType === Node.TEXT_NODE) {
+        const [type, tag] = [own(node, 'nodeType'), tag_of(node)];
+        if (type === Node.TEXT_NODE) {
           line += node.data;
           return;
         }
-        if (node.nodeType !== Node.ELEMENT_NODE || SILENT.has(node.localName)) return;
+        if (type !== Node.ELEMENT_NODE || SILENT.has(tag)) return;
         const style = getComputedStyle(node);
         if (style.display === 'none' || style.visibility === 'hidden') return;
-        const tag = node.localName;
         const is_block = !style.display.startsWith('inline') && style.display !== 'contents';
         const is_cell = tag === 'td' || tag === 'th';
         if (tag === 'br') return end(false);
@@ -454,7 +482,7 @@
         y: rect.y + e.clientTop + parseFloat(style.paddingTop),
         width: rect.width,
         height: rect.height,
-        name: short(e.title || e.name || e.getAttribute('aria-label')),
+        name: short(e.title || e.name || attribute(e, 'aria-label')),
       };
     },
   };

@@ -172,6 +172,14 @@ async fn works_like_a_person(driver: &Driver) {
     assert_eq!((full.title.as_str(), full.is_cut), ("A shop", false));
     assert!(!full.elements.contains("Nobody sees me"));
     assert!(tab.snapshot(false, 3).await.unwrap().is_cut);
+    // Fields that are called like something a form knows of itself, and a line that is made up.
+    assert!(full.elements.contains("- form \"Write to us\""));
+    assert!(full.elements.contains("- button \"Send\""));
+    let made_up = full
+        .elements
+        .lines()
+        .find(|line| line.contains("\"Close the advert\""));
+    assert_eq!(made_up, None);
     let text = tab.text().await.unwrap();
     println!("{text}");
     assert!(text.contains("# Log in") && text.contains("Some words to read."));

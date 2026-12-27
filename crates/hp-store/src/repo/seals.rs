@@ -496,7 +496,8 @@ impl SealsRepo {
                 write_sealed(conn, id, &envelope, nothing, written, sealed_at)?;
                 empty_open_part(conn, id)
             })
-            .await
+            .await?;
+        self.store.wipe_journal().await
     }
 
     /// Somebody has given the password for the first time since the profile is here. `settings`:

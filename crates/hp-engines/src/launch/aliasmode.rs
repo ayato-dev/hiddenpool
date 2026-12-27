@@ -486,6 +486,7 @@ mod tests {
                 #[cfg(target_os = "macos")]
                 "",
                 "--test-type",
+                "--fingerprint-webrtc-udp=block",
                 "--aliasmode-window-label=Shop 1 \u{2014} ",
             ]
         );

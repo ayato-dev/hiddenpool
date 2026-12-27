@@ -8,7 +8,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 ### Added
 
 - When the traffic of a profile is stopped, you can wait for the connection and turn off reminders until the profile closes. HiddenPool goes on trying by itself.
-- Ready-made extensions: fourteen open-source ones, among them uBlock Origin, Bitwarden, Dark Reader and Cookie-Editor, are added in one click for both browsers. They come from the releases of their authors, and only the exact files HiddenPool knows are taken; ClearURLs for Firefox and Decentraleyes come from the stores. Agents can add them too.
+- Ready-made extensions: thirteen open-source ones, among them uBlock Origin, Bitwarden, Dark Reader and Cookie-Editor, are added in one click for both browsers. They come from the releases of their authors, and only the exact files HiddenPool knows are taken; ClearURLs for Firefox and Decentraleyes come from the stores. Agents can add them too.
 - Extensions of Manifest V2 work in AliasMode, the full uBlock Origin among them: they block requests, and their button, counter and shortcuts are in their place.
 - A proxy that has moved to another place: "Continue with the new IP address" restarts the browser with the settings of the new place.
 - On a Mac, cookies, history and downloads of a disposable profile are kept only in memory. They were never on the disk, so nothing can be recovered.
@@ -19,6 +19,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - Importing a profile takes its cookies, sign-ins, saved passwords, history, bookmarks and site data. Browser settings, site permissions and open tabs start fresh: in a stranger's file they could start programs or go around the proxy.
 - The window about a broken proxy says that the traffic is stopped, why, and that the real IP is hidden. Its buttons show at once that they were pressed.
 - "Opening without a proxy: blocked" in Settings blocks profiles that were allowed to open without a question as well.
+- A site in Chrome that may use the microphone sees the address of the proxy in a call, or none. Through Tor it sees none.
+- A profile you opened yourself stays yours: an agent asks before it closes it or changes its proxy, even if agents are allowed in that profile.
+- Only you can allow agents in a profile. Before, they could switch it on themselves.
+- For the cookies of a closed profile an agent needs the permission to open profiles, and without a proxy also the one to go online without it. You may be asked once more where you had answered "Always".
+- In the command line a misspelled parameter is an error, deleting extensions or their sets needs `--yes`, and `tab_close` leaves the last tab open.
+- Profiles deleted for good are removed from backups as well.
 
 ### Fixed
 
@@ -43,6 +49,7 @@ Traces outside the profile:
 - On a Mac, Chrome profiles kept their caches in `~/Library/Caches`. They stayed there when the profile was deleted, and its password did not cover them. They are inside the profile now, and the old ones are deleted at the first start.
 - On Windows, Firefox kept visited sites in the menu of its button on the taskbar. It no longer does, and the old menu is deleted at the first start.
 - On a Mac, the system wrote down the window titles of Firefox profiles.
+- What a crash or a power failure had left of a disposable profile stayed on the disk. It is erased at the next start. Temporary files go with the profile, except those of Chrome on a Mac, and neither its earlier fingerprints nor what agents did there is kept.
 
 Extensions:
 
@@ -51,10 +58,20 @@ Extensions:
 - A crafted Firefox package could show HiddenPool other permissions than the browser gave it.
 - The icon of an extension could make HiddenPool connect to another computer from the real IP address.
 - Old extensions of the Chrome Web Store were refused with the message that the file had been modified.
+- Extensions stopped working after a backup was restored. If files of an extension are missing, the profile says which one.
 
 Fingerprints:
 
 - Checkers reported a WebRTC leak when a proxy had changed its address: a page saw the previous address of the proxy.
+- Profiles that pass for another device showed traces of this computer: a second monitor, a touchscreen, the delay of the sound or the keyboard layout.
+- A pasted phone fingerprint could become a mix of two phones. The model, screen, scale, memory and User-Agent match now, and what does not fit is listed. The check notices a User-Agent that names another phone.
+- Windows 11 was chosen for processors that cannot run it, and in Chrome on a computer with Windows 10. Devices with Windows 10 had the taskbar height of Windows 11.
+- The charge of a new laptop or phone stood still at an odd value. New ones are plugged in with a full battery.
+- A copy of a profile lost its WebRTC mode, language, time zone and geolocation, and a Chrome copy of a Firefox profile had the same canvas and audio noise.
+- On a Mac, iPhone profiles named the graphics card differently than Safari does.
+- Voices in Firefox had other addresses than in an ordinary Firefox.
+- A profile from a newer HiddenPool was opened in an older browser. The program asks you to update now.
+- The result of a fingerprint check stayed after the version of the browser had changed.
 
 Network:
 
@@ -64,6 +81,53 @@ Network:
 - After a short break in the connection, profiles without a proxy found no sites for a minute.
 - Behind Clash, mihomo and other clients with made-up addresses (fake-ip) profiles without a proxy opened no site on Windows.
 - "Check all" with thousands of proxies started hundreds of processes.
+- A proxy whose UDP leaves from another address made every saved proxy unreadable after a check. They are back, and the address sites see is shown correctly.
+- Through a local client such as Happ or Clash, a page could reach programs on this computer and the router by the name of a site that leads there.
+- Xray or Tor that an antivirus has taken away or changed is downloaded again by itself, and so is a damaged GeoIP database. Old versions are deleted.
+- A download of an update, an extension or a subscription stayed with the old proxy when you chose another one.
+- On a Mac, HiddenPool ran out of open files at about forty profiles and could take a working browser for a closed one.
+- Problems with Tor and with the GeoIP database were explained with Xray and GitHub.
+
+Proxies and subscriptions:
+
+- Clash files that write the settings of several proxies once, with `<<`, are read completely.
+- A broken or hostile answer of a subscription could use up the memory and close the program at every start.
+- The address of a subscription was shown to other servers when its server redirected.
+- A proxy pasted into the window "Traffic is stopped" did nothing while the main window was closed, and could go to the profiles of another proxy when the first one came back at that moment.
+- The window "Traffic is stopped" stayed busy when a second profile of the same proxy was cut while the first one was reopening.
+- The list shows the proxy an open profile really uses, also when it has been given another one for the next start.
+- The question about changing the proxy of an open profile spoke of an old proxy even when there was none. It says now that sites see the real IP address.
+- Checking and editing proxies, searching among them and the traffic of open profiles no longer slow down the window with thousands of proxies.
+
+Passwords and data:
+
+- A new profile could be created without the password chosen for it, when the password was too close to the name of the profile or when the window was closed at that moment. It is created with its password now or not at all.
+- Data of a protected profile left unencrypted by a crash looked encrypted. They are shown as they are, and encrypted as soon as the password is given.
+- A wrong password kept a profile unlocked that was about to be locked.
+- If changing a password fails, the program says that the old one is still valid.
+- Restoring a backup emptied the bin of profiles in use and asked for a password that had been removed. If a backup cannot be restored, you are told.
+- An export could take older data of protected profiles. It takes the newest and tells you when some went without sign-ins.
+- Importing a profile deleted data of the same profile that were already on the disk.
+- The settings were reset when another program held their file at the start.
+- On a Mac, saved changes could be lost with a sudden loss of power.
+
+Agents:
+
+- A permission is only for what you saw. If the tab has moved to another site, or you have taken the profile over since, the agent has to ask again.
+- An agent you disconnect or restrict still received the result of what it was doing, cookies included.
+- An agent could send a saved proxy password through a proxy of its own.
+- An agent could paste what you had copied into a page.
+- Requests and the activity log name proxies, extensions and groups instead of showing their identifiers, and a request about an extension lists its new permissions.
+- A request nobody answered stayed in the window after it had expired.
+- Pages with form fields called "name" or "title" broke the list of page elements, and a page could add made-up elements to it.
+- Clicks by coordinates from a screenshot missed on scaled screens and in wide windows.
+
+Window and installer:
+
+- A mistake in the settings of a new profile could lie out of sight, and a second mistake hid the first one.
+- Space on a button under the list left the profile under the cursor out of the action, and Enter opened its window.
+- Screen readers read out the row or the menu line the keyboard is on.
+- On a new computer the installer could put the program into the folder of its own data, and a removal with the data then stopped halfway.
 
 ## 0.2.2 - 2026-12-27
 

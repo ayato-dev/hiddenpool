@@ -489,10 +489,11 @@ pub(super) fn bring_way(
     card: &ProfileCard,
 ) -> Result<RouteId, StoreError> {
     let needs = needs(from, card)?;
+    let mut names = routes::Names::here(into)?;
     let mut there = HashMap::new();
     for route in routes::pack(from, |id| needs.contains(&id.0), None)? {
         let is_there = profiles::exists(into, "route", route.id.to_string())?;
-        let id = routes::settle(into, &route, &there, None, card.updated_at)?;
+        let id = routes::settle(into, &route, &there, &mut names, None, card.updated_at)?;
         if id == route.id && !is_there {
             routes::bring_password(from, into, id)?;
         }

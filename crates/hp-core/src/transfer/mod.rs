@@ -148,9 +148,11 @@ impl TransferService {
         }
         let count = luggage.profiles.len();
         let mut about = About::new(env!("CARGO_PKG_VERSION"), parts.clock.now_ms(), luggage);
-        let bytes = blocking(move || {
+        let written = blocking(move || {
+            let mut lost = BTreeSet::new();
             for source in &data {
                 about.data.push(describe(source)?);
+                lost.extend(source.lost_extensions());
             }
             sources.extend(data);
             let hears = |done, whole| {
@@ -158,12 +160,15 @@ impl TransferService {
                 hears(done, whole) && are_free
             };
             let lock = lock.as_ref().map(|(envelope, key)| (envelope.clone(), key));
-            file::write(Path::new(&path), lock, &about, &sources, &hears)
+            let bytes = file::write(Path::new(&path), lock, &about, &sources, &hears)?;
+            Ok((bytes, lost.into_iter().collect()))
         });
+        let (bytes, lost_extensions) = written.await?;
         Ok(ProfileExportOutput {
             count,
-            bytes: bytes.await?,
+            bytes,
             without_data,
+            lost_extensions,
         })
     }
 

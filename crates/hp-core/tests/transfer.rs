@@ -455,6 +455,26 @@ async fn downloads_and_the_data_of_extensions_go_only_with_a_word_of_the_person(
     assert_eq!(bring(json!([])).await, [true, false, false]);
 }
 
+/// Chrome does not believe settings that were made on another computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn extensions_put_into_chrome_by_hand_are_named() {
+    let (shop, id) = (Shop::new().await, "a".repeat(32));
+    let settings = json!({ "extensions": { "settings": {
+        id: { "location": 1, "manifest": { "name": "Notes" } },
+    } } });
+    let settings = settings.to_string();
+    keep(
+        &shop.core,
+        &shop.id,
+        "Default/Secure Preferences",
+        settings.as_bytes(),
+    );
+    let made = shop.export(PASSWORD).await;
+    assert_eq!(made["lost_extensions"], json!(["Notes"]));
+    let made = shop.export_without(PASSWORD, json!(["extensions"])).await;
+    assert_eq!(made["lost_extensions"], json!([]));
+}
+
 /// Something has held the folder when the profile came, and nobody has opened it since.
 #[tokio::test(flavor = "multi_thread")]
 async fn data_that_still_lie_beside_their_place_go_along() {

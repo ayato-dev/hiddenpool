@@ -75,6 +75,10 @@ pub struct ProfileExportOutput {
     pub bytes: u64,
     /// Those that were open: their data could not go along.
     pub without_data: Vec<ProfileId>,
+    /// The names of extensions the person has put into Chrome itself. On another computer it does
+    /// not take them.
+    #[serde(default)]
+    pub lost_extensions: Vec<String>,
 }
 
 request!(

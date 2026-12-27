@@ -286,6 +286,14 @@ pub fn forget_data(profile: &Path, deleted: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+/// The names of the extensions the person has put into Chromium itself. On another computer it does
+/// not believe the settings that tell of them.
+#[must_use]
+pub fn put_by_hand(profile: &Path) -> Vec<String> {
+    let found = from_a_store(&profile.join("browser").join("Default"));
+    found.unwrap_or_default().into_values().collect()
+}
+
 /// By their identifiers.
 fn from_a_store(folder: &Path) -> io::Result<BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
@@ -730,6 +738,7 @@ mod tests {
         forget_data(&root.path().join("new"), &deleted).unwrap();
         let is_there = |id: &str| places(id).map(|place| place.exists());
         assert_eq!(is_there(&gone), [false; 2]);
+        assert_eq!(put_by_hand(root.path()), ["Notes"]);
         assert_eq!(
             (is_there(&by_hand), is_there(&kept)),
             ([true; 2], [true; 2])

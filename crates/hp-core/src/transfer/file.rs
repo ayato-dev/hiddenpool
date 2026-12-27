@@ -15,8 +15,10 @@ use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::folder::{self, FolderProblem, Packer, Part};
 use hp_domain::ProfileId;
 use hp_domain::command::transfer::FilePart;
+use hp_domain::extension::Family;
 use hp_domain::profile::EngineId;
 use hp_engines::stays_behind;
+use hp_extensions::put_by_hand;
 use hp_platform::files::{flush, remove_folder};
 use hp_platform::held::tells_of_holder;
 use hp_store::{Luggage, PackedProfile};
@@ -220,6 +222,23 @@ impl Source {
             }
             Self::Sealed { .. } | Self::Extension { .. } => None,
         })
+    }
+
+    /// The names of extensions that do not get to work on another computer.
+    pub fn lost_extensions(&self) -> Vec<String> {
+        match self {
+            Self::Data {
+                engine,
+                folder,
+                without,
+                ..
+            } if Family::of(engine) == Family::Chromium
+                && !without.contains(&FilePart::Extensions) =>
+            {
+                put_by_hand(folder)
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn put<W: Write>(

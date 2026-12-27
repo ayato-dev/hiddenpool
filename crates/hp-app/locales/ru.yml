@@ -1705,6 +1705,7 @@ transfer:
   without_data_one: "Из них без cookies и входов на сайты: %{count}."
   without_data_few: "Из них без cookies и входов на сайты: %{count}."
   without_data_many: "Из них без cookies и входов на сайты: %{count}."
+  lost_extensions: "На другом компьютере установите заново: %{names}."
   imported_one: "Импортирован %{count}\u00a0профиль."
   imported_few: "Импортировано %{count}\u00a0профиля."
   imported_many: "Импортировано %{count}\u00a0профилей."

@@ -78,6 +78,7 @@ fn names_are_unique_and_match_the_request_constants() {
     let params = json!({
         "op_id": id, "profile_id": id, "group_id": id, "stage_id": id, "profile_ids": [id],
         "enabled": true, "version": "1", "name": "A", "engine": "aliasmode", "patch": {}, "profiles": [],
+        "parts": [],
         "tag": "a", "from": "a", "to": "b", "history_id": id, "route_id": id, "route_ids": [id],
         "text": "198.51.100.1:80", "with_password": false, "url": "https://a.example/b",
         "subscription_id": id, "subscription_ids": [id],

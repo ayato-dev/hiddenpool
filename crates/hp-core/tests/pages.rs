@@ -131,8 +131,11 @@ async fn an_agent_works_with_the_pages_of_a_profile() {
     send(&core, &claude, "tab_close", close.clone())
         .await
         .unwrap();
+    let last = on(json!({ "tab_id": "t1" }));
     let wrong = [
         ("tab_close", close, ErrorCode::TabNotFound),
+        // The browser would close with it.
+        ("tab_close", last, ErrorCode::PageProblem),
         // Its own tab is gone, and nobody chooses another one for it.
         ("page_text", on(json!({})), ErrorCode::TabNotFound),
         (
@@ -173,6 +176,25 @@ async fn an_agent_works_with_the_pages_of_a_profile() {
             "{name} {params}"
         );
     }
+}
+
+/// Agents send several calls at once, and none of them knows of the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_tab_stays_however_many_are_closed_at_once() {
+    let (core, id) = with_profile().await;
+    let claude = agent("Claude");
+    launch(&core, &claude, &id).await;
+    let on = json!({ "profile_id": id });
+    send(&core, &claude, "tab_open", on.clone()).await.unwrap();
+    let close = |tab: &str| {
+        let close = json!({ "profile_id": id, "tab_id": tab });
+        send(&core, &claude, "tab_close", close)
+    };
+    let (one, other) = tokio::join!(close("t1"), close("t2"));
+    let refused = [one, other].into_iter().filter_map(Result::err);
+    assert_eq!(refused.collect::<Vec<_>>(), [ErrorCode::PageProblem]);
+    let tabs = send(&core, &claude, "tab_list", on).await.unwrap();
+    assert_eq!(tabs.as_array().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -8,6 +8,8 @@
 mod common;
 
 use std::path::Path;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{TestCore, build_core, ui_env};
@@ -60,16 +62,24 @@ async fn core_with(hooks: TestHooks) -> TestCore {
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
     let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
-    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
-    ask(
-        &core,
-        "settings_general_set",
-        json!({ "db": { "mcp.port": port } }),
-    )
-    .await;
+    let port = json!({ "db": { "mcp.port": free_port().await } });
+    ask(&core, "settings_general_set", port).await;
     core
+}
+
+/// The door opens a little later, so no other test may get the same one meanwhile. Systems give
+/// connections theirs from 32768 on.
+async fn free_port() -> u16 {
+    static NEXT: LazyLock<AtomicU16> = LazyLock::new(|| {
+        let ours = u16::try_from(std::process::id() % 10_000).unwrap();
+        AtomicU16::new(20_000 + ours)
+    });
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+            return port;
+        }
+    }
 }
 
 struct Agent {
@@ -348,23 +358,80 @@ async fn a_browser_of_the_person_stays_theirs_when_agents_may_use_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plain_start_after_that_of_an_agent_is_as_the_profile_says() {
     let core = core().await;
-    let claude = agent(&core, "Claude", "work").await;
+    let claude = agent(&core, "Claude", "all").await;
     let id = profile(&core).await;
-    let launch = json!({ "profile_ids": [id], "wait_s": 30 });
-    let asks = claude.json("profile_launch", launch.clone()).await;
-    assert_eq!(asks[0]["state"], "failed", "{asks}");
-    let answer = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
-    let opened = ask(&core, "profile_launch", answer).await;
-    assert_eq!(opened[0]["hold"], json!({ "who": "nobody" }), "{opened}");
-    ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
-    until(&core, "session_list", json!({}), |list| *list == json!([])).await;
-
-    claude.json("profile_launch", launch.clone()).await;
+    let launch = |more: Value| {
+        let mut launch = json!({ "profile_ids": [id], "wait_s": 30 });
+        let all = launch.as_object_mut().unwrap();
+        all.extend(more.as_object().unwrap().clone());
+        launch
+    };
+    let fails = async |problem: &str| {
+        let failed = claude.json("profile_launch", launch(json!({}))).await;
+        assert_eq!(failed[0]["problem"], problem, "{failed}");
+    };
+    let opens = async |more: Value| {
+        let opened = ask(&core, "profile_launch", launch(more)).await[0].take();
+        assert_eq!(opened["state"], "running", "{opened}");
+        ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
+        until(&core, "session_list", json!({}), |list| *list == json!([])).await;
+        opened["hold"].clone()
+    };
+    // The window has asked about the proxy, as it does before every start of theirs.
+    fails("direct_asks").await;
+    assert_eq!(opens(json!({ "allow_direct": true })).await, Value::Null);
     let quiet = json!({ "profile_id": id, "patch": { "skip_direct_prompt": true } });
     ask(&core, "profile_update", quiet).await;
-    let opened = ask(&core, "profile_launch", launch).await;
-    assert_eq!(opened[0]["state"], "running", "{opened}");
-    assert_eq!(opened[0]["hold"], Value::Null, "{opened}");
+    let place = json!({ "profile_id": id, "time_zone": "Asia/Tokyo" });
+    ask(&core, "fingerprint_update", place).await;
+    fails("geo").await;
+    let answer = json!({ "on_geo_mismatch": "as_is" });
+    assert_eq!(opens(answer.clone()).await, json!({ "who": "nobody" }));
+    assert_eq!(opens(answer).await, Value::Null);
+}
+
+/// Another proxy closes the browser for a moment, and the person still has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_person_has_taken_stays_theirs_with_another_proxy() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let id = profile(&core).await;
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30,
+        "launch_mode": "managed" });
+    ask(&core, "profile_launch", launch).await;
+    let take = |is_taken: bool| json!({ "profile_id": id, "is_taken": is_taken });
+    ask(&core, "profile_take", take(false)).await;
+    ask(&core, "profile_take", take(true)).await;
+    let since = state(&core).await["since"].take();
+    let other = json!({ "profile_ids": [id], "route_id": RouteId::DIRECT, "only_now": true });
+    ask(&core, "profile_reroute", other).await;
+    let is_open_again = |list: &Value| list[0]["state"] == "running" && list[0]["since"] != since;
+    let list = until(&core, "session_list", json!({}), is_open_again).await;
+    assert_eq!(list[0]["hold"], json!({ "who": "person" }));
+    let press = json!({ "profile_id": id, "keys": "Enter" });
+    let refused = claude.call("page_press_key", press.clone()).await;
+    assert_eq!(code(&refused), "PROFILE_WITH_PERSON");
+    ask(&core, "profile_take", take(false)).await;
+    claude.call("page_press_key", press).await.unwrap();
+}
+
+/// What a yes is for is written into the question, even when it is nothing yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_about_an_extension_names_its_version() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let folder = core.dir.path().join("clock");
+    std::fs::create_dir_all(&folder).unwrap();
+    let manifest = r#"{ "manifest_version": 3, "name": "Clock", "version": "1.0" }"#;
+    std::fs::write(folder.join("manifest.json"), manifest).unwrap();
+    let clock = ask(&core, "extension_add", json!({ "source": folder })).await;
+    let accept = json!({ "extension_id": clock["id"] });
+    let (told, asked) = tokio::join!(
+        claude.call("extension_accept_update", accept),
+        answers(&core, true, "no")
+    );
+    told.unwrap();
+    assert_eq!(asked["params"]["version"], "1.0");
 }
 
 /// The question said nothing about their browser: it was not theirs yet.

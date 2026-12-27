@@ -195,6 +195,15 @@ pub struct ExtensionCard {
     pub problem: Option<PackageProblem>,
 }
 
+impl ExtensionCard {
+    /// The one that waits for the person, or else its own.
+    #[must_use]
+    pub fn newest_version(&self) -> &str {
+        let waiting = self.waiting.as_ref().map(|waiting| &waiting.version);
+        waiting.unwrap_or(&self.description.version)
+    }
+}
+
 /// Extensions that go together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionSet {

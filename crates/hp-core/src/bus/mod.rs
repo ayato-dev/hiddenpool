@@ -264,7 +264,7 @@ impl Core {
             && request.version.is_none()
         {
             let id = request.extension_id;
-            request.version = self.inner.extensions.waiting_version(id).await;
+            request.version = self.inner.extensions.newest_version(id).await;
         }
     }
 

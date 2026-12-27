@@ -553,10 +553,10 @@ impl ExtensionsService {
         stored.card.updated_at = self.inner.clock.now_ms();
     }
 
-    /// The newer version that waits for a word of the person.
-    pub async fn waiting_version(&self, id: ExtensionId) -> Option<String> {
+    /// See [`ExtensionCard::newest_version`].
+    pub async fn newest_version(&self, id: ExtensionId) -> Option<String> {
         let known = self.inner.store.extensions().get(id).await.ok()?;
-        Some(known.card.waiting?.version)
+        Some(known.card.newest_version().to_owned())
     }
 
     pub async fn accept_update(
@@ -564,14 +564,10 @@ impl ExtensionsService {
         request: ExtensionAcceptUpdate,
     ) -> Result<ExtensionCard, CoreError> {
         let _turn = self.inner.turn.lock().await;
-        let known = self
-            .inner
-            .store
-            .extensions()
-            .get(request.extension_id)
-            .await?;
-        let waits = known.card.waiting.as_ref().map(|waiting| &waiting.version);
-        if request.version.is_some() && request.version.as_ref() != waits {
+        let extensions = self.inner.store.extensions();
+        let known = extensions.get(request.extension_id).await?;
+        let newest = known.card.newest_version();
+        if request.version.is_some_and(|version| version != newest) {
             return Err(CoreError::Invalid {
                 field: "version",
                 reason: "another_version",

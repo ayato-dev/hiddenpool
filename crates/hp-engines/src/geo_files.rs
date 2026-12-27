@@ -93,11 +93,13 @@ impl GeoFiles {
     }
 
     /// Brings the base of the month of `now_ms`, or of the one before while it is not out yet.
-    /// `is_good` looks at the files before they are used. Does nothing when the base is here
+    /// `is_good` looks at the files before they are used. Does nothing when a good base is here
     /// or on its way.
     pub async fn bring(&self, now_ms: i64, is_good: fn(&GeoPaths) -> bool) {
         let months = months(now_ms);
-        let here = self.paths().map(|paths| paths.month);
+        let folder = self.inner.folder.clone();
+        let here = tokio::task::spawn_blocking(move || newest(&folder).filter(is_good));
+        let here = here.await.ok().flatten().map(|paths| paths.month);
         if here.as_ref() == Some(&months[0]) {
             return;
         }

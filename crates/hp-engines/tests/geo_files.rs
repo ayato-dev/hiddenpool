@@ -147,6 +147,38 @@ async fn what_is_not_a_base_is_not_kept() {
 }
 
 #[tokio::test]
+async fn a_base_that_was_damaged_is_brought_again() {
+    let setup = setup(&serve(month("2026-12", "cities of December")).await);
+    let place = setup.dir.path().join("geo");
+    std::fs::create_dir(&place).unwrap();
+    for name in ["dbip-asn-lite-2026-12.mmdb", "dbip-city-lite-2026-12.mmdb"] {
+        std::fs::write(place.join(name), "").unwrap();
+    }
+    setup.files.bring(TODAY, is_good).await;
+    let ready = GeoBaseState::Ready {
+        month: "2026-12".to_owned(),
+    };
+    assert_eq!(setup.files.state(), ready);
+    assert!(is_good(&setup.files.paths().unwrap()));
+}
+
+/// Nobody could press a button for a base that only seems to be here.
+#[tokio::test]
+async fn a_damaged_base_does_not_serve_while_no_other_can_be_had() {
+    let setup = setup(&serve(HashMap::new()).await);
+    let place = setup.dir.path().join("geo");
+    std::fs::create_dir(&place).unwrap();
+    for name in ["dbip-asn-lite-2026-11.mmdb", "dbip-city-lite-2026-11.mmdb"] {
+        std::fs::write(place.join(name), "").unwrap();
+    }
+    setup.files.bring(TODAY, is_good).await;
+    let failed = GeoBaseState::Failed {
+        problem: InstallProblem::Refused,
+    };
+    assert_eq!(setup.files.state(), failed);
+}
+
+#[tokio::test]
 async fn an_old_base_serves_while_no_newer_one_can_be_had() {
     let setup = setup(&serve(HashMap::new()).await);
     setup.files.bring(TODAY, is_good).await;

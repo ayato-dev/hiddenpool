@@ -27,6 +27,20 @@ pub struct LaunchOptions {
     pub new_fingerprint: bool,
 }
 
+impl LaunchOptions {
+    /// What somebody else has written may name more pages than a browser can open, or none.
+    #[must_use]
+    pub fn within_limits(mut self) -> Self {
+        if let Startup::Pages(pages) = &mut self.startup {
+            pages.truncate(MAX_START_PAGES);
+            if pages.is_empty() {
+                self.startup = Startup::NewTab;
+            }
+        }
+        self
+    }
+}
+
 /// In CSS pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WindowSize {
@@ -87,5 +101,27 @@ impl TryFrom<String> for StartPage {
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         Self::new(&text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_strange_profile_opens_no_more_pages_than_ours() {
+        let page = StartPage::new("https://a.example").unwrap();
+        let opened = |count| {
+            let startup = Startup::Pages(vec![page.clone(); count]);
+            let options = LaunchOptions {
+                startup,
+                ..LaunchOptions::default()
+            };
+            options.within_limits().startup
+        };
+        assert_eq!(opened(0), Startup::NewTab);
+        assert_eq!(opened(1), Startup::Pages(vec![page.clone()]));
+        let most = vec![page.clone(); MAX_START_PAGES];
+        assert_eq!(opened(1000), Startup::Pages(most));
     }
 }

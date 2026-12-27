@@ -4,7 +4,9 @@
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Window,
+};
 use hp_domain::command::profiles::{ProfilePart, ProfilePatch, ProfileUpdate};
 use hp_domain::command::routes::RouteDistribute;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
@@ -21,7 +23,8 @@ use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::metrics;
 
 use super::{entries, fingerprint, password, send, undo};
-use crate::ui::card::{cancel, words};
+use crate::ui::awaited::{self, Awaited, Awaits};
+use crate::ui::card::{cancel, trouble, words};
 use crate::ui::confirm::{self, Question};
 use crate::ui::proxies::{self, pick};
 use crate::ui::settings_store::SettingsStore;
@@ -216,37 +219,69 @@ pub fn offer_now(ids: &[ProfileId], routes: &[RouteId], window: &mut Window, cx:
     if profile_ids.is_empty() {
         return;
     }
+    let request = ProfileReroute {
+        profile_ids,
+        route_id,
+        only_now: false,
+    };
     // One window cannot open while the other is still there.
     window.defer(cx, move |window, cx| {
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let text = |key: &str| i18n::text(key, cx);
-            let request = ProfileReroute {
-                profile_ids: profile_ids.clone(),
-                route_id,
-                only_now: false,
-            };
-            let later = Action::new(
-                "proxy-later",
-                text("broken.next_time"),
-                ActionLook::Quiet,
-                gpui_kit::component::WindowExt::close_dialog,
-            );
-            let now = Action::new(
-                "proxy-now",
-                text("broken.now"),
-                ActionLook::Main,
-                move |window, cx| {
-                    window.close_dialog(cx);
-                    send(request.clone(), cx, |_, _, _| {});
-                },
-            );
-            dialog::titled(dialog, text("broken.now_title"), metrics::WINDOW, cx).child(
-                Contents::new()
-                    .child(words(text("broken.now_text"), cx))
-                    .buttons([later, now]),
-            )
-        });
+        let awaited = Awaited::default();
+        let offer = cx.new(|_| Reroute { awaited, request });
+        let title = |_: &Reroute, cx: &App| i18n::text("broken.now_title", cx);
+        awaited::open(&offer, title, window, cx);
     });
+}
+
+/// Whether open profiles are to go on by their new way at once.
+struct Reroute {
+    awaited: Awaited,
+    request: ProfileReroute,
+}
+
+impl Awaits for Reroute {
+    fn awaited(&mut self) -> &mut Awaited {
+        &mut self.awaited
+    }
+}
+
+impl Reroute {
+    /// The new way is tried first, and that takes some seconds.
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.awaited.begin() {
+            return;
+        }
+        cx.notify();
+        let answer = Ui::global(cx).core.call(self.request.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            if awaited::hear(&this, answer, cx).await.is_some() {
+                let _ = this.update_in(cx, |this, window, cx| this.awaited.close(window, cx));
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for Reroute {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let later = Action::new(
+            "proxy-later",
+            i18n::text("broken.next_time", cx),
+            ActionLook::Quiet,
+            gpui_kit::component::WindowExt::close_dialog,
+        );
+        let now = Action::new(
+            "proxy-now",
+            i18n::text("broken.now", cx),
+            ActionLook::Main,
+            move |window, cx| this.update(cx, |this, cx| this.go(window, cx)),
+        );
+        Contents::new()
+            .child(words(i18n::text("broken.now_text", cx), cx))
+            .children(self.awaited.problem().map(|text| trouble(text, cx)))
+            .buttons([later, now.busy(self.awaited.is_busy())])
+    }
 }
 
 /// The question a profile did not open with.

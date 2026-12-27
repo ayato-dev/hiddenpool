@@ -3,7 +3,6 @@
 //! that nothing is changed blindly.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
@@ -14,13 +13,14 @@ use hp_domain::command::fingerprints::{FingerprintRead, FingerprintReadOutput, F
 use hp_domain::identity::{EditField, Geolocation, IdentityEdit};
 use hp_domain::route::Point;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog::{self, Contents};
+use hp_ui::components::dialog::Contents;
 use hp_ui::components::form::{Problem, TextArea};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::parts::part;
 use super::words::{changes, text};
+use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::{Ui, card, i18n, window};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,29 +57,28 @@ impl Purpose {
 }
 
 struct Typed {
-    /// The one it stands in: another may be open over it when the answer comes.
-    dialog: Option<DialogId>,
+    awaited: Awaited,
     id: ProfileId,
     purpose: Purpose,
     text: Entity<TextareaState>,
     /// What the text would change.
     found: Option<FingerprintReadOutput>,
-    problem: Option<SharedString>,
-    is_busy: bool,
     _subscription: Subscription,
+}
+
+impl Awaits for Typed {
+    fn awaited(&mut self) -> &mut Awaited {
+        &mut self.awaited
+    }
 }
 
 pub fn open(id: ProfileId, purpose: Purpose, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let typed = cx.new(|cx| Typed::new(id, purpose.clone(), window, cx));
-    let (field, shown) = (typed.read(cx).text.clone(), typed.clone());
-    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
-        let title = text(&format!("{}_title", purpose.key()), cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(shown.clone())
-    });
-    typed.update(cx, |typed, _| typed.dialog = Some(dialog));
+    let typed = cx.new(|cx| Typed::new(id, purpose, window, cx));
+    let field = typed.read(cx).text.clone();
+    awaited::open(&typed, Typed::title, window, cx);
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     field.update(cx, |field, cx| {
         field.focus(window, cx);
@@ -102,10 +101,7 @@ pub fn pretend(id: ProfileId, window: &mut Window, cx: &mut App) {
     let field = typed.read(cx).text.clone();
     field.update(cx, |field, cx| field.set_value(text, window, cx));
     typed.update(cx, |typed, cx| typed.look(window, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let title = self::text("paste_title", cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(typed.clone())
-    });
+    awaited::open(&typed, Typed::title, window, cx);
 }
 
 /// `52.52, 13.40`, as maps copy it.
@@ -138,14 +134,16 @@ impl Typed {
                     this.look(window, cx);
                 }
             }),
-            dialog: None,
+            awaited: Awaited::default(),
             id,
             purpose,
             text,
             found: None,
-            problem: None,
-            is_busy: false,
         }
+    }
+
+    fn title(&self, cx: &App) -> SharedString {
+        text(&format!("{}_title", self.purpose.key()), cx)
     }
 
     fn written(&self, cx: &App) -> String {
@@ -154,7 +152,7 @@ impl Typed {
 
     /// Finds out what the text means.
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.problem = None;
+        self.awaited.forgive();
         self.found = None;
         let written = self.written(cx);
         cx.notify();
@@ -195,7 +193,7 @@ impl Typed {
                 }
                 match answer {
                     Ok(found) => this.found = Some(found),
-                    Err(error) => this.problem = Some(window::explain(&error, cx)),
+                    Err(error) => this.awaited.blame(window::explain(&error, cx)),
                 }
                 cx.notify();
             });
@@ -214,7 +212,7 @@ impl Typed {
             // The core has told already.
             Purpose::Whole | Purpose::Agent { .. } => return,
         };
-        self.problem = Some(i18n::text(key, cx));
+        self.awaited.blame(i18n::text(key, cx));
         cx.notify();
     }
 
@@ -225,28 +223,21 @@ impl Typed {
     }
 
     fn save(&mut self, edit: IdentityEdit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy {
+        if !self.awaited.begin() {
             return;
         }
-        self.is_busy = true;
+        cx.notify();
         let answer = Ui::global(cx).core.call(FingerprintUpdate {
             profile_id: self.id,
             edit,
         });
         cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.is_busy = false;
-                match answer {
-                    Ok(_) => {
-                        if let Some(dialog) = this.dialog {
-                            window.close_dialog_by_id(dialog, cx);
-                        }
-                        toast::show(ToastKind::Info, text("saved", cx), None, window, cx);
-                    }
-                    Err(error) => this.problem = Some(window::explain(&error, cx)),
-                }
-                cx.notify();
+            if awaited::hear(&this, answer, cx).await.is_none() {
+                return;
+            }
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| this.awaited.close(window, cx));
+                toast::show(ToastKind::Info, text("saved", cx), None, window, cx);
             });
         })
         .detach();
@@ -331,7 +322,8 @@ fn named(field: EditField, cx: &App) -> SharedString {
 
 impl Render for Typed {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = if self.edit().is_some() && !self.is_busy {
+        let is_busy = self.awaited.is_busy();
+        let look = if self.edit().is_some() {
             ActionLook::Main
         } else {
             ActionLook::Quiet
@@ -354,16 +346,19 @@ impl Render for Typed {
                 },
             )
         });
-        let key = self.purpose.key();
-        let name = text(&format!("{key}_title"), cx);
-        let about = text(&format!("{key}_about"), cx);
+        let name = self.title(cx);
+        let about = text(&format!("{}_about", self.purpose.key()), cx);
         let cancel = card::cancel("typed-cancel", cx);
         Contents::new()
             .child(card::words(about, cx).text_role(TextRole::Small))
             .child(div().flex().child(TextArea::new(&self.text, name)))
-            .children(self.problem.clone().map(Problem::new))
+            .children(self.awaited.problem().map(Problem::new))
             .children(self.understood(cx))
-            .buttons([Some(cancel), usual, Some(save)].into_iter().flatten())
+            .buttons(
+                std::iter::once(cancel)
+                    .chain(usual.map(|usual| usual.busy(is_busy)))
+                    .chain([save.busy(is_busy)]),
+            )
     }
 }
 
@@ -386,9 +381,9 @@ mod tests {
                         .text
                         .update(cx, |field, cx| field.set_value(text, window, cx));
                     typed.look(window, cx);
-                    assert_eq!(typed.problem, None);
+                    assert_eq!(typed.awaited.problem(), None);
                     typed.apply(window, cx);
-                    assert!(typed.problem.is_some());
+                    assert!(typed.awaited.problem().is_some());
                 }
             });
         });

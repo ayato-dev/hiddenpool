@@ -4,6 +4,7 @@
 mod actions;
 mod agents;
 mod appearance;
+mod awaited;
 mod card;
 mod choose;
 mod close_question;
@@ -14,6 +15,7 @@ mod core_link;
 mod engines;
 mod exchange;
 mod extensions;
+mod files;
 mod format;
 mod i18n;
 mod list_page;

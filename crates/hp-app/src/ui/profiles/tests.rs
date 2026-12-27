@@ -12,7 +12,7 @@ use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use hp_domain::command::engines::{EngineCancel, EngineList};
 use hp_domain::command::fingerprints::{
-    Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
+    Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate, PresetCreate,
 };
 use hp_domain::command::profiles::{
     GroupCreate, ProfileClone, ProfilePatch, ProfileTrash, ProfileUpdate, StageCreate,
@@ -608,7 +608,11 @@ fn deleting_for_good_asks_first(cx: &mut TestAppContext) {
     // The question is about these two, whatever comes into the bin meanwhile.
     ask(&mut page);
     trash(&mut page, &ids[2..]);
-    page.click("confirm-yes");
+    let yes = page.bounds("confirm-yes").center();
+    page.window.simulate_click(yes, Modifiers::default());
+    assert!(page.has_dialog(), "it stays until the core has done it");
+    page.settle();
+    assert!(!page.has_dialog());
     let bin = page.lists().bin;
     let left: Vec<_> = bin.iter().map(|card| card.id).collect();
     assert_eq!(left, ids[2..]);
@@ -705,6 +709,37 @@ fn an_answer_closes_only_its_own_dialog(cx: &mut TestAppContext) {
     page.settle();
     assert_eq!(page.lists().presets.len(), 1);
     assert!(page.has_dialog(), "the groups are still open");
+}
+
+/// Whoever has closed the window has not seen what was wrong in it.
+#[gpui_kit::test]
+fn a_refusal_is_told_even_when_its_window_is_closed(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let taken = serde_json::json!({ "name": "Old one", "profile_id": id });
+    page.ask(serde_json::from_value::<PresetCreate>(taken).unwrap());
+    let save = |page: &mut Page| {
+        page.window.update(|window, cx| {
+            super::presets::save(super::presets::Source::Profile(id), window, cx);
+        });
+        page.settle();
+        page.write("Old one");
+    };
+    let toasts = |page: &mut Page| {
+        page.window
+            .update(|window, cx| window.notifications(cx).len())
+    };
+    save(&mut page);
+    page.press("enter");
+    assert!(page.has_dialog(), "it is told in the window");
+    assert_eq!(toasts(&mut page), 0);
+    page.press("escape");
+
+    save(&mut page);
+    page.key("enter");
+    page.key("escape");
+    page.settle();
+    assert_eq!((page.has_dialog(), toasts(&mut page)), (false, 1));
 }
 
 #[gpui_kit::test]

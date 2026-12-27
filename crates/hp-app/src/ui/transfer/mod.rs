@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window};
+use hp_domain::command::cookies::{CookieExport, CookieExportOutput};
 use hp_domain::command::{Command, Request};
+use hp_domain::error::CommandError;
 use hp_ui::Icon;
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
@@ -20,7 +22,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use tokio_util::sync::CancellationToken;
 
 use super::sounds::{self, Sound};
-use super::{Ui, i18n, window};
+use super::{Ui, exchange, i18n, window};
 
 pub use export::ask as ask_to_export;
 #[cfg(feature = "test-support")]
@@ -30,16 +32,20 @@ pub use import::{choose_file, is_ours, open as open_file};
 /// What is done with a file now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    Export,
-    Import,
+    /// So many profiles are saved.
+    Export(usize),
+    /// So many are taken in.
+    Import(usize),
+    /// The cookies of a profile are saved.
+    Cookies,
 }
 
 struct Now {
     kind: Kind,
-    count: usize,
-    /// `None`: nobody can tell yet.
+    /// `None`: nobody can tell.
     share: Option<f32>,
-    stop: CancellationToken,
+    /// `None`: it is over in a moment.
+    stop: Option<CancellationToken>,
 }
 
 /// One file at a time: the disk is the narrow place.
@@ -53,10 +59,9 @@ impl TransferStore {
     #[cfg(feature = "test-support")]
     pub fn pretend(&mut self, is_at_work: bool, cx: &mut gpui_kit::Context<Self>) {
         self.now = is_at_work.then(|| Now {
-            kind: Kind::Export,
-            count: 12,
+            kind: Kind::Export(12),
             share: Some(0.45),
-            stop: CancellationToken::new(),
+            stop: Some(CancellationToken::new()),
         });
         cx.notify();
     }
@@ -70,11 +75,11 @@ fn store(cx: &App) -> Entity<TransferStore> {
 pub fn bar(cx: &App) -> Option<Banner> {
     let now = store(cx);
     let now = now.read(cx).now.as_ref()?;
-    let key = match now.kind {
-        Kind::Export => "transfer.exporting",
-        Kind::Import => "transfer.importing",
+    let mut text = match now.kind {
+        Kind::Export(count) => i18n::text_counted("transfer.exporting", count, cx),
+        Kind::Import(count) => i18n::text_counted("transfer.importing", count, cx),
+        Kind::Cookies => i18n::text("cookies.saving", cx),
     };
-    let mut text = i18n::text_counted(key, now.count, cx).to_string();
     if let Some(share) = now.share {
         // A share is between nothing and everything.
         #[allow(
@@ -84,25 +89,25 @@ pub fn bar(cx: &App) -> Option<Banner> {
         )]
         let share = i18n::number((share * 100.) as usize, cx);
         let share = i18n::text_with("transfer.share", "share", &share, cx);
-        text = format!("{text}, {share}");
+        text = format!("{text}, {share}").into();
     }
-    let stop = now.stop.clone();
-    let stop = Action::new(
-        "transfer-stop",
-        i18n::text("transfer.stop", cx),
-        ActionLook::Quiet,
-        move |_, _| stop.cancel(),
-    );
-    Some(
-        Banner::new("transfer", text)
-            .calm(Icon::Hourglass)
-            .child(stop.small()),
-    )
+    let stop = now.stop.clone().map(|stop| {
+        let is_stopping = stop.is_cancelled();
+        let press = move |window: &mut Window, _: &mut App| {
+            stop.cancel();
+            window.refresh();
+        };
+        let label = i18n::text("transfer.stop", cx);
+        let stop = Action::new("transfer-stop", label, ActionLook::Quiet, press);
+        stop.small().busy(is_stopping)
+    });
+    let bar = Banner::new("transfer", text).calm(Icon::Hourglass);
+    Some(bar.children(stop))
 }
 
 /// Tells the person when a file is at work already. Ask before anything they have prepared for
 /// the next one is gone.
-fn is_busy(window: &mut Window, cx: &mut App) -> bool {
+pub fn is_busy(window: &mut Window, cx: &mut App) -> bool {
     let is_busy = store(cx).read(cx).now.is_some();
     if is_busy {
         let text = i18n::text("transfer.busy", cx);
@@ -115,25 +120,20 @@ fn is_busy(window: &mut Window, cx: &mut App) -> bool {
 /// one can run at a time, see [`is_busy`].
 fn run<R>(
     kind: Kind,
-    count: usize,
     request: R,
     cx: &mut App,
     then: impl FnOnce(R::Output, &mut Window, &mut App) + 'static,
 ) where
     R: Request + Into<Command>,
 {
-    let transfer = store(cx);
     let (mut watching, answer) = Ui::global(cx).core.operate(request);
-    transfer.update(cx, |transfer, cx| {
-        transfer.now = Some(Now {
-            kind,
-            count,
-            share: None,
-            stop: watching.stop.clone(),
-        });
-        cx.notify();
-    });
-    let shown = transfer.clone();
+    let now = Now {
+        kind,
+        share: None,
+        stop: Some(watching.stop.clone()),
+    };
+    show_until(answer, now, cx, then);
+    let shown = store(cx);
     cx.spawn(async move |cx| {
         while watching.share.changed().await.is_ok() {
             let share = *watching.share.borrow_and_update();
@@ -146,6 +146,35 @@ fn run<R>(
         }
     })
     .detach();
+}
+
+/// Saves cookies into a file. The browser opens aside for that, which takes some seconds.
+pub fn save_cookies(
+    request: CookieExport,
+    cx: &mut App,
+    then: impl FnOnce(CookieExportOutput, &mut Window, &mut App) + 'static,
+) {
+    let answer = Ui::global(cx).core.call(request);
+    let now = Now {
+        kind: Kind::Cookies,
+        share: None,
+        stop: None,
+    };
+    show_until(async move { answer.await.map(Some) }, now, cx, then);
+}
+
+/// Tells in the bar what is done `now` until the answer comes. `None`: it has been stopped.
+fn show_until<T: 'static>(
+    answer: impl Future<Output = Result<Option<T>, CommandError>> + 'static,
+    now: Now,
+    cx: &mut App,
+    then: impl FnOnce(T, &mut Window, &mut App) + 'static,
+) {
+    let transfer = store(cx);
+    transfer.update(cx, |transfer, cx| {
+        transfer.now = Some(now);
+        cx.notify();
+    });
     cx.spawn(async move |cx| {
         let answer = answer.await;
         cx.update(|cx| {
@@ -160,10 +189,7 @@ fn run<R>(
                 }
                 // The person has stopped it and knows.
                 Ok(None) => {}
-                Err(error) => {
-                    let text = window::explain(&error, cx);
-                    window::tell_error(&text, cx);
-                }
+                Err(error) => exchange::refuse(&error, cx),
             }
         });
     })
@@ -175,16 +201,6 @@ pub fn show_file(path: &Path, cx: &App) -> (gpui_kit::SharedString, Callback) {
     let path: PathBuf = path.to_path_buf();
     let run: Callback = Rc::new(move |_, cx| cx.reveal_path(&path));
     (i18n::text("transfer.show_file", cx), run)
-}
-
-/// Where files of the person usually go.
-pub fn usual_folder() -> PathBuf {
-    let folders = directories::UserDirs::new();
-    let folder = folders.and_then(|folders| {
-        let documents = folders.document_dir().map(Path::to_path_buf);
-        documents.or_else(|| Some(folders.home_dir().to_path_buf()))
-    });
-    folder.unwrap_or_default()
 }
 
 /// A name for a file: without what Windows does not take.

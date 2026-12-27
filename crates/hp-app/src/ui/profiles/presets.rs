@@ -2,7 +2,6 @@
 //! them are renamed and deleted.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
@@ -23,8 +22,9 @@ use super::fingerprint::{self, words};
 use super::models::{Pick, presets_section};
 use super::store::{Changed, ProfilesStore};
 use super::{device, entries, explain_text, send};
+use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::confirm::{self, Question};
-use crate::ui::{Ui, card, choose, i18n, window};
+use crate::ui::{Ui, card, choose, i18n};
 
 pub fn text(key: &str, cx: &App) -> SharedString {
     i18n::text(&format!("profiles.fingerprint.preset.{key}"), cx)
@@ -68,13 +68,16 @@ pub fn save(source: Source, window: &mut Window, cx: &mut App) {
 }
 
 struct Naming {
-    /// The one it stands in: another may be open over it when the answer comes.
-    dialog: Option<DialogId>,
+    awaited: Awaited,
     named: Named,
     name: Entity<InputState>,
-    problem: Option<SharedString>,
-    is_busy: bool,
     _subscription: Subscription,
+}
+
+impl Awaits for Naming {
+    fn awaited(&mut self) -> &mut Awaited {
+        &mut self.awaited
+    }
 }
 
 fn ask_name(named: Named, present: &str, window: &mut Window, cx: &mut App) {
@@ -84,11 +87,8 @@ fn ask_name(named: Named, present: &str, window: &mut Window, cx: &mut App) {
     };
     let present = present.to_owned();
     let naming = cx.new(|cx| Naming::new(named, present, window, cx));
-    let (field, shown) = (naming.read(cx).name.clone(), naming.clone());
-    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
-        dialog::titled(dialog, title.clone(), metrics::WINDOW, cx).child(shown.clone())
-    });
-    naming.update(cx, |naming, _| naming.dialog = Some(dialog));
+    let field = naming.read(cx).name.clone();
+    awaited::open(&naming, move |_, _| title.clone(), window, cx);
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     field.update(cx, |field, cx| {
         field.focus(window, cx);
@@ -103,59 +103,54 @@ impl Naming {
             let state = InputState::new(window, cx).placeholder(hint);
             state.default_value(present)
         });
-        let subscription = cx.subscribe_in(&name, window, |this, _, event, window, cx| {
-            match event {
+        let subscription =
+            cx.subscribe_in(&name, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
                 InputEvent::Change => {
-                    // What is being corrected needs no blame.
-                    this.problem = None;
+                    this.awaited.forgive();
                     cx.notify();
                 }
                 InputEvent::Focus | InputEvent::Blur => {}
-            }
-        });
+            });
         Self {
-            dialog: None,
+            awaited: Awaited::default(),
             named,
             name,
-            problem: None,
-            is_busy: false,
             _subscription: subscription,
         }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy {
+        if self.awaited.is_busy() {
             return;
         }
         let name = match PresetName::new(&self.name.read(cx).value()) {
             Ok(name) => name,
             Err(problem) => {
-                self.problem = Some(explain_text(problem, "form.name_empty", cx));
+                let problem = explain_text(problem, "form.name_empty", cx);
+                self.awaited.blame(problem);
                 return cx.notify();
             }
         };
-        self.is_busy = true;
+        self.awaited.begin();
+        cx.notify();
         let (core, named) = (Ui::global(cx).core.clone(), self.named.clone());
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = match named {
+        let is_new = matches!(named, Named::New(_));
+        let answer = async move {
+            match named {
                 Named::New(source) => core.call(create(name, source)).await,
                 Named::Old(preset_id) => core.call(PresetRename { preset_id, name }).await,
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.is_busy = false;
-                match answer {
-                    Ok(_) => {
-                        if let Some(dialog) = this.dialog {
-                            window.close_dialog_by_id(dialog, cx);
-                        }
-                        if matches!(this.named, Named::New(_)) {
-                            toast::show(ToastKind::Info, text("saved", cx), None, window, cx);
-                        }
-                    }
-                    Err(error) => this.problem = Some(window::explain(&error, cx)),
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            if awaited::hear(&this, answer, cx).await.is_none() {
+                return;
+            }
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| this.awaited.close(window, cx));
+                if is_new {
+                    toast::show(ToastKind::Info, text("saved", cx), None, window, cx);
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -189,8 +184,11 @@ impl Render for Naming {
         let field = TextField::new(&self.name, i18n::text("form.name", cx));
         Contents::new()
             .child(div().flex().child(field))
-            .children(self.problem.clone().map(Problem::new))
-            .buttons([card::cancel("preset-cancel", cx), save])
+            .children(self.awaited.problem().map(Problem::new))
+            .buttons([
+                card::cancel("preset-cancel", cx),
+                save.busy(self.awaited.is_busy()),
+            ])
     }
 }
 

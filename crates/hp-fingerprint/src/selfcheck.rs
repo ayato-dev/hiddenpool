@@ -44,7 +44,12 @@ pub fn compare(
     let platform = page["platform"].as_str().unwrap_or_default();
     let wanted = identity.os.family.platform();
     note(Aspect::System, told(platform == wanted, wanted, platform));
-    if let Some(gpu) = identity.gpu(OsFamily::HERE) {
+    let gpu = match &identity.device {
+        // Its pages are told the words of Safari, whatever the browser needs on this system.
+        Some(device) if device.kind == DeviceKind::Iphone => Some(device.gpu.clone()),
+        _ => identity.gpu(OsFamily::HERE),
+    };
+    if let Some(gpu) = gpu {
         let wanted = gpu.renderer.as_str();
         let shown = seen["gpu"].as_str();
         note(
@@ -65,6 +70,11 @@ pub fn compare(
         let is_phone = has_fingers && touch["upright"] == true && fits;
         let wanted = format!("5, {width}");
         note(Aspect::Touch, told(is_phone, &wanted, &touch.to_string()));
+    } else if identity.device.is_some() {
+        // The screen here may answer to them.
+        let touch = &seen["touch"];
+        let has_none = touch["points"] == 0 && touch["events"] == false;
+        note(Aspect::Touch, told(has_none, "0", &touch.to_string()));
     }
     for (aspect, wanted, key) in [
         (Aspect::Cores, cores, "cores"),
@@ -276,19 +286,37 @@ mod tests {
         let screen = identity.screen.unwrap();
         seen["screen"] = json!([screen.width, screen.height]);
         seen["gpu"] = json!(device.gpu.renderer);
+        seen["touch"] = json!({ "points": 0, "events": false });
         assert_eq!(wrong(&identity, &seen), []);
         seen["gpu"] = json!("ANGLE (NVIDIA, the card of this computer)");
         assert_eq!(wrong(&identity, &seen), [Aspect::Gpu]);
+        // A screen that answers to fingers is that of this computer.
+        seen["gpu"] = json!(device.gpu.renderer);
+        seen["touch"] = json!({ "points": 10, "events": true });
+        assert_eq!(wrong(&identity, &seen), [Aspect::Touch]);
         // A phone is more than its name.
         identity.device = Some(Device {
             kind: DeviceKind::Android,
             ..device.clone()
         });
-        seen["gpu"] = json!(device.gpu.renderer);
         seen["touch"] = json!({ "points": 0, "events": false, "width": 500 });
         assert_eq!(wrong(&identity, &seen), [Aspect::Touch]);
         seen["touch"] =
             json!({ "points": 5, "events": true, "width": screen.width, "upright": true });
         assert_eq!(wrong(&identity, &seen), []);
+        // Whatever the browser needs to be told here, pages of an iPhone hear what Safari says.
+        let own = identity.device.as_mut().unwrap();
+        own.kind = DeviceKind::Iphone;
+        own.gpu.renderer = "Apple GPU".to_owned();
+        identity.machine = Machine::ALIASMODE;
+        let gpu = |seen: &Value| {
+            let found = compare(&identity, "159.0", None, seen).into_iter();
+            let mut found = found.filter(|found| found.aspect == Aspect::Gpu);
+            found.next().unwrap().outcome
+        };
+        seen["gpu"] = json!("Apple GPU");
+        assert_eq!(gpu(&seen), Outcome::Fine);
+        seen["gpu"] = json!("ANGLE (Apple Inc., Apple GPU, OpenGL ES 3.2)");
+        assert_ne!(gpu(&seen), Outcome::Fine);
     }
 }

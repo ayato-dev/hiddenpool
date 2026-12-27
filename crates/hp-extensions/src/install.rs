@@ -216,8 +216,8 @@ impl Foreign {
 /// Where Chromium keeps what it knows of its extensions.
 const SETTINGS: [&str; 2] = ["Secure Preferences", "Preferences"];
 /// The browser itself consists of extensions too. Its settings number the ways an extension has come
-/// by, and these are the ones of its own parts: `kComponent` and `kExternalComponent`.
-const PARTS_OF_THE_BROWSER: [u64; 2] = [5, 10];
+/// by, and this is the one of its own parts, `kComponent`: it knows them without the settings.
+const PART_OF_THE_BROWSER: u64 = 5;
 
 /// The settings of a browser. A file that is not there has nothing in it.
 fn read(path: &Path) -> io::Result<Value> {
@@ -240,16 +240,15 @@ fn forget(folder: &Path, id: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The extensions besides `ours` that may lead the browser past its proxy.
+/// The extensions besides `ours` that may lead the browser past its proxy, or may do anything.
 #[must_use]
 pub fn foreign_with_proxy(profile: &Path, family: Family, ours: &[Installed]) -> Vec<Foreign> {
     let browser = profile.join("browser");
     let is_ours = |id: &str| ours.iter().any(|one| one.browser_id == id);
-    let found = match family {
+    match family {
         Family::Chromium => in_chromium(&browser.join("Default"), is_ours),
         Family::Firefox => in_firefox(&browser, is_ours),
-    };
-    found.into_values().collect()
+    }
 }
 
 fn has_proxy(rights: &Value) -> bool {
@@ -267,16 +266,21 @@ fn manifest_of(extension: &Value, files: &Path) -> Value {
     manifest::parse(&content).map_or_default(Value::Object)
 }
 
-/// By their identifiers: both files of the settings may tell of one extension.
-fn in_chromium(folder: &Path, is_ours: impl Fn(&str) -> bool) -> BTreeMap<String, Foreign> {
+/// The words of a translation are in other files.
+fn name_in(manifest: &Value) -> Option<&str> {
+    let name = manifest["name"].as_str();
+    name.filter(|name| !name.starts_with("__MSG_"))
+}
+
+fn in_chromium(folder: &Path, is_ours: impl Fn(&str) -> bool) -> Vec<Foreign> {
+    // By their identifiers: both files of the settings may tell of one extension.
     let mut found = BTreeMap::new();
     let copies = folder.join("Extensions");
     for file in SETTINGS {
         let settings = read(&folder.join(file)).unwrap_or_default();
         let known = settings.pointer("/extensions/settings");
         for (id, extension) in known.and_then(Value::as_object).into_iter().flatten() {
-            let way = extension["location"].as_u64();
-            let is_part = way.is_some_and(|way| PARTS_OF_THE_BROWSER.contains(&way));
+            let is_part = extension["location"] == PART_OF_THE_BROWSER;
             let is_foreign = ChromeId::parse(id).is_some() && !is_ours(id) && !is_part;
             let Some(path) = extension["path"].as_str().filter(|_| is_foreign) else {
                 continue;
@@ -291,10 +295,7 @@ fn in_chromium(folder: &Path, is_ours: impl Fn(&str) -> bool) -> BTreeMap<String
             if !files.exists() || !rights.into_iter().any(has_proxy) {
                 continue;
             }
-            // The words of a translation are in other files.
-            let name = manifest["name"].as_str();
-            let name = name.filter(|name| !name.starts_with("__MSG_"));
-            let name = name.unwrap_or(path).to_owned();
+            let name = name_in(&manifest).unwrap_or(path).to_owned();
             // Only the way to a copy of the browser begins in its own folder.
             let place = if Path::new(path).is_relative() {
                 Place::Files(copies.join(id))
@@ -306,26 +307,57 @@ fn in_chromium(folder: &Path, is_ours: impl Fn(&str) -> bool) -> BTreeMap<String
             found.insert(id.clone(), Foreign { name, place });
         }
     }
+    found.into_values().collect()
+}
+
+/// By what lies in the folders Firefox takes extensions from at its start: its own list of them is
+/// from its last run, and may be from somebody else.
+fn in_firefox(browser: &Path, is_ours: impl Fn(&str) -> bool) -> Vec<Foreign> {
+    let folder = browser.join("extensions");
+    let entries = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let not_ours = entries(&folder).filter(|entry| {
+        let name = entry.file_name();
+        let id = name.to_str().and_then(|name| name.strip_suffix(".xpi"));
+        !id.is_some_and(&is_ours)
+    });
+    // What waits there takes the place of whatever has its name.
+    let waiting = entries(&folder.join("staged"));
+    let mut found: Vec<Foreign> = not_ours
+        .chain(waiting)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let id = name.strip_suffix(".xpi").unwrap_or(&name);
+            // Firefox passes over everything with another name.
+            if !(id.contains('@') || id.starts_with('{')) {
+                return None;
+            }
+            let manifest = manifest_there(&entry.path());
+            let is_harmless = manifest.as_ref().is_some_and(is_harmless);
+            (!is_harmless).then(|| Foreign {
+                name: manifest.as_ref().and_then(name_in).unwrap_or(id).to_owned(),
+                place: Place::Files(entry.path()),
+            })
+        })
+        .collect();
+    found.sort_by(|one, other| one.name.cmp(&other.name));
     found
 }
 
-fn in_firefox(folder: &Path, is_ours: impl Fn(&str) -> bool) -> BTreeMap<String, Foreign> {
-    let mut found = BTreeMap::new();
-    let all = read(&folder.join("extensions.json")).unwrap_or_default();
-    for extension in all["addons"].as_array().into_iter().flatten() {
-        let id = extension["id"].as_str().unwrap_or_default();
-        let file = folder.join("extensions").join(format!("{id}.xpi"));
-        let rights = [
-            &extension["userPermissions"]["permissions"],
-            &extension["optionalPermissions"]["permissions"],
-        ];
-        if is_gecko_id(id) && !is_ours(id) && rights.into_iter().any(has_proxy) && file.exists() {
-            let name = extension["defaultLocale"]["name"].as_str().unwrap_or(id);
-            let (name, place) = (name.to_owned(), Place::Files(file));
-            found.insert(id.to_owned(), Foreign { name, place });
-        }
-    }
-    found
+/// Of a package, or of a folder in its place. `None`: nobody can tell what Firefox makes of it.
+fn manifest_there(extension: &Path) -> Option<Value> {
+    let content = if extension.is_dir() {
+        std::fs::read(extension.join(manifest::NAME)).ok()?
+    } else {
+        archive::manifest_for_firefox(&std::fs::read(extension).ok()?)?
+    };
+    manifest::parse(&content).map(Value::Object)
+}
+
+/// With an interface of its own making an extension has every right the browser has.
+fn is_harmless(manifest: &Value) -> bool {
+    !has_proxy(&manifest["permissions"])
+        && !has_proxy(&manifest["optional_permissions"])
+        && manifest["experiment_apis"].is_null()
 }
 
 #[cfg(test)]
@@ -333,6 +365,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::sample;
 
     fn library(root: &Path, id: &str, version: &str, content: &str) -> Installed {
         let folder = root.join("library").join(version);
@@ -459,20 +492,86 @@ mod tests {
         assert_eq!(find(&[ours]), []);
         found[0].remove().unwrap();
         assert_eq!(find(&[]), []);
+    }
 
-        let extensions = profile.join("browser").join("extensions");
-        std::fs::create_dir_all(&extensions).unwrap();
-        std::fs::write(extensions.join("vpn@x.y.xpi"), "").unwrap();
-        let addons = json!({ "addons": [
-            { "id": "vpn@x.y", "defaultLocale": { "name": "VPN" },
-              "userPermissions": { "permissions": ["proxy", "storage"] } },
-            { "id": "builtin@x.y", "userPermissions": { "permissions": ["proxy"] } },
-        ] });
-        let list = profile.join("browser").join("extensions.json");
-        std::fs::write(list, addons.to_string()).unwrap();
-        let found = foreign_with_proxy(profile, Family::Firefox, &[]);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].name, "VPN");
+    /// The numbers of the ways are the browser's own, and anybody can write one down.
+    #[test]
+    fn only_the_browser_itself_brings_its_parts() {
+        let root = tempfile::tempdir().unwrap();
+        let default = root.path().join("browser").join("Default");
+        let id = "b".repeat(32);
+        std::fs::create_dir_all(default.join("Extensions").join(&id)).unwrap();
+        for (way, count) in [(5, 0), (10, 1)] {
+            let settings = json!({ "extensions": { "settings": { &id: {
+                "location": way, "path": id,
+                "manifest": { "name": "Part", "permissions": ["proxy"] },
+            } } } });
+            std::fs::write(default.join("Preferences"), settings.to_string()).unwrap();
+            let found = foreign_with_proxy(root.path(), Family::Chromium, &[]);
+            assert_eq!(found.len(), count, "{way}");
+        }
+    }
+
+    #[test]
+    fn firefox_is_asked_about_by_its_packages_and_not_by_its_list() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("browser").join("extensions");
+        let staged = folder.join("staged");
+        std::fs::create_dir_all(&staged).unwrap();
+        let package = |manifest: Value| {
+            let mut whole = json!({ "manifest_version": 2, "version": "1" });
+            whole
+                .as_object_mut()
+                .unwrap()
+                .extend(manifest.as_object().unwrap().clone());
+            sample::zip(&[(manifest::NAME, &whole.to_string())])
+        };
+        let vpn = package(json!({ "name": "VPN", "permissions": ["proxy", "storage"] }));
+        let notes = package(json!({ "name": "Notes", "permissions": ["storage"] }));
+        let later = package(json!({ "name": "Later", "optional_permissions": ["proxy"] }));
+        let deep = package(json!({ "name": "Deep", "experiment_apis": { "a": {} } }));
+        for (name, content) in [
+            ("vpn@x.y.xpi", &vpn),
+            ("ours@x.y.xpi", &vpn),
+            ("notes@x.y.xpi", &notes),
+            ("later@x.y.xpi", &later),
+            ("{446900e4-71c2-419f-a6a7-df9c091e268b}.xpi", &deep),
+            ("broken@x.y.xpi", &b"PK".to_vec()),
+            // Such a file leads to a folder somewhere else.
+            ("pointer@x.y", &b"/somewhere".to_vec()),
+            ("staged/ours@x.y.xpi", &vpn),
+            (".DS_Store", &b"x".to_vec()),
+        ] {
+            std::fs::write(folder.join(name), content).unwrap();
+        }
+        // It wins over the package of the same name.
+        std::fs::create_dir(folder.join("ours@x.y")).unwrap();
+        let unpacked = r#"{ "name": "Unpacked", "permissions": ["proxy"] }"#;
+        std::fs::write(folder.join("ours@x.y").join(manifest::NAME), unpacked).unwrap();
+
+        let ours = Installed {
+            browser_id: "ours@x.y".to_owned(),
+            folder: PathBuf::new(),
+        };
+        let find = || foreign_with_proxy(root.path(), Family::Firefox, std::slice::from_ref(&ours));
+        let names: Vec<_> = find().into_iter().map(|foreign| foreign.name).collect();
+        let all = [
+            "Deep",
+            "Later",
+            "Unpacked",
+            "VPN",
+            "VPN",
+            "broken@x.y",
+            "pointer@x.y",
+        ];
+        assert_eq!(names, all);
+        for foreign in find() {
+            foreign.remove().unwrap();
+        }
+        assert_eq!(find(), []);
+        let left = ["ours@x.y.xpi", "notes@x.y.xpi"];
+        assert!(left.iter().all(|name| folder.join(name).exists()));
+        assert_eq!(std::fs::read_dir(staged).unwrap().count(), 0);
     }
 
     #[test]

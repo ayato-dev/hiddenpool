@@ -9,6 +9,8 @@ use hp_domain::extension::PackageProblem;
 use hp_platform::files::is_safe_name;
 use zip::ZipArchive;
 
+use crate::manifest;
+
 const MOST_FILES: usize = 20_000;
 /// With the folders of the program around it, a longer path would not fit into Windows.
 const LONGEST_PATH: usize = 200;
@@ -44,6 +46,40 @@ pub fn unzip(archive: &[u8]) -> Result<Vec<Entry>, PackageProblem> {
         files.add(path, content)?;
     }
     Ok(without_folder(files.entries))
+}
+
+/// The manifest of a package as Firefox reads it. Firefox begins where the last end record says and
+/// takes files for as long as they follow one another; the reader here looks for the beginning by
+/// itself and believes the number of files it is told. `None`: there is no manifest, or the two would
+/// not see the same files.
+pub fn manifest_for_firefox(package: &[u8]) -> Option<Vec<u8>> {
+    const FILE: [u8; 4] = *b"PK\x01\x02";
+    const END: [u8; 4] = *b"PK\x05\x06";
+    const END_LENGTH: usize = 22;
+    let is = |at: usize, mark: [u8; 4]| package.get(at..at + 4) == Some(&mark[..]);
+    let short = |at: usize| {
+        let bytes = package.get(at..at + 2)?;
+        Some(usize::from(u16::from_le_bytes(bytes.try_into().ok()?)))
+    };
+
+    let last = package.len().checked_sub(END_LENGTH)?;
+    let end = (0..=last).rfind(|at| is(*at, END))?;
+    let start = short(end + 16)? + (short(end + 18)? << 16);
+    let (mut at, mut count) = (start, 0);
+    while is(at, FILE) {
+        at += 46 + short(at + 28)? + short(at + 30)? + short(at + 32)?;
+        count += 1;
+    }
+    let mut archive = ZipArchive::new(Cursor::new(package)).ok()?;
+    let is_same = archive.central_directory_start() == start as u64 && archive.len() == count;
+    // With the directory in front Firefox does not look at the end at all.
+    if !is_same || is(4, FILE) {
+        return None;
+    }
+    let mut content = Vec::new();
+    let file = archive.by_name(manifest::NAME).ok()?;
+    file.take(LARGEST).read_to_end(&mut content).ok()?;
+    Some(content)
 }
 
 /// The files of a folder of this computer. Links lead somewhere else, so there may be none.
@@ -116,7 +152,7 @@ fn is_safe(path: &str) -> bool {
 
 /// Archives of GitHub have everything in one folder.
 fn without_folder(mut entries: Vec<Entry>) -> Vec<Entry> {
-    if entries.iter().any(|entry| entry.path == "manifest.json") {
+    if entries.iter().any(|entry| entry.path == manifest::NAME) {
         return entries;
     }
     let first = entries.first().and_then(|entry| entry.path.split_once('/'));
@@ -181,6 +217,44 @@ mod tests {
         let twins = sample::zip(&[("manifest.json", "{}"), ("a.js", "1"), ("A.js", "2")]);
         assert_eq!(unzip(&twins), Err(PackageProblem::Unsafe));
         assert_eq!(unzip(b"hello"), Err(PackageProblem::NotAnExtension));
+    }
+
+    /// One end record, two directories: it names the first one and tells the size of the second.
+    #[test]
+    fn a_package_that_can_be_read_in_two_ways_is_not_read() {
+        let one = sample::zip(&[(manifest::NAME, r#"{ "permissions": ["proxy"] }"#)]);
+        assert!(manifest_for_firefox(&one).is_some());
+        let other = sample::zip(&[(manifest::NAME, r#"{ "permissions": [] }"#)]);
+        let number = |zip: &[u8], at: usize| {
+            let at = zip.len() - 22 + at;
+            u32::from_le_bytes(zip[at..at + 4].try_into().unwrap()) as usize
+        };
+        let (size, start) = (number(&other, 12), number(&other, 16));
+        let mut second = other[start..start + size].to_vec();
+        // The crate takes the first of the two for something in front of the archive.
+        let first = number(&one, 16);
+        let moved = u32::try_from(first - start).unwrap().to_le_bytes();
+        second[42..46].copy_from_slice(&moved);
+        let mut end = other[start + size..].to_vec();
+        end[16..20].copy_from_slice(&u32::try_from(first).unwrap().to_le_bytes());
+        let both = [&one, &other[..start], &second, &end].concat();
+        let seen = unzip(&both).unwrap();
+        assert_eq!(
+            seen[0].content, br#"{ "permissions": [] }"#,
+            "the crate has changed"
+        );
+        assert_eq!(manifest_for_firefox(&both), None);
+
+        // Firefox goes on behind the number of files the end record tells.
+        let two = sample::zip(&[("a.js", ""), (manifest::NAME, "{}")]);
+        let mut fewer = two.clone();
+        let end = two.len() - 22;
+        for at in [8, 10] {
+            fewer[end + at] = 1;
+        }
+        assert!(manifest_for_firefox(&two).is_some());
+        assert_eq!(manifest_for_firefox(&fewer), None);
+        assert_eq!(manifest_for_firefox(b"PK"), None);
     }
 
     #[test]

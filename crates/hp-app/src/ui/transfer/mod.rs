@@ -105,6 +105,15 @@ pub fn bar(cx: &App) -> Option<Banner> {
     Some(bar.children(stop))
 }
 
+/// What is done with a file now, as the texts of the end of the program call it.
+pub fn at_work(cx: &App) -> Option<&'static str> {
+    let now = store(cx).read(cx).now.as_ref()?;
+    Some(match now.kind {
+        Kind::Import(_) => "import",
+        Kind::Export(_) | Kind::Cookies => "export",
+    })
+}
+
 /// Tells the person when a file is at work already. Ask before anything they have prepared for
 /// the next one is gone.
 pub fn is_busy(window: &mut Window, cx: &mut App) -> bool {

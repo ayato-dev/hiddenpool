@@ -235,6 +235,12 @@ closing:
   open_many: "Close %{count}\u00a0open profiles and quit?"
   open_text: "The browsers will close together with the program. Tabs and sign-ins are kept in the profiles."
   open_text_disposable: "The browsers will close together with the program. The data of disposable profiles will be deleted, downloaded files too. Tabs and sign-ins of the other profiles are kept."
+  import:
+    title: "Stop the import and quit?"
+    text: "The imported data will be deleted, the file with the profiles stays."
+  export:
+    title: "Stop the export and quit?"
+    text: "The file will not be created."
   title: "Minimize to tray or quit?"
   about: "In the tray, HiddenPool keeps running: profiles stay open and agents stay connected. Your choice is saved and can be changed in Settings."
   keep: "Minimize to tray"

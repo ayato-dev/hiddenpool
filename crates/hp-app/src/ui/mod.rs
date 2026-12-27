@@ -63,12 +63,14 @@ use gpui_kit::{App, AppContext as _, Entity, Global, QuitMode, Window};
 use hp_core::{AppEnv, ShutdownSignal};
 use hp_domain::command::CommandBus;
 use hp_domain::command::settings::GeneralSettingsView;
+use hp_domain::session::SessionState;
 use hp_platform::paths::AppMode;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::connect::Places;
 use crate::ui::agents::AgentsStore;
+use crate::ui::confirm::Question;
 use crate::ui::core_link::CoreLink;
 use crate::ui::engines::EnginesStore;
 use crate::ui::extensions::ExtensionsStore;
@@ -249,32 +251,48 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     }
 }
 
-/// Asks the core to shut down; the interface follows it.
-///
-/// Browsers would close together with the program, so with open profiles it asks first.
+/// What ends together with the program: the work with a file, and open browsers. `None`: nothing the
+/// person has to be asked about.
+fn ends_with_the_program(cx: &App) -> Option<Question> {
+    let lists = Ui::global(cx).profiles.read(cx).lists();
+    let stays_open = SettingsStore::read(cx).app.keep_browsers_on_exit;
+    // One whose data are on their way into a file is not open.
+    let is_open = |state: &&SessionState| {
+        state.is_active() && !stays_open && !matches!(state, SessionState::Moving { .. })
+    };
+    let open = lists.sessions.values().filter(is_open).count();
+    let browsers = (open > 0).then(|| {
+        let text = if lists.is_disposable_open() {
+            "closing.open_text_disposable"
+        } else {
+            "closing.open_text"
+        };
+        let title = i18n::text_counted("closing.open", open, cx);
+        (title, i18n::text(text, cx))
+    });
+    let file = transfer::at_work(cx).map(|kind| {
+        let text = |part| i18n::text(&format!("closing.{kind}.{part}"), cx);
+        (text("title"), text("text"))
+    });
+    let (titles, texts): (Vec<_>, Vec<_>) = file.into_iter().chain(browsers).unzip();
+    Some(Question {
+        title: titles.into_iter().next()?,
+        text: texts.join(" ").into(),
+        yes: i18n::text("closing.quit", cx),
+    })
+}
+
+/// Asks the core to shut down; the interface follows it. Asks the person first about what ends with
+/// the program.
 pub(crate) fn quit(cx: &mut App) {
     let ui = Ui::global(cx);
-    let lists = ui.profiles.read(cx).lists();
-    let open = lists.open_count();
-    let text = if lists.is_disposable_open() {
-        "closing.open_text_disposable"
-    } else {
-        "closing.open_text"
-    };
-    let stays_open = settings_store::SettingsStore::read(cx)
-        .app
-        .keep_browsers_on_exit;
-    if open == 0 || stays_open || ui.headless {
+    let question = ends_with_the_program(cx).filter(|_| !ui.headless);
+    let Some(question) = question else {
         ui.core.quit();
         return;
-    }
+    };
     let Some(place) = confirm::once("quit", cx) else {
         return;
-    };
-    let question = confirm::Question {
-        title: i18n::text_counted("closing.open", open, cx),
-        text: i18n::text(text, cx),
-        yes: i18n::text("closing.quit", cx),
     };
     window::show_and(cx, |window, cx| {
         let quit = move |_: &mut Window, cx: &mut App| {

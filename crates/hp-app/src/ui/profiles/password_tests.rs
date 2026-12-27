@@ -6,7 +6,7 @@ use hp_domain::ProfileId;
 use hp_domain::command::seals::{ProfileLock, ProfileSeal};
 use hp_domain::profile::ProfileCard;
 use hp_domain::route::Password;
-use hp_domain::session::SessionState;
+use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
 
 use super::opening::{Press, press};
 use super::password::{self, Work};
@@ -160,4 +160,23 @@ fn of_a_locked_profile_there_is_only_a_name_to_see(cx: &mut TestAppContext) {
         .window
         .update(|_, cx| Ui::global(cx).profiles.read(cx).lists().open_count());
     assert_eq!((locked, page.card(id).is_locked()), (0, true));
+}
+
+/// Whoever quits hears of data that are not encrypted.
+#[gpui_kit::test]
+fn data_that_lie_open_are_known_before_the_end(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.sealed("Shop");
+    let mut count_after = |problem| {
+        page.window.update(|_, cx| {
+            let store = Ui::global(cx).profiles.clone();
+            store.update(cx, |store, cx| {
+                store.pretend_failed(problem, cx);
+                store.lists().unsealed_count()
+            })
+        })
+    };
+    assert_eq!(count_after(LaunchProblem::Blocked), 0);
+    let problem = LaunchProblem::NotSealed(SealProblem::NoRoom);
+    assert_eq!(count_after(problem), 1);
 }

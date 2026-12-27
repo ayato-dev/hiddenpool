@@ -251,29 +251,39 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
 
 /// Asks the core to shut down; the interface follows it.
 ///
-/// Browsers would close together with the program, so with open profiles it asks first.
+/// Browsers would close together with the program, and data that are not encrypted would lie there
+/// without it, so then it asks first.
 pub(crate) fn quit(cx: &mut App) {
     let ui = Ui::global(cx);
     let lists = ui.profiles.read(cx).lists();
-    let open = lists.open_count();
-    let text = if lists.is_disposable_open() {
+    let stay_open = settings_store::SettingsStore::read(cx)
+        .app
+        .keep_browsers_on_exit;
+    let open = if stay_open { 0 } else { lists.open_count() };
+    let unsealed = lists.unsealed_count();
+    if open + unsealed == 0 || ui.headless {
+        ui.core.quit();
+        return;
+    }
+    let of_open = if lists.is_disposable_open() {
         "closing.open_text_disposable"
     } else {
         "closing.open_text"
     };
-    let stays_open = settings_store::SettingsStore::read(cx)
-        .app
-        .keep_browsers_on_exit;
-    if open == 0 || stays_open || ui.headless {
-        ui.core.quit();
-        return;
-    }
+    let title = if open > 0 {
+        i18n::text_counted("closing.open", open, cx)
+    } else {
+        i18n::text("closing.really", cx)
+    };
+    let of_open = (open > 0).then(|| i18n::text(of_open, cx));
+    let of_unsealed = (unsealed > 0).then(|| i18n::text_counted("closing.unsealed", unsealed, cx));
+    let texts: Vec<_> = of_open.into_iter().chain(of_unsealed).collect();
     let Some(place) = confirm::once("quit", cx) else {
         return;
     };
     let question = confirm::Question {
-        title: i18n::text_counted("closing.open", open, cx),
-        text: i18n::text(text, cx),
+        title,
+        text: texts.join(" ").into(),
         yes: i18n::text("closing.quit", cx),
     };
     window::show_and(cx, |window, cx| {

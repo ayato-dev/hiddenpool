@@ -584,6 +584,9 @@ async fn open_data_that_do_not_go_away_are_told_and_tried_again() {
     let problem = LaunchProblem::NotSealed(SealProblem::Disk);
     assert_eq!(shop.failure().await, problem);
     assert!(shop.folder().exists());
+    // Whoever closes it once more does not close their eyes to that.
+    shop.ask("profile_stop", json!({})).await;
+    assert_eq!(shop.state().await, Some(SessionState::Failed(problem)));
 
     std::fs::remove_file(&way_out).unwrap();
     shop.ask("profile_lock", json!({})).await;

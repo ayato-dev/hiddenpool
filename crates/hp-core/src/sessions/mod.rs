@@ -465,7 +465,9 @@ impl SessionsService {
                 continue;
             };
             if !entry.state.is_active() {
-                entries.remove(id);
+                if !self.tells_of_open_data(*id, &entry.state) {
+                    entries.remove(id);
+                }
                 continue;
             }
             entry.next = None;

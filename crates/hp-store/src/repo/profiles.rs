@@ -902,6 +902,18 @@ impl ProfilesRepo {
         self.set_deleted_at(ids, Some(now)).await
     }
 
+    /// Those of the profiles that are in the bin.
+    pub async fn in_trash(&self, ids: Vec<ProfileId>) -> Result<Vec<ProfileId>, StoreError> {
+        self.store
+            .read(move |conn| {
+                let sql = format!("SELECT id FROM profile {IN_LIST} AND deleted_at IS NOT NULL");
+                let mut statement = conn.prepare_cached(&sql)?;
+                let found = statement.query_and_then([id_list(&ids)?], id_of)?;
+                found.collect()
+            })
+            .await
+    }
+
     pub async fn restore(&self, ids: Vec<ProfileId>) -> Result<usize, StoreError> {
         self.set_deleted_at(ids, None).await
     }

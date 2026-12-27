@@ -13,7 +13,7 @@ use hp_domain::route::{
     RouteCard, Way,
 };
 use hp_domain::{RouteId, Secret};
-use rusqlite::{Connection, OptionalExtension as _, Row};
+use rusqlite::{Connection, OptionalExtension as _, Params, Row};
 
 use super::seals::Keyring;
 use super::transfer::PackedRoute;
@@ -81,10 +81,19 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
     })
 }
 
+fn select(
+    conn: &Connection,
+    condition: &str,
+    params: impl Params,
+) -> Result<Vec<RouteCard>, StoreError> {
+    let mut statement = conn.prepare_cached(&format!("{SELECT} {condition}"))?;
+    let rows = statement.query_and_then(params, card)?;
+    rows.collect()
+}
+
 pub(super) fn get(conn: &Connection, id: RouteId) -> Result<RouteCard, StoreError> {
-    let mut statement = conn.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
-    let mut rows = statement.query_and_then([id.to_string()], card)?;
-    rows.next().unwrap_or(Err(StoreError::RouteNotFound(id)))
+    let found = select(conn, "WHERE id = ?1", [id.to_string()])?.pop();
+    found.ok_or(StoreError::RouteNotFound(id))
 }
 
 fn password_of(id: &str) -> Place<'_> {
@@ -265,9 +274,7 @@ impl RoutesRepo {
         let keys = self.store.keys().clone();
         self.store
             .read(move |conn| {
-                let mut statement = conn.prepare_cached(SELECT)?;
-                let rows = statement.query_and_then([], card)?;
-                let mut cards = rows.collect::<Result<Vec<RouteCard>, StoreError>>()?;
+                let mut cards = select(conn, "", [])?;
                 // The table does not tell which way a profile with a password goes.
                 for profile in profiles::unlocked(conn, &keys)? {
                     let mut ways = cards.iter_mut();
@@ -284,6 +291,32 @@ impl RoutesRepo {
 
     pub async fn get(&self, id: RouteId) -> Result<RouteCard, StoreError> {
         self.store.read(move |conn| get(conn, id)).await
+    }
+
+    pub async fn ids(&self) -> Result<HashSet<RouteId>, StoreError> {
+        self.store
+            .read(|conn| {
+                let mut statement = conn.prepare_cached("SELECT id FROM route")?;
+                let ids = statement.query_map([], |row| row.get::<_, String>(0))?;
+                ids.map(|id| id?.parse().map_err(bad_row)).collect()
+            })
+            .await
+    }
+
+    /// One route of every kind there is, to tell what they need.
+    pub async fn one_of_each_kind(&self) -> Result<Vec<RouteCard>, StoreError> {
+        let first = "WHERE id IN (SELECT MIN(id) FROM route GROUP BY kind)";
+        self.store.read(move |conn| select(conn, first, [])).await
+    }
+
+    /// The chains any of these proxies is a part of.
+    pub async fn chains_with(&self, hops: &[RouteId]) -> Result<Vec<RouteCard>, StoreError> {
+        let hops = serde_json::to_string(hops)?;
+        let theirs = "WHERE id IN (SELECT chain_id FROM route_hop \
+             WHERE hop_id IN (SELECT value FROM json_each(?1)))";
+        self.store
+            .read(move |conn| select(conn, theirs, [hops]))
+            .await
     }
 
     /// Adds all of them or none. `key` is needed for passwords only. Names that are taken get
@@ -629,11 +662,8 @@ pub(super) fn pack(
     is_needed: impl Fn(RouteId) -> bool,
     key: Option<&VaultKey>,
 ) -> Result<Vec<PackedRoute>, StoreError> {
-    let mut statement = conn.prepare_cached(&format!("{SELECT} ORDER BY kind = 'chain'"))?;
-    let cards = statement.query_and_then([], card)?;
     let mut packed = Vec::new();
-    for card in cards {
-        let card = card?;
+    for card in select(conn, "ORDER BY kind = 'chain'", [])? {
         if card.is_built_in() || !is_needed(card.id) {
             continue;
         }
@@ -750,9 +780,7 @@ pub(super) fn of_subscription(
     id: &str,
     key: &VaultKey,
 ) -> Result<Vec<Kept>, StoreError> {
-    let mut statement = conn.prepare_cached(&format!("{SELECT} WHERE subscription_id = ?1"))?;
-    let cards = statement.query_and_then([id], card)?;
-    let cards = cards.collect::<Result<Vec<_>, _>>()?;
+    let cards = select(conn, "WHERE subscription_id = ?1", [id])?;
     let kept = cards.into_iter().map(|card| {
         // A lost password makes it another server, and the new one comes with its own.
         let password = key.take(conn, password_of(&card.id.to_string())).ok();

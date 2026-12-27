@@ -373,16 +373,7 @@ impl ProfilesService {
     /// stays in the bin untouched.
     pub async fn purge(&self, ids: Vec<ProfileId>) -> Result<Purged, CoreError> {
         let _alone = self.folders.alone().await;
-        let ids: HashSet<ProfileId> = ids.into_iter().collect();
-        let in_trash: Vec<ProfileId> = self
-            .store
-            .profiles()
-            .list(true)
-            .await?
-            .into_iter()
-            .map(|card| card.id)
-            .filter(|id| ids.contains(id))
-            .collect();
+        let in_trash = self.store.profiles().in_trash(ids).await?;
         let wanted = in_trash.len();
         let folders = self.folders.clone();
         let set_aside = tokio::task::spawn_blocking(move || folders.set_aside(in_trash)).await?;

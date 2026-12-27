@@ -266,7 +266,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 38] = [
+    let prefs: [(&str, Value); 39] = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -320,6 +320,9 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("browser.cache.memory.enable", json!(true)),
         ("browser.cache.disk_cache_ssl", json!(true)),
         ("browser.cache.disk.smart_size.enabled", json!(true)),
+        // Windows would keep the pages a person visits most in a menu of the taskbar, far from the
+        // folder of the profile.
+        ("browser.taskbar.lists.enabled", json!(false)),
         ("browser.download.folderList", json!(2)),
         ("browser.download.dir", json!(launch.downloads())),
         ("browser.startup.page", json!(startup)),

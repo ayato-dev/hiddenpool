@@ -185,7 +185,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
             add(arg.to_owned());
         }
     }
-    // Otherwise a bar in every window says that such a flag is dangerous. Pages do not see it.
+    // Otherwise a bar in every window says that such a flag is dangerous, and Windows keeps the
+    // pages a person visits most in a menu of the taskbar. Pages do not see it.
     add("--test-type".to_owned());
     if !launch.has_datagrams() {
         add("--disable-quic".to_owned());

@@ -41,8 +41,7 @@ jobs:
       # With the signatures of today and the strictest cloud: what it distrusts does not go out.
       - name: Microsoft Defender finds nothing
         run: |
-          $platform = "$env:ProgramData\Microsoft\Windows Defender\Platform"
-          $defender = (Get-ChildItem $platform -Directory | Sort-Object Name | Select-Object -Last 1).FullName + '\MpCmdRun.exe'
+          $defender = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
           Set-MpPreference -MAPSReporting Advanced -CloudBlockLevel High -CloudExtendedTimeout 50 -PUAProtection Enabled
           & $defender -SignatureUpdate
           Copy-Item dist scanned -Recurse

@@ -973,7 +973,7 @@ mod tests {
         page.write("Ads");
         page.seal_new(&create, "seven quiet lamps under water");
         page.key("enter");
-        let left = page.quit();
+        let left = page.quit().profiles;
         assert!(left.len() == 2 && left.iter().all(|card| card.seal.is_some()));
     }
 

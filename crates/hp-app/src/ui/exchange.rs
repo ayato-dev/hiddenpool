@@ -1,7 +1,7 @@
 //! What the pages with a list of the core have in common: how the list is read, what stands in
 //! its place until then, and how the things in it are changed.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::{AnyElement, App, Context, IntoElement as _, Styled as _, Task, div};
 use hp_domain::command::{Command, Request};
@@ -164,13 +164,17 @@ pub fn read<S, T, A>(
 /// Changes of the things in a store that are sent as a whole. Each is made to what the one before
 /// has left: two that began with the same would undo one another.
 #[derive(Default)]
-pub struct Edits(Rc<Mutex<()>>);
+pub struct Edits(Arc<Mutex<()>>);
 
 impl Edits {
     /// `request` gets the store as it is when the turn comes; `None`: there is nothing to change.
     /// `learn` puts the answer into the store before the next change.
+    ///
+    /// With nobody before it the change is on its way when this returns: at the end of the program
+    /// nothing of the window goes on afterwards.
     pub fn make<S, R>(
         &self,
+        store: &S,
         request: impl FnOnce(&S) -> Option<R> + 'static,
         learn: impl FnOnce(&mut S, R::Output, &mut Context<S>) + 'static,
         cx: &Context<S>,
@@ -179,15 +183,23 @@ impl Edits {
         S: 'static,
         R: Request + Into<Command>,
     {
-        let turns = Rc::clone(&self.0);
+        let ask = |store: &S, cx: &App| Some(Ui::global(cx).core.call(request(store)?));
+        let turns = Arc::clone(&self.0);
+        let begun = match Arc::clone(&turns).try_lock_owned() {
+            Ok(turn) => Ok((turn, ask(store, cx))),
+            Err(_) => Err(ask),
+        };
         cx.spawn(async move |this, cx| {
-            let _turn = turns.lock().await;
-            let asked = this.update(cx, |this, cx| {
-                let request = request(this)?;
-                Some(Ui::global(cx).core.call(request))
-            });
-            // Whoever would hear of it may be gone by now.
-            let Ok(Some(answer)) = asked else {
+            let (_turn, asked) = match begun {
+                Ok(begun) => begun,
+                Err(ask) => {
+                    let turn = turns.lock_owned().await;
+                    // Whoever would hear of it may be gone by now.
+                    let asked = this.update(cx, |this, cx| ask(this, cx));
+                    (turn, asked.ok().flatten())
+                }
+            };
+            let Some(answer) = asked else {
                 return Ok(());
             };
             let answer = answer.await?;

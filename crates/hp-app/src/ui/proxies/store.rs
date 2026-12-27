@@ -193,7 +193,7 @@ impl ProxiesStore {
         cx: &Context<Self>,
     ) -> Task<Result<(), CommandError>> {
         let request = move |this: &Self| edit(this.card(id)?);
-        self.edits.make(request, Self::learn, cx)
+        self.edits.make(self, request, Self::learn, cx)
     }
 
     /// Reads everything again.

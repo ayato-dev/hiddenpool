@@ -186,6 +186,23 @@ fn chosen_profiles_go_to_the_bin_and_come_back(cx: &mut TestAppContext) {
     assert_eq!(page.names(), ["Shop 1", "Shop 2", "Shop 3"]);
 }
 
+#[gpui_kit::test]
+fn a_key_on_a_button_of_the_bar_is_not_for_the_rows(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 3);
+    page.press("home");
+    page.press("space");
+    page.press("down");
+    page.press("space");
+    // Opening, the proxy, more, and the bin.
+    for _ in 0..4 {
+        page.press("tab");
+    }
+    page.tap("space");
+    assert_eq!(page.names(), ["Shop 3"]);
+    assert!(!page.is_open(), "the window of a profile was not asked for");
+}
+
 impl Page {
     /// Presses the button of the only toast on the screen, which stands in its corner.
     fn press_toast(&mut self) {

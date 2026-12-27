@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, ExternalPaths,
-    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
-    Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{
@@ -41,10 +41,10 @@ use crate::ui::actions::{
 use crate::ui::card::{OpensCards, card};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{chosen_bar, island, widest};
+use crate::ui::list_page::{ChoosesRows, chosen_bar, island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
-use crate::ui::selection::{Selection, Step};
+use crate::ui::selection::Selection;
 use crate::ui::{Ui, format, i18n, profiles};
 
 /// Whom the license of the base wants to be named wherever a place is shown.
@@ -99,6 +99,30 @@ impl OpensCards for ProxiesScreen {
 
     fn opened(&mut self) -> (&mut Option<Opened>, &FocusHandle) {
         (&mut self.opened, &self.list)
+    }
+}
+
+impl ChoosesRows for ProxiesScreen {
+    type Row = RouteId;
+
+    fn rows(&self) -> Vec<RouteId> {
+        self.rows.clone()
+    }
+
+    fn selection(&self) -> &Selection<RouteId> {
+        &self.selection
+    }
+
+    fn selection_mut(&mut self) -> &mut Selection<RouteId> {
+        &mut self.selection
+    }
+
+    fn list(&self) -> (&FocusHandle, &UniformListScrollHandle) {
+        (&self.list, &self.scroll)
+    }
+
+    fn open_row(&mut self, id: RouteId, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_details(id, window, cx);
     }
 }
 
@@ -400,80 +424,6 @@ impl ProxiesScreen {
         confirm::ask(question, delete, window, cx);
     }
 
-    fn click(
-        &mut self,
-        id: RouteId,
-        event: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        window.focus(&self.list, cx);
-        let modifiers = event.modifiers();
-        if modifiers.shift {
-            self.selection.extend_to(id, &self.rows);
-        } else if modifiers.secondary(cx) {
-            self.selection.toggle(id);
-        } else {
-            self.show_details(id, window, cx);
-        }
-        cx.notify();
-    }
-
-    fn check(&mut self, id: RouteId, event: &ClickEvent, cx: &mut Context<Self>) {
-        if event.modifiers().shift {
-            self.selection.extend_to(id, &self.rows);
-        } else {
-            self.selection.toggle(id);
-        }
-        cx.notify();
-    }
-
-    fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = event.keystroke.key.as_str();
-        match key {
-            "space" => {
-                if let Some(id) = self.selection.cursor() {
-                    self.selection.toggle(id);
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-                return;
-            }
-            "enter" => {
-                if let Some(id) = self.selection.cursor() {
-                    self.show_details(id, window, cx);
-                    cx.stop_propagation();
-                }
-                return;
-            }
-            "escape" => {
-                self.choose_none(cx);
-                cx.stop_propagation();
-                return;
-            }
-            _ => {}
-        }
-        let Some(step) = Step::of(key) else {
-            return;
-        };
-        let extend = event.keystroke.modifiers.shift;
-        if let Some(ix) = self.selection.step(step, extend, &self.rows) {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-            cx.notify();
-        }
-        cx.stop_propagation();
-    }
-
-    fn choose_none(&mut self, cx: &mut Context<Self>) {
-        self.selection.clear();
-        cx.notify();
-    }
-
-    /// The chosen proxies, or the one under the cursor.
-    fn targets(&self) -> Vec<RouteId> {
-        self.selection.targets(&self.rows)
-    }
-
     fn run_on_targets(&mut self, work: Work, window: &mut Window, cx: &mut Context<Self>) {
         self.run(work, self.targets(), window, cx);
     }
@@ -491,7 +441,7 @@ impl ProxiesScreen {
     }
 
     fn finder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (all, this) = (self.rows.clone(), cx.entity());
+        let (this, screen) = (cx.entity(), cx.entity());
         let subscriptions = (!self.store.read(cx).subscriptions().is_empty()).then(|| {
             let label = i18n::text("proxies.subs.title", cx);
             let press = move |_: &mut Window, cx: &mut App| {
@@ -499,9 +449,9 @@ impl ProxiesScreen {
             };
             Action::new("subscriptions", label, ActionLook::Raised, press)
         });
-        let check_all = (!all.is_empty()).then(|| {
+        let check_all = (!self.rows.is_empty()).then(|| {
             let press = move |_: &mut Window, cx: &mut App| {
-                let route_ids = all.clone();
+                let route_ids = screen.read(cx).rows();
                 send(RouteCheck { route_ids }, cx, |_, _, _| {});
             };
             let label = i18n::text("proxies.check_all", cx);
@@ -562,11 +512,12 @@ impl ProxiesScreen {
         notes
     }
 
-    fn list(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn list_or_nothing(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let content = if self.rows.is_empty() {
             self.nothing(cx)
         } else {
-            island(cx).child(self.rows(room, cx)).into_any_element()
+            let rows = self.rows_in_sight(room, cx);
+            island(cx).child(rows).into_any_element()
         };
         div()
             .id("proxy-list")
@@ -584,10 +535,7 @@ impl ProxiesScreen {
             .on_action(cx.listener(|this, _: &DeleteProxies, window, cx| {
                 this.run_on_targets(Work::Delete, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ChooseAll, _, cx| {
-                this.selection.choose_all(&this.rows);
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ChooseAll, _, cx| this.choose_all(cx)))
             .flex_1()
             .min_h_0()
             .flex()
@@ -596,26 +544,19 @@ impl ProxiesScreen {
     }
 
     /// `room`: there is room to tell how many profiles go through a proxy.
-    fn rows(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn rows_in_sight(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         uniform_list(
             "proxies",
             self.rows.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                let choosing = !this.selection.is_empty();
                 let open = this.open_proxy(cx);
-                let keyboard = this.list.is_focused(window) && window.last_input_was_keyboard();
                 let store = this.store.read(cx);
                 let ids = this.rows.get(range).unwrap_or_default().iter();
                 let cards: Vec<RouteCard> = ids.filter_map(|id| store.card(*id).cloned()).collect();
                 cards
                     .into_iter()
                     .map(|card| {
-                        let state = RowState {
-                            checked: this.selection.contains(card.id),
-                            choosing,
-                            open: open == Some(card.id),
-                            under_cursor: keyboard && this.selection.cursor() == Some(card.id),
-                        };
+                        let state = this.state_of(card.id, open, window);
                         this.row(&card, state, room, cx)
                     })
                     .collect::<Vec<_>>()
@@ -663,9 +604,9 @@ impl ProxiesScreen {
             picture(card, metrics::FLAG_ROW),
             state,
             move |event, window, cx| {
-                on_click.update(cx, |this, cx| this.click(id, event, window, cx));
+                on_click.update(cx, |this, cx| this.on_row_click(id, event, window, cx));
             },
-            move |event, _, cx| on_check.update(cx, |this, cx| this.check(id, event, cx)),
+            move |event, _, cx| on_check.update(cx, |this, cx| this.on_row_check(id, event, cx)),
         )
         .detail(detail)
         .trouble(trouble)
@@ -745,8 +686,6 @@ impl ProxiesScreen {
             return None;
         }
         let this = cx.entity();
-        let chosen = self.rows.iter().filter(|id| self.selection.contains(**id));
-        let count = chosen.count();
         let work = |id: &'static str, label: &str, icon: Icon, work: Work| {
             let this = this.clone();
             let label = i18n::text(label, cx);
@@ -769,7 +708,7 @@ impl ProxiesScreen {
             work("chosen-delete", "proxies.delete", Icon::Bin, Work::Delete),
         ];
         let clear = move |_: &mut Window, cx: &mut App| this.update(cx, Self::choose_none);
-        Some(chosen_bar(count, buttons, clear, window, cx))
+        Some(chosen_bar(self.selection.len(), buttons, clear, window, cx))
     }
 }
 
@@ -892,7 +831,7 @@ impl Render for ProxiesScreen {
             .child(self.head(cx))
             .children(has_proxies.then(|| self.finder(cx)))
             .children(self.notes(cx))
-            .child(self.list(room, cx))
+            .child(self.list_or_nothing(room, cx))
             .children((knows_places && !self.rows.is_empty()).then(|| places_by(cx)))
             .children(chosen)
             .children(opened)

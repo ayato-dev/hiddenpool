@@ -20,7 +20,7 @@ use crate::ui::actions::{
     ChooseAll, CopyProfile, CopyProfileId, LaunchProfile, PROFILE_LIST, PinProfile, RenameProfile,
     TrashProfile,
 };
-use crate::ui::list_page::{chosen_bar, island};
+use crate::ui::list_page::{ChoosesRows, chosen_bar, island};
 use crate::ui::profiles::opening::{self, Press};
 use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::store::ProfilesStore;
@@ -31,7 +31,7 @@ use crate::ui::{format, i18n, proxies};
 /// The list and what stands in its place.
 impl ProfilesScreen {
     /// The keys work here even while there are no rows.
-    pub(super) fn list(
+    pub(super) fn list_or_nothing(
         &self,
         room: Pixels,
         window: &mut Window,
@@ -49,7 +49,7 @@ impl ProfilesScreen {
         let content = if is_empty {
             self.nothing(cx)
         } else {
-            self.rows(columns, dense, cx).into_any_element()
+            self.rows_in_sight(columns, dense, cx).into_any_element()
         };
         let chosen = self.chosen_bar(window, cx);
         div()
@@ -82,11 +82,7 @@ impl ProfilesScreen {
                 };
                 this.run_on_targets(work, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ChooseAll, _, cx| {
-                let ids = this.ids();
-                this.selection.choose_all(&ids);
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ChooseAll, _, cx| this.choose_all(cx)))
             .flex_1()
             .min_h_0()
             .flex()
@@ -112,7 +108,7 @@ impl ProfilesScreen {
         }
     }
 
-    fn rows(
+    fn rows_in_sight(
         &self,
         columns: Columns,
         dense: bool,
@@ -122,18 +118,11 @@ impl ProfilesScreen {
             "profiles",
             self.rows.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                let choosing = !this.selection.is_empty();
                 let open = this.open_profile(cx);
-                let keyboard = this.list.is_focused(window) && window.last_input_was_keyboard();
                 range
                     .filter_map(|ix| this.rows.get(ix))
                     .map(|card| {
-                        let state = RowState {
-                            checked: this.selection.contains(card.id),
-                            choosing,
-                            open: open == Some(card.id),
-                            under_cursor: keyboard && this.selection.cursor() == Some(card.id),
-                        };
+                        let state = this.state_of(card.id, open, window);
                         this.row(card, state, &columns, dense, cx)
                     })
                     .collect::<Vec<_>>()
@@ -198,9 +187,9 @@ impl ProfilesScreen {
             portrait,
             state,
             move |event, window, cx| {
-                on_click.update(cx, |this, cx| this.click(id, event, window, cx));
+                on_click.update(cx, |this, cx| this.on_row_click(id, event, window, cx));
             },
-            move |event, _, cx| on_check.update(cx, |this, cx| this.check(id, event, cx)),
+            move |event, _, cx| on_check.update(cx, |this, cx| this.on_row_check(id, event, cx)),
         )
         .dense(dense)
         .detail(detail)

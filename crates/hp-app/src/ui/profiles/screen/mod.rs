@@ -11,9 +11,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
-    ScrollStrategy, SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window,
-    div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, ScrollStrategy,
+    SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileClone, ProfileRestore, ProfileTrash};
@@ -34,11 +33,12 @@ use super::undo::{self, Undo};
 use super::view;
 use super::{entries, fingerprint, gate, password, presets, purge, send};
 use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
-use crate::ui::card::card;
+use crate::ui::card::{OpensCards, card};
 use crate::ui::cookies;
 use crate::ui::extensions;
+use crate::ui::list_page::ChoosesRows;
 use crate::ui::proxies::pick;
-use crate::ui::selection::{Selection, Step};
+use crate::ui::selection::Selection;
 use crate::ui::transfer;
 use crate::ui::{Ui, engines, i18n};
 
@@ -87,7 +87,7 @@ impl Work {
 }
 
 /// What is open over the page.
-enum Opened {
+pub enum Opened {
     Details(Entity<Details>),
     Create,
 }
@@ -121,6 +121,43 @@ pub struct ProfilesScreen {
     _subscriptions: Vec<Subscription>,
 }
 
+impl OpensCards for ProfilesScreen {
+    type Card = Opened;
+
+    fn opened(&mut self) -> (&mut Option<Opened>, &FocusHandle) {
+        (&mut self.opened, &self.list)
+    }
+}
+
+impl ChoosesRows for ProfilesScreen {
+    type Row = ProfileId;
+
+    fn rows(&self) -> Vec<ProfileId> {
+        self.rows.ids().collect()
+    }
+
+    fn selection(&self) -> &Selection<ProfileId> {
+        &self.selection
+    }
+
+    fn selection_mut(&mut self) -> &mut Selection<ProfileId> {
+        &mut self.selection
+    }
+
+    fn list(&self) -> (&FocusHandle, &UniformListScrollHandle) {
+        (&self.list, &self.scroll)
+    }
+
+    /// What is in the bin has no window.
+    fn open_row(&mut self, id: ProfileId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::Bin {
+            self.selection.put_cursor(id);
+        } else {
+            self.show_details(id, Door::Front, window, cx);
+        }
+    }
+}
+
 impl ProfilesScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).profiles.clone();
@@ -131,7 +168,7 @@ impl ProfilesScreen {
         let engines = Ui::global(cx).engines.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("profiles.search", cx)));
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let create = cx.new(|cx| Create::new(close, window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| {
@@ -277,15 +314,6 @@ impl ProfilesScreen {
         self.store.read(cx).lists()
     }
 
-    fn ids(&self) -> Vec<ProfileId> {
-        self.rows.ids().collect()
-    }
-
-    /// The chosen profiles, or the one under the cursor.
-    fn targets(&self) -> Vec<ProfileId> {
-        self.selection.targets(&self.ids())
-    }
-
     /// Finds the rows to show, away from the window; the old ones stay until then.
     fn choose_rows(&mut self, cx: &mut Context<Self>) {
         let lists = self.lists(cx).clone();
@@ -310,7 +338,7 @@ impl ProfilesScreen {
             let rows = rows.await;
             let _ = this.update(cx, |this, cx| {
                 this.rows = rows;
-                let ids = this.ids();
+                let ids = this.rows();
                 this.selection.keep_only(&ids);
                 if let Some(ix) = this.awaited.and_then(|id| this.rows.place_of(id)) {
                     this.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
@@ -387,7 +415,7 @@ impl ProfilesScreen {
         cx: &mut Context<Self>,
     ) {
         let menu = entries::in_window(cx.weak_entity(), id);
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
         details.update(cx, |details, cx| match door {
             Door::Front => {}
@@ -396,12 +424,6 @@ impl ProfilesScreen {
         });
         self.opened = Some(Opened::Details(details));
         self.selection.put_cursor(id);
-        cx.notify();
-    }
-
-    pub fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened = None;
-        window.focus(&self.list, cx);
         cx.notify();
     }
 
@@ -540,80 +562,6 @@ impl ProfilesScreen {
         });
     }
 
-    fn click(
-        &mut self,
-        id: ProfileId,
-        event: &gpui_kit::ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        window.focus(&self.list, cx);
-        let modifiers = event.modifiers();
-        if modifiers.shift {
-            self.selection.extend_to(id, &self.ids());
-        } else if modifiers.secondary(cx) {
-            self.selection.toggle(id);
-        } else if self.tab == Tab::Bin {
-            self.selection.put_cursor(id);
-        } else {
-            self.show_details(id, Door::Front, window, cx);
-        }
-        cx.notify();
-    }
-
-    fn check(&mut self, id: ProfileId, event: &gpui_kit::ClickEvent, cx: &mut Context<Self>) {
-        if event.modifiers().shift {
-            self.selection.extend_to(id, &self.ids());
-        } else {
-            self.selection.toggle(id);
-        }
-        cx.notify();
-    }
-
-    fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.ids();
-        let key = event.keystroke.key.as_str();
-        match key {
-            "space" => {
-                if let Some(id) = self.selection.cursor() {
-                    self.selection.toggle(id);
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-                return;
-            }
-            "enter" => {
-                if let Some(id) = self.selection.cursor()
-                    && self.tab != Tab::Bin
-                {
-                    self.show_details(id, Door::Front, window, cx);
-                    cx.stop_propagation();
-                }
-                return;
-            }
-            "escape" => {
-                self.choose_none(cx);
-                cx.stop_propagation();
-                return;
-            }
-            _ => {}
-        }
-        let Some(step) = Step::of(key) else {
-            return;
-        };
-        let extend = event.keystroke.modifiers.shift;
-        if let Some(ix) = self.selection.step(step, extend, &ids) {
-            self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-            cx.notify();
-        }
-        cx.stop_propagation();
-    }
-
-    fn choose_none(&mut self, cx: &mut Context<Self>) {
-        self.selection.clear();
-        cx.notify();
-    }
-
     /// Runs `work` on the chosen profiles, or on the one under the cursor.
     fn run_on_targets(&mut self, work: Work, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab != Tab::Bin || work.is_for_bin() {
@@ -672,9 +620,9 @@ impl Render for ProfilesScreen {
                     )
                 }
             };
-            card(id, name, content, closer(cx))
+            card(id, name, content, Self::closer(cx))
         });
-        let list = self.list(room, window, cx);
+        let list = self.list_or_nothing(room, window, cx);
         div()
             .key_context(PROFILES)
             .on_action(cx.listener(|this, _: &NewProfile, window, cx| {
@@ -701,14 +649,6 @@ impl Render for ProfilesScreen {
             .child(list)
             .children(opened)
     }
-}
-
-/// What the cross of an open window does.
-fn closer(cx: &mut Context<ProfilesScreen>) -> Callback {
-    let this = cx.weak_entity();
-    Rc::new(move |window, cx| {
-        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
-    })
 }
 
 /// Says that the profiles are there and offers the next step: to download their browser, or to

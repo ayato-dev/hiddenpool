@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window};
-use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
+use hp_domain::command::profiles::{ProfilePart, ProfilePatch, ProfileUpdate};
 use hp_domain::command::routes::RouteDistribute;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::engine::EngineVersion;
@@ -20,7 +20,7 @@ use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::metrics;
 
-use super::{entries, fingerprint, password, send};
+use super::{entries, fingerprint, password, send, undo};
 use crate::ui::card::{cancel, words};
 use crate::ui::confirm::{self, Question};
 use crate::ui::proxies::{self, pick};
@@ -130,7 +130,7 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
                 // The next dialog cannot open while this one is still there.
                 window.defer(cx, move |window, cx| {
                     // With their proxies they open at last.
-                    let open = move |_, _: &mut Window, cx: &mut App| {
+                    let open = move |_: &mut Window, cx: &mut App| {
                         go(all.clone(), OnMismatch::Ask, false, cx);
                     };
                     pick::open_instead_of(RouteId::DIRECT, give(bare, open), window, cx);
@@ -179,10 +179,10 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
     });
 }
 
-/// Gives the picked proxies to the profiles. `then` gets the profiles as they were.
+/// Gives the picked proxies to the profiles.
 pub fn give(
     profile_ids: Vec<ProfileId>,
-    then: impl Fn(Vec<ProfileCard>, &mut Window, &mut App) + 'static,
+    then: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl Fn(Vec<RouteId>, &mut Window, &mut App) {
     let then = Rc::new(then);
     move |route_ids, window, cx| {
@@ -200,7 +200,8 @@ pub fn give(
         };
         let then = Rc::clone(&then);
         send(request, cx, move |before, window, cx| {
-            then(before.profiles, window, cx);
+            undo::changed(before.profiles, [ProfilePart::Route], window, cx);
+            then(window, cx);
         });
     }
 }

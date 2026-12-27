@@ -30,7 +30,7 @@ use super::details::{Details, Page};
 use super::opening::{self, Press};
 use super::rows::{Names, Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
-use super::undo::Undo;
+use super::undo::{self, Undo};
 use super::view;
 use super::{entries, fingerprint, gate, password, presets, purge, send};
 use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
@@ -114,8 +114,6 @@ pub struct ProfilesScreen {
     opened: Option<Opened>,
     /// Keeps what was typed while its window is closed.
     create: Entity<Create>,
-    /// The way back from the last change.
-    undo: Undo,
     /// Profiles that wait for a word of the person.
     unasked: Vec<ProfileId>,
     /// Tells when there is room to ask for it.
@@ -211,7 +209,6 @@ impl ProfilesScreen {
             awaited: None,
             opened: None,
             create,
-            undo: Undo::default(),
             unasked: Vec::new(),
             dialogs: None,
             _subscriptions: subscriptions,
@@ -444,43 +441,6 @@ impl ProfilesScreen {
         }
     }
 
-    /// The same change to all of `ids`, with a way back.
-    #[allow(clippy::unused_self, reason = "the way back is kept by this page")]
-    pub fn change(
-        &mut self,
-        ids: Vec<ProfileId>,
-        change: ProfileBulkUpdate,
-        cx: &mut Context<Self>,
-    ) {
-        let request = ProfileBulkUpdate {
-            profile_ids: ids,
-            ..change
-        };
-        let changed = Self::changed(cx);
-        send(request, cx, move |before, window, cx| {
-            changed(before.profiles, window, cx);
-        });
-    }
-
-    /// What follows a change: the last one can be taken back with the keys, and one of many
-    /// profiles with a button as well. `before`: the profiles as they were.
-    fn changed(
-        cx: &Context<Self>,
-    ) -> impl Fn(Vec<ProfileCard>, &mut Window, &mut App) + Clone + 'static {
-        let this = cx.weak_entity();
-        move |before, window, cx| {
-            let count = before.len();
-            let undo = Undo::revert(before);
-            let _ = this.update(cx, |this, _| this.undo = undo.clone());
-            // One change is visible in its row.
-            if count > 1 {
-                let text = i18n::text_counted("profiles.changed", count, cx);
-                let undo = Some(undo.button(cx));
-                toast::show(ToastKind::Info, text, undo, window, cx);
-            }
-        }
-    }
-
     pub fn run(
         &mut self,
         work: Work,
@@ -496,7 +456,7 @@ impl ProfilesScreen {
             Work::Rename => self.show_details(first, Door::Name, window, cx),
             Work::Fingerprint => self.show_details(first, Door::Fingerprint, window, cx),
             Work::Copy(engine) => self.copy(first, engine, cx),
-            Work::Pin(pinned) => self.change(
+            Work::Pin(pinned) => undo::change_all(
                 ids,
                 ProfileBulkUpdate {
                     set_pinned: Some(pinned),
@@ -518,7 +478,7 @@ impl ProfilesScreen {
             Work::Password(work) => password::run(work, ids, window, cx),
             Work::Cookies(work) => cookies::run(work, first, window, cx),
             Work::Export => transfer::ask_to_export(ids, window, cx),
-            Work::Trash => self.trash(ids, cx),
+            Work::Trash => Self::trash(ids, cx),
             Work::Restore => {
                 let this = cx.weak_entity();
                 send(ProfileRestore { profile_ids: ids }, cx, move |_, _, cx| {
@@ -536,7 +496,7 @@ impl ProfilesScreen {
             [id] => lists.profile(id).map(|card| card.route_id),
             _ => None,
         };
-        pick::open(current, gate::give(ids, Self::changed(cx)), window, cx);
+        pick::open(current, gate::give(ids, |_, _| {}), window, cx);
     }
 
     fn copy(&mut self, id: ProfileId, engine: EngineId, cx: &mut Context<Self>) {
@@ -565,18 +525,15 @@ impl ProfilesScreen {
     }
 
     /// The window about one of them closes when the profile is gone from the list.
-    #[allow(clippy::unused_self, reason = "the way back is kept by this page")]
-    fn trash(&mut self, ids: Vec<ProfileId>, cx: &mut Context<Self>) {
+    fn trash(ids: Vec<ProfileId>, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let request = ProfileTrash {
             profile_ids: ids.clone(),
         };
         send(request, cx, move |changed, window, cx| {
             let undo = Undo::restore(ids);
-            let _ = this.update(cx, |this, cx| {
-                this.undo = undo.clone();
-                this.choose_none(cx);
-            });
+            undo.keep(cx);
+            let _ = this.update(cx, Self::choose_none);
             let text = i18n::text_counted("profiles.trashed", changed.count, cx);
             let undo = Some(undo.button(cx));
             toast::show(ToastKind::Info, text, undo, window, cx);
@@ -723,7 +680,9 @@ impl Render for ProfilesScreen {
             .on_action(cx.listener(|this, _: &NewProfile, window, cx| {
                 this.show_create(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &UndoChange, _, cx| this.undo.run(cx)))
+            .on_action(cx.listener(|this, _: &UndoChange, _, cx| {
+                this.store.update(cx, ProfilesStore::undo);
+            }))
             .on_action(|_: &OpenFile, window, cx| transfer::choose_file(window, cx))
             .on_drop(|files: &ExternalPaths, window, cx| {
                 let ours = files.paths().iter().find(|path| transfer::is_ours(path));

@@ -241,6 +241,60 @@ fn the_button_of_a_toast_takes_back_what_the_toast_tells_of(cx: &mut TestAppCont
     assert_eq!(pinned(&mut page), 0);
 }
 
+/// `Ctrl+Z` is for the last thing the person has done, and for nothing else.
+#[gpui_kit::test]
+fn the_keys_take_back_the_last_change_alone(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let group = page.ask(GroupCreate {
+        name: GroupName::new("Ads").unwrap(),
+        color: LabelColor::Blue,
+    });
+    let now = |page: &mut Page| {
+        let card = page.lists().profiles[0].clone();
+        (card.pinned, card.group_id)
+    };
+    page.press("home");
+    page.press("secondary-p");
+    // Somebody else changes it meanwhile.
+    page.ask(ProfileUpdate {
+        profile_id: id,
+        patch: ProfilePatch {
+            group_id: Some(Some(group.id)),
+            ..ProfilePatch::default()
+        },
+    });
+    assert_eq!(now(&mut page), (true, Some(group.id)));
+    page.press("secondary-z");
+    assert_eq!(now(&mut page), (false, Some(group.id)));
+
+    // A change in the window of the profile is the last one as well.
+    page.press("secondary-p");
+    page.press("enter");
+    page.choose("profile-group", "menu-0");
+    page.press("escape");
+    assert_eq!(now(&mut page), (true, None));
+    page.press("secondary-z");
+    assert_eq!(now(&mut page), (true, Some(group.id)));
+    page.press("secondary-z");
+    assert_eq!(
+        now(&mut page),
+        (true, Some(group.id)),
+        "there is one way back"
+    );
+}
+
+#[gpui_kit::test]
+fn an_old_change_is_not_taken_back_by_the_keys(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("secondary-p");
+    page.window.executor().advance_clock(super::undo::IN_MIND);
+    page.press("secondary-z");
+    assert!(page.lists().profiles[0].pinned);
+}
+
 #[gpui_kit::test]
 fn a_window_goes_with_its_profile(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
@@ -371,11 +425,11 @@ fn an_open_profile_is_asked_about_another_proxy_only(cx: &mut TestAppContext) {
     let id = page.create("Shop", 1)[0].id;
     let give = |page: &mut Page, route| {
         page.window
-            .update(|window, cx| gate::give(vec![id], |_, _, _| {})(vec![route], window, cx));
+            .update(|window, cx| gate::give(vec![id], |_, _| {})(vec![route], window, cx));
         page.settle();
     };
     page.window.update(|window, cx| {
-        pick::open(None, gate::give(vec![id], |_, _, _| {}), window, cx);
+        pick::open(None, gate::give(vec![id], |_, _| {}), window, cx);
     });
     page.settle();
     page.write("socks5://198.51.100.1:1080");
@@ -1107,7 +1161,7 @@ fn a_broken_proxy_tells_of_itself_in_a_window_of_its_own(cx: &mut TestAppContext
     page.create("Shop", 3);
     let ids = page.lists().profiles.iter().map(|card| card.id).collect();
     page.window
-        .update(move |window, cx| pick::open(None, gate::give(ids, |_, _, _| {}), window, cx));
+        .update(move |window, cx| pick::open(None, gate::give(ids, |_, _| {}), window, cx));
     page.settle();
     page.write("socks5://198.51.100.1:1080");
     page.press("enter");

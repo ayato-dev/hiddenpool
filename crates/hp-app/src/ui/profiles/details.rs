@@ -341,12 +341,7 @@ impl Details {
     fn proxy_field(card: &ProfileCard, cx: &App) -> FieldButton {
         let (id, current) = (card.id, card.route_id);
         proxies::field("profile-proxy", current, cx, move |window, cx| {
-            pick::open(
-                Some(current),
-                gate::give(vec![id], |_, _, _| {}),
-                window,
-                cx,
-            );
+            pick::open(Some(current), gate::give(vec![id], |_, _| {}), window, cx);
         })
     }
 

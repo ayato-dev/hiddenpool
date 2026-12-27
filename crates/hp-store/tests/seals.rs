@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use hp_crypto::Key;
 use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::password::Effort;
-use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileCreate, ProfilePatch, ProfileUpdate};
+use hp_domain::command::profiles::{
+    ProfileBulkUpdate, ProfileCreate, ProfilePart, ProfilePatch, ProfileRevert, ProfileUpdate,
+};
 use hp_domain::identity::{
     Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, WebRtc,
 };
@@ -214,7 +216,11 @@ async fn an_unlocked_profile_changes_like_any_other() {
         ("Secret/Zone".into(), 1)
     );
 
-    profiles.revert(before).await.unwrap();
+    let back = ProfileRevert {
+        profiles: before,
+        parts: [ProfilePart::Tags].into(),
+    };
+    profiles.revert(back).await.unwrap();
     let tags = profiles.get(id).await.unwrap().tags;
     assert_eq!(
         tags.iter().map(Tag::as_str).collect::<Vec<_>>(),

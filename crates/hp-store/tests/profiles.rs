@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use hp_domain::command::profiles::{
-    GroupUpdate, ProfileBulkUpdate, ProfileCreate, ProfilePatch, ProfileUpdate, StageUpdate,
+    GroupUpdate, ProfileBulkUpdate, ProfileCreate, ProfilePart, ProfilePatch, ProfileRevert,
+    ProfileUpdate, StageUpdate,
 };
 use hp_domain::identity::{
     Device, DeviceKind, DeviceParts, Geo, Geolocation, Gpu, Identity, IdentitySeed, Machine, Os,
@@ -26,6 +27,13 @@ async fn new_store() -> (TempDir, Store) {
         .await
         .unwrap();
     (dir, store)
+}
+
+fn back<const N: usize>(before: &[ProfileCard], parts: [ProfilePart; N]) -> ProfileRevert {
+    ProfileRevert {
+        profiles: before.to_vec(),
+        parts: parts.into(),
+    }
 }
 
 fn request(name: &str, count: u32) -> ProfileCreate {
@@ -307,7 +315,8 @@ async fn a_change_of_many_is_all_or_nothing_and_can_be_undone() {
         assert!(card.pinned);
         assert_eq!(card.tags, tags(&["both", "new"]));
     }
-    store.profiles().revert(before).await.unwrap();
+    let parts = [ProfilePart::Group, ProfilePart::Pin, ProfilePart::Tags];
+    store.profiles().revert(back(&before, parts)).await.unwrap();
     for id in ids(&cards) {
         let card = store.profiles().get(id).await.unwrap();
         assert_eq!((card.group_id, card.pinned), (None, false));
@@ -343,12 +352,47 @@ async fn what_is_undone_comes_back_without_what_is_gone() {
     };
     let before = store.profiles().bulk_update(change).await.unwrap();
     groups.delete(gone.id).await.unwrap();
-    store.profiles().revert(before.clone()).await.unwrap();
+    let parts = [ProfilePart::Group, ProfilePart::Stage, ProfilePart::Pin];
+    store.profiles().revert(back(&before, parts)).await.unwrap();
     let card = store.profiles().get(id).await.unwrap();
     assert!(card.pinned && card.stage_id.is_some());
     assert_eq!(
         (card.group_id, card.stage_id),
         (Some(new.id), before[0].stage_id)
+    );
+}
+
+#[tokio::test]
+async fn only_what_a_change_has_touched_comes_back() {
+    let (_dir, store) = new_store().await;
+    let id = create(&store, request("A", 1)).await[0].id;
+    let profiles = store.profiles();
+    let change = |patch| {
+        profiles.update(ProfileUpdate {
+            profile_id: id,
+            patch,
+        })
+    };
+    let before = profiles.get(id).await.unwrap();
+    let first = ProfilePatch {
+        name: Some(ProfileName::new("B").unwrap()),
+        pinned: Some(true),
+        ..ProfilePatch::default()
+    };
+    change(first).await.unwrap();
+    let later = ProfilePatch {
+        note: Some(Note::new("later").unwrap()),
+        tags: Some(tags(&["later"])),
+        ..ProfilePatch::default()
+    };
+    let later = change(later).await.unwrap();
+    let parts = [ProfilePart::Pin];
+    profiles.revert(back(&[before], parts)).await.unwrap();
+    let card = profiles.get(id).await.unwrap();
+    assert!(!card.pinned);
+    assert_eq!(
+        (card.name, card.note, card.tags),
+        (later.name, later.note, later.tags)
     );
 }
 

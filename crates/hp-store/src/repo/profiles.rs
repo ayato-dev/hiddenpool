@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Display;
 
 use hp_domain::command::profiles::{
-    ProfileBulkUpdate, ProfileCreate, ProfilePatch, ProfileUpdate, TagUse,
+    ProfileBulkUpdate, ProfileCreate, ProfilePart, ProfilePatch, ProfileRevert, ProfileUpdate,
+    TagUse,
 };
 use hp_domain::identity::Identity;
 use hp_domain::profile::{
@@ -459,6 +460,41 @@ fn apply(card: &mut ProfileCard, patch: ProfilePatch) -> Result<(), StoreError> 
     Ok(())
 }
 
+/// Gives the card one part of what it was, unless that has been deleted since.
+fn put_back(
+    conn: &Connection,
+    card: &mut ProfileCard,
+    old: &ProfileCard,
+    part: ProfilePart,
+) -> Result<(), StoreError> {
+    match part {
+        ProfilePart::Name => card.name.clone_from(&old.name),
+        ProfilePart::Group => {
+            if is_good(conn, "profile_group", old.group_id)? {
+                card.group_id = old.group_id;
+            }
+        }
+        ProfilePart::Stage => {
+            if is_good(conn, "profile_stage", old.stage_id)? {
+                card.stage_id = old.stage_id;
+            }
+        }
+        ProfilePart::Route => {
+            if is_good(conn, "route", Some(old.route_id))? {
+                card.route_id = old.route_id;
+            }
+        }
+        ProfilePart::Pin => card.pinned = old.pinned,
+        ProfilePart::Tags => card.tags = distinct(old.tags.iter().cloned())?,
+        ProfilePart::Note => card.note.clone_from(&old.note),
+        ProfilePart::Picture => card.picture = old.picture,
+        ProfilePart::LaunchMode => card.launch_mode = old.launch_mode,
+        ProfilePart::Launch => card.launch.clone_from(&old.launch),
+        ProfilePart::Extensions => card.extensions.clone_from(&old.extensions),
+    }
+    Ok(())
+}
+
 /// The routes one after another, again and again; without any the direct way.
 fn in_turn(routes: &[RouteId]) -> impl Iterator<Item = RouteId> {
     let routes = if routes.is_empty() {
@@ -689,10 +725,14 @@ impl ProfilesRepo {
             .await
     }
 
-    /// Gives the profiles the group, the stage, the proxy, the pin, the extensions and the tags
-    /// of `before` back. What has been deleted since is left out, and so is what has been locked.
-    pub async fn revert(&self, before: Vec<ProfileCard>) -> Result<(), StoreError> {
+    /// Gives the profiles these parts of `before` back. What has been deleted since is left out,
+    /// and so is what a locked profile does not tell.
+    pub async fn revert(&self, request: ProfileRevert) -> Result<(), StoreError> {
         let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
+        let ProfileRevert {
+            profiles: before,
+            parts,
+        } = request;
         self.store
             .write_bulk(move |conn| {
                 let ids: Vec<ProfileId> = before.iter().map(|card| card.id).collect();
@@ -703,19 +743,13 @@ impl ProfilesRepo {
                     let Some(old) = old.remove(&card.id) else {
                         continue;
                     };
-                    if is_good(conn, "profile_group", old.group_id)? {
-                        card.group_id = old.group_id;
+                    let is_told = !card.is_locked() && !old.is_locked();
+                    for part in &parts {
+                        if is_told || matches!(part, ProfilePart::Name | ProfilePart::Group) {
+                            put_back(conn, &mut card, &old, *part)?;
+                        }
                     }
-                    if !card.is_locked() && !old.is_locked() {
-                        if is_good(conn, "profile_stage", old.stage_id)? {
-                            card.stage_id = old.stage_id;
-                        }
-                        if is_good(conn, "route", Some(old.route_id))? {
-                            card.route_id = old.route_id;
-                        }
-                        card.pinned = old.pinned;
-                        card.extensions = old.extensions;
-                        card.tags = distinct(old.tags)?;
+                    if is_told && parts.contains(&ProfilePart::Tags) {
                         write_tags(conn, &card)?;
                     }
                     write_card(conn, &keys, &card, now)?;

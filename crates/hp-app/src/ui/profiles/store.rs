@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::{App, Context, EventEmitter, SharedString, Task};
 use hp_domain::command::fingerprints::PresetList;
@@ -16,6 +17,7 @@ use hp_domain::profile::{EngineId, Group, LabelColor, ProfileCard, Stage};
 use hp_domain::session::{Cut, Hold, NetworkState, Session, SessionState};
 use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
+use super::undo::{self, Undo};
 use crate::ui::core_link::CoreLink;
 use crate::ui::exchange::{Reading, Reads};
 use crate::ui::sounds::{self, Sound};
@@ -193,6 +195,8 @@ pub struct ProfilesStore {
     reads: Reads,
     /// What the profiles are doing is read by itself.
     session_reads: Reads,
+    /// The way back from the last change, and when it was made.
+    last_change: Option<(Undo, Instant)>,
 }
 
 /// The lists have changed, or a profile has opened or closed. Whoever shows more than that of a
@@ -212,6 +216,7 @@ impl ProfilesStore {
             lists: Lists::default(),
             reads: Reads::default(),
             session_reads: Reads::default(),
+            last_change: None,
         };
         store.refresh(cx);
         store
@@ -241,17 +246,37 @@ impl ProfilesStore {
         cx.notify();
     }
 
-    /// Changes one profile. The pages show it as soon as the core has agreed.
+    /// From now on the keys take this back.
+    pub fn keep(&mut self, undo: Undo, cx: &App) {
+        self.last_change = Some((undo, cx.background_executor().now()));
+    }
+
+    /// Takes the last change back if the person still has it in mind.
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let last = self.last_change.take();
+        if let Some((undo, _)) = last.filter(|(_, at)| now - *at < undo::IN_MIND) {
+            undo.run(cx);
+        }
+    }
+
+    /// Changes one profile. The pages show it as soon as the core has agreed, and the keys take it
+    /// back.
     pub fn change(
         &self,
         profile_id: ProfileId,
         patch: ProfilePatch,
         cx: &Context<Self>,
     ) -> Task<Result<(), CommandError>> {
+        let before = self.lists.profile(profile_id).cloned();
+        let undo = Undo::revert(before.into_iter().collect(), undo::touched_by(&patch));
         let answer = self.core.call(ProfileUpdate { profile_id, patch });
         cx.spawn(async move |this, cx| {
             let card = answer.await?;
-            let _ = this.update(cx, |this, cx| this.learn(vec![card], cx));
+            let _ = this.update(cx, |this, cx| {
+                this.keep(undo, cx);
+                this.learn(vec![card], cx);
+            });
             Ok(())
         })
     }

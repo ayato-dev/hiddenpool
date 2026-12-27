@@ -14,7 +14,7 @@ use super::labels::{self, List};
 use super::opening::{self, Press};
 use super::screen::{ProfilesScreen, Work};
 use super::store::{Label, Lists};
-use super::{engine_logo, engine_name, label_color, password};
+use super::{engine_logo, engine_name, label_color, password, undo};
 use crate::ui::{Ui, actions, cookies, i18n};
 
 pub fn lists(cx: &App) -> &Lists {
@@ -134,8 +134,7 @@ fn label_field(
 
 /// The tags in use. Those that all of the profiles have are marked; choosing one gives it to
 /// every profile or, if all have it, takes it away.
-pub fn tags(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries {
-    let screen = screen.clone();
+fn tags(ids: Vec<ProfileId>) -> Entries {
     Rc::new(move |cx| {
         let lists = lists(cx);
         let cards: Vec<&ProfileCard> = ids.iter().filter_map(|id| lists.profile(*id)).collect();
@@ -145,7 +144,7 @@ pub fn tags(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries {
             .map(|used| {
                 let tag = used.tag.clone();
                 let everywhere = !cards.is_empty() && cards.iter().all(|card| has_tag(card, &tag));
-                let (screen, ids) = (screen.clone(), ids.clone());
+                let ids = ids.clone();
                 MenuEntry::item(tag.to_string(), move |_, cx| {
                     let change = if everywhere {
                         ProfileBulkUpdate {
@@ -158,8 +157,7 @@ pub fn tags(screen: &Entity<ProfilesScreen>, ids: Vec<ProfileId>) -> Entries {
                             ..ProfileBulkUpdate::default()
                         }
                     };
-                    let ids = ids.clone();
-                    screen.update(cx, |screen, cx| screen.change(ids, change, cx));
+                    undo::change_all(ids.clone(), change, cx);
                 })
                 .chosen(everywhere)
             })
@@ -321,12 +319,8 @@ impl<'a> ProfileMenu<'a> {
         &self,
         change: impl Fn(T) -> ProfileBulkUpdate + 'static,
     ) -> impl Fn(T, &mut Window, &mut App) + 'static {
-        let (screen, ids) = (self.screen.clone(), self.ids.to_vec());
-        move |value, _, cx| {
-            screen.update(cx, |screen, cx| {
-                screen.change(ids.clone(), change(value), cx);
-            });
-        }
+        let ids = self.ids.to_vec();
+        move |value, _, cx| undo::change_all(ids.clone(), change(value), cx)
     }
 
     fn group(&self) -> MenuEntry {
@@ -418,7 +412,7 @@ impl<'a> ProfileMenu<'a> {
                 self.work("profiles.close", Icon::Stop, Work::Press(Press::Close)),
             ]
         };
-        let tags = tags(self.screen, self.ids.to_vec());
+        let tags = tags(self.ids.to_vec());
         let password = if self.cards.iter().any(|card| card.seal.is_none()) {
             self.password("password.give.title", Icon::Lock, password::Work::Give)
         } else {

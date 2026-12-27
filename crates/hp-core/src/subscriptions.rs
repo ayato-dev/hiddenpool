@@ -78,7 +78,8 @@ impl SubscriptionsService {
     pub async fn add(&self, request: SubscriptionAdd) -> Result<SubscriptionCard, CoreError> {
         let url = address_of(request.url.expose()).ok_or(FetchProblem::Address)?;
         let host = url.host_str().unwrap_or_default().to_owned();
-        let answer = self.ask(url.as_str()).await?;
+        let page = Page::read(&*self.inner.way_out, url.as_str()).await?;
+        let answer = understood(page).await?;
         let name = request
             .name
             .or_else(|| answer.name.as_deref().and_then(RouteName::shortened))
@@ -147,15 +148,25 @@ impl SubscriptionsService {
         let Some(card) = cards.into_iter().find(|card| card.id == id) else {
             return Ok(());
         };
-        let answer = async {
+        let page = async {
             // Whatever is wrong with the key, the person has to give the address again.
             let key = self.inner.vault.key().await;
             let key = key.map_err(|_| FetchProblem::AddressLost)?;
             let url = rows.address(id, Arc::clone(&key)).await.ok().flatten();
             let url = url.ok_or(FetchProblem::AddressLost)?;
-            Ok((self.ask(url.expose()).await?, key))
+            let page = Page::read(&*self.inner.way_out, url.expose()).await?;
+            Ok((page, key))
         };
-        match answer.await {
+        let answer = match page.await {
+            Ok((page, key)) => {
+                // Should the program not outlive this answer, the next start does not begin
+                // with it.
+                rows.note_problem(id, FetchProblem::Nothing).await?;
+                understood(page).await.map(|answer| (answer, key))
+            }
+            Err(problem) => Err(problem),
+        };
+        match answer {
             Ok((answer, key)) => {
                 let fetched = fetched(answer, card.refresh_hours);
                 let renewed = rows.refresh(id, fetched, key).await?;
@@ -168,13 +179,6 @@ impl SubscriptionsService {
         }
     }
 
-    async fn ask(&self, url: &str) -> Result<Answer, FetchProblem> {
-        let page = Page::read(&*self.inner.way_out, url).await?;
-        let read =
-            tokio::task::spawn_blocking(move || Answer::read(&page.body, |name| page.header(name)));
-        read.await.unwrap_or(Err(FetchProblem::Nothing))
-    }
-
     fn refreshing(&self) -> MutexGuard<'_, HashSet<SubscriptionId>> {
         lock(&self.inner.refreshing)
     }
@@ -182,6 +186,12 @@ impl SubscriptionsService {
     fn tell(&self) {
         let _ = self.inner.events.send(CoreEvent::RoutesChanged);
     }
+}
+
+async fn understood(page: Page) -> Result<Answer, FetchProblem> {
+    let read =
+        tokio::task::spawn_blocking(move || Answer::read(&page.body, |name| page.header(name)));
+    read.await.unwrap_or(Err(FetchProblem::Nothing))
 }
 
 fn is_due(card: &SubscriptionCard, now: i64) -> bool {

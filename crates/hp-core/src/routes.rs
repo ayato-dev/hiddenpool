@@ -14,7 +14,7 @@ use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{
     Conf, FullWay, Hop, Line, Listed, PasswordState, Protocol, Proxy, ProxyProblem, RouteCard, Way,
-    WayProblem, is_conf, link, parse_conf, parse_config, parse_line, parse_list,
+    WayProblem, is_conf, link, parse_any, parse_conf, parse_line,
 };
 use hp_domain::session::LaunchProblem;
 use hp_domain::{RouteId, Secret};
@@ -144,14 +144,10 @@ impl RoutesService {
             found.take_file(text, request.name_prefix.as_ref());
         } else {
             let protocol = request.protocol.unwrap_or(Protocol::Unknown);
-            let lines = parse_config(text, &protocol)
-                .unwrap_or_else(|| parse_list(text, &protocol).take(MAX_LINES + 1).collect());
-            if lines.len() > MAX_LINES {
-                return Err(CoreError::Invalid {
-                    field: "text",
-                    reason: "too_many_lines",
-                });
-            }
+            let lines = parse_any(text, &protocol, MAX_LINES).ok_or(CoreError::Invalid {
+                field: "text",
+                reason: "too_many_lines",
+            })?;
             for (number, line) in lines {
                 found.take(number, line, request.unclear);
             }

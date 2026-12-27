@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 use crate::host::Host;
 use crate::id::SubscriptionId;
 use crate::profile::RouteName;
-use crate::route::{Line, Listed, Protocol, Way, parse_config, parse_list};
+use crate::route::{Line, Listed, Protocol, Way, parse_any};
 
 /// How often a subscription is read when neither side has said it.
 pub const USUAL_HOURS: u32 = 24;
 const HOURS: std::ops::RangeInclusive<u32> = 1..=168;
+/// No provider has so many servers, not even one that counts every session as one.
+const MOST_SERVERS: usize = 50_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SubscriptionCard {
@@ -98,9 +100,8 @@ pub struct Answer {
 impl Answer {
     /// `header` finds a header of the answer by its name.
     pub fn read(body: &str, header: impl Fn(&str) -> Option<String>) -> Result<Self, FetchProblem> {
-        let unknown = Protocol::Unknown;
         let lines =
-            parse_config(body, &unknown).unwrap_or_else(|| parse_list(body, &unknown).collect());
+            parse_any(body, &Protocol::Unknown, MOST_SERVERS).ok_or(FetchProblem::TooLarge)?;
         let servers = lines.into_iter().filter_map(|(_, line)| match line {
             Line::Other(listed) => Some(listed),
             Line::Proxy(listed) => Some(listed.into()),
@@ -227,6 +228,9 @@ mod tests {
                 "{body}"
             );
         }
+        let endless = "1.2.3.4:80\n".repeat(MOST_SERVERS + 1);
+        let refused = Answer::read(&endless, |_| None);
+        assert_eq!(refused, Err(FetchProblem::TooLarge));
         let usage = usage_of("upload=0; download=0; total=0; expire=");
         assert_eq!(
             (usage.used, usage.total, usage.ends_at),

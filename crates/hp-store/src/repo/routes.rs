@@ -581,7 +581,10 @@ pub(super) fn insert(
     exact: bool,
     now: i64,
 ) -> Result<Vec<RouteId>, StoreError> {
-    let mut taken = names(conn)?;
+    let mut names = Names {
+        taken: names(conn)?,
+        last: HashMap::new(),
+    };
     let mut added = Vec::new();
     for route in routes {
         let id = RouteId::new();
@@ -592,11 +595,11 @@ pub(super) fn insert(
         };
         let name = if is_typed {
             check_name_is_free(conn, TABLE, (name.as_str(), &name.key()), &id.to_string())?;
+            names.taken.insert(name.key());
             name
         } else {
-            name.unless_taken(|key| taken.contains(key))
+            names.free(name)
         };
-        taken.insert(name.key());
         let row = NewRow {
             id,
             name: &name,
@@ -821,6 +824,31 @@ fn forget_password(conn: &Connection, id: &str) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Gives names to many routes at once: whole lists come without any, or with one for all.
+struct Names {
+    taken: HashSet<String>,
+    /// The last number a name was given.
+    last: HashMap<String, usize>,
+}
+
+impl Names {
+    /// The name itself, or with a number after it when it is taken.
+    fn free(&mut self, name: RouteName) -> RouteName {
+        if self.taken.insert(name.key()) {
+            return name;
+        }
+        // Long names that differ only at the end lose it to the number, and share their numbers.
+        let last = self.last.entry(name.numbered(2).key()).or_insert(1);
+        loop {
+            *last += 1;
+            let numbered = name.numbered(*last);
+            if self.taken.insert(numbered.key()) {
+                return numbered;
+            }
+        }
+    }
+}
+
 fn names(conn: &Connection) -> Result<HashSet<String>, StoreError> {
     let mut statement = conn.prepare_cached("SELECT name_key FROM route")?;
     let names = statement.query_map([], |row| row.get(0))?;
@@ -841,4 +869,33 @@ fn own_name(way: &Way) -> Result<RouteName, StoreError> {
     };
     let short: String = address.chars().take(RouteName::MAX_CHARS).collect();
     RouteName::new(&short).map_err(bad_row)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn a_long_list_of_equal_names_is_numbered_at_once() {
+        let since = Instant::now();
+        let name = |text: &str| RouteName::new(text).unwrap();
+        let mut names = Names {
+            taken: HashSet::from(["de 3".to_owned()]),
+            last: HashMap::new(),
+        };
+        let given = [(); 4].map(|()| names.free(name("DE")).to_string());
+        assert_eq!(given, ["DE", "DE 2", "DE 4", "DE 5"]);
+        for _ in 0..50_000 {
+            names.free(name("gate.example.com:7000"));
+        }
+        // Different names, but not with a number after them.
+        for number in 0..20_000 {
+            let long = name(&format!("{}{}{}", "a".repeat(98), number % 2, number % 3));
+            names.free(long);
+        }
+        assert_eq!(names.taken.len(), 70_005);
+        assert!(since.elapsed().as_secs() < 10, "{:?}", since.elapsed());
+    }
 }

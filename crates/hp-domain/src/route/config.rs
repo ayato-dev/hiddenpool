@@ -2,21 +2,25 @@
 //! `AmneziaVPN`, and lists hidden in base64. Every entry is turned into what a link or a file
 //! of `WireGuard` would tell, so the same rules judge all of them.
 
+use std::cell::Cell;
 use std::fmt;
 use std::io::Read as _;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use flate2::read::ZlibDecoder;
-use schemars::JsonSchema;
-use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize as _, Deserializer};
 use serde_json::{Map, Value};
 
 use super::list::{from_base64, proxy};
 use super::xray::link::{Params, server};
 use super::{Cipher, Conf, Line, LineProblem, Listed, Protocol, Way, parse_conf, parse_list};
+use crate::profile::RouteName;
 
+/// What a file of Clash may unfold into: two letters can stand there for megabytes. The
+/// longest honest ones, with a block of settings repeated in every proxy, need less.
+const LARGEST_FILE: usize = 64 << 20;
 /// A key of `AmneziaVPN` unpacks into no more than this.
 const LARGEST_KEY: u64 = 4 << 20;
 /// What the settings of `AmneziaWG` are called in every one of these files.
@@ -40,21 +44,30 @@ const NO_SERVERS: [&str; 10] = [
 
 type Read = Result<Listed, LineProblem>;
 
-/// Every server of the file with its number from one. `None`: the text is a plain list.
-/// `kind` is the protocol of the proxies that do not name one.
+/// Every server of a text in any form, a file or a plain list, with its number from one.
+/// `None`: there are more than `most`. `kind` is the protocol of the proxies that do not name
+/// one.
 #[must_use]
-pub fn parse_config(text: &str, kind: &Protocol) -> Option<Vec<(usize, Line)>> {
+pub fn parse_any(text: &str, kind: &Protocol, most: usize) -> Option<Vec<(usize, Line)>> {
+    let one_more = most + 1;
+    let lines = parse_config(text, kind, one_more)
+        .unwrap_or_else(|| parse_list(text, kind).take(one_more).collect());
+    (lines.len() <= most).then_some(lines)
+}
+
+/// The first `most` servers of the file. `None`: the text is a plain list.
+fn parse_config(text: &str, kind: &Protocol, most: usize) -> Option<Vec<(usize, Line)>> {
     let text = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
     let entries: Vec<Read> = if text.starts_with(['{', '[']) {
-        from_json(&serde_json::from_str(text).ok()?)?
+        from_json(&serde_json::from_str(text).ok()?, most)?
     } else if text.lines().any(|line| line.starts_with("proxies:")) {
         let file = of_clash(text)?;
-        let proxies = Told(&file).rows("proxies").into_iter();
+        let proxies = Told(&file).rows("proxies").into_iter().take(most);
         proxies.map(clash_entry).collect()
     } else {
         let list: String = text.split_whitespace().collect();
         let list = from_base64(&list).filter(|list| list.contains("://"))?;
-        return Some(parse_list(&list, kind).collect());
+        return Some(parse_list(&list, kind).take(most).collect());
     };
     let lines = entries
         .into_iter()
@@ -69,62 +82,153 @@ pub fn parse_config(text: &str, kind: &Protocol) -> Option<Vec<(usize, Line)>> {
 
 /// The proxies of a file of Clash, with nothing around them.
 fn of_clash(text: &str) -> Option<Map<String, Value>> {
-    #[derive(Deserialize, Serialize, JsonSchema)]
-    struct Clash {
-        #[serde(default)]
-        proxies: Vec<Map<String, Value>>,
+    let read = |form| {
+        let left = Cell::new(LARGEST_FILE);
+        let reader = Reader { form, left: &left };
+        let file = reader.deserialize(serde_yaml_ng::Deserializer::from_str(text));
+        file.ok()
+    };
+    let form = read(Form::File)?;
+    let Value::Object(file) = read(Form::Known(&form))? else {
+        return None;
+    };
+    let is_list = match file.get("proxies") {
+        None | Some(Value::Null) => true,
+        Some(proxies) => proxies
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(Value::is_object)),
+    };
+    is_list.then_some(file)
+}
+
+/// What is known of a value before it is read.
+#[derive(Clone, Copy)]
+enum Form<'a> {
+    /// The whole file: only its proxies are wanted.
+    File,
+    Unknown,
+    /// As it was found by the first reading. `Null` is passed over.
+    Known(&'a Value),
+}
+
+impl Form<'_> {
+    fn of_key(self, key: &str) -> Self {
+        match self {
+            Self::File if key == "proxies" => Self::Unknown,
+            Self::File => Self::Known(&Value::Null),
+            Self::Unknown => Self::Unknown,
+            Self::Known(form) => Self::Known(&form[key]),
+        }
     }
-    let clash: Clash = serde_yaml_ng::from_str(text).ok()?;
-    let form = serde_json::to_value(clash).ok()?;
-    let read = AsWritten(&form).deserialize(serde_yaml_ng::Deserializer::from_str(text));
-    match read.ok()? {
-        Value::Object(file) => Some(file),
-        _ => None,
+
+    fn of_place(self, place: usize) -> Self {
+        match self {
+            Self::Known(form) => Self::Known(&form[place]),
+            other => other,
+        }
     }
 }
 
-/// Reads a file whose form is known for the second time, and takes every value as it is written:
-/// `6e10` may be a short id and `1.10` a password, but YAML makes numbers of them. What the form
-/// does not have is passed over.
-struct AsWritten<'a>(&'a Value);
+/// Reads a file twice. The first reading tells the texts from the rows; the second takes every
+/// text as it is written: `6e10` may be a short id and `1.10` a password, but YAML makes numbers
+/// of them.
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    form: Form<'a>,
+    /// How many bytes the file may still unfold into.
+    left: &'a Cell<usize>,
+}
 
-impl<'de> DeserializeSeed<'de> for AsWritten<'_> {
+impl Reader<'_> {
+    fn take<E: Error>(self, bytes: usize) -> Result<(), E> {
+        let left = self.left.get().checked_sub(bytes);
+        self.left
+            .set(left.ok_or_else(|| E::custom("it unfolds into too much"))?);
+        Ok(())
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Reader<'_> {
     type Value = Value;
 
     fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Value, D::Error> {
-        match self.0 {
-            Value::Object(_) => from.deserialize_map(self),
-            Value::Array(_) => from.deserialize_seq(self),
-            Value::Null => IgnoredAny::deserialize(from).map(|_| Value::Null),
-            Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-                String::deserialize(from).map(Value::String)
+        self.take(size_of::<Value>())?;
+        match self.form {
+            Form::Unknown => from.deserialize_any(self),
+            Form::File | Form::Known(Value::Object(_)) => from.deserialize_map(self),
+            Form::Known(Value::Array(_)) => from.deserialize_seq(self),
+            Form::Known(Value::Null) => IgnoredAny::deserialize(from).map(|_| Value::Null),
+            Form::Known(Value::Bool(_) | Value::Number(_) | Value::String(_)) => {
+                from.deserialize_str(self)
             }
         }
     }
 }
 
-impl<'de> Visitor<'de> for AsWritten<'_> {
+/// Some text, whatever YAML takes it for.
+const TEXT: Value = Value::String(String::new());
+
+impl<'de> Visitor<'de> for Reader<'_> {
     type Value = Value;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the same as before")
+        f.write_str("a file of Clash")
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Value, E> {
+        Ok(TEXT)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Value, E> {
+        Ok(TEXT)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Value, E> {
+        Ok(TEXT)
+    }
+
+    fn visit_i128<E>(self, _: i128) -> Result<Value, E> {
+        Ok(TEXT)
+    }
+
+    fn visit_u128<E>(self, _: u128) -> Result<Value, E> {
+        Ok(TEXT)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Value, E> {
+        Ok(TEXT)
+    }
+
+    fn visit_str<E: Error>(self, text: &str) -> Result<Value, E> {
+        self.take(text.len())?;
+        Ok(text.into())
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
         let mut read = Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value_seed(AsWritten(&self.0[&key]))?;
+            self.take(key.len())?;
+            let form = self.form.of_key(&key);
+            let value = map.next_value_seed(Reader { form, ..self })?;
             read.insert(key, value);
         }
-        Ok(Value::Object(read))
+        Ok(read.into())
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
         let mut read = Vec::new();
-        while let Some(value) = seq.next_element_seed(AsWritten(&self.0[read.len()]))? {
+        let next = |place| Reader {
+            form: self.form.of_place(place),
+            ..self
+        };
+        while let Some(value) = seq.next_element_seed(next(read.len()))? {
             read.push(value);
         }
-        Ok(Value::Array(read))
+        Ok(read.into())
     }
 }
 
@@ -166,8 +270,9 @@ impl<'a> Told<'a> {
         self.value(path).is_some()
     }
 
+    /// Cut at once: every server of the file may bear the name of the file.
     fn name(self, paths: &[&str]) -> Option<String> {
-        Some(self.text(paths).trim().to_owned()).filter(|name| !name.is_empty())
+        RouteName::shortened(self.text(paths).trim()).map(String::from)
     }
 
     fn rows(self, path: &str) -> Vec<Told<'a>> {
@@ -305,8 +410,8 @@ fn clash_entry(told: Told<'_>) -> Read {
     }
 }
 
-/// `None`: not one of the files we know.
-fn from_json(json: &Value) -> Option<Vec<Read>> {
+/// The first `most` servers. `None`: not one of the files we know.
+fn from_json(json: &Value, most: usize) -> Option<Vec<Read>> {
     let files: Vec<Told<'_>> = match json {
         Value::Object(file) => vec![Told(file)],
         // A subscription may bring a file for every server.
@@ -323,22 +428,21 @@ fn from_json(json: &Value) -> Option<Vec<Read>> {
     {
         return None;
     }
-    let mut read = Vec::new();
-    for file in files {
+    let servers = files.into_iter().flat_map(|file| {
         let title = file.name(&["remarks"]);
-        for entry in [file.rows("outbounds"), file.rows("endpoints")].concat() {
+        let entries = [file.rows("outbounds"), file.rows("endpoints")].concat();
+        entries.into_iter().filter_map(move |entry| {
             let kind = entry.text(&["protocol", "type"]);
-            if NO_SERVERS.contains(&kind.as_str()) {
-                continue;
-            }
-            read.push(if entry.has("protocol") {
-                xray_entry(entry, &kind, title.clone())
-            } else {
-                sing_box_entry(entry, &kind)
-            });
-        }
-    }
-    Some(read)
+            (!NO_SERVERS.contains(&kind.as_str())).then(|| {
+                if entry.has("protocol") {
+                    xray_entry(entry, &kind, title.clone())
+                } else {
+                    sing_box_entry(entry, &kind)
+                }
+            })
+        })
+    });
+    Some(servers.take(most).collect())
 }
 
 fn sing_box_entry(told: Told<'_>, kind: &str) -> Read {
@@ -637,9 +741,8 @@ pub(super) fn amnezia(key: &str) -> Read {
                 continue;
             };
             if kind == "xray" {
-                let mut servers = from_json(&settings).unwrap_or_default().into_iter();
-                return servers
-                    .next()
+                let first = from_json(&settings, 1).unwrap_or_default().pop();
+                return first
                     .unwrap_or(Err(LineProblem::Form))
                     .map(|listed| Listed { name, ..listed });
             }
@@ -672,7 +775,7 @@ mod tests {
     const PBK: &str = "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0";
 
     fn lines(text: &str) -> Vec<Line> {
-        let lines = parse_config(text, &Protocol::Unknown).unwrap();
+        let lines = parse_config(text, &Protocol::Unknown, 100).unwrap();
         lines.into_iter().map(|(_, line)| line).collect()
     }
 
@@ -954,12 +1057,28 @@ proxies:
             "{ broken",
             "",
         ] {
-            assert_eq!(parse_config(text, &Protocol::Unknown), None, "{text}");
+            assert_eq!(parse_config(text, &Protocol::Unknown, 9), None, "{text}");
         }
-        assert_eq!(
-            parse_config("proxies: []", &Protocol::Unknown),
-            Some(Vec::new())
-        );
+        for text in ["proxies: []", "proxies:"] {
+            let nothing = parse_config(text, &Protocol::Unknown, 9);
+            assert_eq!(nothing, Some(Vec::new()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_text_with_more_servers_than_wanted_is_refused() {
+        let file = xray_file();
+        let list = "1.2.3.4:80\n5.6.7.8:90\n";
+        for text in [
+            list.to_owned(),
+            json!([file, file]).to_string(),
+            "proxies: [{ name: a }, { name: b }]".to_owned(),
+            base64::engine::general_purpose::STANDARD.encode("http://1.2.3.4:80\n".repeat(2)),
+        ] {
+            let read = |most| parse_any(&text, &Protocol::Unknown, most);
+            assert_eq!(read(1), None, "{text}");
+            assert_eq!(read(2).map(|lines| lines.len()), Some(2), "{text}");
+        }
     }
 
     /// Nine lines that would unfold into a billion values.
@@ -973,8 +1092,43 @@ proxies:
         }
         text += "proxies:\n  - { name: a, type: *a9 }\n";
         let since = std::time::Instant::now();
-        assert_eq!(parse_config(&text, &Protocol::Unknown), None);
+        assert_eq!(parse_config(&text, &Protocol::Unknown, 9), None);
         assert!(since.elapsed().as_secs() < 5, "{:?}", since.elapsed());
+    }
+
+    #[test]
+    fn a_long_text_is_not_repeated_without_an_end() {
+        // Written as a text, as a number and as a name of a setting.
+        for (long, entry) in [("a", "{ a: *a }"), ("1", "{ a: *a }"), ("a", "{ *a : a }")] {
+            let long = long.repeat(1 << 20);
+            let text = |entries| {
+                format!(
+                    "a: &a {long}\nproxies: [{}]",
+                    [entry].repeat(entries).join(", ")
+                )
+            };
+            assert!(parse_config(&text(10), &Protocol::Unknown, 9).is_some());
+            assert_eq!(parse_config(&text(100), &Protocol::Unknown, 9), None);
+        }
+    }
+
+    #[test]
+    fn a_block_of_settings_may_be_repeated_in_every_proxy() {
+        let block = "udp: true, tfo: true, skip-cert-verify: false, client-fingerprint: chrome";
+        let proxy = "{ <<: *p, name: a, type: http, server: h.example, port: 1 }";
+        let proxies = vec![proxy; 40_000].join(", ");
+        let text = format!("p: &p {{ {block} }}\nproxies: [{proxies}]");
+        let lines = parse_config(&text, &Protocol::Unknown, 50_000);
+        assert_eq!(lines.map(|lines| lines.len()), Some(40_000));
+    }
+
+    #[test]
+    fn the_name_of_a_file_is_cut_before_its_servers_take_it() {
+        let mut file = xray_file();
+        file["remarks"] = "a".repeat(1000).into();
+        let name = "a".repeat(RouteName::MAX_CHARS);
+        let wanted = format!("{name}, 198.51.100.7:443, vless true reality");
+        assert_eq!(told(&lines(&file.to_string())[0]), wanted);
     }
 
     #[test]

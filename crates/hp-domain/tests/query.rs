@@ -27,7 +27,7 @@ fn card() -> ProfileCard {
         note: Note::new("Ещё не прогрет").unwrap(),
         picture: None,
         engine: EngineId::ALIASMODE,
-        engine_version: "159.0.8154.34-aliasmode.1".to_owned(),
+        engine_version: "159.0.8154.34-aliasmode.1".to_owned().try_into().ok(),
         device: hp_domain::identity::DeviceKind::Android,
         route_id: hp_domain::RouteId::DIRECT,
         extensions: hp_domain::extension::Chosen::default(),

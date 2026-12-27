@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::profile::{EngineId, ProfileCard};
+use crate::profile::{EngineId, ProfileCard, VersionId};
 
 /// Why a version is not installed, or not fit for use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -76,7 +76,8 @@ pub struct EngineVersion {
     pub name: String,
     /// The browser it is made from: Chromium or Firefox.
     pub based_on: String,
-    pub version: String,
+    pub version: VersionId,
+    /// Of Chromium or Firefox inside.
     pub browser_version: String,
     /// New profiles get it.
     pub recommended: bool,
@@ -94,6 +95,6 @@ impl EngineVersion {
     /// Whether the profile opens in this version.
     #[must_use]
     pub fn is_of(&self, card: &ProfileCard) -> bool {
-        self.engine == card.engine && self.version == card.engine_version
+        self.engine == card.engine && Some(&self.version) == card.engine_version.as_ref()
     }
 }

@@ -64,7 +64,7 @@ async fn create(store: &Store) -> ProfileCard {
         "note": "secret-note", "tags": ["secret-tag"], "pinned": true,
         "picture": { "shape": "megaphone", "color": "red" } });
     let new: ProfileCreate = serde_json::from_value(new).unwrap();
-    let version = "159.0".to_owned();
+    let version = "159.0".to_owned().try_into().unwrap();
     let made = store.profiles();
     let made = made
         .create(new, version, vec![identity("Secret/Zone")])

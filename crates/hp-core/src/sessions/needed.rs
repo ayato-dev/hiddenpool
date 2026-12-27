@@ -29,10 +29,8 @@ impl SessionsService {
         let parts = &self.inner.parts;
         let card = parts.store.profiles().get(id).await.map_err(internal(id))?;
         let is_busy = || {
-            parts
-                .engines
-                .packages
-                .is_busy(&card.engine, &card.engine_version)
+            let version = card.engine_version.as_ref();
+            version.is_some_and(|version| parts.engines.packages.is_busy(&card.engine, version))
         };
         if is_busy() {
             // Nobody waits for minutes only to be refused.

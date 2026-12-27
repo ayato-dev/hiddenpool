@@ -516,7 +516,7 @@ fn put_program(shop: &Shop, program: &EngineId) {
     let version = &index.recommended(program).unwrap().version;
     let tools = shop.core.dir.path().join("tools");
     let stand_in = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    Packages::pretend_installed(&tools, program, version, stand_in).unwrap();
+    Packages::pretend_installed(&tools, program, version.as_str(), stand_in).unwrap();
 }
 
 /// Each profile in Tor comes out elsewhere, and its fingerprint is of that very place.

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use hp_domain::profile::EngineId;
+use hp_domain::profile::{EngineId, VersionId};
 use serde::Deserialize;
 
 const SCHEMA: u32 = 1;
@@ -26,7 +26,7 @@ pub enum IndexError {
     #[error("{engine} {version}: {problem}")]
     Entry {
         engine: EngineId,
-        version: String,
+        version: VersionId,
         problem: &'static str,
     },
 }
@@ -51,7 +51,7 @@ pub struct IndexEntry {
     pub id: EngineId,
     pub name: String,
     pub based_on: String,
-    pub version: String,
+    pub version: VersionId,
     pub browser_version: String,
     /// New profiles get it; one for each engine.
     pub recommended: bool,
@@ -66,15 +66,8 @@ impl IndexEntry {
         self.platforms.get(PLATFORM)
     }
 
-    /// The name of the version becomes the name of a folder, and the hash is compared as text.
+    /// The hash is compared as text.
     fn check(&self) -> Result<(), &'static str> {
-        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
-        if self.version.is_empty()
-            || self.version.starts_with('.')
-            || !self.version.chars().all(plain)
-        {
-            return Err("the version cannot be the name of a folder");
-        }
         for file in self.platforms.values() {
             let hash = |text: &str| {
                 text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -140,10 +133,10 @@ impl EngineIndex {
     }
 
     #[must_use]
-    pub fn find(&self, engine: &EngineId, version: &str) -> Option<&IndexEntry> {
+    pub fn find(&self, engine: &EngineId, version: &VersionId) -> Option<&IndexEntry> {
         self.entries
             .iter()
-            .find(|entry| entry.id == *engine && entry.version == version)
+            .find(|entry| entry.id == *engine && entry.version == *version)
     }
 
     /// The version new profiles are pinned to.

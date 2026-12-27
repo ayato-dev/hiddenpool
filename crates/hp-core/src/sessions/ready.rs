@@ -145,7 +145,11 @@ impl Parts {
     ) -> Result<Program, LaunchProblem> {
         let packages = self.engines.packages.clone();
         let folder = self.folders.path(card.id);
-        let (engine, version) = (card.engine.clone(), card.engine_version.clone());
+        let engine = card.engine.clone();
+        let version = card
+            .engine_version
+            .clone()
+            .ok_or(LaunchProblem::NotInstalled)?;
         let has_data = wishes.purpose.has_data();
         let found = tokio::task::spawn_blocking(move || {
             let executable = packages.trusted_executable(&engine, &version);
@@ -159,7 +163,7 @@ impl Parts {
             let inside = packages.browser_version(&engine, &version);
             Ok(Program {
                 executable,
-                browser_version: inside.unwrap_or(version),
+                browser_version: inside.unwrap_or_else(|| version.to_string()),
             })
         });
         found.await.map_err(internal(card.id))?

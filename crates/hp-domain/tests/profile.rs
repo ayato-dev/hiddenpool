@@ -1,9 +1,11 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+use hp_domain::ProfileId;
+use hp_domain::command::engines::EngineRemove;
 use hp_domain::command::profiles::{ProfileCreate, ProfilePatch};
 use hp_domain::profile::{
-    EngineId, GroupName, LabelColor, Note, ProfileName, RouteName, StageName, StartPage, Tag,
-    numbered_names,
+    EngineId, GroupName, LabelColor, Note, ProfileCard, ProfileName, RouteName, StageName,
+    StartPage, Tag, VersionId, numbered_names,
 };
 use hp_domain::text::{TextProblem, natural_key, search_key, text_key};
 use serde_json::json;
@@ -114,6 +116,59 @@ fn a_start_page_is_a_web_address() {
     ] {
         assert!(StartPage::new(bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn a_version_is_a_name_and_never_a_way() {
+    let read = |text: &str| VersionId::try_from(text.to_owned());
+    for good in [
+        "159.0.8154.34-aliasmode.1",
+        "159.0-beta.43",
+        "7",
+        &"a".repeat(64),
+    ] {
+        assert_eq!(read(good).unwrap().as_str(), good);
+    }
+    for bad in [
+        "",
+        ".",
+        "..",
+        "../../profiles/a",
+        "a/b",
+        r"a\b",
+        r"C:\a",
+        r"\\host\share",
+        "C:a",
+        ".trash-1",
+        "159.0.",
+        "159.0 ",
+        "159.0\0",
+        "версия",
+        &"a".repeat(65),
+    ] {
+        assert!(read(bad).is_err(), "{bad:?}");
+        let ask = json!({ "engine": "aliasmode", "version": bad });
+        assert!(serde_json::from_value::<EngineRemove>(ask).is_err());
+        let new = json!({ "name": "A", "engine": "aliasmode", "engine_version": bad });
+        assert!(serde_json::from_value::<ProfileCreate>(new).is_err());
+    }
+}
+
+/// A card may come from a file, or from an earlier version that took any text for a version.
+#[test]
+fn a_card_with_an_odd_version_is_a_card_without_one() {
+    let name = ProfileName::new("Shop").unwrap();
+    let card = ProfileCard::blank(ProfileId::new(), name);
+    let mut told = serde_json::to_value(&card).unwrap();
+    assert_eq!(told["engine_version"], "");
+    for odd in ["", "../../profiles/a", "newest one"] {
+        told["engine_version"] = json!(odd);
+        let read: ProfileCard = serde_json::from_value(told.clone()).unwrap();
+        assert_eq!(read, card, "{odd:?}");
+    }
+    told["engine_version"] = json!("159.0");
+    let read: ProfileCard = serde_json::from_value(told).unwrap();
+    assert_eq!(read.engine_version.unwrap().as_str(), "159.0");
 }
 
 #[test]

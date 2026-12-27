@@ -70,7 +70,9 @@ async fn profile(seals: &SealService) -> ProfileId {
     let new = json!({ "name": "Shop", "count": 1, "engine": engine });
     let new = serde_json::from_value(new).unwrap();
     let rows = seals.inner.store.profiles();
-    let made = rows.create(new, "159.0".to_owned(), vec![identity]).await;
+    let made = rows
+        .create(new, "159.0".to_owned().try_into().unwrap(), vec![identity])
+        .await;
     let id = made.unwrap()[0].id;
     let folder = seals.inner.folders.path(id);
     std::fs::create_dir_all(&folder).unwrap();

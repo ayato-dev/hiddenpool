@@ -700,7 +700,7 @@ fn a_missing_browser_is_asked_about_once_and_waited_for(cx: &mut TestAppContext)
     // The person has changed their mind about the download.
     page.ask(EngineCancel {
         engine: card.engine.clone(),
-        version: card.engine_version.clone(),
+        version: card.engine_version.clone().unwrap(),
     });
     let missing = Some(SessionState::Failed(LaunchProblem::NotInstalled));
     assert_eq!(states(&mut page), [missing.clone(), missing.clone()]);

@@ -696,6 +696,33 @@ async fn the_cookies_open_on_the_other_computer() {
     assert_eq!(state["other"], 1);
 }
 
+/// A file without a password, which a stranger has changed: `from` is `to` in it now. A TAR knows
+/// how long its parts are, so a note gives way.
+async fn changed_by_a_stranger(shop: &Shop, from: &str, to: &str) {
+    let note = json!({ "note": "x".repeat(200) });
+    let update = json!({ "profile_id": shop.id, "patch": note });
+    ask(&shop.core, "profile_update", update).await;
+    shop.export("").await;
+    let file = String::from_utf8(std::fs::read(&shop.file).unwrap()).unwrap();
+    assert!(file.contains(from), "{file}");
+    let grown = "x".repeat(to.len() - from.len());
+    let file = file.replacen(from, to, 1).replacen(&grown, "", 1);
+    std::fs::write(&shop.file, file).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_does_not_choose_the_program_that_is_started() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    // It has got a program there in some other way, with everything a version has.
+    let program = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+    let elsewhere = there.dir.path().join("theirs");
+    Packages::pretend_installed(&elsewhere, &EngineId::ALIASMODE, "1", program).unwrap();
+    let odd = r#""engine_version":"../../theirs/aliasmode/1""#;
+    changed_by_a_stranger(&shop, r#""engine_version":"159.0""#, odd).await;
+    shop.import(&there, "").await.unwrap();
+    assert_eq!(shop.card(&there).await["engine_version"], "159.0");
+}
+
 /// Passwords come from the window only.
 #[test]
 fn nobody_but_the_window_moves_profiles() {

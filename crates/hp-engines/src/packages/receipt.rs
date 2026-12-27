@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hp_domain::profile::EngineId;
+use hp_domain::profile::{EngineId, VersionId};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -29,7 +29,7 @@ pub struct Receipt {
     pub engine: EngineId,
     pub name: String,
     pub based_on: String,
-    pub version: String,
+    pub version: VersionId,
     pub browser_version: String,
     pub license: String,
     pub source_url: String,

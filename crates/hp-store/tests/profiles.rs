@@ -12,7 +12,7 @@ use hp_domain::identity::{
 };
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, Note, Picture, ProfileCard, ProfileKind, ProfileName, Shape,
-    StageName, Tag,
+    StageName, Tag, VersionId,
 };
 use hp_domain::{ErrorCode, GroupId, HasErrorCode as _, ProfileId, SystemClock};
 use hp_store::{Store, StoreError};
@@ -50,8 +50,12 @@ fn request(name: &str, count: u32) -> ProfileCreate {
     }
 }
 
+fn version(text: &str) -> VersionId {
+    text.to_owned().try_into().unwrap()
+}
+
 async fn create(store: &Store, request: ProfileCreate) -> Vec<ProfileCard> {
-    let version = "159.0".to_owned();
+    let version = version("159.0");
     let identities = (0..request.count).map(|_| identity("Europe/Berlin"));
     store
         .profiles()
@@ -167,7 +171,7 @@ async fn an_unknown_group_creates_nothing() {
                 group_id: Some(gone),
                 ..request("A", 3)
             },
-            "1".to_owned(),
+            version("1"),
             vec![identity("UTC")],
         )
         .await
@@ -647,4 +651,31 @@ async fn an_identity_is_deleted_with_its_profile() {
         matches!(gone, Err(StoreError::ProfileNotFound(_))),
         "{gone:?}"
     );
+}
+
+/// Earlier versions took any text for a version of a browser. Such a profile is as good as the
+/// others, only without one, until it gets another.
+#[tokio::test]
+async fn an_odd_version_of_the_past_does_not_hide_the_profiles() {
+    let (dir, store) = new_store().await;
+    let cards = create(&store, request("Shop", 2)).await;
+    let conn = rusqlite::Connection::open(dir.path().join("hiddenpool.db")).unwrap();
+    let odd = "UPDATE profile SET engine_version = '../../profiles' WHERE id = ?1";
+    conn.execute(odd, [cards[0].id.to_string()]).unwrap();
+    drop(conn);
+
+    let profiles = store.profiles();
+    let versions = async || {
+        let mut listed = profiles.list(false).await.unwrap();
+        listed.sort_by_key(|card| card.name.key());
+        let versions = listed.into_iter().map(|card| card.engine_version);
+        versions.collect::<Vec<_>>()
+    };
+    assert_eq!(versions().await, [None, Some(version("159.0"))]);
+    let change = |old, new| profiles.change_version(EngineId::ALIASMODE, old, version(new));
+    change(None, "160.0").await.unwrap();
+    let (new, old) = (Some(version("160.0")), Some(version("159.0")));
+    assert_eq!(versions().await, [new.clone(), old.clone()]);
+    change(old, "160.0").await.unwrap();
+    assert_eq!(versions().await, [new.clone(), new]);
 }

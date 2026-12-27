@@ -4,12 +4,15 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use hp_domain::engine::EngineVersion;
-use hp_domain::profile::EngineId;
+use hp_domain::profile::{EngineId, VersionId};
 use hp_engines::Packages;
 use hp_store::Store;
 
 use crate::app_env::AppEnv;
 use crate::error::CoreError;
+
+/// `None`: what stood there was no version.
+type Pin = (EngineId, Option<VersionId>);
 
 #[derive(Debug, Clone)]
 pub(crate) struct EnginesService {
@@ -33,7 +36,7 @@ impl EnginesService {
         let mut versions = tokio::task::spawn_blocking(move || packages.list()).await?;
         let mut pinned = self.pinned().await?;
         for version in &mut versions {
-            let key = (version.engine.clone(), version.version.clone());
+            let key = (version.engine.clone(), Some(version.version.clone()));
             version.profiles = pinned.remove(&key).unwrap_or_default();
         }
         Ok(versions)
@@ -41,7 +44,7 @@ impl EnginesService {
 
     /// Profiles by the version they are pinned to. Those in the bin may come back, and what a
     /// locked one is pinned to nobody sees.
-    async fn pinned(&self) -> Result<HashMap<(EngineId, String), usize>, CoreError> {
+    async fn pinned(&self) -> Result<HashMap<Pin, usize>, CoreError> {
         let mut pinned = HashMap::new();
         for in_trash in [false, true] {
             let cards = self.store.profiles().list(in_trash).await?;
@@ -66,8 +69,8 @@ impl EnginesService {
             if !components.is_dir() {
                 return Vec::new();
             }
-            let successor = |(engine, old): (EngineId, String)| {
-                let new = packages.successor(&engine, &old)?;
+            let successor = |(engine, old): Pin| {
+                let new = packages.successor(&engine, old.as_ref())?;
                 Some((engine, old, new))
             };
             pinned.into_keys().filter_map(successor).collect()
@@ -75,7 +78,7 @@ impl EnginesService {
         let withdrawn = tokio::task::spawn_blocking(look).await?;
         let are_any = !withdrawn.is_empty();
         for (engine, old, new) in withdrawn {
-            tracing::info!(%engine, old, new, "profiles leave a version nobody can bring");
+            tracing::info!(%engine, ?old, %new, "profiles leave a version nobody can bring");
             self.store
                 .profiles()
                 .change_version(engine, old, new)
@@ -85,11 +88,11 @@ impl EnginesService {
     }
 
     /// Refuses while a profile is pinned to the version.
-    pub async fn remove(&self, engine: EngineId, version: String) -> Result<(), CoreError> {
-        let key = (engine, version);
-        if self.pinned().await?.contains_key(&key) {
+    pub async fn remove(&self, engine: EngineId, version: VersionId) -> Result<(), CoreError> {
+        let pin = (engine.clone(), Some(version.clone()));
+        if self.pinned().await?.contains_key(&pin) {
             return Err(CoreError::EnginePinned);
         }
-        Ok(self.packages.remove(&key.0, &key.1).await?)
+        Ok(self.packages.remove(&engine, &version).await?)
     }
 }

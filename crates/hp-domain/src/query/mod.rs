@@ -6,7 +6,7 @@ mod parse;
 
 use std::ops::Range;
 
-use crate::profile::{ProfileCard, RunState};
+use crate::profile::{ProfileCard, RunState, VersionId};
 use crate::text::search_key;
 
 use date::DateTest;
@@ -189,7 +189,10 @@ impl Test {
                     test => test.holds(&values),
                 })
             }
-            Self::Version(tests) => tests.iter().any(|test| test.holds(&card.engine_version)),
+            Self::Version(tests) => {
+                let version = card.engine_version.as_ref().map_or("", VersionId::as_str);
+                tests.iter().any(|test| test.holds(version))
+            }
             Self::State(states) => states.contains(&subject.state),
             Self::Pinned(wanted) => wanted.contains(&card.pinned),
             Self::Locked(wanted) => wanted.contains(&card.is_locked()),

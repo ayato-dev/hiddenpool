@@ -175,6 +175,8 @@ fn of_device(device: &Device) -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// The addresses are those the Firefox of the system gives its voices: a Mac has a name of its own for
+/// each, Windows only the words a person reads.
 fn voices(kind: DeviceKind) -> Value {
     const WINDOWS: [(&str, &str); 2] = [
         ("Microsoft David - English (United States)", "en-US"),
@@ -192,10 +194,15 @@ fn voices(kind: DeviceKind) -> Value {
         _ => &WINDOWS,
     };
     let voices = voices.iter().enumerate().map(|(ix, (name, lang))| {
+        let address = if kind == DeviceKind::Mac {
+            format!("urn:moz-tts:osx:com.apple.voice.compact.{lang}.{name}")
+        } else {
+            format!("urn:moz-tts:sapi:{name}?{lang}")
+        };
         json!({
             "name": name,
             "lang": lang,
-            "voiceUri": name,
+            "voiceUri": address,
             "isDefault": ix == 0,
             "isLocalService": true,
         })
@@ -501,6 +508,20 @@ mod tests {
             });
             assert_eq!(processor(&identity), Some(json!(wanted)), "{renderer}");
         }
+    }
+
+    #[test]
+    fn a_voice_has_the_address_its_firefox_gives_it() {
+        let first = |kind| voices(kind)[0]["voiceUri"].clone();
+        assert_eq!(
+            first(DeviceKind::Windows),
+            "urn:moz-tts:sapi:Microsoft David - English (United States)?en-US"
+        );
+        assert_eq!(
+            first(DeviceKind::Mac),
+            "urn:moz-tts:osx:com.apple.voice.compact.en-US.Samantha"
+        );
+        assert_eq!(voices(DeviceKind::Linux), json!([]));
     }
 
     #[test]

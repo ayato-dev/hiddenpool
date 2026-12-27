@@ -178,6 +178,7 @@ impl ExtensionsService {
                 let asked = Asked {
                     family: Some(Family::Chromium),
                     browser_id: Some(id.to_string()),
+                    ..Asked::default()
                 };
                 let package = self.package(&address, None).await?;
                 (Files::Package(package), asked, Origin::ChromeStore)
@@ -189,6 +190,7 @@ impl ExtensionsService {
                 let asked = Asked {
                     family: Some(Family::Firefox),
                     browser_id: Some(addon.gecko_id),
+                    is_vouched_for: true,
                 };
                 let origin = Origin::Mozilla { slug: addon.slug };
                 (Files::Package(package), asked, origin)
@@ -261,6 +263,7 @@ impl ExtensionsService {
         let asked = Asked {
             family: Some(told.family),
             browser_id: Some(told.browser_id.clone()),
+            ..Asked::default()
         };
         let (folder, prepared) = self.prepare(files, asked).await?;
         let now = self.inner.clock.now_ms();
@@ -508,6 +511,7 @@ impl ExtensionsService {
         let asked = Asked {
             family: Some(told.family),
             browser_id: Some(told.browser_id.clone()),
+            is_vouched_for: true,
         };
         let (folder, prepared) = self.prepare(Files::Package(package), asked).await?;
         Ok(Version {

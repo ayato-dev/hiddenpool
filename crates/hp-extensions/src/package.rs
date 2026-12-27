@@ -19,12 +19,16 @@ pub const UNPACKED: &str = "files";
 pub const XPI: &str = "package.xpi";
 /// A picture larger than this is no icon.
 const LARGEST_ICON: usize = 2 << 20;
+/// Where a package of Firefox has its signatures.
+const SIGNATURES: &str = "META-INF/";
 
 /// What is known of the package before it is opened: a store has promised it.
 #[derive(Debug, Clone, Default)]
 pub struct Asked {
     pub family: Option<Family>,
     pub browser_id: Option<String>,
+    /// The store has told the hash of the package, and it fits.
+    pub is_vouched_for: bool,
 }
 
 /// What to prepare.
@@ -85,20 +89,19 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
             description
         }
         Family::Firefox => {
-            let own = manifest.gecko_id().map(str::to_owned);
-            let id = own
-                .clone()
-                .unwrap_or_else(|| format!("{{{}}}", Uuid::new_v4()));
+            let new = || format!("{{{}}}", Uuid::new_v4());
+            let id = manifest.gecko_id().map_or_else(new, str::to_owned);
             if !is_gecko_id(&id) {
                 return Err(PackageProblem::Broken);
             }
             let description = manifest.describe(family, id.clone())?;
-            // A package of the store stays as it is, with its signature.
-            let is_whole = own.is_some() && matches!(files, Files::Package(_));
-            let package = if is_whole {
+            // Firefox may find other files in an archive than are found here. So it gets those that
+            // were looked at, unless the store has looked too: then the signature can stay.
+            let package = if asked.is_vouched_for {
                 bytes.to_vec()
             } else {
                 let mut entries = entries.clone();
+                entries.retain(|entry| !entry.path.starts_with(SIGNATURES));
                 replace_manifest(&mut entries, manifest.with_gecko_id(&id));
                 pack(&entries).map_err(disk)?
             };
@@ -196,6 +199,7 @@ mod tests {
         let asked = Asked {
             family: Some(Family::Chromium),
             browser_id: Some(author.id().to_string()),
+            ..Asked::default()
         };
         let (folder, prepared) = made(&Files::Package(crx.clone()), &asked);
         let prepared = prepared.unwrap();
@@ -224,14 +228,34 @@ mod tests {
     }
 
     #[test]
-    fn a_package_of_firefox_is_left_as_it_is_or_gets_a_name() {
+    fn a_package_of_firefox_gets_what_was_looked_at() {
         let named = r#"{ "manifest_version": 2, "name": "A", "version": "1",
             "browser_specific_settings": { "gecko": { "id": "a@example.com" } } }"#;
-        let xpi = sample::zip(&[("manifest.json", named)]);
+        let xpi = sample::zip(&[("manifest.json", named), ("META-INF/mozilla.rsa", "x")]);
+        // Something nobody looks at stands in front of the archive.
+        let xpi = [b"PK\x01\x02 something else", &xpi[..]].concat();
         let (folder, prepared) = made(&Files::Package(xpi.clone()), &Asked::default());
         assert_eq!(prepared.unwrap().description.browser_id, "a@example.com");
-        assert_eq!(std::fs::read(folder.path().join(XPI)).unwrap(), xpi);
+        let written = std::fs::read(folder.path().join(XPI)).unwrap();
+        assert!(archive::manifest_for_firefox(&written).is_some());
+        let paths = archive::unzip(&written).unwrap().into_iter();
+        assert_eq!(
+            paths.map(|entry| entry.path).collect::<Vec<_>>(),
+            ["manifest.json"]
+        );
 
+        // The store has told the hash of it, so its signature is good.
+        let vouched = Asked {
+            is_vouched_for: true,
+            ..Asked::default()
+        };
+        let (folder, prepared) = made(&Files::Package(xpi.clone()), &vouched);
+        assert!(prepared.is_ok());
+        assert_eq!(std::fs::read(folder.path().join(XPI)).unwrap(), xpi);
+    }
+
+    #[test]
+    fn a_package_of_firefox_without_a_name_gets_one() {
         for settings in [
             "{}",
             "\"odd\"",

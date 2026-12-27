@@ -592,7 +592,12 @@ async fn a_program_that_ends_opens_nothing_more() {
             matches!(state, Some(SessionState::Closing { .. }))
         })
         .await;
-        ask(&core, "profile_launch", json!({ "profile_ids": [other.id] })).await
+        ask(
+            &core,
+            "profile_launch",
+            json!({ "profile_ids": [other.id] }),
+        )
+        .await
     };
     let (quits, opens) = tokio::join!(quits, opens);
     quits.unwrap();

@@ -168,6 +168,8 @@ fn worker(core: &TestCore) -> Process {
 enum Through {
     Proxy,
     Vpn,
+    /// A proxy that carries no datagrams, and nobody knows whether its address stays.
+    Http,
 }
 
 async fn way(core: &TestCore, outside: &Outside, through: Through) -> (Value, impl Sized) {
@@ -178,6 +180,10 @@ async fn way(core: &TestCore, outside: &Outside, through: Through) -> (Value, im
             format!("{address}:alice:s3cret")
         }
         Through::Vpn => server.conf(),
+        Through::Http => {
+            let address = proxy(outside, Kind::Http, "alice", "s3cret").await;
+            format!("http://alice:s3cret@{address}")
+        }
     };
     let list = json!({ "text": text });
     let route = ask(core, "route_import", list).await["lines"][0]["route_id"].take();
@@ -283,7 +289,14 @@ async fn goes_only_its_way(engine: &str, through: Through) {
     // ever. It goes nowhere then, so nothing leaks, but the profile has to be opened again.
     site.word.send_replace("call");
     let since = Instant::now();
-    while !site.told().contains("no more") && since.elapsed() < PATIENCE {
+    let has_datagrams = !matches!(through, Through::Http);
+    // Where nobody answers, a browser asks for as long as this and longer.
+    let patience = if has_datagrams {
+        PATIENCE
+    } else {
+        PATIENCE / 4
+    };
+    while !site.told().contains("no more") && since.elapsed() < patience {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let told = site.told();
@@ -294,10 +307,10 @@ async fn goes_only_its_way(engine: &str, through: Through) {
         "{told}"
     );
     let shows_the_exit = format!("{} ", BERLIN.ip);
-    assert!(
-        told.contains(&shows_the_exit) && told.contains("srflx"),
-        "{told}"
-    );
+    assert_eq!(told.contains(&shows_the_exit), has_datagrams, "{told}");
+    assert_eq!(told.contains("srflx"), has_datagrams, "{told}");
+    // As in every browser: the name that stands for the address of this computer.
+    assert!(told.contains(".local "), "{told}");
     // The address this computer has in its own network; nothing is sent to find it.
     let own = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
     own.connect("198.51.100.1:9").unwrap();
@@ -571,6 +584,12 @@ async fn aliasmode_goes_only_through_its_vpn() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "opens a real browser"]
+async fn aliasmode_tells_no_address_a_call_cannot_find() {
+    goes_only_its_way("aliasmode", Through::Http).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
 async fn camoucat_goes_only_through_its_proxy() {
     goes_only_its_way("camoucat", Through::Proxy).await;
 }
@@ -579,6 +598,12 @@ async fn camoucat_goes_only_through_its_proxy() {
 #[ignore = "opens a real browser"]
 async fn camoucat_goes_only_through_its_vpn() {
     goes_only_its_way("camoucat", Through::Vpn).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_tells_no_address_a_call_cannot_find() {
+    goes_only_its_way("camoucat", Through::Http).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

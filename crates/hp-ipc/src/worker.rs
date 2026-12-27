@@ -50,7 +50,7 @@ pub struct WorkerInit {
     pub route_id: RouteId,
     pub pipe_name: String,
     pub session_key: String,
-    /// The folder of the logs of the application.
+    /// The folder of the logs of all network processes.
     pub logs: PathBuf,
     #[serde(serialize_with = "expose", deserialize_with = "hide")]
     pub way: FullWay,

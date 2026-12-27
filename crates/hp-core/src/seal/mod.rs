@@ -205,18 +205,23 @@ impl SealService {
         Ok(open)
     }
 
-    /// After [`Self::learn`] what the password hides is still only in the archive.
+    /// What the password hides may speak of another computer, and after [`Self::learn`] it is only
+    /// in the archive.
     async fn complete(&self, row: &SealRow, key: &Arc<Unlocked>) -> Result<(), SealProblem> {
-        if row.has_hidden {
+        if row.has_hidden && !row.is_new_here {
             return Ok(());
         }
         let (id, generation) = (row.profile_id, row.generation);
-        let (folders, archive) = (self.inner.folders.clone(), Arc::clone(key));
-        let settings = move || files::settings(&folders, id, generation, &archive.key);
-        let settings = blocking(settings).await?;
+        let settings = if row.has_hidden {
+            None
+        } else {
+            let (folders, key) = (self.inner.folders.clone(), Arc::clone(key));
+            let settings = move || files::settings(&folders, id, generation, &key.key);
+            Some(blocking(settings).await?)
+        };
         let seals = self.inner.store.seals();
-        let hidden = seals.hide(id, Arc::clone(key), settings).await;
-        hidden.map_err(|error| of_store(id, &error))
+        let completed = seals.complete(id, Arc::clone(key), settings).await;
+        completed.map_err(|error| of_store(id, &error))
     }
 
     /// Whoever sits down at the computer has to know the password again. A profile that lies

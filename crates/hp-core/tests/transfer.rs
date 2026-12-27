@@ -524,6 +524,38 @@ async fn a_sealed_profile_stays_sealed_on_its_way() {
     assert_eq!(cookies.unwrap(), b"cookies of the shop");
 }
 
+/// Nobody could tell before what it names, and the other computer calls that something else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_profile_finds_its_things_as_soon_as_it_is_unlocked() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let extension = shop.extend().await;
+    let ids = json!([shop.id]);
+    let without = json!({ "profile_ids": ids, "remove": [extension["id"]] });
+    ask(&shop.core, "profile_extensions", without).await;
+    let trusts = json!({ "profile_id": shop.id, "patch": { "skip_direct_prompt": true } });
+    ask(&shop.core, "profile_update", trusts.clone()).await;
+    let password = json!({ "profile_ids": ids, "password": OF_PROFILE });
+    ask(&shop.core, "profile_seal", password.clone()).await;
+    until_closed(&shop.core).await;
+    shop.export(PASSWORD).await;
+    let text = json!({ "text": "socks5://user:s3cret-word@198.51.100.7:1080" });
+    ask(&there, "route_import", text).await;
+    shop.import(&there, PASSWORD).await.unwrap();
+    ask(&there, "profile_unlock", password.clone()).await;
+    let card = shop.card(&there).await;
+    assert_eq!(card["route_id"], proxies(&there).await[0]["id"]);
+    let library = ask(&there, "extension_list", json!({})).await;
+    let (one, set) = (&library["extensions"][0], &library["sets"][0]);
+    assert_eq!(card["extensions"]["sets"], json!([set["id"]]));
+    assert_eq!(card["extensions"]["removed"], json!([one["id"]]));
+    // Whether sites may see this computer is asked anew, and only once.
+    assert_eq!(card["skip_direct_prompt"], false);
+    ask(&there, "profile_update", trusts).await;
+    ask(&there, "profile_lock", json!({ "profile_ids": ids })).await;
+    ask(&there, "profile_unlock", password).await;
+    assert_eq!(shop.card(&there).await["skip_direct_prompt"], true);
+}
+
 async fn until_closed(core: &TestCore) {
     for _ in 0..1000 {
         if ask(core, "session_list", json!({})).await == json!([]) {

@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{identities, profiles};
+use super::{identities, profiles, transfer};
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
@@ -92,8 +92,10 @@ pub struct SealRow {
     pub open_bytes: u64,
     pub is_open: bool,
     pub sealed_at: i64,
-    /// `false` after [`SealsRepo::learn`] until somebody has given the password.
+    /// `false` after [`SealsRepo::learn`].
     pub has_hidden: bool,
+    /// It has come in a file, and nobody has given its password here yet.
+    pub is_new_here: bool,
 }
 
 impl SealRow {
@@ -213,7 +215,7 @@ fn empty_open_part(conn: &Connection, id: ProfileId) -> Result<(), StoreError> {
 }
 
 const SELECT: &str = "SELECT profile_id, envelope, generation, archive_bytes, open_bytes, \
-     is_open, sealed_at, length(hidden) > 0 FROM profile_seal";
+     is_open, sealed_at, length(hidden) > 0, at_home IS NOT NULL FROM profile_seal";
 
 /// `None`: the profile has no password.
 fn find(conn: &Connection, id: ProfileId) -> Result<Option<SealRow>, StoreError> {
@@ -236,6 +238,7 @@ fn read_row(row: &Row<'_>) -> Result<SealRow, StoreError> {
         is_open: row.get(5)?,
         sealed_at: row.get(6)?,
         has_hidden: row.get(7)?,
+        is_new_here: row.get(8)?,
     })
 }
 
@@ -272,8 +275,12 @@ pub(super) fn hidden(
         return Ok(None);
     };
     let key = keys.get(id).ok_or(StoreError::Locked(id))?;
-    let text = key.settings.open(place(id), &sealed)?;
-    Ok(Some(serde_json::from_slice(&text)?))
+    reveal(id, &key, &sealed).map(Some)
+}
+
+fn reveal(id: ProfileId, key: &Unlocked, sealed: &Sealed) -> Result<Hidden, StoreError> {
+    let text = key.settings.open(place(id), sealed)?;
+    Ok(serde_json::from_slice(&text)?)
 }
 
 /// Puts the changed hidden part back.
@@ -390,8 +397,12 @@ pub(super) fn pack(conn: &Connection, card: &ProfileCard) -> Result<PackedSeal, 
     })
 }
 
-/// The open part of its row is there already.
-pub(super) fn insert_packed(conn: &Connection, packed: PackedSeal) -> Result<(), StoreError> {
+/// The open part of its row is there already. `at_home`: for [`transfer::at_home_at_last`].
+pub(super) fn insert_packed(
+    conn: &Connection,
+    packed: PackedSeal,
+    at_home: &str,
+) -> Result<(), StoreError> {
     let PackedSeal {
         card,
         envelope,
@@ -399,7 +410,10 @@ pub(super) fn insert_packed(conn: &Connection, packed: PackedSeal) -> Result<(),
         sealed_at,
         hidden,
     } = packed;
-    write_sealed(conn, card.id, &envelope, hidden, written, sealed_at)
+    write_sealed(conn, card.id, &envelope, hidden, written, sealed_at)?;
+    conn.prepare_cached("UPDATE profile_seal SET at_home = ?2 WHERE profile_id = ?1")?
+        .execute((card.id.to_string(), at_home))?;
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -462,7 +476,7 @@ impl SealsRepo {
     }
 
     /// An archive tells what password the profile has. What that hides is in there too, for
-    /// [`Self::hide`]; it is newer than what the tables know.
+    /// [`Self::complete`]; it is newer than what the tables know.
     pub async fn learn(
         &self,
         id: ProfileId,
@@ -487,17 +501,33 @@ impl SealsRepo {
             .await
     }
 
-    /// Hides the [`Self::settings`] an archive has carried.
-    pub async fn hide(
+    /// Somebody has given the password for the first time since the profile is here. `settings`:
+    /// what an archive has carried, if the row does not have it.
+    pub async fn complete(
         &self,
         id: ProfileId,
         key: Arc<Unlocked>,
-        settings: Zeroizing<Vec<u8>>,
+        settings: Option<Zeroizing<Vec<u8>>>,
     ) -> Result<(), StoreError> {
         self.store
             .write(move |conn| {
-                let hidden = serde_json::from_slice(&settings)?;
-                hide_with(conn, &key, id, &hidden)
+                let missing = || StoreError::ProfileNotFound(id);
+                let mut hidden = match settings {
+                    Some(settings) => serde_json::from_slice(&settings)?,
+                    None => reveal(id, &key, &sealed_part(conn, id)?.ok_or_else(missing)?)?,
+                };
+                let at_home: Option<String> = conn
+                    .prepare_cached("SELECT at_home FROM profile_seal WHERE profile_id = ?1")?
+                    .query_row([id.to_string()], |row| row.get(0))?;
+                if let Some(here) = at_home {
+                    hidden.card = transfer::at_home_at_last(hidden.card, &here)?;
+                }
+                hide_with(conn, &key, id, &hidden)?;
+                conn.prepare_cached(
+                    "UPDATE profile_seal SET at_home = NULL WHERE profile_id = ?1",
+                )?
+                .execute([id.to_string()])?;
+                Ok(())
             })
             .await?;
         self.store.hide_in_copies();

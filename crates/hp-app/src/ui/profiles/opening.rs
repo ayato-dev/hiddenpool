@@ -5,6 +5,7 @@ use gpui_kit::{App, SharedString};
 use hp_domain::ProfileId;
 use hp_domain::command::seals::ProfileLock;
 use hp_domain::command::sessions::ProfileStop;
+use hp_domain::engine::InstallProblem;
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::ProfileCard;
 use hp_domain::session::{Cut, Hold, LaunchProblem, NetworkState, SealProblem, SessionState};
@@ -201,6 +202,9 @@ pub fn explain(problem: &LaunchProblem, cx: &App) -> SharedString {
         LaunchProblem::Refused { reason } => {
             return i18n::text_with("profiles.problem.refused", "reason", reason, cx);
         }
+        LaunchProblem::NoProgram {
+            reason: InstallProblem::Damaged,
+        } => "program_damaged",
         LaunchProblem::NoProgram { reason } => {
             let reason = engines::explain(*reason, cx);
             let key = "profiles.problem.no_program";
@@ -275,7 +279,6 @@ mod tests {
     #[cfg(feature = "test-support")]
     #[gpui_kit::test]
     fn every_problem_is_told_in_words(cx: &mut gpui_kit::TestAppContext) {
-        use hp_domain::engine::InstallProblem;
         use hp_domain::route::{HopProblem, NetProblem};
         use hp_domain::session::GeoQuestion;
 
@@ -293,6 +296,9 @@ mod tests {
             LaunchProblem::InUse,
             LaunchProblem::NoProgram {
                 reason: InstallProblem::Network,
+            },
+            LaunchProblem::NoProgram {
+                reason: InstallProblem::Damaged,
             },
             LaunchProblem::Computer {
                 changes: Vec::new(),

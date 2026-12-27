@@ -25,7 +25,7 @@ use clap::Parser as _;
 
 use crate::args::{Args, CliArgs, Command};
 #[cfg(windows)]
-use crate::ui::setup::Work;
+use crate::ui::setup::{DataFolder, Work};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -85,7 +85,13 @@ pub fn run_in_console() -> ExitCode {
 
 #[cfg(windows)]
 fn show_setup(args: &Args, work: Work) -> anyhow::Result<ExitCode> {
-    let data = paths::resolve_existing_root(args)?;
+    let present = paths::resolve_existing_root(args)?;
+    let is_there = present.is_some();
+    let path = match present {
+        Some(path) => path,
+        None => paths::chosen_root(args)?.0,
+    };
+    let data = DataFolder { path, is_there };
     Ok(ui::setup::run(work, data, app::is_headless()))
 }
 

@@ -345,9 +345,10 @@ async fn a_profile_goes_on_the_way_the_person_says() {
     // Without a proxy only this once.
     let direct = json!({ "profile_ids": [id], "route_id": RouteId::DIRECT, "only_now": true });
     ask(&core, "profile_reroute", direct).await;
-    let is_other =
-        |session: &Value| session["state"] == "running" && !session["other_way"].is_null();
-    until(&core, "it goes on without one", is_other).await;
+    let is_bare = |session: &Value| {
+        session["state"] == "running" && session["route_id"] == json!(RouteId::DIRECT)
+    };
+    until(&core, "it goes on without one", is_bare).await;
     let card = ask(&core, "profile_get", json!({ "profile_id": id })).await;
     assert_eq!(card["route_id"], second);
     let stop = json!({ "profile_ids": [id], "force": true });
@@ -355,7 +356,7 @@ async fn a_profile_goes_on_the_way_the_person_says() {
     until(&core, "it closes", Value::is_null).await;
     ask(&core, "profile_launch", json!({ "profile_ids": [id] })).await;
     let again = until(&core, "it opens", |session| session["state"] == "running").await;
-    assert_eq!(again["other_way"], Value::Null);
+    assert_eq!(again["route_id"], second);
     let started = args(&core, &id);
     assert!(
         started.contains("--fingerprint-timezone=Asia/Tokyo"),

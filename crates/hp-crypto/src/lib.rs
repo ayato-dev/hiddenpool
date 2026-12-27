@@ -7,10 +7,9 @@ pub mod envelope;
 pub mod folder;
 pub mod password;
 
-use std::fmt::Write as _;
-
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use aws_lc_rs::{hmac, rand};
+use hp_platform::digits;
 use zeroize::Zeroizing;
 
 pub const KEY_BYTES: usize = 32;
@@ -101,18 +100,8 @@ impl Key {
     #[must_use]
     pub fn mark(&self, text: &[u8]) -> String {
         let key = hmac::Key::new(hmac::HMAC_SHA256, self.expose());
-        digits(hmac::sign(&key, text).as_ref())
+        digits::hex(hmac::sign(&key, text).as_ref())
     }
-}
-
-/// The bytes in hexadecimal digits.
-#[must_use]
-pub fn digits(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        // Writing into a String cannot fail.
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
 }
 
 #[cfg(test)]

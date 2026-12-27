@@ -15,6 +15,7 @@ use hp_crypto::envelope::{DataKey, Envelope, KeyId};
 use hp_crypto::folder::{self, FolderProblem};
 use hp_domain::ProfileId;
 use hp_domain::session::SealProblem;
+use hp_platform::files::remove_folder;
 use hp_store::Written;
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -279,7 +280,7 @@ pub fn unpack(
     progress: Progress<'_>,
 ) -> Result<(), SealProblem> {
     let half = folders.opening(id);
-    remove(&half).map_err(|e| problem(&e))?;
+    remove_folder(&half).map_err(|e| problem(&e))?;
     let unpacked = (|| {
         fs::create_dir_all(&half).map_err(|e| problem(&e))?;
         // A profile nobody has opened yet has no archive.
@@ -300,7 +301,7 @@ pub fn unpack(
         patiently(|| fs::rename(&half, folders.path(id))).map_err(|e| problem(&e))
     })();
     if unpacked.is_err()
-        && let Err(error) = patiently(|| remove(&half))
+        && let Err(error) = patiently(|| remove_folder(&half))
     {
         tracing::error!(profile = %id, %error, "open data stay beside a sealed profile");
     }
@@ -447,7 +448,7 @@ pub fn keep_only(folders: &ProfileFolders, id: ProfileId, numbers: &[u64]) {
 /// Takes the open data away. They leave their place at once, so nobody can mistake what is left
 /// of them for the profile.
 pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
-    remove(&folders.opening(id)).map_err(|e| problem(&e))?;
+    remove_folder(&folders.opening(id)).map_err(|e| problem(&e))?;
     let folder = folders.path(id);
     let dropped = patiently(|| {
         if folder.exists() {
@@ -460,13 +461,6 @@ pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProb
 
 fn remove_file(file: &Path) -> io::Result<()> {
     match fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
-fn remove(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }

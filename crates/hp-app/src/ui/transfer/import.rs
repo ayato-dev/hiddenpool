@@ -27,6 +27,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::{Kind, is_busy, parts, run};
+use crate::ui::files::Wanted;
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::{chosen, engine_name, entries};
 use crate::ui::proxies::pick::{Offer, ProxyList};
@@ -57,6 +58,10 @@ struct Import {
     fields: Entity<PasswordFields>,
     state: State,
     chosen: HashSet<ProfileId>,
+    /// Some of the profiles in the file have no data with them.
+    lacks_data: bool,
+    /// Some of the chosen ones have a password of their own.
+    has_sealed: bool,
     proxies: Proxies,
     /// The person looks for one of their own.
     list: Option<ProxyList>,
@@ -76,7 +81,7 @@ pub fn is_ours(path: &Path) -> bool {
 
 /// Lets the person choose a file and shows what is in it.
 pub fn choose_file(window: &mut Window, cx: &mut App) {
-    let chosen = files::choose(cx);
+    let chosen = files::choose(Wanted::Files, cx);
     window
         .spawn(cx, async move |cx| {
             if let Some(path) = chosen.await {
@@ -128,6 +133,8 @@ impl Import {
             fields,
             state: State::Reading,
             chosen: HashSet::new(),
+            lacks_data: false,
+            has_sealed: false,
             proxies: Proxies::Nowhere,
             list: None,
             group: None,
@@ -179,7 +186,9 @@ impl Import {
                 if contents.parts.contains(&FilePart::Proxies) {
                     self.proxies = Proxies::File;
                 }
+                self.lacks_data = contents.profiles.iter().any(|profile| !profile.has_data);
                 self.state = State::Known(contents);
+                self.look_for_sealed();
             }
             // Only the password can be wrong once it has been given.
             Err(error) if !self.password.is_empty() => {
@@ -189,6 +198,17 @@ impl Import {
             Err(error) => self.state = State::Useless(window::explain(&error, cx)),
         }
         cx.notify();
+    }
+
+    /// After every change of the choice. There may be thousands: no frame looks through them all.
+    fn look_for_sealed(&mut self) {
+        if let State::Known(contents) = &self.state {
+            let mut profiles = contents.profiles.iter();
+            let is_sealed = |profile: &FileProfile| {
+                profile.engine.is_none() && self.chosen.contains(&profile.id)
+            };
+            self.has_sealed = profiles.any(is_sealed);
+        }
     }
 
     fn ask_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,6 +296,7 @@ impl Import {
                     } else {
                         this.chosen.remove(&id);
                     }
+                    this.look_for_sealed();
                     cx.notify();
                 });
             },
@@ -415,14 +436,10 @@ impl Import {
         }
         if !contents.parts.contains(&FilePart::BrowserData) {
             lines.push(i18n::text("transfer.import.no_data", cx));
-        } else if !self.without.contains(&FilePart::BrowserData)
-            && contents.profiles.iter().any(|profile| !profile.has_data)
-        {
+        } else if !self.without.contains(&FilePart::BrowserData) && self.lacks_data {
             lines.push(i18n::text("transfer.import.some_data", cx));
         }
-        let is_sealed =
-            |profile: &FileProfile| profile.engine.is_none() && self.chosen.contains(&profile.id);
-        if self.proxies != Proxies::File && contents.profiles.iter().any(is_sealed) {
+        if self.proxies != Proxies::File && self.has_sealed {
             lines.push(i18n::text("transfer.import.sealed_proxies", cx));
         }
         lines

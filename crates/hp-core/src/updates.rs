@@ -14,6 +14,7 @@ use hp_domain::subscription::FetchProblem;
 use hp_domain::update::{Release, UpdateProblem, UpdateState};
 use hp_domain::{Clock, settings::Settings};
 use hp_engines::{PLATFORM, WayOut, load};
+use hp_platform::digits;
 use hp_platform::files::make_executable;
 use hp_platform::sync::lock;
 #[cfg(target_os = "macos")]
@@ -476,7 +477,7 @@ fn check_signature(list: &[u8], signature: &[u8], keys: &[String]) -> Result<(),
 /// `expected`: SHA-256 in hexadecimal digits.
 pub(crate) fn is_hash(expected: &str, content: &[u8]) -> bool {
     let hash = Sha256::digest(content);
-    expected.eq_ignore_ascii_case(&hp_crypto::digits(&hash))
+    expected.eq_ignore_ascii_case(&digits::hex(&hash))
 }
 
 /// The files of a package without the one folder they lie in. What is signed may be trusted, and

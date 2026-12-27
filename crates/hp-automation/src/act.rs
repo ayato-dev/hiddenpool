@@ -1,10 +1,11 @@
 //! The mouse and the keys: everything a person does to a page. A page gets the same events as
 //! from a person; nothing is done to it from a script.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::page::{Modifier, MouseButton, Named, Outcome, Point, Scroll, Stage, Target};
+use hp_platform::sync::lock;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -210,11 +211,7 @@ impl<'a> Grip<'a> {
         for (when, at) in hand.way(self.tab.mouse_at(), to, width) {
             sleep_until(begins + when).await;
             self.mouse(Move::Along, self.button, at, 0).await?;
-            *self
-                .tab
-                .mouse
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(at);
+            *lock(&self.tab.mouse) = Some(at);
         }
         Ok(())
     }
@@ -223,8 +220,7 @@ impl<'a> Grip<'a> {
 impl Tab {
     /// The mouse of a person who has just come from the tabs is somewhere near them.
     fn mouse_at(&self) -> Point {
-        let mouse = self.mouse.lock().unwrap_or_else(PoisonError::into_inner);
-        mouse.unwrap_or(Point { x: 320., y: 8. })
+        lock(&self.mouse).unwrap_or(Point { x: 320., y: 8. })
     }
 
     /// Refuses when the page would not hear anything.

@@ -13,7 +13,7 @@ use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
-use super::store::{Changed, ProxiesStore};
+use super::store::ProxiesStore;
 use crate::ui::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
@@ -30,7 +30,7 @@ impl Subscriptions {
         let store = Ui::global(cx).proxies.clone();
         Self {
             close,
-            _changes: cx.subscribe(&store, |_, _, _: &Changed, cx| cx.notify()),
+            _changes: cx.observe(&store, |_, _, cx| cx.notify()),
             store,
         }
     }

@@ -440,6 +440,9 @@ impl Core {
                 self.change(async { deleted.await.map(|()| Ack {}) }).await
             }
             Command::ProfileExtensions(request) => self.change(extensions.choose(request)).await,
+            Command::ProfileCreateSealed(request) => {
+                self.change(sessions.create_sealed(request)).await
+            }
             Command::ProfileSeal(request) => {
                 closed(&request.profile_ids)?;
                 answer(async { sessions.seal(request).await.map(|()| Ack {}) }).await

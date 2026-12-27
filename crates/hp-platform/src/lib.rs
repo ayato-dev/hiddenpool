@@ -5,6 +5,7 @@
 pub mod autostart;
 #[cfg(windows)]
 pub mod bound;
+pub mod digits;
 mod error;
 pub mod files;
 pub mod held;

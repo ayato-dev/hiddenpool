@@ -307,6 +307,7 @@ async fn weak_passwords_and_strangers_are_refused() {
     let params = json!({ "profile_ids": [shop.card.id], "password": PASSWORD });
     for name in [
         "profile_seal",
+        "profile_create_sealed",
         "profile_unlock",
         "profile_password",
         "profile_unseal",
@@ -314,6 +315,35 @@ async fn weak_passwords_and_strangers_are_refused() {
         let command = Command::from_json(name, params.clone(), &Caller::Cli);
         assert!(command.is_err(), "{name}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_profile_has_its_password_or_is_not_there() {
+    let core = test_core().await;
+    let new = |password: &str| {
+        let create = json!({ "name": "Main wallet of Alice", "engine": "aliasmode", "count": 2 });
+        json!({ "create": create, "password": password })
+    };
+    // Good enough for anybody but them.
+    let answer = new("Main wallet of Alice 2026");
+    let answer = core.dispatch(ui_env("profile_create_sealed", answer)).await;
+    let answer = format!("{:?}", answer.unwrap_err());
+    assert!(answer.contains("password_guessable"), "{answer}");
+    let profiles = async || {
+        let list = ask(&core, "profile_list", json!({})).await["items"].take();
+        serde_json::from_value::<Vec<ProfileCard>>(list).unwrap()
+    };
+    assert_eq!(profiles().await, []);
+
+    let created = ask(&core, "profile_create_sealed", new(PASSWORD)).await;
+    assert_eq!(created["profiles"].as_array().unwrap().len(), 2);
+    for _ in 0..1000 {
+        if profiles().await.iter().all(|card| card.seal.is_some()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{:?}", profiles().await);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -65,26 +65,8 @@ fn a_mac_has_its_own_words_only_for_what_is_there() {
 fn every_error_of_the_core_has_words() {
     use hp_domain::error::{CommandError, ErrorCode};
     let (ru, _) = texts();
-    for code in [
-        ErrorCode::ValidationError,
-        ErrorCode::Busy,
-        ErrorCode::Cancelled,
-        ErrorCode::Timeout,
-        ErrorCode::StorageError,
-        ErrorCode::DiskFull,
-        ErrorCode::ConfirmationRequired,
-        ErrorCode::AppNotRunning,
-        ErrorCode::ProfileNotFound,
-        ErrorCode::ProfileInTrash,
-        ErrorCode::ProfileLocked,
-        ErrorCode::GroupNotFound,
-        ErrorCode::StageNotFound,
-        ErrorCode::RouteNotFound,
-        ErrorCode::RouteInUse,
-        ErrorCode::VaultLocked,
-        ErrorCode::Internal,
-    ] {
-        let key = CommandError::new(code, []).message.key;
+    for code in ErrorCode::ALL {
+        let key = CommandError::new(*code, []).message.key;
         assert!(ru.contains_key(&key), "{key}");
     }
 }

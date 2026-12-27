@@ -2,22 +2,26 @@
 //! its data are being encrypted, and nothing is encrypted while a browser works with it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hp_crypto::password::{self, Weakness};
 use hp_domain::ProfileId;
-use hp_domain::command::seals::{ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal};
+use hp_domain::command::profiles::ProfilesOutput;
+use hp_domain::command::seals::{
+    ProfileCreateSealed, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal,
+};
 use hp_domain::event::CoreEvent;
-use hp_domain::profile::{ProfileCard, ProfileKind};
+use hp_domain::profile::{ProfileCard, ProfileKind, ProfileName};
 use hp_domain::route::Password;
 use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
+use hp_platform::sync::lock;
 use zeroize::Zeroizing;
 
 use super::held::Held;
 use super::{SessionsService, is_active};
 use crate::error::CoreError;
-use crate::seal::{Hears, SealService};
+use crate::seal::{Hears, Lockable, SealService};
 
 /// How often the work with an archive tells how far it is.
 pub(super) const TELLS_EVERY: Duration = Duration::from_millis(100);
@@ -30,11 +34,11 @@ fn refused(reason: &'static str) -> CoreError {
 }
 
 /// Refuses a password that would not protect anything.
-pub(crate) fn judge(
+pub(crate) fn judge<'a>(
     password: &Password,
-    cards: &[ProfileCard],
+    names: impl IntoIterator<Item = &'a ProfileName>,
 ) -> Result<Zeroizing<String>, CoreError> {
-    let mut known: Vec<&str> = cards.iter().map(|card| card.name.as_str()).collect();
+    let mut known: Vec<&str> = names.into_iter().map(ProfileName::as_str).collect();
     known.push("hiddenpool");
     password::judge(password.expose(), &known).map_err(|weakness| {
         refused(match weakness {
@@ -71,10 +75,33 @@ impl SessionsService {
     pub async fn seal(&self, request: ProfileSeal) -> Result<(), CoreError> {
         let mut cards = self.cards(&request.profile_ids).await?;
         cards.retain(|card| card.seal.is_none() && card.kind == ProfileKind::Persistent);
-        let password = judge(&request.password, &cards)?;
+        let password = judge(&request.password, cards.iter().map(|card| &card.name))?;
         let ids: Vec<ProfileId> = cards.iter().map(|card| card.id).collect();
-        let mut held = self.hold_to_seal(&ids)?;
-        let lock = Arc::new(self.seals().prepare(password).await?);
+        let held = self.hold_to_seal(&ids)?;
+        let lock = self.seals().prepare(password).await?;
+        self.give(held, ids, lock);
+        Ok(())
+    }
+
+    /// Whatever may be wrong with the password is known before there is anything to protect.
+    pub async fn create_sealed(
+        &self,
+        request: ProfileCreateSealed,
+    ) -> Result<ProfilesOutput, CoreError> {
+        let ProfileCreateSealed { create, password } = request;
+        let is_kept = create.kind == ProfileKind::Persistent;
+        let password = judge(&password, [&create.name])?;
+        let lock = self.seals().prepare(password).await?;
+        let created = self.inner.parts.profiles.create(create).await?;
+        if is_kept {
+            let ids: Vec<ProfileId> = created.profiles.iter().map(|card| card.id).collect();
+            self.give(self.hold_to_seal(&ids)?, ids, lock);
+        }
+        Ok(created)
+    }
+
+    fn give(&self, mut held: Held, ids: Vec<ProfileId>, lock: Lockable) {
+        let lock = Arc::new(lock);
         for id in ids {
             let lock = Arc::clone(&lock);
             self.work_on(&mut held, id, move |seals, hears| async move {
@@ -82,7 +109,6 @@ impl SessionsService {
                 given.map_err(LaunchProblem::NotSealed)
             });
         }
-        Ok(())
     }
 
     pub async fn change_password(&self, request: ProfilePassword) -> Result<(), CoreError> {
@@ -92,7 +118,7 @@ impl SessionsService {
         if !self.seals().fits(&ids, words(&request.old)).await? {
             return Err(refused("password_wrong"));
         }
-        let password = judge(&request.new, &cards)?;
+        let password = judge(&request.new, cards.iter().map(|card| &card.name))?;
         let mut held = self.hold_to_seal(&ids)?;
         self.open_with(&ids, words(&request.old)).await?;
         let lock = Arc::new(self.seals().prepare(password).await?);
@@ -238,7 +264,7 @@ impl SessionsService {
         let (this, told) = (self.clone(), Mutex::new(None::<Instant>));
         Arc::new(move |done, whole| {
             let is_time = {
-                let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut told = lock(&told);
                 let is_time = told.is_none_or(|told| told.elapsed() >= TELLS_EVERY);
                 if is_time {
                     *told = Some(Instant::now());

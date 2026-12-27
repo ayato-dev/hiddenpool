@@ -34,7 +34,8 @@ pub fn is_usual_root(data: &Path) -> anyhow::Result<bool> {
     Ok(canonical_root(&usual, false).is_ok_and(|usual| usual == data))
 }
 
-fn chosen_root(args: &Args) -> anyhow::Result<(PathBuf, AppMode)> {
+/// Where the data lie, or are going to lie after the first start.
+pub fn chosen_root(args: &Args) -> anyhow::Result<(PathBuf, AppMode)> {
     Ok(resolve_data_root(&RootInputs {
         data_dir_arg: args.data_dir.clone(),
         env_data_dir: std::env::var_os(DATA_DIR_ENV).map(PathBuf::from),

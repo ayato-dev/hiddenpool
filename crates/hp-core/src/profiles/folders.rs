@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hp_domain::ProfileId;
+use hp_platform::files::remove_folder;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
@@ -201,11 +202,8 @@ fn profile_of(folder: &Path) -> Option<ProfileId> {
 }
 
 pub(super) fn delete_folder(path: &Path) {
-    match std::fs::remove_dir_all(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => {
-            tracing::warn!(error = %e, "the data of a deleted profile stays until the next start");
-        }
-        _ => {}
+    if let Err(error) = remove_folder(path) {
+        tracing::warn!(%error, "the data of a deleted profile stays until the next start");
     }
 }
 

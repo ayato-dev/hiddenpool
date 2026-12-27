@@ -80,8 +80,9 @@ impl TransferService {
         if password.is_empty() {
             without.insert(FilePart::BrowserData);
         } else {
-            let known = parts.sessions.cards(&ids).await?;
-            let password = crate::sessions::judge(&password, &known)?;
+            let cards = parts.sessions.cards(&ids).await?;
+            let names = cards.iter().map(|card| &card.name);
+            let password = crate::sessions::judge(&password, names)?;
             lock = Some(parts.seals.prepare(password).await?.for_file()?);
             secrets = Some(parts.vault.key().await?);
         }

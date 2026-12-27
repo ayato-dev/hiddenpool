@@ -34,6 +34,9 @@ const SELECT: &str = "SELECT id, name, group_id, stage_id, pinned, note, engine,
      (SELECT payload ->> '$.device.kind' FROM identity WHERE profile_id = profile.id) \
      FROM profile";
 
+/// A version of a browser. `None`: what stands there is no version.
+pub type Pin = (EngineId, Option<VersionId>);
+
 fn bad_row(reason: impl Display) -> StoreError {
     StoreError::bad_row(TABLE, reason)
 }
@@ -598,6 +601,30 @@ impl ProfilesRepo {
     pub async fn get(&self, id: ProfileId) -> Result<ProfileCard, StoreError> {
         let keys = self.store.keys().clone();
         self.store.read(move |conn| get(conn, &keys, id)).await
+    }
+
+    /// How many profiles are pinned to each version. Those in the bin may come back, and what a
+    /// locked one is pinned to nobody sees.
+    pub async fn pins(&self) -> Result<HashMap<Pin, usize>, StoreError> {
+        let keys = self.store.keys().clone();
+        let count = move |conn: &Connection| {
+            let mut pins = HashMap::new();
+            let mut open = conn.prepare_cached(
+                "SELECT engine, engine_version, COUNT(*) FROM profile WHERE sealed = 0 \
+                 GROUP BY engine, engine_version",
+            )?;
+            let mut rows = open.query([])?;
+            while let Some(row) = rows.next()? {
+                let engine = row.get::<_, String>(0)?.try_into().map_err(bad_row)?;
+                let version = row.get::<_, String>(1)?.try_into().ok();
+                *pins.entry((engine, version)).or_default() += row.get::<_, usize>(2)?;
+            }
+            for card in unlocked(conn, &keys)? {
+                *pins.entry((card.engine, card.engine_version)).or_default() += 1;
+            }
+            Ok(pins)
+        };
+        self.store.read(count).await
     }
 
     /// Creates a profile for each of the `identities`, or none.

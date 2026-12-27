@@ -1,11 +1,12 @@
 //! The protocol of Chromium. `Runtime.enable` is never called: pages can notice it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use hp_domain::identity::PhoneView;
 use hp_domain::page::{MouseButton, Point, Stage, Travel};
+use hp_platform::sync::lock;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -165,7 +166,7 @@ pub struct Page {
 
 impl Page {
     fn children(&self) -> MutexGuard<'_, Vec<Child>> {
-        self.children.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.children)
     }
 
     /// How it introduces itself, if it is one.

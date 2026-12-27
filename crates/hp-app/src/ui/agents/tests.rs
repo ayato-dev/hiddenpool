@@ -1,7 +1,6 @@
 //! The page of agents as a person uses it, with an agent that really comes in.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Modifiers, TestAppContext};
 use hp_domain::agent::{Area, Door, Rights, Rule};
 use hp_domain::command::agents::{AgentCreate, AgentJournal, AgentList, NewKey};
@@ -189,15 +188,11 @@ fn the_door_is_told_to_be_closed_when_it_is(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     take_a_free_port(&mut page);
     let_in(&mut page, "Claude Code");
-    let toasts = |page: &mut Page| {
-        page.window
-            .update(|window, cx| window.notifications(cx).len())
-    };
     page.window.update(|_, cx| super::stop_all(cx));
     page.window.run_until_parked();
-    assert_eq!(toasts(&mut page), 0);
+    assert_eq!(page.toasts(), 0);
     page.settle();
-    assert_eq!(toasts(&mut page), 1);
+    assert_eq!(page.toasts(), 1);
     assert_eq!(page.ask(AgentList {}).door, Door::Closed);
 }
 

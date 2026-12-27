@@ -367,6 +367,12 @@ impl Page {
             .block_on(async { opened.await.unwrap().profiles().list(false).await.unwrap() })
     }
 
+    /// How many toasts there are on the screen.
+    pub fn toasts(&mut self) -> usize {
+        self.window
+            .update(|window, cx| window.notifications(cx).len())
+    }
+
     pub fn has_dialog(&mut self) -> bool {
         self.window.update(Window::has_active_dialog)
     }

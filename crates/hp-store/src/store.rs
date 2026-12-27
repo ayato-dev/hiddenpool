@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use hp_domain::Clock;
 use hp_domain::backup::CopyKind;
+use hp_platform::sync::lock;
 use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
@@ -169,7 +170,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         let copies = Arc::clone(&self.inner.copies);
         self.read(move |conn| {
-            let _alone = copies.lock().unwrap_or_else(PoisonError::into_inner);
+            let _alone = lock(&copies);
             work(conn)
         })
         .await
@@ -205,12 +206,7 @@ impl Store {
             // Closed through another clone already.
             Ok(())
         };
-        let handle = self
-            .inner
-            .writer
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let handle = lock(&self.inner.writer).take();
         if let Some(handle) = handle {
             tokio::task::spawn_blocking(move || handle.join())
                 .await

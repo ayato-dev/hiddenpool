@@ -186,6 +186,48 @@ fn chosen_profiles_go_to_the_bin_and_come_back(cx: &mut TestAppContext) {
     assert_eq!(page.names(), ["Shop 1", "Shop 2", "Shop 3"]);
 }
 
+#[gpui_kit::test]
+fn a_key_on_a_button_of_the_bar_is_not_for_the_rows(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 3);
+    page.press("home");
+    page.press("space");
+    page.press("down");
+    page.press("space");
+    // Opening, the proxy, more, and the bin.
+    for _ in 0..4 {
+        page.press("tab");
+    }
+    page.tap("space");
+    assert_eq!(page.names(), ["Shop 3"]);
+    assert!(!page.is_open(), "the window of a profile was not asked for");
+}
+
+/// A screen reader is told of the row the arrows have come to, and of the line of a menu.
+#[gpui_kit::test]
+fn the_row_under_the_keyboard_is_told_to_a_screen_reader(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 2);
+    page.window.simulate_accessibility_activation();
+    let told = |page: &mut Page| {
+        let tree = page
+            .window
+            .update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let focused = tree["active_descendant_focus"].as_str();
+        focused.map(|node| tree["nodes"][node].to_string())
+    };
+    page.press("home");
+    page.press("down");
+    let row = told(&mut page).unwrap();
+    assert!(row.contains("Shop 2"), "{row}");
+    page.press("space");
+    page.click("chosen-more");
+    page.press("down");
+    let line = told(&mut page).unwrap();
+    assert!(line.contains("MenuItem"), "{line}");
+}
+
 impl Page {
     /// Presses the button of the only toast on the screen, which stands in its corner.
     fn press_toast(&mut self) {
@@ -215,7 +257,7 @@ fn session(profile_id: ProfileId, state: SessionState) -> Session {
         state,
         network: None,
         cut: None,
-        other_way: None,
+        route_id: None,
         hold: None,
     }
 }
@@ -474,9 +516,10 @@ fn a_field_nobody_wrote_in_follows_the_core(cx: &mut TestAppContext) {
     assert_eq!(page.names(), ["Mine"]);
 }
 
-/// The traffic of an open profile changes every second, and nothing is searched or read for that.
+/// The traffic of an open profile changes every second, and how far its data are encrypted ten times
+/// as often. Nothing is searched or read for either, and for the traffic nothing is drawn.
 #[gpui_kit::test]
-fn traffic_changes_no_list(cx: &mut TestAppContext) {
+fn what_goes_on_in_a_profile_changes_no_list(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     let id = page.create("Shop", 1)[0].id;
     let heard = Rc::new(Cell::new((0, 0)));
@@ -499,8 +542,18 @@ fn traffic_changes_no_list(cx: &mut TestAppContext) {
         }),
         ..session(id, SessionState::Running { since: 0 })
     };
-    for (down, expected) in [(0, (1, 1)), (1000, (1, 2)), (1000, (1, 2))] {
+    for down in [0, 1000, 2000] {
         page.hear(vec![with_traffic(down)]);
+        assert_eq!(heard.get(), (1, 1));
+    }
+    let traffic = page.lists().traffic(id).map(|traffic| traffic.down);
+    assert_eq!(traffic, Some(2000));
+
+    page.hear(Vec::new());
+    heard.set((0, 0));
+    for (done, expected) in [(1, (1, 1)), (2, (1, 2))] {
+        let state = SessionState::Sealing { done, whole: 9 };
+        page.hear(vec![session(id, state)]);
         assert_eq!(heard.get(), expected);
     }
 }
@@ -692,6 +745,31 @@ fn a_renamed_group_is_saved_when_the_dialog_is_closed(cx: &mut TestAppContext) {
     assert_eq!(page.lists().groups[0].name.as_str(), "Store");
 }
 
+/// The name is on its way to the core when its dialog is closed.
+#[gpui_kit::test]
+fn a_refused_name_of_a_closed_dialog_is_told_once(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.window.update(|_, cx| cx.set_reduce_motion(true));
+    for name in ["Ads", "Shop"] {
+        page.ask(GroupCreate {
+            name: GroupName::new(name).unwrap(),
+            color: LabelColor::Blue,
+        });
+    }
+    page.window
+        .update(|window, cx| labels::open(labels::List::Groups, window, cx));
+    page.settle();
+    // By the buttons that delete the last one and move it up to its name.
+    for _ in 0..3 {
+        page.press("shift-tab");
+    }
+    page.press("secondary-a");
+    page.write("Ads");
+    page.key("enter");
+    page.press("escape");
+    assert_eq!((page.has_dialog(), page.toasts()), (false, 1));
+}
+
 /// The answer comes when the dialog it belongs to is on its way out and another one is open.
 #[gpui_kit::test]
 fn an_answer_closes_only_its_own_dialog(cx: &mut TestAppContext) {
@@ -725,21 +803,17 @@ fn a_refusal_is_told_even_when_its_window_is_closed(cx: &mut TestAppContext) {
         page.settle();
         page.write("Old one");
     };
-    let toasts = |page: &mut Page| {
-        page.window
-            .update(|window, cx| window.notifications(cx).len())
-    };
     save(&mut page);
     page.press("enter");
     assert!(page.has_dialog(), "it is told in the window");
-    assert_eq!(toasts(&mut page), 0);
+    assert_eq!(page.toasts(), 0);
     page.press("escape");
 
     save(&mut page);
     page.key("enter");
     page.key("escape");
     page.settle();
-    assert_eq!((page.has_dialog(), toasts(&mut page)), (false, 1));
+    assert_eq!((page.has_dialog(), page.toasts()), (false, 1));
 }
 
 #[gpui_kit::test]

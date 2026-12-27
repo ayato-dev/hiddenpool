@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::OperationOutcome;
 use crate::id::OperationId;
+use crate::route::RouteCard;
 
 /// The step an operation is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -55,6 +56,12 @@ pub enum CoreEvent {
     },
     /// Proxies are not what they were.
     RoutesChanged,
+    /// A proxy has been checked. With its card nobody has to read all of them for that.
+    RouteChecked {
+        card: Box<RouteCard>,
+        /// Another check of it goes on.
+        is_checking: bool,
+    },
     /// A version of a browser is in another state, or its download went on.
     EnginesChanged,
     /// A profile is opening, has opened or closed.

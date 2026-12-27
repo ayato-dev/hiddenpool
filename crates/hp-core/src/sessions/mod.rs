@@ -12,10 +12,9 @@ mod ready;
 mod sealed;
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures::FutureExt as _;
@@ -34,7 +33,9 @@ use hp_domain::session::{
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_engines::Hands;
+use hp_platform::files::remove_folder;
 use hp_platform::process::{Process, SpawnError, spawn, spawn_with_channel};
+use hp_platform::sync::lock;
 use hp_store::Store;
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -129,7 +130,6 @@ struct Entry {
     /// Nothing goes out of it now.
     cut: Option<Cut>,
     new_address: Option<NewAddress>,
-    other_way: Option<RouteId>,
     /// It closes only to open again like this.
     next: Option<Wishes>,
 }
@@ -138,7 +138,6 @@ impl Entry {
     fn new(state: SessionState, wishes: Wishes) -> Self {
         Self {
             state,
-            other_way: wishes.way,
             wishes,
             record: None,
             network: None,
@@ -216,7 +215,7 @@ impl SessionsService {
                 network: entry.network.as_ref().map(Watch::state),
                 cut: entry.cut.clone(),
                 new_address: entry.new_address.clone(),
-                other_way: entry.other_way,
+                route_id: entry.record.as_ref().map(|open| open.entrance.route_id),
                 hold: entry.pages.as_deref().map(Pages::hold),
             })
             .collect()
@@ -501,14 +500,12 @@ impl SessionsService {
             let (mut entrance, seen) = (record.entrance, record.seen.clone());
             // Versions up to 0.2.2 have written it down only once.
             entrance.approved = entrance.approved.or(seen.ip);
-            let other_way = record.is_other_way.then_some(entrance.route_id);
             tracing::info!(profile = %id, "a browser has outlived the program");
             let state = SessionState::Running {
                 since: record.since,
             };
             let entry = Entry {
                 record: Some(record),
-                other_way,
                 ..Entry::new(state, wishes.clone())
             };
             self.entries().insert(id, entry);
@@ -641,7 +638,6 @@ impl SessionsService {
                     since: parts.clock.now_ms(),
                     entrance: entrance.record,
                     seen: seen.clone(),
-                    is_other_way: wishes.way.is_some(),
                 });
             }
             self.remember();
@@ -881,10 +877,7 @@ impl SessionsService {
             return;
         }
         let folder = parts.folders.path(id);
-        let erased = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&folder) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        });
+        let erased = tokio::task::spawn_blocking(move || remove_folder(&folder));
         // The next start erases once more before it begins.
         if let Ok(Err(e)) = erased.await {
             tracing::warn!(profile = %id, error = %e, "the data of a profile are not erased yet");
@@ -927,15 +920,11 @@ impl SessionsService {
     }
 
     fn checks(&self) -> MutexGuard<'_, HashMap<ProfileId, Checking>> {
-        let checking = self.inner.checking.lock();
-        checking.unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.checking)
     }
 
     fn entries(&self) -> MutexGuard<'_, Entries> {
-        self.inner
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.entries)
     }
 }
 

@@ -17,7 +17,7 @@ use hp_ui::components::form::FieldButton;
 use hp_ui::metrics;
 
 pub use screen::ProxiesScreen;
-pub use store::ProxiesStore;
+pub use store::{Changed, Checked, ProxiesStore};
 
 /// The proxy of a profile with its flag, as the value of a form row.
 pub fn field(

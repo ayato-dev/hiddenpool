@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::ExtensionAdd;
@@ -17,6 +17,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::TextField;
 use hp_ui::{Icon, metrics};
 
+use crate::ui::files::{self, Wanted};
 use crate::ui::{Ui, card, i18n, window};
 
 /// Everything that was given is in the library.
@@ -122,15 +123,10 @@ impl Add {
         .detach();
     }
 
-    fn choose(folders: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: !folders,
-            directories: folders,
-            multiple: true,
-            prompt: None,
-        });
+    fn choose(wanted: Wanted, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = files::choose_many(wanted, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
+            let Some(paths) = chosen.await else {
                 return;
             };
             let paths = paths.iter().map(|path| path.display().to_string());
@@ -161,10 +157,10 @@ impl Render for Add {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let is_empty = self.source.read(cx).value().trim().is_empty();
-        let choose = |id: &'static str, label: &str, folders: bool| {
+        let choose = |id: &'static str, label: &str, wanted: Wanted| {
             let this = this.clone();
             let press = move |window: &mut Window, cx: &mut App| {
-                this.update(cx, |_, cx| Self::choose(folders, window, cx));
+                this.update(cx, |_, cx| Self::choose(wanted, window, cx));
             };
             Action::new(id, i18n::text(label, cx), ActionLook::Quiet, press)
         };
@@ -178,8 +174,10 @@ impl Render for Add {
             adding.update(cx, |this, cx| this.add(window, cx));
         });
         let title = card::title(i18n::text("extensions.add", cx));
-        let file = choose("choose-package", "extensions.choose_file", false).icon(Icon::Journal);
-        let folder = choose("choose-folder", "extensions.choose_folder", true).icon(Icon::Folder);
+        let file =
+            choose("choose-package", "extensions.choose_file", Wanted::Files).icon(Icon::Journal);
+        let folder =
+            choose("choose-folder", "extensions.choose_folder", Wanted::Folders).icon(Icon::Folder);
         let link = i18n::text("extensions.link", cx);
         div()
             .flex()

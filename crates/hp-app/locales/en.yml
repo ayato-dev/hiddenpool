@@ -108,7 +108,7 @@ setup:
   start: "Launch HiddenPool"
   again: "Try again"
   change_folder: "Change folder"
-  folder_taken: "This folder contains HiddenPool data. Choose another folder."
+  folder_taken: "HiddenPool keeps its data in this folder. Choose another folder."
 
 removal:
   asks:
@@ -316,6 +316,7 @@ errors:
   ENGINE_IN_USE: "The browser is used by profiles. Delete these profiles or move them to another browser."
   INTERNAL: "Internal error. See the log for details."
   ROUTE_NOT_FOUND: "Proxy not found."
+  EXTENSION_NOT_FOUND: "Extension or set not found."
   ROUTE_IN_USE: "The proxy is part of a chain. Delete the chain first."
   VAULT_LOCKED: "Proxy passwords are unavailable: the encryption key is lost."
 
@@ -379,8 +380,8 @@ engines:
   ready: "%{name} is installed."
   checked: "%{name}: files verified, no errors found."
   problem:
-    network: "No connection to GitHub. The downloaded part is kept."
-    refused: "The file is no longer available on GitHub."
+    network: "No connection to the download server. The downloaded part is kept."
+    refused: "The file is no longer available on the server."
     wrong_file: "The file failed verification and was deleted. Retry the download."
     no_space: "Not enough disk space: %{size} required."
     disk: "The files could not be written. Check free disk space and your antivirus."
@@ -488,7 +489,8 @@ broken:
   trying: "Checking the proxy. The browser will reopen with the same tabs."
   restarting: "The browser will reopen with the same tabs."
   now_title: "Change the proxy now?"
-  now_text: "The profile is still using the old proxy. The browser has to restart to apply the new one. Tabs are kept."
+  now_bare: "Sites see the real IP address now."
+  now_text: "The change takes effect after the browser restarts. Tabs are kept."
   now: "Change now"
   next_time: "Next time it opens"
 
@@ -544,7 +546,8 @@ profiles:
     no_window: "The browser window did not appear. Try again."
     silent: "The browser started but is not responding. Try again."
     foreign_extensions: "Extension can change the proxy: %{names}"
-    no_program: "Xray, which this VPN needs, could not be downloaded. %{problem}"
+    no_program: "The program for this connection could not be downloaded. %{problem}"
+    program_damaged: "The program for this connection is damaged. Check your antivirus."
     disk: "Profile files could not be written. Check free disk space."
     crashed: "The browser closed unexpectedly (code %{code})."
     internal: "Internal error. See the log for details."
@@ -734,7 +737,7 @@ profiles:
     title: "Profile type"
     persistent: "Regular"
     disposable: "Disposable"
-    about_disposable: "A new fingerprint is created on every launch. Cookies and history are deleted when the profile is closed."
+    about_disposable: "New fingerprint on every launch, cookies and history are deleted after closing."
 
 proxies:
   change: "Proxy: %{name}. Change"
@@ -927,9 +930,9 @@ proxies:
     nonsense: "The proxy returned an invalid response. Check the type."
     unknown_kind: "The server is neither SOCKS5 nor HTTP. Choose the type manually."
     hung_up: "The connection breaks off."
-    program_missing: "Xray is not installed. Click Check to download it."
-    program_blocked: "Windows blocked Xray. Check your antivirus."
-    program_failed: "Xray could not be started. There may be an error in the link."
+    program_missing: "The program for this connection is not installed. Click Check to download it."
+    program_blocked: "Windows blocked the program for this connection. Check your antivirus."
+    program_failed: "The program for this connection did not start. Check its settings."
     tor_silent: "Could not connect to Tor. If Tor is blocked in your network, use bridges."
     moved: "The computer’s IP address has changed, so sites do not open. Turn the VPN back on or reopen the profile."
     exit_unknown: "Sites do not open through the proxy."
@@ -1996,7 +1999,7 @@ on_mac:
   proxies:
     passwords_lost: "Proxy passwords cannot be decrypted: the key is stored on another computer."
     problem:
-      program_blocked: "macOS blocked Xray. Check your antivirus."
+      program_blocked: "macOS blocked the program for this connection. Check your antivirus."
   start:
     hung: "HiddenPool is already running but not responding. Quit it in Activity Monitor and start it again."
     window: "The HiddenPool window could not be opened. Restart the Mac and try again.\nSee the log for details: %{logs}"

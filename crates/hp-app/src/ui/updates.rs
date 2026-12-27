@@ -12,7 +12,7 @@ use hp_ui::components::setting_row::{Note, SettingRow};
 use hp_ui::{Icon, Tone};
 
 use super::core_link::{CoreLink, send};
-use super::exchange::{Reading, Reads};
+use super::exchange::{self, Reading, Reads};
 use super::settings_controls::button;
 use super::{Ui, i18n, window};
 
@@ -27,30 +27,26 @@ impl UpdatesStore {
         let mut store = Self {
             core,
             state: UpdateState::Off,
-            reads: Reads::default(),
+            reads: Reads::of("updates"),
         };
         store.refresh(cx);
         store
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.reads.begin() {
-            return;
-        }
-        let answer = self.core.call(UpdateStatus {});
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(state) = this.reads.take(answer, "updates") {
+        exchange::read(
+            self,
+            |this| &mut this.reads,
+            |this, _| this.core.call(UpdateStatus {}),
+            |this, state, cx| {
+                if let Some(state) = state {
                     this.state = state;
                 }
                 cx.notify();
-                if this.reads.end() {
-                    this.refresh(cx);
-                }
-            });
-        })
-        .detach();
+            },
+            Self::refresh,
+            cx,
+        );
     }
 
     #[cfg(feature = "test-support")]

@@ -6,10 +6,11 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as StdUdpSocket};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use hp_platform::sync::lock;
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
 use hp_platform::net::own_address;
@@ -116,7 +117,7 @@ impl Dialer for Here {
     }
 
     fn is_gone(&self) -> bool {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = lock(&self.seen);
         match *seen {
             Seen::Gone => return true,
             Seen::At(moment) if moment.elapsed() < FRESH => return false,

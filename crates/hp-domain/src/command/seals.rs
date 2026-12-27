@@ -5,6 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::profiles::{ProfileCreate, ProfilesOutput};
 use super::{Ack, CommandMeta, Request};
 use crate::id::ProfileId;
 use crate::profile::ProfileCard;
@@ -25,6 +26,21 @@ pub struct ProfileSeal {
 }
 
 request!(ProfileSeal, "profile_seal", WITH_PASSWORD, Ack);
+
+/// Creates profiles that have a password from the beginning. When the password is not good enough
+/// for them, none is created.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProfileCreateSealed {
+    pub create: ProfileCreate,
+    pub password: Password,
+}
+
+request!(
+    ProfileCreateSealed,
+    "profile_create_sealed",
+    WITH_PASSWORD,
+    ProfilesOutput
+);
 
 /// Opens what the password opens until the end of the program or the next `profile_lock`.
 /// Profiles that have got this password together open together.

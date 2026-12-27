@@ -716,6 +716,12 @@ async fn an_odd_version_of_the_past_does_not_hide_the_profiles() {
         versions.collect::<Vec<_>>()
     };
     assert_eq!(versions().await, [None, Some(version("159.0"))]);
+    // Those in the bin may come back.
+    profiles.trash(vec![cards[1].id]).await.unwrap();
+    let pin = |version| (EngineId::ALIASMODE, version);
+    let pins = [(pin(None), 1), (pin(Some(version("159.0"))), 1)];
+    assert_eq!(profiles.pins().await.unwrap(), pins.into());
+    profiles.restore(vec![cards[1].id]).await.unwrap();
     let change = |old, new| profiles.change_version(EngineId::ALIASMODE, old, version(new));
     change(None, "160.0").await.unwrap();
     let (new, old) = (Some(version("160.0")), Some(version("159.0")));

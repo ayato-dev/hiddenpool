@@ -25,7 +25,7 @@ use hp_ui::{Icon, LogoPicture, Tone, metrics};
 use super::card::words;
 use super::confirm::{self, Question};
 use super::core_link::{self, CoreLink};
-use super::exchange::Reads;
+use super::exchange::{self, Reads};
 use super::format::share;
 use super::list_page::low_island;
 use super::page_head::page_head;
@@ -53,7 +53,7 @@ impl EnginesStore {
         let mut store = Self {
             core,
             versions: Vec::new(),
-            reads: Reads::default(),
+            reads: Reads::of("browsers"),
         };
         store.refresh(cx);
         store
@@ -61,24 +61,19 @@ impl EnginesStore {
 
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.reads.begin() {
-            return;
-        }
-        let answer = self.core.call(EngineList {});
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            // The store lives as long as the program; there is nobody to tell after its end.
-            let _ = this.update(cx, |this, cx| {
-                if let Some(versions) = this.reads.take(answer, "browsers") {
+        exchange::read(
+            self,
+            |this| &mut this.reads,
+            |this, _| this.core.call(EngineList {}),
+            |this, versions, cx| {
+                if let Some(versions) = versions {
                     this.take(versions, cx);
                 }
                 cx.notify();
-                if this.reads.end() {
-                    this.refresh(cx);
-                }
-            });
-        })
-        .detach();
+            },
+            Self::refresh,
+            cx,
+        );
     }
 
     fn take(&mut self, versions: Vec<EngineVersion>, cx: &mut Context<Self>) {

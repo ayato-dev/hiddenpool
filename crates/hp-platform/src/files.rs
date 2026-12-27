@@ -48,6 +48,14 @@ pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     fs::rename(&new, path)
 }
 
+/// Deletes the folder with all that is in it. One that is not there is as good.
+pub fn remove_folder(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Waits until the files are on the disk. What the system has only in its memory goes with the power.
 pub fn flush(files: &[PathBuf]) -> io::Result<()> {
     /// The disk does the work of several at once.

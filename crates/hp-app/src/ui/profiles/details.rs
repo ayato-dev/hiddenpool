@@ -5,10 +5,11 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    Styled as _, Subscription, Task, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::ProfilePatch;
+use hp_domain::error::CommandError;
 use hp_domain::profile::{LaunchMode, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag};
 use hp_domain::session::{Hold, SessionState};
 use hp_domain::text::TextProblem;
@@ -26,17 +27,17 @@ use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, t
 
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
-use super::store::{Changed, ProfilesStore};
+use super::store::{Changed, Flowed, ProfilesStore, Traffic};
 use super::{browser, device, entries, explain_text, gate, password, picture};
 use crate::ui::agents::asks;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::section::Section;
-use crate::ui::written::{self, Written};
-use crate::ui::{Ui, card, exchange, format, i18n, window};
+use crate::ui::written::{SavesFields, Written};
+use crate::ui::{Ui, card, exchange, format, i18n};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Field {
+pub enum Field {
     Name,
     Tags,
     Note,
@@ -57,12 +58,49 @@ pub struct Details {
     tags: Entity<InputState>,
     note: Entity<TextareaState>,
     written: Written<Field>,
+    traffic: Option<Traffic>,
     fingerprint: Entity<Fingerprint>,
     /// What is seldom looked at is in sight too.
     more: bool,
     menu: Entries,
     close: Callback,
     _subscriptions: Vec<Subscription>,
+}
+
+impl SavesFields for Details {
+    type Field = Field;
+    type Change = ProfilePatch;
+
+    fn written(&mut self) -> &mut Written<Field> {
+        &mut self.written
+    }
+
+    fn is_there(&self, cx: &App) -> bool {
+        self.card(cx).is_some()
+    }
+
+    fn change_of(&self, field: Field, cx: &App) -> Result<ProfilePatch, SharedString> {
+        let text = self.written.value(field, cx);
+        let mut patch = ProfilePatch::default();
+        match field {
+            Field::Name => {
+                let name = ProfileName::new(&text);
+                let refused = |problem| explain_text(problem, "profiles.name_empty", cx);
+                patch.name = Some(name.map_err(refused)?);
+            }
+            Field::Tags => patch.tags = Some(parse_tags(&text, cx)?),
+            Field::Note => {
+                let note = Note::new(&text).map_err(|problem| explain_text(problem, "", cx))?;
+                patch.note = Some(note);
+            }
+        }
+        Ok(patch)
+    }
+
+    fn change(&self, patch: ProfilePatch, cx: &mut App) -> Task<Result<(), CommandError>> {
+        let (id, store) = (self.id, self.store.clone());
+        store.update(cx, |store, cx| store.change(id, patch, cx))
+    }
 }
 
 impl Details {
@@ -83,8 +121,14 @@ impl Details {
             cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.fill(window, cx);
             }),
-            // Its traffic, and who works with it.
+            // What it is doing, and who works with it.
             cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.subscribe(&store, |this, store, _: &Flowed, cx| {
+                let traffic = store.read(cx).lists().traffic(this.id);
+                if std::mem::replace(&mut this.traffic, traffic) != traffic {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
                 this.on_input(Field::Name, event, window, cx);
             }),
@@ -98,7 +142,7 @@ impl Details {
                 }
             }),
         ];
-        subscriptions.extend(written::save_at_the_end(Self::save_the_rest, cx));
+        subscriptions.extend(Self::save_at_the_end(cx));
         let written = Written::new([
             (Field::Name, name.clone().into()),
             (Field::Tags, tags.clone().into()),
@@ -107,6 +151,7 @@ impl Details {
         let mut details = Self {
             id,
             page: Page::Main,
+            traffic: store.read(cx).lists().traffic(id),
             store,
             written,
             name,
@@ -164,95 +209,8 @@ impl Details {
         cx.notify();
     }
 
-    fn on_input(
-        &mut self,
-        field: Field,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            InputEvent::Blur | InputEvent::PressEnter { .. } => self.save(field, window, cx),
-            InputEvent::Change => {
-                if self.written.forgive(field) {
-                    cx.notify();
-                }
-            }
-            InputEvent::Focus => {}
-        }
-    }
-
-    /// What saving the field changes.
-    fn patch(&self, field: Field, cx: &App) -> Result<ProfilePatch, SharedString> {
-        let text = self.written.value(field, cx);
-        let mut patch = ProfilePatch::default();
-        match field {
-            Field::Name => {
-                let name = ProfileName::new(&text);
-                let refused = |problem| explain_text(problem, "profiles.name_empty", cx);
-                patch.name = Some(name.map_err(refused)?);
-            }
-            Field::Tags => patch.tags = Some(parse_tags(&text, cx)?),
-            Field::Note => {
-                let note = Note::new(&text).map_err(|problem| explain_text(problem, "", cx))?;
-                patch.note = Some(note);
-            }
-        }
-        Ok(patch)
-    }
-
-    fn save(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.written.is_new(field, cx) {
-            return;
-        }
-        match self.patch(field, cx) {
-            Ok(patch) => self.send(field, patch, window, cx),
-            Err(problem) => {
-                self.written.refuse(field, problem);
-                cx.notify();
-            }
-        }
-    }
-
-    /// See [`written::save_at_the_end`]. What is not valid has nobody to correct it any more.
-    fn save_the_rest(&mut self, cx: &mut App) {
-        if self.card(cx).is_none() {
-            return;
-        }
-        let new = self.written.new_ones(cx).into_iter();
-        let new = new.filter(|field| self.written.problem(*field).is_none());
-        let patches: Vec<_> = new.filter_map(|field| self.patch(field, cx).ok()).collect();
-        for patch in patches {
-            self.change(patch, cx);
-        }
-    }
-
-    fn send(&self, field: Field, patch: ProfilePatch, window: &mut Window, cx: &mut Context<Self>) {
-        let (id, text) = (self.id, self.written.value(field, cx));
-        let store = self.store.clone();
-        let answer = store.update(cx, |store, cx| store.change(id, patch, cx));
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            // The window may be closed by now; what was refused is then simply not saved.
-            let _ = this.update_in(cx, |this, window, cx| {
-                match answer {
-                    Ok(()) => this.written.settle(field, &text, window, cx),
-                    Err(error) => {
-                        let problem = window::explain(&error, cx);
-                        this.written.refuse(field, problem);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn change(&self, patch: ProfilePatch, cx: &mut App) {
-        let (id, store) = (self.id, self.store.clone());
-        store.update(cx, |store, cx| {
-            exchange::tell(store.change(id, patch, cx), cx);
-        });
+    fn tell_change(&self, patch: ProfilePatch, cx: &mut App) {
+        exchange::tell(self.change(patch, cx), cx);
     }
 
     /// What is seldom done with the profile, and the one big thing.
@@ -304,7 +262,7 @@ impl Details {
                         picture: Some(chosen),
                         ..ProfilePatch::default()
                     };
-                    this.update(cx, |this, cx| this.change(patch, cx));
+                    this.update(cx, |this, cx| this.tell_change(patch, cx));
                 };
                 picture::open(seed.clone(), present, choose, window, cx);
             })
@@ -321,7 +279,7 @@ impl Details {
                 group_id: Some(id),
                 ..ProfilePatch::default()
             };
-            this.update(cx, |this, cx| this.change(patch, cx));
+            this.update(cx, |this, cx| this.tell_change(patch, cx));
         })
     }
 
@@ -332,7 +290,7 @@ impl Details {
                 stage_id: Some(id),
                 ..ProfilePatch::default()
             };
-            this.update(cx, |this, cx| this.change(patch, cx));
+            this.update(cx, |this, cx| this.tell_change(patch, cx));
         })
     }
 
@@ -479,7 +437,7 @@ impl Details {
                     launch_mode: Some(mode),
                     ..ProfilePatch::default()
                 };
-                this.update(cx, |this, cx| this.change(patch, cx));
+                this.update(cx, |this, cx| this.tell_change(patch, cx));
             })
         });
         let name = i18n::text("section.agents", cx);
@@ -489,11 +447,8 @@ impl Details {
 
     /// What has gone through the proxy since the profile was opened.
     fn traffic(&self, cx: &App) -> Option<FormRow> {
-        let network = self.store.read(cx).lists().network(self.id)?;
-        let (down, up) = (
-            i18n::file_size(network.down, cx),
-            i18n::file_size(network.up, cx),
-        );
+        let Traffic { up, down } = self.traffic?;
+        let (down, up) = (i18n::file_size(down, cx), i18n::file_size(up, cx));
         let text = i18n::locale(cx).fill("proxies.traffic_of", &[("down", &*down), ("up", &*up)]);
         Some(FormRow::told(i18n::text("proxies.traffic", cx), text))
     }

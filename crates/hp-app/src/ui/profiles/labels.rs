@@ -23,7 +23,7 @@ use hp_ui::components::menu::MenuButton;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::store::{Changed, Label, Lists, ProfilesStore};
-use super::{entries, explain_text, label_color, send};
+use super::{entries, explain_text, label_color, send, undo};
 use crate::ui::confirm::{self, Question};
 use crate::ui::written::{SavesFields, Written};
 use crate::ui::{Ui, exchange, i18n, window};
@@ -302,6 +302,9 @@ impl Labels {
             let answer = sent.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_adding = false;
+                if answer.is_ok() {
+                    undo::forget(cx);
+                }
                 match answer {
                     // The next name may have been begun meanwhile.
                     Ok(()) if this.new.read(cx).value() == name => {
@@ -388,14 +391,14 @@ impl Labels {
 /// Asks only when profiles would lose the label.
 fn delete(id: Id, name: &str, used: usize, window: &mut Window, cx: &mut App) {
     let run = move |_: &mut Window, cx: &mut App| match id {
-        Id::Group(group_id) => send(GroupDelete { group_id }, cx, |_, _, _| {}),
+        Id::Group(group_id) => send(GroupDelete { group_id }, cx, |_, _, cx| undo::forget(cx)),
         Id::Stage(stage_id) => send(
             StageDelete {
                 stage_id,
                 move_to_stage_id: None,
             },
             cx,
-            |_, _, _| {},
+            |_, _, cx| undo::forget(cx),
         ),
     };
     if used == 0 {

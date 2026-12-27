@@ -358,8 +358,10 @@ impl Create {
                     Ok(created) => {
                         this.forget(window, cx);
                         let cards = created.profiles.clone();
-                        this.store
-                            .update(cx, |store, cx| store.learn(cards.clone(), cx));
+                        this.store.update(cx, |store, cx| {
+                            store.keep_nothing();
+                            store.learn(cards.clone(), cx);
+                        });
                         cx.emit(Ended::Created(cards));
                     }
                     Err(error) => cx.emit(Ended::Refused(error.clone())),

@@ -10,6 +10,7 @@ use hp_domain::command::profiles::{ProfileDataSize, ProfilePurge, Purged};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::Contents;
 
+use super::undo;
 use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::card::{trouble, words};
 use crate::ui::{Ui, i18n, window};
@@ -71,7 +72,10 @@ impl Purge {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| this.awaited.close(window, cx));
-            AsyncApp::update(cx, |cx| tell_about_kept(purged, cx));
+            AsyncApp::update(cx, |cx| {
+                undo::forget(cx);
+                tell_about_kept(purged, cx);
+            });
         })
         .detach();
     }

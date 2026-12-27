@@ -29,7 +29,7 @@ use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 use super::{Kind, is_busy, parts, run};
 use crate::ui::files::Wanted;
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
-use crate::ui::profiles::{chosen, engine_name, entries};
+use crate::ui::profiles::{chosen, engine_name, entries, undo};
 use crate::ui::proxies::pick::{Offer, ProxyList};
 use crate::ui::proxies::words;
 use crate::ui::{Ui, card, files, i18n, window};
@@ -246,6 +246,7 @@ impl Import {
         window.close_dialog(cx);
         let count = self.chosen.len();
         let tell = |done: ProfileImportOutput, window: &mut Window, cx: &mut App| {
+            undo::forget(cx);
             let text = i18n::text_counted("transfer.imported", done.profile_ids.len(), cx);
             toast::show(ToastKind::Info, text, None, window, cx);
         };

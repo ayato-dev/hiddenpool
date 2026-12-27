@@ -19,7 +19,7 @@ use super::words;
 use crate::ui::choose::{self, Offer, Sign};
 use crate::ui::core_link::send;
 use crate::ui::engines;
-use crate::ui::profiles::Undo;
+use crate::ui::profiles::undo::Undo;
 use crate::ui::tick::{self, Line, Part};
 use crate::ui::{Ui, i18n, profiles};
 

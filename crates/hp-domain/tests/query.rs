@@ -47,7 +47,7 @@ fn card() -> ProfileCard {
 }
 
 /// Whether a query finds this closed profile.
-fn finds_closed(card: &ProfileCard, names: &Names, now: Now) -> impl Fn(&str) -> bool {
+fn finds_closed<'a>(card: &'a ProfileCard, names: &'a Names, now: Now) -> impl Fn(&str) -> bool {
     let subject = Subject {
         card,
         state: RunState::Stopped,

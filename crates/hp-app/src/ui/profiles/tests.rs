@@ -28,7 +28,7 @@ use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
 
 use super::screen::{ProfilesScreen, Work};
-use super::{Changed, ProfilesStore, gate, labels, opening};
+use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
 use crate::ui::engines;
@@ -353,6 +353,45 @@ fn the_keys_take_back_the_last_change_alone(cx: &mut TestAppContext) {
         (true, Some(group.id)),
         "there is one way back"
     );
+}
+
+/// The person wants the last change back, and not the one before it.
+#[gpui_kit::test]
+fn the_keys_do_nothing_after_what_cannot_be_taken_back(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 2);
+    let pinned = |page: &mut Page| {
+        let cards = page.lists().profiles;
+        let pinned = cards.iter().filter(|card| card.pinned);
+        pinned.map(|card| card.id).collect::<Vec<_>>()
+    };
+    let acts: [fn(&mut Page); 3] = [
+        |page| {
+            page.press("secondary-n");
+            page.press("enter");
+            // Its browser is not here yet.
+            page.press("escape");
+        },
+        |page| {
+            page.press("secondary-d");
+            page.press("escape");
+            page.press("escape");
+        },
+        |page| {
+            let id = page.lists().profiles[0].id;
+            page.window
+                .update(|window, cx| fingerprint::renew(&[id], window, cx));
+            page.settle();
+        },
+    ];
+    for act in acts {
+        page.press("home");
+        page.press("secondary-p");
+        let before = pinned(&mut page);
+        act(&mut page);
+        page.press("secondary-z");
+        assert_eq!(pinned(&mut page), before);
+    }
 }
 
 #[gpui_kit::test]

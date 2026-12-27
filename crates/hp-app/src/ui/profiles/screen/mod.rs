@@ -533,6 +533,7 @@ impl ProfilesScreen {
             Work::Restore => {
                 let this = cx.weak_entity();
                 send(ProfileRestore { profile_ids: ids }, cx, move |_, _, cx| {
+                    undo::forget(cx);
                     let _ = this.update(cx, Self::choose_none);
                 });
             }
@@ -567,8 +568,10 @@ impl ProfilesScreen {
         send(request, cx, move |copy, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 let id = copy.id;
-                this.store
-                    .update(cx, |store, cx| store.learn(vec![copy], cx));
+                this.store.update(cx, |store, cx| {
+                    store.keep_nothing();
+                    store.learn(vec![copy], cx);
+                });
                 this.awaited = Some(id);
                 this.show_details(id, Door::Name, window, cx);
             });

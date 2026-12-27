@@ -294,6 +294,11 @@ impl ProfilesStore {
         self.last_change = Some((undo, cx.background_executor().now()));
     }
 
+    /// What has just been changed cannot be taken back, and the keys are for nothing before it.
+    pub fn keep_nothing(&mut self) {
+        self.last_change = None;
+    }
+
     /// Takes the last change back if the person still has it in mind.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
@@ -324,7 +329,7 @@ impl ProfilesStore {
         })
     }
 
-    /// The same with a group. Nothing is kept to take it back.
+    /// The same with a group. It cannot be taken back.
     pub fn change_group(
         &self,
         request: GroupUpdate,
@@ -362,6 +367,7 @@ impl ProfilesStore {
                 if let Some(known) = labels.iter_mut().find(|known| is_same(known, &label)) {
                     *known = label;
                 }
+                this.keep_nothing();
                 this.reads.learn();
                 cx.emit(Changed);
                 cx.notify();

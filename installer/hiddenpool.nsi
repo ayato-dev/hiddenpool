@@ -108,7 +108,8 @@ Var Left
 ; Asks the program the `$Question` until nobody uses it, and leaves its answer in $0. It knows
 ; better than a list of processes: the network of an open browser is a process with the same name.
 Function ${un}WaitUntilFree
-  StrCpy $0 0
+  ; Without the program nobody answers, and nothing of what was asked is done.
+  StrCpy $0 1
   StrCpy $1 0
   ${Do}
     ${IfNot} ${FileExists} "$Present\${EXE}"
@@ -394,6 +395,8 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   DeleteRegKey HKCU "${KEY}"
+  ; The program does it itself, if it is still there.
+  DeleteRegValue HKCU "${AUTOSTART}" "HiddenPool"
   ; The name under which Windows shows our notifications.
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\HiddenPool"
 SectionEnd

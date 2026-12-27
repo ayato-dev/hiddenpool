@@ -12,12 +12,13 @@ use hp_ipc::worker::{
     Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, RouteCheck, STATS_TICK,
 };
 use hp_ipc::{IpcError, RpcRequest};
+use hp_platform::sync::lock;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 use uuid::Uuid;
 
 use super::link::{CHECKS_IN, Link, NotBegun, Told};
-use super::{Door, Entrance, Shared, lock};
+use super::{Door, Entrance, Shared};
 use crate::run_state::EntranceRecord;
 
 const BEAT: Duration = Duration::from_secs(5);

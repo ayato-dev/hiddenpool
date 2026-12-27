@@ -156,14 +156,19 @@ pub fn row(title: SharedString, cx: &App) -> AnyElement {
             send(UpdateCheck {}, cx, |_, _, _| {});
         })
     };
-    if let Reading::Failed(error) = Ui::global(cx).updates.read(cx).reads.reading() {
+    let reading = Ui::global(cx).updates.read(cx).reads.reading();
+    if let Reading::Failed {
+        why,
+        is_tried_again,
+    } = reading
+    {
         let again = |_: &mut Window, cx: &mut App| {
             let updates = Ui::global(cx).updates.clone();
             updates.update(cx, UpdatesStore::refresh);
         };
         return row
-            .note(Some(Note::Problem(window::explain(error, cx))))
-            .child(button("updates-again", "profiles.try_again", cx, again))
+            .note(Some(Note::Problem(window::explain(why, cx))))
+            .child(button("updates-again", "profiles.try_again", cx, again).busy(*is_tried_again))
             .into_any_element();
     }
     match state(cx) {

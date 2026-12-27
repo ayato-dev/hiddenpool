@@ -193,7 +193,7 @@ pub fn button(
     label_key: &str,
     cx: &App,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> Action {
     let label = i18n::text(label_key, cx);
     Action::new(id, label, ActionLook::Quiet, on_press).small()
 }

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hp_domain::Secret;
@@ -21,6 +21,7 @@ use hp_ipc::{RpcError, RpcRequest};
 use hp_platform::net::listen_on_loopback;
 use hp_platform::pipe::PipeServer;
 use hp_platform::process::Process;
+use hp_platform::sync::lock;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, interval, sleep};
@@ -445,8 +446,4 @@ async fn bind(port: u16, avoid: &[u16]) -> io::Result<std::net::TcpListener> {
         }
     }
     listen_beside(avoid)
-}
-
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(PoisonError::into_inner)
 }

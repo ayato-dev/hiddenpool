@@ -12,11 +12,11 @@ use std::time::Duration;
 use common::{TestCore, core_in, env_for, test_core, ui_env};
 use hp_core::TestHooks;
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
-use hp_domain::{AgentId, RouteId};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
 use hp_domain::route::xray::{Browser, Carrier, Cover, Server, Speech};
 use hp_domain::route::{Way, parse_conf};
+use hp_domain::{AgentId, RouteId};
 use serde_json::{Value, json};
 
 async fn ask(core: &TestCore, name: &str, params: Value) -> Result<Value, CommandError> {

@@ -190,7 +190,7 @@ fn edit_outside(
     parts: &DeviceParts,
     computer: &Computer,
 ) -> Result<(), EditProblem> {
-    let engine = engine_of(new);
+    let engine = new.engine();
     let Some(device) = &mut new.device else {
         // This computer shows its own.
         let has_inputs = [parts.battery, parts.cameras, parts.microphones];

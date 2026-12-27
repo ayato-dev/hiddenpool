@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::DirEntry;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hp_domain::RouteId;
@@ -21,6 +21,7 @@ use hp_domain::route::{CheckReport, NetProblem, Proxy};
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{Holder, RouteCheck};
 use hp_platform::process::Identity;
+use hp_platform::sync::lock;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -389,8 +390,4 @@ fn holder_of(process: &Identity) -> Holder {
         pid: process.pid,
         created: process.created,
     }
-}
-
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(PoisonError::into_inner)
 }

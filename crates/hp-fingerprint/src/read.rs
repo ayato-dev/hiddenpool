@@ -10,7 +10,7 @@ use hp_domain::profile::EngineId;
 use hp_domain::route::Point;
 use serde_json::Value;
 
-use crate::edit::{edited, engine_of};
+use crate::edit::edited;
 use crate::offer::limits;
 use crate::{Draw, devices};
 

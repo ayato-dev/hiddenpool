@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
@@ -12,6 +12,7 @@ use hp_domain::{Clock, RouteId};
 use hp_fingerprint::agreed;
 use hp_ipc::worker::{CheckDepth, RouteCheck};
 use hp_platform::net::{is_virtual, way_out};
+use hp_platform::sync::lock;
 use hp_store::Store;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore, broadcast};
 use tokio::time::timeout;
@@ -421,10 +422,6 @@ fn broken_at(
         }),
         checked => checked,
     }
-}
-
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

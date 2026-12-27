@@ -8,10 +8,11 @@ mod wire;
 
 use std::io;
 use std::net::{IpAddr, TcpListener as StdListener};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use hp_domain::route::{HopProblem, NetProblem};
+use hp_platform::sync::lock;
 use tokio::io::{AsyncWriteExt, copy_bidirectional_with_sizes};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
@@ -378,8 +379,4 @@ impl Gate {
             self.trouble.send_replace(Some(problem));
         }
     }
-}
-
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(PoisonError::into_inner)
 }

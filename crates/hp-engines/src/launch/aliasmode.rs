@@ -5,7 +5,7 @@ mod machine;
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -13,6 +13,7 @@ use hp_domain::host::NAMELESS;
 use hp_domain::identity::{DeviceKind, OsFamily};
 use hp_domain::profile::Startup;
 use hp_platform::process::{SpawnSpec, environment_without};
+use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
 use super::{Launch, files, is_unwanted};
@@ -39,12 +40,17 @@ const WITHOUT_FINGERS: [&str; 2] = [
 ];
 /// What a phone has and a computer has not, and the other way round. Flags of Blink would do it
 /// too, but Chromium complains about them in a bar above the page.
-const PHONE: [&str; 4] = [
+const PHONE: [&str; 3] = [
     "--touch-events=enabled",
     "--blink-settings=maxTouchPoints=5",
     "--enable-features=OrientationEvent,ContactsManager",
-    "--disable-features=EyeDropperAPI,WebHID",
 ];
+const NOT_OF_PHONE: [&str; 2] = ["EyeDropperAPI", "WebHID"];
+/// Sites bind sign-ins with these to a key that never leaves the computer, and in another one the
+/// profile would be signed out. Without them it gets ordinary cookies. The first is the older way of
+/// Google: sign-ins that are bound already go on without it.
+const BINDS_NEW: &str = "EnableBoundSessionCredentials";
+const BINDS: &str = "DeviceBoundSessions";
 
 /// For a browser nobody may see. On Windows its window is beside every screen from the
 /// beginning; the last position wins.
@@ -182,6 +188,15 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     for arg in fingers {
         add((*arg).to_owned());
     }
+    let mut without = vec![BINDS_NEW];
+    if !has_bound_sessions(&launch.data()) {
+        without.push(BINDS);
+    }
+    if identity.kind().is_phone() {
+        without.extend(NOT_OF_PHONE);
+    }
+    // The browser reads only the last of such arguments.
+    add(format!("--disable-features={}", without.join(",")));
     // Even when every site is refused: the person can still allow one in the browser.
     let exit = launch.network.point;
     let exit = exit.filter(|_| identity.can_name_places(OsFamily::HERE));
@@ -257,6 +272,19 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
         args.extend(launch.pages().map(OsString::from));
     }
     args
+}
+
+/// Whether a site has bound a sign-in to this computer, as it could in versions up to 0.2.2: it lasts
+/// only for as long as the browser renews it.
+fn has_bound_sessions(data: &Path) -> bool {
+    let is_any = |file: &str| {
+        let file = data.join("Default").join(file);
+        let file = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let any = "SELECT EXISTS (SELECT 1 FROM dbsc_session_tbl)";
+        file.query_row(any, [], |row| row.get::<_, bool>(0))
+    };
+    let files = ["Network/Device Bound Sessions", "Device Bound Sessions"];
+    files.iter().any(|file| is_any(file).unwrap_or(false))
 }
 
 /// Chromium parts the folders at every comma, whatever stands around it.
@@ -476,6 +504,7 @@ mod tests {
                 "--fingerprint-screen-height=1080",
                 "--fingerprint-locale=de-DE,de",
                 "--fingerprint-timezone=Europe/Berlin",
+                "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions",
                 "--proxy-server=socks5://127.0.0.1:40123",
                 "--proxy-bypass-list=<-loopback>",
                 "--host-resolver-rules=MAP * 192.0.2.1 , EXCLUDE 127.0.0.1",
@@ -489,6 +518,40 @@ mod tests {
                 "--fingerprint-webrtc-udp=block",
                 "--aliasmode-window-label=Shop 1 \u{2014} ",
             ]
+        );
+    }
+
+    /// Without the browser that renews it a bound sign-in ends within minutes.
+    #[test]
+    fn a_sign_in_that_is_bound_already_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut identity, options) = (identity(Machine::ALIASMODE), LaunchOptions::default());
+        let without = |identity: &Identity| {
+            let launch = Launch {
+                folder: dir.path(),
+                ..launch(identity, &options)
+            };
+            let args = arguments(&launch, None, None);
+            let args = args.iter().filter_map(|arg| arg.to_str());
+            let mut told = args.filter_map(|arg| arg.strip_prefix("--disable-features="));
+            let first = told.next().unwrap().to_owned();
+            assert_eq!(told.next(), None, "the browser reads only one of them");
+            first
+        };
+        let network = dir.path().join("browser/Default/Network");
+        std::fs::create_dir_all(&network).unwrap();
+        let sessions = Connection::open(network.join("Device Bound Sessions")).unwrap();
+        let table = "CREATE TABLE dbsc_session_tbl (key TEXT PRIMARY KEY, proto BLOB)";
+        sessions.execute(table, []).unwrap();
+        let unbound = "EnableBoundSessionCredentials,DeviceBoundSessions";
+        assert_eq!(without(&identity), unbound);
+        let one = "INSERT INTO dbsc_session_tbl VALUES ('https://a.example', x'01')";
+        sessions.execute(one, []).unwrap();
+        assert_eq!(without(&identity), "EnableBoundSessionCredentials");
+        identity.device = Some(device(DeviceKind::Android));
+        assert_eq!(
+            without(&identity),
+            "EnableBoundSessionCredentials,EyeDropperAPI,WebHID"
         );
     }
 

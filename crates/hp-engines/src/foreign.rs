@@ -323,6 +323,8 @@ mod tests {
             "browser/Default/Web Applications/a",
             "browser/Default/Sync Data/LevelDB/CURRENT",
             "browser/Default/Sessions/Session_1",
+            // Their keys are in another computer.
+            "browser/Default/Network/Device Bound Sessions",
             "browser/Default/Service Worker/ScriptCache/a",
             "browser/Default/Cookies.exe",
         ];

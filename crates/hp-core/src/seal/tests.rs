@@ -2,12 +2,15 @@
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
 use hp_domain::SystemClock;
+use hp_domain::backup::CopyKind;
 use hp_domain::identity::{Computer, DeviceKind, IdentitySeed, Os, OsFamily};
 use hp_platform::test_support::MemoryKeychain;
 use serde_json::json;
 use tempfile::TempDir;
 
 use super::*;
+
+const PASSWORD: &str = "seven quiet lamps under water";
 
 /// The files of the program on one computer.
 struct Desk {
@@ -79,7 +82,7 @@ async fn profile(seals: &SealService) -> ProfileId {
 }
 
 async fn lockable(seals: &SealService) -> Lockable {
-    let password = Zeroizing::new("seven quiet lamps under water".to_owned());
+    let password = Zeroizing::new(PASSWORD.to_owned());
     seals.prepare(password).await.unwrap()
 }
 
@@ -119,4 +122,36 @@ async fn one_bad_row_does_not_keep_the_others_open() {
     assert!(seals.close(other, nobody()).await.unwrap());
     let folders = &seals.inner.folders;
     assert!(folders.path(one).exists() && !folders.path(other).exists());
+}
+
+/// The copy does not know that the browser was open when the database broke.
+#[tokio::test]
+async fn a_copy_of_the_database_does_not_cost_what_lies_open() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let store = seals.inner.store.clone();
+    store
+        .back_up(desk.dir.path(), CopyKind::Daily)
+        .await
+        .unwrap();
+    seals.open(id, nobody()).await.unwrap();
+    seals.touched(id);
+    let cookies = seals.inner.folders.path(id).join("cookies");
+    std::fs::write(&cookies, "new cookies").unwrap();
+    store.close().await.unwrap();
+
+    let copies = hp_store::copies(desk.dir.path());
+    hp_store::want_back(desk.dir.path(), &copies[0].name).unwrap();
+    let seals = desk.start().await;
+    // Nobody knows its key here.
+    assert_eq!(seals.left_open().await, [] as [ProfileId; 0]);
+    assert_eq!(std::fs::read(&cookies).unwrap(), b"new cookies");
+    let password = Zeroizing::new(PASSWORD.to_owned());
+    assert_eq!(seals.unlock(&[id], password).await.unwrap(), [id]);
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert!(!cookies.exists());
+    seals.open(id, nobody()).await.unwrap();
+    assert_eq!(std::fs::read(&cookies).unwrap(), b"new cookies");
 }

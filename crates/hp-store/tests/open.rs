@@ -191,29 +191,38 @@ fn half_a_copy_goes_at_the_next_start() {
     assert_eq!(names(&folder), ["a.db"]);
 }
 
-/// Whatever a copy has replaced lies there only for a while, even when nobody could read it.
+/// Whatever a copy has replaced lies there only for a while, even when nobody could read it. What
+/// was written last is in the journal beside it.
 #[test]
 fn only_the_three_latest_broken_databases_are_kept() {
     let d = tempfile::tempdir().unwrap();
+    let database = d.path().join("hiddenpool.db");
+    let journal = database.with_extension("db-wal");
     drop(open_database(d.path(), &FakeClock::at(0)).unwrap());
+    let conn = open_database(d.path(), &FakeClock::at(0)).unwrap();
+    conn.execute_batch("INSERT INTO setting VALUES ('last', '1', 0)")
+        .unwrap();
+    let last = std::fs::read(&journal).unwrap();
+    drop(conn);
     let daily = d.path().join("backups/daily");
     std::fs::create_dir_all(&daily).unwrap();
-    std::fs::copy(d.path().join("hiddenpool.db"), daily.join("good.db")).unwrap();
+    std::fs::copy(&database, daily.join("good.db")).unwrap();
     let label = r#"{ "created_at": 0, "schema": 1, "app_version": "" }"#;
     std::fs::write(daily.join("good.json"), label).unwrap();
     for i in 1..=5 {
-        for ending in ["db-wal", "db-shm"] {
-            let _ = std::fs::remove_file(d.path().join("hiddenpool").with_extension(ending));
-        }
-        std::fs::write(d.path().join("hiddenpool.db"), format!("broken {i}")).unwrap();
+        std::fs::write(&database, format!("broken {i}")).unwrap();
+        std::fs::write(&journal, &last).unwrap();
         want_back(d.path(), "daily/good.db").unwrap();
         open_database(d.path(), &FakeClock::at(i * 1000)).unwrap();
     }
-    let mut kept = names(&d.path().join("backups/pre-restore"));
+    let aside = d.path().join("backups/pre-restore");
+    let mut kept = names(&aside);
     kept.sort();
     let stamps = ["000003", "000004", "000005"];
     let wanted = stamps.map(|stamp| format!("hiddenpool-19700101-{stamp}-broken.db"));
-    assert_eq!(kept, wanted);
+    let wanted = wanted.map(|name| [name.clone(), format!("{name}-wal")]);
+    assert_eq!(kept, wanted.concat());
+    assert_eq!(std::fs::read(aside.join(&kept[5])).unwrap(), last);
 }
 
 #[test]

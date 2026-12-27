@@ -574,6 +574,8 @@ async fn an_iphone_is_one_in_every_corner() {
         assert_eq!(told["agent"], agent, "{corner}");
         assert_eq!(told["platform"], "iPhone", "{corner}");
         assert_eq!(told["chrome"], serde_json::json!([]), "{corner}");
+        let card = serde_json::json!(["Apple Inc.", "Apple GPU"]);
+        assert_eq!(told["card"], card, "{corner}");
         let headers = told["headers"].as_str().unwrap().to_lowercase();
         assert!(!headers.contains("sec-ch-ua"), "{corner}: {headers}");
         assert!(headers.contains("iphone"), "{corner}: {headers}");

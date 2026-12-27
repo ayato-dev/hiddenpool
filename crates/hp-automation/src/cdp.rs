@@ -42,7 +42,8 @@ pub async fn greet(
     discovers.await.map(|_| ())
 }
 
-/// Takes away what Safari does not have, before any script of a page or a worker looks.
+/// Takes away what Safari does not have, before any script of a page or a worker looks, and names the
+/// graphics card in its words: the browser may need others.
 /// The pages of extensions and of the browser itself need it. A worker that stands still has no
 /// address yet, and asking for it would be the end of its process.
 const NOT_IN_SAFARI: &str = r"(() => {
@@ -52,6 +53,17 @@ const NOT_IN_SAFARI: &str = r"(() => {
     'usb', 'hid', 'serial', 'bluetooth', 'scheduling', 'managed', 'ink']) delete known[name];
   for (const name of ['chrome', 'NavigatorUAData', 'BatteryManager', 'NetworkInformation'])
     delete globalThis[name];
+  const card = { 0x9245: 'Apple Inc.', 0x9246: 'Apple GPU' };
+  for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
+    const context = globalThis[name]?.prototype;
+    if (!context) continue;
+    context.getParameter = new Proxy(context.getParameter, {
+      apply: (get, self, args) => {
+        const told = Reflect.apply(get, self, args);
+        return told && (card[args[0]] ?? told);
+      },
+    });
+  }
   const vendor = Object.getOwnPropertyDescriptor(known, 'vendor');
   if (!vendor) return;
   vendor.get = new Proxy(vendor.get, {

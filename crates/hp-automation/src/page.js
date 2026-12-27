@@ -2,6 +2,9 @@
 // looks at things; whatever is done to a page is done with the mouse and the keys.
 (globalThis.hp ??= (() => {
   const LONG = 100;
+  const LONG_TITLE = 300;
+  // However its letters are written, this much still goes into one message.
+  const LONG_TEXT = 5e6;
   const OPTIONS = 30;
   const numbers = new WeakMap();
   const elements = new Map();
@@ -66,10 +69,10 @@
   ]);
   const SILENT = new Set(['script', 'style', 'noscript', 'template', 'head', 'svg']);
 
-  const short = (text, most = LONG) => {
-    const line = (text ?? '').replace(/\s+/g, ' ').trim();
-    return line.length > most ? `${line.slice(0, most)}…` : line;
-  };
+  // Half a letter, whether we have cut it or the page has, would spoil the whole answer.
+  const cut = (text, most) =>
+    (text.length > most ? `${text.slice(0, most)}…` : text).toWellFormed();
+  const short = (text, most = LONG) => cut((text ?? '').replace(/\s+/g, ' ').trim(), most);
   const quoted = (text) => JSON.stringify(text);
 
   const role = (e) => {
@@ -271,7 +274,7 @@
         for (const child of inside(node)) walk(child, depth, hand || points, is_named);
       };
       walk(document.documentElement, 0, false, false);
-      return { lines, next, is_cut, title: document.title };
+      return { lines, next, is_cut, title: short(document.title, LONG_TITLE) };
     },
 
     // Where an element is, and how far it has to be scrolled to be seen.
@@ -383,7 +386,7 @@
         left: scrollX,
         top: scrollY,
         whole: document.documentElement?.scrollHeight ?? 0,
-        title: document.title,
+        title: short(document.title, LONG_TITLE),
         is_hidden: document.visibilityState === 'hidden',
         stage: document.readyState,
       };
@@ -434,7 +437,7 @@
       };
       if (start) walk(start);
       end(false);
-      return told.join('\n').trim();
+      return cut(told.join('\n').trim(), LONG_TEXT);
     },
 
     // The element a frame sits in: where its page begins, in the window of the one around it.

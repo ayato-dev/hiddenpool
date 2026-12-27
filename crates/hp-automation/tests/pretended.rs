@@ -17,6 +17,8 @@ const SOON: Duration = Duration::from_secs(5);
 /// How long the page thinks about a snapshot, and a new tab about its first question.
 const THINKS: Duration = Duration::from_millis(50);
 const CRASH: &str = "chrome://crash";
+/// The answer to this is longer than anybody reads.
+const LONG: &str = "long";
 
 /// Both ends of one way.
 async fn pipe() -> (ServerEnd, ClientEnd) {
@@ -103,6 +105,9 @@ async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) -> Vec<Val
 
 /// What the script beside the page says.
 async fn look(script: &str) -> Value {
+    if script == LONG {
+        return json!("x".repeat(65 << 20));
+    }
     let Some(about) = script.trim_end_matches(')').rsplit_once(".snapshot(") else {
         return json!({
             "width": 800, "height": 600, "left": 0, "top": 0, "whole": 600, "title": "",
@@ -157,6 +162,15 @@ async fn a_tab_that_is_ready_too_late_does_not_keep_the_channel() {
     drop(driver);
     let is_over = timeout(SOON, work).await.is_ok();
     assert!(is_over, "the browser still waits for somebody");
+}
+
+#[tokio::test]
+async fn an_answer_that_is_too_long_is_not_the_end_of_the_channel() {
+    let driver = browser(page()).await;
+    let tab = driver.first_tab().await.unwrap();
+    let long = tab.evaluate(LONG, Duration::from_secs(2)).await;
+    assert!(matches!(long, Err(DriveError::Silent(_))), "{long:?}");
+    tab.view().await.unwrap();
 }
 
 #[tokio::test]

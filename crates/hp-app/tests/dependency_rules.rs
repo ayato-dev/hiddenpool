@@ -96,7 +96,8 @@ type Rules<'a> = [(&'a str, &'a [&'a str])];
 const ALLOWED_EDGES: [(&str, &[&str]); 15] = [
     ("hp-domain", &[]),
     ("hp-platform", &["hp-domain"]),
-    ("hp-crypto", &[]),
+    // The names a system takes, and how a file is surely written.
+    ("hp-crypto", &["hp-platform"]),
     ("hp-ipc", &["hp-domain", "hp-platform"]),
     ("hp-store", &["hp-domain", "hp-platform", "hp-crypto"]),
     ("hp-fingerprint", &["hp-domain"]),

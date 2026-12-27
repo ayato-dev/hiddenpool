@@ -274,9 +274,9 @@ pub struct Session {
     /// The network is shut: the proxy has broken off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<Cut>,
-    /// It goes this way until it closes, and not the one of the profile.
+    /// The way it goes until it closes. The profile may have got another one since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub other_way: Option<RouteId>,
+    pub route_id: Option<RouteId>,
     /// `None`: opened in the usual mode, where agents cannot reach the pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<Hold>,

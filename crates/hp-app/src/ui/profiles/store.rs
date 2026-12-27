@@ -98,8 +98,8 @@ pub struct Lists {
     pub holds: Arc<HashMap<ProfileId, Hold>>,
     /// Open profiles nothing goes out of: their proxy has broken off.
     pub cuts: Arc<HashMap<ProfileId, Cut>>,
-    /// Those that go another way than their own until they close.
-    pub other_ways: Arc<HashMap<ProfileId, RouteId>>,
+    /// The ways open profiles go until they close, whatever they have got since.
+    pub ways: Arc<HashMap<ProfileId, RouteId>>,
 }
 
 impl Lists {
@@ -158,8 +158,8 @@ impl Lists {
 
     /// The way an open profile goes online, which until it closes may be another than its own.
     pub fn way_of(&self, id: ProfileId) -> Option<RouteId> {
-        let other = self.other_ways.get(&id).copied();
-        other.or_else(|| Some(self.profile(id)?.route_id))
+        let now = self.ways.get(&id).copied();
+        now.or_else(|| Some(self.profile(id)?.route_id))
     }
 
     /// Outside the bin.
@@ -173,7 +173,7 @@ impl Lists {
             networks: Arc::clone(&self.networks),
             holds: Arc::clone(&self.holds),
             cuts: Arc::clone(&self.cuts),
-            other_ways: Arc::clone(&self.other_ways),
+            ways: Arc::clone(&self.ways),
         }
     }
 
@@ -184,14 +184,14 @@ impl Lists {
             networks,
             holds,
             cuts,
-            other_ways,
+            ways,
         } = doing;
         Self {
             sessions,
             networks,
             holds,
             cuts,
-            other_ways,
+            ways,
             ..self
         }
     }
@@ -516,7 +516,7 @@ impl ProfilesStore {
         let running = |id: &ProfileId| (*id, SessionState::Running { since: 0 });
         self.lists.sessions = Arc::new(ids.iter().map(running).collect());
         self.lists.cuts = Arc::new(broken.iter().map(|id| (*id, cut.clone())).collect());
-        self.lists.other_ways = Arc::new(other.iter().map(|id| (*id, RouteId::DIRECT)).collect());
+        self.lists.ways = Arc::new(other.iter().map(|id| (*id, RouteId::DIRECT)).collect());
         cx.emit(Changed);
         cx.notify();
         Some(route_id)
@@ -579,20 +579,20 @@ struct Doing {
     networks: ByProfile<NetworkState>,
     holds: ByProfile<Hold>,
     cuts: ByProfile<Cut>,
-    other_ways: ByProfile<RouteId>,
+    ways: ByProfile<RouteId>,
 }
 
 fn by_profile(all: Vec<Session>) -> Doing {
     let (mut sessions, mut networks) = (HashMap::new(), HashMap::new());
     let mut holds = HashMap::new();
-    let (mut cuts, mut other_ways) = (HashMap::new(), HashMap::new());
+    let (mut cuts, mut ways) = (HashMap::new(), HashMap::new());
     for session in all {
         let id = session.profile_id;
         if matches!(session.state, SessionState::Running { .. }) {
             networks.extend(session.network.map(|network| (id, network)));
             holds.extend(session.hold.map(|hold| (id, hold)));
             cuts.extend(session.cut.map(|cut| (id, cut)));
-            other_ways.extend(session.other_way.map(|way| (id, way)));
+            ways.extend(session.route_id.map(|way| (id, way)));
         }
         sessions.insert(id, session.state);
     }
@@ -601,7 +601,7 @@ fn by_profile(all: Vec<Session>) -> Doing {
         networks: Arc::new(networks),
         holds: Arc::new(holds),
         cuts: Arc::new(cuts),
-        other_ways: Arc::new(other_ways),
+        ways: Arc::new(ways),
     }
 }
 

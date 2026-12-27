@@ -215,7 +215,7 @@ fn session(profile_id: ProfileId, state: SessionState) -> Session {
         state,
         network: None,
         cut: None,
-        other_way: None,
+        route_id: None,
         hold: None,
     }
 }
@@ -435,10 +435,23 @@ fn an_open_profile_is_asked_about_another_proxy_only(cx: &mut TestAppContext) {
     page.write("socks5://198.51.100.1:1080");
     page.press("enter");
     let own = page.lists().profiles[0].route_id;
-    for (route, is_another) in [(own, false), (RouteId::DIRECT, true)] {
-        page.hear(vec![session(id, SessionState::Running { since: 0 })]);
+    let goes = |route_id| Session {
+        route_id: Some(route_id),
+        ..session(id, SessionState::Running { since: 0 })
+    };
+    // Until it closes it goes the way it has opened with, whatever it has got since.
+    for (route, is_another) in [
+        (own, false),
+        (RouteId::DIRECT, true),
+        (RouteId::DIRECT, true),
+        (own, false),
+    ] {
+        page.hear(vec![goes(own)]);
+        assert_eq!(page.lists().way_of(id), Some(own));
         give(&mut page, route);
         assert_eq!(page.has_dialog(), is_another);
+        page.press("escape");
+        assert_eq!(page.lists().profiles[0].route_id, route);
     }
 }
 

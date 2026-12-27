@@ -27,10 +27,10 @@ use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, t
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, ProfilesStore};
-use super::{browser, device, entries, explain_text, gate, password, picture};
+use super::{browser, device, entries, explain_text, gate, password, picture, view};
 use crate::ui::agents::asks;
 use crate::ui::extensions;
-use crate::ui::proxies::{self, pick};
+use crate::ui::proxies::pick;
 use crate::ui::section::Section;
 use crate::ui::written::{self, Written};
 use crate::ui::{Ui, card, exchange, format, i18n, window};
@@ -337,11 +337,13 @@ impl Details {
     }
 
     /// The proxy of the profile. A press opens the list of all.
-    fn proxy_field(card: &ProfileCard, cx: &App) -> FieldButton {
+    fn proxy_field(&self, card: &ProfileCard, cx: &App) -> FieldButton {
         let (id, current) = (card.id, card.route_id);
-        proxies::field("profile-proxy", current, cx, move |window, cx| {
+        let (picture, name, _) = view::way_of(card, self.store.read(cx).lists(), cx);
+        FieldButton::new("profile-proxy", name, move |window, cx| {
             pick::open(Some(current), gate::give(vec![id], |_, _| {}), window, cx);
         })
+        .picture(Some(picture))
     }
 
     /// The device sites see. A press opens everything about it.
@@ -545,7 +547,7 @@ impl Details {
         let browser = Value::of(browser(&card.engine));
         let is = [
             FormRow::new(text("profiles.browser", cx), browser),
-            FormRow::new(text("proxies.one", cx), Self::proxy_field(card, cx)),
+            FormRow::new(text("proxies.one", cx), self.proxy_field(card, cx)),
             FormRow::new(text("profiles.fingerprint.title", cx), fingerprint),
         ];
         let kept = [

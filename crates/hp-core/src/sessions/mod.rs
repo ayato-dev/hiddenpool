@@ -120,7 +120,8 @@ struct Entry {
     dresser: Option<Arc<Pages>>,
     /// Nothing goes out of it now.
     cut: Option<Cut>,
-    other_way: Option<RouteId>,
+    /// The way it goes online by until it closes.
+    route_id: Option<RouteId>,
     /// It closes only to open again like this.
     next: Option<Wishes>,
 }
@@ -129,13 +130,13 @@ impl Entry {
     fn new(state: SessionState, wishes: Wishes) -> Self {
         Self {
             state,
-            other_way: wishes.way,
             wishes,
             record: None,
             network: None,
             pages: None,
             dresser: None,
             cut: None,
+            route_id: None,
             next: None,
         }
     }
@@ -207,7 +208,7 @@ impl SessionsService {
                 state: entry.state.clone(),
                 network: entry.network.as_ref().map(Watch::state),
                 cut: entry.cut.clone(),
-                other_way: entry.other_way,
+                route_id: entry.route_id,
                 hold: entry.pages.as_deref().map(Pages::hold),
             })
             .collect()
@@ -492,14 +493,13 @@ impl SessionsService {
         for (record, process) in still_open {
             let (id, wishes) = (record.profile_id, Wishes::default());
             let (entrance, seen) = (record.entrance, record.seen.clone());
-            let other_way = record.is_other_way.then_some(entrance.route_id);
             tracing::info!(profile = %id, "a browser has outlived the program");
             let state = SessionState::Running {
                 since: record.since,
             };
             let entry = Entry {
                 record: Some(record),
-                other_way,
+                route_id: Some(entrance.route_id),
                 ..Entry::new(state, wishes.clone())
             };
             self.entries().insert(id, entry);
@@ -560,6 +560,7 @@ impl SessionsService {
     fn connect(&self, id: ProfileId, entrance: &Entrance) {
         if let Some(entry) = self.entries().get_mut(&id) {
             entry.network = Some(entrance.watch());
+            entry.route_id = Some(entrance.record.route_id);
         }
     }
 

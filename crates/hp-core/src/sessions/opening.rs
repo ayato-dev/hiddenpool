@@ -150,7 +150,6 @@ impl SessionsService {
                 since: parts.clock.now_ms(),
                 entrance: entrance.record,
                 seen: seen.clone(),
-                is_other_way: wishes.way.is_some(),
             });
         }
         self.remember();

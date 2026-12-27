@@ -190,7 +190,7 @@ impl Test {
                 })
             }
             Self::Version(tests) => {
-                let version = card.engine_version.as_ref().map_or("", VersionId::as_str);
+                let version = card.engine_version.as_ref().map(VersionId::as_str);
                 tests.iter().any(|test| test.holds(version))
             }
             Self::State(states) => states.contains(&subject.state),
@@ -262,10 +262,12 @@ impl TextTest {
 }
 
 impl VersionTest {
-    fn holds(&self, version: &str) -> bool {
+    fn holds(&self, version: Option<&str>) -> bool {
         match self {
-            Self::Text(test) => test.holds(&[version.to_owned()]),
-            Self::Compared(comparison, bound) => comparison.holds(compare_versions(version, bound)),
+            Self::Text(test) => test.holds(version.map(str::to_owned).as_slice()),
+            Self::Compared(comparison, bound) => {
+                version.is_some_and(|version| comparison.holds(compare_versions(version, bound)))
+            }
         }
     }
 }

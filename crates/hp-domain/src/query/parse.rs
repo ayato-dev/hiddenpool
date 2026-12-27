@@ -169,12 +169,8 @@ fn term(word: &Word) -> Result<Term, QueryError> {
             suggestion: closest_field(name),
         })
     })?;
-    let values: Vec<&str> = word
-        .values
-        .iter()
-        .map(String::as_str)
-        .filter(|value| !value.is_empty())
-        .collect();
+    let typed = word.values.iter().filter(|value| !value.is_empty());
+    let values: Vec<Value<'_>> = typed.map(|typed| Value::new(typed)).collect();
     if values.is_empty() {
         // `tag:` while the value is still being typed limits nothing.
         return Ok(Term {
@@ -183,10 +179,16 @@ fn term(word: &Word) -> Result<Term, QueryError> {
         });
     }
     let test = match field.kind {
-        FieldKind::Text(text) => Test::Text(text, values.iter().map(|v| text_test(v)).collect()),
-        FieldKind::Version => {
-            Test::Version(values.iter().map(|value| version_test(value)).collect())
-        }
+        FieldKind::Text(text) => Test::Text(
+            text,
+            values.iter().map(|value| text_test(&value.key)).collect(),
+        ),
+        FieldKind::Version => Test::Version(
+            values
+                .iter()
+                .map(|value| version_test(&value.key))
+                .collect(),
+        ),
         FieldKind::State => Test::State(chosen(field, &values, state).map_err(fail)?),
         FieldKind::Pinned => Test::Pinned(chosen(field, &values, yes_or_no).map_err(fail)?),
         FieldKind::Locked => Test::Locked(chosen(field, &values, yes_or_no).map_err(fail)?),
@@ -197,8 +199,8 @@ fn term(word: &Word) -> Result<Term, QueryError> {
             values
                 .iter()
                 .map(|value| {
-                    DateTest::parse(value)
-                        .ok_or_else(|| fail(QueryErrorKind::BadDate((*value).to_owned())))
+                    DateTest::parse(&value.key)
+                        .ok_or_else(|| fail(QueryErrorKind::BadDate(value.typed.to_owned())))
                 })
                 .collect::<Result<_, _>>()?,
         ),
@@ -209,12 +211,29 @@ fn term(word: &Word) -> Result<Term, QueryError> {
     })
 }
 
+/// One of the values of a field.
+struct Value<'a> {
+    /// Shown when it makes no sense.
+    typed: &'a str,
+    /// Its [`search_key`], by which everything is compared.
+    key: String,
+}
+
+impl<'a> Value<'a> {
+    fn new(typed: &'a str) -> Self {
+        Self {
+            typed,
+            key: search_key(typed),
+        }
+    }
+}
+
 fn text_test(value: &str) -> TextTest {
     match (value, value.strip_prefix('=')) {
-        (_, Some(whole)) => TextTest::Equals(search_key(whole)),
+        (_, Some(whole)) => TextTest::Equals(whole.to_owned()),
         ("none", _) => TextTest::Missing,
         ("any", _) => TextTest::Present,
-        _ => TextTest::Contains(search_key(value)),
+        _ => TextTest::Contains(value.to_owned()),
     }
 }
 
@@ -227,15 +246,15 @@ fn version_test(value: &str) -> VersionTest {
 
 fn chosen<T>(
     field: &Field,
-    values: &[&str],
+    values: &[Value<'_>],
     parse: impl Fn(&str) -> Option<T>,
 ) -> Result<Vec<T>, QueryErrorKind> {
     values
         .iter()
         .map(|value| {
-            parse(value.trim_start_matches('=')).ok_or_else(|| QueryErrorKind::BadValue {
+            parse(value.key.trim_start_matches('=')).ok_or_else(|| QueryErrorKind::BadValue {
                 field: field.name,
-                value: (*value).to_owned(),
+                value: value.typed.to_owned(),
                 allowed: field.kind.values(),
             })
         })

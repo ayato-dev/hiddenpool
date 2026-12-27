@@ -103,6 +103,14 @@ fn words_and_fields_find_the_profile() {
         "kind:persistent",
         "device:android",
         "устройство:mac,android",
+        // Nobody minds the capitals.
+        "State:Running",
+        "Pinned:YES",
+        "kind:Persistent",
+        "device:Android",
+        "stage:None",
+        "tag:ANY",
+        "launched:3D",
         // While the rest is still being typed.
         "tag:",
         "shop -",
@@ -123,6 +131,9 @@ fn words_and_fields_leave_the_others_out() {
         "tag:seo",
         "-tag:ads",
         "tag:none",
+        "tag:None",
+        // This is one that is called so.
+        "stage:=None",
         "group:none",
         "stage:any",
         "proxy:none",
@@ -201,6 +212,23 @@ fn a_profile_that_never_ran_has_no_launch_date() {
 }
 
 #[test]
+fn a_profile_without_a_version_is_found_by_that() {
+    let mut without = card();
+    without.engine_version = None;
+    let subject = Subject {
+        card: &without,
+        group: None,
+        stage: None,
+        route: None,
+        extensions: &[],
+        state: RunState::Stopped,
+    };
+    let finds = |query: &str| ProfileQuery::parse(query).unwrap().matches(&subject, NOW);
+    assert!(finds("version:none"));
+    assert!(!finds("version:any") && !finds("version:<160"));
+}
+
+#[test]
 fn a_locked_profile_tells_nothing_but_its_name_and_group() {
     let mut locked = card();
     locked.seal = Some(Seal {
@@ -261,17 +289,17 @@ fn an_error_says_what_and_where() {
             ..
         }
     ));
-    let (at, kind) = error("-state:runing");
-    assert_eq!(at, "-state:runing");
+    let (at, kind) = error("-state:Runing");
+    assert_eq!(at, "-state:Runing");
     assert_eq!(
         kind,
         QueryErrorKind::BadValue {
             field: "state",
-            value: "runing".to_owned(),
+            value: "Runing".to_owned(),
             allowed: &["running", "stopped", "starting", "error"],
         }
     );
-    for bad in ["7дн", "2026-13-01", "2026-02-30", "0d", "01.12.2026"] {
+    for bad in ["7дн", "7ДН", "2026-13-01", "2026-02-30", "0d", "01.12.2026"] {
         assert_eq!(
             error(&format!("created:{bad}")).1,
             QueryErrorKind::BadDate(bad.to_owned())

@@ -152,10 +152,11 @@ pub async fn core_in_with_system_proxy(dir: TempDir, read: fn() -> Option<String
     start(dir, env, around).await
 }
 
-/// A core that gets the base of addresses from `source`.
-pub async fn core_with_places(source: &str) -> TestCore {
+/// A core that gets the base of addresses from `source`, on a computer that has this proxy.
+pub async fn core_with_places(source: &str, system_proxy: fn() -> Option<String>) -> TestCore {
     let around = Around {
         places: source.to_owned(),
+        system_proxy,
         ..Around::default()
     };
     start_anew(around).await

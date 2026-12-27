@@ -1,5 +1,5 @@
-//! The way the program itself goes online: straight, or through the proxy chosen in the
-//! settings (03 §10).
+//! The way the program itself goes online: through the proxy chosen in the settings, or as a
+//! profile without a proxy does (03 §10).
 
 use std::sync::Arc;
 
@@ -55,16 +55,25 @@ impl ProgramWay {
 impl WayOut for ProgramWay {
     fn open(&self) -> Opening<'_> {
         Box::pin(async {
-            let (route, left) = self.follow().await;
-            let Some(route_id) = route else {
+            let (chosen, left) = self.follow().await;
+            if chosen.is_none() && self.network.system_proxy().is_none() {
                 return Line::straight(left);
-            };
+            }
+            let route_id = chosen.unwrap_or(RouteId::DIRECT);
             let entrance = self
                 .network
                 .open(route_id, Uuid::new_v4(), false, None)
                 .await;
-            let entrance = entrance.map_err(|problem| NoLine(format!("{problem:?}")))?;
-            Line::through(entrance.record.port, left, entrance)
+            let entrance = entrance.map_err(|problem| NoLine {
+                cause: format!("{problem:?}"),
+                is_proxied: chosen.is_some(),
+            })?;
+            let port = entrance.record.port;
+            if chosen.is_some() {
+                Line::through(port, left, entrance)
+            } else {
+                Line::as_the_system_asks(port, left, entrance)
+            }
         })
     }
 }

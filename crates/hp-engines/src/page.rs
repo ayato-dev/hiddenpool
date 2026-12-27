@@ -57,14 +57,26 @@ pub async fn load(
     largest: usize,
 ) -> Result<Loaded, FetchProblem> {
     loop {
-        let line = way_out.open().await.map_err(|NoLine(cause)| {
-            tracing::warn!(cause, "no way to a server");
-            FetchProblem::Proxy
-        })?;
+        let line = way_out
+            .open()
+            .await
+            .map_err(|NoLine { cause, is_proxied }| {
+                tracing::warn!(cause, "no way to a server");
+                silence(is_proxied)
+            })?;
         tokio::select! {
             loaded = load_along(&line, url, agent, largest) => return loaded,
             () = line.left.cancelled() => {}
         }
+    }
+}
+
+/// See [`NoLine::is_proxied`].
+fn silence(is_proxied: bool) -> FetchProblem {
+    if is_proxied {
+        FetchProblem::Proxy
+    } else {
+        FetchProblem::Network
     }
 }
 
@@ -76,11 +88,7 @@ async fn load_along(
 ) -> Result<Loaded, FetchProblem> {
     let broken = |error: reqwest::Error| {
         tracing::warn!(error = %error.without_url(), "a page is not read");
-        if line.is_proxied {
-            FetchProblem::Proxy
-        } else {
-            FetchProblem::Network
-        }
+        silence(line.is_proxied)
     };
     let request = line.client.get(url).header("User-Agent", agent);
     let mut answer = request.send().await.map_err(broken)?;

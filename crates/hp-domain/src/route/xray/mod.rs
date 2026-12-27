@@ -1,5 +1,6 @@
 //! Servers that are reached with Xray: VLESS, `VMess`, Trojan and Hysteria2 (03 §5.9, §5.10).
 
+mod extra;
 pub(super) mod link;
 
 use std::fmt;
@@ -9,10 +10,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 use super::Password;
 use crate::host::Host;
+
+pub use extra::Extra;
 
 /// The longest text a link may put into one field.
 const LONGEST_FIELD: usize = 4096;
@@ -126,9 +128,9 @@ pub enum Carrier {
         web: Web,
         #[serde(default)]
         mode: String,
-        /// Settings of the kind itself, as they are.
-        #[serde(default, skip_serializing_if = "Map::is_empty")]
-        extra: Map<String, Value>,
+        /// Settings of the kind itself.
+        #[serde(default, skip_serializing_if = "Extra::is_empty")]
+        extra: Extra,
     },
 }
 

@@ -7,14 +7,13 @@ use base64::engine::general_purpose::STANDARD;
 use percent_encoding::utf8_percent_encode;
 use serde_json::{Map, Value, json};
 
-use super::{Browser, Carrier, Cover, Server, ServerKeys, ServerProblem, Speech, VmessCipher, Web};
+use super::{
+    Browser, Carrier, Cover, Extra, Server, ServerKeys, ServerProblem, Speech, VmessCipher, Web,
+};
 use crate::route::list::{ESCAPED, address_of, decoded, from_base64, without_name};
 use crate::route::{LineProblem, Listed, Password, Way};
 
 const HTTPS: &str = "443";
-/// The settings in `extra` that would let a link read and write files of this computer or
-/// choose its network cards.
-const NOT_FOR_LINKS: [&str; 3] = ["masterKeyLog", "certificates", "sockopt"];
 
 /// What is told about a server, by the names links have for it.
 #[derive(Debug, Default)]
@@ -202,31 +201,11 @@ fn carrier(params: &Params) -> Result<Carrier, LineProblem> {
     })
 }
 
-fn extra(text: &str) -> Result<Map<String, Value>, ServerProblem> {
-    fn clean(value: &mut Value) {
-        match value {
-            Value::Object(map) => {
-                map.retain(|key, _| {
-                    // Xray reads its settings without looking at the case.
-                    !NOT_FOR_LINKS
-                        .iter()
-                        .any(|not| key.eq_ignore_ascii_case(not))
-                });
-                map.values_mut().for_each(clean);
-            }
-            Value::Array(items) => items.iter_mut().for_each(clean),
-            _ => {}
-        }
-    }
+fn extra(text: &str) -> Result<Extra, ServerProblem> {
     if text.is_empty() {
-        return Ok(Map::new());
+        return Ok(Extra::default());
     }
-    let mut value = serde_json::from_str(text).map_err(|_| ServerProblem::Settings)?;
-    clean(&mut value);
-    match value {
-        Value::Object(map) => Ok(map),
-        _ => Err(ServerProblem::Settings),
-    }
+    serde_json::from_str(text).map_err(|_| ServerProblem::Settings)
 }
 
 fn cover(security: &str, params: &Params, carrier: &Carrier) -> Result<Cover, LineProblem> {

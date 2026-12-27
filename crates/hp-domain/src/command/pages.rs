@@ -101,7 +101,7 @@ pub struct TabActivate {
 
 request!(TabActivate, "tab_activate", WRITE, Tab);
 
-/// Closes a tab. Closing the last one closes the browser.
+/// Closes a tab. The last one stays: `profile_stop` closes the browser.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TabClose {
     pub profile_id: ProfileId,

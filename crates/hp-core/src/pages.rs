@@ -60,6 +60,8 @@ pub enum PagesError {
     NoTab(TabId),
     #[error("your tab is closed: choose another one, look at tab_list")]
     TabGone,
+    #[error("it is the last tab: profile_stop closes the browser")]
+    LastTab,
     #[error("only http and https addresses can be opened")]
     Address,
     #[error(transparent)]
@@ -90,7 +92,7 @@ impl HasErrorCode for PagesError {
                 ErrorCode::ValidationError
             }
             Self::Drive(DriveError::Silent(_)) => ErrorCode::Timeout,
-            Self::TooLong | Self::Drive(_) => ErrorCode::PageProblem,
+            Self::LastTab | Self::TooLong | Self::Drive(_) => ErrorCode::PageProblem,
         }
     }
 }
@@ -163,6 +165,8 @@ pub struct Pages {
     stop: Mutex<CancellationToken>,
     /// The tab each of them uses.
     current: Mutex<HashMap<Option<AgentId>, TabId>>,
+    /// Tabs close one after another, so that the last one is known.
+    closing: tokio::sync::Mutex<()>,
 }
 
 impl Pages {
@@ -180,6 +184,7 @@ impl Pages {
             holder: watch::Sender::new(Holder::Nobody),
             stop: Mutex::default(),
             current: Mutex::default(),
+            closing: tokio::sync::Mutex::default(),
         })
     }
 
@@ -436,10 +441,14 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
 
     pub async fn close_tab(self, request: TabClose) -> Result<Ack, PagesError> {
         self.write(async {
+            let _turn = self.pages.closing.lock().await;
             let tab = self.pages.driver.tab(request.tab_id);
-            tab.ok_or(PagesError::NoTab(request.tab_id))?
-                .close()
-                .await?;
+            let tab = tab.ok_or(PagesError::NoTab(request.tab_id))?;
+            // The browser would close with it, and whether it may is asked about `profile_stop`.
+            if self.pages.driver.tabs().len() == 1 {
+                return Err(PagesError::LastTab);
+            }
+            tab.close().await?;
             Ok(Ack {})
         })
         .await

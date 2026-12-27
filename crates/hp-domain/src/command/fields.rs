@@ -138,10 +138,17 @@ mod tests {
         );
     }
 
-    /// A reference would hide its fields from us.
+    /// A schema that says too little, or hides its fields behind a reference, would let all pass.
     #[test]
-    fn schemas_have_no_references() {
+    fn every_command_knows_its_fields() {
         for name in CommandName::ALL {
+            let missed = told(*name, &json!({ "no_such_field": 1 }));
+            assert_eq!(
+                missed.as_deref(),
+                Some("no_such_field"),
+                "{}",
+                name.as_str()
+            );
             let schema = name.schema().to_string();
             assert!(!schema.contains("\"$ref\""), "{}", name.as_str());
         }

@@ -11,7 +11,7 @@ use gpui_kit::{
     Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::command::fingerprints::{DeviceModels, ModelsOfDevice};
-use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
+use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate, ProfilesOutput};
 use hp_domain::command::seals::ProfileCreateSealed;
 use hp_domain::error::CommandError;
 use hp_domain::extension::Chosen;
@@ -313,17 +313,21 @@ impl Create {
         };
         self.busy = true;
         cx.notify();
-        let (core, password) = (Ui::global(cx).core.clone(), self.password.clone());
+        let (core, password) = (&Ui::global(cx).core, self.password.clone());
         // A disposable profile keeps nothing there would be to protect.
-        let is_sealed = create.kind == ProfileKind::Persistent && !password.is_empty();
-        let answer = async move {
-            if is_sealed {
-                let request = ProfileCreateSealed { create, password };
-                core.call_to_the_end(request).await
-            } else {
-                core.call(create).await
-            }
-        };
+        if create.kind == ProfileKind::Persistent && !password.is_empty() {
+            let request = ProfileCreateSealed { create, password };
+            Self::hear(core.call_to_the_end(request), window, cx);
+        } else {
+            Self::hear(core.call(create), window, cx);
+        }
+    }
+
+    fn hear(
+        answer: impl Future<Output = Result<ProfilesOutput, CommandError>> + 'static,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             let heard = this.update_in(cx, |this, window, cx| {

@@ -22,7 +22,7 @@ use crate::secret::Secret;
 
 pub use check::{CheckReport, DatagramCheck, Exit, Place, Point, Told};
 pub use conf::{Conf, ConfProblem, is_conf, parse_conf};
-pub use config::parse_config;
+pub use config::parse_any;
 pub use list::{Line, LineProblem, Listed, ListedProxy, link, parse_line, parse_list};
 pub use proxy::{
     Cipher, Hop, HopProblem, LONGEST_CHAIN, NetProblem, Protocol, Proxy, ProxyProblem,

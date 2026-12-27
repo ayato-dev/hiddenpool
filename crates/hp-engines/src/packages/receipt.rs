@@ -56,6 +56,11 @@ impl Receipt {
             .ok()
     }
 
+    /// The program as it was installed.
+    pub fn program(&self) -> Option<&InstalledFile> {
+        self.files.iter().find(|file| file.path == self.executable)
+    }
+
     pub fn size(&self) -> u64 {
         self.files.iter().map(|file| file.size).sum()
     }

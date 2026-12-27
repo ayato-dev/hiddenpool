@@ -17,6 +17,9 @@ use crate::Target;
 
 /// How long an address has before the next one is tried as well (RFC 8305).
 const HEAD_START: Duration = Duration::from_millis(250);
+/// More addresses of one name than this are not tried: a page may give a name of its own thousands
+/// of silent ones.
+const MOST_TRIED: usize = 8;
 /// A connection with nothing to say is asked after this long whether its other end is still
 /// there, as browsers do it.
 const STILL_THERE: Duration = Duration::from_secs(45);
@@ -166,7 +169,9 @@ pub async fn race<S, F>(found: Vec<IpAddr>, connect: impl Fn(IpAddr) -> F) -> io
 where
     F: Future<Output = io::Result<S>>,
 {
-    let mut rest = taking_turns(found).into_iter();
+    let mut found = taking_turns(found);
+    found.truncate(MOST_TRIED);
+    let mut rest = found.into_iter();
     let mut waiting = FuturesUnordered::new();
     let mut failure = io::Error::from(io::ErrorKind::TimedOut);
     loop {
@@ -214,6 +219,19 @@ mod tests {
         let stream = stream.unwrap();
         assert!(SockRef::from(&stream).keepalive().unwrap());
         assert!(stream.nodelay().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_of_many_silent_addresses_takes_few_connections() {
+        let tried = std::cell::Cell::new(0);
+        let silent = |_| {
+            tried.set(tried.get() + 1);
+            std::future::pending::<io::Result<()>>()
+        };
+        let many = vec![IpAddr::from([198, 51, 100, 1]); 1000];
+        let raced = tokio::time::timeout(Duration::from_secs(60), race(many, silent)).await;
+        assert!(raced.is_err());
+        assert_eq!(tried.get(), MOST_TRIED);
     }
 
     #[test]

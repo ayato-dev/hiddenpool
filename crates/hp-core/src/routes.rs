@@ -14,7 +14,7 @@ use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{
     Conf, FullWay, Hop, Line, Listed, PasswordState, Protocol, Proxy, ProxyProblem, RouteCard, Way,
-    WayProblem, is_conf, link, parse_conf, parse_config, parse_line, parse_list,
+    WayProblem, is_conf, link, parse_any, parse_conf, parse_line,
 };
 use hp_domain::session::LaunchProblem;
 use hp_domain::{RouteId, Secret};
@@ -74,7 +74,14 @@ impl RoutesService {
         })
     }
 
-    pub async fn create(&self, request: RouteCreate) -> Result<RouteCard, CoreError> {
+    pub async fn create(
+        &self,
+        request: RouteCreate,
+        caller: &Caller,
+    ) -> Result<RouteCard, CoreError> {
+        if let (Caller::Mcp { .. }, Way::Chain { hops }) = (caller, &request.way) {
+            self.have_no_passwords(hops.iter().skip(1)).await?;
+        }
         let key = self.key(!request.password.is_empty()).await?;
         let route = NewRoute {
             name: request.name,
@@ -109,15 +116,23 @@ impl RoutesService {
             });
         }
         let keeps = password.is_none() && before.password == PasswordState::Set;
-        if keeps
-            && matches!(caller, Caller::Mcp { .. })
-            && way
-                .as_ref()
-                .is_some_and(|way| is_elsewhere(way, &before.way))
-        {
-            // Whoever does not know the password would only learn it there.
-            let missing = WayProblem::from(ProxyProblem::PasswordMissing);
-            return Err(StoreError::from(missing).into());
+        if let (Caller::Mcp { .. }, Some(way)) = (caller, &way) {
+            if is_elsewhere(way, &before.way) {
+                if keeps {
+                    // Whoever does not know the password would only learn it there.
+                    let missing = WayProblem::from(ProxyProblem::PasswordMissing);
+                    return Err(StoreError::from(missing).into());
+                }
+                for chain in self.store.routes().chains_with(&[route_id]).await? {
+                    if let Way::Chain { hops } = &chain.way {
+                        let behind = hops.iter().skip_while(|hop| **hop != route_id).skip(1);
+                        self.have_no_passwords(behind).await?;
+                    }
+                }
+            }
+            if let Way::Chain { hops } = way {
+                self.have_no_passwords(hops.iter().skip(1)).await?;
+            }
         }
         let is_new = password.as_ref().is_some_and(|new| !new.is_empty());
         let key = self.key(keeps || is_new).await?;
@@ -127,6 +142,20 @@ impl RoutesService {
             password,
         };
         Ok(self.store.routes().update(route_id, edit, key).await?)
+    }
+
+    /// An agent never sees a password, but could read it in a proxy of its own that stands
+    /// before the one the password is for. `behind`: the proxies of a chain it would be so with.
+    async fn have_no_passwords(
+        &self,
+        behind: impl Iterator<Item = &RouteId>,
+    ) -> Result<(), CoreError> {
+        for hop in behind {
+            if self.store.routes().get(*hop).await?.password != PasswordState::None {
+                return Err(CoreError::PasswordBehind);
+            }
+        }
+        Ok(())
     }
 
     pub async fn delete(&self, request: RouteDelete) -> Result<usize, CoreError> {
@@ -144,14 +173,10 @@ impl RoutesService {
             found.take_file(text, request.name_prefix.as_ref());
         } else {
             let protocol = request.protocol.unwrap_or(Protocol::Unknown);
-            let lines = parse_config(text, &protocol)
-                .unwrap_or_else(|| parse_list(text, &protocol).take(MAX_LINES + 1).collect());
-            if lines.len() > MAX_LINES {
-                return Err(CoreError::Invalid {
-                    field: "text",
-                    reason: "too_many_lines",
-                });
-            }
+            let lines = parse_any(text, &protocol, MAX_LINES).ok_or(CoreError::Invalid {
+                field: "text",
+                reason: "too_many_lines",
+            })?;
             for (number, line) in lines {
                 found.take(number, line, request.unclear);
             }
@@ -214,8 +239,7 @@ impl RoutesService {
     pub async fn link(&self, request: RouteLink) -> Result<Link, CoreError> {
         let card = self.store.routes().get(request.route_id).await?;
         let full = if request.with_password {
-            let key = self.key(card.password == PasswordState::Set).await?;
-            Some(self.store.routes().full_way(card.id, key).await?)
+            Some(self.with_secrets(card.id).await?)
         } else {
             None
         };
@@ -261,25 +285,7 @@ impl RoutesService {
             });
             return Ok(FullWay::Proxies(hop.into_iter().collect()));
         }
-        let read = async {
-            let cards = self.store.routes().list().await?;
-            let has_password = |id: &RouteId| {
-                cards
-                    .iter()
-                    .any(|c| c.id == *id && c.password == PasswordState::Set)
-            };
-            let is_needed = match cards
-                .iter()
-                .find(|card| card.id == id)
-                .map(|card| &card.way)
-            {
-                Some(Way::Chain { hops }) => hops.iter().any(has_password),
-                _ => has_password(&id),
-            };
-            let key = self.key(is_needed).await?;
-            self.store.routes().full_way(id, key).await
-        };
-        read.await.map_err(|error: StoreError| {
+        self.with_secrets(id).await.map_err(|error| {
             tracing::error!(%error, route = %id, "a route cannot be read");
             match error {
                 StoreError::PasswordLost(_)
@@ -289,6 +295,18 @@ impl RoutesService {
                 _ => LaunchProblem::Internal,
             }
         })
+    }
+
+    /// The keychain is asked for the key only when there is a password to read.
+    async fn with_secrets(&self, id: RouteId) -> Result<FullWay, StoreError> {
+        let rows = self.store.routes();
+        match rows.full_way(id, None).await {
+            Err(StoreError::VaultKeyMissing) => {
+                let key = self.vault.key().await?;
+                rows.full_way(id, Some(key)).await
+            }
+            way => way,
+        }
     }
 
     /// Writes down what the proxies of a route without a kind turned out to be.
@@ -317,15 +335,9 @@ impl RoutesService {
 
     /// These routes and the chains they are a part of.
     pub async fn affected(&self, ids: &[RouteId]) -> Result<HashSet<RouteId>, CoreError> {
-        let mut affected: HashSet<RouteId> = ids.iter().copied().collect();
-        for card in self.store.routes().list().await? {
-            if let Way::Chain { hops } = &card.way
-                && hops.iter().any(|hop| affected.contains(hop))
-            {
-                affected.insert(card.id);
-            }
-        }
-        Ok(affected)
+        let chains = self.store.routes().chains_with(ids).await?;
+        let chains = chains.into_iter().map(|chain| chain.id);
+        Ok(ids.iter().copied().chain(chains).collect())
     }
 }
 

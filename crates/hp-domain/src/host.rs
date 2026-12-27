@@ -11,6 +11,17 @@ use serde::{Deserialize, Serialize};
 /// hand them over. It belongs to nobody: RFC 5737 keeps it for examples.
 pub const NAMELESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
+/// What the names of computers end with that only a home network knows.
+const AT_HOME: [&str; 8] = [
+    "local",
+    "localhost",
+    "lan",
+    "home",
+    "home.arpa",
+    "internal",
+    "localdomain",
+    "fritz.box",
+];
 const LONGEST_NAME: usize = 253;
 const LONGEST_LABEL: usize = 63;
 
@@ -33,6 +44,31 @@ pub enum Host {
 }
 
 impl Host {
+    /// Whether it is this computer or something in its home network.
+    #[must_use]
+    pub fn is_near(&self) -> bool {
+        match self {
+            Self::Ip(ip) => match ip.to_canonical() {
+                IpAddr::V4(ip) => {
+                    ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+                }
+                IpAddr::V6(ip) => {
+                    ip.is_loopback()
+                        || ip.is_unique_local()
+                        || ip.is_unicast_link_local()
+                        || ip.is_unspecified()
+                }
+            },
+            Self::Name(name) => {
+                let is_under = |ending: &&str| {
+                    let own = name.strip_suffix(*ending);
+                    own.is_some_and(|own| own.is_empty() || own.ends_with('.'))
+                };
+                !name.contains('.') || AT_HOME.iter().any(is_under)
+            }
+        }
+    }
+
     /// `host:port`, an IPv6 address in brackets.
     #[must_use]
     pub fn with_port(&self, port: u16) -> String {
@@ -114,6 +150,36 @@ mod tests {
         }
         for text in ["::1", "[::1]"] {
             assert_eq!(host(text), Host::Ip("::1".parse().unwrap()), "{text}");
+        }
+    }
+
+    #[test]
+    fn this_computer_and_its_home_network_are_near() {
+        for text in [
+            "127.0.0.1",
+            "0.0.0.0",
+            "192.168.1.1",
+            "169.254.1.1",
+            "::1",
+            "::ffff:10.0.0.1",
+            "fd12::1",
+            "fe80::1",
+            "localhost",
+            "nas",
+            "nas.local",
+            "router.home.arpa",
+            "fritz.box",
+            "nas.fritz.box",
+        ] {
+            assert!(host(text).is_near(), "{text}");
+        }
+        for text in [
+            "1.1.1.1",
+            "2606:4700::1111",
+            "local.example.com",
+            "myfritz.box",
+        ] {
+            assert!(!host(text).is_near(), "{text}");
         }
     }
 

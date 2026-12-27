@@ -113,7 +113,7 @@ fn is_good(paths: &GeoPaths) -> bool {
     match open(paths) {
         Ok(_) => true,
         Err(error) => {
-            tracing::error!(%error, "a downloaded base of places is not good");
+            tracing::error!(%error, "a base of places is not good");
             false
         }
     }

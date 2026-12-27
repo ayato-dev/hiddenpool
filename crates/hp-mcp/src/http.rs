@@ -107,8 +107,8 @@ async fn enter<H: Host>(
     service.handle(request).await
 }
 
-/// Why somebody is not let in. A browser learns nothing from the answers: it does not show
-/// them to the page without a header we never send.
+/// Why somebody is not let in. A browser does not show the answers to a page without a header we
+/// never send, unless the name of its site leads here: that page is told nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refused {
     NothingHere,
@@ -124,15 +124,15 @@ enum Refused {
 impl Refused {
     fn answer(self) -> Answer {
         let (status, code) = match self {
-            Self::NothingHere => (StatusCode::NOT_FOUND, "not_found"),
-            Self::WrongHost => (StatusCode::FORBIDDEN, "host_not_allowed"),
-            Self::FromAPage => (StatusCode::FORBIDDEN, "origin_not_allowed"),
-            Self::KeyInAddress => (StatusCode::BAD_REQUEST, "key_in_url_forbidden"),
-            Self::NoKey => (StatusCode::UNAUTHORIZED, "key_required"),
-            Self::UnknownKey => (StatusCode::UNAUTHORIZED, "invalid_token"),
+            Self::NothingHere => (StatusCode::NOT_FOUND, Some("not_found")),
+            Self::WrongHost => (StatusCode::FORBIDDEN, None),
+            Self::FromAPage => (StatusCode::FORBIDDEN, Some("origin_not_allowed")),
+            Self::KeyInAddress => (StatusCode::BAD_REQUEST, Some("key_in_url_forbidden")),
+            Self::NoKey => (StatusCode::UNAUTHORIZED, Some("key_required")),
+            Self::UnknownKey => (StatusCode::UNAUTHORIZED, Some("invalid_token")),
         };
-        let body = Bytes::from(json!({ "error": code }).to_string());
-        let mut answer = Response::new(Full::new(body).boxed());
+        let body = code.map_or_default(|code| json!({ "error": code }).to_string());
+        let mut answer = Response::new(Full::from(body).boxed());
         *answer.status_mut() = status;
         if status == StatusCode::UNAUTHORIZED {
             let wants = HeaderValue::from_static("Bearer realm=\"hiddenpool\"");
@@ -143,9 +143,6 @@ impl Refused {
 }
 
 fn look_at<B>(request: &Request<B>, port: u16) -> Result<(), Refused> {
-    if request.uri().path() != PATH {
-        return Err(Refused::NothingHere);
-    }
     let named = request
         .headers()
         .get(HOST)
@@ -156,6 +153,9 @@ fn look_at<B>(request: &Request<B>, port: u16) -> Result<(), Refused> {
     };
     if !named.is_some_and(is_ours) {
         return Err(Refused::WrongHost);
+    }
+    if request.uri().path() != PATH {
+        return Err(Refused::NothingHere);
     }
     if request.headers().contains_key(ORIGIN) {
         return Err(Refused::FromAPage);
@@ -210,6 +210,8 @@ mod tests {
             assert_eq!(look("/mcp", &page), Err(Refused::FromAPage), "{origin}");
         }
         assert_eq!(look("/", &[ours]), Err(Refused::NothingHere));
+        let rebound = ("host", "evil.example:47811");
+        assert_eq!(look("/", &[rebound]), Err(Refused::WrongHost));
         assert_eq!(
             look("/mcp?key=hpmcp_a", &[ours]),
             Err(Refused::KeyInAddress)

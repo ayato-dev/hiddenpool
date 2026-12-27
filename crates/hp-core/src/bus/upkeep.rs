@@ -98,8 +98,7 @@ impl Core {
     pub(super) fn tidy_ways(&self) {
         let (store, network) = (self.inner.store.clone(), self.inner.network.clone());
         tokio::spawn(async move {
-            if let Ok(cards) = store.routes().list().await {
-                let routes = cards.iter().map(|card| card.id).collect();
+            if let Ok(routes) = store.routes().ids().await {
                 let tidied = tokio::task::spawn_blocking(move || network.tidy(&routes)).await;
                 if let Err(error) = tidied {
                     tracing::warn!(%error, "what deleted routes have left is not tidied");
@@ -112,7 +111,7 @@ impl Core {
     pub(super) fn bring_programs(&self) {
         let (store, tools) = (self.inner.store.clone(), self.inner.tools.clone());
         tokio::spawn(async move {
-            match store.routes().list().await {
+            match store.routes().one_of_each_kind().await {
                 Ok(cards) => tools.bring_for(&cards).await,
                 Err(error) => tracing::warn!(%error, "nobody knows what the ways need"),
             }

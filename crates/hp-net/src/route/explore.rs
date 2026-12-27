@@ -9,7 +9,7 @@ use hp_domain::route::{Hop, HopProblem, NetProblem, Protocol};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
-use super::{BadHop, Ready, Route};
+use super::{BadHop, Proxies, Ready, Route, beyond};
 use crate::dial::Dialer;
 use crate::{Stream, Target};
 
@@ -44,41 +44,46 @@ impl Route {
         if hops.is_empty() {
             return Err(BadHop::None.into());
         }
-        let mut route = Self::direct(dialer);
-        let mut found = Vec::new();
+        let (mut known, mut found) = (Vec::new(), Vec::new());
         for (number, mut hop) in hops.into_iter().enumerate() {
             if hop.proxy.protocol == Protocol::Unknown {
                 let server = Target {
                     host: hop.proxy.host.clone(),
                     port: hop.proxy.port.get(),
                 };
-                let kind = route.kind_of(&server).await.map_err(Unexplored::Problem)?;
+                let kind = kind_of(&*dialer, &known, &server).await;
+                let kind = kind.map_err(Unexplored::Problem)?;
                 hop.proxy.protocol = kind.ok_or(Unexplored::Problem(HopProblem {
                     hop: number,
                     problem: NetProblem::UnknownKind,
                 }))?;
                 found.push((number, hop.proxy.protocol.clone()));
             }
-            route.hops.push(Ready::new(hop)?);
+            known.push(Ready::new(hop)?);
         }
+        let route = Proxies::outside(known, dialer).into();
         Ok(Explored { route, found })
     }
+}
 
-    /// Asks from behind the proxies that are known already.
-    async fn kind_of(&self, server: &Target) -> Result<Option<Protocol>, HopProblem> {
-        let reach = async || {
-            let reached = timeout(REACHED_IN, self.beyond_the_proxies(server)).await;
-            reached.unwrap_or(Err(HopProblem {
-                hop: self.hops.len(),
-                problem: NetProblem::ServerSilent,
-            }))
-        };
-        if let Some([5, _]) = first_word(reach().await?, &SOCKS5_HELLO).await {
-            return Ok(Some(Protocol::Socks5));
-        }
-        let answer = first_word(reach().await?, HTTP_HELLO).await;
-        Ok((answer == Some(*b"HTTP/1.")).then_some(Protocol::Http))
+/// Asks from behind the proxies that are `known` already.
+async fn kind_of(
+    dialer: &dyn Dialer,
+    known: &[Ready],
+    server: &Target,
+) -> Result<Option<Protocol>, HopProblem> {
+    let reach = async || {
+        let reached = timeout(REACHED_IN, beyond(dialer, known, server)).await;
+        reached.unwrap_or(Err(HopProblem {
+            hop: known.len(),
+            problem: NetProblem::ServerSilent,
+        }))
+    };
+    if let Some([5, _]) = first_word(reach().await?, &SOCKS5_HELLO).await {
+        return Ok(Some(Protocol::Socks5));
     }
+    let answer = first_word(reach().await?, HTTP_HELLO).await;
+    Ok((answer == Some(*b"HTTP/1.")).then_some(Protocol::Http))
 }
 
 async fn first_word<const N: usize>(mut stream: Stream, hello: &[u8]) -> Option<[u8; N]> {

@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::HopProblem;
 
@@ -26,6 +27,8 @@ pub enum DatagramCheck {
     Yes,
     /// They do, but from another address than connections: a site sees both.
     OtherAddress {
+        /// Beside the address of the exit in one report.
+        #[serde(rename = "datagrams_ip")]
         ip: IpAddr,
     },
     No,
@@ -112,6 +115,13 @@ pub struct CheckReport {
 }
 
 impl CheckReport {
+    /// A report as it was written down. `None`: it cannot be read, and nobody knows more than
+    /// without a check.
+    #[must_use]
+    pub fn read(text: &str) -> Option<Self> {
+        serde_json::from_str(text).or_else(|_| read_old(text)).ok()
+    }
+
     /// Whether profiles can go online this way.
     #[must_use]
     pub fn works(&self) -> bool {
@@ -128,22 +138,80 @@ impl CheckReport {
     }
 }
 
+/// Up to 0.2.2 the address of the datagrams was called `ip` as well. It has taken the place of a
+/// known exit, and such a report stays without one.
+fn read_old(text: &str) -> serde_json::Result<CheckReport> {
+    let mut report: Map<String, Value> = serde_json::from_str(text)?;
+    if let Some(ip) = report.remove("ip") {
+        report.insert("datagrams_ip".to_owned(), ip);
+    }
+    serde_json::from_value(report.into())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use super::*;
+
+    const EXIT: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 20));
+    const OTHER: IpAddr = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 21));
+
+    fn report(exit: Exit, datagrams: DatagramCheck) -> CheckReport {
+        CheckReport {
+            checked_at: 1,
+            exit,
+            ipv6: None,
+            latency_ms: Some(140),
+            datagrams,
+            problem: None,
+            told: Vec::new(),
+            place: None,
+        }
+    }
+
+    #[test]
+    fn a_report_comes_back_as_it_was_written() {
+        let exits = [
+            Exit::Known { ip: EXIT },
+            Exit::Changing {
+                ips: vec![EXIT, OTHER],
+            },
+            Exit::Unknown { answers: 1 },
+        ];
+        for exit in exits {
+            for datagrams in [
+                DatagramCheck::Yes,
+                DatagramCheck::OtherAddress { ip: OTHER },
+                DatagramCheck::No,
+                DatagramCheck::NotSupported,
+            ] {
+                let report = report(exit.clone(), datagrams);
+                // The network process sends it as a value, and the database keeps the text.
+                let value = serde_json::to_value(&report).unwrap();
+                assert_eq!(serde_json::from_value(value).ok().as_ref(), Some(&report));
+                let text = serde_json::to_string(&report).unwrap();
+                assert_eq!(CheckReport::read(&text), Some(report), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_of_an_earlier_version_gives_what_is_true_in_it() {
+        let changing = r#"{"checked_at":1,"exit":"changing","ips":["198.51.100.20"],
+            "latency_ms":140,"datagrams":"other_address","ip":"198.51.100.21"}"#;
+        let exit = Exit::Changing { ips: vec![EXIT] };
+        let datagrams = DatagramCheck::OtherAddress { ip: OTHER };
+        assert_eq!(CheckReport::read(changing), Some(report(exit, datagrams)));
+        // Both are the address of the datagrams.
+        let doubled = r#"{"checked_at":1,"exit":"known","ip":"198.51.100.21",
+            "datagrams":"other_address","ip":"198.51.100.21"}"#;
+        assert_eq!(CheckReport::read(doubled), None);
+    }
 
     #[test]
     fn a_report_is_flat_json() {
         let report = CheckReport {
-            checked_at: 1,
-            exit: Exit::Known {
-                ip: [198, 51, 100, 20].into(),
-            },
-            ipv6: None,
-            latency_ms: Some(140),
-            datagrams: DatagramCheck::Yes,
-            problem: None,
-            told: Vec::new(),
             place: Some(Place {
                 country: "DE".to_owned(),
                 city: None,
@@ -151,6 +219,7 @@ mod tests {
                 point: None,
                 network: None,
             }),
+            ..report(Exit::Known { ip: EXIT }, DatagramCheck::Yes)
         };
         let json = serde_json::json!({
             "checked_at": 1, "exit": "known", "ip": "198.51.100.20", "latency_ms": 140,

@@ -320,17 +320,25 @@ impl Packages {
         let folder = self.folder(&key);
         let program = folder.join(&receipt.executable);
         let hash = unpack::hash_of(&program, &CancellationToken::new());
-        let expected = receipt
-            .files
-            .iter()
-            .find(|file| file.path == receipt.executable);
-        match (hash, expected) {
+        match (hash, receipt.program()) {
             (Ok(hash), Some(expected)) if hash == expected.sha256 => Ok(program),
             _ => Err(PackagesError::Damaged {
                 engine: key.0,
                 version: key.1,
             }),
         }
+    }
+
+    /// Whether the program of an installed version is still there, and as long as it was. Only a
+    /// look at the disk: [`Self::trusted_executable`] reads the whole file.
+    #[must_use]
+    pub fn is_in_place(&self, engine: &EngineId, version: &VersionId) -> bool {
+        let key = (engine.clone(), version.clone());
+        self.receipt(&key).is_some_and(|receipt| {
+            let program = std::fs::metadata(self.folder(&key).join(&receipt.executable));
+            let found = program.ok().map(|file| file.len());
+            found.is_some() && found == receipt.program().map(|file| file.size)
+        })
     }
 
     /// Whether the version can be brought or is there. Reads the disk.
@@ -408,7 +416,7 @@ impl Packages {
         let this = self.clone();
         tokio::spawn(async move {
             let ended = this.bring(&key, &entry, &stop).await;
-            this.end(&key, ended).await;
+            this.end(&key, ended);
         });
         Ok(())
     }
@@ -454,8 +462,7 @@ impl Packages {
         let this = self.clone();
         tokio::spawn(async move {
             let checked = tokio::task::spawn_blocking(move || receipt.check(&folder, &stop)).await;
-            this.end(&key, checked.unwrap_or_else(|e| Err(e.into())))
-                .await;
+            this.end(&key, checked.unwrap_or_else(|e| Err(e.into())));
         });
         Ok(())
     }
@@ -609,7 +616,7 @@ impl Packages {
         Some(stop)
     }
 
-    async fn end(&self, key: &Key, ended: Result<(), Failure>) {
+    fn end(&self, key: &Key, ended: Result<(), Failure>) {
         let (engine, version) = key;
         let problem = match &ended {
             Ok(()) => {
@@ -622,9 +629,13 @@ impl Packages {
             }
         };
         let spoiled = ended.is_err_and(|failure| failure.spoils_the_download());
-        let discard = {
+        {
             let mut jobs = self.jobs();
             let discard = jobs.get(key).is_some_and(|job| job.discard);
+            if spoiled || discard {
+                // Until the lock is given back nobody begins to download anew.
+                delete_file(&self.part(key));
+            }
             match problem.filter(|_| !discard) {
                 // The disk tells the rest: installed, half downloaded or neither.
                 None => {
@@ -636,10 +647,6 @@ impl Packages {
                     }
                 }
             }
-            discard
-        };
-        if spoiled || discard {
-            let _ = tokio::fs::remove_file(self.part(key)).await;
         }
         self.tell();
         self.inner.ended.send_replace(());

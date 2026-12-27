@@ -98,6 +98,7 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     let (data, mode) = resolve_root(args)?;
     // Step 1a: first of all, before keys and secrets exist in memory.
     let wer = hp_platform::dumps::no_heap_in_reports();
+    let files = hp_platform::files::open_as_many_as_allowed();
 
     // Step 2.
     let roots = DataRoots::new(data.clone(), mode);
@@ -140,6 +141,9 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     }
     if loaded.is_out_of_reach {
         tracing::warn!("settings.toml could not be read, defaults applied");
+    }
+    if let Err(error) = files {
+        tracing::warn!(%error, "only a few files can be open at once");
     }
     if let Some(backup) = &loaded.damaged_backup {
         tracing::warn!(backup = %backup.display(), "settings.toml was damaged, defaults applied");

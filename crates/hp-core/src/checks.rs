@@ -366,10 +366,15 @@ impl ChecksService {
         let card = inner.store.routes().get(id).await.ok();
         let program = card.as_ref().and_then(|card| card.way.program());
         let last = card.and_then(|card| card.last_check);
-        inner.tools.ready(program).await?;
+        inner.tools.ready(program.clone()).await?;
         let wanted = self.wanted(depth, listener_id);
         let now = wanted.now_ms;
-        let (way_id, checked) = inner.network.check(id, wanted).await;
+        let (mut way_id, mut checked) = inner.network.check(id, wanted).await;
+        if let Err(LaunchProblem::NoProgram { .. }) = checked {
+            // Not the one that was installed. By now it is on its way once more.
+            inner.tools.ready(program).await?;
+            (way_id, checked) = inner.network.check(id, wanted).await;
+        }
         let mut report = broken_at(checked, now)?;
         self.find_place(&mut report, last).await;
         // The route may have been changed meanwhile, and this tells nothing about the new one.

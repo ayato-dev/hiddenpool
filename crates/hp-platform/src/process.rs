@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hp_domain::Secret;
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,9 @@ use crate::sys::system::{browsers, process as sys, start};
 
 pub use browsers::{close_windows, has_window, put_windows_aside};
 pub use sys::{Job, Process};
+
+/// How often a process is looked at whose end the system does not tell by itself.
+pub(crate) const NOW_AND_THEN: Duration = Duration::from_millis(500);
 
 /// Names a process for good: an id alone is given to another process later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

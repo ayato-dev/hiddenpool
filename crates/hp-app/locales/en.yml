@@ -316,6 +316,7 @@ errors:
   ENGINE_IN_USE: "The browser is used by profiles. Delete these profiles or move them to another browser."
   INTERNAL: "Internal error. See the log for details."
   ROUTE_NOT_FOUND: "Proxy not found."
+  EXTENSION_NOT_FOUND: "Extension or set not found."
   ROUTE_IN_USE: "The proxy is part of a chain. Delete the chain first."
   VAULT_LOCKED: "Proxy passwords are unavailable: the encryption key is lost."
 

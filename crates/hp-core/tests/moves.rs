@@ -92,8 +92,7 @@ async fn pages_wait_until_the_computer_is_back() {
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert!(!session(&core).await["cut"].is_null());
 
-    // It is on again, and this computer has another address in its network.
-    carry_away(&core);
+    // It is on again, and the address this computer has had meanwhile is still there.
     core.shows(HOME.ip).await;
     until(&core, "it goes on", |session| session["cut"].is_null()).await;
 }

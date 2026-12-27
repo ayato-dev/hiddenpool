@@ -4,6 +4,7 @@
 mod browser;
 mod check;
 mod cookies;
+mod disposable;
 mod gate;
 mod guard;
 mod held;
@@ -14,22 +15,22 @@ mod sealed;
 mod windows;
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use hp_domain::command::fingerprints::Checking;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::command::{Ack, Caller};
 use hp_domain::event::CoreEvent;
-use hp_domain::profile::{LaunchMode, ProfileCard, ProfileKind};
-use hp_domain::session::{Cut, Hold, LaunchProblem, OnMismatch, Session, SessionState};
+use hp_domain::profile::{LaunchMode, ProfileCard};
+use hp_domain::session::{Cut, Hold, LaunchProblem, NewAddress, OnMismatch, Session, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_platform::PlatformError;
 use hp_platform::process::Process;
+use hp_platform::sync::lock;
 use hp_store::{Store, StoreError};
 use tokio::sync::{OnceCell, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
@@ -51,6 +52,7 @@ pub(crate) use cookies::{CookieWork, CookiesDone};
 pub(crate) use guard::Seen;
 use held::Place;
 use opening::STOPPED;
+use sealed::is_sealing;
 pub(crate) use sealed::judge;
 use windows::Windows;
 
@@ -122,6 +124,7 @@ struct Entry {
     cut: Option<Cut>,
     /// The way it goes online by until it closes.
     route_id: Option<RouteId>,
+    new_address: Option<NewAddress>,
     /// It closes only to open again like this.
     next: Option<Wishes>,
 }
@@ -137,6 +140,7 @@ impl Entry {
             dresser: None,
             cut: None,
             route_id: None,
+            new_address: None,
             next: None,
         }
     }
@@ -209,6 +213,7 @@ impl SessionsService {
                 network: entry.network.as_ref().map(Watch::state),
                 cut: entry.cut.clone(),
                 route_id: entry.route_id,
+                new_address: entry.new_address.clone(),
                 hold: entry.pages.as_deref().map(Pages::hold),
             })
             .collect()
@@ -453,7 +458,7 @@ impl SessionsService {
         self.inner.is_ending.store(true, Ordering::Relaxed);
         let settings = self.inner.parts.settings.view().await;
         let are_kept = settings.file.app.keep_browsers_on_exit;
-        let with_password = self.with_password().await;
+        let with_password = self.seal_before_the_end().await;
         let mut ids = with_password.clone();
         for (id, entry) in &*self.entries() {
             // A start, cookies on their way and an archive are work of this program, and so is a
@@ -462,7 +467,6 @@ impl SessionsService {
                 ids.push(*id);
             }
         }
-        let is_sealing = |state: &SessionState| matches!(state, SessionState::Sealing { .. });
         let is_open = |state: &SessionState| state.is_active() && !is_sealing(state);
         let mut force = false;
         loop {
@@ -493,7 +497,9 @@ impl SessionsService {
     pub fn find_again(&self, still_open: Vec<(SessionRecord, Process)>) {
         for (record, process) in still_open {
             let (id, wishes) = (record.profile_id, Wishes::default());
-            let (entrance, seen) = (record.entrance, record.seen.clone());
+            let (mut entrance, seen) = (record.entrance, record.seen.clone());
+            // Versions up to 0.2.2 have written it down only once.
+            entrance.approved = entrance.approved.or(seen.ip);
             tracing::info!(profile = %id, "a browser has outlived the program");
             let state = SessionState::Running {
                 since: record.since,
@@ -680,30 +686,12 @@ impl SessionsService {
                 self.seals().leave(id)
             }
             Err(problem) => {
-                tracing::warn!(profile = %id, ?problem, "a profile is not open");
+                tracing::warn!(profile = %id, problem = problem.name(), "a profile is not open");
                 // What lies in the open is sealed with its key.
                 let is_sealed = !matches!(problem, LaunchProblem::NotSealed(_));
                 *entry = Entry::new(SessionState::Failed(problem), entry.wishes.clone());
                 is_sealed && self.seals().leave(id)
             }
-        }
-    }
-
-    /// A disposable profile leaves nothing behind.
-    async fn erase_disposable(&self, id: ProfileId) {
-        let parts = &self.inner.parts;
-        let card = parts.store.profiles().get(id).await;
-        if !card.is_ok_and(|card| card.kind == ProfileKind::Disposable) {
-            return;
-        }
-        let folder = parts.folders.path(id);
-        let erased = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&folder) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        });
-        // The next start erases once more before it begins.
-        if let Ok(Err(e)) = erased.await {
-            tracing::warn!(profile = %id, error = %e, "the data of a profile are not erased yet");
         }
     }
 
@@ -746,15 +734,11 @@ impl SessionsService {
     }
 
     fn checks(&self) -> MutexGuard<'_, HashMap<ProfileId, Checking>> {
-        let checking = self.inner.checking.lock();
-        checking.unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.checking)
     }
 
     fn entries(&self) -> MutexGuard<'_, Entries> {
-        self.inner
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.entries)
     }
 }
 

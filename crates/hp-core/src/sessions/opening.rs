@@ -8,6 +8,7 @@ use futures::FutureExt as _;
 use futures::future::FusedFuture as _;
 use hp_automation::{DriveError, Driver, Language};
 use hp_domain::ProfileId;
+use hp_domain::extension::Family;
 use hp_domain::identity::Machine;
 use hp_domain::profile::LaunchMode;
 use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
@@ -19,7 +20,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::browser::{Browser, LOOK_EVERY};
 use super::guard::Seen;
-use super::ready::{Prepared, Ready, internal};
+use super::ready::{Prepared, Ready, Stays, internal};
 use super::{CLOSES_IN, SessionsService, Wishes};
 use crate::network::Entrance;
 use crate::pages::{Pages, SPEAKS_IN};
@@ -110,11 +111,15 @@ impl SessionsService {
     ) -> Result<Opened, LaunchProblem> {
         let parts = &self.inner.parts;
         self.connect(id, &entrance);
+        let surroundings = &ready.surroundings;
         let seen = Seen {
-            ip: ready.surroundings.exit,
-            place: ready.surroundings.place.clone(),
+            ip: surroundings.exit,
+            is_told: surroundings.told_to_calls().is_some()
+                && Family::of(&ready.card.engine) == Family::Chromium,
+            place: surroundings.place.clone(),
             own: hp_platform::net::way_out(),
-            is_near: ready.surroundings.is_near,
+            is_near: surroundings.is_near,
+            is_changing: surroundings.stays == Stays::ForOneConnection,
         };
         let hands = match wishes.launch_mode.unwrap_or(ready.card.launch_mode) {
             LaunchMode::Normal => Hands::Person,

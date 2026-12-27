@@ -112,9 +112,12 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
 
 fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Vec<OsString> {
     let identity = launch.identity;
-    let mut data = OsString::from("--user-data-dir=");
-    data.push(launch.data());
-    let mut args = vec![data];
+    let data = launch.data();
+    #[cfg(target_os = "macos")]
+    let data = hp_platform::paths::with_its_caches(&data);
+    let mut place = OsString::from("--user-data-dir=");
+    place.push(data);
+    let mut args = vec![place];
     let mut add = |arg: String| args.push(arg.into());
     add("--no-first-run".to_owned());
     add("--no-default-browser-check".to_owned());
@@ -185,7 +188,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
             add(arg.to_owned());
         }
     }
-    // Otherwise a bar in every window says that such a flag is dangerous. Pages do not see it.
+    // Otherwise a bar in every window says that such a flag is dangerous, and Windows keeps the
+    // pages a person visits most in a menu of the taskbar. Pages do not see it.
     add("--test-type".to_owned());
     if !launch.has_datagrams() {
         add("--disable-quic".to_owned());

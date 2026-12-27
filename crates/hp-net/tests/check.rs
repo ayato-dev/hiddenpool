@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Protocol};
-use hp_net::check::{Depth, check, glance};
+use hp_net::check::{Depth, Probes, check, glance};
 use hp_net::world::{Kind, Outside, Spy, hop, named_hop, page_with, proxy, through};
 use hp_net::{Route, Unexplored};
 use tokio::net::TcpListener;
@@ -84,7 +84,7 @@ async fn a_glance_asks_one_service_and_no_more() {
     let outside = world().await;
     let server = proxy(&outside, Kind::Socks5, "", "").await;
     let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
-    let seen = glance(&route, &Outside::probes(), 7).await;
+    let seen = glance(&route, &Outside::probes().v4, 7).await;
     assert_eq!((seen.ip(), seen.problem), (EXIT.parse().ok(), None));
     assert_eq!(outside.asked().len(), 1);
 
@@ -92,7 +92,10 @@ async fn a_glance_asks_one_service_and_no_more() {
     let closed = nobody.local_addr().unwrap();
     drop(nobody);
     let route = through(&Spy::default(), vec![hop(Kind::Socks5, closed, "", "")]);
-    let problem = glance(&route, &Outside::probes(), 7).await.problem.unwrap();
+    let problem = glance(&route, &Outside::probes().v4, 7)
+        .await
+        .problem
+        .unwrap();
     assert!(problem.problem.is_about_the_proxy(), "{problem:?}");
 }
 
@@ -268,4 +271,16 @@ async fn what_is_no_proxy_is_said_so() {
         problem(explore(closed).await),
         Some(NetProblem::ServerRefused)
     );
+}
+
+/// Whoever sees both would know who is behind a profile.
+#[test]
+fn no_service_sees_a_profile_and_the_address_of_the_computer() {
+    let probes = Probes::default();
+    let others = [&probes.v4, &probes.v6, &probes.places]
+        .into_iter()
+        .flatten();
+    let others = others.chain([&probes.v4_spare, &probes.ping]);
+    let mut hosts = others.map(|page| &page.target.host);
+    assert!(hosts.all(|host| probes.own.iter().all(|own| own.target.host != *host)));
 }

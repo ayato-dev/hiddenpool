@@ -11,6 +11,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::sleep;
 
+/// So many times longer than for its last word somebody waits for a site to take what is there.
+const PATIENCE_WITH_A_STUCK_SITE: u32 = 5;
+
 /// What went through an entrance since it opened, and what is open now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Counts {
@@ -93,8 +96,17 @@ pub struct Metered<'a> {
 struct Talk {
     /// The browser has said its last word.
     is_over: AtomicBool,
-    /// Bytes from the site.
-    heard: AtomicU64,
+    /// Bytes wait for a site that takes none. Until they are gone nobody hears the browser, not
+    /// even that it has left.
+    is_stuck: AtomicBool,
+    /// Counts whatever happens, in both directions.
+    steps: AtomicU64,
+}
+
+impl Talk {
+    fn goes_on(&self) {
+        self.steps.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 impl<'a> Metered<'a> {
@@ -106,22 +118,74 @@ impl<'a> Metered<'a> {
         }
     }
 
+    /// The other end of the connection.
+    pub fn site<S>(&self, stream: S) -> Site<S> {
+        Site {
+            stream,
+            talk: Arc::clone(&self.talk),
+        }
+    }
+
     /// Waits until the browser has said its last word and the site has not said any for at least
-    /// so long. A site that never closes its side would keep the connection for ever.
+    /// so long, or until the site has not taken what waits for it for several times as long. Such
+    /// a connection would stay for ever.
     pub fn is_abandoned(&self, silence: Duration) -> impl Future<Output = ()> + use<> {
         let talk = Arc::clone(&self.talk);
         async move {
-            let mut before = None;
+            let (mut before, mut quiet) = (0, 0);
             loop {
                 sleep(silence).await;
+                let steps = talk.steps.load(Ordering::Relaxed);
+                quiet = if steps == before { quiet + 1 } else { 0 };
+                before = steps;
                 let is_over = talk.is_over.load(Ordering::Relaxed);
-                let heard = is_over.then(|| talk.heard.load(Ordering::Relaxed));
-                if heard.is_some() && heard == before {
+                let is_stuck = talk.is_stuck.load(Ordering::Relaxed);
+                if is_over && quiet > 0 || is_stuck && quiet >= PATIENCE_WITH_A_STUCK_SITE {
                     return;
                 }
-                before = heard;
             }
         }
+    }
+}
+
+/// The connection of a site, which tells whether the site takes what it is sent.
+pub struct Site<S> {
+    stream: S,
+    talk: Arc<Talk>,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Site<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(context, buffer)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Site<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.stream).poll_write(context, bytes);
+        self.talk
+            .is_stuck
+            .store(written.is_pending(), Ordering::Relaxed);
+        if written.is_ready() {
+            self.talk.goes_on();
+        }
+        written
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(context)
     }
 }
 
@@ -137,6 +201,7 @@ impl AsyncRead for Metered<'_> {
         if length == 0 {
             self.talk.is_over.store(true, Ordering::Relaxed);
         }
+        self.talk.goes_on();
         self.meter.up(length);
         Poll::Ready(Ok(()))
     }
@@ -150,7 +215,7 @@ impl AsyncWrite for Metered<'_> {
     ) -> Poll<io::Result<usize>> {
         let written = ready!(Pin::new(&mut self.stream).poll_write(context, bytes))?;
         self.meter.down(written);
-        self.talk.heard.fetch_add(written as u64, Ordering::Relaxed);
+        self.talk.goes_on();
         Poll::Ready(Ok(written))
     }
 
@@ -200,5 +265,30 @@ mod tests {
             metered.write_all(b"more").await.unwrap();
         }
         timeout(LONG, is_abandoned).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_site_that_takes_nothing_is_not_waited_for_for_ever() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let browser = TcpStream::connect(address).await.unwrap();
+        let _accepted = listener.accept().await.unwrap();
+        let sent = TcpStream::connect(address).await.unwrap();
+        let (mut taken, _) = listener.accept().await.unwrap();
+        let meter = Meter::default();
+        let metered = Metered::new(browser, &meter);
+        let mut site = metered.site(sent);
+
+        let all = vec![0; 32 << 20];
+        let waits = timeout(LONG, site.write_all(&all)).await;
+        assert!(waits.is_err(), "it takes nothing");
+        let mut is_abandoned = std::pin::pin!(metered.is_abandoned(SILENCE));
+        for _ in 0..8 {
+            let waits = timeout(SILENCE, &mut is_abandoned).await;
+            assert!(waits.is_err(), "it takes a little now and then");
+            taken.read_exact(&mut vec![0; 1 << 20]).await.unwrap();
+            let _ = timeout(SILENCE / 2, site.write_all(&all)).await;
+        }
+        timeout(SILENCE * 8, is_abandoned).await.unwrap();
     }
 }

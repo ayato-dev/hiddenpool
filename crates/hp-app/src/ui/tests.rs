@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
@@ -20,6 +20,7 @@ use hp_domain::event::CoreEvent;
 use hp_domain::id::OperationId;
 use hp_domain::settings::{FileSettings, Language, Settings, Theme};
 use hp_platform::paths::{AppMode, DataRoots};
+use hp_platform::sync::lock;
 use hp_ui::ThemeMode;
 use hp_ui::theme;
 use serde_json::json;
@@ -53,11 +54,10 @@ impl FakeCore {
         if self.refuses.load(Ordering::Relaxed) && changes {
             return Err(CommandError::new(ErrorCode::StorageError, []));
         }
-        let lock = || self.view.lock().unwrap_or_else(PoisonError::into_inner);
         let value = match command {
-            Command::SettingsGeneralGet(_) => serde_json::to_value(&*lock()),
+            Command::SettingsGeneralGet(_) => serde_json::to_value(&*lock(&self.view)),
             Command::SettingsGeneralSet(change) => {
-                let mut view = lock();
+                let mut view = lock(&self.view);
                 let patch = change.file.clone().unwrap_or_else(|| json!({}));
                 view.file = view.file.patched(&patch).unwrap().0;
                 view.revision += 1;
@@ -83,10 +83,7 @@ impl FakeCore {
 
 impl CommandBus for FakeCore {
     fn dispatch(&self, envelope: Envelope) -> BusFuture<'_, Reply> {
-        self.asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(envelope.command.name().as_str());
+        lock(&self.asked).push(envelope.command.name().as_str());
         let answer = self.answer(&envelope.command).map(Reply::Done);
         let is_walk = matches!(envelope.command, Command::StorageUsage(_));
         Box::pin(async move {
@@ -146,7 +143,7 @@ impl Stage {
         let roots = data.path().to_path_buf();
         let env = AppEnv {
             exe: "hiddenpool.exe".into(),
-            roots: DataRoots::from(roots, AppMode::Installed, &FileSettings::default()),
+            roots: DataRoots::new(roots, AppMode::Installed),
             version: "1.2.3",
             commit: "",
             built_at: None,

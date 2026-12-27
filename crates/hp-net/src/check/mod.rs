@@ -19,7 +19,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::{Route, Target};
 
-const V4_ANSWERS: Duration = Duration::from_secs(8);
+/// Longer than a proxy may take, so that a silent one is told from a silent service.
+const V4_ANSWERS: Duration = Duration::from_secs(10);
 const V6_ANSWERS: Duration = Duration::from_secs(5);
 const PLACE_ANSWERS: Duration = Duration::from_secs(4);
 const PING_ANSWERS: Duration = Duration::from_secs(10);
@@ -42,6 +43,9 @@ pub struct Probes {
     pub v4: Vec<Page>,
     /// Asked when too few of the others have answered.
     pub v4_spare: Page,
+    /// Asked about the address of this computer itself. None of the others may see that one: it
+    /// would know who is behind a profile.
+    pub own: Vec<Page>,
     /// Reachable only by IPv6.
     pub v6: Vec<Page>,
     /// Answers with nothing, as fast as it can.
@@ -75,6 +79,7 @@ impl Default for Probes {
                 page("ipv4.icanhazip.com", "/"),
             ],
             v4_spare: page("v4.ident.me", "/"),
+            own: vec![page("ipinfo.io", "/ip"), page("ifconfig.me", "/ip")],
             v6: vec![page("api6.ipify.org", "/"), page("ipv6.icanhazip.com", "/")],
             ping: Page {
                 secure: false,
@@ -176,15 +181,15 @@ async fn by<T>(end: Instant, part: impl Future<Output = T>, nothing: T) -> T {
     timeout_at(end, part).await.unwrap_or(nothing)
 }
 
-/// Only the address, from the first service that answers.
-pub async fn glance(route: &Route, probes: &Probes, now_ms: i64) -> CheckReport {
+/// Only the address, from the first of the `pages` that answers.
+pub async fn glance(route: &Route, pages: &[Page], now_ms: i64) -> CheckReport {
     let trouble = Mutex::new(None);
     let asker = Asker {
         route,
         trouble: &trouble,
     };
     let mut exit = Exit::Unknown { answers: 0 };
-    for page in &probes.v4 {
+    for page in pages {
         let seen = asker.address::<std::net::Ipv4Addr>(page, V4_ANSWERS).await;
         if let Some(ip) = seen {
             exit = Exit::Known { ip: ip.into() };

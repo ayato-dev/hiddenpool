@@ -522,7 +522,9 @@ fn row(
         .rounded(metrics::RADIUS_SMALL)
         .text_role(role)
         .text_color(ink)
-        .when(under_cursor, |this| this.bg(t.bg.pop().1))
+        .when(under_cursor, |this| {
+            this.bg(t.bg.pop().1).aria_active_descendant()
+        })
         .when(!can_press, |this| this.opacity(0.45))
         .when(can_press, |this| {
             this.on_hover(move |&over, window, cx| {

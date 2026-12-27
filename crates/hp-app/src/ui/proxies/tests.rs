@@ -1,6 +1,9 @@
 //! The page with the proxies on a platform without a screen, with a real core behind it.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Modifiers, Pixels, TestAppContext, Window};
 use hp_domain::command::profiles::ProfileUpdate;
@@ -18,6 +21,7 @@ use serde_json::json;
 use super::add::Added;
 use super::pick;
 use super::screen::{ProxiesScreen, Work};
+use super::{Changed, Checked};
 use crate::ui::Ui;
 use crate::ui::profiles::{gate, opening};
 use crate::ui::section::Section;
@@ -304,6 +308,39 @@ fn every_word_of_the_search_narrows_the_list(cx: &mut TestAppContext) {
     assert_eq!(page.proxy_names(), ["Rome"]);
 }
 
+/// Thousands of them may be checked at once, and nobody reads or sorts all of them for each.
+#[gpui_kit::test]
+fn a_check_changes_only_its_own_proxy(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import(THREE);
+    page.press("secondary-f");
+    page.write("berlin");
+    assert_eq!(page.proxy_names(), [""; 0]);
+    let lists = Rc::new(Cell::new(0));
+    let count = Rc::clone(&lists);
+    let _subscription = page.window.update(|_, cx| {
+        let proxies = Ui::global(cx).proxies.clone();
+        cx.subscribe(&proxies, move |_, _: &Changed, _| {
+            count.set(count.get() + 1)
+        })
+    });
+    let mut card = page.proxies().remove(0);
+    let report = json!({ "checked_at": 0, "exit": "known", "ip": "198.51.100.20",
+        "datagrams": "yes", "place": { "country": "DE", "city": "Berlin" } });
+    card.last_check = serde_json::from_value(report).unwrap();
+    let is_checking = false;
+    page.in_window(move |_, cx| {
+        let proxies = Ui::global(cx).proxies.clone();
+        proxies.update(cx, |proxies, cx| {
+            proxies.learn_checks(vec![Checked { card, is_checking }], cx);
+        });
+    });
+    assert_eq!(
+        (page.proxy_names(), lists.get()),
+        (vec!["Oslo".to_owned()], 0)
+    );
+}
+
 #[gpui_kit::test]
 fn a_proxy_is_found_by_its_id_wherever_its_name_puts_it(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);
@@ -431,6 +468,41 @@ fn a_complaint_stays_with_what_it_is_about(cx: &mut TestAppContext) {
     page.press("enter");
     assert!(page.top("proxy-kind") < with_complaint);
     assert!(matches!(&page.proxies()[0].way, Way::Proxy(proxy) if proxy.port.get() == 9999));
+}
+
+#[gpui_kit::test]
+fn a_second_mistake_does_not_hide_the_first(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    page.press("tab");
+    page.press("tab");
+    let write = |page: &mut Page, text: &str| {
+        page.press("secondary-a");
+        page.write(text);
+        page.press("enter");
+        page.top("proxy-kind")
+    };
+    let with_one = write(&mut page, "198.51.100.9:99999");
+    page.press("tab");
+    assert!(write(&mut page, "99999") > with_one, "each has its line");
+    assert_eq!(write(&mut page, "1090"), with_one, "the first one is left");
+}
+
+#[gpui_kit::test]
+fn a_refusal_after_the_window_is_told_once(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://alice:s3cret@198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    page.click("proxy-kind");
+    // SOCKS4 has no passwords, and the window is closed before the core has said so.
+    let socks4 = page.bounds("menu-3").center();
+    page.window.simulate_click(socks4, Modifiers::default());
+    page.press("escape");
+    assert!(page.window.debug_bounds("proxy-kind").is_none());
+    assert_eq!(page.toasts(), 1);
 }
 
 #[gpui_kit::test]

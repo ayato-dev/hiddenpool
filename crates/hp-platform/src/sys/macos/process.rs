@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use libc::{c_int, pid_t, proc_bsdinfo};
@@ -17,6 +17,7 @@ use tokio::io::unix::AsyncFd;
 
 use crate::PlatformError;
 use crate::process::Identity;
+use crate::sync::lock;
 
 /// Between being announced and being known the end of a process takes a moment.
 const MOMENT: Duration = Duration::from_millis(2);
@@ -55,7 +56,7 @@ impl Own {
 
 impl Drop for Own {
     fn drop(&mut self) {
-        let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut left = lock(&LEFT);
         left.push(self.0);
         left.retain(|pid| !bury(*pid));
     }

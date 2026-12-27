@@ -21,6 +21,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _};
 
 use super::awaited::{self, Awaited, Awaits};
+use super::files::Wanted;
 use super::profiles::entries::lists;
 use super::sounds::{self, Sound};
 use super::{Ui, card, files, i18n, transfer};
@@ -149,7 +150,7 @@ impl Load {
     }
 
     fn choose_file(window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = files::choose(cx);
+        let chosen = files::choose(Wanted::Files, cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Some(path) = chosen.await {
                 let _ = this.update_in(cx, |this, window, cx| {

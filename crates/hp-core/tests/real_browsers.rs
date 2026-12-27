@@ -847,6 +847,13 @@ async fn closes_with_its_last_window(engine: &str) {
         "{engine}: closed {:?} after its last window",
         since.elapsed()
     );
+    #[cfg(target_os = "macos")]
+    {
+        let folder = core.dir.path().join("profiles");
+        let folder = folder.join(profile.as_str().unwrap()).canonicalize();
+        let apart = hp_platform::paths::caches_apart(&folder.unwrap()).unwrap();
+        assert!(!apart.exists(), "caches lie outside the profile");
+    }
 }
 
 /// A profile has two windows when it is closed.
@@ -915,12 +922,14 @@ fn needs_windows() {
     assert!(!is_unseen, "run it without HIDDENPOOL_HEADLESS");
 }
 
-/// Cookies are put into a closed profile, the profile moves to another computer in a file, and
-/// the site there sees whom it knows.
+/// Cookies are put into a closed profile, the site writes something down, the profile moves to
+/// another computer in a file, and the site there sees whom it knows.
 async fn moves_with_its_cookies(engine: &str) {
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
     let page = "<!doctype html><title>Site</title><script>
-        fetch('/tell?' + encodeURIComponent(JSON.stringify({ cookie: document.cookie })));
+        const met = Number(localStorage.met || 0) + 1;
+        localStorage.met = met;
+        fetch('/tell?' + encodeURIComponent(JSON.stringify({ met, cookie: document.cookie })));
     </script>";
     let site = server(page.to_owned()).await;
     let outside = Outside::default();
@@ -946,6 +955,32 @@ async fn moves_with_its_cookies(engine: &str) {
     let export = ask(&old, "cookie_export", json!({ "profile_id": profile })).await;
     assert_eq!(export["count"], 2, "{export}");
 
+    let visit = async |core: &TestCore, met: usize| {
+        let ids = json!({ "profile_ids": [profile] });
+        ask(core, "profile_launch", ids.clone()).await;
+        let since = Instant::now();
+        while !site.told().contains(&format!("\"met\":{met}")) {
+            let state = state(core).await;
+            assert!(!matches!(state, Some(SessionState::Failed(_))), "{state:?}");
+            assert!(since.elapsed() < PATIENCE, "{state:?} {}", site.told());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let told = site.told();
+        let told = told.lines().last().unwrap();
+        eprintln!("{engine}: {told} after {:?}", since.elapsed());
+        assert!(
+            told.contains("signed%3Din") && told.contains("below%3Dtoo"),
+            "{told}"
+        );
+        // The browser writes such things down once in a while.
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        ask(core, "profile_stop", ids).await;
+        while state(core).await.is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    visit(&old, 1).await;
+
     let file = old.dir.path().join("real.hiddenpool");
     let password = "seven quiet lamps under water";
     let export = json!({ "profile_ids": [profile], "path": file, "password": password });
@@ -956,24 +991,7 @@ async fn moves_with_its_cookies(engine: &str) {
     put_base(new.dir.path(), &[BERLIN]);
     let import = json!({ "profile_ids": [profile], "path": file, "password": password });
     run(&new, "profile_import", import).await;
-    ask(&new, "profile_launch", json!({ "profile_ids": [profile] })).await;
-    let since = Instant::now();
-    while !site.told().contains("cookie") {
-        let state = state(&new).await;
-        assert!(!matches!(state, Some(SessionState::Failed(_))), "{state:?}");
-        assert!(since.elapsed() < PATIENCE, "{state:?} {}", site.told());
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let told = site.told();
-    eprintln!("{engine}: {told} after {:?}", since.elapsed());
-    assert!(
-        told.contains("signed%3Din") && told.contains("below%3Dtoo"),
-        "{told}"
-    );
-    ask(&new, "profile_stop", json!({ "profile_ids": [profile] })).await;
-    while state(&new).await.is_some() {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    visit(&new, 2).await;
 }
 
 /// Waits for the end of a long command.

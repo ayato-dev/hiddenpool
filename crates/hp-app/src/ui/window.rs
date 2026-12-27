@@ -90,12 +90,16 @@ pub fn with_window<T>(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) -> T
 /// Tells about a failure: with a toast and a sound while the window is open. Without a window
 /// the log has it.
 pub fn tell_error(text: &SharedString, cx: &mut App) {
-    let shown = with_window(cx, |window, cx| {
-        toast::show(ToastKind::Error, text.clone(), None, window, cx);
-    });
+    let shown = with_window(cx, |window, cx| tell_error_in(text.clone(), window, cx));
     if shown.is_none() {
         tracing::warn!(%text, "an error came while the window was closed");
+        sounds::play(Sound::Failed, cx);
     }
+}
+
+/// The same in the window it belongs to, which need not be that of the program.
+pub fn tell_error_in(text: SharedString, window: &mut Window, cx: &mut App) {
+    toast::show(ToastKind::Error, text, None, window, cx);
     sounds::play(Sound::Failed, cx);
 }
 

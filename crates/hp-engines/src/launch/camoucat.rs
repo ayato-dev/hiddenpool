@@ -59,6 +59,9 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
     if launch.hands.has_channel() {
         args.push("-juggler-pipe".into());
     }
+    // Otherwise the system writes the titles of its windows down, outside the profile.
+    #[cfg(target_os = "macos")]
+    args.extend(["-ApplePersistence".into(), "NO".into()]);
     #[cfg(target_os = "macos")]
     if launch.is_unseen {
         args.push(UNSEEN.into());
@@ -266,7 +269,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 38] = [
+    let prefs = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -278,6 +281,18 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("network.proxy.allow_hijacking_localhost", json!(true)),
         ("network.proxy.failover_direct", json!(false)),
         ("network.proxy.allow_bypass", json!(false)),
+        // Firefox prefers each of these to the one above, and remembers what was typed into its
+        // settings or has come with the data of a profile.
+        ("network.proxy.http", json!("")),
+        ("network.proxy.http_port", json!(0)),
+        ("network.proxy.ssl", json!("")),
+        ("network.proxy.ssl_port", json!(0)),
+        ("network.proxy.system_wpad", json!(false)),
+        ("network.proxy.autoconfig_url", json!("")),
+        (
+            "media.peerconnection.ice.obfuscate_host_addresses",
+            json!(true),
+        ),
         ("network.trr.mode", json!(5)),
         ("network.dns.disablePrefetch", json!(true)),
         ("network.dns.blockDotOnion", json!(!network.onion)),
@@ -316,10 +331,15 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("extensions.enabledScopes", json!(5)),
         ("extensions.autoDisableScopes", json!(0)),
         ("extensions.update.enabled", json!(false)),
+        // An extension with an interface of its own making would have the rights of the browser.
+        ("extensions.experiments.enabled", json!(false)),
         // The cache of an ordinary Firefox; Camoucat comes without one.
         ("browser.cache.memory.enable", json!(true)),
         ("browser.cache.disk_cache_ssl", json!(true)),
         ("browser.cache.disk.smart_size.enabled", json!(true)),
+        // Windows would keep the pages a person visits most in a menu of the taskbar, far from the
+        // folder of the profile.
+        ("browser.taskbar.lists.enabled", json!(false)),
         ("browser.download.folderList", json!(2)),
         ("browser.download.dir", json!(launch.downloads())),
         ("browser.startup.page", json!(startup)),
@@ -571,11 +591,16 @@ mod tests {
             "user_pref(\"network.proxy.type\", 1);\n",
             "user_pref(\"network.proxy.socks_port\", 40123);\n",
             "user_pref(\"network.proxy.failover_direct\", false);\n",
+            // Whatever stands in the data of the profile, no other proxy is asked.
+            "user_pref(\"network.proxy.http\", \"\");\n",
+            "user_pref(\"network.proxy.ssl_port\", 0);\n",
+            "user_pref(\"network.proxy.system_wpad\", false);\n",
             // Nobody asks where this computer really is, even for a site that was allowed to know.
             "user_pref(\"geo.provider.use_corelocation\", false);\n",
             "user_pref(\"geo.provider.ms-windows-location\", false);\n",
             "user_pref(\"geo.provider.network.url\", \"\");\n",
             "user_pref(\"media.peerconnection.ice.proxy_only\", false);\n",
+            "user_pref(\"extensions.experiments.enabled\", false);\n",
         ] {
             assert!(user.contains(line), "no {line}");
         }

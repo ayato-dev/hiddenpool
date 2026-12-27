@@ -613,6 +613,17 @@ async fn a_disposable_profile_begins_from_nothing_each_time() {
         let old = data(&core, &card).join("history.txt");
         assert!(!old.exists());
         std::fs::write(&old, b"x").unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+
+            let disk = |folder: &Path| std::fs::metadata(folder).unwrap().dev();
+            assert_ne!(
+                disk(&data(&core, &card)),
+                disk(core.dir.path()),
+                "in memory"
+            );
+        }
         let args = std::fs::read_to_string(data(&core, &card).join("args.txt")).unwrap();
         let seed = args.lines().find(|arg| arg.starts_with("--fingerprint="));
         seeds.push(seed.unwrap().to_owned());
@@ -621,6 +632,81 @@ async fn a_disposable_profile_begins_from_nothing_each_time() {
         assert!(!data(&core, &card).exists());
     }
     assert_ne!(seeds[0], seeds[1]);
+}
+
+async fn disposable(core: &TestCore, name: &str) -> ProfileCard {
+    let new = json!({ "name": name, "engine": "aliasmode", "kind": "disposable" });
+    create(core, new).await.remove(0)
+}
+
+async fn fingerprint(core: &TestCore, card: &ProfileCard) -> Value {
+    let shown = ask(core, "fingerprint_get", json!({ "profile_id": card.id }));
+    shown.await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_learns_later_what_a_disposable_profile_has_passed_for() {
+    let core = core_with_browser().await;
+    let card = disposable(&core, "Shop").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let seen = fingerprint(&core, &card).await["identity"]["seed"].take();
+    let args = std::fs::read_to_string(data(&core, &card).join("args.txt")).unwrap();
+    assert!(args.contains("--fingerprint="));
+    // What the browser throws down lies where it is erased with the rest.
+    assert!(data(&core, &card).with_file_name("tmp").is_dir());
+    stop(&core, &card, false).await;
+    until(&core, &card, |state| state.is_none()).await;
+    let left = fingerprint(&core, &card).await;
+    assert_ne!(left["identity"]["seed"], seen);
+    assert_eq!(left["history"], json!([]));
+}
+
+/// Neither the program nor the computer has ended as it should.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_left_of_disposable_profiles_is_erased_at_the_start() {
+    let core = core_with_browser().await;
+    let left = disposable(&core, "Left").await;
+    let in_bin = disposable(&core, "Bin").await;
+    let taken = disposable(&core, "Taken").await;
+    let kept = one(&core, "Kept").await;
+    let binned = json!({ "profile_ids": [in_bin.id] });
+    ask(&core, "profile_trash", binned).await.unwrap();
+    for card in [&left, &in_bin, &taken, &kept] {
+        std::fs::create_dir_all(data(&core, card)).unwrap();
+        std::fs::write(data(&core, card).join("Cookies"), b"x").unwrap();
+    }
+    let before = fingerprint(&core, &left).await["identity"]["seed"].take();
+    // Nobody remembers this browser.
+    let mut arguments = std::ffi::OsString::from("--user-data-dir=");
+    arguments.push(data(&core, &taken));
+    let somebody = SpawnSpec {
+        program: program(&core),
+        args: vec![arguments],
+        env: environment_without(|_| false),
+    };
+    let somebody = spawn(somebody, false).await.unwrap();
+    while !data(&core, &taken).join("args.txt").exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let TestCore { dir, core: old, .. } = core;
+    drop(old);
+    let core = core_in(dir, TestHooks::default()).await;
+    let is_left = |card| data(&core, card).join("Cookies").exists();
+    for _ in 0..500 {
+        if !is_left(&left) && !is_left(&in_bin) && sessions(&core).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        [&left, &in_bin, &taken, &kept].map(is_left),
+        [false, false, true, true]
+    );
+    assert_ne!(fingerprint(&core, &left).await["identity"]["seed"], before);
+    somebody.job.terminate().unwrap();
+    somebody.process.exited().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

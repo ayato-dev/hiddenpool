@@ -25,7 +25,7 @@ use windows as system;
 pub const QUIET: &str = "--use-mock-keychain";
 
 /// What Chromium keeps such values in, from the folder with its data.
-const DATABASES: [&str; 7] = [
+pub const DATABASES: [&str; 7] = [
     "Default/Cookies",
     "Default/Network/Cookies",
     "Default/Extension Cookies",

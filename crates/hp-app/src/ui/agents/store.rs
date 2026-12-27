@@ -39,7 +39,7 @@ impl AgentsStore {
                 agents: Vec::new(),
                 asks: Vec::new(),
             },
-            reads: Reads::default(),
+            reads: Reads::of("agents"),
             edits: Edits::default(),
             heard: HashSet::new(),
         };
@@ -98,25 +98,20 @@ impl AgentsStore {
 
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.reads.begin() {
-            return;
-        }
-        let answer = self.core.call(AgentList {});
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            // The store lives as long as the program; there is nobody to tell after its end.
-            let _ = this.update(cx, |this, cx| {
-                if let Some(list) = this.reads.take(answer, "agents") {
+        exchange::read(
+            self,
+            |this| &mut this.reads,
+            |this, _| this.core.call(AgentList {}),
+            |this, list, cx| {
+                if let Some(list) = list {
                     this.take(list, cx);
                 }
                 cx.emit(Changed);
                 cx.notify();
-                if this.reads.end() {
-                    this.refresh(cx);
-                }
-            });
-        })
-        .detach();
+            },
+            Self::refresh,
+            cx,
+        );
     }
 
     fn take(&mut self, list: AgentListOutput, cx: &mut Context<Self>) {

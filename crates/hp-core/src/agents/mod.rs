@@ -5,7 +5,7 @@ mod asks;
 mod words;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -21,6 +21,7 @@ use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
 use hp_domain::{AgentId, AskId, Clock, ErrorCode, ProfileId};
 use hp_mcp::{Guest, Host, KEY_PREFIX, Refusal};
+use hp_platform::sync::lock;
 use hp_store::{KeyMark, Store};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -110,10 +111,7 @@ impl AgentsService {
     }
 
     fn state(&self) -> MutexGuard<'_, (Door, u16)> {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.state)
     }
 
     /// Opens or closes the door, as the settings say.
@@ -340,7 +338,11 @@ impl AgentsService {
             Ok(reply) => {
                 call.error = None;
                 Ok(match reply {
-                    Reply::Done(value) => value,
+                    Reply::Done(value) => {
+                        // They may be of those that leave nothing behind.
+                        call.profile_ids.extend(words::made(call.name, &value));
+                        value
+                    }
                     Reply::Started(operation) => json!({ "op_id": operation.op_id }),
                 })
             }

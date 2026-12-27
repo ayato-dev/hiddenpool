@@ -8,87 +8,70 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::ErrorId;
 
-/// Stable error codes (01 §11.2). Later milestones extend the catalog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ErrorCode {
-    ValidationError,
-    Busy,
-    Cancelled,
-    Timeout,
-    StorageError,
-    DiskFull,
-    ConfirmationRequired,
+macro_rules! error_codes {
+    ($($(#[$note:meta])* $code:ident => $name:literal,)+) => {
+        /// Stable error codes (01 §11.2). Later milestones extend the catalog.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+        pub enum ErrorCode {
+            $($(#[$note])* #[serde(rename = $name)] $code),+
+        }
+
+        impl ErrorCode {
+            pub const ALL: &'static [Self] = &[$(Self::$code),+];
+
+            /// The wire name, identical to the serde form.
+            #[must_use]
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$code => $name),+
+                }
+            }
+        }
+    };
+}
+
+error_codes! {
+    ValidationError => "VALIDATION_ERROR",
+    Busy => "BUSY",
+    Cancelled => "CANCELLED",
+    Timeout => "TIMEOUT",
+    StorageError => "STORAGE_ERROR",
+    DiskFull => "DISK_FULL",
+    ConfirmationRequired => "CONFIRMATION_REQUIRED",
     /// An agent wants more than the person lets it.
-    NotAllowed,
-    AppNotRunning,
-    ProfileNotFound,
-    ProfileInTrash,
-    ProfileLocked,
-    GroupNotFound,
-    StageNotFound,
+    NotAllowed => "NOT_ALLOWED",
+    AppNotRunning => "APP_NOT_RUNNING",
+    ProfileNotFound => "PROFILE_NOT_FOUND",
+    ProfileInTrash => "PROFILE_IN_TRASH",
+    ProfileLocked => "PROFILE_LOCKED",
+    GroupNotFound => "GROUP_NOT_FOUND",
+    StageNotFound => "STAGE_NOT_FOUND",
     /// This can be done only while the profile is closed.
-    ProfileRunning,
-    EngineNotInstalled,
+    ProfileRunning => "PROFILE_RUNNING",
+    EngineNotInstalled => "ENGINE_NOT_INSTALLED",
     /// A version of a browser that profiles or a running program need.
-    EngineInUse,
-    RouteNotFound,
+    EngineInUse => "ENGINE_IN_USE",
+    RouteNotFound => "ROUTE_NOT_FOUND",
     /// Profiles or chains go through it.
-    RouteInUse,
-    ExtensionNotFound,
+    RouteInUse => "ROUTE_IN_USE",
+    ExtensionNotFound => "EXTENSION_NOT_FOUND",
     /// The passwords of proxies cannot be read or written.
-    VaultLocked,
+    VaultLocked => "VAULT_LOCKED",
     /// Pages are there only while the profile is open.
-    ProfileNotRunning,
+    ProfileNotRunning => "PROFILE_NOT_RUNNING",
     /// It has been shown out.
-    AgentNotFound,
+    AgentNotFound => "AGENT_NOT_FOUND",
     /// It was opened in the usual mode, without a channel for agents.
-    ProfileNotManaged,
-    ProfileWithPerson,
-    ProfileWithOtherAgent,
-    TabNotFound,
+    ProfileNotManaged => "PROFILE_NOT_MANAGED",
+    ProfileWithPerson => "PROFILE_WITH_PERSON",
+    ProfileWithOtherAgent => "PROFILE_WITH_OTHER_AGENT",
+    TabNotFound => "TAB_NOT_FOUND",
     /// A page does not do what is wanted; `reason` tells why.
-    PageProblem,
-    Internal,
+    PageProblem => "PAGE_PROBLEM",
+    Internal => "INTERNAL",
 }
 
 impl ErrorCode {
-    /// The wire name, identical to the serde form.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ValidationError => "VALIDATION_ERROR",
-            Self::Busy => "BUSY",
-            Self::Cancelled => "CANCELLED",
-            Self::Timeout => "TIMEOUT",
-            Self::StorageError => "STORAGE_ERROR",
-            Self::DiskFull => "DISK_FULL",
-            Self::ConfirmationRequired => "CONFIRMATION_REQUIRED",
-            Self::NotAllowed => "NOT_ALLOWED",
-            Self::AppNotRunning => "APP_NOT_RUNNING",
-            Self::ProfileNotFound => "PROFILE_NOT_FOUND",
-            Self::ProfileInTrash => "PROFILE_IN_TRASH",
-            Self::ProfileLocked => "PROFILE_LOCKED",
-            Self::GroupNotFound => "GROUP_NOT_FOUND",
-            Self::StageNotFound => "STAGE_NOT_FOUND",
-            Self::ProfileRunning => "PROFILE_RUNNING",
-            Self::EngineNotInstalled => "ENGINE_NOT_INSTALLED",
-            Self::EngineInUse => "ENGINE_IN_USE",
-            Self::RouteNotFound => "ROUTE_NOT_FOUND",
-            Self::RouteInUse => "ROUTE_IN_USE",
-            Self::ExtensionNotFound => "EXTENSION_NOT_FOUND",
-            Self::VaultLocked => "VAULT_LOCKED",
-            Self::ProfileNotRunning => "PROFILE_NOT_RUNNING",
-            Self::AgentNotFound => "AGENT_NOT_FOUND",
-            Self::ProfileNotManaged => "PROFILE_NOT_MANAGED",
-            Self::ProfileWithPerson => "PROFILE_WITH_PERSON",
-            Self::ProfileWithOtherAgent => "PROFILE_WITH_OTHER_AGENT",
-            Self::TabNotFound => "TAB_NOT_FOUND",
-            Self::PageProblem => "PAGE_PROBLEM",
-            Self::Internal => "INTERNAL",
-        }
-    }
-
     /// Whether repeating the same call later can succeed.
     #[must_use]
     pub fn is_retryable(self) -> bool {

@@ -15,7 +15,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
 pub const PROTO: &str = "hp.worker";
-pub const MAJOR: u32 = 3;
+/// Rises with everything the kill switch relies on as well: a process of an earlier version would
+/// pass over what it does not know, and nobody would notice.
+pub const MAJOR: u32 = 4;
 pub const MINOR: u32 = 0;
 
 /// Has to come before everything that needs the route.
@@ -193,6 +195,8 @@ pub struct RouteCheck {
 pub enum CheckDepth {
     /// Only the address, as one service sees it: often, and for as few bytes as possible.
     Glance,
+    /// The same for this computer itself, from a service that sees no profile.
+    Own,
     /// While a person waits for a browser.
     Launch,
     /// While a person waits for the check itself.
@@ -223,6 +227,9 @@ pub struct ListenerOpen {
 pub struct ListenerShut {
     pub listener_id: Uuid,
     pub is_shut: bool,
+    /// For an entrance that opens again: where its way comes out by now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<IpAddr>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

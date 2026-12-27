@@ -6,10 +6,11 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as StdUdpSocket};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
+use hp_platform::sync::lock;
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
 use hp_platform::net::own_address;
@@ -19,6 +20,9 @@ use crate::names::Names;
 
 /// How long an answer of Windows about our address is good for.
 const FRESH: Duration = Duration::from_millis(200);
+
+/// Any address of the internet will do: nothing is sent there.
+const SOMEWHERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53);
 
 #[derive(Debug)]
 pub struct Here {
@@ -42,9 +46,8 @@ enum Seen {
 impl Here {
     /// Sends nothing: Windows only tells where it would send from.
     pub fn now() -> Self {
-        let four = SocketAddr::from((Ipv4Addr::new(8, 8, 8, 8), 53));
         let six = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
-        let (four, six) = (own_address(four), own_address((six, 53).into()));
+        let (four, six) = (own_address(SOMEWHERE), own_address((six, 53).into()));
         // Many a VPN carries only IPv4, and IPv6 goes past it from the real address.
         let goes_along =
             |six: &IpAddr| four.is_none_or(|four| hp_platform::net::share_adapter(four, *six));
@@ -59,6 +62,24 @@ impl Here {
             seen: Mutex::new(Seen::At(Instant::now())),
             names: Names::new(four.map_or_else(Vec::new, hp_platform::net::name_servers)),
         }
+    }
+
+    /// Whether the address of the beginning is lost, or is not the one the computer goes online
+    /// from any more.
+    fn is_over(&self) -> bool {
+        // The system may also be out of files or of ports, and that is no news about an address.
+        let is_lost = |ip| {
+            let bound = StdUdpSocket::bind((ip, 0));
+            bound.is_err_and(|error| error.kind() == io::ErrorKind::AddrNotAvailable)
+        };
+        let now = own_address(SOMEWHERE);
+        let Some(four) = self.four else {
+            // Without any address the profile has begun offline, and nobody knows its place.
+            return now.is_some() || self.six.is_none_or(is_lost);
+        };
+        // A cable beside Wi-Fi changes nothing, but a VPN does, whether it comes or goes.
+        let is_by_vpn = |now| now != four && (self.is_near || hp_platform::net::is_virtual(now));
+        is_lost(four) || now.is_some_and(is_by_vpn)
     }
 
     fn own(&self, to: IpAddr) -> io::Result<SocketAddr> {
@@ -96,21 +117,18 @@ impl Dialer for Here {
     }
 
     fn is_gone(&self) -> bool {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = lock(&self.seen);
         match *seen {
             Seen::Gone => return true,
             Seen::At(moment) if moment.elapsed() < FRESH => return false,
             Seen::At(_) => {}
         }
-        let mut own = [self.four, self.six].into_iter().flatten().peekable();
-        // Without any address the profile has begun offline, and nobody knows its place.
-        let is_gone = own.peek().is_none() || own.any(|ip| StdUdpSocket::bind((ip, 0)).is_err());
-        *seen = if is_gone {
+        *seen = if self.is_over() {
             Seen::Gone
         } else {
             Seen::At(Instant::now())
         };
-        is_gone
+        matches!(*seen, Seen::Gone)
     }
 }
 

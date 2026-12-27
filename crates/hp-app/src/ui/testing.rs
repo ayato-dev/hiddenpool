@@ -101,7 +101,7 @@ impl Page {
         file.ui.theme = Theme::Light;
         let env = AppEnv {
             exe: data.path().join("hiddenpool.exe"),
-            roots: DataRoots::from(data.path().to_path_buf(), AppMode::Portable, &file),
+            roots: DataRoots::new(data.path().to_path_buf(), AppMode::Portable),
             version: "1.2.3",
             commit: "",
             built_at: None,
@@ -389,6 +389,12 @@ impl Page {
         let opened = Store::open(self.data.path(), Arc::new(SystemClock));
         self.runtime
             .block_on(async { opened.await.unwrap().profiles().list(false).await.unwrap() })
+    }
+
+    /// How many toasts there are on the screen.
+    pub fn toasts(&mut self) -> usize {
+        self.window
+            .update(|window, cx| window.notifications(cx).len())
     }
 
     pub fn has_dialog(&mut self) -> bool {

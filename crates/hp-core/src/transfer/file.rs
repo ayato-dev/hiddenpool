@@ -15,6 +15,8 @@ use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::folder::{self, FolderProblem, Packer, Part};
 use hp_domain::ProfileId;
 use hp_domain::profile::EngineId;
+use hp_platform::files::remove_folder;
+use hp_platform::held::tells_of_holder;
 use hp_store::Luggage;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -71,6 +73,7 @@ impl From<io::Error> for TransferProblem {
         match error.kind() {
             io::ErrorKind::StorageFull => Self::NoRoom,
             io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => Self::Busy,
+            _ if tells_of_holder(&error) => Self::Busy,
             _ => {
                 tracing::error!(%error, "profiles neither leave nor come");
                 Self::Disk
@@ -380,9 +383,7 @@ impl Drop for Brought {
     /// What nobody has taken away from there is not needed.
     fn drop(&mut self) {
         let folder = std::mem::take(&mut self.0);
-        if let Err(error) = std::fs::remove_dir_all(folder)
-            && error.kind() != io::ErrorKind::NotFound
-        {
+        if let Err(error) = remove_folder(&folder) {
             tracing::warn!(%error, "what a file has brought stays until the next start");
         }
     }

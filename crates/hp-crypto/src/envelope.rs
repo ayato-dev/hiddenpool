@@ -154,6 +154,8 @@ fn open_part(effort: &Effort, key_id: &KeyId) -> [u8; OPEN_BYTES] {
 
 #[cfg(test)]
 mod tests {
+    use hp_platform::digits;
+
     use super::*;
 
     fn effort() -> Effort {
@@ -199,7 +201,7 @@ mod tests {
     #[test]
     fn keys_for_different_things_have_nothing_in_common() {
         let key = DataKey::from_bytes([1; 16], &[2; 32]).unwrap();
-        let hex = |key: Key| crate::digits(key.expose());
+        let hex = |key: Key| digits::hex(key.expose());
         assert_eq!(hex(key.for_settings().unwrap()), SETTINGS);
         assert_eq!(hex(key.for_archive(&[3; 32]).unwrap()), ARCHIVE);
         let other = DataKey::from_bytes([9; 16], &[2; 32]).unwrap();

@@ -1,5 +1,7 @@
 //! Every kind of server with the real Xray at both ends, and the real Tor. `HIDDENPOOL_XRAY`
-//! and `HIDDENPOOL_TOR` are the ways to the programs. Only Tor leaves this computer.
+//! and `HIDDENPOOL_TOR` are the ways to the programs, and the tests are started by
+//! `cargo test -p hp-net --all-features --test real_programs -- --ignored`. Only Tor leaves this
+//! computer.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -48,14 +50,12 @@ struct Certificate {
 fn certificate() -> Certificate {
     let made = rcgen::generate_simple_self_signed([NAME.to_owned()]).unwrap();
     let lines = |pem: String| pem.lines().map(str::to_owned).collect::<Vec<_>>();
-    let digest = Sha256::digest(made.cert.der());
-    let hex = digest.iter().map(|byte| format!("{byte:02x}"));
     Certificate {
         settings: json!([{
             "certificate": lines(made.cert.pem()),
             "key": lines(made.signing_key.serialize_pem()),
         }]),
-        pin: hex.collect(),
+        pin: hp_platform::digits::hex(&Sha256::digest(made.cert.der())),
     }
 }
 

@@ -2,8 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use hp_domain::settings::FileSettings;
-
 use crate::PlatformError;
 
 /// Windows takes the rest of such a path as it is written.
@@ -93,23 +91,12 @@ fn strip_verbatim(path: &Path) -> PathBuf {
 }
 
 impl DataRoots {
-    /// Empty `paths.*` keys of `settings.toml` mean "inside the data root".
     #[must_use]
-    pub fn from(data: PathBuf, mode: AppMode, file: &FileSettings) -> Self {
-        let profiles = if file.paths.profiles_dir.is_empty() {
-            data.join("profiles")
-        } else {
-            PathBuf::from(&file.paths.profiles_dir)
-        };
-        let components = if file.paths.components_dir.is_empty() {
-            data.clone()
-        } else {
-            PathBuf::from(&file.paths.components_dir)
-        };
+    pub fn new(data: PathBuf, mode: AppMode) -> Self {
         Self {
+            profiles: data.join("profiles"),
+            components: data.clone(),
             data,
-            profiles,
-            components,
             mode,
         }
     }
@@ -128,6 +115,34 @@ impl DataRoots {
     #[must_use]
     pub fn crash_reports(&self) -> PathBuf {
         self.logs().join("crash")
+    }
+}
+
+/// Where Chromium keeps the caches of data in `~/Library/Application Support` on a Mac: apart from
+/// them, in `~/Library/Caches`. There they outlive the profile, and no password covers them.
+/// `None`: it keeps them with the data.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn caches_apart(data: &Path) -> Option<PathBuf> {
+    let library = std::env::home_dir()?.join("Library");
+    let inside = data.strip_prefix(library.join("Application Support"));
+    Some(library.join("Caches").join(inside.ok()?))
+}
+
+/// The same folder by another name, for which Chromium keeps the caches with the data.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn with_its_caches(data: &Path) -> PathBuf {
+    /// Everything that is not of the system itself lies on this volume, and shows through at `/`.
+    const VOLUME: &str = "/System/Volumes/Data";
+    let Ok(rest) = data.strip_prefix("/") else {
+        return data.to_path_buf();
+    };
+    let same = Path::new(VOLUME).join(rest);
+    if caches_apart(data).is_some() && same.exists() {
+        same
+    } else {
+        data.to_path_buf()
     }
 }
 
@@ -174,7 +189,8 @@ pub fn startup_checks(
 }
 
 /// Windows paths are case-insensitive and `Path::starts_with` is not.
-pub(crate) fn starts_with_ignore_case(path: &Path, base: &Path) -> bool {
+#[must_use]
+pub fn starts_with_ignore_case(path: &Path, base: &Path) -> bool {
     let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
     lower(path).starts_with(lower(base))
 }
@@ -245,6 +261,28 @@ mod tests {
         assert_eq!(plain, forward);
         assert_eq!(plain, dotted);
         assert!(!plain.to_string_lossy().starts_with(r"\\?\"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn caches_stay_with_the_data_of_the_browser() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let library = std::env::home_dir().unwrap().join("Library");
+        let folder = tempfile::tempdir_in(library.join("Application Support")).unwrap();
+        let data = folder.path().join("a profile");
+        std::fs::create_dir(&data).unwrap();
+        let name = folder.path().file_name().unwrap();
+        let apart = library.join("Caches").join(name).join("a profile");
+        assert_eq!(caches_apart(&data), Some(apart));
+        let same = with_its_caches(&data);
+        assert_eq!(caches_apart(&same), None);
+        let number = |path: &Path| std::fs::metadata(path).unwrap().ino();
+        assert_eq!(number(&same), number(&data));
+        // Elsewhere nobody parts them.
+        let elsewhere = Path::new("/Volumes/Work/HiddenPool");
+        assert_eq!(caches_apart(elsewhere), None);
+        assert_eq!(with_its_caches(elsewhere), elsewhere);
     }
 
     #[test]

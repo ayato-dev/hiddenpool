@@ -366,7 +366,8 @@ fn changed(entry: &mut tar::Entry<'_, impl Read>) -> io::Result<Option<SystemTim
     let text = found.and_then(|one| one.value().ok().map(str::to_owned));
     Ok(text.and_then(|text| {
         let (seconds, rest) = text.split_once('.')?;
-        let changed = Duration::new(seconds.parse().ok()?, rest.parse().ok()?);
+        let changed = Duration::from_secs(seconds.parse().ok()?);
+        let changed = changed.checked_add(Duration::from_nanos(rest.parse().ok()?))?;
         UNIX_EPOCH.checked_add(changed)
     }))
 }
@@ -521,6 +522,28 @@ mod tests {
         let into = tempfile::tempdir().unwrap();
         let stopped = unpack(&archive[..], into.path(), &mut |_| false);
         assert!(matches!(stopped, Err(FolderProblem::Stopped)));
+    }
+
+    /// An archive may come from somebody else.
+    #[test]
+    fn a_time_nobody_can_reckon_with_is_left_out() {
+        for (time, is_known) in [
+            ("1797975000.123456700", true),
+            ("18446744073709551615.4294967295", false),
+            ("18446744073709551615.18446744073709551615", false),
+            ("yesterday.1", false),
+        ] {
+            let mut builder = Builder::new(Vec::new());
+            builder
+                .append_pax_extensions([(CHANGED, time.as_bytes())])
+                .unwrap();
+            let mut file = plain(EntryType::Regular, 1);
+            builder.append_data(&mut file, "a", &b"1"[..]).unwrap();
+            let archive = builder.into_inner().unwrap();
+            let mut archive = tar::Archive::new(&archive[..]);
+            let mut entry = archive.entries().unwrap().next().unwrap().unwrap();
+            assert_eq!(changed(&mut entry).unwrap().is_some(), is_known, "{time}");
+        }
     }
 
     #[test]

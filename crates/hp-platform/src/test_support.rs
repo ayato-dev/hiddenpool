@@ -186,9 +186,7 @@ pub struct MemoryKeychain {
 
 impl MemoryKeychain {
     fn entries(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Vec<u8>>> {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::sync::lock(&self.entries)
     }
 
     /// As after a new installation of the system.

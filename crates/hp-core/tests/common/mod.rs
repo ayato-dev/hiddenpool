@@ -64,8 +64,7 @@ impl TestCore {
     /// real network about it then.
     pub async fn computer_is_at(&self, ip: Ipv4Addr) {
         let report = json!({
-            // Long enough ahead to be fresh in a slow test.
-            "checked_at": SystemClock.now_ms() + 600_000, "exit": "known", "ip": ip,
+            "checked_at": SystemClock.now_ms(), "exit": "known", "ip": ip,
             "datagrams": "yes",
         });
         let report = serde_json::from_value(report).unwrap();
@@ -141,6 +140,16 @@ pub async fn core_with_system_proxy(read: fn() -> Option<String>) -> TestCore {
         ..Around::default()
     };
     start_anew(around).await
+}
+
+/// The same with the data of an earlier core.
+pub async fn core_in_with_system_proxy(dir: TempDir, read: fn() -> Option<String>) -> TestCore {
+    let around = Around {
+        system_proxy: read,
+        ..Around::default()
+    };
+    let env = portable_env(dir.path());
+    start(dir, env, around).await
 }
 
 /// A core that gets the base of addresses from `source`.
@@ -220,7 +229,15 @@ pub async fn core_after(dir: TempDir, keychain: Arc<MemoryKeychain>) -> TestCore
 
 /// A core with the browsers installed in the folder `components`.
 pub async fn core_with_real_browsers(components: &Path) -> TestCore {
-    let dir = tempfile::tempdir().unwrap();
+    // Where a person has it: on a Mac browsers treat that place in a way of their own.
+    let library = std::env::home_dir()
+        .unwrap()
+        .join("Library/Application Support");
+    let dir = if cfg!(target_os = "macos") {
+        tempfile::tempdir_in(library).unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    };
     let mut env = portable_env(dir.path());
     env.roots.components = components.to_path_buf();
     // The program itself, for those who ask the real internet.
@@ -342,11 +359,7 @@ pub fn portable_env(data: &Path) -> AppEnv {
     AppEnv {
         // The made-up browser is a network process as well, as the program itself is.
         exe: env!("CARGO_BIN_EXE_fake-browser").into(),
-        roots: DataRoots::from(
-            data.to_path_buf(),
-            AppMode::Portable,
-            &FileSettings::default(),
-        ),
+        roots: DataRoots::new(data.to_path_buf(), AppMode::Portable),
         version: "1.2.3",
         commit: "abc1234",
         built_at: Some(1_797_897_600_000),

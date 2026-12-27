@@ -5,12 +5,14 @@
 pub mod autostart;
 #[cfg(windows)]
 pub mod bound;
+pub mod digits;
 mod error;
 pub mod files;
 pub mod held;
 pub mod instance;
 pub mod keychain;
 pub mod mapped;
+pub mod memory;
 pub mod net;
 pub mod os;
 pub mod paths;
@@ -20,6 +22,7 @@ pub mod sync;
 pub mod sys;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+pub mod traces;
 
 pub use error::PlatformError;
 #[cfg(target_os = "macos")]

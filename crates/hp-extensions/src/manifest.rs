@@ -231,27 +231,28 @@ impl<'a> Manifest<'a> {
         })
     }
 
-    /// The smallest picture that is large enough, or the largest one.
-    pub fn icon(&self) -> Option<&'a Entry> {
+    /// The pictures of the extension, the best first: the smallest that is large enough, the larger
+    /// ones, and the others from the largest on.
+    pub fn icons(&self) -> Vec<&'a Entry> {
         let action = |name: &str| self.json.get(name)?.get("default_icon");
         let lists = [
             self.json.get("icons"),
             action("action"),
             action("browser_action"),
         ];
-        lists.into_iter().flatten().find_map(|icons| match icons {
-            Value::String(path) => self.file(path),
+        let paths = lists.into_iter().flatten().flat_map(|icons| match icons {
+            Value::String(path) => vec![path.as_str()],
             Value::Object(icons) => {
                 let mut icons: Vec<(u64, &str)> = icons
                     .iter()
                     .filter_map(|(size, path)| Some((size.parse().ok()?, path.as_str()?)))
                     .collect();
-                icons.sort_unstable();
-                let enough = icons.iter().find(|(size, _)| *size >= ENOUGH);
-                self.file(enough.or(icons.last())?.1)
+                icons.sort_unstable_by_key(|(size, _)| (*size < ENOUGH, size.abs_diff(ENOUGH)));
+                icons.into_iter().map(|(_, path)| path).collect()
             }
-            _ => None,
-        })
+            _ => Vec::new(),
+        });
+        paths.filter_map(|path| self.file(path)).collect()
     }
 }
 
@@ -267,7 +268,7 @@ pub fn path_in(path: &str) -> &str {
     path.split(['?', '#']).next().unwrap_or(path)
 }
 
-/// Browsers let authors write comments.
+/// Browsers let authors write comments. For Firefox a line may end with `\r` as well.
 pub fn parse(content: &[u8]) -> Option<Map<String, Value>> {
     if content.len() > LONGEST {
         return None;
@@ -289,7 +290,7 @@ fn without_comments(text: &str) -> String {
             }
             is_string = character != '"';
         } else if rest.starts_with("//") {
-            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+            rest = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);
             continue;
         } else if rest.starts_with("/*") {
             rest = rest.find("*/").map_or("", |end| &rest[end + 2..]);
@@ -312,6 +313,12 @@ mod tests {
     fn files(manifest: &str, others: &[(&str, &str)]) -> Vec<Entry> {
         let all = [&[(NAME, manifest)], others].concat();
         unzip(&sample::zip(&all)).unwrap()
+    }
+
+    #[test]
+    fn a_comment_ends_with_its_line() {
+        let told = parse(b"{ \"a\": 1 // one\r , \"b\": \"//\" // two\n }").unwrap();
+        assert_eq!(Value::Object(told), json!({ "a": 1, "b": "//" }));
     }
 
     #[test]
@@ -352,7 +359,8 @@ mod tests {
         assert_eq!(told.rights.permissions, ["storage", "tabs"]);
         assert_eq!(told.rights.sites, [ALL_SITES]);
         assert_eq!(told.oldest_browser.as_deref(), Some("120"));
-        assert_eq!(manifest.icon().unwrap().content, b"64");
+        let icons: Vec<_> = manifest.icons().iter().map(|icon| &icon.content).collect();
+        assert_eq!(icons, [b"64".as_slice(), b"128", b"16"]);
         let with_key = manifest.with_key(b"key");
         let with_key: Value = serde_json::from_slice(&with_key).unwrap();
         assert_eq!(with_key["key"], "a2V5");

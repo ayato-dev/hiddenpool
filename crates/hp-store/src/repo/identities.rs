@@ -4,15 +4,20 @@ use hp_domain::identity::{
     Geo, IDENTITY_SCHEMA, Identity, IdentitySeed, MAX_HISTORY, ReplaceReason, ReplacedIdentity,
     SelfCheck,
 };
+use hp_domain::profile::ProfileKind;
 use hp_domain::{HistoryId, ProfileId};
 use rusqlite::{Connection, OptionalExtension as _};
 
 use super::seals::{self, Hidden, Keyring};
-use super::{from_text, to_text};
+use super::{from_text, profiles, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
 
 const TABLE: &str = "identity";
+pub(crate) const HISTORY: &str = "identity_history";
+/// Entries there must not be: earlier versions of the program have written them.
+pub(crate) const OF_DISPOSABLE: &str =
+    "profile_id IN (SELECT id FROM profile WHERE kind = 'disposable')";
 
 /// Writes the identity of a profile without a password over the one it had.
 pub(super) fn write(
@@ -92,7 +97,7 @@ pub(super) fn fill(
 }
 
 pub(super) fn delete(conn: &Connection, profile: ProfileId) -> Result<(), StoreError> {
-    for table in ["identity", "identity_history"] {
+    for table in [TABLE, HISTORY] {
         conn.prepare_cached(&format!("DELETE FROM {table} WHERE profile_id = ?1"))?
             .execute([profile.to_string()])?;
     }
@@ -132,7 +137,7 @@ fn open_history(
 ) -> Result<Vec<ReplacedIdentity>, StoreError> {
     let mut statement = conn.prepare_cached(
         "SELECT id, reason, replaced_at FROM identity_history WHERE profile_id = ?1 \
-         ORDER BY replaced_at DESC, rowid DESC",
+         ORDER BY rowid DESC",
     )?;
     let entries = statement.query_and_then([profile.to_string()], |row| {
         Ok(ReplacedIdentity {
@@ -163,7 +168,8 @@ fn note(conn: &Connection, profile: ProfileId, check: &SelfCheck) -> Result<(), 
     Ok(())
 }
 
-/// Puts `identity` in the place of the present one, which goes to the history.
+/// Puts `identity` in the place of the present one, which goes to the history. A disposable
+/// profile has none: nobody is to know later what it has passed for.
 fn replace(
     conn: &Connection,
     keys: &Keyring,
@@ -172,21 +178,26 @@ fn replace(
     reason: ReplaceReason,
     now: i64,
 ) -> Result<(), StoreError> {
+    let has_history = profiles::get(conn, keys, profile)?.kind == ProfileKind::Persistent;
     if let Some(mut hidden) = seals::hidden(conn, keys, profile)? {
         let old = std::mem::replace(&mut hidden.identity, identity.clone());
-        let entry = ReplacedIdentity {
-            id: HistoryId::new(),
-            reason,
-            replaced_at: now,
-        };
-        hidden.history.insert(0, (entry, old));
-        hidden.history.truncate(MAX_HISTORY as usize);
+        if has_history {
+            let entry = ReplacedIdentity {
+                id: HistoryId::new(),
+                reason,
+                replaced_at: now,
+            };
+            hidden.history.insert(0, (entry, old));
+            hidden.history.truncate(MAX_HISTORY as usize);
+        } else {
+            hidden.history.clear();
+        }
         hidden.checked = None;
         return seals::hide(conn, keys, profile, &hidden);
     }
     let id = profile.to_string();
-    let kept = conn
-        .prepare_cached(
+    if has_history {
+        conn.prepare_cached(
             "INSERT INTO identity_history (id, profile_id, schema, payload, reason, replaced_at) \
              SELECT ?1, profile_id, schema, payload, ?2, ?3 FROM identity WHERE profile_id = ?4",
         )?
@@ -196,14 +207,12 @@ fn replace(
             now,
             &id,
         ))?;
-    if kept == 0 {
-        return Err(StoreError::ProfileNotFound(profile));
     }
     write(conn, profile, identity, now)?;
     conn.prepare_cached(
         "DELETE FROM identity_history WHERE profile_id = ?1 AND id NOT IN (\
          SELECT id FROM identity_history WHERE profile_id = ?1 \
-         ORDER BY replaced_at DESC, rowid DESC LIMIT ?2)",
+         ORDER BY rowid DESC LIMIT ?2)",
     )?
     .execute((&id, MAX_HISTORY))?;
     Ok(())
@@ -280,14 +289,18 @@ impl IdentitiesRepo {
         reason: ReplaceReason,
     ) -> Result<usize, StoreError> {
         let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
-        self.store
+        let count = self
+            .store
             .write_bulk(move |conn| {
                 for (profile, identity) in &identities {
                     replace(conn, &keys, *profile, identity, reason, now)?;
                 }
                 Ok(identities.len())
             })
-            .await
+            .await?;
+        // Those of disposable profiles are not only forgotten but overwritten.
+        self.store.wipe_journal().await?;
+        Ok(count)
     }
 
     /// Puts another identity in the place of the present one, which goes to the history.

@@ -205,7 +205,7 @@ impl SessionsService {
         // Whoever goes on at once must not find the profile busy.
         self.wait_while(&[id], SessionState::is_active).await;
         done.map_err(|problem| {
-            tracing::warn!(profile = %id, ?problem, "nobody gets to the cookies");
+            tracing::warn!(profile = %id, problem = problem.name(), "nobody gets to the cookies");
             invalid("cookies_not_opened")
         })
     }

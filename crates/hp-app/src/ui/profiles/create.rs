@@ -7,12 +7,13 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::command::fingerprints::{DeviceModels, ModelsOfDevice};
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate};
-use hp_domain::command::seals::ProfileSeal;
+use hp_domain::command::seals::ProfileCreateSealed;
+use hp_domain::error::CommandError;
 use hp_domain::extension::Chosen;
 use hp_domain::identity::{DeviceKind, DeviceParts, Model, Preset};
 use hp_domain::profile::{
@@ -21,6 +22,7 @@ use hp_domain::profile::{
 };
 use hp_domain::route::Password;
 use hp_domain::{GroupId, RouteId, StageId};
+use hp_platform::memory;
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
@@ -42,17 +44,21 @@ use super::{
 use crate::ui::choose::Foot;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
-use crate::ui::{Ui, card, engines, i18n, window};
+use crate::ui::{Ui, card, engines, exchange, i18n, window};
 
 /// The key of the name of the page where a device is put together.
 const BUILD: &str = "profiles.fingerprint.build";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Field {
+pub enum Field {
     Name,
     Count,
     Tags,
+    Password,
 }
+
+/// What is wrong, and with what.
+type Problem = (Field, SharedString);
 
 /// The stage of a new profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,8 +82,11 @@ struct BuildPage {
     _done: Subscription,
 }
 
-/// These profiles were created.
-pub struct Created(pub Vec<ProfileCard>);
+/// What has come of a press on the button.
+pub enum Ended {
+    Created(Vec<ProfileCard>),
+    Refused(CommandError),
+}
 
 pub struct Create {
     close: Callback,
@@ -108,13 +117,13 @@ pub struct Create {
     password: Password,
     /// What is seldom chosen is in sight too.
     more: bool,
-    problem: Option<(Field, SharedString)>,
+    problem: Option<Problem>,
     /// The core is creating the profiles; a second press must not create more.
     busy: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<Created> for Create {}
+impl EventEmitter<Ended> for Create {}
 
 impl Create {
     pub fn new(close: Callback, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -246,7 +255,7 @@ impl Create {
         (1..=MAX_CREATED).contains(&count).then_some(count)
     }
 
-    fn request(&self, cx: &gpui_kit::App) -> Result<ProfileCreate, (Field, SharedString)> {
+    fn request(&self, cx: &gpui_kit::App) -> Result<ProfileCreate, Problem> {
         let name = ProfileName::new(&self.name.read(cx).value()).map_err(|problem| {
             (
                 Field::Name,
@@ -298,48 +307,64 @@ impl Create {
         if self.busy {
             return;
         }
-        let request = match self.request(cx) {
-            Ok(request) => request,
-            Err(problem) => {
-                // The field it is about has to be in sight.
-                self.more |= problem.0 != Field::Name;
-                self.problem = Some(problem);
-                cx.notify();
-                return;
-            }
+        let create = match self.request(cx) {
+            Ok(create) => create,
+            Err(problem) => return self.blame(problem, cx),
         };
         self.busy = true;
         cx.notify();
-        let is_kept = request.kind == ProfileKind::Persistent;
-        let password = self.password.clone();
-        let answer = Ui::global(cx).core.call(request);
+        let (core, password) = (Ui::global(cx).core.clone(), self.password.clone());
+        // A disposable profile keeps nothing there would be to protect.
+        let is_sealed = create.kind == ProfileKind::Persistent && !password.is_empty();
+        let answer = async move {
+            if is_sealed {
+                let request = ProfileCreateSealed { create, password };
+                core.call_to_the_end(request).await
+            } else {
+                core.call(create).await
+            }
+        };
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let heard = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                match answer {
+                match &answer {
                     Ok(created) => {
                         this.forget(window, cx);
-                        let cards = created.profiles;
+                        let cards = created.profiles.clone();
                         this.store
                             .update(cx, |store, cx| store.learn(cards.clone(), cx));
-                        if is_kept && !password.is_empty() {
-                            let request = ProfileSeal {
-                                profile_ids: cards.iter().map(|card| card.id).collect(),
-                                password,
-                            };
-                            super::send(request, cx, |_, _, _| {});
-                        }
-                        cx.emit(Created(cards));
+                        cx.emit(Ended::Created(cards));
                     }
-                    Err(error) => {
-                        this.problem = Some((Field::Name, window::explain(&error, cx)));
-                    }
+                    Err(error) => cx.emit(Ended::Refused(error.clone())),
                 }
                 cx.notify();
             });
+            // The window has gone meanwhile, and nobody knows that there are no profiles.
+            if let (Err(_), Err(error)) = (heard, answer) {
+                AsyncApp::update(cx, |cx| exchange::refuse(&error, cx));
+            }
         })
         .detach();
+    }
+
+    /// Says what is wrong where it is seen.
+    fn blame(&mut self, problem: Problem, cx: &mut Context<Self>) {
+        self.more |= problem.0 != Field::Name;
+        self.problem = Some(problem);
+        cx.notify();
+    }
+
+    /// The same with what the core did not like.
+    pub fn refuse(&mut self, error: &CommandError, cx: &mut Context<Self>) {
+        let reason = error.message.args.get("reason");
+        let is_password = reason.is_some_and(|reason| reason.starts_with("password_"));
+        let field = if is_password {
+            Field::Password
+        } else {
+            Field::Name
+        };
+        self.blame((field, window::explain(error, cx)), cx);
     }
 
     /// Empties the draft. The browser and the device stay: the next profile is likely to want
@@ -630,6 +655,7 @@ impl Create {
         let set = move |password: Password, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.password = password;
+                this.problem = None;
                 cx.notify();
             });
         };
@@ -655,7 +681,7 @@ impl Create {
         });
         let shown = chosen(i18n::text("password.has", cx), None);
         let field = MenuButton::new("new-password", name.clone(), shown, entries);
-        FormRow::new(name, field)
+        FormRow::new(name, field).problem(self.problem_of(Field::Password))
     }
 
     /// The picture, which opens the choice of others.
@@ -716,8 +742,12 @@ impl Create {
     fn rest(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let text = |key: &str, cx: &App| i18n::text(key, cx);
         let is_disposable = self.kind == ProfileKind::Disposable;
-        let about_kind =
-            is_disposable.then(|| card::hint(text("profiles.kind.about_disposable", cx), cx));
+        let about_disposable = if memory::IS_OFFERED {
+            "profiles.kind.about_in_memory"
+        } else {
+            "profiles.kind.about_disposable"
+        };
+        let about_kind = is_disposable.then(|| card::hint(text(about_disposable, cx), cx));
         let password = (!is_disposable).then(|| self.password_row(cx));
         // A disposable profile has a new one each time anyway.
         let fresh = (!is_disposable).then(|| self.freshness(cx));
@@ -896,6 +926,69 @@ mod tests {
         assert!(!has_password(&mut page));
     }
 
+    impl Page {
+        /// Gives the new profile a password as if its window had been filled in.
+        fn seal_new(&mut self, create: &Entity<Create>, password: &str) {
+            let password = Password::new(password.to_owned());
+            self.window
+                .update(|_, cx| create.update(cx, |create, _| create.password = password));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_profile_is_not_created_without_the_password_it_was_to_have(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let create = page.new_profile();
+        page.write("Main wallet of Alice");
+        // Good enough for any other profile.
+        page.seal_new(&create, "Main wallet of Alice 2026");
+        page.press("enter");
+        assert_eq!(page.names(), [""; 0]);
+        page.window.update(|_, cx| {
+            let create = create.read(cx);
+            assert_eq!(create.problem.as_ref().unwrap().0, Field::Password);
+            assert!(
+                create.more && !create.password.is_empty(),
+                "nothing is lost"
+            );
+        });
+        page.seal_new(&create, "seven quiet lamps under water");
+        page.press("enter");
+        page.settle();
+        assert_eq!(page.names(), ["Main wallet of Alice"]);
+        assert!(page.lists().profiles[0].seal.is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_new_profile_has_its_password_when_the_window_or_the_program_goes(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let create = page.new_profile();
+        page.write("Shop");
+        page.seal_new(&create, "seven quiet lamps under water");
+        page.key("enter");
+        page.reopen();
+        assert!(page.lists().profiles[0].seal.is_some());
+
+        let create = page.new_profile();
+        page.write("Ads");
+        page.seal_new(&create, "seven quiet lamps under water");
+        page.key("enter");
+        let left = page.quit();
+        assert!(left.len() == 2 && left.iter().all(|card| card.seal.is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn a_refusal_is_told_when_the_window_is_closed(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let create = page.new_profile();
+        page.write("Shop");
+        page.seal_new(&create, "short");
+        page.key("enter");
+        page.press("escape");
+        assert_eq!(page.names(), [""; 0]);
+        assert_eq!(page.toasts(), 1);
+    }
+
     #[gpui_kit::test]
     fn the_count_goes_with_the_proxies_it_came_with(cx: &mut TestAppContext) {
         let mut page = Page::new(cx);
@@ -942,7 +1035,7 @@ mod tests {
         page.press("home");
         page.press("enter");
         page.window
-            .update(|_, cx| create.update(cx, |_, cx| cx.emit(Created(vec![card]))));
+            .update(|_, cx| create.update(cx, |_, cx| cx.emit(Ended::Created(vec![card]))));
         page.settle();
         assert!(page.window.debug_bounds("profile-press").is_some());
     }

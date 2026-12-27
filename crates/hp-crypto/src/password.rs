@@ -107,6 +107,8 @@ pub fn judge(password: &str, known: &[&str]) -> Result<(), Weakness> {
 
 #[cfg(test)]
 mod tests {
+    use hp_platform::digits;
+
     use super::*;
 
     fn quick(salt: u8) -> Effort {
@@ -145,7 +147,7 @@ mod tests {
         };
         let key = effort.key("password").unwrap();
         assert_eq!(
-            crate::digits(key.expose()),
+            digits::hex(key.expose()),
             "d1dd9f4bfa15a408c1ae553f4c84aa83d73afcdb94a3b5b597e8eb201489b96b"
         );
     }

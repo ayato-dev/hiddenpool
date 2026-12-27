@@ -449,7 +449,7 @@ impl SettingsScreen {
         })
     }
 
-    /// Hidden where the program must leave no traces in Windows.
+    /// Hidden in a portable copy, which does not start with the system.
     fn autostart_row(&self, title: SharedString, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.autostart.filter(|view| view.available)?;
         let refusal = self

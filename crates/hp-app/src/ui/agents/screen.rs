@@ -4,9 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, uniform_list,
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Door, JournalEntry, PortProblem};
@@ -34,10 +33,9 @@ use crate::ui::actions::is_delete;
 use crate::ui::card::{OpensCards, card};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{island, widest};
+use crate::ui::list_page::{Cursor, has_keyboard, island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
-use crate::ui::selection::Step;
 use crate::ui::{Ui, format, i18n};
 
 pub enum Opened {
@@ -56,10 +54,8 @@ pub struct AgentsScreen {
     store: Entity<AgentsStore>,
     journal: Entity<Journal>,
     view: View,
-    /// The row the keyboard is at.
-    cursor: usize,
+    cursor: Cursor,
     list: FocusHandle,
-    scroll: UniformListScrollHandle,
     opened: Option<Opened>,
     _subscriptions: [Subscription; 3],
 }
@@ -111,9 +107,8 @@ impl AgentsScreen {
             store,
             journal,
             view: View::Agents,
-            cursor: 0,
+            cursor: Cursor::default(),
             list: cx.focus_handle().tab_stop(true),
-            scroll: UniformListScrollHandle::new(),
             opened: None,
         }
     }
@@ -170,8 +165,8 @@ impl AgentsScreen {
         } else {
             View::Agents
         };
-        (self.opened, self.cursor) = (None, 0);
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.opened = None;
+        self.cursor = Cursor::default();
         if is_shown {
             self.journal.update(cx, Journal::refresh);
         }
@@ -227,14 +222,13 @@ impl AgentsScreen {
         }
     }
 
-    /// Not below the last row, whatever has gone from the list.
     fn keep_cursor(&mut self, cx: &mut Context<Self>) {
-        self.cursor = self.cursor.min(self.count(cx).saturating_sub(1));
+        self.cursor.stay_within(self.count(cx));
         cx.notify();
     }
 
     fn open_row(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.cursor = ix;
+        self.cursor.row = ix;
         match self.view {
             View::Agents => {
                 let agent = self.store.read(cx).list().agents.get(ix);
@@ -256,21 +250,17 @@ impl AgentsScreen {
             return;
         }
         match event.keystroke.key.as_str() {
-            "enter" => self.open_row(self.cursor, cx),
+            "enter" => self.open_row(self.cursor.row, cx),
             key if is_delete(key) && self.view == View::Agents => {
-                let agent = self.store.read(cx).list().agents.get(self.cursor);
+                let agent = self.store.read(cx).list().agents.get(self.cursor.row);
                 if let Some(id) = agent.map(|agent| agent.id) {
                     ask_to_delete(id, window, cx);
                 }
             }
             key => {
-                let step = Step::of(key);
-                let Some(row) = step.and_then(|step| step.from(Some(self.cursor), self.count(cx)))
-                else {
+                if !self.cursor.follow(key, self.count(cx)) {
                     return;
-                };
-                self.cursor = row;
-                self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                }
             }
         }
         cx.stop_propagation();
@@ -502,11 +492,11 @@ impl AgentsScreen {
             "agents",
             count + usize::from(has_more),
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                let keyboard = this.list.is_focused(window) && window.last_input_was_keyboard();
+                let keyboard = has_keyboard(&this.list, window);
                 range
                     .filter_map(|ix| {
                         let state = RowState {
-                            under_cursor: keyboard && this.cursor == ix,
+                            under_cursor: keyboard && this.cursor.row == ix,
                             ..RowState::default()
                         };
                         if ix == count {
@@ -526,7 +516,7 @@ impl AgentsScreen {
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(&self.scroll)
+        .track_scroll(&self.cursor.scroll)
         .size_full()
     }
 
@@ -656,8 +646,8 @@ mod tests {
             page.window.run_until_parked();
             page.window.update(|_, cx| {
                 let screen = screen.read(cx);
-                let scroll = screen.scroll.0.borrow();
-                (screen.cursor, -scroll.base_handle.offset().y)
+                let scroll = screen.cursor.scroll.0.borrow();
+                (screen.cursor.row, -scroll.base_handle.offset().y)
             })
         };
         assert_eq!(place(&mut page), (0, px(0.)));

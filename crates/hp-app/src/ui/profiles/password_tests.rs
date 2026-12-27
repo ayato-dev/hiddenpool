@@ -8,6 +8,7 @@ use hp_domain::profile::ProfileCard;
 use hp_domain::route::Password;
 use hp_domain::session::SessionState;
 
+use super::opening::{Press, press};
 use super::password::{self, Work};
 use crate::ui::Ui;
 use crate::ui::testing::Page;
@@ -103,6 +104,21 @@ fn a_locked_profile_asks_for_its_password_and_opens(cx: &mut TestAppContext) {
     page.click("gate-direct");
     let waits = SessionState::AwaitsBrowser;
     assert_eq!(page.lists().session(id), Some(&waits));
+}
+
+/// A crash has left its data open, and nobody but the person knows how to encrypt them.
+#[gpui_kit::test]
+fn whoever_presses_encrypt_on_a_locked_profile_is_asked_for_its_password(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.sealed("Shop");
+    page.ask(ProfileLock::default());
+    page.settle();
+    page.window.update(|_, cx| press(Press::Seal, vec![id], cx));
+    page.settle();
+    assert!(page.has_dialog());
+    page.write(PASSWORD);
+    page.press("enter");
+    assert!(!page.has_dialog() && !page.card(id).is_locked());
 }
 
 #[gpui_kit::test]

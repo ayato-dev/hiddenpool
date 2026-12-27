@@ -7,8 +7,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    uniform_list,
 };
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionCheckUpdates, ExtensionUpdates};
@@ -30,10 +30,9 @@ use super::words;
 use crate::ui::actions::{EXTENSIONS, NewExtension, is_delete};
 use crate::ui::card::{OpensCards, card};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{island, widest};
+use crate::ui::list_page::{Cursor, has_keyboard, island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
-use crate::ui::selection::Step;
 use crate::ui::{Ui, i18n, profiles};
 
 pub enum Opened {
@@ -48,10 +47,8 @@ pub struct ExtensionsScreen {
     rows: Vec<ExtensionId>,
     /// How many profiles have each extension.
     uses: HashMap<ExtensionId, usize>,
-    /// The row the keyboard is at.
-    cursor: usize,
+    cursor: Cursor,
     list: FocusHandle,
-    scroll: UniformListScrollHandle,
     opened: Option<Opened>,
     add: Entity<Add>,
     _subscriptions: Vec<Subscription>,
@@ -114,9 +111,8 @@ impl ExtensionsScreen {
             search,
             rows: Vec::new(),
             uses: uses(cx),
-            cursor: 0,
+            cursor: Cursor::default(),
             list: cx.focus_handle().tab_stop(true),
-            scroll: UniformListScrollHandle::new(),
             opened: None,
             add,
             _subscriptions: subscriptions,
@@ -151,7 +147,7 @@ impl ExtensionsScreen {
             .filter(fits)
             .map(|card| card.id)
             .collect();
-        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+        self.cursor.stay_within(self.rows.len());
         cx.notify();
     }
 
@@ -198,7 +194,11 @@ impl ExtensionsScreen {
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = self.rows.get(self.cursor).copied();
+        // The button in the place of the rows has keys of its own.
+        if !self.list.is_focused(window) {
+            return;
+        }
+        let chosen = self.rows.get(self.cursor.row).copied();
         match event.keystroke.key.as_str() {
             "enter" => {
                 if let Some(id) = chosen {
@@ -211,13 +211,9 @@ impl ExtensionsScreen {
                 }
             }
             key => {
-                let step = Step::of(key);
-                let Some(row) = step.and_then(|step| step.from(Some(self.cursor), self.rows.len()))
-                else {
+                if !self.cursor.follow(key, self.rows.len()) {
                     return;
-                };
-                self.cursor = row;
-                self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                }
             }
         }
         cx.stop_propagation();
@@ -268,7 +264,7 @@ impl ExtensionsScreen {
         let (id, this) = (card.id, cx.entity());
         let show = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
-                this.cursor = ix;
+                this.cursor.row = ix;
                 window.focus(&this.list, cx);
                 this.show_details(id, cx);
             });
@@ -353,7 +349,7 @@ impl ExtensionsScreen {
             self.rows.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                 let open = this.open_extension(cx);
-                let keyboard = this.list.is_focused(window) && window.last_input_was_keyboard();
+                let keyboard = has_keyboard(&this.list, window);
                 let store = this.store.read(cx);
                 let ids = range.filter_map(|ix| Some((ix, *this.rows.get(ix)?)));
                 let cards = ids.filter_map(|(ix, id)| Some((ix, store.card(id)?.clone())));
@@ -363,7 +359,7 @@ impl ExtensionsScreen {
                     .map(|(ix, card)| {
                         let state = RowState {
                             open: open == Some(card.id),
-                            under_cursor: keyboard && this.cursor == ix,
+                            under_cursor: keyboard && this.cursor.row == ix,
                             ..RowState::default()
                         };
                         this.row(ix, &card, state, used, cx)
@@ -371,7 +367,7 @@ impl ExtensionsScreen {
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(&self.scroll)
+        .track_scroll(&self.cursor.scroll)
         .size_full()
     }
 
@@ -489,7 +485,9 @@ mod tests {
         let above = |page: &mut Page, key| {
             page.key(key);
             page.window.run_until_parked();
-            let scroll = page.window.update(|_, cx| screen.read(cx).scroll.clone());
+            let scroll = page
+                .window
+                .update(|_, cx| screen.read(cx).cursor.scroll.clone());
             -scroll.0.borrow().base_handle.offset().y
         };
         assert_eq!(above(&mut page, "down"), px(0.));

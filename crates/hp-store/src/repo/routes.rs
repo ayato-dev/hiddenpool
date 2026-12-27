@@ -391,11 +391,17 @@ impl RoutesRepo {
 
     /// Keeps the result of a check, the latest few of every route.
     pub async fn note_check(&self, id: RouteId, report: CheckReport) -> Result<(), StoreError> {
+        let now = self.store.now_ms();
         self.store
             .write(move |conn| {
                 // The route may be gone since the check began.
                 get(conn, id)?;
                 let (route, report) = (id.to_string(), (report.checked_at, to_json(&report)?));
+                // From before the clock was set back. They would stay the latest until then.
+                conn.prepare_cached(
+                    "DELETE FROM route_check WHERE route_id = ?1 AND checked_at > ?2",
+                )?
+                .execute((&route, now))?;
                 conn.prepare_cached(
                     "INSERT INTO route_check (route_id, checked_at, report) VALUES (?1, ?2, ?3)",
                 )?

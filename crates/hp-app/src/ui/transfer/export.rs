@@ -10,7 +10,7 @@ use gpui_kit::{
     Subscription, Task, Window,
 };
 use hp_domain::ProfileId;
-use hp_domain::command::seals::ProfileSeal;
+use hp_domain::command::seals::PasswordCheck;
 use hp_domain::command::transfer::{EXTENSION, FilePart, ProfileExport, ProfileExportOutput};
 use hp_domain::route::Password;
 use hp_domain::session::SessionState;
@@ -22,15 +22,18 @@ use hp_ui::components::toast::{self, ToastKind};
 use super::{Kind, file_name, is_busy, parts, run, show_file};
 use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
-use crate::ui::profiles::entries;
+use crate::ui::profiles::{Changed, entries};
 use crate::ui::{Ui, card, files, i18n};
 
 struct Export {
     awaited: Awaited,
     ids: Vec<ProfileId>,
+    /// How many of them are open now, and how many have a password.
+    open: usize,
+    sealed: usize,
     without: BTreeSet<FilePart>,
     fields: Entity<PasswordFields>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Awaits for Export {
@@ -57,21 +60,40 @@ impl Export {
     fn new(ids: Vec<ProfileId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let names = ["password.password", "password.again"];
         let fields = cx.new(|cx| PasswordFields::new(&names, window, cx));
-        let subscription =
+        let store = Ui::global(cx).profiles.clone();
+        let subscriptions = [
             cx.subscribe_in(&fields, window, |this, _, event, window, cx| match event {
                 PasswordEvent::Changed => {
                     this.awaited.forgive();
                     cx.notify();
                 }
                 PasswordEvent::Done => this.go_on(window, cx),
-            });
-        Self {
+            }),
+            cx.subscribe(&store, |this, _, _: &Changed, cx| {
+                this.count(cx);
+                cx.notify();
+            }),
+        ];
+        let mut export = Self {
             awaited: Awaited::default(),
             ids,
+            open: 0,
+            sealed: 0,
             without: BTreeSet::new(),
             fields,
-            _subscription: subscription,
-        }
+            _subscriptions: subscriptions,
+        };
+        export.count(cx);
+        export
+    }
+
+    /// There may be thousands of them: no frame looks through them all.
+    fn count(&mut self, cx: &App) {
+        let lists = entries::lists(cx);
+        let is_open = |id: &&ProfileId| lists.session(**id).is_some_and(SessionState::is_active);
+        let cards = self.ids.iter().filter_map(|id| lists.profile(*id));
+        self.open = self.ids.iter().filter(is_open).count();
+        self.sealed = cards.filter(|card| card.seal.is_some()).count();
     }
 
     /// Asks the core whether the password is good enough, and then the person for a place. The window
@@ -96,10 +118,9 @@ impl Export {
         }
         self.awaited.begin();
         cx.notify();
-        // For no profiles it only judges the password.
         let judged = (!password.is_empty()).then(|| {
-            Ui::global(cx).core.call(ProfileSeal {
-                profile_ids: Vec::new(),
+            Ui::global(cx).core.call(PasswordCheck {
+                profile_ids: self.ids.clone(),
                 password: password.clone(),
             })
         });
@@ -148,9 +169,15 @@ impl Export {
         };
         let (count, path) = (request.profile_ids.len(), path.to_path_buf());
         let tell = move |done: ProfileExportOutput, window: &mut Window, cx: &mut App| {
-            let text = i18n::text_counted("transfer.exported", done.count, cx);
+            let exported = i18n::text_counted("transfer.exported", done.count, cx);
             let show = Some(show_file(&path, cx));
-            toast::show(ToastKind::Info, text, show, window, cx);
+            let left = done.without_data.len();
+            if left == 0 {
+                return toast::show(ToastKind::Info, exported, show, window, cx);
+            }
+            let left = i18n::text_counted("transfer.without_data", left, cx);
+            let text = format!("{exported} {left}");
+            toast::show(ToastKind::Error, text, show, window, cx);
         };
         run(Kind::Export(count), request, cx, tell);
     }
@@ -167,18 +194,11 @@ impl Export {
 
     /// What the person would not expect.
     fn warnings(&self, cx: &App) -> Vec<SharedString> {
-        let lists = entries::lists(cx);
-        let count = |is_so: &dyn Fn(&ProfileId) -> bool| {
-            let found = self.ids.iter().filter(|id| is_so(id));
-            found.count()
-        };
-        let open = count(&|id| lists.session(*id).is_some_and(SessionState::is_active));
-        let sealed = count(&|id| lists.profile(*id).is_some_and(|card| card.seal.is_some()));
         let mut warnings = Vec::new();
-        if self.has_data() && open > 0 {
-            warnings.push(i18n::text_counted("transfer.export.open", open, cx));
+        if self.has_data() && self.open > 0 {
+            warnings.push(i18n::text_counted("transfer.export.open", self.open, cx));
         }
-        if self.without.contains(&FilePart::Labels) && sealed > 0 {
+        if self.without.contains(&FilePart::Labels) && self.sealed > 0 {
             warnings.push(i18n::text("transfer.export.sealed_labels", cx));
         }
         warnings

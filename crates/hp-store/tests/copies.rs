@@ -1,0 +1,302 @@
+//! Copies of the database: what they tell, and what happens when one of them comes back.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a broken helper must fail its test"
+)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant};
+
+use common::{create_one, identity, seal};
+use hp_domain::agent::{JournalEntry, Rights};
+use hp_domain::backup::CopyKind;
+use hp_domain::identity::ReplaceReason;
+use hp_domain::profile::{AgentName, ProfileCard};
+use hp_domain::{Clock, ProfileId};
+use hp_store::{KeyMark, Store, copies, want_back};
+use rusqlite::Connection;
+use serde_json::json;
+use tempfile::TempDir;
+
+const DAY: i64 = 24 * 60 * 60 * 1000;
+const NOW: i64 = 1_797_897_600_000;
+
+#[derive(Default)]
+struct Watch(AtomicI64);
+
+impl Clock for Watch {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// A computer whose clock can be set.
+struct Desk {
+    dir: TempDir,
+    watch: Arc<Watch>,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let desk = Self {
+            dir: tempfile::tempdir().unwrap(),
+            watch: Arc::default(),
+        };
+        desk.it_is(NOW);
+        desk
+    }
+
+    fn it_is(&self, moment: i64) {
+        self.watch.0.store(moment, Ordering::Relaxed);
+    }
+
+    async fn start(&self) -> Store {
+        let clock = Arc::clone(&self.watch);
+        Store::open(self.dir.path(), clock).await.unwrap()
+    }
+
+    async fn copy(&self, store: &Store, kind: CopyKind) {
+        store.back_up(self.dir.path(), kind).await.unwrap();
+    }
+
+    /// Puts the copy of this kind in the place of the database.
+    async fn go_back(&self, store: Store, kind: CopyKind) -> Store {
+        store.close().await.unwrap();
+        let copies = copies(self.dir.path());
+        let copy = copies.iter().find(|copy| copy.kind == kind).unwrap();
+        want_back(self.dir.path(), &copy.name).unwrap();
+        self.start().await
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        let folder = self.dir.path().join("backups");
+        let copies = copies(self.dir.path()).into_iter();
+        copies.map(|copy| folder.join(copy.name)).collect()
+    }
+}
+
+async fn create(store: &Store, name: &str) -> ProfileCard {
+    let new = json!({ "name": name, "count": 1, "engine": "aliasmode", "note": "of now" });
+    create_one(store, new, "Europe/Berlin").await
+}
+
+async fn names(store: &Store) -> Vec<String> {
+    let cards = store.profiles().list(false).await.unwrap();
+    let mut names: Vec<_> = cards.iter().map(|card| card.name.to_string()).collect();
+    names.sort();
+    names
+}
+
+fn count(file: &Path, what: &str) -> i64 {
+    let sql = format!("SELECT COUNT(*) FROM {what}");
+    let conn = Connection::open(file).unwrap();
+    conn.query_row(&sql, [], |row| row.get(0)).unwrap()
+}
+
+/// The work with the copies goes on in the background.
+async fn until(wanted: impl Fn() -> bool) {
+    let since = Instant::now();
+    while !wanted() {
+        assert!(since.elapsed() < Duration::from_secs(5), "it does not come");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn agent_was_here(store: &Store, id: ProfileId) {
+    let agents = store.agents();
+    let key = KeyMark {
+        hash: [1; 32],
+        hint: "abcd".to_owned(),
+    };
+    let name = AgentName::new("Claude").unwrap();
+    let agent = agents.create(name, Rights::default(), key).await.unwrap();
+    let entry = JournalEntry {
+        id: 0,
+        at: NOW,
+        agent_id: Some(agent.id),
+        agent: agent.name.to_string(),
+        command: "page_click".to_owned(),
+        profile_ids: vec![id],
+        site: Some("https://shop.example".to_owned()),
+        params: "{}".to_owned(),
+        consent: None,
+        error: None,
+        took_ms: 1,
+    };
+    agents.note(entry).await.unwrap();
+}
+
+/// The person may have taken it out of the bin since then, and its data are those of now.
+#[tokio::test]
+async fn whatever_a_copy_has_in_the_bin_has_its_whole_time_again() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    let id = create(&store, "Shop").await.id;
+    store.profiles().trash(vec![id]).await.unwrap();
+    desk.it_is(NOW + 27 * DAY);
+    desk.copy(&store, CopyKind::Daily).await;
+    store.profiles().restore(vec![id]).await.unwrap();
+    desk.it_is(NOW + 32 * DAY);
+    let store = desk.go_back(store, CopyKind::Daily).await;
+    let expired = store.profiles().in_trash_since(NOW + 2 * DAY).await;
+    assert_eq!(expired.unwrap(), []);
+    let card = store.profiles().get(id).await.unwrap();
+    assert_eq!(card.deleted_at, Some(NOW + 32 * DAY));
+}
+
+#[tokio::test]
+async fn a_password_that_was_taken_away_does_not_come_back_with_a_copy() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    let card = create(&store, "Shop").await;
+    let other = create(&store, "Other").await.id;
+    for id in [card.id, other] {
+        seal(&store, id).await;
+    }
+    desk.copy(&store, CopyKind::Daily).await;
+    store.seals().take_key(card.id).await.unwrap();
+    let (own, _) = store.identities().get(card.id).await.unwrap();
+
+    let store = desk.go_back(store, CopyKind::Daily).await;
+    let now = store.profiles().get(card.id).await.unwrap();
+    assert_eq!((now.seal, &now.note), (None, &card.note));
+    assert_eq!(store.identities().get(card.id).await.unwrap().0, own);
+    assert!(store.profiles().get(other).await.unwrap().is_locked());
+}
+
+#[tokio::test]
+async fn a_profile_deleted_for_good_is_in_no_copy() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    let gone = create(&store, "Gone").await.id;
+    create(&store, "Old").await;
+    desk.copy(&store, CopyKind::Daily).await;
+    desk.copy(&store, CopyKind::PreUpdate).await;
+    create(&store, "New").await;
+    store.profiles().trash(vec![gone]).await.unwrap();
+    assert_eq!(store.profiles().delete(vec![gone]).await.unwrap(), [gone]);
+    let files = desk.files();
+    let is_in = |file: &PathBuf| count(file, &format!("profile WHERE id = '{gone}'")) > 0;
+    until(|| !files.iter().any(is_in)).await;
+    assert_eq!(
+        files.iter().map(|file| count(file, "profile")).max(),
+        Some(1)
+    );
+    // Nobody needs to know of it any more.
+    let left = async || {
+        let left = "SELECT COUNT(*) FROM deleted_profile";
+        store.count_for_test(left).await.unwrap()
+    };
+    while left().await > 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Whoever goes back can go forth again: the others are as they were.
+    let store = desk.go_back(store, CopyKind::Daily).await;
+    assert_eq!(names(&store).await, ["Old"]);
+    let store = desk.go_back(store, CopyKind::PreRestore).await;
+    assert_eq!(names(&store).await, ["New", "Old"]);
+}
+
+/// The copies of earlier versions have both.
+#[tokio::test]
+async fn no_copy_tells_where_agents_were_and_what_a_disposable_profile_has_been() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    let id = create(&store, "Shop").await.id;
+    agent_was_here(&store, id).await;
+    let identities = store.identities();
+    let other = identity("Asia/Tokyo");
+    let fitted = identities.replace(id, other, ReplaceReason::Fit);
+    fitted.await.unwrap();
+    desk.copy(&store, CopyKind::Daily).await;
+    let [file] = &desk.files()[..] else {
+        panic!("not one copy")
+    };
+    let told = || {
+        [
+            count(file, "agent_journal"),
+            count(file, "identity_history"),
+        ]
+    };
+    assert_eq!(told(), [0, 1]);
+
+    store.close().await.unwrap();
+    let conn = Connection::open(file).unwrap();
+    conn.execute_batch(
+        "UPDATE profile SET kind = 'disposable';
+         INSERT INTO agent_journal (at, agent, command, profiles, params, took_ms)
+         VALUES (0, 'a', 'b', '[]', '{}', 0);",
+    )
+    .unwrap();
+    drop(conn);
+    let store = desk.start().await;
+    until(|| told() == [0, 0]).await;
+
+    // In the database the journal goes on, whatever comes back.
+    let store = desk.go_back(store, CopyKind::Daily).await;
+    let journal = store.agents().journal(None, None, 10).await.unwrap();
+    let site = journal[0].site.as_deref();
+    assert_eq!((journal.len(), site), (1, Some("https://shop.example")));
+}
+
+/// The battery of the clock is empty, or somebody has set it wrong for a while.
+#[tokio::test]
+async fn a_copy_that_was_just_made_stays_whatever_the_clock_says() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    for day in 1..=2 {
+        desk.it_is(NOW + day * DAY);
+        desk.copy(&store, CopyKind::PreUpdate).await;
+    }
+    for wrong in [NOW - DAY, NOW] {
+        desk.it_is(wrong);
+        desk.copy(&store, CopyKind::PreUpdate).await;
+        let made: Vec<_> = copies(desk.dir.path())
+            .iter()
+            .map(|copy| copy.created_at)
+            .collect();
+        assert!(made.len() == 2 && made.contains(&wrong), "{made:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_copy_that_cannot_come_back_changes_nothing_and_is_told() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    create(&store, "Old").await;
+    desk.copy(&store, CopyKind::Daily).await;
+    create(&store, "New").await;
+    // Something is where the database of now would go.
+    std::fs::write(desk.dir.path().join("backups/pre-restore"), "").unwrap();
+    let store = desk.go_back(store, CopyKind::Daily).await;
+    assert!(store.is_as_before());
+    assert_eq!(names(&store).await, ["New", "Old"]);
+    assert!(!desk.dir.path().join("hiddenpool.db.new").exists());
+    store.close().await.unwrap();
+    assert!(!desk.start().await.is_as_before(), "it is told once");
+}
+
+#[tokio::test]
+async fn the_copies_name_the_files_of_extensions_they_need() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    let insert = "INSERT INTO extension VALUES (printf('%036d', 1), 'firefox', 'a@b', \
+         '00000000-0000-0000-0000-00000000000a', \
+         '{\"folder\":\"00000000-0000-0000-0000-00000000000b\"}', '{}', 0)";
+    store.write_raw_for_test(insert).await.unwrap();
+    desk.copy(&store, CopyKind::Daily).await;
+    let update = "UPDATE extension SET waiting = NULL, \
+         folder = '00000000-0000-0000-0000-00000000000c'";
+    store.write_raw_for_test(update).await.unwrap();
+    let folders = store.extensions().folders().await.unwrap();
+    let mut folders: Vec<_> = folders.iter().map(ToString::to_string).collect();
+    folders.sort();
+    let wanted = ["a", "b", "c"].map(|last| format!("00000000-0000-0000-0000-00000000000{last}"));
+    assert_eq!(folders, wanted);
+}

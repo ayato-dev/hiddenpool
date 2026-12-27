@@ -6,8 +6,8 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::deferred;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Task, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Task, Window, div, px,
 };
 use hp_domain::command::system::SystemReport;
 use hp_domain::settings::Theme;
@@ -335,39 +335,46 @@ fn name_window(window: &mut Window, cx: &App) {
 
 /// Problems from the start that stay on screen until the person has read them.
 fn banners(cx: &App) -> Vec<Banner> {
+    type Forget = fn(&mut super::StartupNotes);
     let notes = Ui::global(cx).notes.read(cx);
-    let mut banners = Vec::new();
-    if let Some(backup) = &notes.damaged_settings {
+    let damaged = notes.damaged_settings.as_ref().map(|backup| {
         let path = backup.display().to_string();
-        let text = i18n::text_with("notice.settings_damaged", "path", &path, cx);
-        banners.push(Banner::new("settings-damaged", text).child(understood(
-            "settings-understood",
-            cx,
-            |notes| {
-                notes.damaged_settings = None;
-            },
-        )));
-    }
-    if notes.log_failed {
-        let text = i18n::text("notice.log_failed", cx);
-        banners.push(Banner::new("log-failed", text).child(understood(
-            "log-understood",
-            cx,
-            |notes| {
-                notes.log_failed = false;
-            },
-        )));
-    }
-    banners
+        i18n::text_with("notice.settings_damaged", "path", &path, cx)
+    });
+    let text = |is_so: bool, key| is_so.then(|| i18n::text(key, cx));
+    let out_of_reach = text(notes.settings_out_of_reach, "notice.settings_out_of_reach");
+    let banners: [(_, _, Forget); 4] = [
+        ("settings-damaged", damaged, |notes| {
+            notes.damaged_settings = None;
+        }),
+        ("settings-out-of-reach", out_of_reach, |notes| {
+            notes.settings_out_of_reach = false;
+        }),
+        (
+            "copy-stayed",
+            text(notes.copy_stayed, "notice.copy_stayed"),
+            |notes| notes.copy_stayed = false,
+        ),
+        (
+            "log-failed",
+            text(notes.log_failed, "notice.log_failed"),
+            |notes| notes.log_failed = false,
+        ),
+    ];
+    let banner = |(id, text, forget): (&'static str, Option<SharedString>, Forget)| {
+        Some(Banner::new(id, text?).child(understood(id, cx, forget)))
+    };
+    banners.into_iter().filter_map(banner).collect()
 }
 
+/// The button of the banner with this id.
 fn understood(
     id: &'static str,
     cx: &App,
-    forget: impl Fn(&mut super::StartupNotes) + 'static,
-) -> impl IntoElement {
+    forget: fn(&mut super::StartupNotes),
+) -> impl IntoElement + use<> {
     Action::new(
-        id,
+        (id, 0_usize),
         i18n::text("notice.ok", cx),
         ActionLook::Raised,
         move |_, cx| {

@@ -1,5 +1,7 @@
 //! The library of extensions and the sets of them.
 
+use std::collections::HashSet;
+
 use hp_domain::command::extensions::ExtensionSetUpdate;
 use hp_domain::extension::{Chosen, Description, ExtensionCard, ExtensionSet};
 use hp_domain::profile::{GroupName, ProfileCard};
@@ -10,6 +12,7 @@ use uuid::Uuid;
 
 use super::seals::Keyring;
 use super::{check_name_is_free, profiles};
+use crate::backup;
 use crate::error::StoreError;
 use crate::store::Store;
 
@@ -91,6 +94,19 @@ pub(super) fn all(conn: &Connection) -> Result<Vec<Stored>, StoreError> {
     statement.query_and_then([], stored)?.collect()
 }
 
+/// Of the versions the database names, those that wait for the person too. An older one is read as
+/// well.
+pub(crate) fn folders(conn: &Connection) -> Result<HashSet<Uuid>, StoreError> {
+    let sql = "SELECT folder FROM extension UNION SELECT waiting ->> '$.folder' FROM extension \
+               WHERE waiting IS NOT NULL";
+    let mut statement = conn.prepare(sql)?;
+    let folders = statement.query_and_then([], |row| {
+        let folder: String = row.get(0)?;
+        folder.parse().map_err(bad_row)
+    })?;
+    folders.collect()
+}
+
 /// The same extension in the library, whatever its id there is.
 pub(super) fn find(
     conn: &Connection,
@@ -170,6 +186,15 @@ pub struct ExtensionsRepo {
 impl ExtensionsRepo {
     pub(crate) fn new(store: Store) -> Self {
         Self { store }
+    }
+
+    /// The folders of all versions somebody may need: the library names them, or a copy of the
+    /// database that can take its place.
+    pub async fn folders(&self) -> Result<HashSet<Uuid>, StoreError> {
+        let root = self.store.root();
+        self.store
+            .with_copies(move |conn| Ok(&folders(conn)? | &backup::extension_folders(&root)?))
+            .await
     }
 
     /// In the order they were added.

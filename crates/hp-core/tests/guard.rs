@@ -10,9 +10,10 @@ mod common;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use common::{TestCore, core_in, put_base, test_core, ui_env};
+use common::{TestCore, core_in, core_in_with_system_proxy, put_base, test_core, ui_env};
 use hp_core::TestHooks;
 use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
@@ -38,6 +39,20 @@ const TOKYO: Entry = Entry {
     country: "JP",
     city: "Tokyo",
     point: (139.69, 35.69),
+    network: "Example Net",
+};
+const LOS_ANGELES: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 3),
+    country: "US",
+    city: "Los Angeles",
+    point: (-118.24, 34.05),
+    network: "Another Net",
+};
+const EVANSTON: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 4),
+    country: "US",
+    city: "Evanston",
+    point: (-87.69, 42.04),
     network: "Example Net",
 };
 const PATIENCE: Duration = Duration::from_secs(40);
@@ -193,6 +208,64 @@ async fn a_proxy_that_lets_through_past_its_server_is_shut_off() {
     assert!(page(&core, &id).await.unwrap().contains("198.51.100.1"));
 }
 
+/// Residential proxies do that all the time.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_address_of_the_same_country_stops_nothing_and_is_told_of() {
+    let core = core_with_browser().await;
+    put_base(core.dir.path(), &[CHICAGO, EVANSTON, LOS_ANGELES, TOKYO]);
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = route(&core, server).await;
+    let id = open(&core, &route).await;
+    assert!(session(&core).await["new_address"].is_null());
+
+    let moves = async |to: Entry| {
+        outside.exits_at(to.ip).await;
+        let since = Instant::now();
+        loop {
+            page(&core, &id).await;
+            let session = session(&core).await;
+            assert!(!is_cut(&session), "{}: {session}", to.city);
+            let now = &session["new_address"]["now"]["ip"];
+            if *now == json!(to.ip) || to.ip == CHICAGO.ip && now.is_null() {
+                break session["new_address"].clone();
+            }
+            assert!(since.elapsed() < PATIENCE, "{}: {session}", to.city);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let told = moves(EVANSTON).await;
+    assert_eq!(told["route_id"], route);
+    assert_eq!(told["was"]["ip"], json!(CHICAGO.ip));
+    assert_eq!(told["was"]["place"]["city"], "Chicago");
+    assert_eq!(told["now"]["place"]["city"], "Evanston");
+    assert_eq!(told["fits"], true, "the same time zone");
+    assert!(page(&core, &id).await.unwrap().contains("198.51.100.4"));
+
+    let told = moves(LOS_ANGELES).await;
+    assert_eq!(
+        told["was"]["ip"],
+        json!(EVANSTON.ip),
+        "the one right before"
+    );
+    assert_eq!(told["fits"], false, "the browser tells the time of Chicago");
+
+    let told = moves(EVANSTON).await;
+    assert_eq!(told["fits"], true, "it has been there before");
+
+    // Back at the first one there is nothing to tell.
+    assert!(moves(CHICAGO).await.is_null());
+
+    outside.exits_at(TOKYO.ip).await;
+    let since = Instant::now();
+    while !is_cut(&session(&core).await) {
+        page(&core, &id).await;
+        assert!(since.elapsed() < PATIENCE, "another country");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Its connections break when it is switched off, and that is enough to stop the next ones.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_page_opens_past_a_program_that_breaks_off() {
@@ -272,10 +345,10 @@ async fn a_profile_goes_on_the_way_the_person_says() {
     // Without a proxy only this once.
     let direct = json!({ "profile_ids": [id], "route_id": RouteId::DIRECT, "only_now": true });
     ask(&core, "profile_reroute", direct).await;
-    let goes_direct = |session: &Value| {
+    let is_bare = |session: &Value| {
         session["state"] == "running" && session["route_id"] == json!(RouteId::DIRECT)
     };
-    until(&core, "it goes on without one", goes_direct).await;
+    until(&core, "it goes on without one", is_bare).await;
     let card = ask(&core, "profile_get", json!({ "profile_id": id })).await;
     assert_eq!(card["route_id"], second);
     let stop = json!({ "profile_ids": [id], "force": true });
@@ -407,4 +480,98 @@ async fn a_profile_that_is_found_shut_opens_when_its_proxy_is_back() {
         assert!(since.elapsed() < PATIENCE, "it stays shut for ever");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+/// Runs `first` as a program that ends at once and leaves its processes behind: as after a crash.
+fn crashed<T: Send + 'static>(first: impl Future<Output = T> + Send + 'static) -> T {
+    let before = tokio::runtime::Runtime::new().unwrap();
+    let left = before.block_on(first);
+    before.shutdown_background();
+    left
+}
+
+/// The way of a browser that is open has been changed, and then the program has crashed.
+#[test]
+fn a_browser_goes_on_by_its_old_way_after_a_crash_too() {
+    let world = tokio::runtime::Runtime::new().unwrap();
+    let (home, abroad) = (Outside::default(), Outside::default());
+    let (server, other) = world.block_on(async {
+        home.exits_at(CHICAGO.ip).await;
+        abroad.exits_at(TOKYO.ip).await;
+        let server = proxy(&home, Kind::Socks5, "", "").await;
+        (server, proxy(&abroad, Kind::Socks5, "", "").await)
+    });
+    let (dir, id, route) = crashed(async move {
+        let core = core_with_browser().await;
+        let route = route(&core, server).await;
+        let id = open(&core, &route).await;
+        assert!(page(&core, &id).await.is_some());
+        let way = json!({ "kind": "proxy", "protocol": "socks5", "host": "127.0.0.1",
+            "port": other.port() });
+        let change = json!({ "route_id": route, "way": way });
+        ask(&core, "route_update", change).await;
+        (core.dir, id, route)
+    });
+
+    world.block_on(async {
+        let core = core_in(dir, TestHooks::default()).await;
+        put_base(core.dir.path(), &[CHICAGO, TOKYO]);
+        // Longer than a process waits for a port that somebody else has.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert_eq!(session(&core).await["state"], "running");
+        assert!(page(&core, &id).await.unwrap().contains("198.51.100.1"));
+        let new = json!({ "name": "Bank", "engine": "aliasmode", "route_ids": [route] });
+        let bank = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+        ask(&core, "profile_launch", json!({ "profile_ids": [bank] })).await;
+        let since = Instant::now();
+        while !page_if_open(&core, &bank).await.contains("198.51.100.2") {
+            assert!(since.elapsed() < PATIENCE, "a new one goes the new way");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(page(&core, &id).await.unwrap().contains("198.51.100.1"));
+    });
+}
+
+async fn page_if_open(core: &TestCore, id: &Value) -> String {
+    let folder = core.dir.path().join("profiles").join(id.as_str().unwrap());
+    if !folder.join("browser").join("args.txt").exists() {
+        return String::new();
+    }
+    page(core, id).await.unwrap_or_default()
+}
+
+/// A VPN program has set the proxy of the system since the last run of the program.
+#[test]
+fn after_a_crash_a_new_profile_without_a_proxy_goes_by_the_proxy_of_the_system() {
+    static SYSTEM: Mutex<Option<String>> = Mutex::new(None);
+    let direct = |name: &str| json!({ "name": name, "engine": "aliasmode", "patch": { "skip_direct_prompt": true } });
+    let shop = direct("Shop");
+    let dir = crashed(async move {
+        let core = core_with_browser().await;
+        let id = ask(&core, "profile_create", shop).await["profiles"][0]["id"].take();
+        let launch = json!({ "profile_ids": [id], "allow_direct": true });
+        ask(&core, "profile_launch", launch).await;
+        until(&core, "it opens", |session| session["state"] == "running").await;
+        core.dir
+    });
+
+    let world = tokio::runtime::Runtime::new().unwrap();
+    world.block_on(async {
+        let outside = Outside::default();
+        outside.exits_at(TOKYO.ip).await;
+        let client = proxy(&outside, Kind::Http, "", "").await;
+        *SYSTEM.lock().unwrap() = Some(client.to_string());
+        let core = core_in_with_system_proxy(dir, || SYSTEM.lock().unwrap().clone()).await;
+        let bank = ask(&core, "profile_create", direct("Bank")).await["profiles"][0]["id"].take();
+        let launch = json!({ "profile_ids": [bank], "allow_direct": true });
+        ask(&core, "profile_launch", launch).await;
+        let since = Instant::now();
+        while !page_if_open(&core, &bank).await.contains("198.51.100.2") {
+            assert!(
+                since.elapsed() < PATIENCE,
+                "it goes past the proxy of the system"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
 }

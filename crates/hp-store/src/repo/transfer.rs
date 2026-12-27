@@ -128,6 +128,14 @@ impl PackedProfile {
         }
     }
 
+    /// See [`Self::sealed`].
+    pub fn sealed_mut(&mut self) -> Option<&mut PackedSeal> {
+        match &mut self.inside {
+            Inside::Open(_) => None,
+            Inside::Sealed(sealed) => Some(sealed),
+        }
+    }
+
     /// The archive of a sealed profile does not go along.
     pub fn leave_data(&mut self) {
         if let Inside::Sealed(sealed) = &mut self.inside {
@@ -493,6 +501,7 @@ fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError>
             removed: all_of(removed, &here.extensions),
         },
         tags: profiles::distinct(card.tags)?,
+        launch: card.launch.within_limits(),
         // Whether sites may see the address of this computer is asked anew.
         skip_direct_prompt: false,
         deleted_at: None,

@@ -12,18 +12,27 @@ use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::{TextRole, TextStyled as _};
 
 use super::words;
-use crate::ui::exchange::{Reading, Reads};
+use crate::ui::exchange::{self, Reading, Reads};
 use crate::ui::{Ui, card, format, i18n};
 
 /// As many are read at once.
 const PAGE: u32 = 100;
 
 /// The entries that have been read so far, the latest first.
-#[derive(Default)]
 pub struct Journal {
     pub entries: Vec<JournalEntry>,
     pub has_more: bool,
     reads: Reads,
+}
+
+impl Default for Journal {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            has_more: false,
+            reads: Reads::of("journal of agents"),
+        }
+    }
 }
 
 impl Journal {
@@ -33,38 +42,35 @@ impl Journal {
 
     /// Reads the latest ones again. Older ones that are on the screen stay.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.reads.begin() {
-            Self::read(None, cx);
-        }
+        self.read(None, cx);
     }
 
     pub fn read_older(&mut self, cx: &mut Context<Self>) {
         let last = self.entries.last().map(|entry| entry.id);
-        if last.is_some() && self.reads.begin() {
-            Self::read(last, cx);
+        if last.is_some() {
+            self.read(last, cx);
         }
     }
 
-    fn read(before: Option<i64>, cx: &mut Context<Self>) {
+    fn read(&mut self, before: Option<i64>, cx: &mut Context<Self>) {
         let request = AgentJournal {
             agent_id: None,
             before,
             limit: PAGE,
         };
-        let answer = Ui::global(cx).core.call(request);
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(entries) = this.reads.take(answer, "journal of agents") {
+        exchange::read(
+            self,
+            |this| &mut this.reads,
+            |_, cx| Ui::global(cx).core.call(request),
+            move |this, entries, cx| {
+                if let Some(entries) = entries {
                     this.take(before.is_some(), entries);
                 }
                 cx.notify();
-                if this.reads.end() {
-                    this.refresh(cx);
-                }
-            });
-        })
-        .detach();
+            },
+            Self::refresh,
+            cx,
+        );
     }
 
     fn take(&mut self, is_older: bool, entries: Vec<JournalEntry>) {

@@ -10,7 +10,7 @@ use hp_core::{AppEnv, Core, load_file_settings};
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
 use hp_domain::identity::DeviceKind;
 use hp_domain::profile::EngineId;
-use hp_domain::settings::{FileSettings, Language, Theme};
+use hp_domain::settings::{Language, Theme};
 use hp_domain::{ProfileId, RequestId, SystemClock};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_store::Store;
@@ -34,11 +34,7 @@ pub fn take(folder: &Path, data: &Path, size: (u16, u16), wanted: &str) -> anyho
     let settings_path = data.join("settings.toml");
     let env = AppEnv {
         exe: std::env::current_exe()?,
-        roots: DataRoots::from(
-            data.to_path_buf(),
-            AppMode::Portable,
-            &FileSettings::default(),
-        ),
+        roots: DataRoots::new(data.to_path_buf(), AppMode::Portable),
         version: env!("CARGO_PKG_VERSION"),
         commit: env!("HP_COMMIT"),
         built_at: None,

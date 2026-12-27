@@ -5,10 +5,11 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div,
+    Styled as _, Subscription, Task, Window, div,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{RouteCheck, RouteUpdate};
+use hp_domain::error::CommandError;
 use hp_domain::profile::RouteName;
 use hp_domain::route::tor::{Bridges, Tor};
 use hp_domain::route::tunnel::Tunnel;
@@ -33,11 +34,11 @@ use crate::ui::card;
 use crate::ui::core_link::send;
 use crate::ui::format;
 use crate::ui::profiles::{chosen, explain_text};
-use crate::ui::written::{self, Written};
-use crate::ui::{Ui, exchange, i18n, window};
+use crate::ui::written::{SavesFields, Written};
+use crate::ui::{Ui, i18n};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Field {
+pub enum Field {
     Name,
     Address,
     Port,
@@ -50,7 +51,7 @@ enum Field {
 
 /// What the person has changed: gets the proxy as the changes before this one have left it. `None`:
 /// it says so already.
-type Edit = Box<dyn FnOnce(&RouteCard) -> Option<RouteUpdate>>;
+pub type Edit = Box<dyn FnOnce(&RouteCard) -> Option<RouteUpdate>>;
 
 fn nothing(card: &RouteCard) -> RouteUpdate {
     RouteUpdate {
@@ -109,6 +110,84 @@ pub struct Details {
     _subscriptions: Vec<Subscription>,
 }
 
+impl SavesFields for Details {
+    type Field = Field;
+    type Change = Edit;
+
+    fn written(&mut self) -> &mut Written<Field> {
+        &mut self.written
+    }
+
+    fn is_there(&self, cx: &App) -> bool {
+        self.card(cx).is_some()
+    }
+
+    fn change_of(&self, field: Field, cx: &App) -> Result<Edit, SharedString> {
+        let text = self.written.value(field, cx);
+        let line = |problem: &LineProblem| words::line_problem(problem, cx);
+        Ok(match field {
+            Field::Name => {
+                let name = RouteName::new(&text)
+                    .map_err(|problem| explain_text(problem, "profiles.name_empty", cx))?;
+                Box::new(move |card| {
+                    (name != card.name).then(|| RouteUpdate {
+                        name: Some(name),
+                        ..nothing(card)
+                    })
+                })
+            }
+            Field::Address => {
+                let text = text.trim();
+                let (host, port) = match (text.parse(), parse_line(text, &Protocol::Unknown)) {
+                    (Ok(host), _) => (host, None),
+                    // An address may be pasted together with its port.
+                    (
+                        _,
+                        Line::Proxy(listed)
+                        | Line::Unclear {
+                            address_first: listed,
+                            ..
+                        },
+                    ) => (listed.proxy.host, Some(listed.proxy.port)),
+                    (_, Line::Bad(problem)) => return Err(line(&problem)),
+                    _ => return Err(line(&LineProblem::Form)),
+                };
+                of_proxy(move |proxy| {
+                    proxy.host = host;
+                    proxy.port = port.unwrap_or(proxy.port);
+                })
+            }
+            Field::Port => {
+                let text = text.trim().to_owned();
+                let port = text.parse();
+                let port = port.map_err(|_| line(&LineProblem::Port { text }))?;
+                of_proxy(move |proxy| proxy.port = port)
+            }
+            Field::Login => {
+                let login = text.trim().to_owned();
+                of_proxy(move |proxy| proxy.login = login)
+            }
+            // The secret of Tor are its bridges.
+            Field::Password | Field::Bridges => {
+                let secret = Password::new(text.to_string());
+                let to_own = of_tor(|tor| tor.bridges = Bridges::Own);
+                Box::new(move |card| {
+                    Some(RouteUpdate {
+                        password: Some(secret),
+                        ..to_own(card).unwrap_or_else(|| nothing(card))
+                    })
+                })
+            }
+            Field::Choice => Box::new(|_| None),
+        })
+    }
+
+    fn change(&self, edit: Edit, cx: &mut App) -> Task<Result<(), CommandError>> {
+        let (id, store) = (self.id, self.store.clone());
+        store.update(cx, |store, cx| store.edit(id, edit, cx))
+    }
+}
+
 impl Details {
     pub fn new(
         id: RouteId,
@@ -124,12 +203,13 @@ impl Details {
         let (port, login) = (plain(window, cx), plain(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let bridges = cx.new(|cx| TextArea::state(3, 10, window, cx));
-        let mut subscriptions =
-            vec![
-                cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
-                    this.fill(window, cx);
-                }),
-            ];
+        let mut subscriptions = vec![
+            cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
+                this.fill(window, cx);
+            }),
+            // The last check of it.
+            cx.observe(&store, |_, _, cx| cx.notify()),
+        ];
         let lines = [
             (Field::Name, &name),
             (Field::Address, &address),
@@ -159,7 +239,7 @@ impl Details {
                 }
             },
         ));
-        subscriptions.extend(written::save_at_the_end(Self::save_the_rest, cx));
+        subscriptions.extend(Self::save_at_the_end(cx));
         let mut details = Self {
             id,
             store,
@@ -221,135 +301,6 @@ impl Details {
         self.password
             .update(cx, |input, cx| input.set_placeholder(kept, window, cx));
         cx.notify();
-    }
-
-    fn on_input(
-        &mut self,
-        field: Field,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            InputEvent::Blur | InputEvent::PressEnter { .. } => self.save(field, window, cx),
-            InputEvent::Change => {
-                if self.written.forgive(field) {
-                    cx.notify();
-                }
-            }
-            InputEvent::Focus => {}
-        }
-    }
-
-    /// What saving the field changes.
-    fn edit(&self, field: Field, cx: &App) -> Result<Edit, SharedString> {
-        let text = self.written.value(field, cx);
-        let line = |problem: &LineProblem| words::line_problem(problem, cx);
-        Ok(match field {
-            Field::Name => {
-                let name = RouteName::new(&text)
-                    .map_err(|problem| explain_text(problem, "profiles.name_empty", cx))?;
-                Box::new(move |card| {
-                    (name != card.name).then(|| RouteUpdate {
-                        name: Some(name),
-                        ..nothing(card)
-                    })
-                })
-            }
-            Field::Address => {
-                let text = text.trim();
-                let (host, port) = match (text.parse(), parse_line(text, &Protocol::Unknown)) {
-                    (Ok(host), _) => (host, None),
-                    // An address may be pasted together with its port.
-                    (
-                        _,
-                        Line::Proxy(listed)
-                        | Line::Unclear {
-                            address_first: listed,
-                            ..
-                        },
-                    ) => (listed.proxy.host, Some(listed.proxy.port)),
-                    (_, Line::Bad(problem)) => return Err(line(&problem)),
-                    _ => return Err(line(&LineProblem::Form)),
-                };
-                of_proxy(move |proxy| {
-                    proxy.host = host;
-                    proxy.port = port.unwrap_or(proxy.port);
-                })
-            }
-            Field::Port => {
-                let text = text.trim().to_owned();
-                let port = text.parse();
-                let port = port.map_err(|_| line(&LineProblem::Port { text }))?;
-                of_proxy(move |proxy| proxy.port = port)
-            }
-            Field::Login => {
-                let login = text.trim().to_owned();
-                of_proxy(move |proxy| proxy.login = login)
-            }
-            // The secret of Tor are its bridges.
-            Field::Password | Field::Bridges => {
-                let secret = Password::new(text.to_string());
-                let to_own = of_tor(|tor| tor.bridges = Bridges::Own);
-                Box::new(move |card| {
-                    Some(RouteUpdate {
-                        password: Some(secret),
-                        ..to_own(card).unwrap_or_else(|| nothing(card))
-                    })
-                })
-            }
-            Field::Choice => Box::new(|_| None),
-        })
-    }
-
-    fn save(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.written.is_new(field, cx) {
-            return;
-        }
-        match self.edit(field, cx) {
-            Ok(edit) => self.send(field, edit, window, cx),
-            Err(problem) => {
-                self.written.refuse(field, problem);
-                cx.notify();
-            }
-        }
-    }
-
-    /// See [`written::save_at_the_end`].
-    fn save_the_rest(&mut self, cx: &mut App) {
-        if self.card(cx).is_none() {
-            return;
-        }
-        let new = self.written.new_ones(cx).into_iter();
-        let new = new.filter(|field| self.written.problem(*field).is_none());
-        let edits: Vec<Edit> = new.filter_map(|field| self.edit(field, cx).ok()).collect();
-        let id = self.id;
-        self.store.clone().update(cx, |store, cx| {
-            for edit in edits {
-                exchange::tell(store.edit(id, edit, cx), cx);
-            }
-        });
-    }
-
-    fn send(&self, field: Field, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
-        let (id, text) = (self.id, self.written.value(field, cx));
-        let store = self.store.clone();
-        let answer = store.update(cx, |store, cx| store.edit(id, edit, cx));
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            // The window may be closed by now; what was refused is then simply not saved.
-            let _ = this.update_in(cx, |this, window, cx| {
-                match answer {
-                    Ok(()) => this.written.settle(field, &text, window, cx),
-                    Err(error) => {
-                        let problem = window::explain(&error, cx);
-                        this.written.refuse(field, problem);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn choose(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {

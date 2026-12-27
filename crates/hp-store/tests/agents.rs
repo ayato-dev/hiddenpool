@@ -1,12 +1,16 @@
 //! Agents, their rights and their journal.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+mod common;
+
 use std::sync::Arc;
 
+use common::{create_one, seal};
 use hp_domain::agent::{AgentCard, Allowed, Consent, JournalEntry, Rights, Rule};
 use hp_domain::profile::AgentName;
-use hp_domain::{ErrorCode, ProfileId, SystemClock};
+use hp_domain::{Clock as _, ErrorCode, ProfileId, SystemClock};
 use hp_store::{KeyMark, Store, StoreError};
+use serde_json::json;
 
 fn key(byte: u8) -> KeyMark {
     KeyMark {
@@ -147,4 +151,86 @@ async fn the_journal_outlives_its_agent() {
     assert_eq!((all[0].agent_id, all[0].agent.as_str()), (None, "Claude"));
     agents.clear_journal().await.unwrap();
     assert_eq!(agents.journal(None, None, 10).await.unwrap(), []);
+}
+
+async fn profile(store: &Store, kind: &str) -> ProfileId {
+    let new = json!({ "name": "Shop", "count": 1, "engine": "aliasmode", "kind": kind });
+    create_one(store, new, "Europe/Berlin").await.id
+}
+
+#[tokio::test]
+async fn the_journal_does_not_tell_what_a_profile_hides() {
+    let (_dir, store) = store().await;
+    let agents = store.agents();
+    let claude = agents
+        .create(name("Claude"), Rights::default(), key(1))
+        .await
+        .unwrap();
+    let plain = profile(&store, "persistent").await;
+    let disposable = profile(&store, "disposable").await;
+    let sealed = profile(&store, "persistent").await;
+    let visit = async |profile_ids: Vec<ProfileId>| {
+        let entry = JournalEntry {
+            profile_ids,
+            params: "{\"script\":\"1\"}".to_owned(),
+            ..entry(&claude, 1)
+        };
+        agents.note(entry).await.unwrap();
+    };
+    let told = async || {
+        let entries = agents.journal(None, None, 10).await.unwrap().into_iter();
+        let entries = entries.rev();
+        let entries = entries.map(|entry| {
+            (
+                entry.profile_ids,
+                entry.site.is_some(),
+                entry.params == "{}",
+            )
+        });
+        entries.collect::<Vec<_>>()
+    };
+    visit(vec![plain]).await;
+    visit(vec![sealed]).await;
+    visit(vec![disposable]).await;
+    visit(vec![plain, disposable]).await;
+    assert_eq!(
+        told().await,
+        [
+            (vec![plain], true, false),
+            (vec![sealed], true, false),
+            (vec![plain], false, true),
+        ]
+    );
+    // What was written before the password is not told any more either.
+    seal(&store, sealed).await;
+    store.seals().lock(sealed);
+    visit(vec![sealed]).await;
+    assert_eq!(
+        told().await,
+        [
+            (vec![plain], true, false),
+            (vec![sealed], false, true),
+            (vec![plain], false, true),
+            (vec![sealed], false, true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_journal_forgets_in_time_even_when_no_agent_comes() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let (_dir, store) = store().await;
+    let agents = store.agents();
+    let claude = agents
+        .create(name("Claude"), Rights::default(), key(1))
+        .await
+        .unwrap();
+    let now = SystemClock.now_ms();
+    for days in [91, 89] {
+        agents.note(entry(&claude, now - days * DAY)).await.unwrap();
+    }
+    agents.tidy_journal().await.unwrap();
+    let kept = agents.journal(None, None, 10).await.unwrap();
+    let kept: Vec<_> = kept.iter().map(|entry| entry.at).collect();
+    assert_eq!(kept, [now - 89 * DAY]);
 }

@@ -43,9 +43,13 @@ While a profile waits, its row says **Traffic is stopped** and shows a **Fix** b
 
 ### When a proxy changes its address
 
-Many residential proxies change their IP address every few minutes. As long as the new one is in the same country and time zone, the profile goes on. Otherwise HiddenPool stops the traffic: the browser still tells sites the old time zone, and sites would see the two disagree. **Continue with the new IP address** restarts the browser with the same tabs and the settings of the new place. The real IP address stays hidden all the time.
+Many residential proxies change their IP address every few minutes. As long as the new one is in the same country, the profile goes on and HiddenPool tells you about it. If the browser still tells sites the old time zone, the window offers **Restart**: the tabs are kept, and the settings are those of the new place.
 
-In a call (WebRTC), a page sees the address the proxy has now. If the proxy carries no UDP, HiddenPool shows its address only after it has stayed the same for at least an hour; before that a page sees none, as in any network that blocks UDP.
+If you don't want to hear of it, tick **Ignore IP changes within the country** and choose for what: this session, this profile or this proxy. To take the last two back, open the settings of the profile or the proxy and find **IP changes**.
+
+If the proxy comes out in another country, HiddenPool stops the traffic. **Continue with the new IP address** restarts the browser with the same tabs and the settings of the new place. The real IP address stays hidden all the time.
+
+In a call (WebRTC), a page sees the address the proxy has now. If the proxy carries no UDP, a page sees none, as in any network that blocks UDP. In Chrome, HiddenPool shows the address of such a proxy once all of its latest checks, over at least an hour, have seen the same one.
 
 ### When a proxy passes traffic straight through
 
@@ -132,6 +136,8 @@ A preset works only in the browser it was made for: Chrome and Firefox name the 
 
 When importing, you can take the proxies from the file, take none or choose your own. If you paste several, the profiles get them in turn.
 
+Cookies, sign-ins, saved passwords, history, bookmarks and site data come along. Browser settings, site permissions and open tabs don't: in a file from a stranger they could make the browser start programs or go around the proxy.
+
 A profile with its own password moves encrypted. Its proxy can stay behind, but notes and tags remain inside, under the profile password. You give such a profile a proxy of your own after unlocking it.
 
 A profile that already exists there is not added again: sites could link two profiles with the same fingerprint.
@@ -196,13 +202,15 @@ You can open the folder from the settings, under **Storage**. To use a different
 
 Once a day HiddenPool backs up its database: profiles, proxies and settings, but not browser data such as cookies and history. Restore a backup from the same **Storage** page. If the database is damaged, HiddenPool offers the latest backup at startup.
 
-Proxy passwords are encrypted with a key kept by Windows or by the macOS keychain. If you simply copy the folder to another computer, neither the proxy passwords nor the cookies of Chrome profiles will open there. [Export the profiles](#moving-to-another-computer) instead.
+Proxy passwords are encrypted with a key kept by Windows or by the macOS keychain. If you simply copy the folder to another computer, they will not open there, and neither will the cookies of Chrome profiles from Windows. [Export the profiles](#moving-to-another-computer) instead.
+
+Whoever gets the folder can open the rest: the cookies of Chrome profiles on a Mac and of Firefox profiles on both systems. Protect a profile with a password if that matters.
 
 ## Updating and uninstalling
 
 When a new version is out, a bar with an **Update** button appears at the top of the window. HiddenPool downloads the update, verifies its signature and installs it once all browsers are closed.
 
-**Uninstalling on Windows.** Remove HiddenPool in Windows Settings. Your profiles and settings stay on the disk unless you choose to delete them. For the portable version, delete its folder.
+**Uninstalling on Windows.** Remove HiddenPool in Windows Settings. Your profiles and settings stay on the disk unless you choose to delete them. For the portable version, run `hiddenpool uninstall-cleanup --remove-data` in its folder and then delete the folder. If you only delete the folder, the key of the proxy passwords stays in Credential Manager.
 
 **Uninstalling on macOS.** Open the settings, go to **About** and click **Remove**. The program moves to the Trash; your data stays unless you choose to delete it. If you just drag the program to the Trash, the data and the password key stay on the Mac.
 

@@ -1,5 +1,6 @@
-//! Real browsers at the other end of a channel. `HIDDENPOOL_BROWSERS` is the folder with
-//! the engines. Without a network; the windows stay beside the screen, and on a Mac there are none.
+//! Real browsers at the other end of a channel: `HIDDENPOOL_BROWSERS=<the folder with "engines">
+//! cargo test -p hp-automation --all-features --test real -- --ignored --test-threads 1`.
+//! Without a network; the windows stay beside the screen, and on a Mac there are none.
 #![allow(
     clippy::expect_used,
     clippy::panic,

@@ -14,6 +14,17 @@ use crate::secret::Secret;
 
 /// The longest login or password `SOCKS5` can carry (RFC 1929), in bytes.
 const SOCKS_FIELD: usize = 255;
+/// How the names of computers end that only a home network knows.
+const AT_HOME: [&str; 8] = [
+    ".local",
+    ".localhost",
+    ".lan",
+    ".home",
+    ".home.arpa",
+    ".internal",
+    ".localdomain",
+    ".fritz.box",
+];
 const LONGEST_PASSWORD: usize = 1024;
 
 /// Most proxies one after another.
@@ -142,7 +153,11 @@ impl Proxy {
         match &self.host {
             Host::Ip(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
             Host::Ip(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
-            Host::Name(name) => name == "localhost" || name.rsplit('.').next() == Some("local"),
+            Host::Name(name) => {
+                !name.contains('.')
+                    || name == "fritz.box"
+                    || AT_HOME.iter().any(|ending| name.ends_with(ending))
+            }
         }
     }
 

@@ -8,7 +8,7 @@ use super::{Ack, CommandKind, CommandMeta, Request};
 /// Whether the application starts when the person signs in to Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AutostartView {
-    /// `false` in portable mode, which leaves no traces in the system (08 §1.4).
+    /// `false` in portable mode: its folder may be gone at the next sign-in (08 §1.4).
     pub available: bool,
     pub enabled: bool,
 }

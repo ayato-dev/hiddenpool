@@ -29,14 +29,14 @@ pub(crate) use self::datagrams::{Datagrams, unpack};
 pub use self::explore::{Explored, Unexplored};
 use self::shadowsocks::Cryptor;
 pub(crate) use self::socks5::greet;
-use crate::dial::{self, Dialer};
+use crate::dial::{self, Dialer, Miss};
 use crate::program::{Program, tor, xray};
 use crate::tls::{self, NoTls, Trust};
 use crate::tunnel::Tunnel;
 use crate::{Target, policy};
 
 /// How long the first proxy has to answer a connection.
-const SERVER_ANSWERS: Duration = Duration::from_secs(10);
+const SERVER_ANSWERS: Duration = Duration::from_secs(8);
 /// How long the others wait in Tor for the first connection.
 const FOLLOWS: Duration = Duration::from_secs(5);
 
@@ -321,13 +321,21 @@ impl Route {
         Ok(stream)
     }
 
-    /// Whether the way begins with another program of this computer or of the home network, which
-    /// is switched on and off by hand. Our own ones go nowhere without their server.
+    /// Whether the way is only another program of this computer or of the home network, which is
+    /// switched on and off by hand. Behind such a one a proxy elsewhere still hides everything,
+    /// and our own programs go nowhere without their server.
     pub fn is_near(&self) -> bool {
-        match self.hops.first() {
-            Some(first) => self.program.is_none() && first.hop.proxy.is_near(),
-            None => self.tunnel.is_none() && self.dialer.is_near(),
+        if self.hops.is_empty() {
+            return self.tunnel.is_none() && self.dialer.is_near();
         }
+        self.program.is_none() && self.hops.iter().all(|ready| ready.hop.proxy.is_near())
+    }
+
+    /// The proxy that is to blame when it takes every connection and none leads anywhere.
+    pub(crate) fn silent(&self) -> Option<HopProblem> {
+        let hop = self.hops.len().checked_sub(1)?;
+        let problem = NetProblem::ServerSilent;
+        Some(HopProblem { hop, problem })
     }
 
     /// Whether the way may come out elsewhere without any proxy breaking off: past a program that
@@ -375,12 +383,18 @@ impl Route {
 
     /// Connects to a proxy itself. Its address is the person's own, so any will do.
     async fn reach(&self, server: &Target) -> Result<TcpStream, NetProblem> {
-        match timeout(SERVER_ANSWERS, dial::reach(&*self.dialer, server, |_| true)).await {
-            Ok(Ok(stream)) => Ok(stream),
-            Ok(Err(miss)) => Err(miss.of_server()),
-            Err(_) => Err(NetProblem::ServerSilent),
-        }
+        in_time(async {
+            let reached = dial::reach(&*self.dialer, server, |_| true).await;
+            reached.map_err(Miss::of_server)
+        })
+        .await
     }
+}
+
+/// For what a proxy does by itself. How long it looks for a site is another matter.
+async fn in_time<T>(work: impl Future<Output = Result<T, NetProblem>>) -> Result<T, NetProblem> {
+    let done = timeout(SERVER_ANSWERS, work).await;
+    done.unwrap_or(Err(NetProblem::ServerSilent))
 }
 
 impl Ready {
@@ -427,12 +441,14 @@ impl Ready {
                     } => name,
                     _ => &self.server.host,
                 };
-                let stream = tls::wrap(connector, name, stream)
-                    .await
-                    .map_err(|no| match no {
+                let wrapped = async {
+                    let wrapped = tls::wrap(connector, name, stream).await;
+                    wrapped.map_err(|no| match no {
                         NoTls::Certificate => NetProblem::Certificate,
                         NoTls::Other => NetProblem::Tls,
-                    })?;
+                    })
+                };
+                let stream = in_time(wrapped).await?;
                 http::connect(Box::new(stream), self.login(), next).await
             }
             Kit::Socks4 => {
@@ -440,7 +456,8 @@ impl Ready {
                 Ok(stream)
             }
             Kit::Socks5 => {
-                socks5::connect(&mut stream, self.login(), next).await?;
+                in_time(socks5::greet(&mut stream, self.login())).await?;
+                socks5::connect(&mut stream, next).await?;
                 Ok(stream)
             }
             Kit::Shadowsocks(cryptor) => Ok(cryptor.wrap(stream, next)),

@@ -17,7 +17,7 @@ use std::time::Duration;
 use hp_domain::RouteId;
 use hp_domain::event::CoreEvent;
 use hp_domain::profile::EngineId;
-use hp_domain::route::{CheckReport, NetProblem, Proxy};
+use hp_domain::route::{CheckReport, HopProblem, NetProblem, Proxy};
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{Holder, RouteCheck};
 use hp_platform::process::Identity;
@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::app_env::AppEnv;
 use crate::routes::RoutesService;
-use crate::run_state::{EntranceRecord, StateFile};
+use crate::run_state::{EntranceRecord, StateFile, WorkerRecord};
 use crate::tools::ToolsService;
 use way::{Ask, Way};
 
@@ -53,16 +53,29 @@ struct Shared {
     routes: RoutesService,
     state: Arc<StateFile>,
     events: broadcast::Sender<CoreEvent>,
-    /// The ways new profiles take. One that has been changed since is not here any more, and
-    /// goes on by itself for the browsers that are open on it.
-    ways: Mutex<HashMap<RouteId, (Uuid, mpsc::UnboundedSender<Ask>)>>,
-    /// For the straight way: the proxy of the system it has begun with.
-    system_proxy: Mutex<Option<Proxy>>,
+    ways: Mutex<Ways>,
     /// The programs of others that some ways need. They come through the network themselves,
     /// so they are told about a moment later.
     tools: OnceLock<ToolsService>,
     /// Ports that lead to a route, whether somebody listens there now or not.
     ports: Mutex<HashSet<u16>>,
+}
+
+#[derive(Debug, Default)]
+struct Ways {
+    /// The ways new profiles take. One that has been changed since is not here any more, and
+    /// goes on by itself for the browsers that are open on it.
+    current: HashMap<RouteId, Current>,
+    /// Such changed ones from before a crash. Their browsers come back to them one by one.
+    found: HashMap<Uuid, mpsc::WeakUnboundedSender<Ask>>,
+}
+
+#[derive(Debug)]
+struct Current {
+    id: Uuid,
+    asks: mpsc::UnboundedSender<Ask>,
+    /// For the straight way: the proxy of the system it has begun with.
+    system_proxy: Option<Proxy>,
 }
 
 /// A cheap handle; clones share one state.
@@ -75,8 +88,6 @@ pub(crate) struct NetworkService {
 #[derive(Debug)]
 pub(crate) struct Entrance {
     pub record: EntranceRecord,
-    /// The same for all entrances that lead out together.
-    pub way_id: Uuid,
     state: watch::Receiver<Door>,
     way: mpsc::UnboundedSender<Ask>,
 }
@@ -110,8 +121,7 @@ impl NetworkService {
             routes,
             state,
             events,
-            ways: Mutex::new(HashMap::new()),
-            system_proxy: Mutex::new(None),
+            ways: Mutex::default(),
             tools: OnceLock::new(),
             ports: Mutex::new(HashSet::new()),
         };
@@ -194,42 +204,91 @@ impl NetworkService {
         holder: &Identity,
     ) -> Result<Entrance, LaunchProblem> {
         let (reply, answer) = oneshot::channel();
-        let holder = holder_of(holder);
-        self.ask(
-            record.route_id,
-            Ask::FindAgain {
-                record,
-                holder,
-                reply,
-            },
-        );
+        let ask = Ask::FindAgain {
+            record,
+            holder: holder_of(holder),
+            reply,
+        };
+        let known = {
+            let state = self.shared.state.state();
+            let mut workers = state.workers.iter();
+            workers
+                .find(|worker| worker.way_id == record.way_id)
+                .cloned()
+        };
+        let system_proxy = self.system_proxy_for(record.route_id);
+        let is_changed =
+            |known: &WorkerRecord| !known.suits(record.route_id, system_proxy.as_ref());
+        // It stays for as long as somebody may ask it.
+        let _changed = if let Some(known) = known.filter(is_changed) {
+            let way = self.changed_way(known);
+            let _ = way.send(ask);
+            Some(way)
+        } else {
+            self.ask(record.route_id, ask);
+            None
+        };
         answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
+    }
+
+    /// The way of a process from before a crash that new profiles do not take any more.
+    fn changed_way(&self, known: WorkerRecord) -> mpsc::UnboundedSender<Ask> {
+        let mut ways = lock(&self.shared.ways);
+        let way_id = known.way_id;
+        let found = ways.found.get(&way_id);
+        if let Some(way) = found.and_then(mpsc::WeakUnboundedSender::upgrade) {
+            return way;
+        }
+        // Should the computer be as it was once more, it stays an old one.
+        self.shared.state.change(|state| {
+            let mut workers = state.workers.iter_mut();
+            if let Some(worker) = workers.find(|worker| worker.way_id == way_id) {
+                worker.is_old = true;
+            }
+        });
+        let known = WorkerRecord {
+            is_old: true,
+            ..known
+        };
+        let way = Way::go_on(Arc::clone(&self.shared), known);
+        ways.found.insert(way_id, way.downgrade());
+        way
     }
 
     /// The route has changed: its process goes on with the old one only for the browsers that
     /// are open now.
     pub fn renew(&self, route_id: RouteId) {
-        let mut ways = lock(&self.shared.ways);
-        if let Some((_, way)) = ways.remove(&route_id) {
+        self.retire(&mut lock(&self.shared.ways), route_id);
+    }
+
+    fn retire(&self, ways: &mut Ways, route_id: RouteId) {
+        let state = &self.shared.state;
+        let is_new = |worker: &WorkerRecord| worker.route_id == route_id && !worker.is_old;
+        if state.state().workers.iter().any(is_new) {
             // The next process of this route must not be taken for this one.
-            let state = &self.shared.state;
-            state.change(|state| state.workers.retain(|worker| worker.route_id != route_id));
-            let _ = way.send(Ask::Renew);
+            state.change(|state| {
+                let of_route = state.workers.iter_mut().filter(|worker| is_new(worker));
+                of_route.for_each(|worker| worker.is_old = true);
+            });
+        }
+        if let Some(way) = ways.current.remove(&route_id) {
+            let _ = way.asks.send(Ask::Renew);
         }
     }
 
     /// Whether new profiles would go this way.
     pub fn is_current(&self, route_id: RouteId, way_id: Uuid) -> bool {
         let ways = lock(&self.shared.ways);
-        ways.get(&route_id).is_some_and(|(id, _)| *id == way_id)
+        let current = ways.current.get(&route_id);
+        current.is_some_and(|way| way.id == way_id)
     }
 
     /// Ends the processes nobody needs. The others end after their browsers.
     pub async fn wind_up(&self) {
-        let ways: Vec<_> = lock(&self.shared.ways).drain().collect();
-        for (_, (_, way)) in ways {
+        let ways = std::mem::take(&mut lock(&self.shared.ways).current);
+        for way in ways.into_values() {
             let (done, ended) = oneshot::channel();
-            if way.send(Ask::WindUp { done }).is_ok() {
+            if way.asks.send(Ask::WindUp { done }).is_ok() {
                 // One that is still looking for its server ends by itself a little later.
                 let _ = timeout(WINDS_UP_IN, ended).await;
             }
@@ -245,20 +304,39 @@ impl NetworkService {
 
     /// Answers with the id of the way that was asked.
     fn ask(&self, route_id: RouteId, ask: Ask) -> Uuid {
-        if route_id == RouteId::DIRECT {
-            let now = self.shared.routes.system_proxy();
-            // A VPN program has been started or ended since. Whoever opens now goes with it.
-            if std::mem::replace(&mut *lock(&self.shared.system_proxy), now.clone()) != now {
-                self.renew(route_id);
-            }
-        }
+        let system_proxy = self.system_proxy_for(route_id);
         let mut ways = lock(&self.shared.ways);
-        let (way_id, way) = ways.entry(route_id).or_insert_with(|| {
-            let id = Uuid::new_v4();
-            (id, Way::start(Arc::clone(&self.shared), route_id, id))
+        let current = ways.current.get(&route_id);
+        // A VPN program has been started or ended since. Whoever opens now goes with it.
+        if current.is_some_and(|way| way.system_proxy != system_proxy) {
+            self.retire(&mut ways, route_id);
+        }
+        let way = ways.current.entry(route_id).or_insert_with(|| {
+            let known = {
+                let state = self.shared.state.state();
+                let mut workers = state.workers.iter();
+                workers
+                    .find(|worker| worker.suits(route_id, system_proxy.as_ref()))
+                    .cloned()
+            };
+            let shared = Arc::clone(&self.shared);
+            let (id, asks) = match known {
+                Some(known) => (known.way_id, Way::go_on(shared, known)),
+                None => Way::start(shared, route_id),
+            };
+            Current {
+                id,
+                asks,
+                system_proxy,
+            }
         });
-        let _ = way.send(ask);
-        *way_id
+        let _ = way.asks.send(ask);
+        way.id
+    }
+
+    fn system_proxy_for(&self, route_id: RouteId) -> Option<Proxy> {
+        let is_straight = route_id == RouteId::DIRECT;
+        is_straight.then(|| self.system_proxy()).flatten()
     }
 }
 
@@ -321,18 +399,24 @@ impl Entrance {
 
     /// From now on nothing goes out, and whatever is open ends.
     pub async fn shut(&self) {
-        self.set_shut(true).await;
+        self.set_shut(true, None).await;
     }
 
-    /// Lets the pages out again.
-    pub async fn open_again(&self) {
-        self.set_shut(false).await;
+    /// Lets the pages out again. `approved`: where the way comes out, unless that is another
+    /// address every time.
+    pub async fn open_again(&self, approved: Option<IpAddr>) {
+        self.set_shut(false, approved).await;
+    }
+
+    /// What the entrance has noticed about the proxy.
+    pub fn trouble(&self) -> Option<HopProblem> {
+        self.state.borrow().state.trouble
     }
 
     /// Without a proxy pages go out from the address this computer had at the start, and from no
     /// other. This one is gone.
     pub fn has_moved(&self) -> bool {
-        let trouble = self.state.borrow().state.trouble;
+        let trouble = self.trouble();
         trouble.is_some_and(|trouble| trouble.problem == NetProblem::Moved)
     }
 
@@ -347,11 +431,12 @@ impl Entrance {
         let _ = is_done.await;
     }
 
-    async fn set_shut(&self, is_shut: bool) {
+    async fn set_shut(&self, is_shut: bool, approved: Option<IpAddr>) {
         let (done, is_done) = oneshot::channel();
         let _ = self.way.send(Ask::Shut {
             listener_id: self.record.listener_id,
             is_shut,
+            approved,
             done,
         });
         let _ = is_done.await;

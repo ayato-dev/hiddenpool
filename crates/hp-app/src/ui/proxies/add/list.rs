@@ -7,8 +7,7 @@ use std::time::Duration;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Task,
-    Window, div, px,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{ImportedLine, LineResult, Reading, RouteImport};
@@ -24,6 +23,7 @@ use hp_ui::components::menu::MenuButton;
 use hp_ui::{Icon, metrics};
 
 use super::{Added, read_text};
+use crate::ui::files::{self, Wanted};
 use crate::ui::profiles::chosen;
 use crate::ui::proxies::{entries, words};
 use crate::ui::{Ui, card, i18n, window};
@@ -92,15 +92,9 @@ impl List {
     }
 
     fn choose_files(window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
-        });
+        let chosen = files::choose_many(Wanted::Files, cx);
         cx.spawn_in(window, async move |this, cx| {
-            // No answer: the person has closed the window of Windows.
-            if let Ok(Ok(Some(files))) = chosen.await {
+            if let Some(files) = chosen.await {
                 let _ = this.update_in(cx, |this, window, cx| this.take_files(files, window, cx));
             }
         })

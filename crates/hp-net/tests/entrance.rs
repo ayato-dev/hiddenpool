@@ -115,7 +115,7 @@ async fn nothing_goes_through_an_entrance_that_is_shut() {
     talk(&mut open, b"hello").await;
     spy.seen();
 
-    entrance.shut(true);
+    entrance.shut();
     let mut rest = Vec::new();
     let ended = timeout(SHORT, open.read_to_end(&mut rest)).await;
     assert!(ended.is_ok() && rest.is_empty(), "{ended:?}");
@@ -127,8 +127,8 @@ async fn nothing_goes_through_an_entrance_that_is_shut() {
     assert!(answer.is_ok() && rest.is_empty(), "{answer:?}");
     assert_eq!(spy.seen(), Vec::<String>::new());
 
-    entrance.shut(true);
-    entrance.shut(false);
+    entrance.shut();
+    entrance.open_again(None);
     let mut again = browse(&entrance, "site.test", 80).await.unwrap();
     talk(&mut again, b"hello").await;
 }

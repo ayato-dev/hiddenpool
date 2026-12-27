@@ -31,6 +31,8 @@ pub enum LaunchProblem {
     Silent,
     /// The files of the profile cannot be written.
     Disk,
+    /// There is no memory to keep a disposable profile in.
+    NoMemory,
     /// The network process does not start.
     NoNetwork,
     /// The program that speaks to the server of the way did not come.
@@ -77,6 +79,8 @@ pub enum LaunchProblem {
     NotOpened(SealProblem),
     /// Its data could not be encrypted again and lie in the open.
     NotSealed(SealProblem),
+    /// Its data are encrypted, and they open with the password they had.
+    PasswordNotChanged(SealProblem),
     /// Something nobody has foreseen; the log knows more.
     Internal,
 }
@@ -86,6 +90,46 @@ impl LaunchProblem {
     #[must_use]
     pub fn is_about_browser(&self) -> bool {
         matches!(self, Self::NotInstalled | Self::Damaged)
+    }
+
+    /// What it is called in the log and among the texts. The rest of it may tell where the profile
+    /// has been, and that is for nobody but the person.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::NotInstalled => "not_installed",
+            Self::Damaged => "damaged",
+            Self::Blocked => "blocked",
+            Self::InUse => "in_use",
+            Self::Refused { .. } => "refused",
+            Self::NoWindow => "no_window",
+            Self::Silent => "silent",
+            Self::Disk => "disk",
+            Self::NoMemory => "no_memory",
+            Self::NoNetwork => "no_network",
+            Self::NoProgram { .. } => "no_program",
+            Self::PasswordLost => "password_lost",
+            Self::KeyRefused => "key_refused",
+            Self::Proxy { .. } => "proxy",
+            Self::ExitUnknown => "exit_unknown",
+            Self::ExitChanging => "exit_changing",
+            Self::NoGeoBase => "no_geo_base",
+            Self::PlaceUnknown { .. } => "place_unknown",
+            Self::DirectAsks => "direct_asks",
+            Self::DirectForbidden => "direct_forbidden",
+            Self::Geo(_) => "geo",
+            Self::ForeignExtensions { .. } => "foreign_extensions",
+            Self::Computer { .. } => "computer",
+            Self::PortTaken => "port_taken",
+            Self::NetworkLost => "network_lost",
+            Self::Crashed { .. } => "crashed",
+            Self::NoRoute => "no_route",
+            Self::Locked => "locked",
+            Self::NotOpened(_) => "not_opened",
+            Self::NotSealed(_) => "not_sealed",
+            Self::PasswordNotChanged(_) => "password_not_changed",
+            Self::Internal => "internal",
+        }
     }
 }
 
@@ -254,16 +298,47 @@ pub enum CutReason {
         hop: usize,
         problem: NetProblem,
     },
-    /// The way comes out in another place, or, without a `place`, in several at once.
-    Moved {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        place: Option<Place>,
-    },
+    /// The way comes out in another country or, without a proxy, in another network.
+    Moved { place: Place },
     /// It goes past the proxy, and sites would see the address of this computer. Programs that are
     /// switched off often let everything through past their server.
     Bare,
     /// Nobody can tell where it comes out.
     Unclear,
+}
+
+impl CutReason {
+    /// As [`LaunchProblem::name`].
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Proxy { .. } => "proxy",
+            Self::Moved { .. } => "moved",
+            Self::Bare => "bare",
+            Self::Unclear => "unclear",
+        }
+    }
+}
+
+/// An address sites have seen, and where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Address {
+    pub ip: IpAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+}
+
+/// The proxy of an open profile shows another address of the same country now. Pages go on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NewAddress {
+    pub since: i64,
+    pub route_id: RouteId,
+    /// The one right before.
+    pub was: Address,
+    pub now: Address,
+    /// What the browser tells since it opened is still true: its time zone, and the address it
+    /// names in calls. Otherwise it has to open again to fit.
+    pub fits: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -276,7 +351,11 @@ pub struct Session {
     /// The network is shut: the proxy has broken off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<Cut>,
-    /// The way it goes until it closes. The profile may have got another one since.
+    /// `None`: sites see the address they have seen at the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_address: Option<NewAddress>,
+    /// The way an open profile goes. It may be another one than the profile has got for its next
+    /// start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_id: Option<RouteId>,
     /// `None`: opened in the usual mode, where agents cannot reach the pages.
@@ -299,4 +378,42 @@ pub enum Hold {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Whoever reads the log looks for the names they know from everywhere else.
+    #[test]
+    fn a_problem_has_one_name_and_that_tells_no_place() {
+        let place = json!({ "country": "DE", "time_zone": "Europe/Berlin" });
+        for (problem, tag) in [
+            (json!({ "problem": "in_use" }), "problem"),
+            (
+                json!({ "problem": "place_unknown", "ip": "198.51.100.7" }),
+                "problem",
+            ),
+            (json!({ "problem": "geo", "place": place }), "problem"),
+            (
+                json!({ "problem": "not_sealed", "no_room": null }),
+                "problem",
+            ),
+            (json!({ "why": "moved", "place": place }), "why"),
+            (json!({ "why": "bare" }), "why"),
+        ] {
+            let name = if tag == "why" {
+                serde_json::from_value::<CutReason>(problem.clone())
+                    .unwrap()
+                    .name()
+            } else {
+                serde_json::from_value::<LaunchProblem>(problem.clone())
+                    .unwrap()
+                    .name()
+            };
+            assert_eq!(problem[tag], name);
+        }
+    }
 }

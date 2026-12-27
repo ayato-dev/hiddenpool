@@ -89,7 +89,7 @@ Take profiles to another computer in one password-protected file, still signed i
 
 ## When a proxy goes down
 
-Each profile has its own network process, and the browser has no other way online. If the proxy stops responding, pages stop loading and a window on top of everything asks what to do next.
+Each proxy has its own network process, each profile has its own way into it, and the browser has no other way online. If the proxy stops responding, pages stop loading and a window on top of everything asks what to do next.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/broken-dark.webp">
@@ -141,7 +141,7 @@ If Smart App Control is on, Windows will block HiddenPool, and there is no way t
 
 If you got the file from our [releases page](https://github.com/ayato-dev/hiddenpool/releases), this is a false alarm. HiddenPool has no code-signing certificate, few people have downloaded it so far, and it starts browsers and proxies. Antivirus programs distrust that combination without having found anything harmful.
 
-Starting with 0.2.2, a release goes out only after Microsoft Defender, with that day's signatures, has found nothing in it.
+Starting with 0.2.2, a release goes out only after Microsoft Defender, with that day's signatures, has found nothing in the files for Windows.
 
 You don't have to take our word for it. Check where the file comes from before you allow it:
 
@@ -230,11 +230,12 @@ HiddenPool has no telemetry and no accounts. By itself it goes online only to:
 
 - GitHub for its updates, the browsers and Xray, and the Tor Project for Tor;
 - DB-IP for the list of countries and cities;
-- Chrome Web Store and Firefox Add-ons for the extensions you add;
-- public services that tell an IP address, when it checks a proxy;
+- Chrome Web Store and Firefox Add-ons for the extensions you add, and twice a day for their new versions;
+- the servers of the subscriptions you add;
+- public services that tell an IP address, and the STUN servers of Google and Cloudflare: when it checks a proxy, and while a profile is in use, to notice at once that the address has changed;
 - the name servers of Cloudflare, Google or Quad9, when your network has none of its own.
 
-You can turn off the check for updates in the settings.
+You can turn off the check for new versions of HiddenPool in the settings.
 
 ## Limitations
 

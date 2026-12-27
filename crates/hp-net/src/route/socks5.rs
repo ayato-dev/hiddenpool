@@ -19,30 +19,21 @@ enum Command {
     Associate = 3,
 }
 
-pub async fn connect(
-    stream: &mut Stream,
-    login: (&str, &str),
-    next: &Target,
-) -> Result<(), NetProblem> {
-    ask(stream, login, Command::Connect, next).await.map(|_| ())
+/// For whoever has come in: see [`greet`].
+pub async fn connect(stream: &mut Stream, next: &Target) -> Result<(), NetProblem> {
+    ask(stream, Command::Connect, next).await.map(|_| ())
 }
 
-/// Asks for a place to send datagrams to. It lives as long as `stream` does.
-pub async fn associate(stream: &mut Stream, login: (&str, &str)) -> Result<Target, NetProblem> {
+/// Asks for a place to send datagrams to, after [`greet`]. It lives as long as `stream` does.
+pub async fn associate(stream: &mut Stream) -> Result<Target, NetProblem> {
     let anyone = Target {
         host: Host::Ip([0, 0, 0, 0].into()),
         port: 0,
     };
-    ask(stream, login, Command::Associate, &anyone).await
+    ask(stream, Command::Associate, &anyone).await
 }
 
-async fn ask(
-    stream: &mut Stream,
-    login: (&str, &str),
-    command: Command,
-    target: &Target,
-) -> Result<Target, NetProblem> {
-    greet(stream, login).await?;
+async fn ask(stream: &mut Stream, command: Command, target: &Target) -> Result<Target, NetProblem> {
     let mut request = vec![VERSION, command as u8, 0];
     address::put(&mut request, target);
     send(stream, &request).await?;

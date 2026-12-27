@@ -219,6 +219,8 @@ pub fn offer_now(ids: &[ProfileId], routes: &[RouteId], window: &mut Window, cx:
     if profile_ids.is_empty() {
         return;
     }
+    let is_bare = |id: &ProfileId| lists.way_of(*id) == Some(RouteId::DIRECT);
+    let are_bare = profile_ids.iter().any(is_bare);
     let request = ProfileReroute {
         profile_ids,
         route_id,
@@ -226,8 +228,11 @@ pub fn offer_now(ids: &[ProfileId], routes: &[RouteId], window: &mut Window, cx:
     };
     // One window cannot open while the other is still there.
     window.defer(cx, move |window, cx| {
-        let awaited = Awaited::default();
-        let offer = cx.new(|_| Reroute { awaited, request });
+        let offer = cx.new(|_| Reroute {
+            awaited: Awaited::default(),
+            are_bare,
+            request,
+        });
         let title = |_: &Reroute, cx: &App| i18n::text("broken.now_title", cx);
         awaited::open(&offer, title, window, cx);
     });
@@ -236,6 +241,8 @@ pub fn offer_now(ids: &[ProfileId], routes: &[RouteId], window: &mut Window, cx:
 /// Whether open profiles are to go on by their new way at once.
 struct Reroute {
     awaited: Awaited,
+    /// Some of them go without a proxy now.
+    are_bare: bool,
     request: ProfileReroute,
 }
 
@@ -277,8 +284,14 @@ impl Render for Reroute {
             ActionLook::Main,
             move |window, cx| this.update(cx, |this, cx| this.go(window, cx)),
         );
+        let text = i18n::text("broken.now_text", cx);
+        let text = if self.are_bare {
+            format!("{} {text}", i18n::text("broken.now_bare", cx)).into()
+        } else {
+            text
+        };
         Contents::new()
-            .child(words(i18n::text("broken.now_text", cx), cx))
+            .child(words(text, cx))
             .children(self.awaited.problem().map(|text| trouble(text, cx)))
             .buttons([later, now.busy(self.awaited.is_busy())])
     }

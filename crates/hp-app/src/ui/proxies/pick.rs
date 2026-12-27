@@ -1,15 +1,17 @@
 //! Chooses a proxy for profiles (07 §3.16): from the saved ones, or a new one, pasted into the
 //! same field or added by its fields.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem};
 use gpui_kit::{
-    AnyElement, App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+    AnyElement, App, AsyncWindowContext, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Window, div,
 };
 use hp_domain::RouteId;
-use hp_domain::command::routes::{LineResult, RouteCheck, RouteImport};
+use hp_domain::command::routes::{ImportedLine, LineResult, RouteCheck, RouteImport};
 use hp_domain::route::{Line, Password, Protocol, Way, parse_list};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
@@ -23,7 +25,7 @@ use super::words;
 use crate::locale::Locale;
 use crate::ui::choose::{self, SearchList};
 use crate::ui::core_link::send;
-use crate::ui::{Ui, i18n};
+use crate::ui::{Ui, i18n, window};
 
 /// Gets the chosen routes: one, or as many as were pasted.
 pub type OnPick = Rc<dyn Fn(Vec<RouteId>, &mut Window, &mut App)>;
@@ -91,14 +93,16 @@ fn open_among(
     search.focus(window, cx);
 }
 
-/// What the rows of the list are made of.
-type MadeOf = (SharedString, Rc<Cards>, Locale);
+/// What the rows of the list are made of. The kit looks through them for the text by itself.
+type MadeOf = (Option<Rc<Pasted>>, Rc<Cards>, Locale);
 
 /// The saved proxies with a search that takes new ones as well.
 pub struct ProxyList {
     offer: Offer,
     current: Option<RouteId>,
     list: SearchList<MadeOf>,
+    /// The text of the search that was looked at last, and the proxies in it.
+    pasted: RefCell<(SharedString, Option<Rc<Pasted>>)>,
     /// The person has answered. Proxies that are new have to be saved before `on_pick` hears of
     /// them.
     done: Callback,
@@ -118,6 +122,7 @@ impl ProxyList {
             offer,
             current,
             list: SearchList::new(window, cx),
+            pasted: RefCell::default(),
             done,
             on_pick,
         }
@@ -128,32 +133,39 @@ impl ProxyList {
     }
 
     pub fn show(&self, window: &Window, cx: &App) -> AnyElement {
-        let text = self.list.query(cx);
-        let proxies = Rc::clone(Ui::global(cx).proxies.read(cx).cards());
-        let made_of = (text.clone(), proxies, i18n::locale(cx));
+        let made_of = self.made_of(self.list.query(cx), cx);
+        let pasted = made_of.0.clone();
         let fill = |list: Command, cx: &App| {
             let answers = (Rc::clone(&self.done), Rc::clone(&self.on_pick));
-            fill(list, &text, self.offer, self.current, answers, cx)
+            fill(list, pasted, self.offer, self.current, answers, cx)
         };
         self.list.show(made_of, window, cx, fill)
     }
+
+    fn made_of(&self, text: SharedString, cx: &App) -> MadeOf {
+        let mut looked_at = self.pasted.borrow_mut();
+        if looked_at.0 != text {
+            *looked_at = (text.clone(), pasted(text).map(Rc::new));
+        }
+        let cards = Rc::clone(Ui::global(cx).proxies.read(cx).cards());
+        (looked_at.1.clone(), cards, i18n::locale(cx))
+    }
 }
 
-/// What `text` itself says comes first, then the saved ones.
+/// What was pasted comes first, then the saved ones.
 fn fill(
     mut list: Command,
-    text: &str,
+    pasted: Option<Rc<Pasted>>,
     offer: Offer,
     current: Option<RouteId>,
     (done, on_pick): (Callback, OnPick),
     cx: &App,
 ) -> Command {
-    let pasted = pasted(text);
     if let Some(pasted) = &pasted {
         let label = pasted.label(cx);
         let shown = label.clone();
         let item = CommandItem::new()
-            .keywords([text.to_owned()])
+            .keywords([pasted.text.clone()])
             .label(label)
             .child(move |_, _| {
                 let plus = Glyph::new(Icon::Plus, metrics::ICON_SMALL).into_any_element();
@@ -169,7 +181,7 @@ fn fill(
             done(window, cx);
             let has_new = pasted.is_some();
             if let (0, Some(pasted)) = (chosen.section, &pasted) {
-                add(pasted.list.clone(), Rc::clone(&on_pick), cx);
+                add(pasted.list.clone(), Rc::clone(&on_pick), window, cx);
             } else if chosen.section == usize::from(has_new) {
                 let id = offered(offer, current, cx).nth(chosen.row);
                 if let Some(id) = id {
@@ -257,6 +269,8 @@ fn saved(offer: Offer, current: Option<RouteId>, cx: &App) -> Vec<CommandItem> {
 /// Proxies found in the text of the search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Pasted {
+    /// As it stands in the search, by which its row is found.
+    text: SharedString,
     /// One a line.
     list: String,
     count: usize,
@@ -274,7 +288,7 @@ impl Pasted {
 }
 
 /// The field turns the ends of pasted lines into spaces, and no proxy has a space inside.
-fn pasted(text: &str) -> Option<Pasted> {
+fn pasted(text: SharedString) -> Option<Pasted> {
     let list = text.split_whitespace().collect::<Vec<_>>().join("\n");
     let mut addresses = parse_list(&list, &Protocol::Unknown).filter_map(|(_, line)| match line {
         Line::Proxy(listed) => Some(listed.proxy.address()),
@@ -287,12 +301,18 @@ fn pasted(text: &str) -> Option<Pasted> {
     });
     let first = addresses.next()?;
     let count = 1 + addresses.count();
-    Some(Pasted { list, count, first })
+    Some(Pasted {
+        text,
+        list,
+        count,
+        first,
+    })
 }
 
 /// Saves the pasted proxies and gives them out in the order of the lines. Those that were
-/// saved before are taken as they are.
-fn add(list: String, on_pick: OnPick, cx: &mut App) {
+/// saved before are taken as they are. All of it happens in the window of the list, which need not
+/// be that of the program.
+fn add(list: String, on_pick: OnPick, window: &Window, cx: &App) {
     let request = RouteImport {
         text: Password::new(list),
         protocol: None,
@@ -300,26 +320,37 @@ fn add(list: String, on_pick: OnPick, cx: &mut App) {
         unclear: Some(hp_domain::command::routes::Reading::AddressFirst),
         dry_run: false,
     };
-    send(request, cx, move |done, window, cx| {
-        let mut new = Vec::new();
-        let mut all = Vec::new();
-        for line in done.lines {
-            match line.result {
-                LineResult::New {
-                    route_id: Some(id), ..
-                } => {
-                    new.push(id);
-                    all.push(id);
-                }
-                LineResult::Known { route_id, .. } => all.push(route_id),
-                _ => {}
+    let answer = Ui::global(cx).core.call(request);
+    let done = async move |cx: &mut AsyncWindowContext| {
+        let answer = answer.await;
+        // Whoever has closed the window wants nothing of it any more.
+        let _ = cx.update(|window, cx| match answer {
+            Ok(done) => give_out(done.lines, &on_pick, window, cx),
+            Err(error) => window::tell_error_in(window::explain(&error, cx), window, cx),
+        });
+    };
+    window.spawn(cx, done).detach();
+}
+
+fn give_out(lines: Vec<ImportedLine>, on_pick: &OnPick, window: &mut Window, cx: &mut App) {
+    let mut new = Vec::new();
+    let mut all = Vec::new();
+    for line in lines {
+        match line.result {
+            LineResult::New {
+                route_id: Some(id), ..
+            } => {
+                new.push(id);
+                all.push(id);
             }
+            LineResult::Known { route_id, .. } => all.push(route_id),
+            _ => {}
         }
-        send(RouteCheck { route_ids: new }, cx, |_, _, _| {});
-        if !all.is_empty() {
-            on_pick(all, window, cx);
-        }
-    });
+    }
+    send(RouteCheck { route_ids: new }, cx, |_, _, _| {});
+    if !all.is_empty() {
+        on_pick(all, window, cx);
+    }
 }
 
 #[cfg(test)]
@@ -328,11 +359,29 @@ mod tests {
 
     #[test]
     fn proxies_are_found_in_a_pasted_text() {
-        assert_eq!(pasted("Берлин"), None);
-        assert_eq!(pasted("de 2"), None);
-        let one = pasted(" socks5://a:b@1.1.1.1:1080 ").unwrap();
+        assert_eq!(pasted("Берлин".into()), None);
+        assert_eq!(pasted("de 2".into()), None);
+        let one = pasted(" socks5://a:b@1.1.1.1:1080 ".into()).unwrap();
         assert_eq!((one.count, one.first.as_str()), (1, "1.1.1.1:1080"));
-        let many = pasted("1.1.1.1:80:a:b rubbish 2.2.2.2:80:a:b 3.3.3.3:90").unwrap();
+        let many = pasted("1.1.1.1:80:a:b rubbish 2.2.2.2:80:a:b 3.3.3.3:90".into()).unwrap();
         assert_eq!((many.count, many.list.lines().count()), (3, 4));
+    }
+
+    #[cfg(feature = "test-support")]
+    #[gpui_kit::test]
+    fn the_rows_are_not_made_anew_for_a_name(cx: &mut gpui_kit::TestAppContext) {
+        let mut page = crate::ui::testing::Page::new(cx);
+        page.window.update(|window, cx| {
+            let (done, on_pick) = (
+                Rc::new(|_: &mut _, _: &mut _| {}),
+                Rc::new(|_, _: &mut _, _: &mut _| {}),
+            );
+            let list = ProxyList::new(Offer::Others, None, done, on_pick, window, cx);
+            let made_of = |text: &'static str| list.made_of(text.into(), cx);
+            assert!(made_of("Ber") == made_of("Berlin"));
+            // The row of a pasted one is found by all that was pasted.
+            let one = made_of("socks5://198.51.100.4:1080");
+            assert!(one != made_of("Berlin") && one != made_of("socks5://198.51.100.4:1080 "));
+        });
     }
 }

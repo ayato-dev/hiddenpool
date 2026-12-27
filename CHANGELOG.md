@@ -10,9 +10,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - When the traffic of a profile is stopped, you can wait for the connection and turn off reminders until the profile closes. HiddenPool goes on trying by itself.
 - Extensions of Manifest V2 work in AliasMode, the full uBlock Origin among them: they block requests, and their button, counter and shortcuts are in their place.
 - A proxy that has moved to another place: "Continue with the new IP address" restarts the browser with the settings of the new place.
+- On a Mac, cookies, history and downloads of a disposable profile are kept only in memory. They were never on the disk, so nothing can be recovered.
 
 ### Changed
 
+- When a proxy changes its IP address inside the same country, the traffic goes on. Before, another time zone was enough to stop it. Another country and your real address still stop it.
+- Importing a profile takes its cookies, sign-ins, saved passwords, history, bookmarks and site data. Browser settings, site permissions and open tabs start fresh: in a stranger's file they could start programs or go around the proxy.
 - The window about a broken proxy says that the traffic is stopped, why, and that the real IP is hidden. Its buttons show at once that they were pressed.
 - "Opening without a proxy: blocked" in Settings blocks profiles that were allowed to open without a question as well.
 
@@ -27,6 +30,26 @@ Kill switch:
 - With a VPN that was on but silent, names of sites could be asked of the network beside it.
 - A profile that was open when its proxy was edited could switch to the new server without a check.
 - A profile found with its traffic stopped after a restart of HiddenPool stayed offline for good.
+- A proxy that failed for a moment cost all open connections at once. It gets two more tries now, and pages go on meanwhile.
+- A chain through a local client and a rotating proxy was stopped every ten seconds.
+- A profile without a proxy stayed offline after the VPN of the computer had dropped and come back, or after its client had moved to another port. When such a VPN is switched on later, the profile goes over to it and asks first.
+- When the local client was also the proxy of the whole computer, a change of its server was taken for a client that is switched off.
+- After a crash of HiddenPool, open browsers whose proxy had been edited meanwhile were closed, and new profiles without a proxy could pass by a system proxy switched on since.
+- A profile in Camoucat used an HTTP proxy that was typed into the settings of Firefox or came with imported data, instead of its own.
+
+Traces outside the profile:
+
+- On a Mac, Chrome profiles kept their caches in `~/Library/Caches`. They stayed there when the profile was deleted, and its password did not cover them. They are inside the profile now, and the old ones are deleted at the first start.
+- On Windows, Firefox kept visited sites in the menu of its button on the taskbar. It no longer does, and the old menu is deleted at the first start.
+- On a Mac, the system wrote down the window titles of Firefox profiles.
+
+Extensions:
+
+- An extension inside an imported Firefox profile could change the proxy in its first session. HiddenPool asks about it before the first start now.
+- After "Remove and open", the proxy that an extension had set in Chrome could stay in effect.
+- A crafted Firefox package could show HiddenPool other permissions than the browser gave it.
+- The icon of an extension could make HiddenPool connect to another computer from the real IP address.
+- Old extensions of the Chrome Web Store were refused with the message that the file had been modified.
 
 Fingerprints:
 
@@ -35,7 +58,11 @@ Fingerprints:
 Network:
 
 - One name that no server answers about made all others slow for a minute.
-- Connections abandoned by a page could use up all connections of the profile.
+- Connections abandoned by a page, or to a site that takes nothing, could use up all connections of the profile.
+- A proxy that accepts connections and says nothing is told of. Before, pages waited and the profile looked healthy.
+- After a short break in the connection, profiles without a proxy found no sites for a minute.
+- Behind Clash, mihomo and other clients with made-up addresses (fake-ip) profiles without a proxy opened no site on Windows.
+- "Check all" with thousands of proxies started hundreds of processes.
 
 ## 0.2.2 - 2026-12-27
 

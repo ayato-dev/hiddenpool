@@ -35,8 +35,8 @@ use super::presets::Source;
 use super::store::Changed;
 use super::{device, entries, presets, send};
 use crate::ui::confirm::{self, Question};
-use crate::ui::exchange::Reads;
-use crate::ui::{Ui, card, exchange, format, i18n};
+use crate::ui::exchange::{self, Reads};
+use crate::ui::{Ui, card, format, i18n};
 use parts::{Parts, Save, Take, part};
 use typed::Purpose;
 use values::Values;
@@ -80,7 +80,7 @@ impl Fingerprint {
         let mut this = Self {
             id,
             shown: None,
-            reads: Reads::default(),
+            reads: Reads::of("a fingerprint"),
             _subscription: cx.subscribe(&store, |this, _, _: &Changed, cx| this.read(cx)),
         };
         this.read(cx);
@@ -90,25 +90,22 @@ impl Fingerprint {
     /// The card of a profile does not tell that its fingerprint or the check of it has changed, so
     /// it is read after every change of the lists.
     fn read(&mut self, cx: &mut Context<Self>) {
-        if !self.reads.begin() {
-            return;
-        }
-        let answer = Ui::global(cx).core.call(FingerprintGet {
+        let request = FingerprintGet {
             profile_id: self.id,
-        });
-        cx.spawn(async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(output) = this.reads.take(answer, "a fingerprint") {
+        };
+        exchange::read(
+            self,
+            |this| &mut this.reads,
+            |_, cx| Ui::global(cx).core.call(request),
+            |this, output, cx| {
+                if let Some(output) = output {
                     this.shown = Some(output.into());
                 }
                 cx.notify();
-                if this.reads.end() {
-                    this.read(cx);
-                }
-            });
-        })
-        .detach();
+            },
+            Self::read,
+            cx,
+        );
     }
 
     /// The device in a few words, for the row that leads here.

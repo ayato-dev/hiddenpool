@@ -195,20 +195,29 @@ async fn a_dead_proxy_means_no_network() {
 }
 
 #[tokio::test]
-async fn a_silent_proxy_does_not_hold_a_browser_for_ever() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let server = listener.local_addr().unwrap();
-    let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
-    let entrance = entrance(&route);
-    let silent = async {
-        let taken = listener.accept().await.unwrap();
-        // The clock jumps ahead whenever there is nothing to do.
-        tokio::time::pause();
-        (taken, tokio::time::Instant::now())
-    };
-    let (answer, (_taken, since)) = tokio::join!(browse(&entrance, SITE, 80), silent);
-    assert_eq!(answer.unwrap_err(), 6);
-    assert!(since.elapsed() < Duration::from_secs(25));
+async fn a_silent_proxy_is_told_of_and_does_not_hold_a_browser_for_ever() {
+    // The one says nothing at all, the other only never answers about a site.
+    for kind in [Kind::Socks5, Kind::Http] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let server = listener.local_addr().unwrap();
+        let route = through(&Spy::default(), vec![hop(kind, server, "", "")]);
+        let entrance = entrance(&route);
+        let silent = async {
+            let taken = listener.accept().await.unwrap();
+            // The clock jumps ahead whenever there is nothing to do.
+            tokio::time::pause();
+            (taken, tokio::time::Instant::now())
+        };
+        let (answer, (_taken, since)) = tokio::join!(browse(&entrance, SITE, 80), silent);
+        assert!(answer.is_err());
+        assert!(since.elapsed() < Duration::from_secs(25));
+        tokio::time::resume();
+        let trouble = entrance.trouble().unwrap();
+        assert_eq!(
+            (trouble.hop, trouble.problem),
+            (0, NetProblem::ServerSilent)
+        );
+    }
 }
 
 #[tokio::test]

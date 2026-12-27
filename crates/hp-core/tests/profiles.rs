@@ -14,6 +14,7 @@ use hp_core::TestHooks;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
+use hp_domain::identity::{Geo, Geolocation};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_engines::Packages;
 use serde_json::{Value, json};
@@ -122,6 +123,30 @@ async fn a_copy_with_another_engine_gets_the_version_of_that_engine() {
         .unwrap();
     assert_eq!(other["engine_version"], "158.0");
     assert_eq!(other["kind"], "disposable");
+}
+
+#[tokio::test]
+async fn a_disposable_profile_does_not_remember_where_it_has_been() {
+    let core = test_core().await;
+    for (kind, place) in [
+        ("persistent", "Asia/Tokyo"),
+        // That of this computer, as for a new one.
+        ("disposable", "Europe/Berlin"),
+    ] {
+        let new = json!({ "name": "Shop", "engine": "aliasmode", "kind": kind });
+        let mut made = ask(&core, "profile_create", new).await.unwrap();
+        let card: ProfileCard = serde_json::from_value(made["profiles"][0].take()).unwrap();
+        let there = Geo {
+            languages: vec!["ja-JP".to_owned()],
+            time_zone: "Asia/Tokyo".to_owned(),
+            geolocation: Geolocation::Exit,
+        };
+        core.store.identities().fit(card.id, there).await.unwrap();
+        let again = json!({ "profile_ids": [card.id] });
+        ask(&core, "fingerprint_regenerate", again).await.unwrap();
+        let (now, _) = core.store.identities().get(card.id).await.unwrap();
+        assert_eq!(now.geo.unwrap().time_zone, place, "{kind}");
+    }
 }
 
 #[tokio::test]

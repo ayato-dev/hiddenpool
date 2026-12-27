@@ -203,6 +203,31 @@ fn a_key_on_a_button_of_the_bar_is_not_for_the_rows(cx: &mut TestAppContext) {
     assert!(!page.is_open(), "the window of a profile was not asked for");
 }
 
+/// A screen reader is told of the row the arrows have come to, and of the line of a menu.
+#[gpui_kit::test]
+fn the_row_under_the_keyboard_is_told_to_a_screen_reader(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 2);
+    page.window.simulate_accessibility_activation();
+    let told = |page: &mut Page| {
+        let tree = page
+            .window
+            .update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let focused = tree["active_descendant_focus"].as_str();
+        focused.map(|node| tree["nodes"][node].to_string())
+    };
+    page.press("home");
+    page.press("down");
+    let row = told(&mut page).unwrap();
+    assert!(row.contains("Shop 2"), "{row}");
+    page.press("space");
+    page.click("chosen-more");
+    page.press("down");
+    let line = told(&mut page).unwrap();
+    assert!(line.contains("MenuItem"), "{line}");
+}
+
 impl Page {
     /// Presses the button of the only toast on the screen, which stands in its corner.
     fn press_toast(&mut self) {

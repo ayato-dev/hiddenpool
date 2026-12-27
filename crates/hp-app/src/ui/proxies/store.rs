@@ -108,15 +108,15 @@ impl ProxiesStore {
         self.cards.get(*self.cards.places.get(&id)?)
     }
 
-    /// The last check of a route, be it the direct one.
-    fn last_check(&self, id: RouteId) -> Option<&CheckReport> {
+    /// The same, be it the direct one.
+    fn route(&self, id: RouteId) -> Option<&RouteCard> {
         let direct = self.direct.as_ref().filter(|direct| direct.id == id);
-        self.card(id).or(direct)?.last_check.as_ref()
+        self.card(id).or(direct)
     }
 
     /// Where a route was seen to go online from by the last check.
     pub fn place(&self, id: RouteId) -> Option<&Place> {
-        self.last_check(id)?.place.as_ref()
+        self.route(id)?.last_check.as_ref()?.place.as_ref()
     }
 
     /// What the proxies are called, for the search among profiles.
@@ -236,8 +236,12 @@ impl ProxiesStore {
         }
         if card.is_built_in() {
             self.direct = Some(card);
-        } else if let Some(&ix) = self.cards.places.get(&card.id) {
-            Rc::make_mut(&mut self.cards).all[ix] = card;
+        } else if let Some(&ix) = self.cards.places.get(&card.id)
+            && self.cards[ix].updated_at <= card.updated_at
+        {
+            // The rest may be older than what is here: the proxy may have been changed between its
+            // check and the news of it.
+            Rc::make_mut(&mut self.cards).all[ix].last_check = card.last_check;
         }
     }
 
@@ -280,8 +284,10 @@ impl ProxiesStore {
         if waited.is_empty() || !self.checking.is_empty() {
             return;
         }
-        let works = |id: &RouteId| self.last_check(*id).is_some_and(CheckReport::works);
-        let sound = if waited.iter().all(works) {
+        // One that has been deleted meanwhile is no failure.
+        let mut checked = waited.iter().filter_map(|id| self.route(*id));
+        let works = |card: &RouteCard| card.last_check.as_ref().is_some_and(CheckReport::works);
+        let sound = if checked.all(works) {
             Sound::Done
         } else {
             Sound::Failed

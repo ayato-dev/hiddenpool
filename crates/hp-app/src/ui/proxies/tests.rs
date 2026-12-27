@@ -341,6 +341,30 @@ fn a_check_changes_only_its_own_proxy(cx: &mut TestAppContext) {
     );
 }
 
+/// Somebody has given the proxy another name between its check and the news of it.
+#[gpui_kit::test]
+fn a_check_takes_nothing_back(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import(THREE);
+    let old = page.proxies().remove(0);
+    let mut new = old.clone();
+    new.name = RouteName::new("Zagreb").unwrap();
+    new.profiles = 2;
+    let id = new.id;
+    page.in_window(move |_, cx| {
+        let proxies = Ui::global(cx).proxies.clone();
+        proxies.update(cx, |proxies, cx| {
+            proxies.learn(new.clone(), cx);
+            let checked = |card| Checked {
+                card,
+                is_checking: false,
+            };
+            proxies.learn_checks(vec![checked(old)], cx);
+            assert_eq!(proxies.card(id), Some(&new));
+        });
+    });
+}
+
 #[gpui_kit::test]
 fn a_proxy_is_found_by_its_id_wherever_its_name_puts_it(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);

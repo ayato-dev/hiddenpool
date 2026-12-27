@@ -146,7 +146,9 @@ impl ProxiesScreen {
                 this.begin_anew(window, cx);
             }),
             cx.subscribe(&store, |this, _, seen: &Seen, cx| {
-                this.known.retain(|id, _| !seen.0.contains(id));
+                for id in &seen.0 {
+                    this.known.remove(id);
+                }
                 // A proxy may be found by the place it has been seen at.
                 if !this.search.read(cx).value().is_empty() {
                     this.choose_rows(cx);

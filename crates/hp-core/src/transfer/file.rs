@@ -4,7 +4,7 @@
 //! takes a moment. With a password it lies inside the same archive as the data of a sealed
 //! profile.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,10 +14,12 @@ use hp_crypto::archive::{self, ArchiveProblem, Header, Reader, Writer};
 use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::folder::{self, FolderProblem, Packer, Part};
 use hp_domain::ProfileId;
+use hp_domain::command::transfer::FilePart;
 use hp_domain::profile::EngineId;
+use hp_engines::stays_behind;
 use hp_platform::files::{flush, remove_folder};
 use hp_platform::held::tells_of_holder;
-use hp_store::Luggage;
+use hp_store::{Luggage, PackedProfile};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -110,6 +112,10 @@ pub struct About {
 pub struct Data {
     pub profile_id: ProfileId,
     pub bytes: u64,
+    /// What of them the browser has downloaded. `None`: nobody can tell, for the profile has a
+    /// password or the file is of a version up to 0.2.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<u64>,
     /// The key of the cookies, where the browser binds it to its computer.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "in_text")]
     pub cookie_key: Option<Zeroizing<Vec<u8>>>,
@@ -173,11 +179,12 @@ impl About {
 
 /// What goes into the file besides its beginning.
 pub enum Source {
-    /// The open data of a profile, without what its browser makes again.
+    /// The open data of a profile, `without` some parts and what its browser makes again.
     Data {
         id: ProfileId,
         engine: EngineId,
         folder: PathBuf,
+        without: BTreeSet<FilePart>,
     },
     /// The archive of a sealed one.
     Sealed {
@@ -193,11 +200,25 @@ pub enum Source {
 impl Source {
     pub fn weigh(&self) -> Result<u64, TransferProblem> {
         Ok(match self {
-            Self::Data { engine, folder, .. } => {
-                folder::weigh(folder, &|name| hp_engines::is_made_again(engine, name))?
-            }
+            Self::Data {
+                engine,
+                folder,
+                without,
+                ..
+            } => folder::weigh(folder, &|name| stays_behind(engine, name, without))?,
             Self::Sealed { archive, .. } => archive.metadata()?.len(),
             Self::Extension { folder, .. } => folder::weigh(folder, &|_| false)?,
+        })
+    }
+
+    /// What of that the browser has downloaded, if anybody can tell.
+    pub fn weigh_downloads(&self) -> Result<Option<u64>, TransferProblem> {
+        Ok(match self {
+            Self::Data { without, .. } if without.contains(&FilePart::Downloads) => Some(0),
+            Self::Data { folder, .. } => {
+                Some(folder::weigh(&folder.join("downloads"), &|_| false)?)
+            }
+            Self::Sealed { .. } | Self::Extension { .. } => None,
         })
     }
 
@@ -207,8 +228,13 @@ impl Source {
         hears: &mut dyn FnMut(u64) -> bool,
     ) -> Result<(), FolderProblem> {
         match self {
-            Self::Data { id, engine, folder } => {
-                let is_left_out = |name: &str| hp_engines::is_made_again(engine, name);
+            Self::Data {
+                id,
+                engine,
+                folder,
+                without,
+            } => {
+                let is_left_out = |name: &str| stays_behind(engine, name, without);
                 into.put_folder(&format!("{DATA}/{id}"), folder, &is_left_out, hears)
             }
             Self::Sealed { id, archive } => {
@@ -389,27 +415,73 @@ impl Drop for Brought {
     }
 }
 
-/// Unpacks what these profiles and extensions need into the new folder `into`, and reads the
-/// file to its end: only then is it certain that nobody has changed it.
+/// What is taken out of a file.
+pub struct Wanted {
+    /// Whose data, and of which browsers they are.
+    pub profiles: HashMap<ProfileId, EngineId>,
+    pub extensions: HashSet<Uuid>,
+    pub without: BTreeSet<FilePart>,
+    /// So much room it takes, as the file tells.
+    pub bytes: u64,
+}
+
+impl Wanted {
+    /// `data`: of the profiles that bring some. `extensions`: the folders of those that are not here
+    /// yet.
+    pub fn new(
+        luggage: &Luggage,
+        data: &[Data],
+        extensions: HashSet<Uuid>,
+        without: BTreeSet<FilePart>,
+    ) -> Self {
+        let has_downloads = !without.contains(&FilePart::Downloads);
+        let of_profile = |data: &Data| match data.downloads {
+            Some(downloads) if !has_downloads => data.bytes.saturating_sub(downloads),
+            _ => data.bytes,
+        };
+        let of_extensions = luggage.extensions.iter();
+        let of_extensions = of_extensions
+            .filter(|it| extensions.contains(&it.folder))
+            .map(|it| it.card.size);
+        let bytes = data.iter().map(of_profile).chain(of_extensions);
+        let cards = luggage.profiles.iter().map(PackedProfile::card);
+        let has_data = |id| data.iter().any(|data| data.profile_id == id);
+        Self {
+            bytes: bytes.fold(0, u64::saturating_add),
+            profiles: cards
+                .filter(|card| has_data(card.id))
+                .map(|card| (card.id, card.engine.clone()))
+                .collect(),
+            extensions,
+            without,
+        }
+    }
+}
+
+/// Unpacks what is wanted into the new folder `into`, and reads the file to its end: only then is
+/// it certain that nobody has changed it.
 pub fn bring_out(
     path: &Path,
     password: &str,
-    profiles: &HashSet<ProfileId>,
-    extensions: &HashSet<Uuid>,
+    wanted: &Wanted,
     into: PathBuf,
     hears: Hears<'_>,
 ) -> Result<Brought, TransferProblem> {
     let whole = path.metadata().map_or(0, |file| file.len());
     let into = Brought(into);
     std::fs::create_dir_all(&into.0)?;
-    crate::seal::files::make_sure_of_room(&into.0, whole).map_err(|_| TransferProblem::NoRoom)?;
+    crate::seal::files::make_sure_of_room(&into.0, wanted.bytes)
+        .map_err(|_| TransferProblem::NoRoom)?;
     let is_wanted = |name: &str| {
         let (kind, rest) = name.split_once('/')?;
-        let id = rest.split('/').next()?;
+        let (id, inside) = rest.split_once('/').unwrap_or((rest, ""));
+        if kind == EXTENSIONS {
+            return Some(wanted.extensions.contains(&id.parse().ok()?));
+        }
+        let engine = wanted.profiles.get(&id.parse().ok()?)?;
         Some(match kind {
-            DATA | SEALED => profiles.contains(&id.parse().ok()?),
-            EXTENSIONS => extensions.contains(&id.parse().ok()?),
-            _ => false,
+            DATA => !stays_behind(engine, inside, &wanted.without),
+            kind => kind == SEALED,
         })
     };
     let mut is_first = true;
@@ -428,4 +500,30 @@ pub fn bring_out(
     // The person may delete the file as soon as the profiles are here.
     flush(&into.0)?;
     Ok(into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_is_wanted_only_for_what_comes() {
+        let data = |bytes, downloads| Data {
+            profile_id: ProfileId::new(),
+            bytes,
+            downloads,
+            cookie_key: None,
+        };
+        let room = |data: &[Data], without: &[FilePart]| {
+            let without = without.iter().copied().collect();
+            Wanted::new(&Luggage::default(), data, HashSet::new(), without).bytes
+        };
+        let both = [data(100, Some(40)), data(10, None)];
+        assert_eq!(room(&both, &[]), 110);
+        assert_eq!(room(&both, &[FilePart::Downloads]), 70);
+        assert_eq!(room(&both[1..], &[]), 10);
+        // The file may come from anybody.
+        assert_eq!(room(&[data(u64::MAX, None), data(1, None)], &[]), u64::MAX);
+        assert_eq!(room(&[data(1, Some(2))], &[FilePart::Downloads]), 0);
+    }
 }

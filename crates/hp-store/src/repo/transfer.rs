@@ -167,7 +167,8 @@ impl Luggage {
         self.routes.retain(|route| needs.contains(&route.id.0));
     }
 
-    /// Which parts there are besides the data of the browsers, which lie outside of it.
+    /// Which parts there are besides the data of the browsers and their downloads, which lie
+    /// outside of it.
     #[must_use]
     pub fn parts(&self) -> BTreeSet<FilePart> {
         let parts = [
@@ -188,6 +189,8 @@ impl Luggage {
         let profiles = self.profiles.iter_mut();
         match part {
             FilePart::BrowserData => profiles.for_each(PackedProfile::leave_data),
+            // They lie with the data, outside of this.
+            FilePart::Downloads => {}
             FilePart::Proxies => {
                 self.routes.clear();
                 for hidden in profiles.filter_map(PackedProfile::open) {

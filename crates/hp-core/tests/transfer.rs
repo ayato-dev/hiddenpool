@@ -424,6 +424,37 @@ async fn whoever_gets_the_file_takes_what_they_want() {
     assert_eq!(left["items"], json!([]));
 }
 
+/// A wallet is not for whoever gets the sign-ins, and neither is what the browser has downloaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_and_the_data_of_extensions_go_only_with_a_word_of_the_person() {
+    let shop = Shop::new().await;
+    let names = [
+        "Default/Network/Cookies",
+        "Default/Local Extension Settings/a/CURRENT",
+        "../downloads/report.pdf",
+    ];
+    for name in &names[1..] {
+        keep(&shop.core, &shop.id, name, b"of the person");
+    }
+    let bring = async |without: Value| {
+        let there = computer().await;
+        let wishes = json!({ "without": without });
+        shop.import_as(&there, PASSWORD, wishes).await.unwrap();
+        names.map(|name| kept(&there, &shop.id, name).is_some())
+    };
+    let parts = async || shop.look(&shop.core, PASSWORD).await["parts"].take();
+    let without = json!(["downloads", "extensions"]);
+    shop.export(PASSWORD).await;
+    let all = json!(["browser_data", "downloads", "proxies", "labels"]);
+    assert_eq!(parts().await, all);
+    assert_eq!(bring(json!([])).await, [true; 3]);
+    assert_eq!(bring(without.clone()).await, [true, false, false]);
+    shop.export_without(PASSWORD, without).await;
+    let left = json!(["browser_data", "proxies", "labels"]);
+    assert_eq!(parts().await, left);
+    assert_eq!(bring(json!([])).await, [true, false, false]);
+}
+
 /// Something has held the folder when the profile came, and nobody has opened it since.
 #[tokio::test(flavor = "multi_thread")]
 async fn data_that_still_lie_beside_their_place_go_along() {

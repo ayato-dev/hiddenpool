@@ -1682,9 +1682,11 @@ password:
 transfer:
   parts:
     browser_data: "Cookies, history and sign-ins"
+    downloads: "Downloaded files"
     proxies: "Proxies"
     extensions: "Extensions"
     labels: "Notes, tags, groups and stages"
+  stay_sealed: "What you turn off stays inside password-protected profiles, but only the profile password reveals it."
   open: "Import profiles"
   save: "Export to file"
   stop: "Stop"
@@ -1716,7 +1718,6 @@ transfer:
     remember: "Nobody can open the file without the password, and it cannot be recovered."
     unlocked: "The password is optional. Without it anybody can read the file."
     unlocked_proxies: "The password is optional. Without it anybody can read the file, so proxy passwords are left out."
-    sealed_labels: "Notes and tags of password-protected profiles stay in the file, but only the profile password reveals them."
     open_one: "%{count}\u00a0profile is open. Close it, otherwise it will be saved without its sign-ins."
     open_few: "%{count}\u00a0profiles are open. Close them, otherwise they will be saved without their sign-ins."
     open_many: "%{count}\u00a0profiles are open. Close them, otherwise they will be saved without their sign-ins."

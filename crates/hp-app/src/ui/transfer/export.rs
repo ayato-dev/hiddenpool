@@ -198,8 +198,8 @@ impl Export {
         if self.has_data() && self.open > 0 {
             warnings.push(i18n::text_counted("transfer.export.open", self.open, cx));
         }
-        if self.without.contains(&FilePart::Labels) && self.sealed > 0 {
-            warnings.push(i18n::text("transfer.export.sealed_labels", cx));
+        if self.sealed > 0 && parts::stay_under_a_password(&self.without) {
+            warnings.push(i18n::text("transfer.stay_sealed", cx));
         }
         warnings
     }
@@ -223,8 +223,10 @@ impl Render for Export {
                 this.update(cx, |this, cx| this.go_on(window, cx));
             },
         );
-        let row = |part| parts::row(part, &self.without, Self::take_along, cx);
-        let parts = FilePart::ALL.map(row);
+        let parts = FilePart::ALL.into_iter();
+        let parts = parts
+            .filter(|part| parts::is_offered(*part, &self.without))
+            .map(|part| parts::row(part, &self.without, Self::take_along, cx));
         let warnings = self.warnings(cx).into_iter();
         let problem = self.awaited.problem();
         Contents::new()

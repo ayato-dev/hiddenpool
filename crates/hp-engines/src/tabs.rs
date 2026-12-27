@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use hp_domain::extension::Family;
-use hp_platform::files::remove_folder;
+use hp_platform::files::{patiently, remove_folder};
 
 /// Where they lie, in the folder of the profile. There they are always whole.
 const KEPT: &str = "tabs";
@@ -33,7 +33,7 @@ pub fn keep_tabs(folder: &Path, family: Family) -> io::Result<()> {
     for name in written(family) {
         copy(&browser.join(name), &half.join(name))?;
     }
-    fs::rename(half, folder.join(KEPT))
+    patiently(|| fs::rename(&half, folder.join(KEPT)))
 }
 
 /// Call when the browser has ended, and before every start: a crash may have come in between.
@@ -45,14 +45,14 @@ pub fn bring_tabs_back(folder: &Path, family: Family) -> io::Result<()> {
     }
     for name in written(family) {
         let place = browser.join(name);
-        remove(&place)?;
+        patiently(|| remove(&place))?;
         copy(&kept.join(name), &place)?;
     }
     // Gone at once: what is left of half a copy must not take the place of the tabs.
     let half = folder.join(HALF);
     remove_folder(&half)?;
-    fs::rename(kept, &half)?;
-    remove_folder(&half)
+    patiently(|| fs::rename(&kept, &half))?;
+    patiently(|| remove_folder(&half))
 }
 
 /// A file or a folder with everything in it. What is not there is not copied.

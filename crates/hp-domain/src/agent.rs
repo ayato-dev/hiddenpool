@@ -593,6 +593,16 @@ mod tests {
         assert_eq!(old.rule(Area::Delete), Rule::Ask);
     }
 
+    /// The command line asks for its `--yes` by this, and programs of agents ask the person.
+    #[test]
+    fn whatever_deletes_is_known_to_be_dangerous() {
+        for name in CommandName::ALL {
+            if name.area() == Some(Area::Delete) {
+                assert!(name.meta().dangerous, "{}", name.as_str());
+            }
+        }
+    }
+
     /// Whoever adds a command has to think about agents: what they may not have is here by name.
     #[test]
     fn agents_get_neither_passwords_nor_settings() {

@@ -250,16 +250,18 @@ async fn a_web_page_is_sent_away_whatever_it_knows() {
             !answer.to_lowercase().contains("access-control-allow"),
             "{answer}"
         );
-        answer.split(' ').nth(1).unwrap().to_owned()
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().to_owned();
+        (status, body.to_owned())
     };
+    let status = async |head: String| ask(head).await.0;
     let good = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}");
-    assert_eq!(ask(good.clone()).await, "200");
-    assert_eq!(
-        ask(format!("{good}\r\nOrigin: https://evil.example")).await,
-        "403"
-    );
+    assert_eq!(status(good.clone()).await, "200");
+    let page = format!("{good}\r\nOrigin: https://evil.example");
+    assert_eq!(status(page).await, "403");
     let rebound = format!("POST /mcp HTTP/1.1\r\nHost: evil.example:{port}");
-    assert_eq!(ask(rebound).await, "403");
+    // This one could read the answer, and learns nothing from it.
+    assert_eq!(ask(rebound).await, ("403".to_owned(), String::new()));
     let preflight = format!("OPTIONS /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: null");
-    assert_eq!(ask(preflight).await, "403");
+    assert_eq!(status(preflight).await, "403");
 }

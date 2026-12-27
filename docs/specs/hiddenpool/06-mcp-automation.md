@@ -182,8 +182,8 @@ instructions. Files are exchanged through the folder reported by app_info.
 
 | Проверка | Ответ при нарушении |
 |---|---|
+| `Host` не равен `127.0.0.1:<порт>` или `localhost:<порт>` | 403, пустое тело: страница, чьё имя ведёт на этот компьютер, прочла бы ответ и узнала HiddenPool |
 | Путь не `/mcp` и не `/cdp/{id}` | 404, пустое тело. Нет `/health`, OpenAPI и `/.well-known/*` |
-| `Host` не равен `127.0.0.1:<порт>` или `localhost:<порт>` | 403 `{"error":"host_not_allowed"}` |
 | Есть заголовок `Origin` (любой, включая `null`) | 403 `{"error":"origin_not_allowed"}` |
 | Метод `OPTIONS` | 403. Заголовков CORS сервер не шлёт никогда |
 | В строке запроса есть параметр `token`, `access_token`, `key` или `auth` | 400 `{"error":"token_in_url_forbidden"}`, даже если токен верный: токен в URL попадает в логи и историю |

@@ -520,24 +520,42 @@ async fn a_browser_does_not_talk_to_whoever_took_its_port() {
     until(&core, &card, |state| state.is_none()).await;
 }
 
+/// Its network does not stay up.
+async fn falls_for_good(core: &TestCore) {
+    loop {
+        if let Some(worker) = workers(core).pop() {
+            let _ = worker.terminate();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// It asks the person something, and they do not answer: it goes on working all the while.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_does_not_close_is_ended_when_its_network_is_lost() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Stubborn").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    stop(&core, &card, false).await;
+    tokio::select! {
+        // The person wanted it closed, so nothing has gone wrong.
+        _ = until(&core, &card, |state| state.is_none()) => {}
+        () = falls_for_good(&core) => {}
+    }
+    assert!(is_free(&data(&core, &card)));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_network_that_does_not_stay_up_ends_the_browser() {
     let core = core_with_browser().await;
     let card = one(&core, "Shop").await;
     launch(&core, &card).await;
     until(&core, &card, runs).await;
-    let falls = async {
-        loop {
-            if let Some(worker) = workers(&core).pop() {
-                let _ = worker.terminate();
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
     let failed = |state: Option<&SessionState>| matches!(state, Some(SessionState::Failed(_)));
     let ended = tokio::select! {
         ended = until(&core, &card, failed) => ended,
-        () = falls => None,
+        () = falls_for_good(&core) => None,
     };
     assert_eq!(
         ended,

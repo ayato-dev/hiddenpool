@@ -14,6 +14,7 @@ mod sealed;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -568,18 +569,22 @@ impl SessionsService {
         guard: impl Future<Output = ()>,
         wishes: &Wishes,
     ) -> Result<(), LaunchProblem> {
-        let by_itself = tokio::select! {
-            code = browser.exited() => Some(code),
-            () = wishes.close.cancelled() => None,
-            () = browser.abandoned() => None,
-            problem = entrance.lost() => {
+        // Until the browser is gone, however long it takes to close.
+        let mut lost = pin!(async {
+            tokio::select! {
+                problem = entrance.lost() => problem,
+                // Nobody would look after the way any more.
+                () = guard => LaunchProblem::NetworkLost,
+            }
+        });
+        tokio::select! {
+            code = browser.exited() => return has_ended(id, browser, code).await,
+            () = wishes.close.cancelled() => {}
+            () = browser.abandoned() => {}
+            problem = &mut lost => {
                 self.end(browser, wishes).await;
                 return Err(problem);
             }
-            () = guard => None,
-        };
-        if let Some(code) = by_itself {
-            return has_ended(id, browser, code).await;
         }
         self.set(id, SessionState::Closing { stuck: false });
         browser.ask_to_close();
@@ -596,6 +601,8 @@ impl SessionsService {
             _ = browser.exited() => {}
             () = wishes.force.cancelled() => browser.end(),
             () = patience => browser.end(),
+            // The person wanted it closed anyway.
+            _ = lost => browser.end(),
         }
         browser.exited().await.map_err(cannot_follow(id))?;
         browser.everybody_left().await;

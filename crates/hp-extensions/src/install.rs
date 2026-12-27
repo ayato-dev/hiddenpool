@@ -8,12 +8,17 @@ use hp_domain::extension::Family;
 use hp_platform::files::replace;
 use serde_json::Value;
 
+use crate::archive::{self, Entry};
 use crate::crx::ChromeId;
-use crate::manifest;
+use crate::manifest::{self, Manifest};
 use crate::package::{UNPACKED, XPI, is_gecko_id};
+use crate::second;
 
 /// Of the profile, with a folder for each extension.
 const UNPACKED_HERE: &str = "ext";
+/// Inside that folder, when the extension has its button beside it (see [`second`]).
+const MAIN: &str = "main";
+const BUTTON: &str = "button";
 /// What we have put into the folder of Firefox. A person may have put something there too.
 const OURS: &str = "ext-firefox.json";
 
@@ -58,11 +63,55 @@ fn for_chromium(folder: &Path, wanted: &[Installed]) -> io::Result<Vec<PathBuf>>
         if !ours.exists() {
             // Under its name it is always whole.
             let half = folder.join("new");
-            link_all(from, &half)?;
+            if half.exists() {
+                std::fs::remove_dir_all(&half)?;
+            }
+            if let Some(pair) = pair_of(from)? {
+                link_all(from, &half.join(MAIN))?;
+                write_over(&pair.changed, &half.join(MAIN))?;
+                if let Some(button) = pair.button {
+                    archive::write_all(&button, &half.join(BUTTON))?;
+                }
+            } else {
+                link_all(from, &half)?;
+            }
             std::fs::rename(&half, ours)?;
         }
     }
-    Ok(there.into_iter().map(|(ours, _)| ours).collect())
+    Ok(there.iter().flat_map(|(ours, _)| parts(ours)).collect())
+}
+
+/// `None`: Chromium takes the extension as it is.
+fn pair_of(library: &Path) -> io::Result<Option<second::Pair>> {
+    let content = std::fs::read(library.join(manifest::NAME))?;
+    let only = [Entry {
+        path: manifest::NAME.to_owned(),
+        content,
+    }];
+    let unreadable = |problem| io::Error::other(format!("{problem:?}"));
+    if !Manifest::read(&only).map_err(unreadable)?.is_second() {
+        return Ok(None);
+    }
+    let files = archive::read_folder(library).map_err(unreadable)?;
+    let manifest = Manifest::read(&files).map_err(unreadable)?;
+    Ok(Some(second::as_app(&manifest, &files)))
+}
+
+/// The library must not change with it, so no file is written into while it is a link.
+fn write_over(files: &[Entry], folder: &Path) -> io::Result<()> {
+    for file in files {
+        remove(&folder.join(&file.path))?;
+    }
+    archive::write_all(files, folder)
+}
+
+/// The folder of an extension, or those of an extension and its button.
+fn parts(ours: &Path) -> Vec<PathBuf> {
+    if ours.join(manifest::NAME).exists() {
+        return vec![ours.to_path_buf()];
+    }
+    let both = [MAIN, BUTTON].map(|part| ours.join(part));
+    both.into_iter().filter(|part| part.exists()).collect()
 }
 
 fn for_firefox(profile: &Path, wanted: &[Installed]) -> io::Result<()> {
@@ -122,9 +171,6 @@ fn link(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 fn link_all(from: &Path, to: &Path) -> io::Result<()> {
-    if to.exists() {
-        std::fs::remove_dir_all(to)?;
-    }
     let mut rest = vec![(from.to_path_buf(), to.to_path_buf())];
     while let Some((from, to)) = rest.pop() {
         std::fs::create_dir_all(&to)?;
@@ -292,6 +338,8 @@ mod tests {
         let folder = root.join("library").join(version);
         std::fs::create_dir_all(folder.join(UNPACKED).join("js")).unwrap();
         std::fs::write(folder.join(UNPACKED).join("js").join("a.js"), content).unwrap();
+        let manifest = r#"{ "manifest_version": 3 }"#;
+        std::fs::write(folder.join(UNPACKED).join(manifest::NAME), manifest).unwrap();
         std::fs::write(folder.join(XPI), content).unwrap();
         Installed {
             browser_id: id.to_owned(),
@@ -326,6 +374,31 @@ mod tests {
             Vec::<PathBuf>::new()
         );
         assert!(!now[0].exists());
+    }
+
+    #[test]
+    fn an_extension_of_the_second_manifest_comes_with_its_button() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let one = library(root.path(), "one", "v1", "1");
+        let own = one.folder.join(UNPACKED).join(manifest::NAME);
+        let old = r#"{ "manifest_version": 2, "key": "a2V5", "browser_action": {},
+            "background": { "scripts": ["js/a.js"] } }"#;
+        std::fs::write(&own, old).unwrap();
+        for _ in 0..2 {
+            let one = std::slice::from_ref(&one);
+            let folders = install(&profile, Family::Chromium, one).unwrap();
+            let names = folders.iter().map(|folder| folder.file_name().unwrap());
+            assert_eq!(names.collect::<Vec<_>>(), [MAIN, BUTTON]);
+            let read = |folder: &Path| read(&folder.join(manifest::NAME)).unwrap();
+            assert_eq!(read(&folders[0])["background"]["scripts"][1], "js/a.js");
+            assert_eq!(read(&folders[1])["manifest_version"], 3);
+        }
+        // The files of the library are the same bytes on the disk, and they have not changed.
+        assert_eq!(std::fs::read_to_string(own).unwrap(), old);
+        install(&profile, Family::Chromium, &[]).unwrap();
+        let left = std::fs::read_dir(profile.join(UNPACKED_HERE)).unwrap();
+        assert_eq!(left.count(), 0);
     }
 
     #[test]

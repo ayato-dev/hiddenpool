@@ -1380,7 +1380,7 @@ refusals:
   extension_too_large: "The file is too large for an extension."
   extension_unsafe: "The extension archive is not safe and was not added."
   extension_broken: "The extension is damaged: some files are missing."
-  extension_old_manifest: "Chrome does not support Manifest V2 extensions. Look for a Manifest V3 version."
+  extension_old_manifest: "This extension is too old. It needs Manifest V2 or V3."
   extension_changes_proxy: "This extension can change the proxy and reveal your real IP address to sites, so it cannot be added."
   extension_disk: "The files could not be written. Check free disk space."
   name_taken: "This name is already in use."

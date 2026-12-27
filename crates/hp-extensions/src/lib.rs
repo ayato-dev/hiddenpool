@@ -10,6 +10,7 @@ mod package;
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 pub mod sample;
+mod second;
 pub mod store;
 
 pub use crx::{ChromeId, Crx};

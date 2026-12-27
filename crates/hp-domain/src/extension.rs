@@ -274,7 +274,7 @@ pub enum PackageProblem {
     Unsafe,
     #[error("the manifest cannot be read, or a file it names is missing")]
     Broken,
-    #[error("Chromium does not take extensions of the second version of the manifest")]
+    #[error("the first version of the manifest, or none at all")]
     OldManifest,
     #[error("it may change the proxy of the browser")]
     ChangesProxy,

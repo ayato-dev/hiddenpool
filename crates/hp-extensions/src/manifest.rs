@@ -36,16 +36,33 @@ impl<'a> Manifest<'a> {
     /// `family`: the store the package comes from knows it. Otherwise the package tells by
     /// itself; one that suits both is for Chromium, for Firefox has a store without limits.
     pub fn family(&self, known: Option<Family>) -> Result<Family, PackageProblem> {
-        let is_second = self.json.get("manifest_version") == Some(&json!(2));
+        let has = |name: &str| self.json.contains_key(name);
         let background = &self.json.get("background").unwrap_or(&Value::Null);
-        let is_for_firefox = is_second
-            || background.get("scripts").is_some() && background.get("service_worker").is_none();
-        match known {
-            Some(Family::Chromium) if is_second => Err(PackageProblem::OldManifest),
-            Some(family) => Ok(family),
-            None if is_for_firefox => Ok(Family::Firefox),
-            None => Ok(Family::Chromium),
+        let has_scripts =
+            background.get("scripts").is_some() && background.get("service_worker").is_none();
+        // Only Chromium knows these names.
+        let names_chromium = has("minimum_chrome_version") || has("key") || has("update_url");
+        let is_for_firefox = has_scripts && !self.is_second()
+            || self.is_second() && (self.gecko().is_some() || !names_chromium);
+        let family = known.unwrap_or(if is_for_firefox {
+            Family::Firefox
+        } else {
+            Family::Chromium
+        });
+        let is_too_old = !self.is_second() && self.json.get("manifest_version") != Some(&json!(3));
+        if family == Family::Chromium && is_too_old {
+            return Err(PackageProblem::OldManifest);
         }
+        Ok(family)
+    }
+
+    /// Chromium runs it only as [`crate::second`] makes it.
+    pub fn is_second(&self) -> bool {
+        self.json.get("manifest_version") == Some(&json!(2))
+    }
+
+    pub const fn json(&self) -> &Map<String, Value> {
+        &self.json
     }
 
     pub fn describe(
@@ -97,9 +114,7 @@ impl<'a> Manifest<'a> {
 
     /// The manifest with the key, so that the identifier is the same everywhere.
     pub fn with_key(mut self, key: &[u8]) -> Vec<u8> {
-        use base64::Engine as _;
-        let key = base64::engine::general_purpose::STANDARD.encode(key);
-        self.json.insert("key".into(), json!(key));
+        self.json.insert("key".into(), json!(encoded(key)));
         Value::Object(self.json).to_string().into_bytes()
     }
 
@@ -152,8 +167,7 @@ impl<'a> Manifest<'a> {
     }
 
     fn file(&self, path: &str) -> Option<&'a Entry> {
-        let path = path.trim_start_matches("./").trim_start_matches('/');
-        let path = path.split(['?', '#']).next().unwrap_or(path);
+        let path = path_in(path);
         self.files.iter().find(|file| file.path == path)
     }
 
@@ -239,6 +253,18 @@ impl<'a> Manifest<'a> {
             _ => None,
         })
     }
+}
+
+/// A key as it stands in a manifest.
+pub fn encoded(key: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(key)
+}
+
+/// The name of a file in the package, as a manifest may write it.
+pub fn path_in(path: &str) -> &str {
+    let path = path.trim_start_matches("./").trim_start_matches('/');
+    path.split(['?', '#']).next().unwrap_or(path)
 }
 
 /// Browsers let authors write comments.
@@ -344,25 +370,30 @@ mod tests {
         for (manifest, problem) in [
             ("[]", PackageProblem::Broken),
             (r#"{ "name": "a" "#, PackageProblem::Broken),
-            (r#"{ "name": "a" }"#, PackageProblem::Broken),
+            (
+                r#"{ "name": "a", "manifest_version": 3 }"#,
+                PackageProblem::Broken,
+            ),
             (
                 r#"{ "name": "a", "version": "1", "theme": {} }"#,
                 PackageProblem::NotAnExtension,
             ),
             (
-                r#"{ "name": "a", "version": "1", "manifest_version": 2 }"#,
+                r#"{ "name": "a", "version": "1", "manifest_version": 1 }"#,
                 PackageProblem::OldManifest,
             ),
             (
-                r#"{ "name": "a", "version": "1", "optional_permissions": ["proxy"] }"#,
+                r#"{ "name": "a", "version": "1", "manifest_version": 3,
+                    "optional_permissions": ["proxy"] }"#,
                 PackageProblem::ChangesProxy,
             ),
             (
-                r#"{ "name": "a", "version": "1", "background": { "service_worker": "x.js" } }"#,
+                r#"{ "name": "a", "version": "1", "manifest_version": 2,
+                    "background": { "page": "x.html" } }"#,
                 PackageProblem::Broken,
             ),
             (
-                r#"{ "name": "__MSG_a__", "version": "1" }"#,
+                r#"{ "name": "__MSG_a__", "version": "1", "manifest_version": 3 }"#,
                 PackageProblem::Broken,
             ),
         ] {
@@ -378,6 +409,8 @@ mod tests {
             Manifest::read(&files).unwrap().family(None).unwrap()
         };
         assert_eq!(family(r#"{ "manifest_version": 2 }"#), Family::Firefox);
+        let second = r#"{ "manifest_version": 2, "minimum_chrome_version": "93.0" }"#;
+        assert_eq!(family(second), Family::Chromium);
         let scripts = r#"{ "manifest_version": 3, "background": { "scripts": ["a.js"] } }"#;
         assert_eq!(family(scripts), Family::Firefox);
         assert_eq!(family(r#"{ "manifest_version": 3 }"#), Family::Chromium);

@@ -200,6 +200,16 @@ impl RenderOnce for FormRow {
     }
 }
 
+/// The heading of things that belong together, one of several in a window.
+pub fn heading(title: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .pt(metrics::SECTION_SPACE - metrics::PART_SPACE)
+        .pb(metrics::LINE_SPACE)
+        .text_role(TextRole::BodyStrong)
+        .text_color(tokens(cx).text.secondary)
+        .child(title.into())
+}
+
 /// Lines about the same thing.
 #[derive(IntoElement)]
 pub struct FormGroup {
@@ -239,14 +249,7 @@ impl RenderOnce for FormGroup {
             row.place.is_low = is_low;
             row
         });
-        let title = self.title.map(|title| {
-            div()
-                .pt(metrics::SECTION_SPACE - metrics::PART_SPACE)
-                .pb(metrics::LINE_SPACE)
-                .text_role(TextRole::BodyStrong)
-                .text_color(tokens(cx).text.secondary)
-                .child(title)
-        });
+        let title = self.title.map(|title| heading(title, cx));
         div()
             .flex()
             .flex_none()

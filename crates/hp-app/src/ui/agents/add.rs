@@ -9,7 +9,7 @@ use gpui_kit::{
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::icon_button::IconButton;
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{Icon, metrics};
 
 use super::connect::{self, Joined, Joining};
 use super::programs;
@@ -82,7 +82,6 @@ impl Add {
     }
 
     fn row(&self, program: Program, is_here: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = tokens(cx);
         let (join_id, copy_id) = ids(program);
         let is_known = connect::known(program, cx).is_some();
         let about = match (program, is_here, is_known) {
@@ -135,31 +134,9 @@ impl Add {
             );
             div().child(main(copy.icon(Icon::Copy)))
         };
-        let words = div()
-            .flex_1()
-            .min_w_0()
-            .child(
-                div()
-                    .text_role(TextRole::BodyStrong)
-                    .child(programs::name(program, cx)),
-            )
-            .child(
-                div()
-                    .text_role(TextRole::Small)
-                    .text_color(t.text.tertiary)
-                    .child(i18n::text(about, cx)),
-            );
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(14.))
-            .h(metrics::ROW)
-            .px(metrics::FIELD_SPACE)
-            .rounded(metrics::RADIUS_ROW)
-            .bg(t.bg.field)
-            .child(programs::picture(program, metrics::TILE))
-            .child(words)
+        let picture = programs::picture(program, metrics::TILE);
+        let about = card::subtitle(i18n::text(about, cx), cx);
+        card::offer(picture, programs::name(program, cx), about, cx)
             .child(buttons.flex().flex_none().items_center().gap(px(8.)))
             .into_any_element()
     }

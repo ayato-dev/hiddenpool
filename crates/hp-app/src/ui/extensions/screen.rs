@@ -1,6 +1,7 @@
 //! The page with the library: the search, the list and the window about one extension.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,6 +25,7 @@ use hp_ui::{Icon, LogoPicture, TextRole, metrics};
 use super::add::{Add, Added};
 use super::choice::{self, Gift};
 use super::details::{Details, ask_to_delete, uses};
+use super::ready::Ready;
 use super::sets::Sets;
 use super::store::{Changed, ExtensionsStore};
 use super::words;
@@ -38,6 +40,7 @@ use crate::ui::{Ui, i18n, profiles};
 pub enum Opened {
     Details(Entity<Details>),
     Add,
+    Ready,
     Sets(Entity<Sets>),
 }
 
@@ -51,6 +54,7 @@ pub struct ExtensionsScreen {
     list: FocusHandle,
     opened: Option<Opened>,
     add: Entity<Add>,
+    ready: Entity<Ready>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -70,7 +74,8 @@ impl ExtensionsScreen {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("proxies.search", cx)));
         let close = Self::closer(cx);
-        let add = cx.new(|cx| Add::new(close, window, cx));
+        let add = cx.new(|cx| Add::new(Rc::clone(&close), window, cx));
+        let ready = cx.new(|cx| Ready::new(close, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| {
                 this.uses = uses(cx);
@@ -115,6 +120,7 @@ impl ExtensionsScreen {
             list: cx.focus_handle().tab_stop(true),
             opened: None,
             add,
+            ready,
             _subscriptions: subscriptions,
         };
         screen.choose_rows(cx);
@@ -155,6 +161,28 @@ impl ExtensionsScreen {
         self.opened = Some(Opened::Add);
         self.add.update(cx, |add, cx| add.focus(window, cx));
         cx.notify();
+    }
+
+    pub fn show_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened = Some(Opened::Ready);
+        self.ready
+            .update(cx, |ready, cx| ready.show(None, window, cx));
+        cx.notify();
+    }
+
+    /// Ready extensions in all states, or one of them, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_ready(
+        &mut self,
+        entry: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_ready(window, cx);
+        self.ready.update(cx, |ready, cx| {
+            ready.pretend(cx);
+            ready.show(entry.map(str::to_owned), window, cx);
+        });
     }
 
     /// Adds the extensions in these files and folders.
@@ -220,7 +248,12 @@ impl ExtensionsScreen {
         cx.notify();
     }
 
-    /// How many extensions there are, and the button for a new one.
+    #[cfg(all(test, feature = "test-support"))]
+    pub fn ready(&self) -> &Entity<Ready> {
+        &self.ready
+    }
+
+    /// How many extensions there are, and the buttons for a new one.
     fn head(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.entity();
         let count = self.store.read(cx).cards().len();
@@ -229,7 +262,19 @@ impl ExtensionsScreen {
         let add = Action::new("add-extension", add, ActionLook::Main, move |window, cx| {
             this.update(cx, |this, cx| this.show_add(window, cx));
         });
-        page_head(Section::Extensions, about, cx).child(add.icon(Icon::Plus))
+        // The page is about extensions already, and a small window has no room for more words.
+        let (this, title) = (cx.entity(), i18n::text("extensions.ready.short", cx));
+        let ready = Action::new(
+            "ready-open",
+            title,
+            ActionLook::Raised,
+            move |window, cx| {
+                this.update(cx, |this, cx| this.show_ready(window, cx));
+            },
+        );
+        page_head(Section::Extensions, about, cx)
+            .child(ready.icon(Icon::Grid))
+            .child(add.icon(Icon::Plus))
     }
 
     fn finder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -317,6 +362,7 @@ impl ExtensionsScreen {
                 )
                 .into_any_element();
         }
+        let ready = this.clone();
         EmptyState::new(
             i18n::text("empty.extensions", cx),
             i18n::text("empty.extensions_hint", cx),
@@ -326,6 +372,13 @@ impl ExtensionsScreen {
             i18n::text("extensions.add", cx),
             move |window, cx| {
                 this.update(cx, |this, cx| this.show_add(window, cx));
+            },
+        )
+        .or(
+            Icon::Grid,
+            i18n::text("extensions.ready.title", cx),
+            move |window, cx| {
+                ready.update(cx, |this, cx| this.show_ready(window, cx));
             },
         )
         .into_any_element()
@@ -426,6 +479,11 @@ impl Render for ExtensionsScreen {
                         name,
                         self.add.clone().into_any_element(),
                     )
+                }
+                Opened::Ready => {
+                    let name = i18n::text("extensions.ready.title", cx);
+                    let ready = self.ready.clone().into_any_element();
+                    return card("ready-card", name, ready, Self::closer(cx)).wide();
                 }
                 Opened::Sets(sets) => {
                     let name = i18n::text("extensions.sets.title", cx);

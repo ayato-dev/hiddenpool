@@ -20,9 +20,13 @@ use crate::{Icon, Picture, Portrait, TextRole, TextStyled as _, metrics, tokens}
 pub struct EmptyState {
     title: SharedString,
     hint: SharedString,
-    action: Option<(SharedString, Icon, Callback)>,
+    action: Option<Deed>,
+    other: Option<Deed>,
     is_busy: bool,
 }
+
+/// What can be done here.
+type Deed = (SharedString, Icon, Callback);
 
 const BEASTS: usize = 3;
 
@@ -32,11 +36,12 @@ impl EmptyState {
             title: title.into(),
             hint: hint.into(),
             action: None,
+            other: None,
             is_busy: false,
         }
     }
 
-    /// The one thing to do here.
+    /// The main thing to do here.
     #[must_use]
     pub fn action(
         mut self,
@@ -45,6 +50,18 @@ impl EmptyState {
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((label.into(), icon, Rc::new(run)));
+        self
+    }
+
+    /// Another way to begin, beside the main one.
+    #[must_use]
+    pub fn or(
+        mut self,
+        icon: Icon,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.other = Some((label.into(), icon, Rc::new(run)));
         self
     }
 
@@ -68,6 +85,11 @@ impl RenderOnce for EmptyState {
                 hover.track(div().id(id).flex_none().child(beast))
             })
             .collect();
+        let button = |id: &'static str, look, (label, icon, run): Deed| {
+            let press = move |window: &mut Window, cx: &mut App| run(window, cx);
+            Action::new(id, label, look, press).icon(icon)
+        };
+        let other = self.other;
         let content = div()
             .flex()
             .flex_col()
@@ -92,13 +114,15 @@ impl RenderOnce for EmptyState {
                         .child(self.hint),
                 )
             })
-            .children(self.action.map(|(label, icon, run)| {
-                let press = move |window: &mut Window, cx: &mut App| run(window, cx);
-                let action = Action::new("empty-action", label, ActionLook::Main, press);
+            .children(self.action.map(|main| {
+                let main = button("empty-action", ActionLook::Main, main);
+                let other = other.map(|other| button("empty-other", ActionLook::Quiet, other));
                 div()
                     .flex()
+                    .gap(metrics::GAP)
                     .mt(px(26.))
-                    .child(action.icon(icon).busy(self.is_busy))
+                    .children(other)
+                    .child(main.busy(self.is_busy))
             }));
         div()
             .flex()

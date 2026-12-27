@@ -75,6 +75,7 @@ icons! {
     Next = "chevron-right";
     Order = "arrow-down-up";
     Paste = "clipboard-paste";
+    Palette = "palette";
     Pencil = "pencil";
     Phone = "smartphone";
     Pin = "pin";
@@ -87,6 +88,7 @@ icons! {
     Rows = "rows-3";
     Save = "file-down";
     Search = "search";
+    Shield = "shield-ban";
     Site = "external-link";
     Sound = "volume-2";
     Spinner = "loader-circle";
@@ -98,6 +100,7 @@ icons! {
     Up = "chevron-up";
     Users = "users";
     Windows = "app-window";
+    Wrench = "wrench";
 }
 
 // Those of ours that the components of gpui-kit do not use themselves.
@@ -130,6 +133,7 @@ gpui_kit::assets::icon_assets!(
         Lock,
         LockOpen,
         Monitor,
+        Palette,
         Pencil,
         Pin,
         Puzzle,
@@ -137,6 +141,7 @@ gpui_kit::assets::icon_assets!(
         Rows3,
         Scale,
         ScrollText,
+        ShieldBan,
         SlidersHorizontal,
         Smartphone,
         SquareTerminal,
@@ -144,6 +149,7 @@ gpui_kit::assets::icon_assets!(
         Trash,
         Users,
         Volume2,
+        Wrench,
         X,
     ]
 );

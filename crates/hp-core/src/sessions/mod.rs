@@ -902,13 +902,12 @@ impl SessionsService {
     }
 
     fn remember(&self) {
-        let entries = self.entries();
-        let records = entries.values().filter_map(|entry| entry.record.clone());
-        let records = records.collect();
-        self.inner
-            .parts
-            .state
-            .change(|state| state.sessions = records);
+        // Read in the turn of the file, or an older list could come last.
+        self.inner.parts.state.change(|state| {
+            let entries = self.entries();
+            let records = entries.values().filter_map(|entry| entry.record.clone());
+            state.sessions = records.collect();
+        });
     }
 
     fn tell(&self) {

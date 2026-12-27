@@ -74,7 +74,14 @@ impl RoutesService {
         })
     }
 
-    pub async fn create(&self, request: RouteCreate) -> Result<RouteCard, CoreError> {
+    pub async fn create(
+        &self,
+        request: RouteCreate,
+        caller: &Caller,
+    ) -> Result<RouteCard, CoreError> {
+        if let (Caller::Mcp { .. }, Way::Chain { hops }) = (caller, &request.way) {
+            self.have_no_passwords(hops.iter().skip(1)).await?;
+        }
         let key = self.key(!request.password.is_empty()).await?;
         let route = NewRoute {
             name: request.name,
@@ -109,15 +116,23 @@ impl RoutesService {
             });
         }
         let keeps = password.is_none() && before.password == PasswordState::Set;
-        if keeps
-            && matches!(caller, Caller::Mcp { .. })
-            && way
-                .as_ref()
-                .is_some_and(|way| is_elsewhere(way, &before.way))
-        {
-            // Whoever does not know the password would only learn it there.
-            let missing = WayProblem::from(ProxyProblem::PasswordMissing);
-            return Err(StoreError::from(missing).into());
+        if let (Caller::Mcp { .. }, Some(way)) = (caller, &way) {
+            if is_elsewhere(way, &before.way) {
+                if keeps {
+                    // Whoever does not know the password would only learn it there.
+                    let missing = WayProblem::from(ProxyProblem::PasswordMissing);
+                    return Err(StoreError::from(missing).into());
+                }
+                for chain in self.store.routes().chains_with(&[route_id]).await? {
+                    if let Way::Chain { hops } = &chain.way {
+                        let behind = hops.iter().skip_while(|hop| **hop != route_id).skip(1);
+                        self.have_no_passwords(behind).await?;
+                    }
+                }
+            }
+            if let Way::Chain { hops } = way {
+                self.have_no_passwords(hops.iter().skip(1)).await?;
+            }
         }
         let is_new = password.as_ref().is_some_and(|new| !new.is_empty());
         let key = self.key(keeps || is_new).await?;
@@ -127,6 +142,20 @@ impl RoutesService {
             password,
         };
         Ok(self.store.routes().update(route_id, edit, key).await?)
+    }
+
+    /// An agent never sees a password, but could read it in a proxy of its own that stands
+    /// before the one the password is for. `behind`: the proxies of a chain it would be so with.
+    async fn have_no_passwords(
+        &self,
+        behind: impl Iterator<Item = &RouteId>,
+    ) -> Result<(), CoreError> {
+        for hop in behind {
+            if self.store.routes().get(*hop).await?.password != PasswordState::None {
+                return Err(CoreError::PasswordBehind);
+            }
+        }
+        Ok(())
     }
 
     pub async fn delete(&self, request: RouteDelete) -> Result<usize, CoreError> {

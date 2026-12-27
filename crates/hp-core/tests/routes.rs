@@ -339,6 +339,65 @@ async fn an_agent_moves_a_proxy_only_with_its_password() {
     assert_eq!(link, wanted);
 }
 
+/// In a chain the first proxy hears the password of the second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_puts_no_password_behind_another_proxy() {
+    let core = test_core().await;
+    let proxy = |host: &str, password: &str| {
+        json!({ "kind": "proxy", "protocol": "socks5", "host": host, "port": 1080,
+            "login": "alice", "password": password })
+    };
+    let mut ids = Vec::new();
+    for params in [
+        proxy("open.example.com", ""),
+        proxy("kept.example.com", "s3cret"),
+        proxy("last.example.com", ""),
+    ] {
+        let created = ask(&core, "route_create", params).await;
+        ids.push(created.unwrap()["id"].take());
+    }
+    let [open, kept, last] = &ids[..] else {
+        panic!("{ids:?}");
+    };
+    let as_agent = async |command: &str, params: Value| {
+        let caller = Caller::Mcp {
+            agent_id: AgentId::new(),
+            name: "Agent".to_owned(),
+        };
+        let envelope = Envelope {
+            confirmed: true,
+            ..env_for(caller, command, params)
+        };
+        match core.dispatch(envelope).await {
+            Ok(Reply::Done(card)) => Ok(card),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error.message.args["detail"].clone()),
+        }
+    };
+    let chain = |hops: &[&Value]| json!({ "kind": "chain", "name": "Pair", "hops": hops });
+    let refused = as_agent("route_create", chain(&[open, kept])).await;
+    assert!(refused.unwrap_err().contains("only the person"));
+    // The password goes to its own proxy before anything else hears it.
+    let pair = as_agent("route_create", chain(&[kept, last])).await;
+    let pair = pair.unwrap()["id"].take();
+    let change = |id: &Value, way: Value| json!({ "route_id": id, "way": way });
+    let turned = change(&pair, json!({ "kind": "chain", "hops": [last, kept] }));
+    let refused = as_agent("route_update", turned.clone()).await;
+    assert!(refused.unwrap_err().contains("only the person"));
+
+    // The person may, and then the first proxy stays where it is.
+    ask(&core, "route_update", turned).await.unwrap();
+    let way = |host: &str| {
+        json!({ "kind": "proxy", "protocol": "socks5", "host": host, "port": 1080,
+            "login": "alice" })
+    };
+    let refused = as_agent("route_update", change(last, way("own.example.com"))).await;
+    assert!(refused.unwrap_err().contains("only the person"));
+    as_agent("route_update", change(open, way("own.example.com")))
+        .await
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn proxies_are_given_out_in_turn_and_taken_back() {
     let core = test_core().await;

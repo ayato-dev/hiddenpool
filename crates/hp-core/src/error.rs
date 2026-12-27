@@ -64,6 +64,12 @@ pub enum CoreError {
     AtWork,
     #[error("profiles are pinned to this version of the browser")]
     EnginePinned,
+    /// In a chain every proxy hears what goes to those behind it.
+    #[error(
+        "the saved password of a proxy would go through another proxy: only the person can set \
+         that up, in the window of HiddenPool"
+    )]
+    PasswordBehind,
     /// A value of a request is outside its limits; `reason` is for the caller's own words.
     #[error("{field}: {reason}")]
     Invalid {
@@ -80,6 +86,7 @@ impl HasErrorCode for CoreError {
             Self::Pages(e) => e.code(),
             Self::Query(_)
             | Self::Invalid { .. }
+            | Self::PasswordBehind
             | Self::Subscription(_)
             | Self::Extension(_)
             | Self::Fingerprint(_)

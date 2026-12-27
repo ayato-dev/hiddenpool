@@ -662,17 +662,59 @@ async fn a_program_that_ends_opens_nothing_more() {
             matches!(state, Some(SessionState::Closing { .. }))
         })
         .await;
-        ask(
-            &core,
-            "profile_launch",
-            json!({ "profile_ids": [other.id] }),
-        )
-        .await
+        let launch = json!({ "profile_ids": [other.id] });
+        let cookies = json!({ "profile_id": other.id });
+        [
+            ask(&core, "profile_launch", launch).await,
+            ask(&core, "cookie_list", cookies).await,
+        ]
     };
     let (quits, opens) = tokio::join!(quits, opens);
     quits.unwrap();
-    assert_eq!(opens.unwrap_err().code, ErrorCode::Busy);
+    for opens in opens {
+        assert_eq!(opens.unwrap_err().code, ErrorCode::Busy);
+    }
     assert!(!data(&core, &other).join("args.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_leaves_its_browsers_opens_no_more_of_them() {
+    let core = core_with_browser().await;
+    let keep = json!({ "file": { "app": { "keep_browsers_on_exit": true } } });
+    ask(&core, "settings_general_set", keep).await.unwrap();
+    let new = json!({ "name": "Slow", "count": 6, "engine": "aliasmode" });
+    let cards = create(&core, new).await;
+    let ids: Vec<_> = cards.iter().map(|card| card.id).collect();
+    let launch = json!({ "profile_ids": ids, "allow_direct": true });
+    ask(&core, "profile_launch", launch).await.unwrap();
+    let begun = || {
+        let begun = cards.iter();
+        let begun = begun.filter(|card| data(&core, card).join("args.txt").exists());
+        begun.count()
+    };
+    while begun() < 4 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    ask(&core, "app_quit", json!({})).await.unwrap();
+    for card in &cards {
+        // Those that have begun have their windows after a while.
+        until(&core, card, |state| {
+            state.is_none_or(|state| runs(Some(state)))
+        })
+        .await;
+    }
+    assert_eq!(begun(), 4);
+    let left = std::fs::read(core.dir.path().join("run/state.json")).unwrap();
+    let left: Value = serde_json::from_slice(&left).unwrap();
+    let left = left["sessions"].as_array().unwrap();
+    assert_eq!(left.len(), 4);
+    for browser in left {
+        let pid = browser["process"]["pid"].as_u64().unwrap();
+        Process::open(pid.try_into().unwrap())
+            .unwrap()
+            .terminate()
+            .unwrap();
+    }
 }
 
 /// Whether the made-up browser that worked in this folder has ended.

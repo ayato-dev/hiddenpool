@@ -140,8 +140,10 @@ impl SessionsService {
         let browser = browser.unseen(parts.are_unseen);
         entrance.hold(browser.identity());
         // After a crash the next start must not take its data away from it, even if there is no
-        // window yet.
-        if let Some(entry) = self.entries().get_mut(&id) {
+        // window yet. One with a channel does not outlive the crash.
+        if channel.is_none()
+            && let Some(entry) = self.entries().get_mut(&id)
+        {
             entry.record = Some(SessionRecord {
                 profile_id: id,
                 process: browser.identity().clone(),

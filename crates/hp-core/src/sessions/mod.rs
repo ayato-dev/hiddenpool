@@ -108,6 +108,8 @@ struct Wishes {
 struct Entry {
     state: SessionState,
     wishes: Wishes,
+    /// What the next start finds the browser by. `None`: there is none yet, or it ends together
+    /// with this program.
     record: Option<SessionRecord>,
     network: Option<Watch>,
     /// For agents, when it was opened for them.
@@ -225,10 +227,7 @@ impl SessionsService {
         } = request;
         // Held first: what is true of the cards now has to be true when their browsers start.
         let mut held = self.hold(&ids, &SessionState::Queued);
-        // Looked at only now: whatever was held before the program began to end is waited for.
-        if self.inner.is_ending.load(Ordering::Relaxed) {
-            return Err(CoreError::AtWork);
-        }
+        self.make_sure_to_go_on()?;
         for id in &ids {
             self.usable(*id).await?;
         }
@@ -261,6 +260,15 @@ impl SessionsService {
         let mut sessions = self.list();
         sessions.retain(|session| ids.contains(&session.profile_id));
         Ok(sessions)
+    }
+
+    /// Refuses when the program ends. Call when the profiles are held: whatever was held before
+    /// that is waited for.
+    fn make_sure_to_go_on(&self) -> Result<(), CoreError> {
+        if self.inner.is_ending.load(Ordering::Relaxed) {
+            return Err(CoreError::AtWork);
+        }
+        Ok(())
     }
 
     /// The card of a profile, unless it is in the bin or locked.
@@ -442,18 +450,9 @@ impl SessionsService {
         let are_kept = settings.file.app.keep_browsers_on_exit;
         let with_password = self.with_password().await;
         let mut ids = with_password.clone();
-        // These end with their channel, and an archive or a file with the program that writes it.
-        let is_ours = |entry: &Entry| {
-            entry.pages.is_some()
-                || entry.dresser.is_some()
-                || entry.wishes.purpose == Purpose::Cookies
-                || matches!(
-                    entry.state,
-                    SessionState::Moving { .. } | SessionState::Sealing { .. }
-                )
-        };
         for (id, entry) in &*self.entries() {
-            if !are_kept || is_ours(entry) {
+            // A start, cookies on their way and an archive are work of this program.
+            if !are_kept || entry.record.is_none() {
                 ids.push(*id);
             }
         }

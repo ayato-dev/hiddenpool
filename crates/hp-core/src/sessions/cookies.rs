@@ -161,6 +161,7 @@ impl SessionsService {
         }
         // Held first: what is true of the card now has to be true when the browser starts.
         let held = self.hold_all(&[id], &SessionState::Starting)?;
+        self.make_sure_to_go_on()?;
         let card = self.usable(id).await?;
         if card.kind == ProfileKind::Disposable {
             return Err(invalid("cookies_disposable"));
@@ -189,9 +190,6 @@ impl SessionsService {
             purpose: Purpose::Cookies,
             ..Wishes::default()
         };
-        if let Some(entry) = self.entries().get_mut(&id) {
-            entry.wishes = wishes.clone();
-        }
         self.tell();
         let (told, hears) = oneshot::channel();
         self.see_to_the_end(id, move |this| async move {

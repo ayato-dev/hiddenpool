@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hp_crypto::envelope::{DataKey, Envelope, KeyId};
 use hp_crypto::password::Effort;
 use hp_crypto::{CryptoError, Key};
-use hp_domain::profile::EngineId;
+use hp_domain::profile::{ProfileCard, ProfileKind};
 use hp_domain::session::{LaunchProblem, SealProblem};
 use hp_domain::{Clock, ProfileId};
 use hp_store::{SealRow, Store, StoreError, Unlocked, Vault, Written};
@@ -274,6 +274,7 @@ impl SealService {
         if row.is_open && is_there {
             return Ok(());
         }
+        let is_disposable = self.is_disposable(id).await?;
         let _slot = self.inner.slots.acquire().await;
         // Without the key of the secrets the profile opens all the same. Only a crash is worse
         // then: somebody has to give the password before it is sealed again.
@@ -287,7 +288,11 @@ impl SealService {
         locked(&self.inner.fresh).insert(id);
         let opened = blocking(move || {
             let _turn = turn;
-            let generation = files::to_open(&folders, id, row.generation, unlocked.key.id)?;
+            let generation = if is_disposable {
+                0
+            } else {
+                files::to_open(&folders, id, row.generation, unlocked.key.id)?
+            };
             let mut hears = |done, whole| hears(done, whole);
             files::unpack(
                 &folders,
@@ -341,20 +346,30 @@ impl SealService {
             let folders = self.inner.folders.clone();
             blocking(move || files::drop_open(&folders, id)).await?;
             self.stays_sealed(id).await;
+            return Ok(true);
+        }
+        let unlocked = seals.key(id).ok_or(SealProblem::Locked)?;
+        let _slot = self.inner.slots.acquire().await;
+        let written = if self.is_disposable(id).await? {
+            // It leaves nothing behind.
+            Written::default()
         } else {
-            let _slot = self.inner.slots.acquire().await;
-            let unlocked = seals.key(id).ok_or(SealProblem::Locked)?;
             let next = files::next(&self.inner.folders, id, row.generation);
             let written = self.pack(id, next, row.envelope, Arc::clone(&unlocked), hears);
-            let written = written.await?;
-            let sealed = seals.sealed(id, written).await;
-            sealed.map_err(|error| of_store(id, &error))?;
-            let mut kept = vec![written.generation];
-            if locked(&self.inner.survivors).remove(&id) {
-                kept.extend(files::own(&self.inner.folders, id, unlocked.key.id));
+            written.await?
+        };
+        let sealed = seals.sealed(id, written).await;
+        sealed.map_err(|error| of_store(id, &error))?;
+        let is_survivor = locked(&self.inner.survivors).remove(&id);
+        let kept = match written.generation {
+            0 => Vec::new(),
+            new if is_survivor => {
+                let own = files::own(&self.inner.folders, id, unlocked.key.id);
+                [vec![new], own].concat()
             }
-            self.clear_up(id, kept).await?;
-        }
+            new => vec![new],
+        };
+        self.clear_up(id, kept).await?;
         Ok(true)
     }
 
@@ -368,7 +383,7 @@ impl SealService {
     ) -> Result<Written, SealProblem> {
         let settings = self.inner.store.seals().settings(id).await;
         let settings = settings.map_err(|error| of_store(id, &error))?;
-        let engine = self.engine(id).await?;
+        let engine = self.card(id).await?.engine;
         // Counting the files takes a moment of its own.
         hears(0, 0);
         let (folders, now) = (self.inner.folders.clone(), self.inner.clock.now_ms());
@@ -386,10 +401,13 @@ impl SealService {
         .await
     }
 
-    async fn engine(&self, id: ProfileId) -> Result<EngineId, SealProblem> {
+    async fn is_disposable(&self, id: ProfileId) -> Result<bool, SealProblem> {
+        Ok(self.card(id).await?.kind == ProfileKind::Disposable)
+    }
+
+    async fn card(&self, id: ProfileId) -> Result<ProfileCard, SealProblem> {
         let card = self.inner.store.profiles().get(id).await;
-        let card = card.map_err(|error| of_store(id, &error))?;
-        Ok(card.engine)
+        card.map_err(|error| of_store(id, &error))
     }
 
     /// Everything is in the archives with these numbers: the open data and other archives may go.

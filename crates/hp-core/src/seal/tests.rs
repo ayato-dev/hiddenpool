@@ -3,7 +3,8 @@
 
 use hp_domain::SystemClock;
 use hp_domain::backup::CopyKind;
-use hp_domain::identity::{Computer, DeviceKind, IdentitySeed, Os, OsFamily};
+use hp_domain::identity::{Computer, DeviceKind, Identity, IdentitySeed, Os, OsFamily};
+use hp_domain::profile::EngineId;
 use hp_platform::test_support::MemoryKeychain;
 use serde_json::json;
 use tempfile::TempDir;
@@ -64,8 +65,7 @@ async fn unlock(seals: &SealService, id: ProfileId) {
     assert_eq!(seals.unlock(&[id], password).await.unwrap(), [id]);
 }
 
-/// A new profile with something to protect.
-async fn profile(seals: &SealService) -> ProfileId {
+fn identity() -> Identity {
     let engine = EngineId::ALIASMODE;
     let computer = Computer {
         os: Os {
@@ -80,11 +80,15 @@ async fn profile(seals: &SealService) -> ProfileId {
         time_zone: None,
     };
     let seed = IdentitySeed::random();
-    let identity = hp_fingerprint::generate(&engine, DeviceKind::This, &computer, seed, 0);
-    let new = json!({ "name": "Shop", "count": 1, "engine": engine });
+    hp_fingerprint::generate(&engine, DeviceKind::This, &computer, seed, 0)
+}
+
+/// A new profile with something to protect.
+async fn profile(seals: &SealService) -> ProfileId {
+    let new = json!({ "name": "Shop", "count": 1, "engine": EngineId::ALIASMODE });
     let new = serde_json::from_value(new).unwrap();
     let rows = seals.inner.store.profiles();
-    let made = rows.create(new, "159.0".to_owned(), vec![identity]).await;
+    let made = rows.create(new, "159.0".to_owned(), vec![identity()]).await;
     let id = made.unwrap()[0].id;
     let folder = seals.inner.folders.path(id);
     std::fs::create_dir_all(&folder).unwrap();
@@ -277,4 +281,24 @@ async fn a_new_password_does_not_cost_an_archive_nobody_knows_of() {
     let left: Vec<_> = left.map(|file| std::fs::read(file.path())).collect();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].as_ref().unwrap(), b"older data");
+}
+
+#[tokio::test]
+async fn a_disposable_profile_with_a_password_leaves_nothing_behind() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let rows = seals.inner.store.profiles();
+    let dispose = |card: &mut ProfileCard| card.kind = ProfileKind::Disposable;
+    let copy = rows.duplicate(id, identity(), dispose).await.unwrap().id;
+    let folder = seals.inner.folders.path(copy);
+    for _ in 0..2 {
+        seals.open(copy, nobody()).await.unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        seals.touched(copy);
+        std::fs::write(folder.join("cookies"), "cookies").unwrap();
+        assert!(seals.close(copy, nobody()).await.unwrap());
+        assert!(!folder.exists() && archives(&seals, copy).is_empty());
+    }
 }

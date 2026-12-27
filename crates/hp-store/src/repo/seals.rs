@@ -486,8 +486,6 @@ impl SealsRepo {
     ) -> Result<(), StoreError> {
         self.store
             .write(move |conn| {
-                // A password that is there and cannot be read stays as it is.
-                find(conn, id)?;
                 if !profiles::exists(conn, "profile", id.to_string())? {
                     return Ok(());
                 }

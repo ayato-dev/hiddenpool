@@ -250,8 +250,12 @@ async fn a_copy_with_the_old_password_takes_the_new_one() {
         .back_up(desk.dir.path(), CopyKind::Daily)
         .await
         .unwrap();
+    // The archive with the old one was held by somebody and is still there.
+    let old = seals.inner.folders.archive(id, 1, files::WHOLE);
+    let of_then = std::fs::read(&old).unwrap();
     let lock = seals.prepare(Zeroizing::new(NEW.to_owned())).await.unwrap();
     seals.change(id, &lock, nobody()).await.unwrap();
+    std::fs::write(old, of_then).unwrap();
 
     let seals = go_back(&desk, seals).await;
     let password = |word: &str| Zeroizing::new(word.to_owned());

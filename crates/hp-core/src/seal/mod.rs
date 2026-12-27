@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use hp_crypto::envelope::{DataKey, Envelope, KeyId};
+use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::password::Effort;
 use hp_crypto::{CryptoError, Key};
 use hp_domain::profile::{ProfileCard, ProfileKind};
@@ -281,7 +281,7 @@ impl SealService {
         let turn = self.turn(id).await?;
         let Some(row) = self.row(id).await? else {
             // The start may have met something that held the archives.
-            let is_sealed = self.learn(id, None).await?;
+            let is_sealed = self.learn(id).await?;
             return if is_sealed {
                 Err(SealProblem::Locked)
             } else {
@@ -632,21 +632,17 @@ impl SealService {
     }
 
     async fn put_in_order(&self) -> Vec<ProfileId> {
-        let mut left_open = Vec::new();
-        let rows = match self.inner.store.seals().list().await {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::error!(%error, "what the last start has left stays as it is");
-                return left_open;
-            }
-        };
-        let keys = rows.iter().map(|row| (row.profile_id, row.envelope.key_id));
-        let keys: HashMap<ProfileId, KeyId> = keys.collect();
         for id in self.inner.folders.with_archives() {
-            if let Err(problem) = self.learn(id, keys.get(&id).copied()).await {
+            if let Err(problem) = self.learn(id).await {
                 tracing::error!(profile = %id, ?problem, "nobody knows whose the archives are");
             }
         }
+        let rows = self.inner.store.seals().list().await;
+        let rows = rows.unwrap_or_else(|error| {
+            tracing::error!(%error, "what the last start has left stays as it is");
+            Vec::new()
+        });
+        let mut left_open = Vec::new();
         for row in rows {
             let id = row.profile_id;
             match self.put_one_in_order(&row).await {
@@ -662,8 +658,9 @@ impl SealService {
     }
 
     /// A database that was a copy may be older than the archives of a profile, and then it has never
-    /// heard of their password. It learns of it from the newest one. `known`: the key it has.
-    async fn learn(&self, id: ProfileId, known: Option<KeyId>) -> Result<bool, SealProblem> {
+    /// heard of their password. It learns of it from the newest one.
+    async fn learn(&self, id: ProfileId) -> Result<bool, SealProblem> {
+        let known = self.row(id).await?.map(|row| row.envelope.key_id);
         let folders = self.inner.folders.clone();
         let unknown = blocking(move || files::unknown(&folders, id, known)).await?;
         let Some((header, archive_bytes)) = unknown else {

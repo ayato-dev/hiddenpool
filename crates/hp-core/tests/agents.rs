@@ -291,6 +291,39 @@ async fn the_browser_of_the_person_is_closed_only_with_their_word() {
     assert_eq!(sessions[0]["state"], "running");
 }
 
+/// The question shows neither of the passwords, but a yes to one is no yes to the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_with_another_password_is_another_question() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let one = json!({ "kind": "proxy", "protocol": "socks5", "host": "a.example", "port": 1080,
+        "login": "ada", "password": "one" });
+    let mut two = one.clone();
+    two["password"] = json!("two");
+    // The first one again, with its parameters in another order.
+    let mut again = json!({ "password": "one", "login": "ada" });
+    for (name, value) in one.as_object().unwrap() {
+        again[name] = value.clone();
+    }
+    let calls = futures::future::join_all(
+        [one, two, again].map(|params| claude.call("route_create", params)),
+    );
+    let refuses = async {
+        let asks = |list: &Value| list["asks"].as_array().unwrap().len() > 1;
+        until(&core, "agent_list", json!({}), asks).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let asks = ask(&core, "agent_list", json!({})).await["asks"].take();
+        for asked in asks.as_array().unwrap() {
+            assert_eq!(asked["params"]["password"], "…");
+            answers(&core, false, "no").await;
+        }
+        asks.as_array().unwrap().len()
+    };
+    let (told, asked) = tokio::join!(calls, refuses);
+    assert_eq!(asked, 2);
+    assert!(told.iter().all(|told| code(told) == "CONSENT_REFUSED"));
+}
+
 /// The site in the question is that of the tab the agent is about to touch.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_person_is_asked_about_the_tab_in_front() {

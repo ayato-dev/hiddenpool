@@ -31,7 +31,7 @@ use crate::app_env::AppEnv;
 use crate::bus::{Core, WeakCore};
 use crate::error::{CoreError, command_error};
 use crate::settings::SettingsService;
-use asks::{Asks, Told};
+use asks::{Asks, Mark, Told};
 
 const KEY_BYTES: usize = 32;
 const HINT: usize = 4;
@@ -363,8 +363,7 @@ impl AgentsService {
             until: now + lives,
             can_remember: !call.name.is_final(),
         };
-        let wish = format!("{} {}", ask.command, command.params());
-        let told = self.inner.asks.ask(ask, wish, &|| self.tell()).await;
+        let told = self.inner.asks.ask(ask, call.mark, &|| self.tell()).await;
         if told != Told::Yes {
             call.error = Some(ErrorCode::ConfirmationRequired);
         }
@@ -393,6 +392,8 @@ struct Call {
     profile_ids: Vec<ProfileId>,
     site: Option<String>,
     params: Value,
+    /// Of everything it has brought, with what is left out of `params`.
+    mark: Mark,
     consent: Option<Consent>,
     /// Until it is over: that it was broken off.
     error: Option<ErrorCode>,
@@ -513,10 +514,17 @@ impl Host for AgentsService {
         }
     }
 
-    async fn call(&self, guest: Guest, name: CommandName, params: Value) -> Result<Value, Refusal> {
+    async fn call(
+        &self,
+        guest: Guest,
+        name: CommandName,
+        mut params: Value,
+    ) -> Result<Value, Refusal> {
         let agent = self.inner.store.agents().with_key(guest.0).await;
         let agent = agent.map_err(|error| words::refusal(&command_error(&error)))?;
         let agent = agent.ok_or_else(|| refused(SHOWN_OUT))?;
+        // The same call may come again with its parameters in another order.
+        params.sort_all_objects();
         let mut call = Call {
             service: self.clone(),
             agent,
@@ -525,6 +533,7 @@ impl Host for AgentsService {
             profile_ids: Vec::new(),
             site: None,
             params: Value::Null,
+            mark: Sha256::digest(params.to_string()).into(),
             consent: None,
             error: Some(ErrorCode::Cancelled),
         };

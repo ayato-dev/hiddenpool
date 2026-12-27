@@ -136,10 +136,13 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
             row("agents.site", ask.site.clone().map(Into::into)),
         ];
         let rows = FormGroup::some(rows.into_iter().flatten());
+        let rights = words::new_rights(&ask, cx).into_iter().map(FormRow::said);
+        let rights = FormGroup::some(rights);
+        let rights = rights.map(|may| may.titled(i18n::text("extensions.may", cx)));
         // The text of a script is what the person says yes to.
         let params = match ask.params["script"].as_str() {
             Some(script) => script.to_owned(),
-            None => journal::readable(&ask.params.to_string()),
+            None => journal::readable(&ask.params.to_string(), |id| words::name_of(id, cx)),
         };
         let params = (!params.is_empty()).then(|| {
             card::note(params, cx)
@@ -170,6 +173,7 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
                         .child(words::wants(&ask, cx)),
                 )
                 .children(rows)
+                .children(rights)
                 .children(params)
                 .children(ask.can_remember.then(|| how_long(&ask, &remember, cx)))
                 .buttons(answers),

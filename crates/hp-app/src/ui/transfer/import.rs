@@ -58,6 +58,10 @@ struct Import {
     fields: Entity<PasswordFields>,
     state: State,
     chosen: HashSet<ProfileId>,
+    /// Some of the profiles in the file have no data with them.
+    lacks_data: bool,
+    /// Some of the chosen ones have a password of their own.
+    has_sealed: bool,
     proxies: Proxies,
     /// The person looks for one of their own.
     list: Option<ProxyList>,
@@ -129,6 +133,8 @@ impl Import {
             fields,
             state: State::Reading,
             chosen: HashSet::new(),
+            lacks_data: false,
+            has_sealed: false,
             proxies: Proxies::Nowhere,
             list: None,
             group: None,
@@ -180,7 +186,9 @@ impl Import {
                 if contents.parts.contains(&FilePart::Proxies) {
                     self.proxies = Proxies::File;
                 }
+                self.lacks_data = contents.profiles.iter().any(|profile| !profile.has_data);
                 self.state = State::Known(contents);
+                self.look_for_sealed();
             }
             // Only the password can be wrong once it has been given.
             Err(error) if !self.password.is_empty() => {
@@ -190,6 +198,17 @@ impl Import {
             Err(error) => self.state = State::Useless(window::explain(&error, cx)),
         }
         cx.notify();
+    }
+
+    /// After every change of the choice. There may be thousands: no frame looks through them all.
+    fn look_for_sealed(&mut self) {
+        if let State::Known(contents) = &self.state {
+            let mut profiles = contents.profiles.iter();
+            let is_sealed = |profile: &FileProfile| {
+                profile.engine.is_none() && self.chosen.contains(&profile.id)
+            };
+            self.has_sealed = profiles.any(is_sealed);
+        }
     }
 
     fn ask_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -277,6 +296,7 @@ impl Import {
                     } else {
                         this.chosen.remove(&id);
                     }
+                    this.look_for_sealed();
                     cx.notify();
                 });
             },
@@ -416,14 +436,10 @@ impl Import {
         }
         if !contents.parts.contains(&FilePart::BrowserData) {
             lines.push(i18n::text("transfer.import.no_data", cx));
-        } else if !self.without.contains(&FilePart::BrowserData)
-            && contents.profiles.iter().any(|profile| !profile.has_data)
-        {
+        } else if !self.without.contains(&FilePart::BrowserData) && self.lacks_data {
             lines.push(i18n::text("transfer.import.some_data", cx));
         }
-        let is_sealed =
-            |profile: &FileProfile| profile.engine.is_none() && self.chosen.contains(&profile.id);
-        if self.proxies != Proxies::File && contents.profiles.iter().any(is_sealed) {
+        if self.proxies != Proxies::File && self.has_sealed {
             lines.push(i18n::text("transfer.import.sealed_proxies", cx));
         }
         lines

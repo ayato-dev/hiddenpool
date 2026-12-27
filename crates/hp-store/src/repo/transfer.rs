@@ -455,8 +455,9 @@ fn settle(
             here.stages.insert(stage.id, id);
         }
     }
+    let mut names = routes::Names::here(conn)?;
     for route in &luggage.routes {
-        let id = routes::settle(conn, route, &here.routes, key, now)?;
+        let id = routes::settle(conn, route, &here.routes, &mut names, key, now)?;
         here.routes.insert(route.id, id);
     }
     for extension in new {

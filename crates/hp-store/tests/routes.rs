@@ -312,6 +312,12 @@ async fn a_chain_holds_its_proxies() {
         let refused = routes.add(vec![chain("Bad", &bad)], None, true).await;
         assert!(matches!(refused, Err(StoreError::BadChain)), "{refused:?}");
     }
+    let turned = RouteEdit {
+        way: Some(chain("Other", &[ids[1], ids[2]]).way),
+        ..RouteEdit::default()
+    };
+    let refused = routes.update(ids[0], turned, None).await;
+    assert!(matches!(refused, Err(StoreError::BadChain)), "{refused:?}");
     let refused = routes.delete(vec![ids[0]], None).await;
     assert!(matches!(
         refused,

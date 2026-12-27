@@ -14,8 +14,8 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 
 use hp_net::world::{
-    Kind, Outside, PUBLIC, SITE, Spy, Teller, ask, browse, hop, limits, named_hop, proxy, talk,
-    through,
+    Kind, NAME_SERVICES, Outside, PUBLIC, SITE, Spy, Teller, ask, browse, hop, limits, named_hop,
+    proxy, talk, through,
 };
 
 const SHORT: Duration = Duration::from_millis(300);
@@ -133,7 +133,10 @@ async fn what_is_still_being_opened_is_given_up_with_the_hold() {
                     let done = [5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
                     browser.write_all(&done).await.unwrap();
                     let _ = tokio::io::copy_bidirectional(&mut browser, &mut site).await;
-                } else {
+                } else if request[..length]
+                    .windows(SITE.len())
+                    .any(|part| part == SITE.as_bytes())
+                {
                     asks.send(true).unwrap();
                     let _ = browser.read(&mut request).await;
                     asks.send(false).unwrap();
@@ -211,6 +214,22 @@ async fn nothing_goes_out_before_the_way_has_shown_the_address_it_was_checked_wi
         entrance.open_again(Some(OURS.into()));
         opens(&entrance).await;
     }
+}
+
+/// They are asked about the names of pages. Whoever watches the way would come too late with them.
+#[tokio::test]
+async fn the_wire_does_not_wait_for_the_services_that_tell_names() {
+    let outside = Outside::with_a_site().await;
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    for service in NAME_SERVICES {
+        outside.names(service, silent.local_addr().unwrap());
+    }
+    let teller = Teller::at(&outside, "a.test", SERVER).await;
+    let socks = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, socks, "", "")]);
+    let _entrance = watched(route, "a.test", Some(SERVER));
+    let tied = timeout(Duration::from_secs(1), teller.is_held()).await;
+    assert!(tied.is_ok(), "it waits for them");
 }
 
 #[tokio::test]

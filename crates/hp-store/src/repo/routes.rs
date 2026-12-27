@@ -160,6 +160,12 @@ fn check_way(
     Ok(())
 }
 
+/// Only a proxy can be a part of a chain, and has to stay one.
+fn is_in_a_chain(conn: &Connection, id: RouteId) -> Result<bool, StoreError> {
+    let mut statement = conn.prepare_cached("SELECT 1 FROM route_hop WHERE hop_id = ?1")?;
+    Ok(statement.exists([id.to_string()])?)
+}
+
 /// Somebody who goes through a route.
 pub(super) enum User {
     Profile,
@@ -360,6 +366,9 @@ impl RoutesRepo {
                 // The keys of a VPN are no password for a proxy: a secret goes with the kind of
                 // way it was given for.
                 let is_same_kind = discriminant(&way) == discriminant(&before.way);
+                if !is_same_kind && is_in_a_chain(conn, id)? {
+                    return Err(StoreError::BadChain);
+                }
                 let new = match edit.password {
                     None if !is_same_kind => Some(Password::default()),
                     new => new,
@@ -620,10 +629,7 @@ pub(super) fn insert(
     exact: bool,
     now: i64,
 ) -> Result<Vec<RouteId>, StoreError> {
-    let mut names = Names {
-        taken: names(conn)?,
-        last: HashMap::new(),
-    };
+    let mut names = Names::here(conn)?;
     let mut added = Vec::new();
     for route in routes {
         let id = RouteId::new();
@@ -722,6 +728,7 @@ pub(super) fn settle(
     conn: &Connection,
     packed: &PackedRoute,
     here: &HashMap<RouteId, RouteId>,
+    names: &mut Names,
     key: Option<&VaultKey>,
     now: i64,
 ) -> Result<RouteId, StoreError> {
@@ -740,10 +747,9 @@ pub(super) fn settle(
     let password = packed.password.expose();
     let is_lost = packed.has_password && packed.password.is_empty();
     check_way(conn, packed.id, &way, (!is_lost).then_some(password))?;
-    let taken = names(conn)?;
     let row = NewRow {
         id: packed.id,
-        name: &packed.name.unless_taken(|key| taken.contains(key)),
+        name: &names.free(packed.name.clone()),
         way: &way,
         has_password: packed.has_password,
         mark: mark(&way, password, key).filter(|_| !is_lost),
@@ -859,20 +865,30 @@ fn forget_password(conn: &Connection, id: &str) -> Result<(), StoreError> {
 }
 
 /// Gives names to many routes at once: whole lists come without any, or with one for all.
-struct Names {
+pub(super) struct Names {
     taken: HashSet<String>,
     /// The last number a name was given.
     last: HashMap<String, usize>,
 }
 
 impl Names {
+    pub fn here(conn: &Connection) -> Result<Self, StoreError> {
+        let mut statement = conn.prepare_cached("SELECT name_key FROM route")?;
+        let taken = statement.query_map([], |row| row.get(0))?;
+        Ok(Self {
+            taken: taken.collect::<Result<_, _>>()?,
+            last: HashMap::new(),
+        })
+    }
+
     /// The name itself, or with a number after it when it is taken.
     fn free(&mut self, name: RouteName) -> RouteName {
         if self.taken.insert(name.key()) {
             return name;
         }
-        // Long names that differ only at the end lose it to the number, and share their numbers.
-        let last = self.last.entry(name.numbered(2).key()).or_insert(1);
+        // A long name loses its end to the number, so all that begin alike share their numbers.
+        let last = self.last.entry(name.numbered(usize::MAX).key());
+        let last = last.or_insert(1);
         loop {
             *last += 1;
             let numbered = name.numbered(*last);
@@ -881,12 +897,6 @@ impl Names {
             }
         }
     }
-}
-
-fn names(conn: &Connection) -> Result<HashSet<String>, StoreError> {
-    let mut statement = conn.prepare_cached("SELECT name_key FROM route")?;
-    let names = statement.query_map([], |row| row.get(0))?;
-    Ok(names.collect::<Result<_, _>>()?)
 }
 
 /// The address; a chain has to be named by the person.
@@ -924,12 +934,14 @@ mod tests {
         for _ in 0..50_000 {
             names.free(name("gate.example.com:7000"));
         }
-        // Different names, but not with a number after them.
-        for number in 0..20_000 {
-            let long = name(&format!("{}{}{}", "a".repeat(98), number % 2, number % 3));
+        // Different names, but not with a longer number after them.
+        for number in 0..24_000 {
+            let last = char::from_u32(0x4e00 + number / 12).unwrap();
+            let long = name(&format!("{}{last}{}", "a".repeat(97), number % 12));
+            names.free(long.clone());
             names.free(long);
         }
-        assert_eq!(names.taken.len(), 70_005);
+        assert_eq!(names.taken.len(), 98_005);
         assert!(since.elapsed().as_secs() < 10, "{:?}", since.elapsed());
     }
 }

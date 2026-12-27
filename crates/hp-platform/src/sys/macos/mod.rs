@@ -121,6 +121,19 @@ pub fn system_proxy() -> Result<Option<String>, PlatformError> {
 pub fn open_as_many_as_allowed() -> io::Result<()> {
     /// `OPEN_MAX`: more is refused, whatever the system names as the limit.
     const MOST: libc::rlim_t = 10_240;
+    let limit = open_files()?;
+    let allowed = limit.rlim_max.min(MOST);
+    if limit.rlim_cur >= allowed {
+        return Ok(());
+    }
+    limit_open_files(libc::rlimit {
+        rlim_cur: allowed,
+        ..limit
+    })
+}
+
+/// How many files may be open at once: now, and if somebody asks for it.
+fn open_files() -> io::Result<libc::rlimit> {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -129,11 +142,10 @@ pub fn open_as_many_as_allowed() -> io::Result<()> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    let allowed = limit.rlim_max.min(MOST);
-    if limit.rlim_cur >= allowed {
-        return Ok(());
-    }
-    limit.rlim_cur = allowed;
+    Ok(limit)
+}
+
+fn limit_open_files(limit: libc::rlimit) -> io::Result<()> {
     // SAFETY: the structure outlives the call; affects this process and its children.
     if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
         return Err(io::Error::last_os_error());
@@ -227,6 +239,12 @@ mod tests {
 
     #[test]
     fn many_files_can_be_open_at_once() {
+        // Whoever has started the tests may have been given more already.
+        let few = libc::rlimit {
+            rlim_cur: 256,
+            ..open_files().unwrap()
+        };
+        limit_open_files(few).unwrap();
         open_as_many_as_allowed().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let open = |number: u32| File::create(dir.path().join(number.to_string()));

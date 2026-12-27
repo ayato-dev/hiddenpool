@@ -19,7 +19,7 @@ use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::switch::Switch;
 use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, Tone, metrics};
+use hp_ui::{Icon, TextRole, Tone, metrics};
 use serde_json::json;
 
 use super::add::Add;
@@ -497,7 +497,7 @@ impl AgentsScreen {
             }
         };
         let count = told.len();
-        let width = widest(told, window);
+        let width = widest(TextRole::Body, told, window);
         uniform_list(
             "agents",
             count + usize::from(has_more),

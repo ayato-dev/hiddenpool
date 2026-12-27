@@ -208,9 +208,13 @@ impl ProxiesScreen {
         let cards = self.store.read(cx).cards().iter();
         let cards: Vec<&RouteCard> = cards.filter(|card| fits(card)).collect();
         self.rows = cards.iter().map(|card| card.id).collect();
+        let width = |told: fn(&RouteCard, &App) -> SharedString| {
+            let told = cards.iter().map(|card| told(card, cx));
+            widest(TextRole::Body, told, window)
+        };
         self.widths = Widths {
-            kind: widest(cards.iter().map(|card| words::kind(card, cx)), window),
-            used: widest(cards.iter().map(|card| words::used(card, cx)), window),
+            kind: width(words::kind),
+            used: width(words::used),
         };
         self.selection.keep_only(&self.rows);
         if let Some(awaited) = self.awaited

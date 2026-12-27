@@ -19,7 +19,7 @@ use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, LogoPicture, metrics};
+use hp_ui::{Icon, LogoPicture, TextRole, metrics};
 
 use super::add::{Add, Added};
 use super::choice::{self, Gift};
@@ -347,7 +347,7 @@ impl ExtensionsScreen {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let used = self.rows.iter().map(|id| self.used(*id, cx));
-        let used = room.then(|| widest(used, window));
+        let used = room.then(|| widest(TextRole::Body, used, window));
         uniform_list(
             "extensions",
             self.rows.len(),

@@ -225,12 +225,17 @@ impl Choices {
         self.wide = true;
         self
     }
+
+    /// As wide as the line it stands in, on the ground of that line.
+    pub(super) fn in_line(mut self) -> Self {
+        self.is_in_line = true;
+        self.wide()
+    }
 }
 
 impl Field for Choices {
-    fn placed(mut self, place: Place) -> AnyElement {
-        self.is_in_line = true;
-        let track = div().flex().flex_1().child(self.wide());
+    fn placed(self, place: Place) -> AnyElement {
+        let track = div().flex().flex_1().child(self.in_line());
         // As far from the end of the line as from its top.
         let track = track.mr(END_SPACE - metrics::FIELD_SPACE);
         Ground::new(place, track).into_any_element()

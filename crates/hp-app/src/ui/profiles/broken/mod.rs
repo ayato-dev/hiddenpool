@@ -8,7 +8,8 @@ mod news;
 mod stopped;
 mod window;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::{
@@ -23,10 +24,10 @@ use hp_ui::components::window_bar;
 use super::entries;
 use crate::ui::Ui;
 use crate::ui::sounds::{self, Sound};
-use changed::Changed;
-use news::Heard;
+use changed::{Changed, Wish};
+use news::{Heard, Told};
 use stopped::{CutId, Stopped};
-use window::Topic;
+use window::{Topic, Work};
 
 pub use changed::{restart_alert, restart_line, setting};
 pub use stopped::line;
@@ -56,6 +57,21 @@ struct Shown {
 
 impl Global for Alarm {}
 
+/// What the person has heard once they have answered, and will hear again if nothing comes of it.
+enum Said {
+    Cuts(Vec<CutId>),
+    Addresses(Vec<Told>),
+}
+
+/// An answer as the topic of the window takes it.
+struct Taken {
+    /// Whom it is for: each proxy with those of its profiles.
+    by_way: Vec<(RouteId, Vec<ProfileId>)>,
+    /// What is to be saved first.
+    wishes: Vec<Wish>,
+    said: Said,
+}
+
 /// Watches the profiles from the start of the program to its end.
 pub fn init(cx: &mut App) {
     cx.set_global(Alarm::default());
@@ -75,15 +91,18 @@ pub fn init(cx: &mut App) {
 /// A profile that closes only to open again is still the one the person has answered for.
 fn forget_closed(cx: &mut App) {
     let lists = entries::lists(cx);
-    let sessions = lists.sessions.iter();
-    let open = sessions.filter(|(_, state)| SessionState::is_active(state));
-    let open: HashMap<_, _> = open.map(|(id, _)| (*id, lists.way_of(*id))).collect();
+    let sessions = Arc::clone(&lists.sessions);
+    let is_open = |id: &ProfileId| sessions.get(id).is_some_and(SessionState::is_active);
+    let runs = |id| matches!(sessions.get(&id), Some(SessionState::Running { .. }));
+    let used = sessions.keys().filter(|id| is_open(id));
+    let used: HashSet<RouteId> = used.filter_map(|id| lists.way_of(*id)).collect();
     let alarm = cx.global_mut::<Alarm>();
-    alarm.put_off.retain(|(id, _)| open.contains_key(id));
-    alarm.quiet.retain(|id| open.contains_key(id));
-    alarm.ignored.retain(|id| open.contains_key(id));
-    let is_used = |route_id| open.values().any(|way| *way == Some(route_id));
-    alarm.heard.forget(|id| open.contains_key(&id), is_used);
+    alarm.put_off.retain(|(id, _)| is_open(id));
+    alarm.quiet.retain(is_open);
+    alarm.ignored.retain(is_open);
+    alarm
+        .heard
+        .forget(runs, |route_id| used.contains(&route_id));
 }
 
 /// Something has changed: the open window follows it, or the next one comes.
@@ -117,7 +136,13 @@ fn due(cx: &mut App) -> Option<Vec<RouteId>> {
     if alarm.next.as_ref().map(|(at, _)| *at) != comes_at {
         let waits = comes_at.map(|comes_at| {
             let task = cx.spawn(async move |cx| {
-                cx.background_executor().timer(comes_at - now).await;
+                let executor = cx.background_executor().clone();
+                // The timers of Windows may wake a moment too early, and nobody else would look.
+                while let Some(rest) = comes_at.checked_duration_since(executor.now())
+                    && !rest.is_zero()
+                {
+                    executor.timer(rest).await;
+                }
                 cx.update(look);
             });
             (comes_at, task)
@@ -157,6 +182,7 @@ fn open_about(topic: Topic, cx: &mut App) {
 
 fn open(broken: Entity<Broken>, cx: &mut App) {
     cx.global_mut::<Alarm>().is_opening = true;
+    broken.update(cx, |broken, _| broken.appear());
     let headless = Ui::global(cx).headless;
     let bounds = Bounds::centered(None, size(px(window::SIZE.0), px(window::SIZE.1)), cx);
     let options = WindowOptions {
@@ -209,16 +235,32 @@ fn dismiss(broken: &Entity<Broken>, cx: &mut App) {
     }
 }
 
-/// Nothing has come of the answer, and the window says why. The person may have left it.
-fn come_to_nothing(broken: Entity<Broken>, error: &CommandError, cx: &mut App) {
-    let problem = crate::ui::window::explain(error, cx);
-    broken.update(cx, |broken, cx| broken.fail(problem.clone(), cx));
-    let alarm = cx.global::<Alarm>();
-    let is_there = |shown: &Shown| shown.broken == broken;
-    if alarm.shown.as_ref().is_some_and(is_there) {
+/// Nothing has come of the answer, and the window says why. The person may have left it, and it may
+/// be about something else by now.
+fn come_to_nothing(
+    broken: &Entity<Broken>,
+    work: &Work,
+    said: &Said,
+    error: &CommandError,
+    cx: &mut App,
+) {
+    let alarm = cx.global_mut::<Alarm>();
+    match said {
+        Said::Cuts(cuts) => alarm.put_off.retain(|cut| !cuts.contains(cut)),
+        Said::Addresses(told) => alarm.heard.take_back(told),
+    }
+    let is_there = |shown: &Shown| shown.broken == *broken;
+    let is_there = alarm.shown.as_ref().is_some_and(is_there);
+    let may_come = alarm.shown.is_none() && !alarm.is_opening;
+    let problem = window::refusal(work.answer, error, cx);
+    let failed = broken.update(cx, |broken, cx| broken.fail(work, problem.clone(), cx));
+    if is_there {
         look(cx);
-    } else if alarm.shown.is_none() && !alarm.is_opening {
-        open(broken, cx);
+    }
+    if failed && (is_there || may_come) && broken.read(cx).asks_again(cx) {
+        if may_come {
+            open(broken.clone(), cx);
+        }
     } else {
         crate::ui::window::tell_error(&problem, cx);
     }

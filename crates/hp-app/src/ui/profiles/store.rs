@@ -560,12 +560,37 @@ impl ProfilesStore {
         cx.notify();
     }
 
+    /// Names that no line has room for, for pictures.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_long_names(&mut self) {
+        let mut profiles = self.lists.profiles.to_vec();
+        for card in &mut profiles {
+            let name = format!("{} wholesale account No 2", card.name);
+            if let Ok(name) = hp_domain::profile::ProfileName::new(&name) {
+                card.name = name;
+            }
+        }
+        self.lists.profiles = Arc::new(profiles.into());
+    }
+
     /// The proxy of some open profiles has broken off, and another profile goes on without its
     /// own, for pictures and tests. Tells which proxy it is.
     #[cfg(feature = "test-support")]
     pub fn pretend_broken(&mut self, cx: &mut Context<Self>) -> Option<RouteId> {
-        use hp_domain::route::NetProblem;
-        use hp_domain::session::CutReason;
+        let why = hp_domain::session::CutReason::Proxy {
+            hop: 0,
+            problem: hp_domain::route::NetProblem::ServerSilent,
+        };
+        self.pretend_cut(why, cx)
+    }
+
+    /// The same for another reason.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_cut(
+        &mut self,
+        why: hp_domain::session::CutReason,
+        cx: &mut Context<Self>,
+    ) -> Option<RouteId> {
         let mut cards: Vec<&ProfileCard> = self.lists.profiles.iter().collect();
         cards.sort_by_key(|card| (!card.pinned, card.name.to_string()));
         cards.retain(|card| card.route_id != RouteId::DIRECT);
@@ -575,10 +600,7 @@ impl ProfilesStore {
         let cut = Cut {
             since: 0,
             route_id,
-            why: CutReason::Proxy {
-                hop: 0,
-                problem: NetProblem::ServerSilent,
-            },
+            why,
         };
         let running = |id: &ProfileId| (*id, SessionState::Running { since: 0 });
         self.lists.sessions = Arc::new(ids.iter().map(running).collect());

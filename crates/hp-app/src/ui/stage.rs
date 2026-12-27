@@ -815,12 +815,14 @@ pub struct Small {
     pub name: &'static str,
     tells: Tells,
     moment: Moment,
+    is_ticked: bool,
+    has_long_names: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Tells {
-    /// Of a proxy that has broken off.
-    Stopped,
+    /// Of a proxy that has broken off, or has gone to another country.
+    Stopped { has_moved: bool },
     /// Of proxies with other addresses, and of profiles whose browsers still fit them or not.
     Changed {
         proxies: usize,
@@ -830,30 +832,32 @@ enum Tells {
 }
 
 impl Small {
-    pub const ALL: [Self; 12] = {
+    pub const ALL: [Self; 17] = {
+        const STOPPED: Tells = Tells::Stopped { has_moved: false };
+        const MOVED: Tells = Tells::Stopped { has_moved: true };
         const ONE: Tells = Tells::changed(1, 1, true);
         const UNFIT: Tells = Tells::changed(1, 1, false);
+        const MANY: Tells = Tells::changed(1, 8, false);
+        const PROXIES: Tells = Tells::changed(5, 12, true);
+        const PROXIES_UNFIT: Tells = Tells::changed(5, 12, false);
         [
-            Self::new("broken-asks", Tells::Stopped, Moment::Asks),
-            Self::new("broken-picks", Tells::Stopped, Moment::Picks),
-            Self::new("broken-works", Tells::Stopped, Moment::Works),
+            Self::new("broken-asks", STOPPED, Moment::Asks),
+            Self::new("broken-long", STOPPED, Moment::Asks).with_long_names(),
+            Self::new("broken-moved", MOVED, Moment::Asks),
+            Self::new("broken-picks", STOPPED, Moment::Picks),
+            Self::new("broken-works", STOPPED, Moment::Works),
+            Self::new("broken-fails", STOPPED, Moment::Fails),
             Self::new("address-fits", ONE, Moment::Asks),
-            Self::new("address-ticked", ONE, Moment::Ticked),
+            Self::new("address-ticked", ONE, Moment::Asks).ticked(),
             Self::new("address-picks", ONE, Moment::Picks),
             Self::new("address-unfit", UNFIT, Moment::Asks),
             Self::new("address-works", UNFIT, Moment::Works),
+            Self::new("address-works-ticked", UNFIT, Moment::Works).ticked(),
             Self::new("address-fails", UNFIT, Moment::Fails),
-            Self::new("address-many", Tells::changed(1, 8, false), Moment::Ticked),
-            Self::new(
-                "address-proxies",
-                Tells::changed(5, 12, true),
-                Moment::Ticked,
-            ),
-            Self::new(
-                "address-proxies-unfit",
-                Tells::changed(5, 12, false),
-                Moment::Asks,
-            ),
+            Self::new("address-many", MANY, Moment::Asks).ticked(),
+            Self::new("address-long", MANY, Moment::Asks).with_long_names(),
+            Self::new("address-proxies", PROXIES, Moment::Asks).ticked(),
+            Self::new("address-proxies-unfit", PROXIES_UNFIT, Moment::Asks),
         ]
     };
 
@@ -862,28 +866,63 @@ impl Small {
             name,
             tells,
             moment,
+            is_ticked: false,
+            has_long_names: false,
         }
+    }
+
+    const fn ticked(mut self) -> Self {
+        self.is_ticked = true;
+        self
+    }
+
+    const fn with_long_names(mut self) -> Self {
+        self.has_long_names = true;
+        self
     }
 
     /// Lets it happen, and tells to which proxies. The window of the program comes by itself then.
     pub fn happen(self, cx: &mut App) -> Vec<RouteId> {
         let store = Ui::global(cx).profiles.clone();
-        store.update(cx, |store, cx| match self.tells {
-            Tells::Stopped => store.pretend_broken(cx).into_iter().collect(),
-            Tells::Changed {
-                proxies,
-                profiles,
-                fits,
-            } => store.pretend_new_addresses(proxies, profiles, fits, cx),
+        store.update(cx, |store, cx| {
+            if self.has_long_names {
+                store.pretend_long_names();
+            }
+            match self.tells {
+                Tells::Stopped { has_moved: false } => {
+                    store.pretend_broken(cx).into_iter().collect()
+                }
+                Tells::Stopped { has_moved: true } => {
+                    let place = hp_domain::route::Place {
+                        country: "PL".to_owned(),
+                        city: Some("Warsaw".to_owned()),
+                        time_zone: Some("Europe/Warsaw".to_owned()),
+                        point: None,
+                        network: None,
+                    };
+                    let why = hp_domain::session::CutReason::Moved { place };
+                    store.pretend_cut(why, cx).into_iter().collect()
+                }
+                Tells::Changed {
+                    proxies,
+                    profiles,
+                    fits,
+                } => store.pretend_new_addresses(proxies, profiles, fits, cx),
+            }
         })
     }
 
     pub fn open(self, cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
         let route_ids = self.happen(cx);
-        let Self { tells, moment, .. } = self;
-        let is_stopped = matches!(tells, Tells::Stopped);
+        let Self {
+            tells,
+            moment,
+            is_ticked,
+            ..
+        } = self;
+        let is_stopped = matches!(tells, Tells::Stopped { .. });
         let opening = open_beside(SIZE, cx, move |cx| {
-            Broken::pretend(is_stopped, route_ids, moment, cx)
+            Broken::pretend(is_stopped, route_ids, moment, is_ticked, cx)
         });
         cx.spawn(async move |cx| {
             let window = opening.await?;

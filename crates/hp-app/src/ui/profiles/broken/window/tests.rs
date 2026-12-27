@@ -5,9 +5,8 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::component::{Root, WindowExt};
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use hp_core::ShutdownSignal;
-use hp_domain::command::routes::RouteCreate;
+use hp_domain::command::routes::{RouteCreate, RouteUpdate};
 use hp_domain::command::{BusFuture, Command, CommandBus, Envelope, OperationOutcome, Reply};
-use hp_domain::error::ErrorCode;
 use hp_domain::event::CoreEvent;
 use hp_domain::id::OperationId;
 use hp_domain::route::NetProblem;
@@ -17,7 +16,8 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast;
 
 use super::*;
-use crate::ui::profiles::broken::{Alarm, restart_alert, restart_line, show};
+use crate::ui::profiles::broken::news::Told;
+use crate::ui::profiles::broken::{Alarm, Said, restart_alert, restart_line, show};
 use crate::ui::testing::Page;
 
 /// Longer than anything but the pause after an answer.
@@ -33,11 +33,17 @@ impl Page {
     }
 
     fn take(&mut self, sessions: Vec<Session>) {
+        self.turn(sessions);
+        self.settle();
+    }
+
+    /// The same before any time has passed, or the core has answered anything.
+    fn turn(&mut self, sessions: Vec<Session>) {
         self.window.update(|_, cx| {
             let profiles = Ui::global(cx).profiles.clone();
             profiles.update(cx, |profiles, cx| profiles.take_sessions(sessions, cx));
         });
-        self.settle();
+        self.window.run_until_parked();
     }
 
     fn small(&mut self) -> Option<Small> {
@@ -79,6 +85,13 @@ impl Page {
         let (mut small, broken) = self.small().unwrap();
         small.update(|_, cx| broken.update(cx, |broken, cx| broken.answer(answer, cx)));
         self.settle();
+    }
+
+    fn ignores(&mut self, route_id: RouteId) -> bool {
+        self.window.update(|_, cx| {
+            let proxies = Ui::global(cx).proxies.read(cx);
+            proxies.card(route_id).unwrap().ignores_new_address
+        })
     }
 }
 
@@ -149,10 +162,24 @@ fn ways(broken: &Entity<Broken>, small: &mut VisualTestContext) -> (bool, Vec<Ro
 fn told((small, broken): &mut Small) -> (String, Vec<ProfileId>) {
     small.update(|_, cx| {
         let broken = broken.read(cx);
-        let Says { main, rest, .. } = broken.says(cx);
-        let texts: Vec<_> = [main, rest].into_iter().flatten().collect();
+        let Says { facts, whom, .. } = broken.says(cx);
+        let texts: Vec<_> = facts.into_iter().chain([whom]).collect();
         (texts.join("\n"), broken.ids(cx))
     })
+}
+
+/// Why the last answer came to nothing, as the window says it.
+fn trouble((small, broken): &mut Small) -> Option<String> {
+    small.update(|_, cx| broken.read(cx).problem().map(ToString::to_string))
+}
+
+/// Presses a button where it is now, before any time has passed.
+fn click(small: &mut VisualTestContext, button: &'static str) {
+    small.update(|window, _| window.refresh());
+    small.run_until_parked();
+    let place = small.debug_bounds(button).unwrap().center();
+    small.simulate_click(place, Modifiers::default());
+    small.run_until_parked();
 }
 
 fn tick((small, broken): &mut Small, scope: Scope) {
@@ -244,7 +271,11 @@ impl Broken {
     /// Without the core, which has no such profiles open.
     fn pretend_work(&mut self, answer: Answer, cx: &App) {
         let ids = self.ids(cx);
-        self.step = Step::Works { answer, ids };
+        self.step = Step::Works(Work { answer, ids });
+    }
+
+    fn at_work(&self) -> Option<Answer> {
+        self.work().map(|work| work.answer)
     }
 }
 
@@ -256,7 +287,7 @@ fn a_pressed_button_shows_its_work_until_the_browser_begins_to_close(cx: &mut Te
     let (mut small, broken) = page.small().unwrap();
     small.update(|_, cx| broken.update(cx, |it, cx| it.pretend_work(Answer::Stop, cx)));
     page.break_off(&[(id, route, 1)]);
-    small.update(|_, cx| assert_eq!(broken.read(cx).work(), Some(Answer::Stop)));
+    small.update(|_, cx| assert_eq!(broken.read(cx).at_work(), Some(Answer::Stop)));
     page.take(vec![closing(&broken_off(&(id, route, 1)))]);
     assert!(page.small().is_none());
 }
@@ -272,7 +303,7 @@ fn a_profile_that_is_cut_later_is_asked_about(cx: &mut TestAppContext) {
     let (small, broken) = &mut shown;
     small.update(|_, cx| broken.update(cx, |it, cx| it.pretend_work(answer, cx)));
     page.break_off(&[(ids[0], route, 1), (ids[1], route, 2)]);
-    small.update(|_, cx| assert_eq!(broken.read(cx).work(), Some(answer)));
+    small.update(|_, cx| assert_eq!(broken.read(cx).at_work(), Some(answer)));
     // The first one opens again through the other proxy.
     page.break_off(&[(ids[1], route, 2)]);
     assert!(step_is(&mut shown, &ASKS));
@@ -293,7 +324,7 @@ fn a_pasted_proxy_is_tried_with_the_main_window_closed(cx: &mut TestAppContext) 
     page.settle();
     small.update(|_, cx| {
         let has_answered = match &broken.read(cx).step {
-            Step::Works { .. } => true,
+            Step::Works(_) => true,
             Step::Asks { problem } => problem.is_some(),
             Step::Picks => false,
         };
@@ -422,7 +453,7 @@ fn the_window_follows_the_address_and_keeps_the_tick(cx: &mut TestAppContext) {
     let (text, named) = told(&mut shown);
     assert_eq!(named, ids[1..]);
     assert!(
-        text.starts_with("Новый IP: 198.51.100.4. Отпечаток больше не"),
+        text.starts_with("Новый IP: 198.51.100.4.\nОтпечаток больше не"),
         "{text}"
     );
     assert!(text.ends_with("Трафик идёт: Shop 2."), "{text}");
@@ -500,47 +531,80 @@ fn stopped_traffic_goes_first_and_the_change_is_told_afterwards(cx: &mut TestApp
     assert!(page.small().is_none());
 }
 
+/// The window comes up under the pointer, and its buttons change there.
 #[gpui_kit::test]
 fn a_press_meant_for_something_else_answers_nothing(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
-    let (id, route) = (page.profiles(1)[0], RouteId::new());
-    let (mut small, broken) = page.told_of(vec![moved(id, route, 2, true)]);
-    let click = |small: &mut VisualTestContext, button| {
-        small.update(|window, _| window.refresh());
-        small.run_until_parked();
-        let place = small.debug_bounds(button).unwrap().center();
-        small.simulate_click(place, Modifiers::default());
-        small.run_until_parked();
+    let (ids, route) = (page.profiles(3), RouteId::new());
+    let (mut small, broken) = page.told_of(vec![moved(ids[0], route, 2, true)]);
+    let answers = |small: &mut VisualTestContext, buttons: &[&'static str]| {
+        for button in buttons {
+            click(small, button);
+            small.update(|_, cx| assert!(broken.read(cx).step == ASKS, "{button}"));
+        }
     };
-    let appears = |small: &mut VisualTestContext| {
-        small.update(|_, cx| {
-            broken.update(cx, |it, cx| {
-                it.face_since = Some(cx.background_executor().now());
-            });
-        });
-    };
-    // The buttons are others than a moment ago.
-    page.window.update(|_, cx| {
-        let profiles = Ui::global(cx).profiles.clone();
-        let sessions = vec![moved(id, route, 3, false)];
-        profiles.update(cx, |profiles, cx| profiles.take_sessions(sessions, cx));
-    });
-    page.window.run_until_parked();
-    for button in [
-        "broken-go-on",
-        "broken-restart",
-        "broken-stop",
-        "broken-close",
-    ] {
-        appears(&mut small);
-        click(&mut small, button);
-        small.update(|_, cx| assert!(broken.read(cx).step == ASKS, "{button}"));
-    }
-    assert!(page.small().is_some());
+    let mut sessions = vec![moved(ids[0], route, 3, false)];
+    page.pass(DEAF_FOR);
+    page.turn(sessions.clone());
+    let restart = ["broken-restart", "broken-go-on", "broken-stop"];
+    answers(&mut small, &restart);
+    answers(&mut small, &["broken-close"]);
+    // "Close profile" has become "Close profiles".
+    page.pass(DEAF_FOR);
+    sessions.push(moved(ids[1], route, 3, false));
+    page.turn(sessions.clone());
+    answers(&mut small, &["broken-stop"]);
+    // Another question altogether.
+    page.pass(DEAF_FOR);
+    sessions.push(broken_off(&(ids[2], route, 1)));
+    page.turn(sessions.clone());
+    assert_eq!(ways(&broken, &mut small), (true, vec![route]));
+    answers(&mut small, &["broken-wait", "broken-stop", "broken-close"]);
+    assert_eq!(page.window.windows().len(), 2);
+    let window = page.window.windows()[1];
     page.pass(DEAF_FOR);
     click(&mut small, "broken-close");
-    page.settle();
-    assert!(page.small().is_none());
+    assert!(!page.window.windows().contains(&window));
+}
+
+/// It comes under the pointer anew, with the buttons it had before.
+#[gpui_kit::test]
+fn a_window_that_comes_back_answers_nothing_at_first_either(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let (id, route) = (page.profiles(1)[0], RouteId::new());
+    let new = moved(id, route, 2, false);
+    let (_, broken) = page.told_of(vec![new.clone()]);
+    let said = Told::Profile(id, new.new_address.unwrap().now.ip);
+    let said = Said::Addresses(vec![said]);
+    // Time passes, and the core has said nothing yet.
+    let rest = |page: &mut Page| {
+        page.window.executor().advance_clock(DEAF_FOR);
+        page.window.run_until_parked();
+    };
+    for _ in 0..2 {
+        let (mut small, _) = page.small().unwrap();
+        let work = small.update(|_, cx| {
+            broken.update(cx, |broken, cx| {
+                broken.answer(Answer::Restart, cx);
+                broken.work().unwrap().clone()
+            })
+        });
+        // The person leaves the window meanwhile.
+        rest(&mut page);
+        click(&mut small, "broken-close");
+        assert_eq!(page.window.windows().len(), 1);
+        let error = CommandError::new(ErrorCode::Internal, []);
+        page.window
+            .update(|_, cx| come_to_nothing(&broken, &work, &said, &error, cx));
+        page.window.run_until_parked();
+        let (mut small, _) = page.small().unwrap();
+        for button in ["broken-close", "broken-stop"] {
+            click(&mut small, button);
+            assert_eq!(page.window.windows().len(), 2, "{button}");
+            small.update(|_, cx| assert_eq!(broken.read(cx).at_work(), None, "{button}"));
+        }
+        rest(&mut page);
+    }
 }
 
 #[gpui_kit::test]
@@ -615,14 +679,7 @@ fn what_is_ignored_for_good_is_saved_with_any_answer(cx: &mut TestAppContext) {
     let mut shown = page.told_of(vec![later.clone()]);
     tick(&mut shown, Scope::Proxies);
     page.answer(Answer::Stop);
-    let ignores = |page: &mut Page| {
-        let proxies = page.window.update(|_, cx| Ui::global(cx).proxies.clone());
-        let card = page
-            .window
-            .update(|_, cx| proxies.read(cx).card(route).cloned());
-        card.unwrap().ignores_new_address
-    };
-    assert!(ignores(&mut page));
+    assert!(page.ignores(route));
     page.take(vec![moved(ids[1], route, 6, false)]);
     page.pass(AFTER_THE_PAUSE);
     assert!(page.small().is_none(), "for all of its profiles");
@@ -668,6 +725,166 @@ fn what_cannot_be_saved_is_told_and_the_answer_waits(cx: &mut TestAppContext) {
     assert!(page.small().is_none());
     let line = page.window.update(|_, cx| restart_line(id, cx));
     assert!(line.is_some());
+}
+
+/// The choice counts with an answer, and the next answer may say something else.
+#[gpui_kit::test]
+fn a_lasting_choice_is_taken_back_with_the_tick(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let (id, route) = (page.profiles(1)[0], page.proxy(1080));
+    let sessions = vec![moved(id, route, 2, false)];
+    let mut shown = page.told_of(sessions.clone());
+    tick(&mut shown, Scope::Proxies);
+    // Nobody knows the proxy that is chosen instead.
+    page.answer(Answer::Through(RouteId::new()));
+    assert!(page.ignores(route));
+    let mut shown = page.small().unwrap();
+    assert!(trouble(&mut shown).is_some());
+    assert_eq!(told(&mut shown).1, [id], "it still asks for an answer");
+
+    tick(&mut shown, Scope::Session);
+    page.answer(Answer::Through(RouteId::new()));
+    assert!(!page.ignores(route));
+    let line = |page: &mut Page| page.window.update(|_, cx| restart_line(id, cx));
+    assert_eq!(line(&mut page), None);
+
+    let (mut small, broken) = page.small().unwrap();
+    small.update(|_, cx| broken.update(cx, |broken, cx| broken.tick(false, cx)));
+    page.answer(Answer::Leave);
+    assert!(page.small().is_none() && line(&mut page).is_some());
+    assert!(!page.ignores(route));
+}
+
+/// A proxy goes to and fro between two places, and the person does what the window advises.
+#[gpui_kit::test]
+fn a_browser_that_has_opened_again_is_told_of_like_any_other(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let (id, route) = (page.profiles(1)[0], RouteId::new());
+    for (step, last) in [2, 3, 2, 3].into_iter().enumerate() {
+        let session = moved(id, route, last, false);
+        page.take(vec![session.clone()]);
+        page.pass(AFTER_THE_PAUSE);
+        assert!(page.small().is_some(), "change {step}");
+        page.answer(Answer::Leave);
+        page.take(vec![session.clone()]);
+        page.pass(AFTER_THE_PAUSE);
+        assert!(page.small().is_none(), "this browser was told of");
+        page.take(vec![closing(&session)]);
+        page.take(vec![running(id)]);
+    }
+}
+
+/// The answer to one question says nothing of the next one.
+#[gpui_kit::test]
+fn an_answer_that_fails_late_leaves_another_question_alone(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let (ids, route, cut) = (page.profiles(2), RouteId::new(), RouteId::new());
+    let new = moved(ids[0], route, 2, false);
+    let (mut small, broken) = page.told_of(vec![new.clone()]);
+    small.update(|_, cx| broken.update(cx, |broken, cx| broken.answer(Answer::Restart, cx)));
+    // Its browser closes, and another proxy breaks off before the core has said no.
+    page.turn(vec![broken_off(&(ids[1], cut, 1))]);
+    assert_eq!(ways(&broken, &mut small), (true, vec![cut]));
+    small.update(|window, cx| broken.update(cx, |broken, cx| broken.pick(window, cx)));
+    page.settle();
+    let mut shown = page.small().unwrap();
+    assert!(step_is(&mut shown, &Step::Picks), "the person is choosing");
+    small.update(WindowExt::close_dialog);
+    page.settle();
+    assert_eq!(trouble(&mut shown), None);
+    // Nothing has come of the first answer, so its question comes back in its turn.
+    page.take(vec![new]);
+    page.pass(AFTER_THE_PAUSE);
+    let mut shown = page.small().unwrap();
+    assert_eq!(told(&mut shown).1, ids[..1]);
+}
+
+#[gpui_kit::test]
+fn an_answer_that_fails_when_nobody_is_left_opens_no_window(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let (id, route) = (page.profiles(1)[0], RouteId::new());
+    for sessions in [
+        vec![moved(id, route, 2, false)],
+        vec![broken_off(&(id, route, 1))],
+    ] {
+        let (mut small, broken) = page.told_of(sessions);
+        small.update(|_, cx| broken.update(cx, |broken, cx| broken.answer(Answer::Restart, cx)));
+        page.turn(vec![running(id)]);
+        assert_eq!(page.window.windows().len(), 1);
+        page.settle();
+        assert_eq!(page.window.windows().len(), 1);
+        assert_eq!(page.toasts(), 1, "the main window tells of it");
+        page.window.update(WindowExt::clear_notifications);
+        page.take(Vec::new());
+    }
+}
+
+/// After a failed answer the window keeps up with the profiles as before.
+#[gpui_kit::test]
+fn a_window_that_asks_again_goes_when_there_is_nothing_to_say(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let (id, route) = (page.profiles(1)[0], page.proxy(1080));
+    let quiet = broken_off(&(id, route, 1));
+    let new = moved(id, route, 2, false);
+    let (mut small, broken) = page.told_of(vec![quiet.clone()]);
+    small.update(|_, cx| broken.update(cx, |broken, cx| broken.tick(true, cx)));
+    page.answer(Answer::Leave);
+
+    let fails = |page: &mut Page| {
+        page.take(vec![new.clone()]);
+        page.pass(AFTER_THE_PAUSE);
+        page.answer(Answer::Through(RouteId::new()));
+        assert!(trouble(&mut page.small().unwrap()).is_some());
+    };
+    // Its traffic is stopped, of which the person wants to hear nothing.
+    fails(&mut page);
+    let mut stopped = new.clone();
+    stopped.cut = quiet.cut;
+    page.take(vec![stopped]);
+    assert!(page.small().is_none());
+    // New addresses are ignored in the window of the proxy.
+    fails(&mut page);
+    let ignores = json!({ "route_id": route, "ignores_new_address": true });
+    page.ask(serde_json::from_value::<RouteUpdate>(ignores).unwrap());
+    assert!(page.small().is_none());
+}
+
+#[gpui_kit::test]
+fn the_proxy_that_does_not_work_is_called_by_its_name(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let route = page.proxy(1080);
+    let mut refused = |answer, reason| {
+        let error = CommandError::new(ErrorCode::ValidationError, [("reason", reason)]);
+        page.window.update(|_, cx| refusal(answer, &error, cx))
+    };
+    assert_eq!(
+        refused(Answer::Through(route), "way_broken"),
+        "Прокси «198.51.100.1:1080» не работает."
+    );
+    assert_eq!(
+        refused(Answer::Restart, "way_broken"),
+        "Перезапустить не удалось: прокси не работает."
+    );
+    assert_eq!(
+        refused(Answer::Bare, "direct_forbidden"),
+        "Работа без прокси запрещена в настройках."
+    );
+}
+
+/// The buttons are for all of them, so the person has to see how many there are.
+#[gpui_kit::test]
+fn however_long_the_names_are_it_is_told_how_many_there_are(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let cards = page.create(&"Shop ".repeat(18), 5);
+    let ids: Vec<_> = cards.iter().map(|card| card.id).collect();
+    page.window.update(|_, cx| {
+        let text = naming("new_address.online", &ids, cx);
+        let name = "Shop Shop Shop Shop Sho…";
+        assert_eq!(
+            text,
+            format!("Трафик идёт: {name}, {name}, {name} и\u{a0}ещё\u{a0}2.")
+        );
+    });
 }
 
 /// Says yes to everything but what is about one proxy, and writes down what it was asked.

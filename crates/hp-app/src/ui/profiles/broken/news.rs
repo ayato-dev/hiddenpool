@@ -20,8 +20,8 @@ const PAUSE_WHEN_UNFIT: Duration = Duration::from_mins(1);
 pub type Change = (ProfileId, NewAddress);
 
 /// Who has been told of an address.
-#[derive(Debug, PartialEq, Eq, Hash)]
-enum Told {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Told {
     /// Nothing changes for the browsers, so one word is enough for all profiles of the proxy.
     Proxy(RouteId, IpAddr),
     /// The browser does not fit the address, and others may.
@@ -68,21 +68,29 @@ impl Heard {
         Some(rested.map_or(gathered, |rested| rested.max(gathered)))
     }
 
-    /// The person has answered to a window whose proxies had this to say.
-    pub fn answer<'a>(&mut self, said: impl IntoIterator<Item = &'a Change>, now: Instant) {
-        self.told.extend(said.into_iter().map(Told::of));
+    /// The person has answered to a window whose proxies had this to say. Tells what of it was new
+    /// to them.
+    pub fn answer<'a>(
+        &mut self,
+        said: impl IntoIterator<Item = &'a Change>,
+        now: Instant,
+    ) -> Vec<Told> {
         self.answered_at = Some(now);
+        let said = said.into_iter().map(Told::of);
+        said.filter(|told| self.told.insert(*told)).collect()
     }
 
-    /// What was said of a profile that has closed, or of a proxy without open profiles, is over.
-    pub fn forget(
-        &mut self,
-        is_open: impl Fn(ProfileId) -> bool,
-        is_used: impl Fn(RouteId) -> bool,
-    ) {
+    /// Nothing has come of the answer to these.
+    pub fn take_back(&mut self, told: &[Told]) {
+        self.told.retain(|it| !told.contains(it));
+    }
+
+    /// What was said of a proxy ends with its last open profile, and what was said of a browser
+    /// with that browser: the one that opens instead of it may fit another address.
+    pub fn forget(&mut self, runs: impl Fn(ProfileId) -> bool, is_used: impl Fn(RouteId) -> bool) {
         self.told.retain(|told| match told {
             Told::Proxy(id, _) => is_used(*id),
-            Told::Profile(id, _) => is_open(*id),
+            Told::Profile(id, _) => runs(*id),
         });
     }
 }
@@ -182,7 +190,18 @@ mod tests {
     }
 
     #[test]
-    fn what_was_told_is_forgotten_with_the_profile_and_the_last_one_of_the_proxy() {
+    fn an_answer_that_comes_to_nothing_takes_back_only_what_was_new_with_it() {
+        let mut heard = Heard::default();
+        let (id, route) = (ProfileId::new(), RouteId::new());
+        let said = [change(id, route, 2, true), change(id, route, 3, false)];
+        heard.answer(&said[..1], Instant::now());
+        let new = heard.answer(&said, Instant::now());
+        heard.take_back(&new);
+        assert_eq!(said.each_ref().map(|it| heard.is_new(it)), [false, true]);
+    }
+
+    #[test]
+    fn what_was_told_is_forgotten_with_the_browser_and_the_last_one_of_the_proxy() {
         let mut heard = Heard::default();
         let (id, route) = (ProfileId::new(), RouteId::new());
         let said = [change(id, route, 2, true), change(id, route, 3, false)];

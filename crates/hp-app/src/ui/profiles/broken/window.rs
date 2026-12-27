@@ -8,33 +8,37 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    App, Bounds, Context, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    App, Bounds, Context, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
     Styled as _, Window, canvas, div, px, size,
 };
 use hp_domain::command::sessions::{ProfileReroute, ProfileStop};
 use hp_domain::error::CommandError;
+#[cfg(feature = "test-support")]
+use hp_domain::error::ErrorCode;
 use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::tile::Tile;
 use hp_ui::components::window_bar::drags_window;
-use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics, motion, tokens};
+use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 
 use super::changed::{Changed, Scope};
 use super::stopped::{self, Stopped};
-use super::{come_to_nothing, dismiss};
+use super::{Taken, come_to_nothing, dismiss};
 use crate::ui::core_link::CoreLink;
 use crate::ui::profiles::entries;
 use crate::ui::proxies::{self, pick, words};
 use crate::ui::sounds::{self, Sound};
+use crate::ui::window::explain;
 use crate::ui::{Ui, card, i18n};
 
 /// Of the question, which then becomes as high as what it says, and with the list of proxies in it.
 pub const SIZE: (f32, f32) = (460., 410.);
 const SIZE_OF_LIST: (f32, f32) = (680., 720.);
-/// Names told before "and more".
+/// Names told before "and more", and how much of each: so many are never cut off by the window.
 const NAMES: usize = 3;
+const NAME_CHARS: usize = 24;
 /// The window comes up under the pointer: a press that was meant for something else answers
 /// nothing.
 const DEAF_FOR: Duration = Duration::from_millis(500);
@@ -118,28 +122,41 @@ pub struct Says {
     /// The proxies the window is about, and how many profiles go through them.
     pub route_ids: Vec<RouteId>,
     pub profiles: usize,
-    /// What has happened, and what it means for whom.
-    pub main: Option<SharedString>,
-    pub rest: Option<SharedString>,
+    /// What has happened, and what helps.
+    pub facts: Vec<SharedString>,
+    pub whom: SharedString,
     /// In rows. The first of them leads out of the window with everything as it is.
     pub offers: Vec<Vec<Offer>>,
     pub tick: SharedString,
     pub is_ticked: bool,
 }
 
+/// An answer that is being carried out, and the profiles it was given for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Work {
+    pub answer: Answer,
+    pub ids: Vec<ProfileId>,
+}
+
 /// What the person is at.
 #[derive(Debug, PartialEq)]
 enum Step {
     /// The question and its buttons. `problem`: why the last answer came to nothing.
-    Asks { problem: Option<SharedString> },
+    Asks {
+        problem: Option<SharedString>,
+    },
     /// The list of proxies is open, and the window is as large as it needs.
     Picks,
-    /// The answer is being carried out.
-    Works { answer: Answer, ids: Vec<ProfileId> },
+    Works(Work),
 }
 
-/// The proxies and the buttons a person sees.
-type Face = (Vec<RouteId>, Vec<&'static str>);
+/// What a press answers: for whom, with which words, and below what trouble.
+#[derive(Debug, Default, PartialEq)]
+struct Face {
+    ids: Vec<ProfileId>,
+    buttons: Vec<&'static str>,
+    problem: Option<SharedString>,
+}
 
 /// The small window.
 pub struct Broken {
@@ -161,7 +178,8 @@ pub fn in_names_order<T>(mut all: Vec<(ProfileId, T)>, cx: &App) -> Vec<(Profile
 pub fn naming(key: &str, ids: &[ProfileId], cx: &App) -> SharedString {
     let lists = entries::lists(cx);
     let names = ids.iter().filter_map(|id| lists.profile(*id));
-    let names: Vec<&str> = names.take(NAMES).map(|card| card.name.as_str()).collect();
+    let names = names.take(NAMES).map(|card| short(card.name.as_str()));
+    let names: Vec<String> = names.collect();
     let more = ids.len().saturating_sub(names.len());
     let names = names.join(", ");
     if more == 0 {
@@ -173,10 +191,34 @@ pub fn naming(key: &str, ids: &[ProfileId], cx: &App) -> SharedString {
     text.into()
 }
 
-/// What is being done about it, when the browsers open again for that.
-pub fn reopening(work: Option<Answer>, browsers: usize, cx: &App) -> Option<SharedString> {
+/// The beginning of a long name.
+fn short(name: &str) -> String {
+    if name.chars().count() <= NAME_CHARS {
+        return name.to_owned();
+    }
+    let start: String = name.chars().take(NAME_CHARS - 1).collect();
+    format!("{}…", start.trim_end())
+}
+
+/// Why nothing has come of the answer. The window is about one proxy, and what does not work may be
+/// another.
+pub fn refusal(answer: Answer, error: &CommandError, cx: &App) -> SharedString {
+    let reason = error.message.args.get("reason");
+    let is_broken = reason.is_some_and(|reason| reason == "way_broken");
+    match answer {
+        Answer::Restart if is_broken => i18n::text("broken.refused.restart", cx),
+        Answer::Through(route_id) if is_broken => {
+            let name = words::name(route_id, cx);
+            i18n::text_with("broken.refused.replace", "name", &name, cx)
+        }
+        _ => explain(error, cx),
+    }
+}
+
+/// What is being done, when so many browsers open again for that.
+fn reopening(answer: Answer, browsers: usize, cx: &App) -> Option<SharedString> {
     let is_one = browsers == 1;
-    let key = match work? {
+    let key = match answer {
         Answer::Restart | Answer::Through(_) if is_one => "broken.trying",
         Answer::Restart | Answer::Through(_) => "broken.trying_all",
         Answer::Bare if is_one => "broken.restarting",
@@ -196,27 +238,45 @@ impl Broken {
         }
     }
 
+    /// It is about to come to the screen.
+    pub(super) fn appear(&mut self) {
+        self.face_since = None;
+    }
+
     /// Whom an answer is for.
     fn ids(&self, cx: &App) -> Vec<ProfileId> {
         match &self.topic {
             Topic::Stopped(stopped) => stopped.ids(cx),
-            Topic::Changed(changed) => changed.ids(cx),
+            Topic::Changed(changed) => changed.ids(self.work(), cx),
         }
     }
 
-    /// The answer that is being carried out.
-    fn work(&self) -> Option<Answer> {
-        match self.step {
-            Step::Works { answer, .. } => Some(answer),
+    fn work(&self) -> Option<&Work> {
+        match &self.step {
+            Step::Works(work) => Some(work),
+            _ => None,
+        }
+    }
+
+    fn problem(&self) -> Option<&SharedString> {
+        match &self.step {
+            Step::Asks { problem } => problem.as_ref(),
             _ => None,
         }
     }
 
     fn says(&self, cx: &App) -> Says {
-        match &self.topic {
-            Topic::Stopped(stopped) => stopped.says(self.work(), cx),
+        let mut says = match &self.topic {
+            Topic::Stopped(stopped) => stopped.says(cx),
             Topic::Changed(changed) => changed.says(self.work(), cx),
+        };
+        let work = self.work();
+        if let Some(doing) = work.and_then(|work| reopening(work.answer, says.profiles, cx)) {
+            // It stands in the place of what is being repaired, so that the buttons keep theirs.
+            says.facts.pop();
+            says.facts.push(doing);
         }
+        says
     }
 
     /// Keeps up with the profiles. When nothing is left to say, the window turns to the next broken
@@ -232,12 +292,15 @@ impl Broken {
         // Stopped traffic goes before everything else.
         let may_turn = left.is_empty() || is_asking && matches!(self.topic, Topic::Changed(_));
         if may_turn && let Some(route_id) = stopped::waiting(cx) {
+            if matches!(self.topic, Topic::Changed(_)) {
+                sounds::play(Sound::Failed, cx);
+            }
             self.turn_to(route_id, cx);
         } else if left.is_empty() {
             let this = cx.entity();
             cx.defer(move |cx| dismiss(&this, cx));
             return;
-        } else if let Step::Works { ids, .. } = &self.step
+        } else if let Some(Work { ids, .. }) = self.work()
             && !ids.iter().any(|id| left.contains(id))
         {
             // Those that are left were cut later, and nobody has answered for them.
@@ -253,10 +316,7 @@ impl Broken {
         }
     }
 
-    fn turn_to(&mut self, route_id: RouteId, cx: &mut Context<Self>) {
-        if matches!(self.topic, Topic::Changed(_)) {
-            sounds::play(Sound::Failed, cx);
-        }
+    fn turn_to(&mut self, route_id: RouteId, cx: &App) {
         self.topic = Topic::Stopped(Stopped::new(route_id, cx));
         self.step = Step::Asks { problem: None };
     }
@@ -274,13 +334,14 @@ impl Broken {
         }
     }
 
-    /// Notes when other proxies or other buttons have come under the pointer.
+    /// Notes when a press would answer something else than a moment ago.
     fn show_face(&mut self, cx: &App) {
-        let Says {
-            route_ids, offers, ..
-        } = self.says(cx);
-        let buttons = offers.iter().flatten().map(|offer| offer.id).collect();
-        let face = (route_ids, buttons);
+        let offers = self.says(cx).offers;
+        let face = Face {
+            ids: self.ids(cx),
+            buttons: offers.iter().flatten().map(|offer| offer.label).collect(),
+            problem: self.problem().cloned(),
+        };
         if self.face_since.is_none() || self.face != face {
             self.face = face;
             self.face_since = Some(cx.background_executor().now());
@@ -318,7 +379,7 @@ impl Broken {
             return;
         };
         self.step = Step::Picks;
-        window.resize(size(px(SIZE_OF_LIST.0), px(SIZE_OF_LIST.1)));
+        window.resize(size_of_list(window, cx));
         window.activate_window();
         let this = cx.entity();
         let take = move |routes: Vec<RouteId>, _: &mut Window, cx: &mut App| {
@@ -340,44 +401,64 @@ impl Broken {
         if ids.is_empty() {
             return;
         }
-        let (by_way, wish) = match &mut self.topic {
-            Topic::Stopped(stopped) => {
-                stopped.take_answer(cx);
-                (vec![(stopped.route_id, ids.clone())], None)
-            }
-            Topic::Changed(changed) => (changed.by_way(cx), changed.take_answer(cx)),
+        let Taken {
+            by_way,
+            wishes,
+            said,
+        } = match &mut self.topic {
+            Topic::Stopped(stopped) => stopped.take_answer(cx),
+            Topic::Changed(changed) => changed.take_answer(cx),
         };
         let this = cx.entity();
-        if answer == Answer::Leave && wish.is_none() {
+        if answer == Answer::Leave && wishes.is_empty() {
             cx.defer(move |cx| dismiss(&this, cx));
             return;
         }
-        self.step = Step::Works { answer, ids };
+        let work = Work { answer, ids };
+        self.step = Step::Works(work.clone());
         cx.notify();
         let core = Ui::global(cx).core.clone();
         cx.spawn(async move |_, cx| {
-            let work = async {
-                if let Some(wish) = wish {
+            let done = async {
+                for wish in wishes {
                     wish.save(&core).await?;
                 }
                 carry_out(answer, by_way, &core).await
             };
-            let done = work.await;
+            let done = done.await;
             cx.update(|cx| match done {
-                Ok(()) if answer == Answer::Leave => dismiss(&this, cx),
+                Ok(()) if answer == Answer::Leave => {
+                    if this.read(cx).work() == Some(&work) {
+                        dismiss(&this, cx);
+                    }
+                }
                 Ok(()) => {}
-                Err(error) => come_to_nothing(this, &error, cx),
+                Err(error) => come_to_nothing(&this, &work, &said, &error, cx),
             });
         })
         .detach();
     }
 
-    /// The answer has come to nothing.
-    pub(super) fn fail(&mut self, problem: SharedString, cx: &mut Context<Self>) {
-        self.step = Step::Asks {
-            problem: Some(problem),
-        };
-        cx.notify();
+    /// Nothing has come of this answer. `false`: the window asks about something else by now.
+    pub(super) fn fail(
+        &mut self,
+        work: &Work,
+        problem: SharedString,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_at_it = self.work() == Some(work);
+        if is_at_it {
+            self.step = Step::Asks {
+                problem: Some(problem),
+            };
+            cx.notify();
+        }
+        is_at_it
+    }
+
+    /// Whether it says why an answer came to nothing, and there is still somebody to answer for.
+    pub(super) fn asks_again(&self, cx: &App) -> bool {
+        self.problem().is_some() && !self.ids(cx).is_empty()
     }
 
     fn tick(&mut self, is_on: bool, cx: &mut Context<Self>) {
@@ -390,8 +471,8 @@ impl Broken {
     }
 
     fn ignore_for(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        if let Topic::Changed(changed) = &mut self.topic
-            && !matches!(self.step, Step::Works { .. })
+        if self.work().is_none()
+            && let Topic::Changed(changed) = &mut self.topic
         {
             changed.ignored_for = Some(scope);
             cx.notify();
@@ -488,20 +569,20 @@ impl Broken {
             .child(close)
     }
 
+    /// A paragraph for each thing, so that every one of them is found at a glance.
     fn texts(says: &Says, cx: &App) -> impl IntoElement + use<> {
-        let main = says.main.clone().map(|main| {
-            let main = card::words(main, cx).text_color(tokens(cx).text.primary);
-            main.line_clamp(4)
-        });
-        let rest = says.rest.clone();
-        let rest = rest.map(|rest| card::words(rest, cx).line_clamp(4));
-        let texts = div().flex().flex_col().gap(px(6.));
-        texts.children(main).children(rest)
+        let ink = tokens(cx).text.primary;
+        let facts = says.facts.iter();
+        let facts = facts.map(|fact| card::words(fact.clone(), cx).text_color(ink));
+        let whom = card::words(says.whom.clone(), cx);
+        let texts = facts.chain([whom]).map(|text| text.line_clamp(4));
+        let texts: Vec<_> = texts.collect();
+        div().flex().flex_col().gap(metrics::GAP).children(texts)
     }
 
     fn button(&self, offer: Offer, cx: &mut Context<Self>) -> Action {
         let work = self.work();
-        let is_busy = work.is_some_and(|work| offer.press.has_begun(work));
+        let is_busy = work.is_some_and(|work| offer.press.has_begun(work.answer));
         let this = cx.entity();
         let label = i18n::text(offer.label, cx);
         let button = Action::new(offer.id, label, offer.look, move |window, cx| {
@@ -518,13 +599,7 @@ impl Broken {
             .enabled(is_busy || work.is_none())
     }
 
-    fn controls(
-        &self,
-        says: &Says,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let is_free = self.work().is_none();
+    fn buttons(&self, says: &Says, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut all = div().flex().flex_col().gap(metrics::GAP);
         for row in &says.offers {
             let buttons = row.iter().map(|offer| self.button(*offer, cx));
@@ -533,20 +608,16 @@ impl Broken {
         }
         let mut offers = says.offers.iter().flatten();
         let hint = offers.any(|offer| offer.look == ActionLook::Warning);
-        let hint = hint.then(|| {
+        all.children(hint.then(|| {
             div()
                 .text_role(TextRole::Small)
                 .text_color(tokens(cx).text.tertiary)
                 .text_center()
                 .child(i18n::text("broken.direct_hint", cx))
-        });
-        let this = cx.entity();
-        let tick = CheckRow::new(
-            "broken-tick",
-            says.tick.clone(),
-            says.is_ticked,
-            move |is_on, _, cx| this.update(cx, |this, cx| this.tick(is_on, cx)),
-        );
+        }))
+    }
+
+    fn silence(&self, says: &Says, cx: &mut Context<Self>) -> CheckRow {
         let this = cx.entity();
         let choose = move |scope, cx: &mut App| {
             this.update(cx, |this, cx| this.ignore_for(scope, cx));
@@ -555,13 +626,32 @@ impl Broken {
             Topic::Changed(changed) => changed.scopes(says, choose, cx),
             Topic::Stopped(_) => None,
         };
-        let scopes = scopes.map(|scopes| {
-            let scopes = motion::arrive(div().child(scopes), "broken-scopes", window, cx);
-            if is_free { scopes } else { scopes.opacity(0.5) }
-        });
-        all.children(hint)
-            .child(tick.enabled(is_free))
-            .children(scopes)
+        let this = cx.entity();
+        CheckRow::new(
+            "broken-tick",
+            says.tick.clone(),
+            says.is_ticked,
+            move |is_on, _, cx| this.update(cx, |this, cx| this.tick(is_on, cx)),
+        )
+        .enabled(self.work().is_none())
+        .below(scopes)
+    }
+
+    fn question(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let says = self.says(cx);
+        let problem = self.problem().cloned();
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .p(metrics::WINDOW_SPACE)
+            .child(fit_window())
+            .child(Self::head(&says, cx))
+            .child(Self::texts(&says, cx))
+            .children(problem.map(|text| card::alert(text, cx)))
+            .child(self.buttons(&says, cx))
+            .child(self.silence(&says, cx))
     }
 }
 
@@ -582,28 +672,14 @@ impl Render for Broken {
                 });
             });
         }
-        let says = self.says(cx);
-        let problem = match &self.step {
-            Step::Asks { problem } => problem.clone(),
-            _ => None,
-        };
-        let contents = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(px(18.))
-            .p(metrics::WINDOW_SPACE)
-            .children((self.step != Step::Picks).then(fit_window))
-            .child(Self::head(&says, cx))
-            .child(Self::texts(&says, cx))
-            .children(problem.map(|text| card::alert(text, cx)))
-            .child(self.controls(&says, window, cx));
+        // The list lies on an empty ground: it is not quite as wide as the window.
+        let question = (self.step != Step::Picks).then(|| self.question(cx));
         let t = tokens(cx);
         drags_window(div())
             .size_full()
             .bg(t.bg.island)
             .text_color(t.text.primary)
-            .child(contents)
+            .children(question)
     }
 }
 
@@ -612,7 +688,6 @@ impl Render for Broken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
     Asks,
-    Ticked,
     /// With the list of proxies in it: see [`Broken::pretend_pick`].
     Picks,
     Works,
@@ -626,24 +701,34 @@ impl Broken {
         is_stopped: bool,
         route_ids: Vec<RouteId>,
         moment: Moment,
+        is_ticked: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let (topic, answer) = match route_ids[..] {
             [route_id] if is_stopped => {
-                let answer = Answer::Through(route_id);
+                let cards = Ui::global(cx).proxies.read(cx).cards();
+                let other = cards.iter().map(|card| card.id).find(|id| *id != route_id);
+                let answer = Answer::Through(other.unwrap_or(route_id));
                 (Topic::Stopped(Stopped::new(route_id, cx)), answer)
             }
             _ => (Topic::Changed(Changed::new(route_ids)), Answer::Restart),
         };
         let mut this = Self::new(topic);
+        if is_ticked {
+            this.tick(true, cx);
+        }
         match moment {
             Moment::Asks | Moment::Picks => {}
-            Moment::Ticked => this.tick(true, cx),
             Moment::Works => {
                 let ids = this.ids(cx);
-                this.step = Step::Works { answer, ids };
+                this.step = Step::Works(Work { answer, ids });
             }
-            Moment::Fails => this.fail(i18n::text("refusals.way_broken", cx), cx),
+            Moment::Fails => {
+                let reason = [("reason", "way_broken")];
+                let error = CommandError::new(ErrorCode::ValidationError, reason);
+                let problem = Some(refusal(answer, &error, cx));
+                this.step = Step::Asks { problem };
+            }
         }
         this
     }
@@ -651,6 +736,17 @@ impl Broken {
     pub fn pretend_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pick(window, cx);
     }
+}
+
+/// What the list of proxies needs, as far as the screen goes: an open window keeps its corner, and
+/// the list scrolls.
+fn size_of_list(window: &Window, cx: &App) -> Size<Pixels> {
+    let (width, height) = (px(SIZE_OF_LIST.0), px(SIZE_OF_LIST.1));
+    let screen = window.display(cx).map(|display| display.visible_bounds());
+    let room = screen.map_or(height, |screen| {
+        screen.bottom() - metrics::GAP - window.bounds().top()
+    });
+    size(width, room.clamp(px(SIZE.1), height))
 }
 
 /// Makes the window as high as what it stands in.

@@ -7,8 +7,8 @@ use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::action::ActionLook;
 use hp_ui::{Icon, Tone};
 
-use super::Alarm;
-use super::window::{Answer, Offer, Press, Says, in_names_order, naming, reopening};
+use super::window::{Answer, Offer, Press, Says, in_names_order, naming};
+use super::{Alarm, Said, Taken};
 use crate::ui::i18n;
 use crate::ui::profiles::entries;
 use crate::ui::proxies::words;
@@ -94,20 +94,25 @@ impl Stopped {
     }
 
     /// Whatever the answer is, nothing more is said about the present cuts.
-    pub fn take_answer(&self, cx: &mut App) {
+    pub fn take_answer(&self, cx: &mut App) -> Taken {
         let cuts = self.profiles(cx);
+        let ids: Vec<ProfileId> = cuts.iter().map(|(id, _)| *id).collect();
+        let cuts = cuts.into_iter().map(|(id, cut)| (id, cut.since));
         let Alarm { put_off, quiet, .. } = cx.global_mut();
-        for (id, cut) in cuts {
-            put_off.insert((id, cut.since));
-            if self.is_quiet {
-                quiet.insert(id);
-            } else {
-                quiet.remove(&id);
-            }
+        let new = cuts.filter(|cut| put_off.insert(*cut)).collect();
+        if self.is_quiet {
+            quiet.extend(&ids);
+        } else {
+            quiet.retain(|id| !ids.contains(id));
+        }
+        Taken {
+            by_way: vec![(self.route_id, ids)],
+            wishes: Vec::new(),
+            said: Said::Cuts(new),
         }
     }
 
-    pub fn says(&self, work: Option<Answer>, cx: &App) -> Says {
+    pub fn says(&self, cx: &App) -> Says {
         let cuts = self.profiles(cx);
         let ids: Vec<ProfileId> = cuts.iter().map(|(id, _)| *id).collect();
         let why = cuts.first().map(|(_, cut)| reason(cut, cx));
@@ -117,7 +122,7 @@ impl Stopped {
             && cuts.iter().all(|(_, cut)| {
                 matches!(cut.why, CutReason::Proxy { .. } | CutReason::Moved { .. })
             });
-        let means = if is_hidden {
+        let whom = if is_hidden {
             format!("{} {shut}", i18n::text("broken.safe", cx)).into()
         } else {
             shut
@@ -133,8 +138,8 @@ impl Stopped {
             title: i18n::text("broken.title", cx),
             route_ids: vec![self.route_id],
             profiles: ids.len(),
-            main: reopening(work, ids.len(), cx).or(why),
-            rest: Some(means),
+            facts: why.into_iter().collect(),
+            whom,
             offers: self.offers(&cuts, cx),
             tick: i18n::text(quiet, cx),
             is_ticked: self.is_quiet,

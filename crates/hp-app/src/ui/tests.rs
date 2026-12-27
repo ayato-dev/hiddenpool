@@ -2,6 +2,7 @@
 //! few lines.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -20,8 +21,9 @@ use hp_platform::paths::{AppMode, DataRoots};
 use hp_ui::ThemeMode;
 use hp_ui::theme;
 use serde_json::json;
+use tempfile::TempDir;
 use tokio::runtime::Runtime;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Semaphore, broadcast, mpsc};
 
 use super::actions::CopyReport;
 use super::settings_screen::{Part, show_part};
@@ -33,7 +35,9 @@ struct FakeCore {
     /// The names of the commands that came.
     asked: Mutex<Vec<&'static str>>,
     /// Refuses to change anything and to shut down.
-    refuses: bool,
+    refuses: AtomicBool,
+    /// Without a permit the folders are being measured for ever.
+    disk: Semaphore,
     events: broadcast::Sender<CoreEvent>,
 }
 
@@ -43,7 +47,7 @@ impl FakeCore {
             command,
             Command::SettingsGeneralSet(_) | Command::AppQuit(_)
         );
-        if self.refuses && changes {
+        if self.refuses.load(Ordering::Relaxed) && changes {
             return Err(CommandError::new(ErrorCode::StorageError, []));
         }
         let lock = || self.view.lock().unwrap_or_else(PoisonError::into_inner);
@@ -81,7 +85,13 @@ impl CommandBus for FakeCore {
             .unwrap_or_else(PoisonError::into_inner)
             .push(envelope.command.name().as_str());
         let answer = self.answer(&envelope.command).map(Reply::Done);
-        Box::pin(std::future::ready(answer))
+        let is_walk = matches!(envelope.command, Command::StorageUsage(_));
+        Box::pin(async move {
+            if is_walk {
+                let _walked = self.disk.acquire().await;
+            }
+            answer
+        })
     }
 
     fn wait(&self, _: OperationId, _: Duration) -> BusFuture<'_, OperationOutcome> {
@@ -100,6 +110,7 @@ struct Stage {
     core: Arc<FakeCore>,
     shutdown: ShutdownSignal,
     window: VisualTestContext,
+    data: TempDir,
 }
 
 impl Stage {
@@ -124,12 +135,15 @@ impl Stage {
         let core = Arc::new(FakeCore {
             view: Mutex::new(view.clone()),
             asked: Mutex::new(Vec::new()),
-            refuses,
+            refuses: AtomicBool::new(refuses),
+            disk: Semaphore::new(1),
             events: broadcast::channel(16).0,
         });
+        let data = tempfile::tempdir().unwrap();
+        let roots = data.path().to_path_buf();
         let env = AppEnv {
             exe: "hiddenpool.exe".into(),
-            roots: DataRoots::from("data".into(), AppMode::Installed, &FileSettings::default()),
+            roots: DataRoots::from(roots, AppMode::Installed, &FileSettings::default()),
             version: "1.2.3",
             commit: "",
             built_at: None,
@@ -154,6 +168,7 @@ impl Stage {
             core,
             shutdown,
             window,
+            data,
         };
         stage.settle();
         stage
@@ -187,8 +202,9 @@ impl Stage {
         self.window.update(Window::has_active_dialog)
     }
 
-    fn was_asked(&self, command: &str) -> bool {
-        self.core.asked.lock().unwrap().contains(&command)
+    fn count(&self, command: &str) -> usize {
+        let asked = self.core.asked.lock().unwrap();
+        asked.iter().filter(|name| **name == command).count()
     }
 
     fn change(
@@ -296,7 +312,7 @@ fn closing_without_a_tray_icon_shuts_the_core_down_first(cx: &mut TestAppContext
         "the window went before the core"
     );
     stage.settle();
-    assert!(stage.was_asked("app_quit"));
+    assert_eq!(stage.count("app_quit"), 1);
 }
 
 #[gpui_kit::test]
@@ -342,19 +358,31 @@ fn f6_leads_to_the_menu_and_arrows_walk_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn opening_a_part_of_the_settings_asks_the_core_anew(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
-    let asked = |stage: &Stage| {
-        let asked = stage.core.asked.lock().unwrap();
-        asked
-            .iter()
-            .filter(|&&name| name == "storage_usage")
-            .count()
-    };
-    let at_start = asked(&stage);
     stage.window.update(|_, cx| show_part(Part::Storage, cx));
     stage.settle();
-    assert_eq!(asked(&stage), at_start, "the settings are not on screen");
+    let asked = stage.count("storage_usage");
+    assert_eq!(asked, 0, "the settings are not on screen");
     stage.press("secondary-,");
-    assert_eq!(asked(&stage), at_start + 1);
+    assert_eq!(stage.count("storage_usage"), 1);
+}
+
+#[gpui_kit::test]
+fn the_folders_are_there_before_they_are_measured(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.core.disk.forget_permits(1);
+    stage.window.update(|_, cx| show_part(Part::Storage, cx));
+    stage.press("secondary-,");
+    let folder = format!("open-{}", stage.data.path().display());
+    assert!(stage.window.debug_bounds(folder.leak()).is_some());
+    // Whoever comes back waits for the same answer.
+    stage.press("secondary-1");
+    stage.press("secondary-,");
+    assert_eq!(stage.count("storage_usage"), 1);
+    stage.core.disk.add_permits(1);
+    stage.settle();
+    stage.press("secondary-1");
+    stage.press("secondary-,");
+    assert_eq!(stage.count("storage_usage"), 2);
 }
 
 #[gpui_kit::test]

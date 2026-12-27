@@ -621,7 +621,8 @@ async fn a_sealed_profile_finds_its_things_as_soon_as_it_is_unlocked() {
     let ids = json!([shop.id]);
     let without = json!({ "profile_ids": ids, "remove": [extension["id"]] });
     ask(&shop.core, "profile_extensions", without).await;
-    let trusts = json!({ "profile_id": shop.id, "patch": { "skip_direct_prompt": true } });
+    let trusts = json!({ "profile_id": shop.id, "patch": {
+        "skip_direct_prompt": true, "ignores_new_address": true } });
     ask(&shop.core, "profile_update", trusts.clone()).await;
     let password = json!({ "profile_ids": ids, "password": OF_PROFILE });
     ask(&shop.core, "profile_seal", password.clone()).await;
@@ -637,12 +638,18 @@ async fn a_sealed_profile_finds_its_things_as_soon_as_it_is_unlocked() {
     let (one, set) = (&library["extensions"][0], &library["sets"][0]);
     assert_eq!(card["extensions"]["sets"], json!([set["id"]]));
     assert_eq!(card["extensions"]["removed"], json!([one["id"]]));
-    // Whether sites may see this computer is asked anew, and only once.
-    assert_eq!(card["skip_direct_prompt"], false);
+    // Whether sites may see this computer is asked anew, and only once. Neither does a file from
+    // elsewhere silence anything here.
+    let trusted = |card: &Value| {
+        let keys = ["skip_direct_prompt", "ignores_new_address"];
+        keys.map(|key| card[key].clone())
+    };
+    assert_eq!(trusted(&card), [json!(false), json!(false)]);
     ask(&there, "profile_update", trusts).await;
     ask(&there, "profile_lock", json!({ "profile_ids": ids })).await;
     ask(&there, "profile_unlock", password).await;
-    assert_eq!(shop.card(&there).await["skip_direct_prompt"], true);
+    let card = shop.card(&there).await;
+    assert_eq!(trusted(&card), [json!(true), json!(true)]);
 }
 
 async fn until_closed(core: &TestCore) {

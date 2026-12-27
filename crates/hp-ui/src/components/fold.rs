@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::base::Button;
 use gpui_kit::{
-    App, ElementId, FontWeight, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    Styled as _, Window, div, px,
+    App, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Styled as _, Window, div, px,
 };
 
 use super::Callback;
@@ -51,6 +51,7 @@ impl RenderOnce for Fold {
         let ground = hover.choose([t.bg.field, t.bg.hover, t.bg.pressed], cx);
         let ground = shade(&self.id, "ground", ground, window, cx);
         let on_toggle = self.on_toggle;
+        let selector = self.id.to_string();
         let icon = if self.open { Icon::Up } else { Icon::Down };
         hover
             .track(Button::new(self.id).track_focus(&focus))
@@ -69,6 +70,8 @@ impl RenderOnce for Fold {
             .text_role(TextRole::Body)
             .child(
                 div()
+                    // How a test finds what to press; nothing outside the tests.
+                    .debug_selector(move || selector)
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.name),

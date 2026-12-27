@@ -5,9 +5,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, Modifiers, Pixels, TestAppContext, Window};
+use gpui_kit::{App, Modifiers, Pixels, TestAppContext, Window, px, size};
 use hp_domain::command::profiles::ProfileUpdate;
-use hp_domain::command::routes::{RouteDelete, RouteImport};
+use hp_domain::command::routes::{RouteDelete, RouteImport, RouteUpdate};
 use hp_domain::command::sessions::ProfileStop;
 use hp_domain::profile::{ProfileCard, RouteName};
 use hp_domain::route::tor::Bridges;
@@ -883,4 +883,60 @@ fn a_proxy_the_program_downloads_through_stays(cx: &mut TestAppContext) {
     page.work(Work::Delete, &["Paris"]);
     page.click("confirm-yes");
     assert_eq!(page.proxies().len(), 0);
+}
+
+/// Whoever has asked for silence in the small window finds it here again, and takes it back.
+#[gpui_kit::test]
+fn new_addresses_are_ignored_and_told_again_where_they_belong(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    // High enough for everything in the windows.
+    page.window.simulate_resize(size(px(1280.), px(1600.)));
+    page.import("socks5://198.51.100.1:1080#Paris");
+    let paris = page.proxies()[0].id;
+    page.press("home");
+    page.press("enter");
+    for (answer, is_ignored) in [
+        ("proxy-new-address-1", true),
+        ("proxy-new-address-0", false),
+    ] {
+        page.click(answer);
+        assert_eq!(page.proxies()[0].ignores_new_address, is_ignored);
+    }
+    page.press("escape");
+
+    page.create("Shop", 1);
+    page.go_to(Section::Profiles);
+    page.press("home");
+    page.press("enter");
+    page.click("profile-rest");
+    let is_there = |page: &mut Page| {
+        page.bounds("profile-rest");
+        page.window.debug_bounds("profile-new-address-1").is_some()
+    };
+    assert!(
+        !is_there(&mut page),
+        "without a proxy there is nothing to ignore"
+    );
+    let give = |page: &mut Page, route_id: RouteId| {
+        let id = page.profile("Shop").id;
+        let patch = json!({ "profile_id": id, "patch": { "route_id": route_id } });
+        page.ask(serde_json::from_value::<ProfileUpdate>(patch).unwrap());
+    };
+    give(&mut page, paris);
+    page.click("profile-new-address-1");
+    assert!(page.profile("Shop").ignores_new_address);
+    page.press("escape");
+    page.press("secondary-z");
+    assert!(
+        !page.profile("Shop").ignores_new_address,
+        "the keys take it back"
+    );
+
+    // What is ignored for the proxy cannot be told again here.
+    page.press("enter");
+    page.click("profile-rest");
+    assert!(is_there(&mut page));
+    let ignores = json!({ "route_id": paris, "ignores_new_address": true });
+    page.ask(serde_json::from_value::<RouteUpdate>(ignores).unwrap());
+    assert!(!is_there(&mut page));
 }

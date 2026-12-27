@@ -523,6 +523,9 @@ mod tests {
         assert_eq!(areas("profile_update", named), [Area::Edit]);
         let quiet = patch(json!({ "skip_direct_prompt": true }));
         assert_eq!(areas("profile_update", quiet), [Area::Edit, Area::Direct]);
+        // No address of this computer is shown for it.
+        let ignores = json!({ "ignores_new_address": true });
+        assert_eq!(areas("profile_update", patch(ignores)), [Area::Edit]);
         assert_eq!(areas("trash_empty", json!({})), [Area::Delete]);
         assert_eq!(areas("profile_list", json!({})), [Area::See]);
         // Without the values of cookies nobody is signed in anywhere.

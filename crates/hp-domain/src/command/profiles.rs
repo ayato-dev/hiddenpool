@@ -163,6 +163,9 @@ pub struct ProfilePatch {
     pub launch: Option<LaunchOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_direct_prompt: Option<bool>,
+    /// Tell nobody when the proxy shows another address of the same country.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignores_new_address: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route_id: Option<RouteId>,
 }
@@ -190,6 +193,8 @@ pub struct ProfileBulkUpdate {
     pub set_stage_id: Option<Option<StageId>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_ignores_new_address: Option<bool>,
     pub add_tags: Vec<Tag>,
     pub remove_tags: Vec<Tag>,
 }
@@ -216,6 +221,7 @@ pub enum ProfilePart {
     Note,
     Picture,
     LaunchMode,
+    NewAddress,
     Launch,
     Route,
     Extensions,

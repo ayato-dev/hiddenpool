@@ -10,7 +10,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - When the traffic of a profile is stopped, you can wait for the connection and turn off reminders until the profile closes. HiddenPool goes on trying by itself.
 - Ready-made extensions: thirteen open-source ones, among them uBlock Origin, Bitwarden, Dark Reader and Cookie-Editor, are added in one click for both browsers. They come from the releases of their authors, and only the exact files HiddenPool knows are taken; ClearURLs for Firefox and Decentraleyes come from the stores. Agents can add them too.
 - Extensions of Manifest V2 work in AliasMode, the full uBlock Origin among them: they block requests, and their button, counter and shortcuts are in their place.
-- A proxy that has moved to another place: "Continue with the new IP address" restarts the browser with the settings of the new place.
+- When a proxy changes its IP address within its country, traffic goes on and a window tells you about it. Continue, change the proxy or close the profile. If the fingerprint no longer matches the address, "Restart" fixes it and keeps the tabs.
+- "Ignore IP changes within the country" in that window, for this session, this profile or this proxy. "IP changes" in the windows of the profile and the proxy brings the messages back.
+- A proxy that has moved to another country: "Continue with the new IP address" restarts the browser with the settings of the new place.
 - On a Mac, cookies, history and downloads of a disposable profile are kept only in memory. They were never on the disk, so nothing can be recovered.
 
 ### Changed

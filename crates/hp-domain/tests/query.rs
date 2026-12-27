@@ -34,6 +34,7 @@ fn card() -> ProfileCard {
         kind: ProfileKind::Persistent,
         launch_mode: LaunchMode::Normal,
         skip_direct_prompt: false,
+        ignores_new_address: false,
         launch: LaunchOptions::default(),
         created_at: NOW.unix_ms - 10 * DAY,
         updated_at: NOW.unix_ms,

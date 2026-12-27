@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Mutex;
 
-use gpui_kit::component::{Root, WindowExt as _};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Modifiers, TestAppContext, VisualTestContext, Window, point, px, size};
 use hp_domain::command::engines::{EngineCancel, EngineList};
 use hp_domain::command::fingerprints::{
@@ -27,7 +27,6 @@ use hp_domain::session::{LaunchProblem, NetworkState, Session, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
 
-use super::broken::Broken;
 use super::screen::{ProfilesScreen, Work};
 use super::{Changed, ProfilesStore, gate, labels, opening};
 use crate::ui::Ui;
@@ -1427,11 +1426,8 @@ fn a_broken_proxy_tells_of_itself_in_a_window_of_its_own(cx: &mut TestAppContext
     page.press("escape");
 
     // Put off, it does not come again by itself, but the row brings it back.
-    small.update(|window, cx| {
-        let small = Root::read(window, cx).view().clone();
-        let small = small.downcast::<Broken>().unwrap();
-        small.update(cx, |small, cx| small.wait(window, cx));
-    });
+    let wait = small.debug_bounds("broken-wait").unwrap().center();
+    small.simulate_click(wait, Modifiers::default());
     page.settle();
     assert_eq!(page.window.windows().len(), 1);
     breaks(&mut page);

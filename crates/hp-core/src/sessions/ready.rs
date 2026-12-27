@@ -42,6 +42,8 @@ pub struct Ready {
     monitor: Option<ScreenSize>,
     /// Its data are from a moment ago, even if it leaves nothing behind otherwise.
     goes_on: bool,
+    /// The way is not that of the profile, and the next start goes the own one again.
+    is_astray: bool,
 }
 
 impl Ready {
@@ -108,7 +110,9 @@ impl Parts {
         if card.is_locked() {
             return Err(LaunchProblem::Locked);
         }
-        card.route_id = wishes.way.unwrap_or(card.route_id);
+        let way = wishes.way.unwrap_or(card.route_id);
+        let is_astray = way != card.route_id;
+        card.route_id = way;
         if wishes.goes_on {
             card.launch.startup = Startup::RestoreLast;
         }
@@ -136,6 +140,7 @@ impl Parts {
             surroundings: Surroundings::default(),
             monitor,
             goes_on: wishes.goes_on,
+            is_astray,
         };
         let (surroundings, verdict) = self.look_around(&ready, wishes).await?;
         ready.surroundings = surroundings;
@@ -364,7 +369,7 @@ impl Parts {
         match verdict {
             Verdict::Agrees => {}
             // The next start goes its own way again, with what the profile had.
-            Verdict::Fit(geo) if !wishes.purpose.is_seen() || wishes.way.is_some() => {
+            Verdict::Fit(geo) if !wishes.purpose.is_seen() || ready.is_astray => {
                 ready.identity.geo = Some(geo);
             }
             Verdict::Accept(_) if !wishes.purpose.is_seen() => {}

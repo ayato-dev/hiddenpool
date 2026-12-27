@@ -74,7 +74,9 @@ fn tells(file: &Path) -> bool {
 async fn nothing_but_the_name_is_left_in_the_open() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await;
-    let card = create(&store).await;
+    let id = create(&store).await.id;
+    let ignores = patch(id, json!({ "ignores_new_address": true }));
+    let card = store.profiles().update(ignores).await.unwrap();
     let password = seal(&store, card.id).await;
 
     // Whoever knows the password sees the same profile as before.

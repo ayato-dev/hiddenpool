@@ -7,8 +7,10 @@ use gpui_kit::{
     SharedString, Styled as _, Window, div, px,
 };
 
+use super::choice::Choices;
 use super::feedback::{Hover, focus_of, focus_ring};
-use crate::motion::shade;
+use super::form::END_SPACE;
+use crate::motion::{arrive, shade};
 use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 /// Only the picture: the row around it is what one presses.
@@ -57,6 +59,7 @@ pub struct CheckRow {
     checked: bool,
     enabled: bool,
     children: Vec<AnyElement>,
+    below: Option<Choices>,
     on_change: OnChange,
 }
 
@@ -74,6 +77,7 @@ impl CheckRow {
             checked,
             enabled: true,
             children: Vec::new(),
+            below: None,
             on_change: Box::new(on_change),
         }
     }
@@ -81,6 +85,13 @@ impl CheckRow {
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    /// What there is to choose about it, on the same ground.
+    #[must_use]
+    pub fn below(mut self, choices: Option<Choices>) -> Self {
+        self.below = choices;
         self
     }
 }
@@ -106,6 +117,14 @@ impl RenderOnce for CheckRow {
         let ground = shade(&self.id, "ground", ground, window, cx);
         let on_change = self.on_change;
         let selector = self.id.to_string();
+        let below = self.below.map(|choices| {
+            let choices = div()
+                .flex()
+                .px(END_SPACE)
+                .pb(END_SPACE)
+                .child(choices.in_line());
+            arrive(choices, (self.id.clone(), "below"), window, cx)
+        });
         let words = self.children.is_empty().then(|| {
             div()
                 .flex_1()
@@ -121,10 +140,9 @@ impl RenderOnce for CheckRow {
             .on_change(move |state, _, window, cx| {
                 on_change(state == CheckboxState::Checked, window, cx);
             });
-        hover
+        let row = hover
             .track(row)
             .relative()
-            .flex_none()
             .w_full()
             .rounded(metrics::RADIUS)
             .bg(ground)
@@ -139,11 +157,18 @@ impl RenderOnce for CheckRow {
                     .min_h(metrics::CONTROL)
                     .px(metrics::FIELD_SPACE)
                     .py(px(8.))
-                    .when(!self.enabled, |this| this.opacity(0.5))
                     .child(CheckBox::new(self.checked))
                     .children(words)
                     .children(self.children),
             )
-            .children(ring)
+            .children(ring);
+        div()
+            .flex_none()
+            .w_full()
+            .rounded(metrics::RADIUS)
+            .when(below.is_some(), |this| this.bg(t.bg.field))
+            .when(!self.enabled, |this| this.opacity(0.5))
+            .child(row)
+            .children(below)
     }
 }

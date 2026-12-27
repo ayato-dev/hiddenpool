@@ -15,7 +15,7 @@ use hp_domain::route::tor::{Bridges, Tor};
 use hp_domain::route::tunnel::Tunnel;
 use hp_domain::route::xray::{Cover, Server};
 use hp_domain::route::{
-    CheckReport, Line, LineProblem, Password, PasswordState, Protocol, Proxy, RouteCard, Way,
+    CheckReport, Exit, Line, LineProblem, Password, PasswordState, Protocol, Proxy, RouteCard, Way,
     parse_line,
 };
 use hp_ui::components::Callback;
@@ -33,7 +33,7 @@ use super::words;
 use crate::ui::card;
 use crate::ui::core_link::send;
 use crate::ui::format;
-use crate::ui::profiles::{chosen, explain_text};
+use crate::ui::profiles::{broken, chosen, explain_text};
 use crate::ui::written::{SavesFields, Written};
 use crate::ui::{Ui, i18n};
 
@@ -59,6 +59,7 @@ fn nothing(card: &RouteCard) -> RouteUpdate {
         name: None,
         way: None,
         password: None,
+        ignores_new_address: None,
     }
 }
 
@@ -527,6 +528,28 @@ impl Details {
         rows
     }
 
+    /// Whether the person hears of its new addresses. `None`: it shows another one all the time.
+    fn new_address(card: &RouteCard, cx: &mut Context<Self>) -> Option<FormGroup> {
+        let exit = card.last_check.as_ref().map(|last| &last.exit);
+        let is_changing = matches!(exit, Some(Exit::Changing { .. }));
+        let ignores = card.ignores_new_address;
+        if !ignores && (is_changing || matches!(card.way, Way::Tor(_))) {
+            return None;
+        }
+        let this = cx.entity();
+        let choose = move |ignores, window: &mut Window, cx: &mut App| {
+            let edit: Edit = Box::new(move |card| {
+                (ignores != card.ignores_new_address).then(|| RouteUpdate {
+                    ignores_new_address: Some(ignores),
+                    ..nothing(card)
+                })
+            });
+            this.update(cx, |this, cx| this.choose(edit, window, cx));
+        };
+        let row = broken::setting("proxy-new-address", ignores, cx, choose);
+        Some(FormGroup::new([row]))
+    }
+
     /// What the last check has found out.
     fn exit_rows(report: &CheckReport, cx: &App) -> Vec<FormRow> {
         let row = |key: &str, value: Option<SharedString>| {
@@ -626,6 +649,7 @@ impl Render for Details {
                     .children(coming.map(|text| card::note(text, cx)))
                     .children(alerts)
                     .children(rows)
+                    .children(Self::new_address(&card, cx))
                     .children(exit),
             )
             .child(

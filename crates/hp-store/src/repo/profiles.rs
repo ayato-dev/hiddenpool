@@ -13,7 +13,7 @@ use hp_domain::profile::{
     VersionId, numbered_names,
 };
 use hp_domain::{ProfileId, RouteId};
-use rusqlite::{Connection, OptionalExtension as _, Row, ToSql};
+use rusqlite::{Connection, OptionalExtension as _, Row, ToSql, params};
 
 use super::seals::{self, Keyring};
 use super::{from_text, identities, to_text};
@@ -33,8 +33,8 @@ const SELECT: &str = "SELECT id, name, group_id, stage_id, pinned, note, engine,
       ORDER BY tag.name_key)), extensions, sealed, \
      (SELECT archive_bytes FROM profile_seal WHERE profile_id = profile.id), \
      (SELECT sealed_at FROM profile_seal WHERE profile_id = profile.id), picture, \
-     (SELECT payload ->> '$.device.kind' FROM identity WHERE profile_id = profile.id) \
-     FROM profile";
+     (SELECT payload ->> '$.device.kind' FROM identity WHERE profile_id = profile.id), \
+     ignores_new_address FROM profile";
 
 /// A version of a browser. `None`: what stands there is no version.
 pub type Pin = (EngineId, Option<VersionId>);
@@ -100,6 +100,8 @@ fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
         kind: from_text(TABLE, row.get(9)?)?,
         launch_mode: from_text(TABLE, row.get(10)?)?,
         skip_direct_prompt: row.get(11)?,
+        // Missing: nobody has chosen.
+        ignores_new_address: row.get::<_, Option<bool>>(25)?.unwrap_or_default(),
         launch: serde_json::from_str(&row.get::<_, String>(12)?)?,
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
@@ -304,10 +306,10 @@ pub(super) fn write_card(
         "UPDATE profile SET name = ?2, name_key = ?3, group_id = ?4, stage_id = ?5, \
          pinned = ?6, note = ?7, kind = ?8, launch_mode = ?9, launch = ?10, launch_schema = ?11, \
          skip_direct_prompt = ?12, updated_at = ?13, route_id = ?14, extensions = ?15, \
-         picture = ?16 \
+         picture = ?16, ignores_new_address = ?17 \
          WHERE id = ?1",
     )?
-    .execute((
+    .execute(params![
         card.id.to_string(),
         card.name.as_str(),
         card.name.key(),
@@ -326,7 +328,8 @@ pub(super) fn write_card(
         card.picture
             .map(|picture| serde_json::to_string(&picture))
             .transpose()?,
-    ))?;
+        card.ignores_new_address,
+    ])?;
     Ok(())
 }
 
@@ -533,6 +536,7 @@ fn apply(card: &mut ProfileCard, patch: ProfilePatch) -> Result<(), StoreError> 
         launch_mode,
         launch,
         skip_direct_prompt,
+        ignores_new_address,
         route_id,
     } = patch;
     replace(&mut card.name, name);
@@ -546,6 +550,7 @@ fn apply(card: &mut ProfileCard, patch: ProfilePatch) -> Result<(), StoreError> 
     replace(&mut card.launch_mode, launch_mode);
     replace(&mut card.launch, launch);
     replace(&mut card.skip_direct_prompt, skip_direct_prompt);
+    replace(&mut card.ignores_new_address, ignores_new_address);
     replace(&mut card.route_id, route_id);
     Ok(())
 }
@@ -579,6 +584,7 @@ fn put_back(
         ProfilePart::Note => card.note.clone_from(&old.note),
         ProfilePart::Picture => card.picture = old.picture,
         ProfilePart::LaunchMode => card.launch_mode = old.launch_mode,
+        ProfilePart::NewAddress => card.ignores_new_address = old.ignores_new_address,
         ProfilePart::Launch => card.launch.clone_from(&old.launch),
         ProfilePart::Extensions => card.extensions.clone_from(&old.extensions),
     }
@@ -741,6 +747,7 @@ impl ProfilesRepo {
                         kind: request.kind,
                         launch_mode: request.launch_mode,
                         skip_direct_prompt: false,
+                        ignores_new_address: false,
                         launch: request.launch.clone(),
                         created_at: now,
                         updated_at: now,
@@ -800,6 +807,8 @@ impl ProfilesRepo {
                     replace(&mut card.group_id, request.set_group_id);
                     replace(&mut card.stage_id, request.set_stage_id);
                     replace(&mut card.pinned, request.set_pinned);
+                    let ignores = request.set_ignores_new_address;
+                    replace(&mut card.ignores_new_address, ignores);
                     check_links(conn, &card, Some(card_before))?;
                     if new_tags {
                         card.tags.extend(request.add_tags.iter().cloned());

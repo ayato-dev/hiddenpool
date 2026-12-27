@@ -530,6 +530,8 @@ fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError>
         launch: card.launch.within_limits(),
         // Whether sites may see the address of this computer is asked anew.
         skip_direct_prompt: false,
+        // Somebody else's file silences no warning here.
+        ignores_new_address: false,
         deleted_at: None,
         seal: None,
         ..card

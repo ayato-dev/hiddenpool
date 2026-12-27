@@ -105,6 +105,7 @@ impl RoutesService {
             name,
             way,
             password,
+            ignores_new_address,
         } = request;
         let before = self.store.routes().get(route_id).await?;
         let changed = way.as_ref().or(password.as_ref().map(|_| &before.way));
@@ -135,12 +136,14 @@ impl RoutesService {
             }
         }
         let is_new = password.as_ref().is_some_and(|new| !new.is_empty());
-        let key = self.key(keeps || is_new).await?;
         let edit = RouteEdit {
             name,
             way,
             password,
+            ignores_new_address,
         };
+        let is_needed = edit.is_about_the_way() && (keeps || is_new);
+        let key = self.key(is_needed).await?;
         Ok(self.store.routes().update(route_id, edit, key).await?)
     }
 

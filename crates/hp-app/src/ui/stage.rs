@@ -9,7 +9,6 @@ use gpui_kit::{
     MouseMoveEvent, Pixels, PlatformInput, Point, Render, Task, Window, WindowOptions, point, px,
     size,
 };
-use hp_domain::ProfileId;
 use hp_domain::command::transfer::{FileContents, FilePart, FileProfile};
 use hp_domain::engine::EngineState;
 use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
@@ -17,9 +16,11 @@ use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::session::LaunchProblem;
 use hp_domain::settings::{Language, Theme};
 use hp_domain::update::{Release, UpdateState};
+use hp_domain::{ProfileId, RouteId};
 
 use super::extensions::ExtensionsScreen;
 use super::profiles::ProfilesScreen;
+use super::profiles::broken::{Broken, Moment, SIZE};
 use super::proxies::ProxiesScreen;
 use super::section::Section;
 use super::settings_screen::{Part, show_part};
@@ -48,6 +49,7 @@ pub enum Scene {
     FingerprintChecked,
     ProfilesOpen,
     ProfilesBroken,
+    ProfileMoved,
     ProxyNow,
     ProfilesDense,
     ProfileCreate,
@@ -145,6 +147,7 @@ impl Scene {
             Self::FingerprintChecked,
             Self::ProfilesOpen,
             Self::ProfilesBroken,
+            Self::ProfileMoved,
             Self::ProxyNow,
             Self::ProfilesDense,
             Self::ProfileCreate,
@@ -458,7 +461,9 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
             press(&["home", "down", "enter"], window, cx);
         }
-        Scene::ProfilesBroken | Scene::ProxyNow => break_a_proxy(scene, window, cx),
+        Scene::ProfilesBroken | Scene::ProfileMoved | Scene::ProxyNow => {
+            break_a_proxy(scene, window, cx);
+        }
         Scene::ProfilesDense => {
             let profiles = Ui::global(cx).profiles.clone();
             profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
@@ -800,9 +805,16 @@ fn open_beside<V: Render + 'static>(
     cx.spawn(async move |_| opening.await.map(|(window, _)| window))
 }
 
-/// The rows of profiles whose proxy has broken off, or the question about an open one.
+/// The rows of profiles whose proxy has broken off or shows another address, or the question about
+/// an open one.
 fn break_a_proxy(scene: Scene, window: &mut Window, cx: &mut App) {
     let profiles = Ui::global(cx).profiles.clone();
+    if matches!(scene, Scene::ProfileMoved) {
+        profiles.update(cx, |profiles, cx| {
+            profiles.pretend_new_addresses(1, 3, false, cx);
+        });
+        return press(&["home", "enter"], window, cx);
+    }
     let route = profiles.update(cx, super::profiles::ProfilesStore::pretend_broken);
     if let (Scene::ProxyNow, Some(route)) = (scene, route) {
         let lists = super::profiles::entries::lists(cx);
@@ -811,23 +823,144 @@ fn break_a_proxy(scene: Scene, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The small window about a proxy that has broken off, with the list of others in it or not.
-pub fn open_broken(picks: bool, cx: &mut App) -> Option<Task<gpui_kit::Result<AnyWindowHandle>>> {
-    use super::profiles::broken::{Broken, SIZE, SIZE_OF_LIST};
+/// A picture of the small window that tells of proxies.
+#[derive(Debug, Clone, Copy)]
+pub struct Small {
+    pub name: &'static str,
+    tells: Tells,
+    moment: Moment,
+    is_ticked: bool,
+    has_long_names: bool,
+}
 
-    let profiles = Ui::global(cx).profiles.clone();
-    let route_id = profiles.update(cx, super::profiles::ProfilesStore::pretend_broken)?;
-    let size = if picks { SIZE_OF_LIST } else { SIZE };
-    let opening = open_beside(size, cx, move |_| Broken::pretend(route_id));
-    Some(cx.spawn(async move |cx| {
-        let window = opening.await?;
-        if picks {
-            window.update(cx, |_, window, cx| {
-                super::proxies::pick::open_instead_of(route_id, |_, _, _| {}, window, cx);
-            })?;
+#[derive(Debug, Clone, Copy)]
+enum Tells {
+    /// Of a proxy that has broken off, or has gone to another country.
+    Stopped { has_moved: bool },
+    /// Of proxies with other addresses, and of profiles whose browsers still fit them or not.
+    Changed {
+        proxies: usize,
+        profiles: usize,
+        fits: bool,
+    },
+}
+
+impl Small {
+    pub const ALL: [Self; 17] = {
+        const STOPPED: Tells = Tells::Stopped { has_moved: false };
+        const MOVED: Tells = Tells::Stopped { has_moved: true };
+        const ONE: Tells = Tells::changed(1, 1, true);
+        const UNFIT: Tells = Tells::changed(1, 1, false);
+        const MANY: Tells = Tells::changed(1, 8, false);
+        const PROXIES: Tells = Tells::changed(5, 12, true);
+        const PROXIES_UNFIT: Tells = Tells::changed(5, 12, false);
+        [
+            Self::new("broken-asks", STOPPED, Moment::Asks),
+            Self::new("broken-long", STOPPED, Moment::Asks).with_long_names(),
+            Self::new("broken-moved", MOVED, Moment::Asks),
+            Self::new("broken-picks", STOPPED, Moment::Picks),
+            Self::new("broken-works", STOPPED, Moment::Works),
+            Self::new("broken-fails", STOPPED, Moment::Fails),
+            Self::new("address-fits", ONE, Moment::Asks),
+            Self::new("address-ticked", ONE, Moment::Asks).ticked(),
+            Self::new("address-picks", ONE, Moment::Picks),
+            Self::new("address-unfit", UNFIT, Moment::Asks),
+            Self::new("address-works", UNFIT, Moment::Works),
+            Self::new("address-works-ticked", UNFIT, Moment::Works).ticked(),
+            Self::new("address-fails", UNFIT, Moment::Fails),
+            Self::new("address-many", MANY, Moment::Asks).ticked(),
+            Self::new("address-long", MANY, Moment::Asks).with_long_names(),
+            Self::new("address-proxies", PROXIES, Moment::Asks).ticked(),
+            Self::new("address-proxies-unfit", PROXIES_UNFIT, Moment::Asks),
+        ]
+    };
+
+    const fn new(name: &'static str, tells: Tells, moment: Moment) -> Self {
+        Self {
+            name,
+            tells,
+            moment,
+            is_ticked: false,
+            has_long_names: false,
         }
-        Ok(window)
-    }))
+    }
+
+    const fn ticked(mut self) -> Self {
+        self.is_ticked = true;
+        self
+    }
+
+    const fn with_long_names(mut self) -> Self {
+        self.has_long_names = true;
+        self
+    }
+
+    /// Lets it happen, and tells to which proxies. The window of the program comes by itself then.
+    pub fn happen(self, cx: &mut App) -> Vec<RouteId> {
+        let store = Ui::global(cx).profiles.clone();
+        store.update(cx, |store, cx| {
+            if self.has_long_names {
+                store.pretend_long_names();
+            }
+            match self.tells {
+                Tells::Stopped { has_moved: false } => {
+                    store.pretend_broken(cx).into_iter().collect()
+                }
+                Tells::Stopped { has_moved: true } => {
+                    let place = hp_domain::route::Place {
+                        country: "PL".to_owned(),
+                        city: Some("Warsaw".to_owned()),
+                        time_zone: Some("Europe/Warsaw".to_owned()),
+                        point: None,
+                        network: None,
+                    };
+                    let why = hp_domain::session::CutReason::Moved { place };
+                    store.pretend_cut(why, cx).into_iter().collect()
+                }
+                Tells::Changed {
+                    proxies,
+                    profiles,
+                    fits,
+                } => store.pretend_new_addresses(proxies, profiles, fits, cx),
+            }
+        })
+    }
+
+    pub fn open(self, cx: &mut App) -> Task<gpui_kit::Result<AnyWindowHandle>> {
+        let route_ids = self.happen(cx);
+        let Self {
+            tells,
+            moment,
+            is_ticked,
+            ..
+        } = self;
+        let is_stopped = matches!(tells, Tells::Stopped { .. });
+        let opening = open_beside(SIZE, cx, move |cx| {
+            Broken::pretend(is_stopped, route_ids, moment, is_ticked, cx)
+        });
+        cx.spawn(async move |cx| {
+            let window = opening.await?;
+            if moment == Moment::Picks {
+                window.update(cx, |_, window, cx| {
+                    let view = Root::read(window, cx).view().clone();
+                    if let Ok(broken) = view.downcast::<Broken>() {
+                        broken.update(cx, |broken, cx| broken.pretend_pick(window, cx));
+                    }
+                })?;
+            }
+            Ok(window)
+        })
+    }
+}
+
+impl Tells {
+    const fn changed(proxies: usize, profiles: usize, fits: bool) -> Self {
+        Self::Changed {
+            proxies,
+            profiles,
+            fits,
+        }
+    }
 }
 
 /// The window of the installer at one of its moments.

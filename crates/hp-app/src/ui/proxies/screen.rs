@@ -382,6 +382,7 @@ impl ProxiesScreen {
                     name: None,
                     way: None,
                     password: Some(Password::default()),
+                    ignores_new_address: None,
                 };
                 send(request, cx, |_, _, _| {});
             }

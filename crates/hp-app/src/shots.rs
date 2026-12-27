@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::AsyncApp;
+use gpui_kit::{AnyWindowHandle, AsyncApp};
 use hp_core::{AppEnv, Core, load_file_settings};
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
 use hp_domain::identity::DeviceKind;
@@ -181,41 +181,46 @@ async fn settle(cx: &mut AsyncApp) {
     }
 }
 
-/// The windows that live without the core: that of the installer, and the one about a silent proxy.
+/// The windows that live without the core: that of the installer, and the one about proxies.
 async fn shoot_beside(
     folder: &Path,
     wanted: &str,
     (theme, language): (&str, &str),
     cx: &mut AsyncApp,
 ) -> anyhow::Result<()> {
-    let mut windows = Vec::new();
     #[cfg(windows)]
     for (is_removal, name) in [(false, "setup"), (true, "removal")] {
         for moment in ["asks", "waits", "works-30", "works-70", "done", "failed"] {
             let name = format!("{name}-{moment}-{theme}-{language}");
             if name.contains(wanted) {
                 let opening = cx.update(|cx| stage::open_setup(moment, is_removal, cx));
-                windows.push((name, opening.await?));
+                save_beside(folder, &name, opening.await?, cx).await?;
             }
         }
     }
-    for (picks, name) in [(false, "broken-asks"), (true, "broken-picks")] {
-        let name = format!("{name}-{theme}-{language}");
-        if name.contains(wanted)
-            && let Some(opening) = cx.update(|cx| stage::open_broken(picks, cx))
-        {
-            windows.push((name, opening.await?));
+    // One after another: all of them look at the same profiles.
+    for small in stage::Small::ALL {
+        let name = format!("{}-{theme}-{language}", small.name);
+        if name.contains(wanted) {
+            let window = cx.update(|cx| small.open(cx)).await?;
+            save_beside(folder, &name, window, cx).await?;
         }
-    }
-    for (name, window) in windows {
-        for _ in 0..FRAMES_BESIDE {
-            cx.update(|cx| stage::draw_beside(window, cx));
-            cx.background_executor().timer(FRAME).await;
-        }
-        let path = folder.join(format!("{name}.png"));
-        cx.update(|cx| stage::save_beside(window, &path, cx))?;
     }
     Ok(())
+}
+
+async fn save_beside(
+    folder: &Path,
+    name: &str,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    for _ in 0..FRAMES_BESIDE {
+        cx.update(|cx| stage::draw_beside(window, cx));
+        cx.background_executor().timer(FRAME).await;
+    }
+    let path = folder.join(format!("{name}.png"));
+    cx.update(|cx| stage::save_beside(window, &path, cx))
 }
 
 async fn shoot_all(

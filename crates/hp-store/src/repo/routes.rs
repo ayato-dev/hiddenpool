@@ -32,7 +32,8 @@ const SELECT: &str = "SELECT id, name, kind, params, has_password, created_at, u
      (SELECT json_group_array(hop_id) FROM (SELECT hop_id FROM route_hop \
       WHERE chain_id = route.id ORDER BY position)), \
      (SELECT report FROM route_check WHERE route_id = route.id \
-      ORDER BY checked_at DESC, id DESC LIMIT 1), subscription_id, is_gone \
+      ORDER BY checked_at DESC, id DESC LIMIT 1), subscription_id, is_gone, \
+     ignores_new_address \
      FROM route";
 
 fn to_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
@@ -78,6 +79,7 @@ fn card(row: &Row<'_>) -> Result<RouteCard, StoreError> {
             .transpose()
             .map_err(bad_row)?,
         is_gone: row.get(12)?,
+        ignores_new_address: row.get(13)?,
     })
 }
 
@@ -263,6 +265,16 @@ pub struct RouteEdit {
     pub way: Option<Way>,
     /// An empty one takes the password away.
     pub password: Option<Password>,
+    pub ignores_new_address: Option<bool>,
+}
+
+impl RouteEdit {
+    /// Whether what the route is called, where it leads or its secret changes. Only then its key
+    /// is needed.
+    #[must_use]
+    pub fn is_about_the_way(&self) -> bool {
+        self.name.is_some() || self.way.is_some() || self.password.is_some()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -358,6 +370,15 @@ impl RoutesRepo {
                 let before = get(conn, id)?;
                 if before.is_built_in() {
                     return Err(StoreError::RouteIsBuiltIn);
+                }
+                if let Some(ignores) = edit.ignores_new_address {
+                    conn.prepare_cached(
+                        "UPDATE route SET ignores_new_address = ?2, updated_at = ?3 WHERE id = ?1",
+                    )?
+                    .execute((id.to_string(), ignores, now))?;
+                }
+                if !edit.is_about_the_way() {
+                    return get(conn, id);
                 }
                 let name = edit.name.unwrap_or(before.name);
                 check_name_is_free(conn, TABLE, (name.as_str(), &name.key()), &id.to_string())?;

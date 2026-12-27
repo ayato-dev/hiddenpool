@@ -112,8 +112,13 @@ impl Shop {
     }
 
     async fn export(&self, password: &str) -> Value {
+        self.export_without(password, json!([])).await
+    }
+
+    async fn export_without(&self, password: &str, without: Value) -> Value {
         let export = json!({
             "profile_ids": [self.id], "path": self.file, "password": password,
+            "without": without,
         });
         run(&self.core, "profile_export", export).await.unwrap()
     }
@@ -124,15 +129,50 @@ impl Shop {
     }
 
     async fn import(&self, there: &TestCore, password: &str) -> Result<Value, String> {
-        let import = json!({
-            "path": self.file, "password": password, "profile_ids": [self.id],
-        });
-        run(there, "profile_import", import).await
+        self.import_as(there, password, json!({})).await
+    }
+
+    /// `wishes`: what the person has chosen besides the profiles.
+    async fn import_as(
+        &self,
+        there: &TestCore,
+        password: &str,
+        mut wishes: Value,
+    ) -> Result<Value, String> {
+        wishes["path"] = json!(self.file);
+        wishes["password"] = json!(password);
+        wishes["profile_ids"] = json!([self.id]);
+        run(there, "profile_import", wishes).await
+    }
+
+    /// Gives the profile an extension of the person's own, in a set.
+    async fn extend(&self) -> Value {
+        let files = tempfile::tempdir().unwrap();
+        let manifest = r#"{ "manifest_version": 3, "name": "Counter", "version": "1.2" }"#;
+        std::fs::write(files.path().join("manifest.json"), manifest).unwrap();
+        let add = json!({ "source": files.path() });
+        let extension = ask(&self.core, "extension_add", add).await;
+        let set = json!({ "name": "Basics", "extension_ids": [extension["id"]] });
+        let set = ask(&self.core, "extension_set_create", set).await;
+        let choose = json!({ "profile_ids": [self.id], "add_sets": [set["id"]] });
+        ask(&self.core, "profile_extensions", choose).await;
+        extension
     }
 
     async fn card(&self, there: &TestCore) -> Value {
         ask(there, "profile_get", json!({ "profile_id": self.id })).await
     }
+}
+
+/// Whether the file says it anywhere, for one without a password.
+fn tells(file: &str, word: &str) -> bool {
+    let file = std::fs::read(file).unwrap();
+    file.windows(word.len()).any(|part| part == word.as_bytes())
+}
+
+async fn add_proxy(core: &TestCore, address: &str) -> Value {
+    let text = json!({ "text": format!("socks5://{address}") });
+    ask(core, "route_import", text).await["lines"][0]["route_id"].take()
 }
 
 async fn proxies(core: &TestCore) -> Vec<Value> {
@@ -253,6 +293,175 @@ async fn without_a_password_only_the_settings_go() {
     assert!(!folder(&there, &shop.id).exists());
     // The proxy is there and wants its password.
     assert_eq!(proxies(&there).await[0]["password"], "lost");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_goes_without_its_proxy_and_keeps_its_sign_ins() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    shop.export_without(PASSWORD, json!(["proxies"])).await;
+    let look = shop.look(&there, PASSWORD).await;
+    assert_eq!(look["parts"], json!(["browser_data", "labels"]));
+    assert_eq!(look["new_routes"], 0);
+    shop.import(&there, PASSWORD).await.unwrap();
+    assert_eq!(proxies(&there).await.len(), 0);
+    let cookies = kept(&there, &shop.id, "Default/Network/Cookies");
+    assert_eq!(cookies.unwrap(), b"cookies of the shop");
+    let card = shop.card(&there).await;
+    assert_eq!(card["note"], "a note");
+    // Nobody lets it show this computer by itself.
+    let launch = json!({ "profile_ids": [shop.id], "wait_s": 30 });
+    let sessions = ask(&there, "profile_launch", launch).await;
+    assert_eq!(sessions[0]["state"], "failed");
+    assert_eq!(sessions[0]["problem"], "direct_asks");
+    // At home it has everything as before.
+    assert_ne!(shop.card(&shop.core).await["route_id"], card["route_id"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whatever_stays_behind_is_not_in_the_file() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    shop.extend().await;
+    // What a person has agreed to and what a page saw name the proxy as well.
+    let id = serde_json::from_value(shop.id.clone()).unwrap();
+    let place = json!({ "ip": "198.51.100.7" }).to_string();
+    let profiles = shop.core.store.profiles();
+    profiles.accept_place(id, place).await.unwrap();
+    let identities = shop.core.store.identities();
+    let (identity, _) = identities.get(id).await.unwrap();
+    let saw = json!({ "checked_at": 1, "findings": [{
+        "aspect": "calls", "outcome": "wrong", "expected": "198.51.100.7", "actual": "",
+    }] });
+    let saw = serde_json::from_value(saw).unwrap();
+    identities.note_check(id, identity, saw).await.unwrap();
+    let words = ["198.51.100.7", "Counter", "Basics", "a note", "UK"];
+    shop.export("").await;
+    for word in words {
+        assert!(tells(&shop.file, word), "{word}");
+    }
+    let parts = json!(["proxies", "extensions", "labels"]);
+    assert_eq!(shop.look(&there, "").await["parts"], parts);
+    shop.export_without("", parts).await;
+    for word in words {
+        assert!(!tells(&shop.file, word), "{word}");
+    }
+    let look = shop.look(&there, "").await;
+    assert_eq!(
+        (&look["parts"], &look["new_extensions"]),
+        (&json!([]), &json!([]))
+    );
+    shop.import(&there, "").await.unwrap();
+    let card = shop.card(&there).await;
+    assert_eq!(
+        (&card["name"], &card["pinned"]),
+        (&json!("Shop"), &json!(false))
+    );
+    assert_eq!(
+        (&card["tags"], &card["group_id"]),
+        (&json!([]), &Value::Null)
+    );
+    assert_eq!(ask(&there, "group_list", json!({})).await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_ins_can_stay_at_home_while_the_password_of_the_proxy_goes() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    // It is open, and nobody needs its data.
+    let launch = json!({ "profile_ids": [shop.id], "allow_direct": true });
+    ask(&shop.core, "profile_launch", launch).await;
+    let made = shop.export_without(PASSWORD, json!(["browser_data"])).await;
+    assert_eq!(made["without_data"], json!([]));
+    let look = shop.look(&there, PASSWORD).await;
+    assert_eq!(look["parts"], json!(["proxies", "labels"]));
+    shop.import(&there, PASSWORD).await.unwrap();
+    assert_eq!(proxies(&there).await[0]["password"], "set");
+    assert!(!folder(&there, &shop.id).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_gets_the_file_takes_what_they_want() {
+    let shop = Shop::new().await;
+    shop.extend().await;
+    shop.export(PASSWORD).await;
+
+    let there = computer().await;
+    let without = json!(["browser_data", "proxies", "extensions", "labels"]);
+    let nothing = json!({ "without": without });
+    shop.import_as(&there, PASSWORD, nothing).await.unwrap();
+    assert!(!folder(&there, &shop.id).exists());
+    assert_eq!(proxies(&there).await.len(), 0);
+    let library = ask(&there, "extension_list", json!({})).await;
+    assert_eq!(
+        (&library["extensions"], &library["sets"]),
+        (&json!([]), &json!([]))
+    );
+    assert_eq!(shop.card(&there).await["note"], "");
+
+    // With a proxy and a group of their own.
+    let there = computer().await;
+    let own = add_proxy(&there, "203.0.113.9:1080").await;
+    let group = json!({ "name": "Mine", "color": "red" });
+    let group = ask(&there, "group_create", group).await;
+    let wishes = json!({ "route_ids": [own], "group_id": group["id"] });
+    shop.import_as(&there, PASSWORD, wishes).await.unwrap();
+    let card = shop.card(&there).await;
+    assert_eq!((&card["route_id"], &card["group_id"]), (&own, &group["id"]));
+    assert_eq!(card["note"], "a note");
+    assert_eq!(proxies(&there).await.len(), 1);
+    assert!(kept(&there, &shop.id, "Default/Network/Cookies").is_some());
+
+    // Somebody has deleted that proxy meanwhile: nothing comes, and nothing stays.
+    let there = computer().await;
+    let gone = add_proxy(&there, "203.0.113.9:1080").await;
+    ask(&there, "route_delete", json!({ "route_ids": [gone] })).await;
+    let wishes = json!({ "route_ids": [gone] });
+    shop.import_as(&there, PASSWORD, wishes).await.unwrap_err();
+    assert!(!folder(&there, &shop.id).exists());
+    let left = ask(&there, "profile_list", json!({})).await;
+    assert_eq!(left["items"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn own_proxies_are_given_out_in_turn() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let new = json!({ "name": "Row", "count": 3, "engine": "aliasmode" });
+    let new = ask(&shop.core, "profile_create", new).await;
+    let ids: Vec<Value> = (0..3).map(|ix| new["profiles"][ix]["id"].clone()).collect();
+    let export = json!({ "profile_ids": ids, "path": shop.file });
+    run(&shop.core, "profile_export", export).await.unwrap();
+    let first = add_proxy(&there, "203.0.113.9:1080").await;
+    let second = add_proxy(&there, "203.0.113.10:1080").await;
+    let import = json!({ "path": shop.file, "profile_ids": ids, "route_ids": [first, second] });
+    run(&there, "profile_import", import).await.unwrap();
+    let cards = ask(&there, "profile_list", json!({})).await;
+    let count = |route: &Value| {
+        let cards = cards["items"].as_array().unwrap().iter();
+        cards.filter(|card| card["route_id"] == *route).count()
+    };
+    assert_eq!((count(&first), count(&second)), (2, 1));
+}
+
+/// Nobody can take anything out of what a password hides, but what lies beside it stays behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_profile_goes_without_its_proxy_too() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let ids = json!([shop.id]);
+    let password = json!({ "profile_ids": ids, "password": OF_PROFILE });
+    ask(&shop.core, "profile_seal", password.clone()).await;
+    until_closed(&shop.core).await;
+    shop.export_without(PASSWORD, json!(["proxies", "labels"]))
+        .await;
+    assert_eq!(shop.look(&there, PASSWORD).await["new_routes"], 0);
+    let group = json!({ "name": "Mine", "color": "red" });
+    let group = ask(&there, "group_create", group).await;
+    let own = add_proxy(&there, "203.0.113.9:1080").await;
+    let wishes = json!({ "route_ids": [own], "group_id": group["id"] });
+    shop.import_as(&there, PASSWORD, wishes).await.unwrap();
+    assert_eq!(shop.card(&there).await["group_id"], group["id"]);
+    ask(&there, "profile_unlock", password).await;
+    // It would rather not open than show this computer.
+    let launch = json!({ "profile_ids": ids, "allow_direct": true, "wait_s": 30 });
+    let sessions = ask(&there, "profile_launch", launch).await;
+    assert_eq!(sessions[0]["problem"], "no_route");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -388,15 +597,7 @@ async fn a_damaged_file_leaves_nothing_behind() {
 #[tokio::test(flavor = "multi_thread")]
 async fn extensions_and_chains_come_along() {
     let (shop, there) = (Shop::new().await, computer().await);
-    let files = tempfile::tempdir().unwrap();
-    let manifest = r#"{ "manifest_version": 3, "name": "Counter", "version": "1.2" }"#;
-    std::fs::write(files.path().join("manifest.json"), manifest).unwrap();
-    let add = json!({ "source": files.path() });
-    let extension = ask(&shop.core, "extension_add", add).await;
-    let set = json!({ "name": "Basics", "extension_ids": [extension["id"]] });
-    let set = ask(&shop.core, "extension_set_create", set).await;
-    let choose = json!({ "profile_ids": [shop.id], "add_sets": [set["id"]] });
-    ask(&shop.core, "profile_extensions", choose).await;
+    let extension = shop.extend().await;
     let text = json!({ "text": "socks5://198.51.100.8:1080" });
     ask(&shop.core, "route_import", text).await;
     let hops: Vec<Value> = proxies(&shop.core)

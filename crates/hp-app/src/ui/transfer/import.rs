@@ -1,28 +1,35 @@
 //! What is in a file with profiles, and which of them to take in.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
     PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div,
 };
-use hp_domain::ProfileId;
 use hp_domain::command::transfer::{
-    EXTENSION, FileContents, FileProfile, ProfileImport, ProfileImportLook, ProfileImportOutput,
+    EXTENSION, FileContents, FilePart, FileProfile, ProfileImport, ProfileImportLook,
+    ProfileImportOutput,
 };
 use hp_domain::error::CommandError;
 use hp_domain::route::Password;
+use hp_domain::{GroupId, ProfileId, RouteId};
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog::{self, Contents};
+use hp_ui::components::form::{FormGroup, FormRow};
+use hp_ui::components::menu::{MenuButton, MenuEntry};
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
-use super::{Kind, is_busy, run};
+use super::{Kind, is_busy, parts, run};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
-use crate::ui::profiles::engine_name;
+use crate::ui::profiles::{chosen, engine_name, entries};
+use crate::ui::proxies::pick::{Offer, ProxyList};
+use crate::ui::proxies::words;
 use crate::ui::{Ui, card, i18n, window};
 
 enum State {
@@ -34,12 +41,28 @@ enum State {
     Useless(SharedString),
 }
 
+/// Where the profiles get their proxies from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Proxies {
+    File,
+    Nowhere,
+    /// Out of those that are here, in turn.
+    Own(Vec<RouteId>),
+}
+
 struct Import {
     path: PathBuf,
     password: Password,
     fields: Entity<PasswordFields>,
     state: State,
     chosen: HashSet<ProfileId>,
+    proxies: Proxies,
+    /// The person looks for one of their own.
+    list: Option<ProxyList>,
+    /// `None`: as the file has it.
+    group: Option<GroupId>,
+    /// Besides the proxies, which have an answer of their own.
+    without: BTreeSet<FilePart>,
     problem: Option<SharedString>,
     _subscription: Subscription,
 }
@@ -84,8 +107,16 @@ pub fn open(path: PathBuf, window: &mut Window, cx: &mut App) {
 fn show(import: &Entity<Import>, window: &mut Window, cx: &mut App) {
     let import = import.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
-        let title = i18n::text("transfer.import.title", cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(import.clone())
+        let title = if import.read(cx).list.is_some() {
+            "transfer.import.choose_proxy"
+        } else {
+            "transfer.import.title"
+        };
+        let back = import.clone();
+        dialog::titled(dialog, i18n::text(title, cx), metrics::WINDOW, cx)
+            .child(import.clone())
+            // The way out of the list leads back to the file.
+            .on_cancel(move |_, _, cx| back.update(cx, |import, cx| !import.leave_list(cx)))
     });
 }
 
@@ -106,6 +137,10 @@ impl Import {
             fields,
             state: State::Reading,
             chosen: HashSet::new(),
+            proxies: Proxies::Nowhere,
+            list: None,
+            group: None,
+            without: BTreeSet::new(),
             problem: None,
             _subscription: subscription,
         }
@@ -150,6 +185,9 @@ impl Import {
             Ok(contents) => {
                 let new = contents.profiles.iter().filter(|profile| !profile.is_here);
                 self.chosen = new.map(|profile| profile.id).collect();
+                if contents.parts.contains(&FilePart::Proxies) {
+                    self.proxies = Proxies::File;
+                }
                 self.state = State::Known(contents);
             }
             // Only the password can be wrong once it has been given.
@@ -174,10 +212,22 @@ impl Import {
         if self.chosen.is_empty() {
             return;
         }
+        let mut without = self.without.clone();
+        let route_ids = match &self.proxies {
+            Proxies::File => Vec::new(),
+            Proxies::Nowhere => {
+                without.insert(FilePart::Proxies);
+                Vec::new()
+            }
+            Proxies::Own(route_ids) => route_ids.clone(),
+        };
         let request = ProfileImport {
             path: self.path.display().to_string(),
             password: self.password.clone(),
             profile_ids: self.chosen.iter().copied().collect(),
+            without,
+            route_ids,
+            group_id: self.group,
         };
         if is_busy(window, cx) {
             return;
@@ -235,20 +285,131 @@ impl Import {
         )
     }
 
+    fn take_along(&mut self, part: FilePart, is_on: bool) {
+        parts::put(&mut self.without, part, is_on);
+    }
+
+    fn set_proxies(&mut self, proxies: Proxies, cx: &mut Context<Self>) {
+        self.proxies = proxies;
+        cx.notify();
+    }
+
+    fn open_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        let done: Callback = {
+            let this = this.clone();
+            Rc::new(move |_, cx| {
+                this.update(cx, Self::leave_list);
+            })
+        };
+        let take = move |ids: Vec<RouteId>, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.set_proxies(Proxies::Own(ids), cx));
+        };
+        let list = ProxyList::new(Offer::Others, None, done, Rc::new(take), window, cx);
+        list.focus(window, cx);
+        self.list = Some(list);
+        cx.notify();
+    }
+
+    /// Tells whether the list was open.
+    fn leave_list(&mut self, cx: &mut Context<Self>) -> bool {
+        cx.notify();
+        self.list.take().is_some()
+    }
+
+    fn proxy_field(&self, contents: &FileContents, cx: &mut Context<Self>) -> MenuButton {
+        let name = match &self.proxies {
+            Proxies::File => i18n::text("transfer.import.from_file", cx),
+            Proxies::Nowhere => i18n::text("proxies.none", cx),
+            Proxies::Own(ids) => match ids[..] {
+                [id] => words::name(id, cx),
+                _ => i18n::text_counted("transfer.import.in_turn", ids.len(), cx),
+            },
+        };
+        let told = i18n::text_with("transfer.import.proxies_are", "name", &name, cx);
+        let (this, current) = (cx.entity(), self.proxies.clone());
+        let are_in_file = contents.parts.contains(&FilePart::Proxies);
+        let entries = Rc::new(move |cx: &App| {
+            let entry = |key: &str, proxies: Proxies| {
+                let (this, is_current) = (this.clone(), proxies == current);
+                MenuEntry::item(i18n::text(key, cx), move |_, cx| {
+                    this.update(cx, |this, cx| this.set_proxies(proxies.clone(), cx));
+                })
+                .chosen(is_current)
+            };
+            let from_file = are_in_file.then(|| entry("transfer.import.from_file", Proxies::File));
+            let choose = {
+                let this = this.clone();
+                let label = i18n::text("transfer.import.choose_proxy", cx);
+                MenuEntry::item(label, move |window, cx| {
+                    this.update(cx, |this, cx| this.open_list(window, cx));
+                })
+                .chosen(matches!(current, Proxies::Own(_)))
+            };
+            let mut entries: Vec<MenuEntry> = from_file.into_iter().collect();
+            entries.extend([entry("proxies.none", Proxies::Nowhere), choose]);
+            entries
+        });
+        MenuButton::new("import-proxies", told, chosen(name, None), entries)
+    }
+
+    /// What to take in besides the profiles, and how.
+    fn wishes(&self, contents: &FileContents, cx: &mut Context<Self>) -> FormGroup {
+        let this = cx.entity();
+        let labels = &FilePart::Labels;
+        let none = if contents.parts.contains(labels) && !self.without.contains(labels) {
+            "transfer.import.as_in_file"
+        } else {
+            "groups.none"
+        };
+        let group = entries::group_field_in_window(
+            "import-group",
+            none,
+            self.group,
+            cx,
+            move |id, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.group = id;
+                    cx.notify();
+                });
+            },
+        );
+        let rows = [
+            FormRow::new(
+                i18n::text("transfer.parts.proxies", cx),
+                self.proxy_field(contents, cx),
+            ),
+            FormRow::new(i18n::text("profiles.group", cx), group),
+        ];
+        let is_switch = |part: &&FilePart| **part != FilePart::Proxies;
+        let switches = contents.parts.iter().filter(is_switch);
+        let switches = switches.map(|part| parts::row(*part, &self.without, Self::take_along, cx));
+        FormGroup::new(rows.into_iter().chain(switches))
+    }
+
     /// What comes along with the profiles, and what does not.
-    fn besides(contents: &FileContents, cx: &App) -> Vec<SharedString> {
+    fn besides(&self, contents: &FileContents, cx: &App) -> Vec<SharedString> {
         let mut lines = Vec::new();
-        if contents.new_routes > 0 {
+        if contents.new_routes > 0 && self.proxies == Proxies::File {
             let key = "transfer.import.routes";
             lines.push(i18n::text_counted(key, contents.new_routes, cx));
         }
-        if !contents.new_extensions.is_empty() {
+        if !contents.new_extensions.is_empty() && !self.without.contains(&FilePart::Extensions) {
             let names = contents.new_extensions.join(", ");
             let key = "transfer.import.extensions";
             lines.push(i18n::text_with(key, "names", &names, cx));
         }
-        if contents.profiles.iter().any(|profile| !profile.has_data) {
+        if !contents.parts.contains(&FilePart::BrowserData) {
             lines.push(i18n::text("transfer.import.no_data", cx));
+        } else if !self.without.contains(&FilePart::BrowserData)
+            && contents.profiles.iter().any(|profile| !profile.has_data)
+        {
+            lines.push(i18n::text("transfer.import.some_data", cx));
+        }
+        let is_sealed =
+            |profile: &FileProfile| profile.engine.is_none() && self.chosen.contains(&profile.id);
+        if self.proxies != Proxies::File && contents.profiles.iter().any(is_sealed) {
+            lines.push(i18n::text("transfer.import.sealed_proxies", cx));
         }
         lines
     }
@@ -265,14 +426,17 @@ impl Import {
                 let rows: Vec<_> = profiles
                     .map(|(ix, profile)| self.profile(ix, profile, cx))
                     .collect();
-                let besides = Self::besides(contents, cx);
+                let wishes = self.wishes(contents, cx);
+                let besides = self.besides(contents, cx);
                 let besides = besides.into_iter().map(|text| card::words(text, cx));
                 div()
                     .flex()
                     .flex_col()
                     .gap(metrics::PART_SPACE)
-                    .child(dialog::lines().children(rows))
+                    // The list may be long, and nobody looks for more below its end.
+                    .child(wishes)
                     .children(besides)
+                    .child(dialog::lines().children(rows))
                     .into_any_element()
             }
         }
@@ -305,7 +469,14 @@ impl Import {
 }
 
 impl Render for Import {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(list) = &self.list {
+            let (this, label) = (cx.entity(), i18n::text("transfer.import.back", cx));
+            let back = Action::new("import-back", label, ActionLook::Quiet, move |_, cx| {
+                this.update(cx, Self::leave_list);
+            });
+            return Contents::new().child(list.show(window, cx)).buttons([back]);
+        }
         let cancel = card::cancel("import-cancel", cx);
         Contents::new()
             .child(self.content(cx))
@@ -314,13 +485,19 @@ impl Render for Import {
     }
 }
 
-/// A file with a few profiles for a picture; `None`: one that has a password.
+/// A file with a few profiles for a picture; `None`: one that has a password. `has_list`: the
+/// person looks for a proxy.
 #[cfg(feature = "test-support")]
-pub fn pretend(contents: Option<FileContents>, window: &mut Window, cx: &mut App) {
+pub fn pretend(contents: Option<FileContents>, has_list: bool, window: &mut Window, cx: &mut App) {
     let import = cx.new(|cx| Import::new(PathBuf::from("shops.hiddenpool"), window, cx));
     show(&import, window, cx);
-    import.update(cx, |import, cx| match contents {
-        Some(contents) => import.take(Ok(contents), window, cx),
-        None => import.ask_again(window, cx),
+    import.update(cx, |import, cx| {
+        match contents {
+            Some(contents) => import.take(Ok(contents), window, cx),
+            None => import.ask_again(window, cx),
+        }
+        if has_list {
+            import.open_list(window, cx);
+        }
     });
 }

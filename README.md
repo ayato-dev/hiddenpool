@@ -81,7 +81,7 @@ Claude, Cursor, Codex and other apps can drive profiles through a local MCP serv
 
 ### <img src="docs/media/tile-transfer.svg" width="32" align="top" alt=""> Moving profiles
 
-Take profiles to another computer in one password-protected file, still signed in. Import and export cookies as JSON or `cookies.txt`.
+Take profiles to another computer in one password-protected file, still signed in. Leave out the proxies, the cookies or the notes if you like. Import and export cookies as JSON or `cookies.txt`.
 
 </td>
 </tr>

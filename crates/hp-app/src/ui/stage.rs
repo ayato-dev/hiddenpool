@@ -10,7 +10,7 @@ use gpui_kit::{
     size,
 };
 use hp_domain::ProfileId;
-use hp_domain::command::transfer::{FileContents, FileProfile};
+use hp_domain::command::transfer::{FileContents, FilePart, FileProfile};
 use hp_domain::engine::EngineState;
 use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
 use hp_domain::profile::{EngineId, ProfileCard};
@@ -107,6 +107,7 @@ pub enum Scene {
     ProfilesHeld,
     ExportQuestion,
     ImportList,
+    ImportProxy,
     ImportLocked,
     FileAtWork,
     CookiesLoad,
@@ -201,6 +202,7 @@ impl Scene {
             Self::ProfilesHeld,
             Self::ExportQuestion,
             Self::ImportList,
+            Self::ImportProxy,
             Self::ImportLocked,
             Self::FileAtWork,
             Self::CookiesLoad,
@@ -450,6 +452,7 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         }
         Scene::ExportQuestion
         | Scene::ImportList
+        | Scene::ImportProxy
         | Scene::ImportLocked
         | Scene::FileAtWork
         | Scene::CookiesLoad => files(scene, window, cx),
@@ -619,8 +622,8 @@ fn files(scene: Scene, window: &mut Window, cx: &mut App) {
     let ids: Vec<ProfileId> = lists.profiles.iter().take(3).map(|card| card.id).collect();
     match scene {
         Scene::ExportQuestion => transfer::ask_to_export(ids, window, cx),
-        Scene::ImportLocked => transfer::pretend_import(None, window, cx),
-        Scene::ImportList => {
+        Scene::ImportLocked => transfer::pretend_import(None, false, window, cx),
+        Scene::ImportList | Scene::ImportProxy => {
             let profile = |(ix, card): (usize, &ProfileCard)| FileProfile {
                 id: card.id,
                 name: card.name.clone(),
@@ -631,6 +634,7 @@ fn files(scene: Scene, window: &mut Window, cx: &mut App) {
             let contents = FileContents {
                 is_locked: false,
                 made_at: 0,
+                parts: FilePart::ALL.into(),
                 profiles: lists
                     .profiles
                     .iter()
@@ -641,7 +645,8 @@ fn files(scene: Scene, window: &mut Window, cx: &mut App) {
                 new_routes: 3,
                 new_extensions: vec!["uBlock Origin".to_owned()],
             };
-            transfer::pretend_import(Some(contents), window, cx);
+            let has_list = matches!(scene, Scene::ImportProxy);
+            transfer::pretend_import(Some(contents), has_list, window, cx);
         }
         Scene::CookiesLoad => {
             if let Some(id) = ids.first() {

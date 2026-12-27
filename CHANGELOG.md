@@ -3,7 +3,12 @@
 This file follows [Keep a Changelog](https://keepachangelog.com), and versions follow
 [Semantic Versioning](https://semver.org).
 
-## 0.2.1 - 2026-12-26
+## 0.2.1 - 2026-12-27
+
+### Added
+
+- When exporting profiles, you choose what goes into the file: cookies and sign-ins, proxies, extensions, notes with tags and groups.
+- When importing profiles, you choose what to take from the file, which proxies to use instead of those in it, and the group to put the profiles into.
 
 ### Changed
 

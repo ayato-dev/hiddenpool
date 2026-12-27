@@ -1,12 +1,13 @@
 //! Profiles on their way to another computer (08 §4): everything the database knows of them, and
 //! how it settles in where a part of it is there already.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
+use hp_domain::command::transfer::FilePart;
 use hp_domain::extension::{Chosen, ExtensionCard, ExtensionSet};
-use hp_domain::profile::{Group, ProfileCard, RouteName, Stage};
+use hp_domain::profile::{Group, Note, ProfileCard, RouteName, Stage};
 use hp_domain::route::{Password, Way};
 use hp_domain::{ExtensionId, ExtensionSetId, GroupId, ProfileId, RouteId, StageId};
 use rusqlite::Connection;
@@ -111,9 +112,9 @@ impl PackedProfile {
     }
 
     /// `None` for a sealed one.
-    pub fn open_card(&mut self) -> Option<&mut ProfileCard> {
+    fn open(&mut self) -> Option<&mut Hidden> {
         match &mut self.inside {
-            Inside::Open(hidden) => Some(&mut hidden.card),
+            Inside::Open(hidden) => Some(hidden),
             Inside::Sealed(_) => None,
         }
     }
@@ -133,6 +134,12 @@ impl PackedProfile {
             sealed.written = <_>::default();
         }
     }
+
+    fn has_labels(&self) -> bool {
+        let card = self.card();
+        let is_grouped = card.group_id.is_some() || card.stage_id.is_some();
+        is_grouped || card.pinned || !card.tags.is_empty() || !card.note.as_str().is_empty()
+    }
 }
 
 impl Luggage {
@@ -150,6 +157,58 @@ impl Luggage {
         self.groups.retain(|group| needs.contains(&group.id.0));
         self.stages.retain(|stage| needs.contains(&stage.id.0));
         self.routes.retain(|route| needs.contains(&route.id.0));
+    }
+
+    /// Which parts there are besides the data of the browsers, which lie outside of it.
+    #[must_use]
+    pub fn parts(&self) -> BTreeSet<FilePart> {
+        let parts = [
+            (FilePart::Proxies, !self.routes.is_empty()),
+            (FilePart::Extensions, !self.extensions.is_empty()),
+            (
+                FilePart::Labels,
+                self.profiles.iter().any(PackedProfile::has_labels),
+            ),
+        ];
+        let there = parts.into_iter().filter(|(_, is_there)| *is_there);
+        there.map(|(part, _)| part).collect()
+    }
+
+    /// Takes a part out, as if the profiles had never had it. What the password of a profile
+    /// hides stays there: of a proxy that is no more than its id.
+    pub fn leave(&mut self, part: FilePart) {
+        let profiles = self.profiles.iter_mut();
+        match part {
+            FilePart::BrowserData => profiles.for_each(PackedProfile::leave_data),
+            FilePart::Proxies => {
+                self.routes.clear();
+                for hidden in profiles.filter_map(PackedProfile::open) {
+                    hidden.card.route_id = RouteId::DIRECT;
+                    // Both tell where the proxy was.
+                    (hidden.accepted_place, hidden.checked) = (None, None);
+                }
+            }
+            FilePart::Extensions => {
+                self.extensions.clear();
+                self.sets.clear();
+                for hidden in profiles.filter_map(PackedProfile::open) {
+                    hidden.card.extensions = Chosen::default();
+                }
+            }
+            FilePart::Labels => {
+                self.groups.clear();
+                self.stages.clear();
+                for profile in profiles {
+                    let card = match &mut profile.inside {
+                        Inside::Open(hidden) => &mut hidden.card,
+                        Inside::Sealed(sealed) => &mut sealed.card,
+                    };
+                    (card.group_id, card.stage_id, card.pinned) = (None, None, false);
+                    card.note = Note::default();
+                    card.tags.clear();
+                }
+            }
+        }
     }
 }
 
@@ -284,16 +343,22 @@ impl TransferRepo {
 
     /// Takes everything in or nothing. The files are in their places already: those of the
     /// profiles, and those of `extensions`, which are new here.
+    ///
+    /// The `own` proxies are given out in turn instead of those of the luggage, and with an own
+    /// group none of the others is used.
     pub async fn unpack(
         &self,
         luggage: Luggage,
         new: Vec<Stored>,
         key: Option<Arc<VaultKey>>,
+        own: (Vec<RouteId>, Option<GroupId>),
     ) -> Result<Vec<ProfileId>, StoreError> {
         let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write_bulk(move |conn| {
                 let here = settle(conn, &luggage, new, key.as_deref(), now)?;
+                let (own_routes, own_group) = own;
+                let mut own_routes = own_routes.into_iter().cycle();
                 let mut added = Vec::new();
                 for profile in luggage.profiles {
                     let id = profile.card().id;
@@ -302,10 +367,11 @@ impl TransferRepo {
                     }
                     match profile.inside {
                         Inside::Open(hidden) => {
-                            let hidden = Hidden {
-                                card: at_home(hidden.card, &here)?,
-                                ..*hidden
-                            };
+                            let mut card = at_home(hidden.card, &here)?;
+                            card.route_id = own_routes.next().unwrap_or(card.route_id);
+                            card.group_id = own_group.or(card.group_id);
+                            profiles::check_links(conn, &card, None)?;
+                            let hidden = Hidden { card, ..*hidden };
                             profiles::insert_open_part(conn, &hidden.card)?;
                             let place = hidden.accepted_place.as_deref();
                             let changed = hidden.card.updated_at;
@@ -314,8 +380,9 @@ impl TransferRepo {
                         }
                         Inside::Sealed(mut sealed) => {
                             let group = sealed.card.group_id;
-                            sealed.card.group_id =
-                                group.and_then(|id| here.groups.get(&id).copied());
+                            let group = group.and_then(|id| here.groups.get(&id).copied());
+                            sealed.card.group_id = own_group.or(group);
+                            profiles::check_links(conn, &sealed.card, None)?;
                             profiles::insert_open_part(conn, &sealed.card)?;
                             seals::insert_packed(conn, *sealed)?;
                         }

@@ -1,34 +1,34 @@
-//! The question what to save: everything under a password, or only the settings, which can be
-//! given to somebody else.
+//! The question what to save: everything for another computer of one's own, or less for somebody
+//! else.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div,
+    Subscription, Window,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::seals::ProfileSeal;
-use hp_domain::command::transfer::{EXTENSION, ProfileExport, ProfileExportOutput};
+use hp_domain::command::transfer::{EXTENSION, FilePart, ProfileExport, ProfileExportOutput};
 use hp_domain::route::Password;
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::dialog::{self, Contents};
+use hp_ui::components::form::FormGroup;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::metrics;
 
-use super::{Kind, file_name, is_busy, run, show_file, usual_folder};
+use super::{Kind, file_name, is_busy, parts, run, show_file, usual_folder};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::entries;
 use crate::ui::{Ui, card, i18n, window};
 
 struct Export {
     ids: Vec<ProfileId>,
-    /// With the sign-ins and the passwords, or only the settings.
-    is_whole: bool,
+    without: BTreeSet<FilePart>,
     fields: Entity<PasswordFields>,
     is_busy: bool,
     problem: Option<SharedString>,
@@ -70,7 +70,7 @@ impl Export {
         });
         Self {
             ids,
-            is_whole: true,
+            without: BTreeSet::new(),
             fields,
             is_busy: false,
             problem: None,
@@ -84,22 +84,22 @@ impl Export {
         if self.is_busy {
             return;
         }
-        if !self.is_whole {
-            self.choose_place(Password::default(), window, cx);
-            return;
-        }
         let fields = self.fields.read(cx);
         let password = fields.read(0, cx);
-        let problem = if fields.is_any_empty(cx) {
-            Some("password.empty")
-        } else if password != fields.read(1, cx) {
+        let problem = if password != fields.read(1, cx) {
             Some("password.differ")
+        } else if password.is_empty() && self.has_data() {
+            Some("password.empty")
         } else {
             None
         };
         if let Some(problem) = problem {
             self.problem = Some(i18n::text(problem, cx));
             cx.notify();
+            return;
+        }
+        if password.is_empty() {
+            self.choose_place(password, window, cx);
             return;
         }
         self.is_busy = true;
@@ -146,67 +146,67 @@ impl Export {
                 if let Some(dialog) = this.dialog {
                     window.close_dialog_by_id(dialog, cx);
                 }
-                begin(this.ids.clone(), &path, password, cx);
+                this.begin(&path, password, cx);
             });
         })
         .detach();
     }
 
-    fn choices(&self, cx: &mut Context<Self>) -> Choices {
-        let this = cx.entity();
-        let choice = |is_whole: bool, key: &str| {
-            let this = this.clone();
-            Choice::new(
-                i18n::text(key, cx),
-                self.is_whole == is_whole,
-                move |_, cx| {
-                    this.update(cx, |this, cx| {
-                        (this.is_whole, this.problem) = (is_whole, None);
-                        cx.notify();
-                    });
-                },
-            )
+    fn begin(&self, path: &Path, password: Password, cx: &mut App) {
+        let request = ProfileExport {
+            path: path.display().to_string(),
+            password,
+            profile_ids: self.ids.clone(),
+            without: self.without.clone(),
         };
-        let choices = [
-            choice(true, "transfer.export.whole"),
-            choice(false, "transfer.export.settings"),
-        ];
-        Choices::new(
-            "export-what",
-            i18n::text("transfer.export.what", cx),
-            choices,
-        )
-        .wide()
+        let (count, path) = (request.profile_ids.len(), path.to_path_buf());
+        let tell = move |done: ProfileExportOutput, window: &mut Window, cx: &mut App| {
+            let text = i18n::text_counted("transfer.exported", done.count, cx);
+            let show = Some(show_file(&path, cx));
+            toast::show(ToastKind::Info, text, show, window, cx);
+        };
+        run(Kind::Export, count, request, cx, tell);
     }
-}
 
-fn begin(ids: Vec<ProfileId>, path: &Path, password: Password, cx: &mut App) {
-    let request = ProfileExport {
-        path: path.display().to_string(),
-        password,
-        profile_ids: ids,
-    };
-    let (count, path) = (request.profile_ids.len(), path.to_path_buf());
-    let tell = move |done: ProfileExportOutput, window: &mut Window, cx: &mut App| {
-        let text = i18n::text_counted("transfer.exported", done.count, cx);
-        let show = Some(show_file(&path, cx));
-        toast::show(ToastKind::Info, text, show, window, cx);
-    };
-    run(Kind::Export, count, request, cx, tell);
+    fn take_along(&mut self, part: FilePart, is_on: bool) {
+        parts::put(&mut self.without, part, is_on);
+        // It may be about the password, and that may not be needed any more.
+        self.problem = None;
+    }
+
+    fn has_data(&self) -> bool {
+        !self.without.contains(&FilePart::BrowserData)
+    }
+
+    /// What the person would not expect.
+    fn warnings(&self, cx: &App) -> Vec<SharedString> {
+        let lists = entries::lists(cx);
+        let count = |is_so: &dyn Fn(&ProfileId) -> bool| {
+            let found = self.ids.iter().filter(|id| is_so(id));
+            found.count()
+        };
+        let open = count(&|id| lists.session(*id).is_some_and(SessionState::is_active));
+        let sealed = count(&|id| lists.profile(*id).is_some_and(|card| card.seal.is_some()));
+        let mut warnings = Vec::new();
+        if self.has_data() && open > 0 {
+            warnings.push(i18n::text_counted("transfer.export.open", open, cx));
+        }
+        if self.without.contains(&FilePart::Labels) && sealed > 0 {
+            warnings.push(i18n::text("transfer.export.sealed_labels", cx));
+        }
+        warnings
+    }
 }
 
 impl Render for Export {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lists = entries::lists(cx);
-        let is_open = |id: &&ProfileId| lists.session(**id).is_some_and(SessionState::is_active);
-        let open = self.ids.iter().filter(is_open).count();
-        let about = if self.is_whole {
-            "transfer.export.whole_about"
+        let about = if self.has_data() {
+            "transfer.export.remember"
+        } else if self.without.contains(&FilePart::Proxies) {
+            "transfer.export.unlocked"
         } else {
-            "transfer.export.settings_about"
+            "transfer.export.unlocked_proxies"
         };
-        let warning = (self.is_whole && open > 0)
-            .then(|| i18n::text_counted("transfer.export.open", open, cx));
         let label = if self.is_busy {
             "password.busy"
         } else {
@@ -222,11 +222,14 @@ impl Render for Export {
                 this.update(cx, |this, cx| this.go_on(window, cx));
             },
         );
+        let row = |part| parts::row(part, &self.without, Self::take_along, cx);
+        let parts = FilePart::ALL.map(row);
+        let warnings = self.warnings(cx).into_iter();
         Contents::new()
-            .child(div().flex().child(self.choices(cx)))
+            .child(FormGroup::new(parts))
+            .child(self.fields.clone())
             .child(card::words(i18n::text(about, cx), cx))
-            .children(self.is_whole.then(|| self.fields.clone()))
-            .children(warning.map(|text| card::trouble(text, cx)))
+            .children(warnings.map(|text| card::trouble(text, cx)))
             .children(self.problem.clone().map(|text| card::trouble(text, cx)))
             .buttons([card::cancel("export-cancel", cx), go_on])
     }

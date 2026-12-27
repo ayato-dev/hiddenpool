@@ -3,6 +3,7 @@
 
 mod export;
 mod import;
+mod parts;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
 

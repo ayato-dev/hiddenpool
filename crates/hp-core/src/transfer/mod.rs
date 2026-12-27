@@ -3,12 +3,12 @@
 
 mod file;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hp_domain::command::transfer::{
-    FileContents, FileProfile, ProfileExport, ProfileExportOutput, ProfileImport,
+    FileContents, FilePart, FileProfile, ProfileExport, ProfileExportOutput, ProfileImport,
     ProfileImportLook, ProfileImportOutput,
 };
 use hp_domain::extension::ExtensionCard;
@@ -70,33 +70,41 @@ impl TransferService {
             profile_ids: ids,
             path,
             password,
+            mut without,
         } = request;
         if ids.is_empty() {
             return Err(TransferProblem::Nothing.into());
         }
-        if password.is_empty() {
-            return self.export_settings(ids, path.into(), hears).await;
-        }
         let parts = &*self.0;
-        let known = parts.sessions.cards(&ids).await?;
-        let password = crate::sessions::judge(&password, &known)?;
-        let lock = parts.seals.prepare(password).await?;
+        let (mut lock, mut secrets) = (None, None);
+        if password.is_empty() {
+            without.insert(FilePart::BrowserData);
+        } else {
+            let known = parts.sessions.cards(&ids).await?;
+            let password = crate::sessions::judge(&password, &known)?;
+            lock = Some(parts.seals.prepare(password).await?.for_file()?);
+            secrets = Some(parts.vault.key().await?);
+        }
         // Nobody opens them until their data have been read.
+        let read: &[ProfileId] = if without.contains(&FilePart::BrowserData) {
+            &[]
+        } else {
+            &ids
+        };
         let moving = SessionState::Moving { done: 0, whole: 0 };
-        let held = parts.sessions.hold(&ids, &moving);
+        let held = parts.sessions.hold(read, &moving);
         held.tell(0, 0);
-        let mut luggage = parts
-            .store
-            .transfer()
-            .pack(ids.clone(), Some(parts.vault.key().await?))
-            .await?;
-        let mut without_data: Vec<ProfileId> = ids;
+        let mut without_data = read.to_vec();
         without_data.retain(|id| !held.has(*id));
+        let mut luggage = parts.store.transfer().pack(ids, secrets).await?;
+        for part in without {
+            luggage.leave(part);
+        }
         let mut sources = self.extensions_of(&luggage);
         let mut data = Vec::new();
         for profile in &mut luggage.profiles {
             let id = profile.card().id;
-            if without_data.contains(&id) {
+            if !held.has(id) {
                 profile.leave_data();
                 continue;
             }
@@ -127,7 +135,6 @@ impl TransferService {
         }
         let count = luggage.profiles.len();
         let mut about = About::new(env!("CARGO_PKG_VERSION"), parts.clock.now_ms(), luggage);
-        let (envelope, key) = lock.for_file()?;
         let bytes = blocking(move || {
             for source in &data {
                 about.data.push(describe(source)?);
@@ -137,36 +144,13 @@ impl TransferService {
                 let are_free = held.tell(done, whole);
                 hears(done, whole) && are_free
             };
-            let lock = Some((envelope, &key));
+            let lock = lock.as_ref().map(|(envelope, key)| (envelope.clone(), key));
             file::write(Path::new(&path), lock, &about, &sources, &hears)
         });
         Ok(ProfileExportOutput {
             count,
             bytes: bytes.await?,
             without_data,
-        })
-    }
-
-    /// Nothing secret goes along, so the file has no password.
-    async fn export_settings(
-        &self,
-        ids: Vec<ProfileId>,
-        path: PathBuf,
-        hears: Hears,
-    ) -> Result<ProfileExportOutput, CoreError> {
-        let parts = &*self.0;
-        let mut luggage = parts.store.transfer().pack(ids, None).await?;
-        for profile in &mut luggage.profiles {
-            profile.leave_data();
-        }
-        let (count, sources) = (luggage.profiles.len(), self.extensions_of(&luggage));
-        let about = About::new(env!("CARGO_PKG_VERSION"), parts.clock.now_ms(), luggage);
-        let written =
-            blocking(move || file::write(&path, None, &about, &sources, &|a, b| hears(a, b)));
-        Ok(ProfileExportOutput {
-            count,
-            bytes: written.await?,
-            without_data: Vec::new(),
         })
     }
 
@@ -188,6 +172,7 @@ impl TransferService {
                 return Ok(FileContents {
                     is_locked: true,
                     made_at: 0,
+                    parts: BTreeSet::new(),
                     profiles: Vec::new(),
                     new_routes: 0,
                     new_extensions: Vec::new(),
@@ -217,9 +202,14 @@ impl TransferService {
             })
             .collect();
         profiles.sort_by_key(|profile| profile.name.key());
+        let mut parts = luggage.parts();
+        if !about.data.is_empty() {
+            parts.insert(FilePart::BrowserData);
+        }
         Ok(FileContents {
             is_locked: false,
             made_at: about.made_at,
+            parts,
             profiles,
             new_routes: new_routes
                 .filter(|route| !known.routes.contains(&route.id))
@@ -260,11 +250,16 @@ impl TransferService {
             path,
             password,
             profile_ids,
+            mut without,
+            route_ids,
+            group_id,
         } = request;
         let parts = &*self.0;
         let path = PathBuf::from(path);
         let About {
-            mut luggage, data, ..
+            mut luggage,
+            mut data,
+            ..
         } = self.read(path.clone(), password.clone()).await?;
         let key = self.key(&luggage).await?;
         let known = self.known(&luggage, key.clone()).await?;
@@ -273,13 +268,22 @@ impl TransferService {
         if luggage.profiles.is_empty() {
             return Err(TransferProblem::Nothing.into());
         }
+        if !route_ids.is_empty() {
+            without.insert(FilePart::Proxies);
+        }
+        for part in &without {
+            luggage.leave(*part);
+        }
         let new: HashMap<Uuid, ExtensionCard> = luggage
             .extensions
             .iter()
             .filter(|extension| !known.extensions.contains(&extension.card.id))
             .map(|extension| (extension.folder, extension.card.clone()))
             .collect();
-        let ids: HashSet<ProfileId> = luggage.profiles.iter().map(|one| one.card().id).collect();
+        let chosen: HashSet<ProfileId> = luggage.profiles.iter().map(|one| one.card().id).collect();
+        let has_data = !without.contains(&FilePart::BrowserData);
+        data.retain(|data| has_data && chosen.contains(&data.profile_id));
+        let ids = data.iter().map(|data| data.profile_id).collect();
         let (folders, into) = (new.keys().copied().collect(), parts.folders.temporary());
         let brought = blocking(move || {
             let hears = |done, whole| hears(done, whole);
@@ -303,7 +307,9 @@ impl TransferService {
         });
         let (placed, luggage) = self.or_give_back(&extensions, placed.await)?;
         let transfer = parts.store.transfer();
-        let unpacked = transfer.unpack(luggage, extensions.clone(), key).await;
+        let own = (route_ids, group_id);
+        let unpacked = transfer.unpack(luggage, extensions.clone(), key, own);
+        let unpacked = unpacked.await;
         let profile_ids = self.or_give_back(&extensions, unpacked)?;
         placed.stay();
         parts.extensions.tell();

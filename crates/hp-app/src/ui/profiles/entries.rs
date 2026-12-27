@@ -28,8 +28,26 @@ fn is<T: PartialEq>(current: T) -> impl Fn(T) -> bool {
     move |id| id == current
 }
 
-/// "No group", the groups and the door to their list.
+/// The entries and the door to the list they come from.
+fn and_edit(entries: Entries, list: List) -> Entries {
+    let key = match list {
+        List::Groups => "groups.edit",
+        List::Stages => "stages.edit",
+    };
+    Rc::new(move |cx| {
+        let mut entries = entries(cx);
+        entries.push(MenuEntry::separator());
+        let edit = MenuEntry::item(i18n::text(key, cx), move |window, cx| {
+            labels::open(list, window, cx);
+        });
+        entries.push(edit.icon(Icon::Pencil));
+        entries
+    })
+}
+
+/// What it means to choose none of them, and the groups.
 fn groups(
+    none: &'static str,
     is_current: impl Fn(Option<GroupId>) -> bool + 'static,
     choose: impl Fn(Option<GroupId>, &mut Window, &mut App) + 'static,
 ) -> Entries {
@@ -39,15 +57,10 @@ fn groups(
             let choose = Rc::clone(&choose);
             MenuEntry::item(label, move |window, cx| choose(id, window, cx)).chosen(is_current(id))
         };
-        let mut entries = vec![entry(i18n::text("groups.none", cx), None)];
+        let mut entries = vec![entry(i18n::text(none, cx), None)];
         entries.extend(lists(cx).groups.iter().map(|group| {
             entry(group.name.to_string().into(), Some(group.id)).color(label_color(group.color, cx))
         }));
-        entries.push(MenuEntry::separator());
-        let edit = MenuEntry::item(i18n::text("groups.edit", cx), |window, cx| {
-            labels::open(List::Groups, window, cx);
-        });
-        entries.push(edit.icon(Icon::Pencil));
         entries
     })
 }
@@ -59,10 +72,32 @@ pub fn group_field(
     cx: &App,
     choose: impl Fn(Option<GroupId>, &mut Window, &mut App) + 'static,
 ) -> MenuButton {
+    let entries = and_edit(groups("groups.none", is(current), choose), List::Groups);
+    grouped(id, "groups.none", current, entries, cx)
+}
+
+/// The same in a window that no other one may cover, so there is no door to the list of groups.
+/// `none` is what it means to choose none of them.
+pub fn group_field_in_window(
+    id: &'static str,
+    none: &'static str,
+    current: Option<GroupId>,
+    cx: &App,
+    choose: impl Fn(Option<GroupId>, &mut Window, &mut App) + 'static,
+) -> MenuButton {
+    grouped(id, none, current, groups(none, is(current), choose), cx)
+}
+
+fn grouped(
+    id: &'static str,
+    none: &'static str,
+    current: Option<GroupId>,
+    entries: Entries,
+    cx: &App,
+) -> MenuButton {
     let group = current.and_then(|id| lists(cx).group(id));
     let label = group.map(|group| (group.name.to_string().into(), group.color));
-    let entries = groups(is(current), choose);
-    label_field(id, label, ["groups.none", "profiles.group_is"], entries, cx)
+    label_field(id, label, [none, "profiles.group_is"], entries, cx)
 }
 
 /// The same with the stage.
@@ -74,7 +109,7 @@ pub fn stage_field(
 ) -> MenuButton {
     let stage = current.and_then(|id| lists(cx).stage(id));
     let label = stage.map(|stage| (stage.name.to_string().into(), stage.color));
-    let entries = stages(is(current), choose);
+    let entries = and_edit(stages(is(current), choose), List::Stages);
     label_field(id, label, ["stages.none", "profiles.stage_is"], entries, cx)
 }
 
@@ -107,11 +142,6 @@ fn stages(
         entries.extend(lists(cx).stages.iter().map(|stage| {
             entry(stage.name.to_string().into(), Some(stage.id)).color(label_color(stage.color, cx))
         }));
-        entries.push(MenuEntry::separator());
-        let edit = MenuEntry::item(i18n::text("stages.edit", cx), |window, cx| {
-            labels::open(List::Stages, window, cx);
-        });
-        entries.push(edit.icon(Icon::Pencil));
         entries
     })
 }
@@ -318,7 +348,8 @@ impl<'a> ProfileMenu<'a> {
             set_group_id: Some(id),
             ..ProfileBulkUpdate::default()
         });
-        let groups = groups(everywhere(&self.cards, |card| card.group_id), choose);
+        let in_group = everywhere(&self.cards, |card| card.group_id);
+        let groups = and_edit(groups("groups.none", in_group, choose), List::Groups);
         MenuEntry::menu(i18n::text("profiles.to_group", self.cx), groups).icon(Icon::Folder)
     }
 
@@ -328,6 +359,7 @@ impl<'a> ProfileMenu<'a> {
             ..ProfileBulkUpdate::default()
         });
         let stages = stages(everywhere(&self.cards, |card| card.stage_id), choose);
+        let stages = and_edit(stages, List::Stages);
         MenuEntry::menu(i18n::text("profiles.to_stage", self.cx), stages).icon(Icon::Flag)
     }
 

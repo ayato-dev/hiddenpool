@@ -3,12 +3,15 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::WindowExt;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem};
-use gpui_kit::{App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div};
+use gpui_kit::{
+    AnyElement, App, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div,
+};
 use hp_domain::RouteId;
 use hp_domain::command::routes::{LineResult, RouteCheck, RouteImport};
-use hp_domain::route::{Line, Password, Protocol, Way, parse_list};
+use hp_domain::route::{Line, Password, Protocol, RouteCard, Way, parse_list};
+use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::{self, Contents};
 use hp_ui::{Glyph, Icon, metrics, tokens};
@@ -16,6 +19,7 @@ use hp_ui::{Glyph, Icon, metrics, tokens};
 use super::add::{self, Added};
 use super::screen::picture;
 use super::words;
+use crate::locale::Locale;
 use crate::ui::choose::{self, SearchList};
 use crate::ui::core_link::send;
 use crate::ui::{Ui, i18n};
@@ -45,7 +49,7 @@ pub fn open_instead_of(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Offer {
+pub enum Offer {
     /// "Without a proxy" and every saved one.
     Everything,
     /// The proxies that are not the current one.
@@ -63,15 +67,12 @@ fn open_among(
         return;
     }
     let on_pick: OnPick = Rc::new(on_pick);
-    let list = Rc::new(SearchList::new(window, cx));
+    let done: Callback = Rc::new(WindowExt::close_dialog);
+    let list = ProxyList::new(offer, current, done, Rc::clone(&on_pick), window, cx);
+    let list = Rc::new(list);
     let search = Rc::clone(&list);
     window.open_dialog(cx, move |dialog, window, cx| {
-        let text = list.query(cx);
-        let proxies = Rc::clone(Ui::global(cx).proxies.read(cx).cards());
-        let made_of = (text.clone(), proxies, i18n::locale(cx));
-        let list = list.show(made_of, window, cx, |list, cx| {
-            fill(list, &text, offer, current, Rc::clone(&on_pick), cx)
-        });
+        let list = list.show(window, cx);
         let for_new = Rc::clone(&on_pick);
         let add = i18n::text("proxies.add", cx);
         let add = Action::new("pick-add", add, ActionLook::Quiet, move |window, cx| {
@@ -89,13 +90,61 @@ fn open_among(
     search.focus(window, cx);
 }
 
+/// What the rows of the list are made of.
+type MadeOf = (SharedString, Rc<Vec<RouteCard>>, Locale);
+
+/// The saved proxies with a search that takes new ones as well.
+pub struct ProxyList {
+    offer: Offer,
+    current: Option<RouteId>,
+    list: SearchList<MadeOf>,
+    /// The person has answered. Proxies that are new have to be saved before `on_pick` hears of
+    /// them.
+    done: Callback,
+    on_pick: OnPick,
+}
+
+impl ProxyList {
+    pub fn new(
+        offer: Offer,
+        current: Option<RouteId>,
+        done: Callback,
+        on_pick: OnPick,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        Self {
+            offer,
+            current,
+            list: SearchList::new(window, cx),
+            done,
+            on_pick,
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.list.focus(window, cx);
+    }
+
+    pub fn show(&self, window: &Window, cx: &App) -> AnyElement {
+        let text = self.list.query(cx);
+        let proxies = Rc::clone(Ui::global(cx).proxies.read(cx).cards());
+        let made_of = (text.clone(), proxies, i18n::locale(cx));
+        let fill = |list: Command, cx: &App| {
+            let answers = (Rc::clone(&self.done), Rc::clone(&self.on_pick));
+            fill(list, &text, self.offer, self.current, answers, cx)
+        };
+        self.list.show(made_of, window, cx, fill)
+    }
+}
+
 /// What `text` itself says comes first, then the saved ones.
 fn fill(
     mut list: Command,
     text: &str,
     offer: Offer,
     current: Option<RouteId>,
-    on_pick: OnPick,
+    (done, on_pick): (Callback, OnPick),
     cx: &App,
 ) -> Command {
     let pasted = pasted(text);
@@ -116,7 +165,7 @@ fn fill(
         .placeholder(i18n::text("proxies.pick.placeholder", cx))
         .empty(move |_, _, _| nothing.clone())
         .on_confirm(move |chosen, window, cx| {
-            window.close_dialog(cx);
+            done(window, cx);
             let has_new = pasted.is_some();
             if let (0, Some(pasted)) = (chosen.section, &pasted) {
                 add(pasted.list.clone(), Rc::clone(&on_pick), cx);

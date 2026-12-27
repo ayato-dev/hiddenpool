@@ -1,11 +1,13 @@
 //! Profiles in one file, to take them to another computer (08 §4). The file may have passwords
 //! in it, so only the window makes and reads it.
 
+use std::collections::BTreeSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{CommandKind, CommandMeta, Request};
-use crate::id::ProfileId;
+use crate::id::{GroupId, ProfileId, RouteId};
 use crate::profile::{EngineId, ProfileName};
 use crate::route::Password;
 
@@ -24,6 +26,29 @@ const LOOK: CommandMeta = CommandMeta {
     ..CommandMeta::immediate(true).slow()
 };
 
+/// What goes along with the fingerprint and the settings of a profile, and can stay behind.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum FilePart {
+    /// What the browsers have kept: cookies, history, sign-ins.
+    BrowserData,
+    Proxies,
+    Extensions,
+    /// What tells only their owner something: notes, tags, groups, stages, pins.
+    Labels,
+}
+
+impl FilePart {
+    pub const ALL: [Self; 4] = [
+        Self::BrowserData,
+        Self::Proxies,
+        Self::Extensions,
+        Self::Labels,
+    ];
+}
+
 /// Writes profiles into a file with everything they need. A profile that has a password goes as
 /// it is, sealed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -31,10 +56,12 @@ pub struct ProfileExport {
     pub profile_ids: Vec<ProfileId>,
     /// A file that is there already is replaced.
     pub path: String,
-    /// With it the file has everything: the data of the browsers and the passwords of the
-    /// proxies. Without it only the settings go, and nobody can sign in with them.
+    /// Without it neither the data of the browsers nor the passwords of the proxies go along:
+    /// everybody could read them.
     #[serde(default)]
     pub password: Password,
+    #[serde(default)]
+    pub without: BTreeSet<FilePart>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -66,6 +93,7 @@ pub struct FileContents {
     /// It has a password, and nobody has given it yet: the rest is not known.
     pub is_locked: bool,
     pub made_at: i64,
+    pub parts: BTreeSet<FilePart>,
     pub profiles: Vec<FileProfile>,
     /// How many proxies come along that are not here yet.
     pub new_routes: usize,
@@ -97,6 +125,16 @@ pub struct ProfileImport {
     pub password: Password,
     /// Which of them.
     pub profile_ids: Vec<ProfileId>,
+    /// What stays in the file.
+    #[serde(default)]
+    pub without: BTreeSet<FilePart>,
+    /// Proxies from here instead of those in the file, given out in turn. A profile that has a
+    /// password keeps the one behind it.
+    #[serde(default)]
+    pub route_ids: Vec<RouteId>,
+    /// The group for all of them instead of those in the file.
+    #[serde(default)]
+    pub group_id: Option<GroupId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

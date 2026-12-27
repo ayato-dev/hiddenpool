@@ -1,18 +1,32 @@
 //! Files with profiles and cookies as a person meets them.
-#![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers outside #[test] functions"
+)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::TestAppContext;
-use hp_domain::ProfileId;
-use hp_domain::command::profiles::{ProfilePurge, ProfileTrash};
+use hp_domain::command::profiles::{
+    GroupCreate, ProfilePatch, ProfilePurge, ProfileTrash, ProfileUpdate,
+};
+use hp_domain::command::routes::{LineResult, RouteDelete, RouteImport, RouteList};
 use hp_domain::command::upkeep::BackupList;
+use hp_domain::profile::{GroupName, LabelColor, Note, ProfileCard};
+use hp_domain::{ProfileId, RouteId};
+use serde_json::json;
 
+use crate::ui::profiles::entries;
 use crate::ui::settings_screen::{Part, show_part};
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::testing::Page;
 use crate::ui::{Ui, cookies};
 
+/// The switches of what goes along.
+const BROWSER_DATA: &str = "file-part-0";
+const PROXIES: &str = "file-part-1";
+const LABELS: &str = "file-part-3";
 const PASSWORD: &str = "seven quiet lamps under water";
 
 impl Page {
@@ -23,8 +37,38 @@ impl Page {
         assert!(self.has_dialog());
     }
 
+    fn add_proxy(&mut self, address: &str) -> RouteId {
+        let text = json!({ "text": format!("socks5://{address}") });
+        let request: RouteImport = serde_json::from_value(text).unwrap();
+        let mut routes = self.ask(request).lines.into_iter();
+        match routes.next().map(|line| line.result) {
+            Some(LineResult::New {
+                route_id: Some(id), ..
+            }) => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Nothing is left of the profile and of the proxies.
+    fn forget(&mut self, id: ProfileId) {
+        let ids = vec![id];
+        self.ask(ProfileTrash {
+            profile_ids: ids.clone(),
+        });
+        self.ask(ProfilePurge { profile_ids: ids });
+        let mut routes = self.ask(RouteList {}).items;
+        routes.retain(|route| route.id != RouteId::DIRECT);
+        if !routes.is_empty() {
+            self.ask(RouteDelete {
+                route_ids: routes.iter().map(|route| route.id).collect(),
+                reassign_to: None,
+            });
+        }
+        self.settle();
+    }
+
     /// The person chooses this place in the window of Windows.
-    fn save_as(&mut self, path: &std::path::Path) {
+    fn save_as(&mut self, path: &Path) {
         let path = path.to_path_buf();
         self.window
             .simulate_new_path_selection(move |_| Some(path.clone()));
@@ -112,7 +156,9 @@ fn settings_need_no_password(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("three.hiddenpool");
     page.export(ids);
-    page.click("export-what-1");
+    page.click("export-go-on");
+    assert!(page.has_dialog(), "sign-ins do not go without a password");
+    page.click(BROWSER_DATA);
     page.click("export-go-on");
     page.save_as(&file);
     assert!(file.exists() && !page.has_dialog());
@@ -122,6 +168,95 @@ fn settings_need_no_password(cx: &mut TestAppContext) {
     assert!(page.has_dialog(), "the person hears what is wrong with it");
     page.click("import-cancel");
     assert!(!page.has_dialog());
+}
+
+/// Saves a profile with a proxy and a note, and deletes both the profile and the proxy.
+fn a_file_with_a_proxy(page: &mut Page, file: &Path, left: &[&'static str]) {
+    let card = page.create("Shop", 1).remove(0);
+    let route = page.add_proxy("198.51.100.7:1080");
+    let patch = ProfilePatch {
+        route_id: Some(route),
+        note: Some(Note::new("a note").unwrap()),
+        ..ProfilePatch::default()
+    };
+    page.ask(ProfileUpdate {
+        profile_id: card.id,
+        patch,
+    });
+    page.settle();
+    page.export(vec![card.id]);
+    for part in left {
+        page.click(part);
+    }
+    page.click("export-go-on");
+    page.save_as(file);
+    page.forget(card.id);
+}
+
+fn only_card(page: &mut Page) -> ProfileCard {
+    let cards = page
+        .window
+        .update(|_, cx| entries::lists(cx).profiles.clone());
+    assert_eq!(cards.len(), 1);
+    cards[0].clone()
+}
+
+#[gpui_kit::test]
+fn a_profile_goes_with_its_proxy_or_without(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("shop.hiddenpool");
+    let mut page = Page::new(cx);
+    for (left, routes, note) in [
+        (&[BROWSER_DATA][..], 1, "a note"),
+        (&[BROWSER_DATA, PROXIES], 0, "a note"),
+        (&[BROWSER_DATA, PROXIES, LABELS], 0, ""),
+    ] {
+        a_file_with_a_proxy(&mut page, &file, left);
+        page.open_file(file.clone());
+        page.click("import-add");
+        page.is_done();
+        let card = only_card(&mut page);
+        assert_eq!(card.note.as_str(), note);
+        assert_eq!(card.route_id == RouteId::DIRECT, routes == 0);
+        assert_eq!(page.ask(RouteList {}).items.len(), routes + 1);
+        page.forget(card.id);
+    }
+}
+
+#[gpui_kit::test]
+fn whoever_takes_a_profile_in_gives_it_a_proxy_and_a_group(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("shop.hiddenpool");
+    let mut page = Page::new(cx);
+    a_file_with_a_proxy(&mut page, &file, &[BROWSER_DATA]);
+    let own = page.add_proxy("203.0.113.9:1080");
+    let group = page.ask(GroupCreate {
+        name: GroupName::new("Mine").unwrap(),
+        color: LabelColor::Red,
+    });
+    page.settle();
+
+    page.open_file(file);
+    // The file has a proxy: that one, none, or one from here.
+    page.choose("import-proxies", "menu-2");
+    page.press("escape");
+    assert!(
+        page.has_dialog(),
+        "the way out of the list leads to the file"
+    );
+    page.choose("import-proxies", "menu-2");
+    page.write("203.0.113.9");
+    page.press("enter");
+    assert!(page.has_dialog(), "back in the window with the file");
+    page.choose("import-group", "menu-1");
+    page.click(LABELS);
+    page.click("import-add");
+    page.is_done();
+    assert!(!page.has_dialog());
+    let card = only_card(&mut page);
+    assert_eq!((card.route_id, card.group_id), (own, Some(group.id)));
+    assert_eq!(card.note.as_str(), "");
+    assert_eq!(page.ask(RouteList {}).items.len(), 2);
 }
 
 #[gpui_kit::test]

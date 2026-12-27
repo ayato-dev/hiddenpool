@@ -102,10 +102,21 @@ A preset works only in the browser it was made for: Chrome and Firefox name the 
 ## Moving to another computer
 
 1. Close the profiles. Browser data can't be read while a profile is open, so it would be saved without its sign-ins.
-2. In the profile menu choose **Export to file** and select what to save:
-   - **All data**: sign-ins, history and proxy passwords. This file is protected with a password.
-   - **Settings only**: no sign-ins or passwords. You can give this file to someone else.
-3. On the other computer, press `Ctrl+O` or drop the file onto the HiddenPool window.
+2. In the profile menu choose **Export to file** and turn off whatever should stay out of the file:
+
+   | What | If you turn it off |
+   | --- | --- |
+   | Cookies, history and sign-ins | You have to sign in to the accounts again on the other computer |
+   | Proxies | The profile arrives without a proxy, and the file has neither its address nor its password |
+   | Extensions | The profile arrives without extensions |
+   | Notes, tags, groups and stages | Whoever gets the file doesn't see them |
+
+3. Choose a password. With cookies it is required. Without them you can leave it out, but then anybody can read the file, so proxy passwords are not saved in it.
+4. On the other computer, press `Ctrl+O` or drop the file onto the HiddenPool window. There you choose which profiles to take, which group to put them into and what to leave in the file.
+
+When importing, you can take the proxies from the file, take none or choose your own. If you paste several, the profiles get them in turn.
+
+A profile with its own password moves encrypted. Its proxy can stay behind, but notes and tags remain inside, under the profile password. You give such a profile a proxy of your own after unlocking it.
 
 A profile that already exists there is not added again: sites could link two profiles with the same fingerprint.
 

@@ -1,9 +1,9 @@
 //! Makes the key updates are signed with, once in the life of the program: `update-key <folder>`.
 //!
 //! The key and its password go into the folder and into the secrets of the environment that
-//! publishes a release, by `gh` of whoever runs this. The public half goes into `app_id.rs`: from then on the program looks
-//! for newer versions and takes only those with this signature. Run again after a failure, it
-//! goes on with the key from the folder.
+//! publishes a release, by `gh` of whoever runs this. The public half goes into `app_id.rs`:
+//! from then on the program looks for newer versions and takes only those with this signature.
+//! Run again after a failure, it goes on with the key from the folder.
 #![allow(
     clippy::disallowed_methods,
     clippy::print_stdout,

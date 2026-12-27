@@ -16,10 +16,11 @@ use serde_json::{Value, json};
 
 use crate::cookie_key::DATABASES;
 
-/// Below the folder of the profile, besides its browser.
-const OF_PROFILE: [&str; 2] = ["downloads", "ext-firefox.json"];
+/// Below the folder of the profile, besides its browser. A name with `/` at its end is a folder with
+/// all that is in it, here and below.
+const OF_PROFILE: [&str; 2] = ["downloads/", "ext-firefox.json"];
 /// Below that of the browser, besides [`DATABASES`]. What is a setting here is written anew.
-const OF_CHROMIUM: [&str; 19] = [
+const OF_CHROMIUM: [&str; 20] = [
     "Local State",
     "Default/Preferences",
     "Default/Secure Preferences",
@@ -30,15 +31,17 @@ const OF_CHROMIUM: [&str; 19] = [
     "Default/AccountBookmarks",
     "Default/Trust Tokens",
     "Default/Network/Trust Tokens",
+    // Empty. Without it a Mac looks for the cookies beside their folder.
+    "Default/Network/NetworkDataMigrated",
     "Default/MediaDeviceSalts",
-    "Default/Local Storage",
-    "Default/IndexedDB",
-    "Default/Service Worker/CacheStorage",
-    "Default/WebStorage",
-    "Default/File System",
-    "Default/Extensions",
-    "Default/Local Extension Settings",
-    "Default/Sync Extension Settings",
+    "Default/Local Storage/",
+    "Default/IndexedDB/",
+    "Default/Service Worker/CacheStorage/",
+    "Default/WebStorage/",
+    "Default/File System/",
+    "Default/Extensions/",
+    "Default/Local Extension Settings/",
+    "Default/Sync Extension Settings/",
 ];
 const OF_FIREFOX: [&str; 20] = [
     "prefs.js",
@@ -52,18 +55,31 @@ const OF_FIREFOX: [&str; 20] = [
     "credentialstate.sqlite",
     "places.sqlite",
     "favicons.sqlite",
-    "bookmarkbackups",
+    "bookmarkbackups/",
     "formhistory.sqlite",
     "containers.json",
     "enumerate_devices.txt",
     "storage.sqlite",
-    "storage/default",
+    "storage/default/",
     "extensions/*.xpi",
-    "browser-extension-data",
+    "browser-extension-data/",
     "storage-sync-v2.sqlite",
 ];
 /// A database has its last changes beside it.
 const COMPANIONS: [&str; 3] = ["-journal", "-wal", "-shm"];
+
+/// What stands of an extension in the settings of Chromium and is more than itself: what it has set
+/// in the browser and allowed to sites, its way to the files of this computer, and a newer version
+/// with another folder. The rest stays as it is, for a signature covers it.
+const NOT_OF_EXTENSION: [&str; 7] = [
+    "preferences",
+    "regular_only_preferences",
+    "incognito_preferences",
+    "content_settings",
+    "incognito_content_settings",
+    "newAllowFileAccess",
+    "idle_install_info",
+];
 
 /// Preferences of Firefox its data cannot do without: under which names extensions have kept theirs,
 /// and that passwords are saved and in which of the files. The rest begins as in a new profile.
@@ -110,23 +126,28 @@ pub fn keep_only_data(folder: &Path) -> io::Result<()> {
 fn sweep(folder: &Path, prefix: &str, known: &[String]) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
+        let path = entry.path();
         let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-        if known.iter().any(|known| is_it(known, &name)) {
-            continue;
-        }
-        let (path, below) = (entry.path(), format!("{name}/"));
-        if !entry.file_type()?.is_dir() {
+        if entry.file_type()?.is_dir() {
+            let below = format!("{name}/");
+            let leads_there = |known: &String| known.starts_with(&below) || is_in(known, &below);
+            if known.iter().any(leads_there) {
+                sweep(&path, &below, known)?;
+            } else {
+                fs::remove_dir_all(path)?;
+            }
+        } else if !known.iter().any(|known| is_it(known, &name)) || names_another(&path)? {
             fs::remove_file(path)?;
-        } else if known.iter().any(|known| known.starts_with(&below)) {
-            sweep(&path, &below, known)?;
-        } else {
-            fs::remove_dir_all(path)?;
         }
     }
     Ok(())
 }
 
-/// `known` may have one `*` in it, for the name of a file.
+fn is_in(folder: &str, name: &str) -> bool {
+    folder.ends_with('/') && name.starts_with(folder)
+}
+
+/// Whether the file `name` is meant. `known` may have one `*` in it, for a part of its name.
 fn is_it(known: &str, name: &str) -> bool {
     if let Some((start, end)) = known.split_once('*') {
         let own = name.strip_prefix(start);
@@ -134,7 +155,16 @@ fn is_it(known: &str, name: &str) -> bool {
         return own.is_some_and(|own| !own.contains('/'));
     }
     let rest = name.strip_prefix(known);
-    rest.is_some_and(|rest| rest.is_empty() || COMPANIONS.contains(&rest))
+    let is_file = rest.is_some_and(|rest| rest.is_empty() || COMPANIONS.contains(&rest));
+    is_file || is_in(known, name)
+}
+
+/// The journal of a database can end with the name of a file it shares with others. Whoever opens the
+/// database looks for that file, on whatever computer it is.
+fn names_another(file: &Path) -> io::Result<bool> {
+    const MARK: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    let name = file.to_string_lossy().to_ascii_lowercase();
+    Ok(name.ends_with("-journal") && fs::read(file)?.ends_with(&MARK))
 }
 
 /// Writes a file of settings anew with what `pick` leaves of it, or takes it away.
@@ -169,6 +199,9 @@ fn extensions_in(settings: &[u8]) -> Option<String> {
         return None;
     };
     known.retain(|id, extension| is_copy(id, extension));
+    for extension in known.values_mut().filter_map(Value::as_object_mut) {
+        extension.retain(|name, _| !NOT_OF_EXTENSION.contains(&name.as_str()));
+    }
     let own = json!({
         "extensions": { "settings": known },
         "protection": settings["protection"],
@@ -199,17 +232,21 @@ fn preferences_in(text: &[u8]) -> String {
     own.collect()
 }
 
-/// Whether the table has nothing in it now, or is not there. Whoever has made the database may have
-/// seen to it that everything comes back.
+/// Empties the table, if there is one. `false`: with a trigger, which no browser puts there, everything
+/// may come back.
 fn is_emptied(database: &Path, table: &str) -> rusqlite::Result<bool> {
     let database = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let known = "SELECT count(*) FROM sqlite_schema WHERE name = ?1 COLLATE NOCASE";
-    if database.query_row(known, [table], |row| row.get::<_, u32>(0))? == 0 {
-        return Ok(true);
+    let has = |what: &str, name: &str| -> rusqlite::Result<bool> {
+        let found = format!("SELECT 1 FROM sqlite_schema WHERE {what} = ?1 COLLATE NOCASE");
+        database.prepare(&found)?.exists([name])
+    };
+    if has("type", "trigger")? {
+        return Ok(false);
     }
-    database.execute(&format!("DELETE FROM {table}"), [])?;
-    let is_empty = format!("SELECT NOT EXISTS (SELECT 1 FROM {table})");
-    database.query_row(&is_empty, [], |row| row.get(0))
+    if has("name", table)? {
+        database.execute(&format!("DELETE FROM {table}"), [])?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -235,6 +272,7 @@ mod tests {
             "ext-firefox.json",
             "browser/Default/Network/Cookies",
             "browser/Default/Network/Cookies-journal",
+            "browser/Default/Network/NetworkDataMigrated",
             "browser/Default/Login Data",
             "browser/Default/Web Data",
             "browser/Default/Bookmarks",
@@ -263,6 +301,10 @@ mod tests {
             "browser/system-extensions/a@b.c.xpi",
             "browser/extensions/staged/a@b.c.xpi",
             "browser/extensions/a@b.c",
+            "browser/extensions/d@b.c.xpi/manifest.json",
+            // A folder in the place of a file, and the other way round.
+            "browser/Default/History/x",
+            "browser/bookmarkbackups",
             "browser/extensions.json",
             "browser/addonStartup.json.lz4",
             "browser/cert9.db",
@@ -314,9 +356,13 @@ mod tests {
         let id = "a".repeat(32);
         let extension = |location: u64, path: &str| json!({ "location": location, "path": path });
         let copy = extension(1, &format!("{id}\\1.0_0"));
+        let mut more = copy.clone();
+        for name in NOT_OF_EXTENSION {
+            more[name] = json!({ "proxy": { "mode": "direct" } });
+        }
         let settings = json!({
             "extensions": { "settings": {
-                &id: copy,
+                &id: more,
                 "b": extension(4, "//198.51.100.7/s/b"),
                 "c": extension(1, "//198.51.100.7/s/c"),
                 "d": extension(1, "d/.."),
@@ -401,12 +447,34 @@ user_pref("signon.storage.rust.active", true);
         keep_only_data(folder.path()).unwrap();
         assert_eq!(count(&places, "moz_places"), 1);
 
-        // They come back as soon as they are gone.
-        let again = "CREATE TRIGGER t AFTER DELETE ON downloads
-            BEGIN INSERT INTO downloads VALUES (old.target_path); END;
-            INSERT INTO downloads VALUES ('//198.51.100.7/s/a.zip');";
+        // They come back with the next page somebody visits.
+        let again = "CREATE TRIGGER t AFTER INSERT ON urls
+            BEGIN INSERT INTO downloads VALUES ('//198.51.100.7/s/a.zip'); END;";
         open(&history).execute_batch(again).unwrap();
         keep_only_data(folder.path()).unwrap();
         assert!(!history.exists() && places.exists());
+    }
+
+    /// SQLite asks for the file a journal names before it does anything else, and may delete it.
+    #[test]
+    fn a_journal_that_names_another_file_does_not_stay() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut named = b"//198.51.100.7/s/a-mj012345967".to_vec();
+        named.extend([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]);
+        let bad = [
+            "browser/Default/History-journal",
+            "browser/storage/default/https+++a.example/ls/data.sqlite-JOURNAL",
+        ];
+        for name in bad {
+            write(folder.path(), name, "");
+            fs::write(folder.path().join(name), &named).unwrap();
+        }
+        let good = "browser/storage/default/https+++a.example/ls/usage-journal";
+        write(folder.path(), good, "x");
+        keep_only_data(folder.path()).unwrap();
+        assert!(folder.path().join(good).exists());
+        for name in bad {
+            assert!(!folder.path().join(name).exists(), "{name}");
+        }
     }
 }

@@ -46,7 +46,7 @@ async fn a_fingerprint_is_changed_by_hand_and_by_another_computer() {
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
     core.computer_is_at(Ipv4Addr::new(198, 51, 100, 200)).await;
     let profile = json!({ "name": "Shop", "engine": "aliasmode",
-        "route_ids": [RouteId::DIRECT], "skip_direct_prompt": true });
+        "route_ids": [RouteId::DIRECT] });
     let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
     let patch = json!({ "profile_id": id, "patch": { "skip_direct_prompt": true } });
     ask(&core, "profile_update", patch).await;

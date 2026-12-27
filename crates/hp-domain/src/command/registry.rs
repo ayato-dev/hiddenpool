@@ -1,7 +1,9 @@
 //! The command registry: one line per `Request` generates `Command`, `CommandName`, parsing
 //! from JSON and the visibility filter.
 
-use schemars::Schema;
+use std::sync::LazyLock;
+
+use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
 
@@ -52,7 +54,7 @@ use super::transfer::{ProfileExport, ProfileImport, ProfileImportLook};
 use super::upkeep::{
     BackupList, BackupMake, BackupRestore, UpdateCancel, UpdateCheck, UpdateInstall, UpdateStatus,
 };
-use super::{Caller, CommandMeta, Request};
+use super::{Caller, CommandMeta, Request, fields};
 use crate::error::{CommandError, ErrorCode};
 
 macro_rules! commands {
@@ -97,13 +99,12 @@ macro_rules! commands {
             /// What its parameters look like and what it is for, in the words of the comments
             /// beside them. Agents read it.
             #[must_use]
-            pub fn schema(self) -> Schema {
-                let settings = SchemaSettings::draft2020_12();
-                let mut generator = settings
-                    .with(|settings| settings.inline_subschemas = true)
-                    .into_generator();
+            pub fn schema(self) -> &'static Value {
                 match self {
-                    $(Self::$variant => generator.root_schema_for::<$ty>()),+
+                    $(Self::$variant => {
+                        static SCHEMA: LazyLock<Value> = LazyLock::new(schema_of::<$ty>);
+                        &SCHEMA
+                    }),+
                 }
             }
 
@@ -272,10 +273,23 @@ commands! {
     TagDelete(TagDelete),
 }
 
+fn schema_of<T: JsonSchema>() -> Value {
+    let settings = SchemaSettings::draft2020_12();
+    let settings = settings.with(|settings| settings.inline_subschemas = true);
+    settings.into_generator().into_root_schema_for::<T>().into()
+}
+
 fn unknown_command(name: &str) -> CommandError {
     CommandError::new(
         ErrorCode::ValidationError,
         [("field", "command"), ("value", name)],
+    )
+}
+
+fn bad_params(name: &str, detail: &str) -> CommandError {
+    CommandError::new(
+        ErrorCode::ValidationError,
+        [("field", "params"), ("command", name), ("detail", detail)],
     )
 }
 
@@ -304,16 +318,10 @@ impl Command {
         } else {
             params
         };
-        Self::from_value(command_name, params).map_err(|e| {
-            CommandError::new(
-                ErrorCode::ValidationError,
-                [
-                    ("field", "params"),
-                    ("command", name),
-                    ("detail", e.to_string().as_str()),
-                ],
-            )
-        })
+        if let Some(field) = fields::unknown(command_name.schema(), &params) {
+            return Err(bad_params(name, &format!("unknown field `{field}`")));
+        }
+        Self::from_value(command_name, params).map_err(|e| bad_params(name, &e.to_string()))
     }
 
     #[must_use]

@@ -73,7 +73,7 @@ fn names_are_unique_and_match_the_request_constants() {
     assert_eq!(names.len(), CommandName::ALL.len());
     assert!(names.contains(AppQuit::NAME));
     assert!(names.contains(SettingsGeneralSet::NAME));
-    // The required parameters of all commands together; each takes its own.
+    // The required parameters of all commands together; each gets its own.
     let id = OperationId::new();
     let params = json!({
         "op_id": id, "profile_id": id, "group_id": id, "stage_id": id, "profile_ids": [id],
@@ -102,6 +102,14 @@ fn names_are_unique_and_match_the_request_constants() {
         if *n == CommandName::PageScroll {
             params["to"] = json!("top");
         }
+        let kinds = n.schema()["oneOf"].as_array().into_iter().flatten();
+        let schemas: Vec<_> = kinds.chain([n.schema()]).collect();
+        let is_known = |field: &String| {
+            let mut schemas = schemas.iter();
+            schemas.any(|schema| schema["properties"].get(field).is_some())
+        };
+        let fields = params.as_object_mut().unwrap();
+        fields.retain(|field, _| is_known(field));
         let cmd = Command::from_json(n.as_str(), params, &Caller::System).unwrap();
         assert_eq!(cmd.name(), *n);
     }
@@ -121,6 +129,15 @@ fn bad_params_are_validation_errors() {
     )
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::ValidationError);
+}
+
+/// Overlooked, it would be read as all sites.
+#[test]
+fn a_misspelled_field_is_refused() {
+    let clear = json!({ "profile_id": OperationId::new(), "site": ["example.com"] });
+    let refused = Command::from_json("cookie_clear", clear, &Caller::Cli).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ValidationError);
+    assert_eq!(refused.message.args["detail"], "unknown field `site`");
 }
 
 #[test]

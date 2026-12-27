@@ -26,10 +26,7 @@ fn all() -> &'static [(Area, Tool)] {
 }
 
 fn tool(name: CommandName) -> Tool {
-    let mut schema = match Value::from(name.schema()) {
-        Value::Object(schema) => schema,
-        _ => <_>::default(),
-    };
+    let mut schema = name.schema().as_object().cloned().unwrap_or_default();
     for ours in ["$schema", "title"] {
         schema.remove(ours);
     }

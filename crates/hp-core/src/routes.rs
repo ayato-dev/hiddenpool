@@ -18,7 +18,6 @@ use hp_domain::route::{
     link, parse_conf, parse_config, parse_line, parse_list,
 };
 use hp_domain::session::LaunchProblem;
-use hp_domain::text::text_key;
 use hp_domain::{RouteId, Secret};
 use hp_ipc::worker::FoundKind;
 use hp_store::{NewRoute, RouteEdit, Store, StoreError, Vault, VaultKey};
@@ -453,9 +452,9 @@ impl Names {
         let prefix = self.prefix.as_ref()?;
         loop {
             self.number += 1;
-            let name = format!("{prefix} {}", self.number);
-            if !self.taken.contains(&text_key(&name)) {
-                return RouteName::shortened(&name);
+            let name = prefix.numbered(self.number);
+            if !self.taken.contains(&name.key()) {
+                return Some(name);
             }
         }
     }

@@ -19,7 +19,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::id::{RouteId, SubscriptionId};
 use crate::profile::{EngineId, RouteName};
 use crate::secret::Secret;
-use crate::text::text_key;
 
 pub use check::{CheckReport, DatagramCheck, Exit, Place, Point, Told};
 pub use conf::{Conf, ConfProblem, is_conf, parse_conf};
@@ -198,26 +197,6 @@ impl RouteCard {
     }
 }
 
-/// `base`, then `base 2`, `base 3` and so on: the first one whose
-/// [`text_key`] is not taken.
-#[must_use]
-pub fn free_name(base: &RouteName, is_taken: impl Fn(&str) -> bool) -> RouteName {
-    if !is_taken(&base.key()) {
-        return base.clone();
-    }
-    let numbered = (2_usize..).find_map(|number| {
-        let number = number.to_string();
-        let room = RouteName::MAX_CHARS - number.len() - 1;
-        let start: String = base.as_str().chars().take(room).collect();
-        let name = format!("{} {number}", start.trim_end());
-        (!is_taken(&text_key(&name))).then_some(name)
-    });
-    // There are more numbers than names.
-    numbered
-        .and_then(|name| RouteName::new(&name).ok())
-        .unwrap_or_else(|| base.clone())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,19 +209,6 @@ mod tests {
         assert_eq!(serde_json::to_string(&password).unwrap(), "\"<set>\"");
         assert!(Password::new(String::new()).is_empty());
         assert_eq!(serde_json::to_string(&Password::default()).unwrap(), "\"\"");
-    }
-
-    #[test]
-    fn a_taken_name_gets_a_number() {
-        let name = |text: &str| RouteName::new(text).unwrap();
-        let long = "a".repeat(100);
-        let taken = |key: &str| ["de", "de 2", &long].contains(&key);
-        assert_eq!(free_name(&name("NL"), taken), name("NL"));
-        assert_eq!(free_name(&name("DE"), taken), name("DE 3"));
-        assert_eq!(
-            free_name(&name(&"A".repeat(100)), taken),
-            name(&format!("{} 2", "A".repeat(98)))
-        );
     }
 
     #[test]

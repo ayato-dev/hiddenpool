@@ -2,7 +2,8 @@
 
 use hp_domain::command::profiles::{ProfileCreate, ProfilePatch};
 use hp_domain::profile::{
-    EngineId, GroupName, LabelColor, Note, ProfileName, StageName, StartPage, Tag, numbered_names,
+    EngineId, GroupName, LabelColor, Note, ProfileName, RouteName, StageName, StartPage, Tag,
+    numbered_names,
 };
 use hp_domain::text::{TextProblem, natural_key, search_key, text_key};
 use serde_json::json;
@@ -77,6 +78,20 @@ fn a_batch_is_numbered_and_goes_on_where_the_last_one_ended() {
     let names: Vec<ProfileName> = numbered_names(&long, []).take(100).collect();
     assert_eq!(names.len(), 100);
     assert!(names[99].as_str().ends_with("ж 100"));
+}
+
+#[test]
+fn a_taken_name_gets_a_number() {
+    let name = |text: &str| RouteName::new(text).unwrap();
+    let long = "a".repeat(100);
+    let taken = |key: &str| ["de", "de 2", &long].contains(&key);
+    assert_eq!(name("NL").unless_taken(taken), name("NL"));
+    assert_eq!(name("DE").unless_taken(taken), name("DE 3"));
+    let numbered = name(&"A".repeat(100)).unless_taken(taken);
+    assert_eq!(numbered, name(&format!("{} 2", "A".repeat(98))));
+    // No space is left before the number where the name is cut.
+    let parted = name(&format!("{} b", "a".repeat(97)));
+    assert_eq!(parted.numbered(2), name(&format!("{} 2", "a".repeat(97))));
 }
 
 #[test]

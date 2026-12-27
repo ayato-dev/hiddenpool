@@ -65,18 +65,11 @@ pub fn by_hand(program: Program, cx: &mut App) -> Joining {
 
 /// The agent is called after its program, with a number when there is one already.
 fn create(program: Program, cx: &mut App) -> Task<Option<NewKey>> {
-    let wanted = programs::name(program, cx);
-    let agents = &Ui::global(cx).agents.read(cx).list().agents;
-    let is_taken = |name: &str| {
-        let key = AgentName::new(name).map(|name| name.key());
-        agents.iter().any(|agent| Ok(agent.name.key()) == key)
-    };
-    let numbered = (2..).map(|number| format!("{wanted} {number}"));
-    let mut names = std::iter::once(wanted.to_string()).chain(numbered);
-    let free = names.find(|name| !is_taken(name));
-    let Some(name) = free.and_then(|name| AgentName::new(&name).ok()) else {
+    let Ok(wanted) = AgentName::new(&programs::name(program, cx)) else {
         return Task::ready(None);
     };
+    let agents = &Ui::global(cx).agents.read(cx).list().agents;
+    let name = wanted.unless_taken(|key| agents.iter().any(|agent| agent.name.key() == key));
     let rights = Rights::default();
     new_key(AgentCreate { name, rights }, cx)
 }

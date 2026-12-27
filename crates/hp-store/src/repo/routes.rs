@@ -9,7 +9,7 @@ use hp_domain::route::tunnel::TunnelKeys;
 use hp_domain::route::xray::ServerKeys;
 use hp_domain::route::{
     CheckReport, FullWay, Hop, LONGEST_CHAIN, Listed, Password, PasswordState, Protocol, Proxy,
-    RouteCard, Way, free_name,
+    RouteCard, Way,
 };
 use hp_domain::{RouteId, Secret};
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -562,7 +562,7 @@ pub(super) fn insert(
             check_name(conn, id, &name)?;
             name
         } else {
-            free_name(&name, |key| taken.contains(key))
+            name.unless_taken(|key| taken.contains(key))
         };
         taken.insert(name.key());
         check_way(conn, id, &route.way)?;
@@ -673,7 +673,7 @@ pub(super) fn settle(
     let is_lost = packed.has_password && packed.password.is_empty();
     let row = NewRow {
         id: packed.id,
-        name: &free_name(&packed.name, |key| taken.contains(key)),
+        name: &packed.name.unless_taken(|key| taken.contains(key)),
         way: &way,
         has_password: packed.has_password,
         mark: mark(&way, password, key).filter(|_| !is_lost),

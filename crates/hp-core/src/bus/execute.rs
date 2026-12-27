@@ -339,7 +339,8 @@ impl Core {
                 answer(async { agents.clear_journal().await.map(|()| Ack {}) }).await
             }
             Command::ProfileHandOver(request) => {
-                let over = |task: Task<_>| async move { task.hand_over(request.reason).await };
+                let over =
+                    |task: Task<_>| async move { task.hand_over(request.reason.into()).await };
                 paged(at(request.profile_id), over).await
             }
             Command::ProfileWaitForPerson(request) => {

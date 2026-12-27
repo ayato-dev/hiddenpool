@@ -10,6 +10,7 @@ use crate::page::{
     Dialog, ElementId, Modifier, MouseButton, Outcome, Point, Scroll, Snapshot, Stage, Tab, TabId,
     Target, Travel,
 };
+use crate::profile::HandOverReason;
 
 /// The longest answer to a script, in bytes of JSON.
 pub const LONGEST_RESULT: usize = 64 << 10;
@@ -427,8 +428,8 @@ request!(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileHandOver {
     pub profile_id: ProfileId,
-    /// What they should do, in their language.
-    pub reason: String,
+    /// What they should do, in their language: one line, 300 characters at most.
+    pub reason: HandOverReason,
 }
 
 request!(ProfileHandOver, "profile_hand_over", WRITE, Ack);

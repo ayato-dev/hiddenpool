@@ -13,6 +13,7 @@ pub mod fake_window;
 pub mod keychain;
 pub mod pipe;
 pub mod process;
+pub mod ram;
 pub mod start;
 
 use std::ffi::CString;

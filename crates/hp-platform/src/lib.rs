@@ -11,6 +11,7 @@ pub mod held;
 pub mod instance;
 pub mod keychain;
 pub mod mapped;
+pub mod memory;
 pub mod net;
 pub mod os;
 pub mod paths;

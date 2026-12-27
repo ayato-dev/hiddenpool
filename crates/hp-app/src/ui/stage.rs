@@ -294,6 +294,8 @@ pub fn show(scene: Scene, cx: &mut App) {
                 } else {
                     "/Volumes/Data/settings.toml.damaged-20261222".into()
                 }),
+                settings_out_of_reach: false,
+                copy_stayed: false,
                 log_failed: true,
                 crashed_last_time: false,
             },

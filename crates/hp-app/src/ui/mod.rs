@@ -82,10 +82,18 @@ use crate::ui::updates::UpdatesStore;
 use crate::ui::written::End;
 
 /// What went wrong before there was a window to say it in.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "troubles that have nothing to do with each other"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StartupNotes {
-    /// Where the unreadable `settings.toml` was moved to.
+    /// Where a `settings.toml` that makes no sense was moved to.
     pub damaged_settings: Option<PathBuf>,
+    /// Something has held `settings.toml`.
+    pub settings_out_of_reach: bool,
+    /// The person has chosen a backup, and it could not be put back.
+    pub copy_stayed: bool,
     pub log_failed: bool,
     pub crashed_last_time: bool,
 }

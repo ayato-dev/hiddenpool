@@ -277,6 +277,8 @@ tray:
 notice:
   ok: "OK"
   settings_damaged: "The settings file is damaged, so the default settings were applied. Old file: %{path}"
+  settings_out_of_reach: "The settings file could not be read. The default settings apply until the next start, changes are not saved."
+  copy_stayed: "The backup could not be restored. Everything is as it was before."
   log_failed: "Logging is off: the log file could not be opened."
   crashed: "HiddenPool closed because of an error last time."
   corrected: "Invalid value replaced with %{value}"
@@ -1704,7 +1706,7 @@ copies:
   none: "No backups yet. The first one will be created today."
   which: "Choose a backup"
   title: "Restore from the backup?"
-  text: "Profiles, proxies and settings will return to this state: %{copy}. HiddenPool will restart. The current state will be kept as a backup too."
+  text: "Profiles, proxies and settings will return to this state: %{copy}. HiddenPool will restart. The current state will be kept as a backup too. Browser data of profiles created later stays on the disk."
   yes: "Restore and restart"
   profiles_one: "%{count}\u00a0profile"
   profiles_few: "%{count}\u00a0profiles"

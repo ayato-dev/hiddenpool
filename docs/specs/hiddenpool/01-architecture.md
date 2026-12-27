@@ -1440,7 +1440,7 @@ theme = "system"           # system | light | dark
 # close_to_tray не задан до первого закрытия окна (§9.3, спецификация 07 §8.2); true | false
 keep_browsers_on_exit = false  # зашифрованные профили при выходе останавливаются всегда (§9.4)
 
-[paths]
+[paths]                    # ещё не сделано: программа и установщик этих ключей не читают
 profiles_dir = ""          # пусто: %LOCALAPPDATA%\HiddenPool\profiles (главный документ §13)
 components_dir = ""        # корень компонентов (08 §1.6); пусто: engines\ и sidecars\ в %LOCALAPPDATA%\HiddenPool; иначе обе папки здесь
 

@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use hp_domain::settings::FileSettings;
 use hp_platform::paths::{
     AppMode, DataRoots, RootInputs, StartupProblem, resolve_data_root, startup_checks,
 };
@@ -75,24 +74,14 @@ fn default_is_local_app_data_with_cyrillic_user() {
 }
 
 #[test]
-fn empty_paths_keys_stay_inside_data_root() {
-    let r = DataRoots::from("C:\\d".into(), AppMode::Installed, &FileSettings::default());
+fn everything_is_inside_the_data_root() {
+    let r = DataRoots::new("C:\\d".into(), AppMode::Installed);
     assert_eq!(r.profiles, Path::new("C:\\d").join("profiles"));
     assert_eq!(r.components, PathBuf::from("C:\\d"));
 }
 
-#[test]
-fn moved_paths_keys_are_used() {
-    let mut file = FileSettings::default();
-    file.paths.profiles_dir = "D:\\p".into();
-    file.paths.components_dir = "D:\\c".into();
-    let r = DataRoots::from("C:\\d".into(), AppMode::Installed, &file);
-    assert_eq!(r.profiles, PathBuf::from("D:\\p"));
-    assert_eq!(r.components, PathBuf::from("D:\\c"));
-}
-
 fn roots_in(data: &Path, mode: AppMode) -> DataRoots {
-    DataRoots::from(data.to_path_buf(), mode, &FileSettings::default())
+    DataRoots::new(data.to_path_buf(), mode)
 }
 
 #[test]

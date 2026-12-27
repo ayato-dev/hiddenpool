@@ -342,11 +342,7 @@ pub fn portable_env(data: &Path) -> AppEnv {
     AppEnv {
         // The made-up browser is a network process as well, as the program itself is.
         exe: env!("CARGO_BIN_EXE_fake-browser").into(),
-        roots: DataRoots::from(
-            data.to_path_buf(),
-            AppMode::Portable,
-            &FileSettings::default(),
-        ),
+        roots: DataRoots::new(data.to_path_buf(), AppMode::Portable),
         version: "1.2.3",
         commit: "abc1234",
         built_at: Some(1_797_897_600_000),

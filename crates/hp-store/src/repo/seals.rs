@@ -209,18 +209,15 @@ pub(crate) fn close_in(
 }
 
 /// The opposite: the password was taken away after the `copy` was made. The profile is there what it
-/// is `now`, but for its name and group. When its proxy is not there it stays as it was.
+/// is `now`, but for its name and group.
 pub(crate) fn open_in(
     copy: &Connection,
     now: &Connection,
     id: ProfileId,
 ) -> Result<(), StoreError> {
     let keys = Keyring::default();
-    let hidden = collect(now, &keys, id)?;
-    if !profiles::exists(copy, "route", hidden.card.route_id.to_string())? {
-        tracing::warn!(profile = %id, "a profile asks for the password it had");
-        return Ok(());
-    }
+    let mut hidden = collect(now, &keys, id)?;
+    hidden.card.route_id = transfer::bring_way(now, copy, &hidden.card)?;
     let open = profiles::get(copy, &keys, id)?;
     let card = profiles::merged(copy, open, hidden.card.clone())?;
     let moment = card.updated_at;

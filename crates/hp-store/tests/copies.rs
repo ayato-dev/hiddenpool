@@ -16,9 +16,11 @@ use common::{create_one, identity, seal};
 use hp_domain::agent::{JournalEntry, Rights};
 use hp_domain::backup::CopyKind;
 use hp_domain::identity::ReplaceReason;
-use hp_domain::profile::{AgentName, ProfileCard};
+use hp_domain::profile::{AgentName, ProfileCard, RouteName};
+use hp_domain::route::{Line, Password, Protocol, Way, parse_line};
 use hp_domain::{Clock, ProfileId};
-use hp_store::{KeyMark, Store, copies, want_back};
+use hp_platform::test_support::MemoryKeychain;
+use hp_store::{KeyMark, NewRoute, Store, Vault, copies, want_back};
 use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
@@ -169,6 +171,53 @@ async fn a_password_that_was_taken_away_does_not_come_back_with_a_copy() {
     assert!(store.profiles().get(other).await.unwrap().is_locked());
 }
 
+/// The copy knows neither of these proxies, nor the password of one of them.
+#[tokio::test]
+async fn a_profile_without_its_password_brings_its_proxies_into_the_copy() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    let id = create(&store, "Shop").await.id;
+    seal(&store, id).await;
+    desk.copy(&store, CopyKind::Daily).await;
+    store.seals().take_key(id).await.unwrap();
+    let keychain = Arc::new(MemoryKeychain::default());
+    let key = async |store: &Store| {
+        let vault = Vault::new(store.clone(), keychain.clone(), "0123456789abcdef");
+        vault.key().await.unwrap()
+    };
+    let own = key(&store).await;
+    let add = async |name: &str, way, password: &str| {
+        let new = NewRoute {
+            name: Some(RouteName::new(name).unwrap()),
+            way,
+            password: Password::new(password.to_owned()),
+        };
+        let routes = store.routes();
+        let added = routes.add(vec![new], Some(own.clone()), true).await;
+        added.unwrap()[0].id
+    };
+    let proxy = |line| match parse_line(line, &Protocol::Unknown) {
+        Line::Proxy(listed) => Way::Proxy(listed.proxy),
+        other => panic!("{other:?}"),
+    };
+    let first = proxy("socks5://alice@198.51.100.7:1080");
+    let first = add("First", first, "s3cret").await;
+    let second = add("Second", proxy("socks5://198.51.100.8:1080"), "").await;
+    let hops = vec![first, second];
+    let both = add("Both", Way::Chain { hops }, "").await;
+    let rows = store.profiles();
+    rows.assign_routes(vec![id], vec![both]).await.unwrap();
+
+    let store = desk.go_back(store, CopyKind::Daily).await;
+    let card = store.profiles().get(id).await.unwrap();
+    assert_eq!((card.seal, card.route_id), (None, both));
+    let key = key(&store).await;
+    let way = store.routes().full_way(both, Some(key)).await.unwrap();
+    let hops = way.proxies();
+    let passwords = hops.iter().map(|hop| hop.password.expose().as_str());
+    assert_eq!(passwords.collect::<Vec<_>>(), ["s3cret", ""]);
+}
+
 #[tokio::test]
 async fn a_profile_deleted_for_good_is_in_no_copy() {
     let desk = Desk::new();
@@ -201,6 +250,29 @@ async fn a_profile_deleted_for_good_is_in_no_copy() {
     assert_eq!(names(&store).await, ["Old"]);
     let store = desk.go_back(store, CopyKind::PreRestore).await;
     assert_eq!(names(&store).await, ["New", "Old"]);
+}
+
+/// Something has held the copies from the moment it was deleted until it came back in a file.
+#[tokio::test]
+async fn a_profile_that_has_come_back_is_not_taken_for_a_deleted_one() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    let id = create(&store, "Shop").await.id;
+    desk.copy(&store, CopyKind::Daily).await;
+    let copy = desk.files().remove(0);
+    let of_then = std::fs::read(&copy).unwrap();
+    std::fs::create_dir(copy.with_file_name("held.db")).unwrap();
+    let transfer = store.transfer();
+    let luggage = transfer.pack(vec![id], None).await.unwrap();
+    store.profiles().trash(vec![id]).await.unwrap();
+    store.profiles().delete(vec![id]).await.unwrap();
+    let own = (Vec::new(), None);
+    let back = transfer.unpack(luggage, Vec::new(), None, own).await;
+    assert_eq!(back.unwrap(), [id]);
+    store.close().await.unwrap();
+    std::fs::write(copy, of_then).unwrap();
+    want_back(desk.dir.path(), &copies(desk.dir.path())[0].name).unwrap();
+    assert_eq!(names(&desk.start().await).await, ["Shop"]);
 }
 
 /// The copies of earlier versions have both.
@@ -252,29 +324,6 @@ async fn a_copy_that_was_just_made_stays_whatever_the_clock_says() {
     let store = desk.start().await;
     for day in 1..=2 {
         desk.it_is(NOW + day * DAY);
-/// Something has held the copies from the moment it was deleted until it came back in a file.
-#[tokio::test]
-async fn a_profile_that_has_come_back_is_not_taken_for_a_deleted_one() {
-    let desk = Desk::new();
-    let store = desk.start().await;
-    let id = create(&store, "Shop").await.id;
-    desk.copy(&store, CopyKind::Daily).await;
-    let copy = desk.files().remove(0);
-    let of_then = std::fs::read(&copy).unwrap();
-    std::fs::create_dir(copy.with_file_name("held.db")).unwrap();
-    let transfer = store.transfer();
-    let luggage = transfer.pack(vec![id], None).await.unwrap();
-    store.profiles().trash(vec![id]).await.unwrap();
-    store.profiles().delete(vec![id]).await.unwrap();
-    let own = (Vec::new(), None);
-    let back = transfer.unpack(luggage, Vec::new(), None, own).await;
-    assert_eq!(back.unwrap(), [id]);
-    store.close().await.unwrap();
-    std::fs::write(copy, of_then).unwrap();
-    want_back(desk.dir.path(), &copies(desk.dir.path())[0].name).unwrap();
-    assert_eq!(names(&desk.start().await).await, ["Shop"]);
-}
-
         desk.copy(&store, CopyKind::PreUpdate).await;
     }
     for wrong in [NOW - DAY, NOW] {

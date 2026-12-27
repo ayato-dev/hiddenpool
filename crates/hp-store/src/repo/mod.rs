@@ -12,7 +12,8 @@ pub mod settings;
 pub mod subscriptions;
 pub mod transfer;
 
-use rusqlite::Connection;
+use rusqlite::types::Value as Cell;
+use rusqlite::{Connection, Params, Statement, params_from_iter};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -29,6 +30,21 @@ fn to_text<T: Serialize>(table: &'static str, value: T) -> Result<String, StoreE
 
 fn from_text<T: DeserializeOwned>(table: &'static str, text: String) -> Result<T, StoreError> {
     serde_json::from_value(Value::String(text)).map_err(|e| StoreError::bad_row(table, e))
+}
+
+/// Rows of one database go into another as they are.
+fn bring(
+    mut read: Statement<'_>,
+    of: impl Params,
+    mut insert: Statement<'_>,
+) -> Result<(), StoreError> {
+    let columns = read.column_count();
+    let mut rows = read.query(of)?;
+    while let Some(row) = rows.next()? {
+        let cells = (0..columns).map(|column| row.get::<_, Cell>(column));
+        insert.execute(params_from_iter(cells.collect::<Result<Vec<_>, _>>()?))?;
+    }
+    Ok(())
 }
 
 /// Fails when a row of the table besides `own` has the name. `name`: as it is shown, and its key.

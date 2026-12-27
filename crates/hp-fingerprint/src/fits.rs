@@ -54,6 +54,11 @@ impl Card {
         (self.cores.0..=self.cores.1).contains(&common(cores))
     }
 
+    /// Whether the version of its system takes the processor it is part of.
+    pub fn runs(&self, version: &str) -> bool {
+        !self.is_before_11 || version != "11"
+    }
+
     /// Whether some processor it goes with is no faster than one with so many `cores`.
     pub fn fits(&self, cores: u16) -> bool {
         self.cores.0 <= common(cores)

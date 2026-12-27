@@ -294,13 +294,11 @@ fn versions(
         Some(ready) if kind != DeviceKind::Linux => ready.versions,
         _ => catalogue::versions(kind),
     };
-    let is_old = card.is_some_and(|card| card.is_before_11);
-    let is_11 = |version: &str| kind == DeviceKind::Windows && version == "11";
-    let can_be_11 = !is_old && fonts::has_those_of_11(engine, computer);
-    let versions = versions.iter().copied();
-    versions
-        .filter(|version| can_be_11 || !is_11(version))
-        .collect()
+    let has_fonts = kind != DeviceKind::Windows || fonts::has_those_of_11(engine, computer);
+    let fits = |version: &&str| {
+        (has_fonts || *version != "11") && card.is_none_or(|card| card.runs(version))
+    };
+    versions.iter().copied().filter(fits).collect()
 }
 
 /// Whether the screen is no larger than the monitor of this computer.

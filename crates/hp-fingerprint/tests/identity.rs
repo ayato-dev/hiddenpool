@@ -366,6 +366,12 @@ fn a_version_of_windows_goes_with_the_card_and_the_fonts() {
     let model = edit(r#"{ "device": "windows", "model": "thinkpad-t480", "system": "11" }"#);
     let laptop = edited(&this, &model, &computer()).unwrap();
     assert_eq!(laptop.os, windows("11"));
+    let smaller = edited(&laptop, &edit(r#"{ "cores": 4 }"#), &computer()).unwrap();
+    assert_ne!(
+        smaller.device.unwrap().gpu,
+        laptop.device.clone().unwrap().gpu
+    );
+    assert_eq!(smaller.os, windows("11"));
     let offered = choices(&laptop, &computer());
     let mut cards = offered.gpus.iter().chain(&offered.other_gpus);
     let card = cards.find(|gpu| gpu.name() == "Intel(R) HD Graphics 620");

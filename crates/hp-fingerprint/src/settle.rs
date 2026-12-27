@@ -46,7 +46,7 @@ pub fn settle(new: &mut Identity, named: &DeviceParts, before: &Identity, comput
             *cores = nearest(fitting, *cores).unwrap_or(*cores);
         } else if named.cores.is_some()
             && named.gpu.is_none()
-            && let Some((other, gpu)) = like(card, *cores, kind)
+            && let Some((other, gpu)) = like(card, *cores, kind, &new.os.version)
         {
             card = other;
             device.gpu = gpu;
@@ -89,9 +89,15 @@ fn nearest(values: impl Iterator<Item = u16>, present: u16) -> Option<u16> {
     values.min_by_key(|value| value.abs_diff(present))
 }
 
-/// The card most like `present` that is sold with so many `cores`.
-fn like(present: &Card, cores: u16, kind: DeviceKind) -> Option<(&'static Card, Gpu)> {
-    let fitting = fits::cards(kind).filter(|(card, _)| card.goes_with(cores));
+/// The card most like `present` that is sold with so many `cores` and goes with the system.
+fn like(
+    present: &Card,
+    cores: u16,
+    kind: DeviceKind,
+    version: &str,
+) -> Option<(&'static Card, Gpu)> {
+    let goes = |card: &Card| card.goes_with(cores) && card.runs(version);
+    let fitting = fits::cards(kind).filter(|(card, _)| goes(card));
     fitting.min_by_key(|(card, _)| {
         let is_of_other_form = card.is_in_laptops != present.is_in_laptops;
         (is_of_other_form, card.maker != present.maker)

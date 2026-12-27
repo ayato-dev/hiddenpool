@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 use std::net::IpAddr;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use hp_domain::ProfileId;
@@ -12,6 +12,7 @@ use hp_domain::RouteId;
 use hp_domain::route::{HopProblem, Place, Way};
 use hp_domain::session::{Cut, CutReason, LaunchProblem, SessionState};
 use hp_platform::net::way_out;
+use hp_platform::sync::lock;
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
@@ -248,8 +249,7 @@ impl Guard<'_> {
     }
 
     fn knows(&self, ip: IpAddr) -> bool {
-        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        known.contains(&ip)
+        lock(&self.known).contains(&ip)
     }
 
     /// Asks several services for the address and where it is.
@@ -285,8 +285,7 @@ impl Guard<'_> {
                 // person. When nobody knows their own address, only the network tells them apart.
                 let has_twin = self.is_straight() || self.is_near && own.is_none();
                 if self.is_tor || is_same_place(self.seen, &place, has_twin) {
-                    let known = self.known.lock();
-                    known.unwrap_or_else(PoisonError::into_inner).insert(ip);
+                    lock(&self.known).insert(ip);
                     Look::Same
                 } else {
                     Look::Broken(CutReason::Moved { place: Some(place) })

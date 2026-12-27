@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -14,6 +14,7 @@ use futures::future::{BoxFuture, join_all};
 use futures::stream::FuturesUnordered;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, RecordType};
+use hp_platform::sync::lock;
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::Bytes;
 use hyper::client::conn::http2::{self, SendRequest};
@@ -196,7 +197,7 @@ pub struct Known(Mutex<HashMap<String, (Vec<IpAddr>, Instant)>>);
 
 impl Known {
     fn names(&self) -> MutexGuard<'_, HashMap<String, (Vec<IpAddr>, Instant)>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0)
     }
 
     pub fn get(&self, name: &str) -> Option<Vec<IpAddr>> {
@@ -314,7 +315,7 @@ impl Names {
     }
 
     fn near(&self) -> MutexGuard<'_, Near> {
-        self.near_now.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.near_now)
     }
 
     async fn ask_near(&self, dialer: &dyn Dialer, search: &mut Search) {

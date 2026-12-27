@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::{EngineId, VersionId};
+use hp_platform::files::remove_folder;
 use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
 use hp_platform::sync::lock;
@@ -807,11 +808,8 @@ fn delete_file(path: &Path) {
 
 /// What cannot be deleted now is deleted by [`Packages::tidy`] at the next start.
 fn delete_folder(path: &Path) {
-    match std::fs::remove_dir_all(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => {
-            tracing::warn!(error = %e, "cannot delete a folder of a browser");
-        }
-        _ => {}
+    if let Err(error) = remove_folder(path) {
+        tracing::warn!(%error, "cannot delete a folder of a browser");
     }
 }
 

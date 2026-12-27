@@ -47,7 +47,7 @@ async fn core_with_shop() -> (TestCore, watch::Sender<bool>) {
     let (archive, unpacked) = archive();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/browser.zip", listener.local_addr().unwrap());
-    let hash = hp_crypto::digits(&Sha256::digest(&archive));
+    let hash = hp_platform::digits::hex(&Sha256::digest(&archive));
     let size = archive.len();
     let (lets, held) = watch::channel(false);
     tokio::spawn(async move {

@@ -5,11 +5,12 @@
 use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use hp_domain::{ProfileId, RouteId};
 use hp_platform::files::replace;
 use hp_platform::process::{Identity, Process};
+use hp_platform::sync::lock;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -81,7 +82,7 @@ impl StateFile {
     }
 
     pub fn state(&self) -> MutexGuard<'_, RunState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// Changes the state and replaces the file at once.

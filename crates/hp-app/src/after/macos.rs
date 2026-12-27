@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hp_platform::desktop::bundle_of;
+use hp_platform::files::remove_folder;
 
 /// `from` is what the new `HiddenPool.app` has in it. Either all of it comes or nothing
 /// changes: the new one is made beside the old one, and then the names are given over.
@@ -16,8 +17,8 @@ pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
     if !from.join(program).is_file() {
         return Err(io::Error::other("the new version has no program in it"));
     }
-    remove(&new)?;
-    remove(&old)?;
+    remove_folder(&new)?;
+    remove_folder(&old)?;
     let put = copy(from, &new)
         .and_then(|()| fs::rename(&own, &old))
         .and_then(|()| {
@@ -28,7 +29,7 @@ pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
             })
         });
     // What runs from there goes on to its end without the files.
-    let _ = remove(if put.is_ok() { &old } else { &new });
+    let _ = remove_folder(if put.is_ok() { &old } else { &new });
     put
 }
 
@@ -36,7 +37,7 @@ pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
 pub fn tidy(exe: &Path) {
     if let Some(own) = bundle_of(exe) {
         for name in ["new", "old"] {
-            let _ = remove(&beside(&own, name));
+            let _ = remove_folder(&beside(&own, name));
         }
     }
 }
@@ -45,13 +46,6 @@ pub fn tidy(exe: &Path) {
 fn beside(own: &Path, kind: &str) -> PathBuf {
     let name = own.file_name().unwrap_or_default().to_string_lossy();
     own.with_file_name(format!(".{name}.{kind}"))
-}
-
-fn remove(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
 }
 
 /// Files keep the permission to be run. There are no links in the program.

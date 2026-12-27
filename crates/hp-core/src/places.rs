@@ -1,7 +1,7 @@
 //! Where the exits of proxies are: the base of addresses and its way onto this computer.
 
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hp_domain::Clock;
@@ -10,6 +10,7 @@ use hp_domain::route::Place;
 use hp_engines::{GeoFiles, GeoPaths};
 use hp_fingerprint::{GeoBase, GeoError};
 use hp_platform::mapped::MappedFile;
+use hp_platform::sync::lock;
 use tokio::time::sleep;
 
 /// An old base serves well: a newer one is asked for no more often than this.
@@ -45,7 +46,7 @@ impl Places {
     pub fn is_wanted(&self) -> bool {
         let is_here = matches!(self.state(), GeoBaseState::Ready { .. });
         {
-            let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut asked = lock(&self.asked);
             if is_here && asked.is_some_and(|asked| asked.elapsed() < ASK_AGAIN) {
                 return false;
             }

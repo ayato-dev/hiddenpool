@@ -48,14 +48,12 @@ struct Certificate {
 fn certificate() -> Certificate {
     let made = rcgen::generate_simple_self_signed([NAME.to_owned()]).unwrap();
     let lines = |pem: String| pem.lines().map(str::to_owned).collect::<Vec<_>>();
-    let digest = Sha256::digest(made.cert.der());
-    let hex = digest.iter().map(|byte| format!("{byte:02x}"));
     Certificate {
         settings: json!([{
             "certificate": lines(made.cert.pem()),
             "key": lines(made.signing_key.serialize_pem()),
         }]),
-        pin: hex.collect(),
+        pin: hp_platform::digits::hex(&Sha256::digest(made.cert.der())),
     }
 }
 

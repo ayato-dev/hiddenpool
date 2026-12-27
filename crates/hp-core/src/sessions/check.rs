@@ -1,7 +1,6 @@
 //! A fingerprint checks itself (04 §11): a browser of its own with an empty folder, on the same
 //! way, tells what a page sees. The data of the profile and its open browser are not touched.
 
-use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +13,7 @@ use hp_domain::command::fingerprints::Checking;
 use hp_domain::event::CoreEvent;
 use hp_domain::identity::{Identity, SelfCheck};
 use hp_domain::session::LaunchProblem;
+use hp_platform::files::remove_folder;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -151,10 +151,10 @@ impl Drop for Folder {
 fn delete(path: &Path) {
     const ATTEMPTS: usize = 20;
     for _ in 0..ATTEMPTS {
-        match std::fs::remove_dir_all(path) {
-            Err(e) if e.kind() != ErrorKind::NotFound => std::thread::sleep(LOOK_EVERY),
-            _ => return,
+        if remove_folder(path).is_ok() {
+            return;
         }
+        std::thread::sleep(LOOK_EVERY);
     }
     tracing::warn!("the folder of a check stays until the next start");
 }

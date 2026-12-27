@@ -146,7 +146,7 @@ impl Author {
     /// in a release, and each has other packages.
     fn publish(&self, version: &str, package: &[u8], keys: &KeyPair) {
         let hash = Sha256::digest(package);
-        let hash = hp_crypto::digits(&hash);
+        let hash = hp_platform::digits::hex(&hash);
         let about = |name: &str| {
             json!({ "name": name, "url": format!("{}/{name}", self.address),
                     "size": package.len(), "sha256": hash })

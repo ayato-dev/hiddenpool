@@ -1,11 +1,12 @@
 //! Questions of agents to the person (06 §5). A call waits for its answer for a while; when it
 //! has to give up, the same call finds the answer later.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use hp_domain::agent::Ask;
 use hp_domain::{AgentId, AskId};
+use hp_platform::sync::lock;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
 
@@ -55,7 +56,7 @@ pub struct Asks {
 
 impl Asks {
     fn all(&self) -> MutexGuard<'_, Vec<Arc<Pending>>> {
-        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = lock(&self.all);
         all.retain(|pending| pending.until > Instant::now());
         all
     }

@@ -12,10 +12,9 @@ mod ready;
 mod sealed;
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures::FutureExt as _;
@@ -33,7 +32,9 @@ use hp_domain::session::{
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_engines::Hands;
+use hp_platform::files::remove_folder;
 use hp_platform::process::{Process, SpawnError, spawn, spawn_with_channel};
+use hp_platform::sync::lock;
 use hp_store::Store;
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -866,10 +867,7 @@ impl SessionsService {
             return;
         }
         let folder = parts.folders.path(id);
-        let erased = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&folder) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        });
+        let erased = tokio::task::spawn_blocking(move || remove_folder(&folder));
         // The next start erases once more before it begins.
         if let Ok(Err(e)) = erased.await {
             tracing::warn!(profile = %id, error = %e, "the data of a profile are not erased yet");
@@ -912,15 +910,11 @@ impl SessionsService {
     }
 
     fn checks(&self) -> MutexGuard<'_, HashMap<ProfileId, Checking>> {
-        let checking = self.inner.checking.lock();
-        checking.unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.checking)
     }
 
     fn entries(&self) -> MutexGuard<'_, Entries> {
-        self.inner
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.entries)
     }
 }
 

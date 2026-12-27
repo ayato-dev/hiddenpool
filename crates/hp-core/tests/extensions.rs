@@ -105,12 +105,11 @@ impl Shelf {
             "permissions": permissions, "browser_specific_settings": { "gecko": {
             "id": "notes@example.com" } } });
         let package = zip(&[("manifest.json", &manifest.to_string())]);
-        let hash = Sha256::digest(&package);
-        let hash: Vec<String> = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        let hash = hp_platform::digits::hex(&Sha256::digest(&package));
         let page = json!({ "type": "extension", "slug": "notes", "guid": "notes@example.com",
             "current_version": { "version": version, "file": {
             "url": format!("{}/files/{version}.xpi", self.address),
-            "hash": format!("sha256:{}", hash.concat()) } } });
+            "hash": format!("sha256:{hash}") } } });
         self.put("/addon/notes/", page.to_string());
         self.put(&format!("/files/{version}.xpi"), package);
     }

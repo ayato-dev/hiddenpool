@@ -2,7 +2,7 @@
 //! its data are being encrypted, and nothing is encrypted while a browser works with it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hp_crypto::password::{self, Weakness};
@@ -15,6 +15,7 @@ use hp_domain::event::CoreEvent;
 use hp_domain::profile::{ProfileCard, ProfileKind, ProfileName};
 use hp_domain::route::Password;
 use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
+use hp_platform::sync::lock;
 use zeroize::Zeroizing;
 
 use super::held::Held;
@@ -263,7 +264,7 @@ impl SessionsService {
         let (this, told) = (self.clone(), Mutex::new(None::<Instant>));
         Arc::new(move |done, whole| {
             let is_time = {
-                let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut told = lock(&told);
                 let is_time = told.is_none_or(|told| told.elapsed() >= TELLS_EVERY);
                 if is_time {
                     *told = Some(Instant::now());

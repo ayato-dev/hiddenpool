@@ -10,6 +10,7 @@ use hp_core::load_file_settings;
 use hp_domain::backup::CopyKind;
 use hp_domain::profile::EngineId;
 use hp_domain::{ProfileId, SystemClock};
+use hp_platform::files::remove_folder;
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
 use hp_platform::paths::{AppMode, DataRoots};
@@ -202,12 +203,10 @@ fn ours((folder, holder): &Holder) -> Vec<PathBuf> {
 }
 
 fn remove(place: &Path) -> io::Result<()> {
-    let removed = if place.is_dir() {
-        std::fs::remove_dir_all(place)
-    } else {
-        std::fs::remove_file(place)
-    };
-    match removed {
+    if place.is_dir() {
+        return remove_folder(place);
+    }
+    match std::fs::remove_file(place) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }

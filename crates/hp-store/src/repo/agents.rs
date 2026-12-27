@@ -1,22 +1,26 @@
 //! Agents, what they need not ask about any more, and what they have done.
 
 use hp_domain::agent::{AgentCard, Allowed, JournalEntry, Rights};
-use hp_domain::profile::AgentName;
+use hp_domain::profile::{AgentName, ProfileCard, ProfileKind};
 use hp_domain::{AgentId, ProfileId};
-use rusqlite::{Connection, OptionalExtension as _, Row};
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension as _, Row, params_from_iter};
 
-use super::{check_name_is_free, from_text, to_text};
+use super::{check_name_is_free, from_text, profiles, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
 
 const TABLE: &str = "agent";
+pub(crate) const JOURNAL: &str = "agent_journal";
+const ENTRIES: &str = "SELECT id, at, agent_id, agent, command, profiles, site, params, consent, \
+     error, took_ms FROM agent_journal";
+/// The parameters of a call the journal does not tell.
+const NO_PARAMS: &str = "{}";
 /// The columns [`card`] reads, in its order.
 const SELECT: &str = "SELECT id, name, rights, hint, created_at, last_used_at FROM agent";
 /// How long the journal remembers.
 const KEPT_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const MOST_ENTRIES: i64 = 100_000;
-/// The journal is tidied once in so many entries.
-const TIDIED_EVERY: i64 = 500;
 
 /// The hash of a key and its last characters.
 #[derive(Debug, Clone)]
@@ -59,6 +63,52 @@ fn get(conn: &Connection, id: AgentId) -> Result<AgentCard, StoreError> {
     let mut statement = conn.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
     let mut rows = statement.query_and_then([id.to_string()], |row| card(conn, row))?;
     rows.next().unwrap_or(Err(StoreError::AgentNotFound(id)))
+}
+
+/// What the journal may tell of a call to these profiles: of a disposable one nothing, and of one
+/// with a password only that something was done. `None`: nothing is left to tell.
+fn told(mut entry: JournalEntry, profiles: &[ProfileCard]) -> Option<JournalEntry> {
+    let is_disposable = |card: &ProfileCard| card.kind == ProfileKind::Disposable;
+    let mut hiding = profiles
+        .iter()
+        .filter(|card| is_disposable(card) || card.seal.is_some())
+        .peekable();
+    if hiding.peek().is_none() {
+        return Some(entry);
+    }
+    entry.site = None;
+    NO_PARAMS.clone_into(&mut entry.params);
+    for card in hiding.filter(|card| is_disposable(card)) {
+        entry.profile_ids.retain(|id| *id != card.id);
+    }
+    (!entry.profile_ids.is_empty()).then_some(entry)
+}
+
+/// The profile has a password from now on.
+pub(super) fn hide(conn: &Connection, profile: ProfileId) -> Result<(), StoreError> {
+    let sql = "UPDATE agent_journal SET site = NULL, params = ?2 \
+               WHERE EXISTS (SELECT 1 FROM json_each(profiles) WHERE value = ?1)";
+    conn.prepare_cached(sql)?
+        .execute((profile.to_string(), NO_PARAMS))?;
+    Ok(())
+}
+
+/// The journal of the database of `now` goes on in the copy that takes its place.
+pub(crate) fn bring_journal(copy: &Connection, now: &Connection) -> Result<(), StoreError> {
+    copy.execute("DELETE FROM agent_journal", [])?;
+    let mut insert = copy.prepare(
+        "INSERT INTO agent_journal (id, at, agent_id, agent, command, profiles, site, params, \
+         consent, error, took_ms) VALUES (?1, ?2, (SELECT id FROM agent WHERE id = ?3), ?4, ?5, \
+         ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+    let mut read = now.prepare(ENTRIES)?;
+    let columns = read.column_count();
+    let mut entries = read.query([])?;
+    while let Some(entry) = entries.next()? {
+        let values = (0..columns).map(|column| entry.get::<_, Value>(column));
+        insert.execute(params_from_iter(values.collect::<Result<Vec<_>, _>>()?))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -219,7 +269,7 @@ impl AgentsRepo {
 
     /// Notes what an agent has done and when it was here.
     pub async fn note(&self, entry: JournalEntry) -> Result<(), StoreError> {
-        const JOURNAL: &str = "agent_journal";
+        let keys = self.store.keys().clone();
         self.store
             .write(move |conn| {
                 let agent = entry.agent_id.map(|id| id.to_string());
@@ -228,6 +278,14 @@ impl AgentsRepo {
                 let agent: Option<String> = conn
                     .query_row(known, [&agent], |row| row.get(0))
                     .optional()?;
+                conn.execute(
+                    "UPDATE agent SET last_used_at = ?2 WHERE id = ?1",
+                    (&agent, entry.at),
+                )?;
+                let about = profiles::known(conn, &keys, &entry.profile_ids)?;
+                let Some(entry) = told(entry, &about) else {
+                    return Ok(());
+                };
                 let consent = entry.consent.map(|consent| to_text(JOURNAL, consent));
                 conn.execute(
                     "INSERT INTO agent_journal (at, agent_id, agent, command, profiles, site, \
@@ -246,17 +304,21 @@ impl AgentsRepo {
                         entry.took_ms,
                     ),
                 )?;
-                let id = conn.last_insert_rowid();
+                Ok(())
+            })
+            .await
+    }
+
+    /// Forgets the entries the journal has kept for long enough.
+    pub async fn tidy_journal(&self) -> Result<(), StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write(move |conn| {
                 conn.execute(
-                    "UPDATE agent SET last_used_at = ?2 WHERE id = ?1",
-                    (&agent, entry.at),
+                    "DELETE FROM agent_journal WHERE at < ?1 \
+                     OR id <= (SELECT MAX(id) FROM agent_journal) - ?2",
+                    (now - KEPT_MS, MOST_ENTRIES),
                 )?;
-                if id % TIDIED_EVERY == 0 {
-                    conn.execute(
-                        "DELETE FROM agent_journal WHERE at < ?1 OR id <= ?2",
-                        (entry.at - KEPT_MS, id - MOST_ENTRIES),
-                    )?;
-                }
                 Ok(())
             })
             .await
@@ -269,14 +331,12 @@ impl AgentsRepo {
         before: Option<i64>,
         limit: u32,
     ) -> Result<Vec<JournalEntry>, StoreError> {
-        const JOURNAL: &str = "agent_journal";
         self.store
             .read(move |conn| {
-                let mut statement = conn.prepare_cached(
-                    "SELECT id, at, agent_id, agent, command, profiles, site, params, consent, \
-                     error, took_ms FROM agent_journal \
-                     WHERE (?1 IS NULL OR agent_id = ?1) AND id < ?2 ORDER BY id DESC LIMIT ?3",
-                )?;
+                let mut statement = conn.prepare_cached(&format!(
+                    "{ENTRIES} WHERE (?1 IS NULL OR agent_id = ?1) AND id < ?2 \
+                     ORDER BY id DESC LIMIT ?3"
+                ))?;
                 let agent = agent.map(|id| id.to_string());
                 let before = before.unwrap_or(i64::MAX);
                 let rows = statement.query_and_then((agent, before, limit), |row| {

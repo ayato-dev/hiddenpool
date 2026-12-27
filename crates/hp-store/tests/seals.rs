@@ -1,20 +1,19 @@
 //! Profiles with a password: what is hidden, and that nothing else changes for whoever knows it.
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::{WRITTEN, create_one, identity, new_key, seal};
 use hp_crypto::Key;
-use hp_crypto::envelope::{DataKey, Envelope};
-use hp_crypto::password::Effort;
 use hp_domain::backup::CopyKind;
 use hp_domain::command::profiles::{
-    ProfileBulkUpdate, ProfileCreate, ProfilePart, ProfilePatch, ProfileRevert, ProfileUpdate,
+    ProfileBulkUpdate, ProfilePart, ProfilePatch, ProfileRevert, ProfileUpdate,
 };
-use hp_domain::identity::{
-    Geo, Geolocation, Identity, IdentitySeed, Machine, Os, OsFamily, ReplaceReason, WebRtc,
-};
+use hp_domain::identity::ReplaceReason;
 use hp_domain::profile::{
     GroupName, LabelColor, ProfileCard, ProfileName, RouteName, StageName, Tag,
 };
@@ -24,39 +23,7 @@ use hp_domain::{ProfileId, SystemClock};
 use hp_platform::test_support::MemoryKeychain;
 use hp_store::{Fetched, Store, StoreError, Unlocked, Vault, Written, want_back};
 use serde_json::json;
-
-const WRITTEN: Written = Written {
-    generation: 1,
-    archive_bytes: 300,
-    open_bytes: 200,
-};
-
-fn identity(time_zone: &str) -> Identity {
-    Identity {
-        seed: IdentitySeed::random(),
-        data_version: "test".to_owned(),
-        created_at: 1,
-        os: Os {
-            family: OsFamily::Windows,
-            version: "11".to_owned(),
-        },
-        screen: None,
-        geo: Some(Geo {
-            languages: vec!["de-DE".to_owned()],
-            time_zone: time_zone.to_owned(),
-            geolocation: Geolocation::Blocked,
-        }),
-        has_own_place: false,
-        webrtc: WebRtc::default(),
-        machine: Machine::Camoucat {
-            cores: 8,
-            fonts: vec!["Arial".to_owned()],
-        },
-        device: None,
-        user_agent: None,
-        noise: false,
-    }
-}
+use zeroize::Zeroizing;
 
 async fn open(folder: &Path) -> Store {
     Store::open(folder, Arc::new(SystemClock)).await.unwrap()
@@ -66,34 +33,7 @@ async fn create(store: &Store) -> ProfileCard {
     let new = json!({ "name": "Shop", "count": 1, "engine": "aliasmode",
         "note": "secret-note", "tags": ["secret-tag"], "pinned": true,
         "picture": { "shape": "megaphone", "color": "red" } });
-    let new: ProfileCreate = serde_json::from_value(new).unwrap();
-    let version = "159.0".to_owned().try_into().unwrap();
-    let made = store.profiles();
-    let made = made
-        .create(new, version, vec![identity("Secret/Zone")])
-        .await;
-    made.unwrap().remove(0)
-}
-
-/// A key wrapped in a password, which is a key here too: making one of words takes a second.
-fn new_key() -> (Envelope, Arc<Unlocked>, Arc<Key>) {
-    let (key, password) = (DataKey::random().unwrap(), Arc::new(Key::random().unwrap()));
-    let effort = Effort {
-        memory_kib: 64,
-        passes: 1,
-        lanes: 1,
-        salt: [7; 16],
-    };
-    let envelope = Envelope::new(effort, &password, &key).unwrap();
-    let key = Unlocked::new(key, Some(Arc::clone(&password))).unwrap();
-    (envelope, Arc::new(key), password)
-}
-
-async fn seal(store: &Store, id: ProfileId) -> Arc<Key> {
-    let (envelope, key, password) = new_key();
-    let sealed = store.seals().give_key(id, envelope, key, WRITTEN).await;
-    sealed.unwrap();
-    password
+    create_one(store, new, "Secret/Zone").await
 }
 
 async fn unlock(store: &Store, id: ProfileId, password: &Arc<Key>) {
@@ -504,4 +444,27 @@ async fn a_password_nobody_can_read_does_not_hide_the_others() {
     assert_eq!(ids, [whole]);
     // It has a password all the same.
     assert!(store.seals().get(broken).await.is_err());
+}
+
+/// Whoever has made a file knows the ids of the profiles somebody has once sent to them.
+#[tokio::test]
+async fn a_profile_cannot_pass_for_another_one_from_inside() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let (own, foreign) = (create(&store).await, create(&store).await);
+    let (envelope, key, _) = new_key();
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&store.seals().settings(foreign.id).await.unwrap()).unwrap();
+    settings["card"]["id"] = json!(own.id);
+    let settings = Zeroizing::new(settings.to_string().into_bytes());
+    let seals = store.seals();
+    seals.learn(foreign.id, envelope, WRITTEN, 1).await.unwrap();
+    let completed = seals.complete(foreign.id, Arc::clone(&key), Some(settings));
+    completed.await.unwrap();
+    seals.unlock(foreign.id, key);
+    let shown = store.profiles().get(foreign.id).await.unwrap();
+    assert_eq!((shown.id, shown.is_locked()), (foreign.id, false));
+    let mut ids: Vec<_> = store.profiles().list(false).await.unwrap();
+    ids.retain(|card| card.id == own.id);
+    assert_eq!(ids.len(), 1);
 }

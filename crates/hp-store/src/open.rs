@@ -22,14 +22,28 @@ pub fn database_path(data_root: &Path) -> PathBuf {
     data_root.join(DB_FILE_NAME)
 }
 
+pub(crate) struct Opened {
+    pub conn: Connection,
+    /// The person has wanted a copy in the place of the database, and that has not worked.
+    pub is_as_before: bool,
+}
+
+/// See [`open`].
+pub fn open_database(data_root: &Path, clock: &dyn Clock) -> Result<Connection, StoreError> {
+    open(data_root, clock).map(|opened| opened.conn)
+}
+
 /// Opens (creating if needed) the writer connection and brings the schema to the latest version.
 ///
 /// A foreign or newer file is refused before anything is written to it, so the user can still
 /// open it with the right program.
-pub fn open_database(data_root: &Path, clock: &dyn Clock) -> Result<Connection, StoreError> {
+pub(crate) fn open(data_root: &Path, clock: &dyn Clock) -> Result<Opened, StoreError> {
     fs::create_dir_all(data_root).map_err(StoreError::io_at(data_root))?;
     backup::drop_halves(data_root);
-    backup::bring_back(data_root, clock);
+    let brought_back = backup::bring_back(data_root, clock);
+    if let Err(error) = &brought_back {
+        tracing::error!(%error, "the copy of the database does not come back");
+    }
     let path = database_path(data_root);
     let existed = fs::metadata(&path).is_ok_and(|m| m.len() > 0);
 
@@ -61,7 +75,10 @@ pub fn open_database(data_root: &Path, clock: &dyn Clock) -> Result<Connection, 
         conn.pragma_update(None, "application_id", APPLICATION_ID)?;
     }
     migrations().to_latest(&mut conn)?;
-    Ok(conn)
+    Ok(Opened {
+        conn,
+        is_as_before: brought_back.is_err(),
+    })
 }
 
 /// Pragmas that live in the connection, not in the file (08 §2.2).

@@ -21,6 +21,8 @@ use crate::error::StoreError;
 use crate::store::Store;
 
 const TABLE: &str = "profile";
+/// Those that were deleted for good and may still be in an older copy of the database.
+pub(crate) const DELETED: &str = "deleted_profile";
 
 /// The columns [`card`] reads, in its order.
 const SELECT: &str = "SELECT id, name, group_id, stage_id, pinned, note, engine, engine_version, \
@@ -121,24 +123,37 @@ fn select(
 
 /// The whole card of a sealed profile, if its password has been given.
 fn reveal(conn: &Connection, keys: &Keyring, open: ProfileCard) -> Result<ProfileCard, StoreError> {
-    let Some(seal) = open.seal.filter(|_| keys.get(open.id).is_some()) else {
+    if open.seal.is_none() || keys.get(open.id).is_none() {
         return Ok(open);
-    };
+    }
     let Some(hidden) = seals::hidden(conn, keys, open.id)? else {
         return Ok(open);
     };
+    let device = hidden.identity.kind();
+    let hidden = ProfileCard {
+        device,
+        ..hidden.card
+    };
+    merged(conn, open, hidden)
+}
+
+/// `open`: what the row of a sealed profile tells of it. The rest is `hidden`.
+pub(super) fn merged(
+    conn: &Connection,
+    open: ProfileCard,
+    hidden: ProfileCard,
+) -> Result<ProfileCard, StoreError> {
     let mut card = ProfileCard {
         name: open.name,
         group_id: open.group_id,
         created_at: open.created_at,
         updated_at: open.updated_at,
         deleted_at: open.deleted_at,
-        seal: Some(Seal {
+        seal: open.seal.map(|seal| Seal {
             is_locked: false,
             ..seal
         }),
-        device: hidden.identity.kind(),
-        ..hidden.card
+        ..hidden
     };
     // Its stage may have been deleted while nobody could know of it.
     if let Some(id) = card.stage_id
@@ -194,13 +209,22 @@ fn id_list(ids: &[ProfileId]) -> Result<String, StoreError> {
 
 const IN_LIST: &str = "WHERE id IN (SELECT value FROM json_each(?1))";
 
+/// Those of the profiles that are here, wherever they are.
+pub(super) fn known(
+    conn: &Connection,
+    keys: &Keyring,
+    ids: &[ProfileId],
+) -> Result<Vec<ProfileCard>, StoreError> {
+    select(conn, keys, IN_LIST, &[&id_list(ids)?])
+}
+
 /// The profiles outside the bin with these ids. A missing one fails the whole request.
 pub(super) fn existing(
     conn: &Connection,
     keys: &Keyring,
     ids: &[ProfileId],
 ) -> Result<Vec<ProfileCard>, StoreError> {
-    let cards = select(conn, keys, IN_LIST, &[&id_list(ids)?])?;
+    let cards = known(conn, keys, ids)?;
     let found: HashSet<ProfileId> = cards.iter().map(|card| card.id).collect();
     if let Some(missing) = ids.iter().find(|id| !found.contains(id)) {
         return Err(StoreError::ProfileNotFound(*missing));
@@ -352,10 +376,55 @@ pub(crate) fn without_password(
     conn: &Connection,
     ids: &[ProfileId],
 ) -> Result<Vec<ProfileId>, StoreError> {
-    let sql = format!("SELECT id FROM profile {IN_LIST} AND sealed = 0");
+    of_these(conn, ids, "AND sealed = 0")
+}
+
+/// Those of the profiles that are here.
+pub(crate) fn here(conn: &Connection, ids: &[ProfileId]) -> Result<Vec<ProfileId>, StoreError> {
+    of_these(conn, ids, "")
+}
+
+fn of_these(
+    conn: &Connection,
+    ids: &[ProfileId],
+    condition: &str,
+) -> Result<Vec<ProfileId>, StoreError> {
+    let sql = format!("SELECT id FROM profile {IN_LIST} {condition}");
     let mut statement = conn.prepare(&sql)?;
-    let open = statement.query_and_then([id_list(ids)?], id_of)?;
-    open.collect()
+    let ids = statement.query_and_then([id_list(ids)?], id_of)?;
+    ids.collect()
+}
+
+pub(crate) fn with_password(conn: &Connection) -> Result<Vec<ProfileId>, StoreError> {
+    let mut statement = conn.prepare("SELECT id FROM profile WHERE sealed = 1")?;
+    let ids = statement.query_and_then([], id_of)?;
+    ids.collect()
+}
+
+/// Deletes rows for good, those of profiles outside the bin too. Everything about them goes along.
+pub(crate) fn forget(conn: &Connection, ids: &[ProfileId]) -> Result<(), StoreError> {
+    conn.execute(&format!("DELETE FROM profile {IN_LIST}"), [id_list(ids)?])?;
+    drop_unused_tags(conn)
+}
+
+/// See [`DELETED`].
+pub(crate) fn deleted(conn: &Connection) -> Result<Vec<ProfileId>, StoreError> {
+    let mut statement = conn.prepare(&format!("SELECT id FROM {DELETED}"))?;
+    let ids = statement.query_and_then([], id_of)?;
+    ids.collect()
+}
+
+pub(crate) fn remember_deleted(conn: &Connection, ids: &[ProfileId]) -> Result<(), StoreError> {
+    let sql = format!("INSERT OR IGNORE INTO {DELETED} SELECT value FROM json_each(?1)");
+    conn.execute(&sql, [id_list(ids)?])?;
+    Ok(())
+}
+
+/// No older copy knows of these any more.
+pub(crate) fn forget_deleted(conn: &Connection, ids: &[ProfileId]) -> Result<(), StoreError> {
+    let sql = format!("DELETE FROM {DELETED} {IN_LIST}");
+    conn.execute(&sql, [id_list(ids)?])?;
+    Ok(())
 }
 
 /// The profile gets a password: nothing but what is named here may tell anything any more (09 §5.1).
@@ -754,7 +823,7 @@ impl ProfilesRepo {
         self.store
             .write_bulk(move |conn| {
                 let ids: Vec<ProfileId> = before.iter().map(|card| card.id).collect();
-                let current = select(conn, &keys, IN_LIST, &[&id_list(&ids)?])?;
+                let current = known(conn, &keys, &ids)?;
                 let mut old: HashMap<ProfileId, ProfileCard> =
                     before.into_iter().map(|card| (card.id, card)).collect();
                 for mut card in current {
@@ -938,10 +1007,11 @@ impl ProfilesRepo {
             .await
     }
 
-    /// Deletes rows for good. Only profiles in the bin; the others are left alone. Answers with
-    /// those that are gone.
+    /// Deletes rows for good, before long in the older copies of the database too. Only profiles
+    /// in the bin; the others are left alone. Answers with those that are gone.
     pub async fn delete(&self, ids: Vec<ProfileId>) -> Result<Vec<ProfileId>, StoreError> {
-        self.store
+        let gone = self
+            .store
             .write_bulk(move |conn| {
                 let sql = format!(
                     "DELETE FROM profile {IN_LIST} AND deleted_at IS NOT NULL RETURNING id"
@@ -950,9 +1020,13 @@ impl ProfilesRepo {
                 let gone = statement.query_and_then([id_list(&ids)?], id_of)?;
                 let gone = gone.collect::<Result<Vec<ProfileId>, StoreError>>()?;
                 drop_unused_tags(conn)?;
+                remember_deleted(conn, &gone)?;
                 Ok(gone)
             })
-            .await
+            .await?;
+        self.store.hide_in_copies();
+        self.store.wipe_journal().await?;
+        Ok(gone)
     }
 
     /// Tags of the profiles outside the bin, in the order of the alphabet.

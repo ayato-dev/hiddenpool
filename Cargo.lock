@@ -4331,6 +4331,8 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "aws-lc-rs",
+ "hp-platform",
+ "percent-encoding",
  "tar",
  "tempfile",
  "thiserror 2.0.21",

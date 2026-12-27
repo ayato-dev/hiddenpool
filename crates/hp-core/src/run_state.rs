@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hp_domain::{ProfileId, RouteId};
+use hp_platform::files::replace;
 use hp_platform::process::{Identity, Process};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -124,7 +125,5 @@ fn write(path: &Path, state: &RunState) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let new = path.with_extension("json.new");
-    std::fs::write(&new, serde_json::to_vec(state)?)?;
-    std::fs::rename(new, path)
+    replace(path, &serde_json::to_vec(state)?)
 }

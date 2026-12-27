@@ -151,7 +151,10 @@ impl SessionsService {
                 wanted.insert(*id, true);
             }
         }
-        wanted.extend(rows.iter().map(|row| (row.profile_id, row.is_open)));
+        wanted.extend(
+            rows.iter()
+                .map(|row| (row.profile_id, self.seals().lies_open(row))),
+        );
         for (id, is_open) in wanted {
             if !ids.is_empty() && !ids.contains(&id) {
                 continue;
@@ -183,7 +186,11 @@ impl SessionsService {
     pub fn seal_what_is_left(&self) {
         let this = self.clone();
         tokio::spawn(async move {
-            for id in this.seals().left_open().await {
+            let left_open = this.seals().left_open().await;
+            if this.seals().has_learnt() {
+                this.tell_of_profiles();
+            }
+            for id in left_open {
                 tracing::info!(profile = %id, "the last start has left the profile open");
                 this.seal_open(*id);
             }

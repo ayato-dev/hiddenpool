@@ -1,10 +1,13 @@
 //! Folders inside a stream (09 §4.5): what is packed, and what may come out of it again.
 
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use hp_platform::files::{self, is_safe_name};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use tar::{Archive, Builder, EntryType, Header};
 use zeroize::Zeroizing;
 
@@ -14,6 +17,8 @@ const FILES: &str = "files";
 /// Seconds of a TAR are too coarse: Firefox compares the time of its files.
 const CHANGED: &str = "mtime";
 const LONGEST_SETTINGS: u64 = 16 << 20;
+/// So a name begins that Windows would not take. The rest of it is the name with `%`.
+const ESCAPED: &str = "hp-escaped-";
 
 #[derive(Debug, thiserror::Error)]
 pub enum FolderProblem {
@@ -51,6 +56,18 @@ pub fn weigh(folder: &Path, is_left_out: &dyn Fn(&str) -> bool) -> Result<u64, F
         Ok(())
     })?;
     Ok(size)
+}
+
+/// Waits until every file in the folder is on the disk.
+pub fn flush(folder: &Path) -> Result<(), FolderProblem> {
+    let mut files = Vec::new();
+    walk(folder, &|_| false, &mut |_, path| {
+        if path.is_file() {
+            files.push(path.to_path_buf());
+        }
+        Ok(())
+    })?;
+    Ok(files::flush(&files)?)
 }
 
 /// Visits folders and files, a folder before what is in it. The names have `/` in them. Links
@@ -172,7 +189,8 @@ impl<W: Write> Packer<W> {
     ) -> Result<(), FolderProblem> {
         let mut done = 0;
         walk(folder, is_left_out, &mut |name, path| {
-            let inside = format!("{under}/{name}");
+            let name: Vec<_> = name.split('/').map(escaped).collect();
+            let inside = format!("{under}/{}", name.join("/"));
             if path.is_dir() {
                 let mut header = plain(EntryType::Directory, 0);
                 self.0.append_data(&mut header, inside, io::empty())?;
@@ -297,6 +315,24 @@ pub fn read_parts(
     Ok(())
 }
 
+/// They always come first, so nothing is written for a stranger's archive.
+fn read_settings(part: &mut Part<'_>) -> Result<Zeroizing<Vec<u8>>, FolderProblem> {
+    if part.name != SETTINGS {
+        return Err(FolderProblem::Unknown);
+    }
+    part.read(LONGEST_SETTINGS)
+}
+
+/// Only the settings, without a look at the files.
+pub fn settings(from: impl Read) -> Result<Zeroizing<Vec<u8>>, FolderProblem> {
+    let mut settings = None;
+    read_parts(from, &mut |part| {
+        settings = Some(read_settings(part)?);
+        Ok(false)
+    })?;
+    settings.ok_or(FolderProblem::Unknown)
+}
+
 /// Writes the files into the empty `folder` and gives the settings back.
 pub fn unpack(
     from: impl Read,
@@ -307,11 +343,7 @@ pub fn unpack(
     let mut done = 0;
     read_parts(from, &mut |part| {
         if settings.is_none() {
-            // They always come first, so nothing is written for a stranger's archive.
-            if part.name != SETTINGS {
-                return Err(FolderProblem::Unknown);
-            }
-            settings = Some(part.read(LONGEST_SETTINGS)?);
+            settings = Some(read_settings(part)?);
             return Ok(true);
         }
         let rest = part.name.strip_prefix(FILES);
@@ -339,26 +371,43 @@ fn changed(entry: &mut tar::Entry<'_, impl Read>) -> io::Result<Option<SystemTim
     }))
 }
 
+/// The name as every system takes it.
+fn escaped(name: &str) -> Cow<'_, str> {
+    if is_safe_name(name) {
+        return name.into();
+    }
+    format!("{ESCAPED}{}", utf8_percent_encode(name, NON_ALPHANUMERIC)).into()
+}
+
+/// An earlier version has written the names as they were.
+fn unescaped(name: &str) -> Cow<'_, str> {
+    let own = name.strip_prefix(ESCAPED);
+    let own = own.and_then(|own| percent_decode_str(own).decode_utf8().ok());
+    own.unwrap_or(name.into())
+}
+
 /// The path of a part below a folder. An archive may come from somebody else.
 fn below(name: &str) -> Result<PathBuf, FolderProblem> {
     let name = name.strip_suffix('/').unwrap_or(name);
-    let path = PathBuf::from(name);
-    let is_below = path
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)));
-    let is_plain = name.split('/').all(|part| {
-        // After a colon Windows expects a stream of the file; a dot or a space at the end it
-        // drops, and then it is another name.
-        !part.is_empty() && !part.ends_with(['.', ' ']) && !part.contains([':', '\\', '\0'])
-    });
-    if !is_below || !is_plain {
-        return Err(FolderProblem::Outside);
+    let mut path = PathBuf::new();
+    for name in name.split('/').map(unescaped) {
+        if matches!(&*name, "" | "." | "..") || name.contains(['/', '\0']) {
+            return Err(FolderProblem::Outside);
+        }
+        if cfg!(windows) {
+            path.push(&*escaped(&name));
+        } else {
+            // A Mac takes all the others.
+            path.push(&*name);
+        }
     }
     Ok(path)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Component;
+
     use super::*;
 
     fn write(folder: &Path, name: &str, content: &[u8]) {
@@ -388,8 +437,10 @@ mod tests {
         let is_cache = |name: &str| name == "browser/Cache";
         assert_eq!(weigh(from.path(), &is_cache).unwrap(), 7);
         let archive = packed(from.path(), &is_cache);
+        assert_eq!(&**settings(&archive[..]).unwrap(), b"{}");
         let settings = unpack(&archive[..], to.path(), &mut |_| true).unwrap();
         assert_eq!(&**settings, b"{}");
+        flush(to.path()).unwrap();
         let there = |name: &str| to.path().join(name);
         assert_eq!(
             fs::read(there("browser/Default/Cookies")).unwrap(),
@@ -404,12 +455,60 @@ mod tests {
     #[test]
     fn nothing_gets_out_of_the_folder() {
         for name in [
-            "../x", "a//x", "C:/x", "a:b", "a\\..\\x", "", "/", "/x", "./x", "a/./x", "a./x",
-            "a /x",
+            "../x",
+            "a//x",
+            "",
+            "/",
+            "/x",
+            "./x",
+            "a/./x",
+            "a\0",
+            "hp-escaped-%2E%2E/x",
+            "hp-escaped-a%2F%2E%2E%2Fx",
+            "hp-escaped-",
         ] {
             assert!(below(name).is_err(), "{name}");
         }
+        for name in ["C:/x", "a:b", "a\\..\\x", "a./x", "a /x", "con", "a%b"] {
+            let path = below(name).unwrap();
+            let mut parts = path.components();
+            assert!(parts.all(|part| {
+                let Component::Normal(part) = part else {
+                    return false;
+                };
+                cfg!(not(windows)) || is_safe_name(part.to_str().unwrap())
+            }));
+        }
         assert_eq!(below("browser/a").unwrap(), Path::new("browser/a"));
+    }
+
+    /// The archive of a Mac opens on Windows, and at home everything is called as before.
+    #[test]
+    fn a_name_only_a_mac_takes_is_escaped_on_its_way() {
+        let names = ["a:b", "why?", "a.", "a ", "CON", "aux.js", "back\\slash"];
+        for name in names {
+            let there = escaped(name);
+            assert!(is_safe_name(&there), "{there}");
+            let here = if cfg!(windows) { &there } else { name };
+            assert_eq!(below(&there).unwrap(), Path::new(here));
+            assert_eq!(below(name).unwrap(), Path::new(here), "an earlier version");
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_folder_of_a_mac_comes_back_as_it_was() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write(from.path(), "browser/a:b /why?", b"1");
+        let archive = packed(from.path(), &|_| false);
+        read_parts(&archive[..], &mut |part| {
+            let mut names = part.name.trim_end_matches('/').split('/');
+            assert!(names.all(is_safe_name), "{}", part.name);
+            Ok(true)
+        })
+        .unwrap();
+        unpack(&archive[..], to.path(), &mut |_| true).unwrap();
+        assert_eq!(fs::read(to.path().join("browser/a:b /why?")).unwrap(), b"1");
     }
 
     #[test]

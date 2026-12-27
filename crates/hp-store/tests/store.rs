@@ -45,37 +45,78 @@ async fn settings_survive_reopen() {
     store.close().await.unwrap();
 }
 
+/// Which of the jobs have been written, as their callers hear it.
+async fn as_one_group(store: &Store, jobs: [&'static str; 3]) -> Vec<bool> {
+    // The writer is parked, so all of them wait in the queue and are taken together.
+    let hold = store.hold_writer_for_test().await;
+    let mut tasks = Vec::new();
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    for sql in jobs {
+        let of_job = store.clone();
+        tasks.push(tokio::spawn(async move {
+            of_job.write_raw_for_test(sql).await.is_ok()
+        }));
+        while store.queued_for_test() < tasks.len() {
+            assert!(Instant::now() < deadline, "the job was not queued");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+    hold.release().await;
+    let mut done = Vec::new();
+    for task in tasks {
+        done.push(task.await.unwrap());
+    }
+    done
+}
+
 #[tokio::test]
 async fn failing_job_does_not_roll_back_its_group_neighbours() {
     let d = tempfile::tempdir().unwrap();
     let store = Store::open(d.path(), fake_clock()).await.unwrap();
-    // The writer is parked, so a, b and c wait in the queue and are taken as one group.
-    let hold = store.hold_writer_for_test().await;
-    let job = |sql: &'static str| {
-        let store = store.clone();
-        tokio::spawn(async move { store.write_raw_for_test(sql).await })
-    };
-    let a = job("INSERT INTO setting VALUES ('a', '1', 0)");
     // The first statement succeeds and the second breaks the CHECK: only a savepoint can take
     // the first one back, since SQLite itself aborts just the failing statement.
-    let b = job(
-        "INSERT INTO setting VALUES ('b1', '1', 0); INSERT INTO setting VALUES ('b2', 'not json', 0)",
+    let done = as_one_group(
+        &store,
+        [
+            "INSERT INTO setting VALUES ('a', '1', 0)",
+            "INSERT INTO setting VALUES ('b1', '1', 0); INSERT INTO setting VALUES ('b2', 'not json', 0)",
+            "INSERT INTO setting VALUES ('c', '1', 0)",
+        ],
     );
-    let c = job("INSERT INTO setting VALUES ('c', '1', 0)");
-    let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    while store.queued_for_test() < 3 {
-        assert!(Instant::now() < deadline, "the jobs were not queued");
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
-    hold.release().await;
-    let (a, b, c) = (a.await.unwrap(), b.await.unwrap(), c.await.unwrap());
-    assert!(a.is_ok() && b.is_err() && c.is_ok());
+    assert_eq!(done.await, [true, false, true]);
     assert_eq!(count_settings(&store).await, 2);
     let b1 = store
         .count_for_test("SELECT COUNT(*) FROM setting WHERE key = 'b1'")
         .await
         .unwrap();
     assert_eq!(b1, 0, "the failed job left a row behind");
+}
+
+/// A full disk makes SQLite take the whole transaction back in the middle of it.
+#[tokio::test]
+async fn whoever_hears_of_a_failure_has_written_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path(), fake_clock()).await.unwrap();
+    let done = as_one_group(
+        &store,
+        [
+            "INSERT INTO setting VALUES ('a', '1', 0)",
+            "ROLLBACK; INSERT INTO setting VALUES ('b', 'not json', 0)",
+            "INSERT INTO setting VALUES ('c', '1', 0)",
+        ],
+    );
+    assert_eq!(done.await, [false, false, false]);
+    assert_eq!(count_settings(&store).await, 0);
+    // The next ones have nothing to do with it.
+    store
+        .settings()
+        .put(&Settings {
+            mcp_enabled: true,
+            ..Settings::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(count_settings(&store).await, 1);
 }
 
 #[tokio::test]

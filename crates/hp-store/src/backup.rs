@@ -1,24 +1,27 @@
 //! Copies of the database (08 §2.11): made once a day and before anything that changes all of
 //! it, and put back when the person wants it or when the database is broken. The data of the
-//! browsers are not in them.
+//! browsers are not in them, and what a password hides now lies open in none of them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hp_domain::Clock;
 use hp_domain::backup::{Copy, CopyKind};
 use hp_domain::clock::format_utc_dashed;
-use rusqlite::{Connection, OpenFlags};
+use hp_domain::{Clock, ProfileId};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 use crate::error::StoreError;
 use crate::open::{APPLICATION_ID, database_path};
+use crate::repo::{profiles, seals};
 
 const FOLDER: &str = "backups";
 /// Names the copy that takes the place of the database at the next start.
 const WANTED: &str = "restore.json";
 /// The ending of a copy that is not whole yet.
 const HALF: &str = "db.tmp";
+/// The ending of what has been written last and is not in the database yet.
+const JOURNAL: &str = "db-wal";
 
 fn folder(data_root: &Path, kind: CopyKind) -> PathBuf {
     data_root.join(FOLDER).join(kind.as_str())
@@ -84,10 +87,31 @@ fn write(conn: &Connection, path: &Path) -> Result<(), StoreError> {
         source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is not UTF-8"),
     })?;
     conn.execute("VACUUM INTO ?1", [name])?;
-    forget_keys(path)?;
-    let file = fs::OpenOptions::new().write(true).open(path);
-    file.and_then(|file| file.sync_all())
-        .map_err(StoreError::io_at(path))
+    change(path, forget_keys)
+}
+
+/// Changes a copy that does not have its name yet, so it may as well stay half changed. After that
+/// all of it is on the disk.
+fn change(
+    copy: &Path,
+    work: impl FnOnce(&Connection) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF; PRAGMA secure_delete = ON;",
+    )?;
+    work(&conn)?;
+    conn.close().map_err(|(_, error)| error)?;
+    flush(copy).map_err(StoreError::io_at(copy))
+}
+
+fn flush(path: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
+/// An old schema does not have the table yet.
+fn has_seals(conn: &Connection) -> bool {
+    conn.prepare("SELECT 1 FROM profile_seal").is_ok()
 }
 
 /// Deletes the copies a crash has left half written. Call before the first one is made.
@@ -107,16 +131,79 @@ pub(crate) fn drop_halves(data_root: &Path) {
 
 /// The key that a crash may leave for an open profile must not lie around for weeks: with it
 /// and the account of Windows the profile opens without its password.
-fn forget_keys(copy: &Path) -> Result<(), StoreError> {
-    let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let has_keys = conn.prepare("SELECT left_key FROM profile_seal").is_ok();
-    if has_keys {
-        conn.execute_batch(
-            "PRAGMA journal_mode = OFF; PRAGMA secure_delete = ON; \
-             UPDATE profile_seal SET left_version = NULL, left_nonce = NULL, left_key = NULL;",
+fn forget_keys(copy: &Connection) -> Result<(), StoreError> {
+    if has_seals(copy) {
+        copy.execute_batch(
+            "UPDATE profile_seal SET left_version = NULL, left_nonce = NULL, left_key = NULL",
         )?;
     }
     Ok(())
+}
+
+/// Since the copy was made somebody may have opened a profile, and a crash may have left its newest
+/// data in the open. They are not thrown away before somebody has looked whether they are there.
+fn doubt_seals(copy: &Connection) -> Result<(), StoreError> {
+    if has_seals(copy) {
+        copy.execute_batch("UPDATE profile_seal SET is_open = 1")?;
+    }
+    Ok(())
+}
+
+/// Closes in every older copy what has a password in the database behind `conn`. For everything else
+/// the copies are as good as before. On failure it is worth trying again.
+pub(crate) fn hide(conn: &Connection, data_root: &Path) -> Result<(), StoreError> {
+    let sealed = seals::ids(conn)?;
+    if sealed.is_empty() {
+        return Ok(());
+    }
+    let mut hidden = Ok(());
+    for copy in CopyKind::ALL.map(|kind| folder(data_root, kind)) {
+        for copy in files(&copy).unwrap_or_default() {
+            let Err(error) = hide_in(&copy, conn, &sealed) else {
+                continue;
+            };
+            tracing::warn!(%error, copy = %copy.display(), "a copy tells what a password hides");
+            // A broken one does not change, nor does one from before there were passwords.
+            if !is_hopeless(&error) {
+                hidden = Err(error);
+            }
+        }
+    }
+    hidden
+}
+
+fn hide_in(copy: &Path, now: &Connection, sealed: &[ProfileId]) -> Result<(), StoreError> {
+    let open = {
+        let copy = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        profiles::without_password(&copy, sealed)?
+    };
+    if open.is_empty() {
+        return Ok(());
+    }
+    let half = copy.with_extension(HALF);
+    let written = fs::copy(copy, &half)
+        .map_err(StoreError::io_at(copy))
+        .and_then(|_| {
+            change(&half, |copy| {
+                let mut open = open.iter();
+                open.try_for_each(|id| seals::close_in(copy, now, *id))
+            })
+        })
+        .and_then(|()| fs::rename(&half, copy).map_err(StoreError::io_at(copy)));
+    if written.is_err() {
+        let _ = fs::remove_file(&half);
+    }
+    written
+}
+
+fn is_hopeless(error: &StoreError) -> bool {
+    let StoreError::Sqlite(error) = error else {
+        return false;
+    };
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt | ErrorCode::Unknown)
+    )
 }
 
 /// Names sort by their UTC stamp, so the oldest copies are the first ones.
@@ -126,8 +213,11 @@ fn drop_old(folder: &Path, keep: usize) -> Result<(), StoreError> {
     let surplus = copies.len().saturating_sub(keep);
     for copy in copies.into_iter().take(surplus) {
         fs::remove_file(&copy).map_err(StoreError::io_at(&copy))?;
-        // The label may be missing after a crash between the two writes.
-        let _ = fs::remove_file(copy.with_extension("json"));
+        // A copy has its label, unless a crash came between the two, and a broken database may have
+        // its journal.
+        for beside in ["json", JOURNAL] {
+            let _ = fs::remove_file(copy.with_extension(beside));
+        }
     }
     Ok(())
 }
@@ -215,7 +305,8 @@ fn replace(data_root: &Path, wanted: &[u8], clock: &dyn Clock) -> Result<(), Sto
     }
     let database = database_path(data_root);
     let new = database.with_extension("db.new");
-    fs::copy(&copy, &new).map_err(StoreError::io_at(&copy))?;
+    let copied = fs::copy(&copy, &new).map_err(StoreError::io_at(&copy));
+    copied.and_then(|_| change(&new, doubt_seals))?;
     if database.exists() {
         put_aside(data_root, &database, clock)?;
     }
@@ -227,17 +318,22 @@ fn put_aside(data_root: &Path, database: &Path, clock: &dyn Clock) -> Result<(),
     let copied = Connection::open(database)
         .map_err(StoreError::from)
         .and_then(|conn| make(&conn, data_root, CopyKind::PreRestore, clock));
+    let journal = database.with_extension(JOURNAL);
     if let Err(error) = copied {
         tracing::warn!(%error, "the broken database is put aside as it is");
         let aside = folder(data_root, CopyKind::PreRestore);
         fs::create_dir_all(&aside).map_err(StoreError::io_at(&aside))?;
         let name = format!("hiddenpool-{}-broken.db", format_utc_dashed(clock.now_ms()));
         let broken = aside.join(name);
-        fs::copy(database, &broken).map_err(StoreError::io_at(&broken))?;
+        let copied = fs::copy(database, &broken).and_then(|_| flush(&broken));
+        copied.map_err(StoreError::io_at(&broken))?;
+        if journal.exists() {
+            let beside = broken.with_extension(JOURNAL);
+            fs::rename(&journal, &beside).map_err(StoreError::io_at(&beside))?;
+        }
         drop_old(&aside, kept(CopyKind::PreRestore))?;
     }
-    for ending in ["db-wal", "db-shm"] {
-        let beside = database.with_extension(ending);
+    for beside in [journal, database.with_extension("db-shm")] {
         if beside.exists() {
             fs::remove_file(&beside).map_err(StoreError::io_at(&beside))?;
         }

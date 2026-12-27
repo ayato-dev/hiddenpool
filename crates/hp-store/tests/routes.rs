@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use hp_domain::backup::CopyKind;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{Line, Listed, Password, PasswordState, Protocol, Way, parse_line};
 use hp_domain::settings::Settings;
@@ -10,7 +11,7 @@ use hp_domain::subscription::Usage;
 use hp_domain::{RouteId, SubscriptionId, SystemClock};
 use hp_platform::keychain::Keychain;
 use hp_platform::test_support::MemoryKeychain;
-use hp_store::{Fetched, NewRoute, RouteEdit, Store, StoreError, Vault};
+use hp_store::{Fetched, NewRoute, RouteEdit, Store, StoreError, Vault, copies, want_back};
 use tempfile::TempDir;
 
 struct Setup {
@@ -116,6 +117,46 @@ async fn a_password_is_kept_encrypted_and_comes_back() {
         .await
         .unwrap();
     assert_eq!(hops.proxies()[0].password.expose(), "s3cret-word");
+}
+
+/// The copy in the place of the database knows of no secret, and the database it has replaced waits
+/// to come back.
+#[tokio::test]
+async fn an_older_copy_does_not_cost_the_passwords_of_a_newer_one() {
+    let Setup {
+        dir,
+        store,
+        vault,
+        keychain,
+    } = setup().await;
+    store.back_up(dir.path(), CopyKind::Daily).await.unwrap();
+    let key = vault.key().await.unwrap();
+    let line = vec![new("a:s3cret-word@198.51.100.1:80")];
+    let added = store.routes().add(line, Some(key), true).await.unwrap();
+    let mut setup = Setup {
+        dir,
+        store,
+        vault,
+        keychain,
+    };
+    for kind in [CopyKind::Daily, CopyKind::PreRestore] {
+        let Setup {
+            dir,
+            store,
+            keychain,
+            ..
+        } = setup;
+        store.close().await.unwrap();
+        let copies = copies(dir.path());
+        let copy = copies.iter().find(|copy| copy.kind == kind).unwrap();
+        want_back(dir.path(), &copy.name).unwrap();
+        setup = again(dir, keychain).await;
+        setup.vault.key().await.unwrap();
+    }
+    let key = setup.vault.key().await.unwrap();
+    let way = setup.store.routes().full_way(added[0].id, Some(key)).await;
+    let way = way.unwrap();
+    assert_eq!(way.proxies()[0].password.expose(), "s3cret-word");
 }
 
 #[tokio::test]

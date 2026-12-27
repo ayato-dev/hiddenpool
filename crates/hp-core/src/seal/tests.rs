@@ -2,12 +2,16 @@
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
 use hp_domain::SystemClock;
-use hp_domain::identity::{Computer, DeviceKind, IdentitySeed, Os, OsFamily};
+use hp_domain::backup::CopyKind;
+use hp_domain::identity::{Computer, DeviceKind, Identity, IdentitySeed, Os, OsFamily};
+use hp_domain::profile::EngineId;
 use hp_platform::test_support::MemoryKeychain;
 use serde_json::json;
 use tempfile::TempDir;
 
 use super::*;
+
+const PASSWORD: &str = "seven quiet lamps under water";
 
 /// The files of the program on one computer.
 struct Desk {
@@ -50,8 +54,18 @@ impl Desk {
     }
 }
 
-/// A new profile with something to protect.
-async fn profile(seals: &SealService) -> ProfileId {
+/// The numbers of the archives.
+fn archives(seals: &SealService, id: ProfileId) -> Vec<u64> {
+    let key = seals.inner.store.seals().key(id).unwrap();
+    files::own(&seals.inner.folders, id, key.key.id)
+}
+
+async fn unlock(seals: &SealService, id: ProfileId) {
+    let password = Zeroizing::new(PASSWORD.to_owned());
+    assert_eq!(seals.unlock(&[id], password).await.unwrap(), [id]);
+}
+
+fn identity() -> Identity {
     let engine = EngineId::ALIASMODE;
     let computer = Computer {
         os: Os {
@@ -66,11 +80,15 @@ async fn profile(seals: &SealService) -> ProfileId {
         time_zone: None,
     };
     let seed = IdentitySeed::random();
-    let identity = hp_fingerprint::generate(&engine, DeviceKind::This, &computer, seed, 0);
-    let new = json!({ "name": "Shop", "count": 1, "engine": engine });
+    hp_fingerprint::generate(&engine, DeviceKind::This, &computer, seed, 0)
+}
+
+/// A new profile with something to protect.
+async fn profile(seals: &SealService) -> ProfileId {
+    let new = json!({ "name": "Shop", "count": 1, "engine": EngineId::ALIASMODE });
     let new = serde_json::from_value(new).unwrap();
     let rows = seals.inner.store.profiles();
-    let made = rows.create(new, "159.0".to_owned(), vec![identity]).await;
+    let made = rows.create(new, "159.0".to_owned(), vec![identity()]).await;
     let id = made.unwrap()[0].id;
     let folder = seals.inner.folders.path(id);
     std::fs::create_dir_all(&folder).unwrap();
@@ -79,7 +97,7 @@ async fn profile(seals: &SealService) -> ProfileId {
 }
 
 async fn lockable(seals: &SealService) -> Lockable {
-    let password = Zeroizing::new("seven quiet lamps under water".to_owned());
+    let password = Zeroizing::new(PASSWORD.to_owned());
     seals.prepare(password).await.unwrap()
 }
 
@@ -119,4 +137,168 @@ async fn one_bad_row_does_not_keep_the_others_open() {
     assert!(seals.close(other, nobody()).await.unwrap());
     let folders = &seals.inner.folders;
     assert!(folders.path(one).exists() && !folders.path(other).exists());
+}
+
+/// The copy does not know that the browser was open when the database broke.
+#[tokio::test]
+async fn a_copy_of_the_database_does_not_cost_what_lies_open() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let store = seals.inner.store.clone();
+    store
+        .back_up(desk.dir.path(), CopyKind::Daily)
+        .await
+        .unwrap();
+    seals.open(id, nobody()).await.unwrap();
+    seals.touched(id);
+    let cookies = seals.inner.folders.path(id).join("cookies");
+    std::fs::write(&cookies, "new cookies").unwrap();
+    store.close().await.unwrap();
+
+    let copies = hp_store::copies(desk.dir.path());
+    hp_store::want_back(desk.dir.path(), &copies[0].name).unwrap();
+    let seals = desk.start().await;
+    // Nobody knows its key here.
+    assert_eq!(seals.left_open().await, [] as [ProfileId; 0]);
+    assert_eq!(std::fs::read(&cookies).unwrap(), b"new cookies");
+    unlock(&seals, id).await;
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert!(!cookies.exists());
+    seals.open(id, nobody()).await.unwrap();
+    assert_eq!(std::fs::read(&cookies).unwrap(), b"new cookies");
+}
+
+/// Nobody knows how much of the open data the end of the last run has left.
+#[tokio::test]
+async fn after_a_crash_the_archive_before_stays_until_the_next_one_was_opened() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    seals.open(id, nobody()).await.unwrap();
+    seals.touched(id);
+    seals.inner.store.clone().close().await.unwrap();
+
+    let seals = desk.start().await;
+    assert_eq!(seals.left_open().await, [id]);
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert_eq!(archives(&seals, id), [2, 1]);
+    seals.inner.store.clone().close().await.unwrap();
+
+    let seals = desk.start().await;
+    assert_eq!(seals.left_open().await, [] as [ProfileId; 0]);
+    unlock(&seals, id).await;
+    assert_eq!(archives(&seals, id), [2, 1]);
+    seals.open(id, nobody()).await.unwrap();
+    seals.touched(id);
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert_eq!(archives(&seals, id), [3]);
+}
+
+/// Puts the only copy there is in the place of the database.
+async fn go_back(desk: &Desk, seals: SealService) -> SealService {
+    seals.inner.store.clone().close().await.unwrap();
+    let copies = hp_store::copies(desk.dir.path());
+    let first = copies.last().unwrap();
+    hp_store::want_back(desk.dir.path(), &first.name).unwrap();
+    desk.start().await
+}
+
+/// The copies of an earlier version, and one that something has held, do not know of a password.
+#[tokio::test]
+async fn a_copy_from_before_the_password_learns_of_it_from_the_archive() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    let before = seals.inner.store.profiles().get(id).await.unwrap();
+    let store = seals.inner.store.clone();
+    store
+        .back_up(desk.dir.path(), CopyKind::Daily)
+        .await
+        .unwrap();
+    let copy = hp_store::copies(desk.dir.path()).remove(0).name;
+    let copy = desk.dir.path().join("backups").join(copy);
+    let of_then = std::fs::read(&copy).unwrap();
+    seals.give(id, &lock, nobody()).await.unwrap();
+    store.close().await.unwrap();
+    std::fs::write(&copy, of_then).unwrap();
+
+    let seals = go_back(&desk, seals).await;
+    seals.left_open().await;
+    let shown = seals.inner.store.profiles().get(id).await.unwrap();
+    assert!(shown.is_locked());
+    assert_eq!(seals.open(id, nobody()).await, Err(SealProblem::Locked));
+    unlock(&seals, id).await;
+    let shown = seals.inner.store.profiles().get(id).await.unwrap();
+    assert_eq!(shown.engine_version, before.engine_version);
+    seals.open(id, nobody()).await.unwrap();
+    let cookies = seals.inner.folders.path(id).join("cookies");
+    assert_eq!(std::fs::read(cookies).unwrap(), b"cookies");
+}
+
+#[tokio::test]
+async fn a_copy_with_the_old_password_takes_the_new_one() {
+    const NEW: &str = "eleven loud trains above clouds";
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let store = seals.inner.store.clone();
+    store
+        .back_up(desk.dir.path(), CopyKind::Daily)
+        .await
+        .unwrap();
+    let lock = seals.prepare(Zeroizing::new(NEW.to_owned())).await.unwrap();
+    seals.change(id, &lock, nobody()).await.unwrap();
+
+    let seals = go_back(&desk, seals).await;
+    let password = |word: &str| Zeroizing::new(word.to_owned());
+    let old = seals.unlock(&[id], password(PASSWORD)).await.unwrap();
+    assert_eq!(old, []);
+    let new = seals.unlock(&[id], password(NEW)).await.unwrap();
+    assert_eq!(new, [id]);
+    seals.open(id, nobody()).await.unwrap();
+    let cookies = seals.inner.folders.path(id).join("cookies");
+    assert_eq!(std::fs::read(cookies).unwrap(), b"cookies");
+}
+
+/// An earlier version has opened the profile empty after its database had gone back, and nobody
+/// can tell what is in the archive.
+#[tokio::test]
+async fn a_new_password_does_not_cost_an_archive_nobody_knows_of() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    let folder = seals.inner.folders.archives(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("7.hpa"), "older data").unwrap();
+    seals.give(id, &lock, nobody()).await.unwrap();
+    assert_eq!(archives(&seals, id), [1]);
+    seals.take(id, nobody()).await.unwrap();
+    let left = std::fs::read_dir(&folder).unwrap().map(Result::unwrap);
+    let left: Vec<_> = left.map(|file| std::fs::read(file.path())).collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].as_ref().unwrap(), b"older data");
+}
+
+#[tokio::test]
+async fn a_disposable_profile_with_a_password_leaves_nothing_behind() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let rows = seals.inner.store.profiles();
+    let dispose = |card: &mut ProfileCard| card.kind = ProfileKind::Disposable;
+    let copy = rows.duplicate(id, identity(), dispose).await.unwrap().id;
+    let folder = seals.inner.folders.path(copy);
+    for _ in 0..2 {
+        seals.open(copy, nobody()).await.unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        seals.touched(copy);
+        std::fs::write(folder.join("cookies"), "cookies").unwrap();
+        assert!(seals.close(copy, nobody()).await.unwrap());
+        assert!(!folder.exists() && archives(&seals, copy).is_empty());
+    }
 }

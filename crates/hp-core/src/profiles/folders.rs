@@ -43,6 +43,18 @@ impl ProfileFolders {
         self.archives(id).join(format!("{generation}.{ending}"))
     }
 
+    /// The profiles with archives, whatever the database knows of them.
+    pub fn with_archives(&self) -> Vec<ProfileId> {
+        let entries = std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten();
+        let id = |name: &str| name.strip_suffix(SEALED)?.parse().ok();
+        entries
+            .filter_map(|entry| id(entry.file_name().to_str()?))
+            .collect()
+    }
+
     /// Where an archive is unpacked: at its place a folder is always whole.
     pub fn opening(&self, id: ProfileId) -> PathBuf {
         self.root.join(format!("{id}{OPENING}"))

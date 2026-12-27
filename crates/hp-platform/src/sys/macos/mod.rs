@@ -16,8 +16,10 @@ pub mod process;
 pub mod start;
 
 use std::ffi::CString;
+use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
@@ -38,6 +40,15 @@ pub fn free_space(folder: &Path) -> Result<u64, PlatformError> {
     // SAFETY: the system has filled the structure.
     let found = unsafe { found.assume_init() };
     Ok(u64::from(found.f_bavail) * found.f_frsize)
+}
+
+/// Gives the disk what the system still has of the file. The disk may keep it in its own memory.
+pub fn write_out(file: &File) -> io::Result<()> {
+    // SAFETY: the descriptor is open for as long as `file` lives.
+    if unsafe { libc::fsync(file.as_raw_fd()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Whether the path is on a drive of another computer. It need not exist yet.

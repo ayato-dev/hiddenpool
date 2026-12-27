@@ -492,6 +492,31 @@ async fn a_profile_that_is_stopped_does_not_open_again() {
     assert!(!shop.folder().exists());
 }
 
+/// The data are encrypted, and beside them they still lie in the open.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_data_that_do_not_go_away_are_told_and_tried_again() {
+    let shop = Shop::sealed().await;
+    shop.open().await;
+    shop.keep("Cookies", b"new cookies");
+    // On its way out the folder goes through this one.
+    let way_out = shop.folder().with_file_name(".purge");
+    std::fs::remove_dir_all(&way_out).unwrap();
+    std::fs::write(&way_out, "").unwrap();
+    shop.ask("profile_stop", json!({})).await;
+    let problem = LaunchProblem::NotSealed(SealProblem::Disk);
+    assert_eq!(shop.failure().await, problem);
+    assert!(shop.folder().exists());
+
+    std::fs::remove_file(&way_out).unwrap();
+    shop.ask("profile_lock", json!({})).await;
+    shop.is_closed().await;
+    assert!(!shop.folder().exists() && shop.card().await.is_locked());
+    shop.unlock(PASSWORD).await;
+    shop.open().await;
+    assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
+    shop.close().await;
+}
+
 /// Whoever deletes the open data does not delete the archive with them.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_archive_never_takes_the_place_of_the_data() {
@@ -542,7 +567,9 @@ fn what_a_crash_has_left_open_is_sealed_at_the_next_start() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!shop.folder().exists(), "{:?}", shop.state().await);
-        assert_eq!(shop.archives(), ["2.hpa"]);
+        let mut archives = shop.archives();
+        archives.sort();
+        assert_eq!(archives, ["1.hpa", "2.hpa"], "it may be needed yet");
         assert!(
             shop.card().await.is_locked(),
             "nobody has given the password yet"
@@ -551,6 +578,7 @@ fn what_a_crash_has_left_open_is_sealed_at_the_next_start() {
         shop.open().await;
         assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
         shop.close().await;
+        assert_eq!(shop.archives(), ["3.hpa"]);
     });
 }
 

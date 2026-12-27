@@ -17,9 +17,10 @@ pub mod start;
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::{Component, Path, Prefix};
 
-use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
 use ::windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
@@ -87,15 +88,6 @@ pub fn drive_is_remote(path: &Path) -> bool {
     kind == DRIVE_REMOTE
 }
 
-struct Handle(HANDLE);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from a successful `OpenProcessToken` and is closed once.
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
-
 /// The user SID of the current process as `S-1-5-…`.
 pub fn current_user_id() -> Result<String, PlatformError> {
     let mut token = HANDLE::default();
@@ -103,18 +95,20 @@ pub fn current_user_id() -> Result<String, PlatformError> {
     // valid out pointer.
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }
         .map_err(|e| os_error("OpenProcessToken", &e))?;
-    let token = Handle(token);
+    // SAFETY: the handle was just opened and has no other owner.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    let handle = HANDLE(token.as_raw_handle());
 
     let mut needed = 0u32;
     // SAFETY: a null buffer with length 0 asks only for the required size; the call is
     // expected to fail with ERROR_INSUFFICIENT_BUFFER, which is ignored.
-    let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &raw mut needed) };
+    let _ = unsafe { GetTokenInformation(handle, TokenUser, None, 0, &raw mut needed) };
     // u64 elements keep the buffer 8-byte aligned for TOKEN_USER.
     let mut buffer = vec![0u64; (needed as usize).div_ceil(8).max(1)];
     // SAFETY: `buffer` holds at least `needed` bytes and is aligned for TOKEN_USER.
     unsafe {
         GetTokenInformation(
-            token.0,
+            handle,
             TokenUser,
             Some(buffer.as_mut_ptr().cast()),
             needed,

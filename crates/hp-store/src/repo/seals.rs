@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use super::{identities, profiles};
+use super::{identities, profiles, transfer};
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
@@ -92,6 +92,20 @@ pub struct SealRow {
     pub open_bytes: u64,
     pub is_open: bool,
     pub sealed_at: i64,
+    /// `false` after [`SealsRepo::learn`].
+    pub has_hidden: bool,
+    /// It has come in a file, and nobody has given its password here yet.
+    pub is_new_here: bool,
+}
+
+impl SealRow {
+    fn written(&self) -> Written {
+        Written {
+            generation: self.generation,
+            archive_bytes: self.archive_bytes,
+            open_bytes: self.open_bytes,
+        }
+    }
 }
 
 /// An archive that lies whole on the disk.
@@ -164,8 +178,44 @@ mod in_text {
     }
 }
 
+/// The profiles with a password, as far as the database knows what it hides.
+pub(crate) fn ids(conn: &Connection) -> Result<Vec<ProfileId>, StoreError> {
+    let sql = "SELECT profile_id FROM profile_seal WHERE length(hidden) > 0";
+    let mut statement = conn.prepare_cached(sql)?;
+    let ids = statement.query_and_then([], |row| {
+        let id: String = row.get(0)?;
+        id.parse().map_err(|e| StoreError::bad_row(TABLE, e))
+    })?;
+    ids.collect()
+}
+
+/// In an older `copy` of the database the profile becomes what it is `now`.
+pub(crate) fn close_in(
+    copy: &Connection,
+    now: &Connection,
+    id: ProfileId,
+) -> Result<(), StoreError> {
+    let (row, hidden) = {
+        // Both of one moment: the profile may be getting another password.
+        let now = now.unchecked_transaction()?;
+        (find(&now, id)?, sealed_part(&now, id)?)
+    };
+    let Some((row, hidden)) = row.zip(hidden) else {
+        return Ok(());
+    };
+    let written = row.written();
+    write_sealed(copy, id, &row.envelope, hidden, written, row.sealed_at)?;
+    empty_open_part(copy, id)
+}
+
+/// Of a profile that has a password from now on.
+fn empty_open_part(conn: &Connection, id: ProfileId) -> Result<(), StoreError> {
+    profiles::empty_open_columns(conn, id)?;
+    identities::delete(conn, id)
+}
+
 const SELECT: &str = "SELECT profile_id, envelope, generation, archive_bytes, open_bytes, \
-     is_open, sealed_at FROM profile_seal";
+     is_open, sealed_at, length(hidden) > 0, at_home IS NOT NULL FROM profile_seal";
 
 /// `None`: the profile has no password.
 fn find(conn: &Connection, id: ProfileId) -> Result<Option<SealRow>, StoreError> {
@@ -187,6 +237,8 @@ fn read_row(row: &Row<'_>) -> Result<SealRow, StoreError> {
         open_bytes: row.get(4)?,
         is_open: row.get(5)?,
         sealed_at: row.get(6)?,
+        has_hidden: row.get(7)?,
+        is_new_here: row.get(8)?,
     })
 }
 
@@ -223,8 +275,12 @@ pub(super) fn hidden(
         return Ok(None);
     };
     let key = keys.get(id).ok_or(StoreError::Locked(id))?;
-    let text = key.settings.open(place(id), &sealed)?;
-    Ok(Some(serde_json::from_slice(&text)?))
+    reveal(id, &key, &sealed).map(Some)
+}
+
+fn reveal(id: ProfileId, key: &Unlocked, sealed: &Sealed) -> Result<Hidden, StoreError> {
+    let text = key.settings.open(place(id), sealed)?;
+    Ok(serde_json::from_slice(&text)?)
 }
 
 /// Puts the changed hidden part back.
@@ -235,7 +291,16 @@ pub(super) fn hide(
     hidden: &Hidden,
 ) -> Result<(), StoreError> {
     let key = keys.get(id).ok_or(StoreError::Locked(id))?;
-    let sealed = seal(id, &key, hidden)?;
+    hide_with(conn, &key, id, hidden)
+}
+
+fn hide_with(
+    conn: &Connection,
+    key: &Unlocked,
+    id: ProfileId,
+    hidden: &Hidden,
+) -> Result<(), StoreError> {
+    let sealed = seal(id, key, hidden)?;
     conn.prepare_cached("UPDATE profile_seal SET nonce = ?2, hidden = ?3 WHERE profile_id = ?1")?
         .execute((id.to_string(), sealed.nonce, sealed.ciphertext))?;
     Ok(())
@@ -325,19 +390,19 @@ pub(super) fn pack(conn: &Connection, card: &ProfileCard) -> Result<PackedSeal, 
     let row = find(conn, card.id)?.ok_or_else(missing)?;
     Ok(PackedSeal {
         card: card.concealed(),
+        written: row.written(),
         envelope: row.envelope,
-        written: Written {
-            generation: row.generation,
-            archive_bytes: row.archive_bytes,
-            open_bytes: row.open_bytes,
-        },
         sealed_at: row.sealed_at,
         hidden: sealed_part(conn, card.id)?.ok_or_else(missing)?,
     })
 }
 
-/// The open part of its row is there already.
-pub(super) fn insert_packed(conn: &Connection, packed: PackedSeal) -> Result<(), StoreError> {
+/// The open part of its row is there already. `at_home`: for [`transfer::at_home_at_last`].
+pub(super) fn insert_packed(
+    conn: &Connection,
+    packed: PackedSeal,
+    at_home: &str,
+) -> Result<(), StoreError> {
     let PackedSeal {
         card,
         envelope,
@@ -345,7 +410,10 @@ pub(super) fn insert_packed(conn: &Connection, packed: PackedSeal) -> Result<(),
         sealed_at,
         hidden,
     } = packed;
-    write_sealed(conn, card.id, &envelope, hidden, written, sealed_at)
+    write_sealed(conn, card.id, &envelope, hidden, written, sealed_at)?;
+    conn.prepare_cached("UPDATE profile_seal SET at_home = ?2 WHERE profile_id = ?1")?
+        .execute((card.id.to_string(), at_home))?;
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -384,8 +452,8 @@ impl SealsRepo {
     }
 
     /// From now on the profile is like any other.
-    pub fn unlock(&self, id: ProfileId, key: Unlocked) {
-        self.store.keys().put(id, Arc::new(key));
+    pub fn unlock(&self, id: ProfileId, key: Arc<Unlocked>) {
+        self.store.keys().put(id, key);
     }
 
     pub fn lock(&self, id: ProfileId) {
@@ -405,6 +473,65 @@ impl SealsRepo {
                 Ok(Zeroizing::new(serde_json::to_vec(&hidden)?))
             })
             .await
+    }
+
+    /// An archive tells what password the profile has. What that hides is in there too, for
+    /// [`Self::complete`]; it is newer than what the tables know.
+    pub async fn learn(
+        &self,
+        id: ProfileId,
+        envelope: Envelope,
+        written: Written,
+        sealed_at: i64,
+    ) -> Result<(), StoreError> {
+        self.store
+            .write(move |conn| {
+                // A password that is there and cannot be read stays as it is.
+                find(conn, id)?;
+                if !profiles::exists(conn, "profile", id.to_string())? {
+                    return Ok(());
+                }
+                let nothing = Sealed {
+                    nonce: Default::default(),
+                    ciphertext: Vec::new(),
+                };
+                write_sealed(conn, id, &envelope, nothing, written, sealed_at)?;
+                empty_open_part(conn, id)
+            })
+            .await
+    }
+
+    /// Somebody has given the password for the first time since the profile is here. `settings`:
+    /// what an archive has carried, if the row does not have it.
+    pub async fn complete(
+        &self,
+        id: ProfileId,
+        key: Arc<Unlocked>,
+        settings: Option<Zeroizing<Vec<u8>>>,
+    ) -> Result<(), StoreError> {
+        self.store
+            .write(move |conn| {
+                let missing = || StoreError::ProfileNotFound(id);
+                let mut hidden = match settings {
+                    Some(settings) => serde_json::from_slice(&settings)?,
+                    None => reveal(id, &key, &sealed_part(conn, id)?.ok_or_else(missing)?)?,
+                };
+                let at_home: Option<String> = conn
+                    .prepare_cached("SELECT at_home FROM profile_seal WHERE profile_id = ?1")?
+                    .query_row([id.to_string()], |row| row.get(0))?;
+                if let Some(here) = at_home {
+                    hidden.card = transfer::at_home_at_last(hidden.card, &here)?;
+                }
+                hide_with(conn, &key, id, &hidden)?;
+                conn.prepare_cached(
+                    "UPDATE profile_seal SET at_home = NULL WHERE profile_id = ?1",
+                )?
+                .execute([id.to_string()])?;
+                Ok(())
+            })
+            .await?;
+        self.store.hide_in_copies();
+        Ok(())
     }
 
     /// Before the first byte is unpacked. `vault`: keeps the key until the profile is sealed
@@ -522,12 +649,11 @@ impl SealsRepo {
                     None => collect(conn, &keys, id)?,
                 };
                 write_new(conn, id, &envelope, &new, &hidden, written, now)?;
-                profiles::empty_open_columns(conn, id)?;
-                identities::delete(conn, id)?;
-                Ok(())
+                empty_open_part(conn, id)
             })
             .await?;
         self.store.keys().put(id, key);
+        self.store.hide_in_copies();
         // What lay in the open is not only forgotten but overwritten, in the journal as well.
         self.store.wipe_journal().await
     }

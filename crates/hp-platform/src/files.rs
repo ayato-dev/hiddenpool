@@ -1,8 +1,8 @@
 //! What a file is allowed to be, what it may be called, and how it gives way to a newer one.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The system may run the file from now on. On Windows its name says so.
 #[cfg(windows)]
@@ -48,9 +48,52 @@ pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     fs::rename(&new, path)
 }
 
+/// Waits until the files are on the disk. What the system has only in its memory goes with the power.
+pub fn flush(files: &[PathBuf]) -> io::Result<()> {
+    /// The disk does the work of several at once.
+    const AT_ONCE: usize = 8;
+    let open = |file: &PathBuf| File::options().write(true).open(file);
+    let part = files.len().div_ceil(AT_ONCE).max(1);
+    std::thread::scope(|scope| {
+        let write = |files: &[PathBuf]| files.iter().try_for_each(|file| write_out(&open(file)?));
+        let parts = files.chunks(part);
+        let parts: Vec<_> = parts.map(|part| scope.spawn(move || write(part))).collect();
+        parts.into_iter().try_for_each(|part| match part.join() {
+            Ok(written) => written,
+            Err(panic) => std::panic::resume_unwind(panic),
+        })
+    })?;
+    // Whatever the disk has in its own memory goes with the last one.
+    files.last().map_or(Ok(()), |last| open(last)?.sync_all())
+}
+
+/// Gives the disk what the system still has of the file.
+#[cfg(not(target_os = "macos"))]
+fn write_out(file: &File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Gives the disk what the system still has of the file. For `sync_all` a Mac empties the memory of
+/// the disk each time, which takes many times longer.
+#[cfg(target_os = "macos")]
+use crate::sys::macos::write_out;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_files_are_flushed_and_a_missing_one_is_told() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut files: Vec<_> = (0..20).map(|i| folder.path().join(i.to_string())).collect();
+        for file in &files {
+            fs::write(file, "x").unwrap();
+        }
+        flush(&files).unwrap();
+        flush(&[]).unwrap();
+        files.insert(7, folder.path().join("missing"));
+        assert_eq!(flush(&files).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn names_that_lead_away_or_confuse_windows_are_refused() {

@@ -5,7 +5,7 @@ use hp_domain::profile::AgentName;
 use hp_domain::{AgentId, ProfileId};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
-use super::{from_text, to_text};
+use super::{check_name_is_free, from_text, to_text};
 use crate::error::StoreError;
 use crate::store::Store;
 
@@ -61,15 +61,6 @@ fn get(conn: &Connection, id: AgentId) -> Result<AgentCard, StoreError> {
     rows.next().unwrap_or(Err(StoreError::AgentNotFound(id)))
 }
 
-fn make_sure_free(conn: &Connection, name: &AgentName, own: &str) -> Result<(), StoreError> {
-    let mut statement =
-        conn.prepare_cached("SELECT 1 FROM agent WHERE name_key = ?1 AND id != ?2")?;
-    if statement.exists((name.key(), own))? {
-        return Err(StoreError::NameTaken(name.to_string()));
-    }
-    Ok(())
-}
-
 #[derive(Debug, Clone)]
 pub struct AgentsRepo {
     store: Store,
@@ -117,7 +108,7 @@ impl AgentsRepo {
         let now = self.store.now_ms();
         self.store
             .write(move |conn| {
-                make_sure_free(conn, &name, "")?;
+                check_name_is_free(conn, TABLE, (name.as_str(), &name.key()), "")?;
                 let id = AgentId::new();
                 conn.execute(
                     "INSERT INTO agent (id, name, name_key, rights, key_hash, hint, created_at) \
@@ -149,10 +140,11 @@ impl AgentsRepo {
                 get(conn, id)?;
                 let own = id.to_string();
                 if let Some(name) = name {
-                    make_sure_free(conn, &name, &own)?;
+                    let key = name.key();
+                    check_name_is_free(conn, TABLE, (name.as_str(), &key), &own)?;
                     conn.execute(
                         "UPDATE agent SET name = ?2, name_key = ?3 WHERE id = ?1",
-                        (&own, name.as_str(), name.key()),
+                        (&own, name.as_str(), key),
                     )?;
                 }
                 if let Some(rights) = rights {

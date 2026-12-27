@@ -222,7 +222,7 @@ pub struct Known {
 }
 
 /// Where the things of the luggage are now.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Settled {
     groups: HashMap<GroupId, GroupId>,
     stages: HashMap<StageId, StageId>,
@@ -357,6 +357,7 @@ impl TransferRepo {
         self.store
             .write_bulk(move |conn| {
                 let here = settle(conn, &luggage, new, key.as_deref(), now)?;
+                let names_here = serde_json::to_string(&here)?;
                 let (own_routes, own_group) = own;
                 let mut own_routes = own_routes.into_iter().cycle();
                 let mut added = Vec::new();
@@ -384,7 +385,7 @@ impl TransferRepo {
                             sealed.card.group_id = own_group.or(group);
                             profiles::check_links(conn, &sealed.card, None)?;
                             profiles::insert_open_part(conn, &sealed.card)?;
-                            seals::insert_packed(conn, *sealed)?;
+                            seals::insert_packed(conn, *sealed, &names_here)?;
                         }
                     }
                     added.push(id);
@@ -498,4 +499,22 @@ fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError>
         seal: None,
         ..card
     })
+}
+
+/// The same for a profile with a password. Nobody could tell what it names before somebody has given
+/// that, so what is not in `here` may be there under its old id.
+pub(super) fn at_home_at_last(card: ProfileCard, here: &str) -> Result<ProfileCard, StoreError> {
+    let mut here: Settled = serde_json::from_str(here)?;
+    here.routes.entry(card.route_id).or_insert(card.route_id);
+    if let Some(id) = card.stage_id {
+        here.stages.entry(id).or_insert(id);
+    }
+    let chosen = &card.extensions;
+    for id in &chosen.sets {
+        here.sets.entry(*id).or_insert(*id);
+    }
+    for id in chosen.added.iter().chain(&chosen.removed) {
+        here.extensions.entry(*id).or_insert(*id);
+    }
+    at_home(card, &here)
 }

@@ -1130,7 +1130,8 @@ fn a_place_of_the_person_can_be_given_back(cx: &mut TestAppContext) {
     page.click("fingerprint-follow");
     let shown = page.ask(FingerprintGet { profile_id: id });
     assert!(!shown.identity.has_own_place);
-    assert_eq!(shown.history.len(), 2);
+    // No site has seen the one in between.
+    assert_eq!(shown.history.len(), 1);
 }
 
 #[gpui_kit::test]

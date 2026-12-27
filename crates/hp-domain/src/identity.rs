@@ -462,6 +462,9 @@ pub struct ReplacedIdentity {
     pub id: HistoryId,
     pub reason: ReplaceReason,
     pub replaced_at: i64,
+    /// What it passed for, for whoever chooses among them. `None`: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<Device>,
 }
 
 /// One thing a page finds out about the browser.

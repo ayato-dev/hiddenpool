@@ -4,13 +4,15 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use hp_domain::ProfileId;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::app_env::folder_size;
 
-/// Holds the folders on their way out, next to the profiles: moving there is a rename.
+/// Holds the folders on their way out and in, next to the profiles: moving there is a rename.
 const PURGE: &str = ".purge";
 /// The ending of the folder with the archives of a profile.
 const SEALED: &str = ".sealed";
@@ -23,15 +25,34 @@ const TEMPORARY: &str = "check-";
 #[derive(Debug, Clone)]
 pub(crate) struct ProfileFolders {
     root: PathBuf,
+    moving: Arc<Mutex<()>>,
 }
 
 impl ProfileFolders {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            moving: Arc::default(),
+        }
+    }
+
+    /// For whoever moves folders of profiles in or out of `.purge`: tidying must not put back what a
+    /// purge has just set aside, nor delete what is about to become a profile.
+    pub async fn alone(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.moving).lock_owned().await
     }
 
     pub fn path(&self, id: ProfileId) -> PathBuf {
         self.root.join(id.to_string())
+    }
+
+    /// Where everything lies that is not at its place: on its way out, or on its way in until the
+    /// database knows of the profile. [`Self::put_back`] ends that.
+    pub fn aside(&self) -> Self {
+        Self {
+            root: self.root.join(PURGE),
+            moving: Arc::clone(&self.moving),
+        }
     }
 
     /// The archives of a profile with a password.
@@ -60,7 +81,7 @@ impl ProfileFolders {
         self.root.join(format!("{id}{OPENING}"))
     }
 
-    /// Everything of the profile: where it lies, and where it goes on its way out.
+    /// Everything of the profile: its place, and where it lies when it is not there.
     fn places(&self, id: ProfileId) -> [(PathBuf, PathBuf); 3] {
         let purge = self.root.join(PURGE);
         ["", SEALED, OPENING].map(|ending| {
@@ -127,7 +148,9 @@ impl ProfileFolders {
         ids.into_iter().filter(is_set_aside).collect()
     }
 
-    pub fn put_back(&self, ids: &[ProfileId]) {
+    /// Whether all of it is at its place now.
+    pub fn put_back(&self, ids: &[ProfileId]) -> bool {
+        let mut is_back = true;
         for (id, (place, aside)) in ids
             .iter()
             .flat_map(|id| self.places(*id).map(|at| (id, at)))
@@ -136,8 +159,14 @@ impl ProfileFolders {
                 && let Err(e) = std::fs::rename(&aside, place)
             {
                 tracing::error!(profile = %id, error = %e, "cannot put the data of a profile back");
+                is_back = false;
             }
         }
+        is_back
+    }
+
+    pub fn is_aside(&self, id: ProfileId) -> bool {
+        self.places(id).iter().any(|(_, aside)| aside.exists())
     }
 
     /// What cannot be deleted now is deleted by [`Self::tidy`] at the next start.
@@ -151,7 +180,9 @@ impl ProfileFolders {
     pub fn tidy(&self, known: &HashSet<ProfileId>) {
         for folder in self.on_their_way_out().filter(|it| !is_temporary(it)) {
             match profile_of(&folder) {
-                Some(id) if known.contains(&id) => self.put_back(&[id]),
+                Some(id) if known.contains(&id) => {
+                    self.put_back(&[id]);
+                }
                 _ => delete_folder(&folder),
             }
         }

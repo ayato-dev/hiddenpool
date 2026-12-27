@@ -26,7 +26,6 @@ use hp_domain::query::{Now, ProfileQuery, Subject};
 use hp_domain::{Clock, ProfileId, RouteId};
 use hp_engines::EngineIndex;
 use hp_store::Store;
-use tokio::sync::Mutex;
 
 use crate::error::CoreError;
 
@@ -44,9 +43,6 @@ pub(crate) struct ProfilesService {
     index: EngineIndex,
     computer: ReadComputer,
     revision: Arc<AtomicU64>,
-    /// Held while folders move in or out of `.purge`: tidying must not put back what a purge
-    /// has just set aside.
-    purging: Arc<Mutex<()>>,
 }
 
 impl ProfilesService {
@@ -64,7 +60,6 @@ impl ProfilesService {
             index,
             computer,
             revision: Arc::new(AtomicU64::new(0)),
-            purging: Arc::new(Mutex::new(())),
         }
     }
 
@@ -363,7 +358,7 @@ impl ProfilesService {
     /// Deletes profiles from the bin with their data (08 §5). A profile whose files are in use
     /// stays in the bin untouched.
     pub async fn purge(&self, ids: Vec<ProfileId>) -> Result<Purged, CoreError> {
-        let _purging = self.purging.lock().await;
+        let _alone = self.folders.alone().await;
         let ids: HashSet<ProfileId> = ids.into_iter().collect();
         let in_trash: Vec<ProfileId> = self
             .store
@@ -418,7 +413,7 @@ impl ProfilesService {
     /// Finishes what a crash has interrupted: folders set aside come back to the profiles that
     /// still exist, the others are deleted.
     pub async fn tidy_folders(&self) -> Result<(), CoreError> {
-        let _purging = self.purging.lock().await;
+        let _alone = self.folders.alone().await;
         let mut known = self.store.profiles().list(true).await?;
         known.extend(self.store.profiles().list(false).await?);
         let known = known.into_iter().map(|card| card.id).collect();

@@ -300,6 +300,7 @@ impl TransferService {
             }
         }
         let folders = parts.folders.clone();
+        let _alone = folders.alone().await;
         let placed = blocking(move || {
             let mut placed = Placed::new(folders);
             placed.take(&brought, &luggage, &data)?;
@@ -311,7 +312,11 @@ impl TransferService {
         let unpacked = transfer.unpack(luggage, extensions.clone(), key, own);
         let unpacked = unpacked.await;
         let profile_ids = self.or_give_back(&extensions, unpacked)?;
-        placed.stay();
+        blocking(move || {
+            placed.stay();
+            Ok(())
+        })
+        .await?;
         parts.extensions.tell();
         parts.engines.leave_withdrawn().await?;
         Ok(ProfileImportOutput { profile_ids })
@@ -346,8 +351,8 @@ fn describe(source: &Source) -> Result<Data, TransferProblem> {
     })
 }
 
-/// The data of new profiles in their places. They go away again unless the database takes the
-/// profiles in.
+/// The data of new profiles beside their places. They go away again unless the database takes the
+/// profiles in; after a crash the next start sees to that.
 struct Placed {
     folders: ProfileFolders,
     ids: Vec<ProfileId>,
@@ -367,24 +372,26 @@ impl Placed {
         luggage: &Luggage,
         data: &[Data],
     ) -> Result<(), TransferProblem> {
+        let aside = self.folders.aside();
         for profile in &luggage.profiles {
             let id = profile.card().id;
             let Some(data) = data.iter().find(|data| data.profile_id == id) else {
                 continue;
             };
             // Nobody knows of a profile with this id, so what lies there is left of a crash.
-            for place in [self.folders.path(id), self.folders.archives(id)] {
-                if place.exists() {
-                    self.folders.throw_away(&place)?;
+            for folders in [&self.folders, &aside] {
+                for place in [folders.path(id), folders.archives(id)] {
+                    if place.exists() {
+                        self.folders.throw_away(&place)?;
+                    }
                 }
             }
             self.ids.push(id);
             if let Some(sealed) = profile.sealed() {
                 let (from, generation) = (brought.sealed(id), sealed.written.generation);
-                std::fs::create_dir_all(self.folders.archives(id))?;
-                let place = self.folders.archive(id, generation, files::WHOLE);
-                std::fs::rename(from, place)?;
-                let found = files::find(&self.folders, id, sealed.envelope.key_id);
+                std::fs::create_dir_all(aside.archives(id))?;
+                std::fs::rename(from, aside.archive(id, generation, files::WHOLE))?;
+                let found = files::find(&aside, id, sealed.envelope.key_id);
                 if found != Some(generation) {
                     return Err(TransferProblem::Damaged);
                 }
@@ -396,27 +403,20 @@ impl Placed {
             if let Some(key) = &data.cookie_key {
                 hp_engines::bind_cookie_key(&from, key)?;
             }
-            std::fs::rename(from, self.folders.path(id))?;
+            std::fs::rename(from, aside.path(id))?;
         }
         Ok(())
     }
 
+    /// The database knows of them. What cannot be moved now is moved before somebody needs it.
     fn stay(mut self) {
-        self.ids.clear();
+        self.folders.put_back(&std::mem::take(&mut self.ids));
     }
 }
 
 impl Drop for Placed {
     fn drop(&mut self) {
-        for id in std::mem::take(&mut self.ids) {
-            for place in [self.folders.path(id), self.folders.archives(id)] {
-                if place.exists()
-                    && let Err(error) = self.folders.throw_away(&place)
-                {
-                    tracing::warn!(%error, "data without a profile stay on the disk");
-                }
-            }
-        }
+        self.folders.delete_set_aside(&self.ids);
     }
 }
 

@@ -302,3 +302,15 @@ async fn a_disposable_profile_with_a_password_leaves_nothing_behind() {
         assert!(!folder.exists() && archives(&seals, copy).is_empty());
     }
 }
+
+/// Not even before the program has tidied up after the last run.
+#[tokio::test]
+async fn a_profile_that_was_not_quite_brought_in_has_its_data() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let id = profile(&seals).await;
+    let folders = &seals.inner.folders;
+    assert_eq!(folders.set_aside(vec![id]), [id]);
+    seals.open(id, nobody()).await.unwrap();
+    assert!(folders.path(id).join("cookies").exists() && !folders.is_aside(id));
+}

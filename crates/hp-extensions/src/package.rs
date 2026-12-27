@@ -32,6 +32,8 @@ pub struct Asked {
     /// The hash of the package was known before it came, from the store or from the list of ready
     /// extensions, and it fits.
     pub is_vouched_for: bool,
+    /// The Chrome Web Store sends it, and signs whatever it sends.
+    pub is_signed_by_store: bool,
     /// For a package of Chromium that brings no key of its own.
     pub key: Option<Vec<u8>>,
 }
@@ -63,6 +65,10 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
         Files::Folder(_) => &[],
     };
     let crx = Crx::open(bytes).transpose()?;
+    let is_from_store = crx.as_ref().is_some_and(|crx| crx.is_from_store);
+    if asked.is_signed_by_store && !is_from_store {
+        return Err(PackageProblem::Signature);
+    }
     let entries = match (files, &crx) {
         (Files::Folder(folder), _) => archive::read_folder(folder)?,
         (_, Some(crx)) => archive::unzip(crx.zip)?,
@@ -138,7 +144,7 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
         description,
         size,
         icon,
-        is_from_store: crx.is_some_and(|crx| crx.is_from_store),
+        is_from_store,
     })
 }
 
@@ -245,10 +251,17 @@ mod tests {
 
         let another = Asked {
             browser_id: Some("a".repeat(32)),
+            ..asked.clone()
+        };
+        let (_folder, refused) = made(&Files::Package(crx.clone()), &another);
+        assert_eq!(refused.unwrap_err(), PackageProblem::AnotherOne);
+        // Whoever else signs it is not the store.
+        let of_store = Asked {
+            is_signed_by_store: true,
             ..asked
         };
-        let (_folder, refused) = made(&Files::Package(crx), &another);
-        assert_eq!(refused.unwrap_err(), PackageProblem::AnotherOne);
+        let (_folder, refused) = made(&Files::Package(crx), &of_store);
+        assert_eq!(refused.unwrap_err(), PackageProblem::Signature);
     }
 
     #[test]

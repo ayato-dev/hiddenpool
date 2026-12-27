@@ -17,6 +17,7 @@ use common::{TestCore, core_in, core_with_catalogue, core_with_stores, test_core
 use hp_core::TestHooks;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::ErrorCode;
+use hp_domain::extension::Origin;
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use hp_extensions::ChromeId;
@@ -531,6 +532,28 @@ async fn a_package_the_store_has_not_signed_is_not_from_the_store() {
     std::fs::write(&file, package).unwrap();
     let added = ask(&core, "extension_add", json!({ "source": file })).await;
     assert_eq!(added["browser_id"], author.id().to_string());
+
+    // A newer version of what is from the store has to be from there as well.
+    let extensions = core.store.extensions();
+    let mut of_store = extensions.list().await.unwrap().remove(0);
+    of_store.card.origin = Origin::ChromeStore;
+    extensions.put(of_store).await.unwrap();
+    let newer = r#"{ "manifest_version": 3, "name": "A", "version": "2" }"#;
+    let newer = author.crx(&zip(&[("manifest.json", newer)]));
+    let app = format!(
+        r#"<gupdate><app appid="{}"><updatecheck status="ok" version="2" codebase="{}/newer"
+        hash_sha256="{}"/></app></gupdate>"#,
+        author.id(),
+        shelf.address,
+        hash(&newer)
+    );
+    shelf.put("/crx?response=updatecheck", app);
+    shelf.put("/newer", newer);
+    ask(&core, "extension_check_updates", json!({})).await;
+    let same = library(&core).await["extensions"][0].take();
+    let told = (&same["version"], &same["problem"]);
+    assert_eq!(told, (&json!("1"), &json!("signature")));
+
     for source in ["", "what is this", "https://example.com/a.crx"] {
         let answer = refused(&core, "extension_add", json!({ "source": source })).await;
         assert!(answer.contains("extension_unclear"), "{source}: {answer}");

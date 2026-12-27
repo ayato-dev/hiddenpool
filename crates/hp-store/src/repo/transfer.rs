@@ -398,6 +398,8 @@ impl TransferRepo {
                     }
                     added.push(id);
                 }
+                // One of them may have been deleted for good before.
+                profiles::forget_deleted(conn, &added)?;
                 Ok(added)
             })
             .await

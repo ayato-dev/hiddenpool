@@ -252,6 +252,29 @@ async fn a_copy_that_was_just_made_stays_whatever_the_clock_says() {
     let store = desk.start().await;
     for day in 1..=2 {
         desk.it_is(NOW + day * DAY);
+/// Something has held the copies from the moment it was deleted until it came back in a file.
+#[tokio::test]
+async fn a_profile_that_has_come_back_is_not_taken_for_a_deleted_one() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    let id = create(&store, "Shop").await.id;
+    desk.copy(&store, CopyKind::Daily).await;
+    let copy = desk.files().remove(0);
+    let of_then = std::fs::read(&copy).unwrap();
+    std::fs::create_dir(copy.with_file_name("held.db")).unwrap();
+    let transfer = store.transfer();
+    let luggage = transfer.pack(vec![id], None).await.unwrap();
+    store.profiles().trash(vec![id]).await.unwrap();
+    store.profiles().delete(vec![id]).await.unwrap();
+    let own = (Vec::new(), None);
+    let back = transfer.unpack(luggage, Vec::new(), None, own).await;
+    assert_eq!(back.unwrap(), [id]);
+    store.close().await.unwrap();
+    std::fs::write(copy, of_then).unwrap();
+    want_back(desk.dir.path(), &copies(desk.dir.path())[0].name).unwrap();
+    assert_eq!(names(&desk.start().await).await, ["Shop"]);
+}
+
         desk.copy(&store, CopyKind::PreUpdate).await;
     }
     for wrong in [NOW - DAY, NOW] {

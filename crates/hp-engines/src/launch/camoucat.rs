@@ -272,7 +272,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 34] = [
+    let prefs: [(&str, Value); 38] = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -297,6 +297,12 @@ fn user_js(launch: &Launch<'_>) -> String {
             "media.peerconnection.enabled",
             json!(launch.identity.webrtc != WebRtc::Off),
         ),
+        // Where this computer is, neither the system nor a service that knows the networks
+        // around it may say, whatever a site was allowed before. A place of ours needs neither.
+        ("geo.provider.use_corelocation", json!(false)),
+        ("geo.provider.ms-windows-location", json!(false)),
+        ("geo.provider.network.scan", json!(false)),
+        ("geo.provider.network.url", json!("")),
         // A page in a window nobody sees would fall asleep.
         (
             "widget.windows.window_occlusion_tracking.enabled",
@@ -462,6 +468,10 @@ mod tests {
         );
         let user = user_js(&launch);
         for line in [
+            // Nobody asks where this computer really is, even for a site that was allowed to know.
+            "user_pref(\"geo.provider.use_corelocation\", false);\n",
+            "user_pref(\"geo.provider.ms-windows-location\", false);\n",
+            "user_pref(\"geo.provider.network.url\", \"\");\n",
             "user_pref(\"media.peerconnection.enabled\", false);\n",
             "user_pref(\"media.peerconnection.ice.proxy_only\", true);\n",
         ] {

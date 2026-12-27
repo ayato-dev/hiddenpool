@@ -21,6 +21,11 @@ use super::{Launch, files, is_unwanted};
 const BLOCK: u8 = 2;
 /// The browser asks the person.
 const ASK: u8 = 3;
+/// Single sites that have been allowed to know the place, exactly or roughly.
+const ALLOWED_PLACES: [&str; 2] = [
+    "profile.content_settings.exceptions.geolocation",
+    "profile.content_settings.exceptions.geolocation_with_options",
+];
 /// How exact a phone or a laptop without satellites is, in metres.
 const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
@@ -71,6 +76,7 @@ pub fn prepare(
 
 fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
     let downloads = json!(launch.downloads());
+    let is_place_told = launch.point().is_some();
     let mut values = vec![
         // Without these two the browser complains after every forced end.
         ("profile.exit_type", json!("Normal")),
@@ -79,9 +85,13 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
         ("savefile.default_directory", downloads),
         (
             "profile.default_content_setting_values.geolocation",
-            json!(if launch.point().is_some() { ASK } else { BLOCK }),
+            json!(if is_place_told { ASK } else { BLOCK }),
         ),
     ];
+    if !is_place_told {
+        // A site that was allowed before would hear where this computer really is.
+        values.extend(ALLOWED_PLACES.map(|allowed| (allowed, json!({}))));
+    }
     if !launch.extensions.is_empty() {
         // With this protection on, Chromium passes over the extensions it is told about.
         values.push(("safebrowsing.enhanced", json!(false)));
@@ -150,7 +160,10 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
             add(arg.to_owned());
         }
     }
-    if let Some(point) = launch.point() {
+    // Even when every site is refused: the person can still allow one in the browser.
+    let exit = launch.network.point;
+    let exit = exit.filter(|_| identity.can_name_places(OsFamily::HERE));
+    if let Some(point) = launch.point().or(exit) {
         let (latitude, longitude) = point.degrees();
         add(format!(
             "--fingerprint-geolocation={latitude:.6},{longitude:.6},{ABOUT}"
@@ -250,7 +263,7 @@ mod tests {
     use super::*;
     use crate::launch::Network;
     use crate::launch::tests::{identity, launch};
-    use hp_domain::identity::{Geolocation, Machine, ScreenSize, WebRtc};
+    use hp_domain::identity::{Geolocation, Identity, Machine, ScreenSize, WebRtc};
     use hp_domain::profile::{LaunchOptions, StartPage, WindowSize};
     use hp_domain::route::Point;
 
@@ -260,6 +273,14 @@ mod tests {
             .into_iter()
             .map(|arg| arg.into_string().unwrap())
             .collect()
+    }
+
+    const PLACE: &str = "profile.default_content_setting_values.geolocation";
+
+    /// What the browser reads in its settings under the `name`.
+    fn told(launch: &Launch<'_>, name: &str) -> Option<Value> {
+        let mut settings = preferences(launch).into_iter();
+        settings.find_map(|(known, value)| (known == name).then_some(value))
     }
 
     #[test]
@@ -299,20 +320,69 @@ mod tests {
                 "no {wanted} in {args:?}"
             );
         }
-        let asks = |launch: &Launch<'_>| preferences(launch)[4].1.clone();
         let answer = if cfg!(target_os = "macos") {
             BLOCK
         } else {
             ASK
         };
-        assert_eq!(asks(&launch), json!(answer));
+        assert_eq!(told(&launch, PLACE), Some(json!(answer)));
         // Nobody knows where the exit is, so there is nothing to tell.
         let network = crate::launch::tests::NETWORK.clone();
         let launch = Launch {
             network: &network,
             ..launch
         };
-        assert_eq!(asks(&launch), json!(BLOCK));
+        assert_eq!(told(&launch, PLACE), Some(json!(BLOCK)));
+    }
+
+    #[test]
+    fn a_site_that_was_allowed_before_does_not_hear_the_real_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("browser/Default/Preferences");
+        let allowed = json!({ "https://a.example:443,*": { "setting": 1 } });
+        let old = json!({ "profile": { "content_settings": { "exceptions": {
+            "geolocation": allowed, "geolocation_with_options": allowed, "notifications": allowed,
+        } } } });
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, old.to_string()).unwrap();
+
+        let mut identity = identity(Machine::ALIASMODE);
+        let options = LaunchOptions::default();
+        let exceptions = |identity: &Identity, network: &Network| {
+            let launch = Launch {
+                network,
+                folder: dir.path(),
+                ..launch(identity, &options)
+            };
+            let spec = launch.prepare().unwrap();
+            let settings: Value =
+                serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+            let named = spec.args.iter().any(|arg| {
+                let arg = arg.to_string_lossy();
+                arg.starts_with("--fingerprint-geolocation=")
+            });
+            (
+                settings["profile"]["content_settings"]["exceptions"].clone(),
+                named,
+            )
+        };
+        let known = Network {
+            point: Some(Point::from_degrees(52.52, 13.4)),
+            ..crate::launch::tests::NETWORK.clone()
+        };
+        let can_name = !cfg!(target_os = "macos");
+        if can_name {
+            // The browser names the exit to it.
+            identity.geo.as_mut().unwrap().geolocation = Geolocation::Exit;
+            assert_eq!(exceptions(&identity, &known).0["geolocation"], allowed);
+        }
+        identity.geo.as_mut().unwrap().geolocation = Geolocation::Blocked;
+        let emptied = json!({
+            "geolocation": {}, "geolocation_with_options": {}, "notifications": allowed,
+        });
+        assert_eq!(exceptions(&identity, &known), (emptied.clone(), can_name));
+        let unknown = &crate::launch::tests::NETWORK;
+        assert_eq!(exceptions(&identity, unknown), (emptied, false));
     }
 
     #[test]

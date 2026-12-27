@@ -524,10 +524,7 @@ pub async fn follow(
                     children: Mutex::default(),
                     phone: phone.clone(),
                 }));
-                let tab = tabs.make(target, Arc::clone(&link));
-                tab.note(|state| state.address = address);
-                open.insert(session, (Arc::clone(&tab), Arc::clone(&link)));
-                tokio::spawn(settle_in(tab, link, Arc::clone(&tabs)));
+                open.insert(session, begin(&tabs, target, address, link));
             }
             ("Target.detachedFromTarget", None) => {
                 let session = params["sessionId"].as_str().unwrap_or_default();
@@ -539,6 +536,14 @@ pub async fn follow(
                 let is_it = |tab: &Tab| params["targetId"] == tab.target();
                 if let Some((tab, _)) = open.values().find(|(tab, _)| is_it(tab)) {
                     tabs.remove(tab);
+                }
+            }
+            // The person has loaded it again.
+            ("Inspector.targetReloadedAfterCrash", Some(session)) => {
+                if let Some(known) = open.get_mut(session) {
+                    let (tab, link) = &*known;
+                    let (target, address) = (tab.target().to_owned(), tab.address());
+                    *known = begin(&tabs, target, address, Arc::clone(link));
                 }
             }
             (method, Some(session)) => {
@@ -563,10 +568,25 @@ pub async fn follow(
     tabs.close();
 }
 
+fn begin(
+    tabs: &Arc<Tabs>,
+    target: String,
+    address: String,
+    link: Arc<Link>,
+) -> (Arc<Tab>, Arc<Link>) {
+    let tab = tabs.make(target, Arc::clone(&link));
+    tab.note(|state| state.address = address);
+    let settles = settle_in(Arc::clone(&tab), Arc::clone(&link), Arc::clone(tabs));
+    tokio::spawn(settles);
+    (tab, link)
+}
+
 /// A tab is shown to others when it can be worked with.
 async fn settle_in(tab: Arc<Tab>, link: Arc<Link>, tabs: Arc<Tabs>) {
     let Link::Cdp(page) = &*link else { return };
     let ready = async {
+        // It tells when a tab that has crashed is there again.
+        page.ask("Inspector.enable", json!({})).await?;
         page.ask("Page.enable", json!({})).await?;
         page.enable(&page.session).await
     };

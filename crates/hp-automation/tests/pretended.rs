@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout};
 const SOON: Duration = Duration::from_secs(5);
 /// How long the page thinks about a snapshot, and a new tab about its first question.
 const THINKS: Duration = Duration::from_millis(50);
+const CRASH: &str = "chrome://crash";
 
 /// Both ends of one way.
 async fn pipe() -> (ServerEnd, ClientEnd) {
@@ -64,19 +65,29 @@ async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) {
             }
             _ => json!({}),
         };
+        let target = json!({ "type": "page", "targetId": "T", "url": "about:blank" });
+        let target = json!({ "targetInfo": target, "targetId": "T", "sessionId": "S" });
         let event = match method {
-            "Target.setDiscoverTargets" => Some("Target.targetCreated"),
-            "Target.attachToTarget" => Some("Target.attachedToTarget"),
+            "Target.setDiscoverTargets" => {
+                Some(json!({ "method": "Target.targetCreated", "params": target }))
+            }
+            "Target.attachToTarget" => {
+                Some(json!({ "method": "Target.attachedToTarget", "params": target }))
+            }
+            "Page.navigate" if asked["params"]["url"] == CRASH => {
+                Some(json!({ "method": "Target.targetCrashed", "params": target }))
+            }
+            "Page.navigate" => {
+                Some(json!({ "method": "Inspector.targetReloadedAfterCrash", "sessionId": "S" }))
+            }
             _ => None,
         };
-        let event = event.map(|event| {
-            let target = json!({ "type": "page", "targetId": "T", "url": "about:blank" });
-            json!({ "method": event, "params": { "targetInfo": target, "sessionId": "S" } })
-        });
         let answer = json!({ "id": asked["id"], "result": result });
         for message in std::iter::once(answer).chain(event) {
             let bytes = [message.to_string().as_bytes(), &[0]].concat();
             writes.write_all(&bytes).await.unwrap();
+            // Whoever has asked hears the answer before anything else happens.
+            sleep(THINKS / 5).await;
         }
     }
 }
@@ -137,4 +148,22 @@ async fn a_tab_that_is_ready_too_late_does_not_keep_the_channel() {
     drop(driver);
     let is_over = timeout(SOON, work).await.is_ok();
     assert!(is_over, "the browser still waits for somebody");
+}
+
+#[tokio::test]
+async fn a_tab_that_has_crashed_comes_back_when_it_is_loaded_again() {
+    let driver = browser(page()).await;
+    let old = driver.first_tab().await.unwrap();
+    old.set_out(CRASH).await.unwrap();
+    let gone = async {
+        while !driver.tabs().is_empty() {
+            sleep(THINKS).await;
+        }
+    };
+    timeout(SOON, gone).await.unwrap();
+    old.set_out("https://a.example").await.unwrap();
+    let new = driver.first_tab().await.unwrap();
+    assert_ne!(new.id(), old.id());
+    new.view().await.unwrap();
+    assert!(matches!(old.view().await, Err(DriveError::Closed)));
 }

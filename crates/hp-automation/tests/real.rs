@@ -588,3 +588,31 @@ async fn an_iphone_is_one_in_every_corner() {
     let ours = page.evaluate("typeof chrome", PATIENCE);
     assert_eq!(ours.await.unwrap(), "object");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn a_tab_that_has_crashed_comes_back() {
+    let (_child, driver, _data) = started(Engine::AliasMode, None).await;
+    let old = driver.open().await.unwrap();
+    let _ = old.set_out("chrome://crash").await;
+    let gone = async {
+        while driver.tab(old.id()).is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, gone).await.unwrap();
+    // The person loads it again.
+    old.set_out(&site().await).await.unwrap();
+    let back = async {
+        loop {
+            let last = driver.tabs().pop();
+            if let Some(tab) = last.filter(|tab| tab.id() > old.id()) {
+                return tab;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let new = tokio::time::timeout(PATIENCE, back).await.unwrap();
+    let shop = Condition::Text("Log in".to_owned());
+    new.wait(&shop, PATIENCE).await.unwrap();
+}

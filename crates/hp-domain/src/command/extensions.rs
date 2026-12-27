@@ -11,6 +11,10 @@ use crate::profile::GroupName;
 
 const READ: CommandMeta = CommandMeta::immediate(true);
 const WRITE: CommandMeta = CommandMeta::immediate(false);
+const DANGER: CommandMeta = CommandMeta {
+    dangerous: true,
+    ..WRITE
+};
 
 /// Lists the extensions of the library, the sets they are in and which profiles have them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -43,7 +47,7 @@ pub struct ExtensionDelete {
     pub extension_ids: Vec<ExtensionId>,
 }
 
-request!(ExtensionDelete, "extension_delete", WRITE, Ack);
+request!(ExtensionDelete, "extension_delete", DANGER, Ack);
 
 /// Looks for newer versions in the stores and puts them into the library.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -68,6 +72,9 @@ request!(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionAcceptUpdate {
     pub extension_id: ExtensionId,
+    /// The one that is agreed to, from `waiting`. Without it: whichever waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 request!(
@@ -115,7 +122,7 @@ pub struct ExtensionSetDelete {
     pub set_id: ExtensionSetId,
 }
 
-request!(ExtensionSetDelete, "extension_set_delete", WRITE, Ack);
+request!(ExtensionSetDelete, "extension_set_delete", DANGER, Ack);
 
 /// Gives sets and extensions to profiles, or takes them away. What is not named stays. An open
 /// profile gets them at its next start.

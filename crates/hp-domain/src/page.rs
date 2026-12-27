@@ -5,6 +5,7 @@ use std::str::FromStr;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 /// Not a name like `t3` or `e12`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -215,6 +216,30 @@ pub struct Snapshot {
     pub is_cut: bool,
 }
 
+/// `example.com/a` too, as people write it.
+pub fn parsed(address: &str) -> Result<Url, url::ParseError> {
+    if address.contains("://") {
+        Url::parse(address)
+    } else {
+        Url::parse(&format!("https://{address}"))
+    }
+}
+
+/// `https://shop.example`: who, but neither what nor with which password.
+#[must_use]
+pub fn site(address: &str) -> String {
+    let Ok(url) = parsed(address).or_else(|_| Url::parse(address)) else {
+        return String::new();
+    };
+    let origin = url.origin();
+    match url.host_str() {
+        _ if origin.is_tuple() => origin.ascii_serialization(),
+        Some(host) => format!("{}://{host}", url.scheme()),
+        None if url.scheme() == "about" => format!("about:{}", url.path()),
+        None => format!("{}:", url.scheme()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +250,30 @@ mod tests {
         assert_eq!(serde_json::to_string(&ElementId(12)).unwrap(), "\"e12\"");
         for wrong in ["", "3", "t", "e3", "t-1", "t3 "] {
             assert!(wrong.parse::<TabId>().is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_site_is_told_without_what_opens_it() {
+        for (address, wanted) in [
+            (
+                "https://shop.example/cart?user=ada#1",
+                "https://shop.example",
+            ),
+            ("https://ada:hunter2@shop.example/", "https://shop.example"),
+            (
+                "ada:hunter2@shop.example:8443/x",
+                "https://shop.example:8443",
+            ),
+            ("http://127.0.0.1:80/x", "http://127.0.0.1"),
+            ("blob:https://shop.example/0194", "https://shop.example"),
+            ("chrome://settings/passwords", "chrome://settings"),
+            ("about:blank", "about:blank"),
+            ("data:text/html,secret", "data:"),
+            ("file:///C:/Users/ada/x", "file:"),
+            ("", ""),
+        ] {
+            assert_eq!(site(address), wanted, "{address}");
         }
     }
 }

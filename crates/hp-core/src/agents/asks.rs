@@ -7,8 +7,9 @@ use std::time::Duration;
 use hp_domain::agent::Ask;
 use hp_domain::{AgentId, AskId};
 use hp_platform::sync::lock;
+use serde_json::Value;
 use tokio::sync::watch;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep_until, timeout};
 
 /// Clients break a call off after a minute.
 const WAITS_IN_CALL: Duration = Duration::from_secs(50);
@@ -35,6 +36,12 @@ struct Pending {
     mark: Mark,
     answer: watch::Sender<Answer>,
     until: Instant,
+}
+
+/// What makes two questions one and the same: whatever the person sees of them.
+fn seen(ask: &Ask) -> (AgentId, &str, Option<&str>, &Value) {
+    let site = ask.site.as_deref();
+    (ask.agent_id, &ask.command, site, &ask.params)
 }
 
 /// What has come of a question.
@@ -71,14 +78,12 @@ impl Asks {
     }
 
     /// Asks the person, or goes on waiting for the answer to the same question. `changed` hears
-    /// when there is something new to see.
-    pub async fn ask(&self, ask: Ask, mark: Mark, changed: &impl Fn()) -> Told {
+    /// when it is there to be seen, and when nobody waits for it any more.
+    pub async fn ask(&self, ask: Ask, mark: Mark, changed: impl Fn() + Send + 'static) -> Told {
         let pending = {
             let mut all = self.all();
-            let same = |pending: &&Arc<Pending>| {
-                let known = &pending.ask;
-                (known.agent_id, &known.command, pending.mark) == (ask.agent_id, &ask.command, mark)
-            };
+            let same =
+                |pending: &&Arc<Pending>| pending.mark == mark && seen(&pending.ask) == seen(&ask);
             if let Some(known) = all.iter().find(same) {
                 Arc::clone(known)
             } else {
@@ -95,6 +100,11 @@ impl Asks {
                 all.push(Arc::clone(&new));
                 drop(all);
                 changed();
+                let until = new.until;
+                tokio::spawn(async move {
+                    sleep_until(until).await;
+                    changed();
+                });
                 new
             }
         };
@@ -112,10 +122,7 @@ impl Asks {
                 self.take(pending.ask.id);
                 Told::No
             }
-            Answer::None if pending.until <= Instant::now() => {
-                changed();
-                Told::TooLate
-            }
+            Answer::None if pending.until <= Instant::now() => Told::TooLate,
             Answer::Yes | Answer::None => Told::NotYet,
         }
     }
@@ -161,6 +168,8 @@ impl Asks {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use hp_domain::profile::AgentName;
     use serde_json::json;
 
@@ -184,7 +193,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_same_call_finds_the_answer_later_and_only_once() {
         let (asks, agent) = (Asks::default(), AgentId::new());
-        let again = || asks.ask(ask(agent), [1; 32], &|| {});
+        let again = || asks.ask(ask(agent), [1; 32], || {});
         assert_eq!(again().await, Told::NotYet);
         assert_eq!(again().await, Told::NotYet);
         let open = asks.open();
@@ -201,7 +210,7 @@ mod tests {
     async fn one_word_is_for_one_of_two_calls() {
         for (word, wanted) in [(true, [Told::Yes, Told::NotYet]), (false, [Told::No; 2])] {
             let (asks, agent) = (Asks::default(), AgentId::new());
-            let call = || asks.ask(ask(agent), [1; 32], &|| {});
+            let call = || asks.ask(ask(agent), [1; 32], || {});
             let answers = async {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 asks.answer(asks.open()[0].id, word)
@@ -212,31 +221,65 @@ mod tests {
         }
     }
 
+    /// The page has gone elsewhere, or a newer version waits: that has nobody said yes to.
+    #[tokio::test(start_paused = true)]
+    async fn a_yes_is_only_for_what_the_person_has_seen() {
+        let (asks, agent) = (Asks::default(), AgentId::new());
+        let on = |site: &str, version: &str| Ask {
+            site: Some(site.to_owned()),
+            params: json!({ "version": version }),
+            ..ask(agent)
+        };
+        let again = |site, version| asks.ask(on(site, version), [1; 32], || {});
+        assert_eq!(again("https://a.example", "1").await, Told::NotYet);
+        asks.answer(asks.open()[0].id, true).unwrap();
+        for (site, version) in [("https://b.example", "1"), ("https://a.example", "2")] {
+            assert_eq!(again(site, version).await, Told::NotYet, "{site} {version}");
+        }
+        let sites = asks.open().into_iter().map(|ask| ask.site.unwrap());
+        let sites: Vec<_> = sites.collect();
+        assert_eq!(sites, ["https://b.example", "https://a.example"]);
+        assert_eq!(again("https://a.example", "1").await, Told::Yes);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_question_does_not_wait_for_ever() {
         let (asks, agent) = (Asks::default(), AgentId::new());
         let mut told = Vec::new();
         for _ in 0..6 {
-            told.push(asks.ask(ask(agent), [1; 32], &|| {}).await);
+            told.push(asks.ask(ask(agent), [1; 32], || {}).await);
         }
         assert_eq!((told[0], told[5]), (Told::NotYet, Told::TooLate));
         assert_eq!(asks.open(), []);
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_question_is_told_though_nobody_waits_for_it() {
+        let (asks, count) = (Asks::default(), Arc::new(AtomicUsize::new(0)));
+        let hears = Arc::clone(&count);
+        let changed = move || {
+            hears.fetch_add(1, Ordering::Relaxed);
+        };
+        let told = asks.ask(ask(AgentId::new()), [1; 32], changed).await;
+        assert_eq!((told, count.load(Ordering::Relaxed)), (Told::NotYet, 1));
+        tokio::time::sleep(LIVES).await;
+        assert_eq!((asks.open(), count.load(Ordering::Relaxed)), (vec![], 2));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_agent_that_is_shown_out_is_refused() {
         let (asks, agent) = (Asks::default(), AgentId::new());
-        let waits = asks.ask(ask(agent), [1; 32], &|| {});
+        let waits = asks.ask(ask(agent), [1; 32], || {});
         let forgets = async {
             tokio::time::sleep(Duration::from_secs(1)).await;
             asks.forget(Some(agent));
         };
         assert_eq!(tokio::join!(waits, forgets).0, Told::No);
         for number in 0..u8::try_from(MOST).unwrap() {
-            let waits = asks.ask(ask(agent), [number; 32], &|| {});
+            let waits = asks.ask(ask(agent), [number; 32], || {});
             let _ = timeout(Duration::from_millis(1), waits).await;
         }
-        let one_more = asks.ask(ask(agent), [u8::MAX; 32], &|| {}).await;
+        let one_more = asks.ask(ask(agent), [u8::MAX; 32], || {}).await;
         assert_eq!(one_more, Told::TooMany);
     }
 }

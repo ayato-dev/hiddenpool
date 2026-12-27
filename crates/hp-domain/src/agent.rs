@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::command::{Command, CommandName};
 use crate::error::ErrorCode;
 use crate::id::{AgentId, AskId, ProfileId, RouteId};
-use crate::profile::{AgentName, Startup};
+use crate::profile::{AgentName, LaunchMode, Startup};
 
 /// What the person has decided about one kind of things an agent does. The later is the stricter.
 #[derive(
@@ -141,6 +141,13 @@ impl Rights {
         self.0.get(&area).copied().unwrap_or(Rule::Ask)
     }
 
+    /// Of everything it belongs to the strictest rule counts.
+    #[must_use]
+    pub fn rule_for(&self, wish: &Wish) -> Rule {
+        let rules = wish.areas().map(|area| self.rule(area));
+        rules.fold(Rule::Allow, Rule::max)
+    }
+
     /// The one rule for everything; `None`: they differ.
     #[must_use]
     pub fn only_rule(&self) -> Option<Rule> {
@@ -179,9 +186,16 @@ impl Wish {
         }
     }
 
-    /// What it belongs to; the strictest rule of these counts.
+    /// What it belongs to.
     pub fn areas(&self) -> impl Iterator<Item = Area> {
         std::iter::once(self.own).chain(self.beyond.iter().copied())
+    }
+
+    /// Whether a yes to this is one to the `other` too, which may want less.
+    #[must_use]
+    pub fn covers(&self, other: &Self) -> bool {
+        let mut others = other.areas();
+        self.name == other.name && others.all(|area| self.areas().any(|own| own == area))
     }
 }
 
@@ -201,6 +215,9 @@ impl Command {
     /// settings and the program itself.
     #[must_use]
     pub fn wish(&self) -> Option<Wish> {
+        if self.lets_agents_in() {
+            return None;
+        }
         let name = self.name();
         let besides = [
             (self.is_direct(), Area::Direct),
@@ -213,6 +230,16 @@ impl Command {
             own: name.area()?,
             beyond: beyond.map(|(_, area)| area).collect(),
         })
+    }
+
+    /// To the pages of a profile, whenever a person opens it for themselves.
+    fn lets_agents_in(&self) -> bool {
+        let mode = match self {
+            Self::ProfileCreate(request) => Some(request.launch_mode),
+            Self::ProfileUpdate(request) => request.patch.launch_mode,
+            _ => None,
+        };
+        mode == Some(LaunchMode::Managed)
     }
 
     /// Sites will see the address of this computer, now or whenever the profile opens. A new
@@ -332,6 +359,13 @@ impl CommandName {
             _ if self.meta().read_only => Area::See,
             _ => Area::Edit,
         })
+    }
+
+    /// Whether the command does something on a page or tells what is there.
+    #[must_use]
+    pub fn is_about_a_page(self) -> bool {
+        let pages = [Area::ReadPages, Area::UsePages, Area::Scripts];
+        self.area().is_some_and(|area| pages.contains(&area))
     }
 
     /// There is no way back, so the word "for always" is not offered.
@@ -564,13 +598,34 @@ mod tests {
     }
 
     #[test]
+    fn only_the_person_lets_agents_into_a_profile() {
+        let wish = |name, params| {
+            let command = Command::from_json(name, params, &Caller::Ui).unwrap();
+            command.wish().map(|wish| wish.to_string())
+        };
+        let id = ProfileId::new();
+        for (mode, is_theirs) in [("managed", false), ("normal", true)] {
+            let update = json!({ "profile_id": id, "patch": { "launch_mode": mode } });
+            assert_eq!(
+                wish("profile_update", update).is_some(),
+                is_theirs,
+                "{mode}"
+            );
+            let new = json!({ "name": "A", "engine": "aliasmode", "launch_mode": mode });
+            assert_eq!(wish("profile_create", new).is_some(), is_theirs, "{mode}");
+        }
+    }
+
+    #[test]
     fn a_wish_grows_by_what_is_found_out_later() {
         let stop = json!({ "profile_ids": [ProfileId::new()] });
         let stop = Command::from_json("profile_stop", stop, &Caller::Ui).unwrap();
         let mut wish = stop.wish().unwrap();
+        let before = wish.clone();
         for _ in 0..2 {
             wish.add(Area::Delete);
         }
+        assert!(wish.covers(&before) && !before.covers(&wish));
         assert_eq!(wish.areas().collect::<Vec<_>>(), [Area::Open, Area::Delete]);
         assert_eq!(wish.to_string(), "profile_stop_delete");
     }
@@ -591,6 +646,16 @@ mod tests {
         // What a newer version adds is asked about.
         let old: Rights = serde_json::from_value(json!({ "see": "allow" })).unwrap();
         assert_eq!(old.rule(Area::Delete), Rule::Ask);
+    }
+
+    /// The command line asks for its `--yes` by this, and programs of agents ask the person.
+    #[test]
+    fn whatever_deletes_is_known_to_be_dangerous() {
+        for name in CommandName::ALL {
+            if name.area() == Some(Area::Delete) {
+                assert!(name.meta().dangerous, "{}", name.as_str());
+            }
+        }
     }
 
     /// Whoever adds a command has to think about agents: what they may not have is here by name.

@@ -65,6 +65,10 @@ where
     done(&done_with.await.map_err(|error| page_error(&error))?)
 }
 
+async fn acked<E>(work: impl Future<Output = Result<(), E>>) -> Result<Ack, E> {
+    work.await.map(|()| Ack {})
+}
+
 async fn counted<E>(work: impl Future<Output = Result<usize, E>>) -> Result<Changed, E> {
     work.await.map(|count| Changed { count })
 }
@@ -147,8 +151,7 @@ impl Core {
             }
             Command::BackupMake(_) => {
                 let data = &self.inner.env.roots.data;
-                let made = store.back_up(data, CopyKind::Daily);
-                answer(async { made.await.map(|()| Ack {}) }).await
+                answer(acked(store.back_up(data, CopyKind::Daily))).await
             }
             Command::BackupRestore(request) => {
                 let idle = self.make_sure_idle().await;
@@ -181,7 +184,7 @@ impl Core {
             }
             Command::UpdateCancel(request) => {
                 let cancelled = self.inner.updates.cancel(request.skip);
-                let answered = answer(async { cancelled.await.map(|()| Ack {}) }).await?;
+                let answered = answer(acked(cancelled)).await?;
                 let revision = self.inner.settings.view().await.revision;
                 self.publish(CoreEvent::SettingsChanged { revision });
                 Ok(answered)
@@ -206,146 +209,84 @@ impl Core {
                 sessions.stop(&request.profile_ids, request.force);
                 done(&Ack {})
             }
-            Command::TabList(request) => {
-                paged(
-                    at(request.profile_id),
-                    |task| async move { task.tabs().await },
-                )
-                .await
-            }
+            Command::TabList(request) => paged(at(request.profile_id), Task::tabs).await,
             Command::TabOpen(request) => {
-                paged(at(request.profile_id), |task| async move {
-                    task.open_tab(request).await
-                })
-                .await
+                paged(at(request.profile_id), |task| task.open_tab(request)).await
             }
             Command::TabActivate(request) => {
-                paged(at(request.profile_id), |task| async move {
-                    task.activate_tab(request).await
-                })
-                .await
+                paged(at(request.profile_id), |task| task.activate_tab(request)).await
             }
             Command::TabClose(request) => {
-                paged(at(request.profile_id), |task| async move {
-                    task.close_tab(request).await
-                })
-                .await
+                paged(at(request.profile_id), |task| task.close_tab(request)).await
             }
             Command::PageNavigate(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.navigate(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.navigate(request)).await
             }
             Command::PageGo(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.go(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.go(request)).await
             }
             Command::PageSnapshot(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.snapshot(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.snapshot(request)).await
             }
             Command::PageText(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.text(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.text(request)).await
             }
             Command::PageScreenshot(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.picture(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.picture(request)).await
             }
             Command::PageClick(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.click(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.click(request)).await
             }
             Command::PageType(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.write_text(request).await
+                paged(at(request.place.profile_id), |task| {
+                    task.write_text(request)
                 })
                 .await
             }
             Command::PagePressKey(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.press(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.press(request)).await
             }
             Command::PageSelect(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.select(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.select(request)).await
             }
             Command::PageHover(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.hover(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.hover(request)).await
             }
             Command::PageScroll(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.scroll(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.scroll(request)).await
             }
             Command::PageDrag(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.drag(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.drag(request)).await
             }
             Command::PageWaitFor(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.wait_for(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.wait_for(request)).await
             }
             Command::PageEvaluate(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.evaluate(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.evaluate(request)).await
             }
             Command::DialogRespond(request) => {
-                paged(at(request.place.profile_id), |task| async move {
-                    task.respond(request).await
-                })
-                .await
+                paged(at(request.place.profile_id), |task| task.respond(request)).await
             }
             Command::AgentList(_) => answer(agents.list()).await,
             Command::AgentCreate(request) => answer(agents.create(request)).await,
             Command::AgentUpdate(request) => answer(agents.update(request)).await,
             Command::AgentRenew(request) => answer(agents.renew(request.agent_id)).await,
-            Command::AgentDelete(request) => {
-                let deleted = agents.delete(request.agent_id);
-                answer(async { deleted.await.map(|()| Ack {}) }).await
-            }
-            Command::AgentAnswer(request) => {
-                let answered = agents.answer(request);
-                answer(async { answered.await.map(|()| Ack {}) }).await
-            }
+            Command::AgentDelete(request) => answer(acked(agents.delete(request.agent_id))).await,
+            Command::AgentAnswer(request) => answer(acked(agents.answer(request))).await,
             Command::AgentJournal(request) => answer(agents.journal(request)).await,
-            Command::AgentJournalClear(_) => {
-                answer(async { agents.clear_journal().await.map(|()| Ack {}) }).await
-            }
+            Command::AgentJournalClear(_) => answer(acked(agents.clear_journal())).await,
             Command::ProfileHandOver(request) => {
-                let over = |task: Task<_>| async move { task.hand_over(request.reason).await };
-                paged(at(request.profile_id), over).await
+                paged(at(request.profile_id), |task| {
+                    task.hand_over(request.reason.into())
+                })
+                .await
             }
             Command::ProfileWaitForPerson(request) => {
                 let patience = patience(request.timeout_s);
-                let waits =
-                    |task: Task<_>| async move { Ok(task.pages.until_given_back(patience).await) };
-                paged(at(request.profile_id), waits).await
+                paged(at(request.profile_id), |task| async move {
+                    Ok(task.pages.until_given_back(patience).await)
+                })
+                .await
             }
             Command::ProfileTake(request) => {
                 let taken = sessions.take_pages(request.profile_id, request.is_taken);
@@ -425,18 +366,18 @@ impl Core {
             Command::ExtensionList(_) => answer(extensions.list()).await,
             Command::ExtensionAdd(request) => answer(extensions.add(&request.source)).await,
             Command::ExtensionDelete(request) => {
-                let deleted = extensions.delete(request.extension_ids);
-                self.change(async { deleted.await.map(|()| Ack {}) }).await
+                self.change(acked(extensions.delete(request.extension_ids)))
+                    .await
             }
             Command::ExtensionCheckUpdates(_) => answer(extensions.check_updates()).await,
             Command::ExtensionAcceptUpdate(request) => {
-                answer(extensions.accept_update(request.extension_id)).await
+                answer(extensions.accept_update(request)).await
             }
             Command::ExtensionSetCreate(request) => answer(extensions.create_set(request)).await,
             Command::ExtensionSetUpdate(request) => answer(extensions.update_set(request)).await,
             Command::ExtensionSetDelete(request) => {
-                let deleted = extensions.delete_set(request.set_id);
-                self.change(async { deleted.await.map(|()| Ack {}) }).await
+                self.change(acked(extensions.delete_set(request.set_id)))
+                    .await
             }
             Command::ProfileExtensions(request) => self.change(extensions.choose(request)).await,
             Command::ProfileCreateSealed(request) => {
@@ -448,20 +389,20 @@ impl Core {
             }
             Command::ProfileSeal(request) => {
                 closed(&request.profile_ids)?;
-                answer(async { sessions.seal(request).await.map(|()| Ack {}) }).await
+                answer(acked(sessions.seal(request))).await
             }
             Command::ProfilePassword(request) => {
                 closed(&request.profile_ids)?;
-                answer(async { sessions.change_password(request).await.map(|()| Ack {}) }).await
+                answer(acked(sessions.change_password(request))).await
             }
             Command::ProfileUnseal(request) => {
                 closed(&request.profile_ids)?;
-                answer(async { sessions.unseal(request).await.map(|()| Ack {}) }).await
+                answer(acked(sessions.unseal(request))).await
             }
             Command::ProfileUnlock(request) => self.change(sessions.unlock(request)).await,
             Command::ProfileLock(request) => {
-                let locked = sessions.lock(&request.profile_ids);
-                self.change(async { locked.await.map(|()| Ack {}) }).await
+                self.change(acked(sessions.lock(&request.profile_ids)))
+                    .await
             }
             Command::FingerprintGet(request) => {
                 let id = request.profile_id;
@@ -482,8 +423,7 @@ impl Core {
             }
             Command::PresetDelete(request) => {
                 let presets = store.presets();
-                let deleted = presets.delete(request.preset_id);
-                self.change(async { deleted.await.map(|()| Ack {}) }).await
+                self.change(acked(presets.delete(request.preset_id))).await
             }
             Command::PresetApply(request) => {
                 closed(&request.profile_ids)?;
@@ -581,17 +521,13 @@ impl Core {
             }
             Command::SubscriptionDelete(request) => {
                 let deleted = subscriptions.delete(request.subscription_id);
-                let deleted = async { deleted.await.map(|()| Ack {}) };
-                self.change_routes(deleted).await
+                self.change_routes(acked(deleted)).await
             }
-            Command::VaultReset(_) => {
-                let reset = async { routes.forget_passwords().await.map(|()| Ack {}) };
-                self.change_routes(reset).await
-            }
+            Command::VaultReset(_) => self.change_routes(acked(routes.forget_passwords())).await,
             Command::EngineList(_) => answer(engines.list()).await,
             Command::EngineInstall(EngineInstall { engine, version }) => {
                 let begun = engines.packages.install(&engine, &version);
-                answer(async { begun.map(|()| Ack {}).map_err(CoreError::from) }).await
+                answer(acked(async { begun.map_err(CoreError::from) })).await
             }
             Command::EnginePause(EnginePause { engine, version }) => {
                 engines.packages.pause(&engine, &version);
@@ -603,11 +539,10 @@ impl Core {
             }
             Command::EngineCheck(EngineCheck { engine, version }) => {
                 let begun = engines.packages.check(&engine, &version);
-                answer(async { begun.map(|()| Ack {}).map_err(CoreError::from) }).await
+                answer(acked(async { begun.map_err(CoreError::from) })).await
             }
             Command::EngineRemove(EngineRemove { engine, version }) => {
-                let removed = engines.remove(engine, version);
-                answer(async { removed.await.map(|()| Ack {}) }).await
+                answer(acked(engines.remove(engine, version))).await
             }
             Command::TrashEmpty(_) => self.change(profiles.empty_trash()).await,
             Command::GroupCreate(GroupCreate { name, color }) => {

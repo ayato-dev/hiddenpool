@@ -8,7 +8,7 @@ mod sets;
 mod store;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
-mod words;
+pub mod words;
 
 #[cfg(feature = "test-support")]
 pub use choice::{Gift, give};

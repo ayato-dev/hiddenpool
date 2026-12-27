@@ -695,7 +695,6 @@ fn command(key: &Key, held: crate::link::Modifiers) -> Option<&'static str> {
     Some(match (key.code.as_str(), held.shift) {
         ("KeyA", false) => "selectAll",
         ("KeyC", false) => "copy",
-        ("KeyV", false) => "paste",
         ("KeyX", false) => "cut",
         ("KeyZ", false) => "undo",
         ("KeyZ", true) => "redo",

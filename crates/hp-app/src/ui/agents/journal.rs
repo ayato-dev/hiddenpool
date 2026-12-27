@@ -10,6 +10,7 @@ use hp_domain::command::agents::AgentJournal;
 use hp_ui::components::Callback;
 use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::{TextRole, TextStyled as _};
+use serde_json::Value;
 
 use super::words;
 use crate::ui::exchange::{self, Reading, Reads};
@@ -128,7 +129,7 @@ impl Render for Entry {
             row("agents.site", entry.site.clone().map(Into::into)),
             row("agents.took", (entry.took_ms >= 1000).then_some(took)),
         ];
-        let params = readable(&entry.params);
+        let params = readable(&entry.params, |id| words::name_of(id, cx));
         let params = (!params.is_empty()).then(|| card::note(params, cx).text_role(TextRole::Mono));
         let title = card::title(words::does(&entry.command, cx));
         div()
@@ -146,21 +147,33 @@ impl Render for Entry {
     }
 }
 
-/// One field on a line. Cut ones stay as they are.
-pub fn readable(params: &str) -> String {
-    match serde_json::from_str::<serde_json::Value>(params) {
-        Ok(serde_json::Value::Object(fields)) => {
-            let hidden = ["profile_id", "profile_ids"];
-            let shown = fields
-                .iter()
-                .filter(|(name, _)| !hidden.contains(&name.as_str()));
-            let shown = shown.map(|(name, value)| match value {
-                serde_json::Value::String(text) => format!("{name}: {text}"),
+/// One field on a line, with names instead of ids. Cut ones stay as they are.
+pub fn readable(params: &str, name_of: impl Fn(&str) -> Option<SharedString>) -> String {
+    match serde_json::from_str(params) {
+        Ok(Value::Object(mut fields)) => {
+            fields.retain(|name, _| !["profile_id", "profile_ids"].contains(&name.as_str()));
+            fields.values_mut().for_each(|value| name(value, &name_of));
+            let shown = fields.iter().map(|(name, value)| match value {
+                Value::String(text) => format!("{name}: {text}"),
                 value => format!("{name}: {value}"),
             });
             shown.collect::<Vec<_>>().join("\n")
         }
         _ => params.to_owned(),
+    }
+}
+
+/// Puts names in the place of the ids in it.
+fn name(value: &mut Value, name_of: &impl Fn(&str) -> Option<SharedString>) {
+    match value {
+        Value::String(text) => {
+            if let Some(name) = name_of(text) {
+                *text = name.to_string();
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(|value| name(value, name_of)),
+        Value::Object(fields) => fields.values_mut().for_each(|value| name(value, name_of)),
+        _ => {}
     }
 }
 
@@ -170,8 +183,12 @@ mod tests {
 
     #[test]
     fn parameters_are_read_line_by_line() {
-        let params = r#"{"profile_id":"1","script":"a\nb","timeout_s":3}"#;
-        assert_eq!(readable(params), "script: a\nb\ntimeout_s: 3");
-        assert_eq!(readable("{\"text\":\"abc…"), "{\"text\":\"abc…");
+        let params = r#"{"patch":{"route_id":"7"},"profile_id":"7","script":"a\nb","timeout_s":3}"#;
+        let shown = readable(params, |id| (id == "7").then(|| "Office".into()));
+        assert_eq!(
+            shown,
+            "patch: {\"route_id\":\"Office\"}\nscript: a\nb\ntimeout_s: 3"
+        );
+        assert_eq!(readable("{\"text\":\"abc…", |_| None), "{\"text\":\"abc…");
     }
 }

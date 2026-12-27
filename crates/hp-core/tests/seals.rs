@@ -572,12 +572,12 @@ async fn open_data_that_do_not_go_away_are_told_and_tried_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_archive_never_takes_the_place_of_the_data() {
     let shop = Shop::sealed().await;
-    for name in ["profile_lock", "profile_password"] {
+    let other = json!({ "old": PASSWORD, "new": PASSWORD });
+    for (name, params) in [("profile_lock", json!({})), ("profile_password", other)] {
         // The database says that the data lie open, and there are none.
         let seals = shop.core.store.seals();
         seals.opens(shop.card.id, None).await.unwrap();
-        shop.ask(name, json!({ "old": PASSWORD, "new": PASSWORD }))
-            .await;
+        shop.ask(name, params).await;
         shop.is_closed().await;
         shop.unlock(PASSWORD).await;
         shop.open().await;

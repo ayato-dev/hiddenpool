@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use hp_domain::command::extensions::{
-    ExtensionListOutput, ExtensionSetCreate, ExtensionSetUpdate, ExtensionUpdates,
-    ProfileExtensions,
+    ExtensionAcceptUpdate, ExtensionListOutput, ExtensionSetCreate, ExtensionSetUpdate,
+    ExtensionUpdates, ProfileExtensions,
 };
 use hp_domain::command::profiles::ProfilesOutput;
 use hp_domain::event::CoreEvent;
@@ -553,9 +553,30 @@ impl ExtensionsService {
         stored.card.updated_at = self.inner.clock.now_ms();
     }
 
-    pub async fn accept_update(&self, id: ExtensionId) -> Result<ExtensionCard, CoreError> {
+    /// The newer version that waits for a word of the person.
+    pub async fn waiting_version(&self, id: ExtensionId) -> Option<String> {
+        let known = self.inner.store.extensions().get(id).await.ok()?;
+        Some(known.card.waiting?.version)
+    }
+
+    pub async fn accept_update(
+        &self,
+        request: ExtensionAcceptUpdate,
+    ) -> Result<ExtensionCard, CoreError> {
         let _turn = self.inner.turn.lock().await;
-        let known = self.inner.store.extensions().get(id).await?;
+        let known = self
+            .inner
+            .store
+            .extensions()
+            .get(request.extension_id)
+            .await?;
+        let waits = known.card.waiting.as_ref().map(|waiting| &waiting.version);
+        if request.version.is_some() && request.version.as_ref() != waits {
+            return Err(CoreError::Invalid {
+                field: "version",
+                reason: "another_version",
+            });
+        }
         let mut new = known.clone();
         if let Some(waiting) = new.waiting.take() {
             self.replace(&mut new, waiting);

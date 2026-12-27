@@ -39,7 +39,6 @@ tokio = { workspace = true, features = ["full"] }
 tokio-util = { workspace = true, features = ["codec", "rt"] }
 toml = { workspace = true }
 tracing = { workspace = true }
-url = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 zip = { workspace = true }

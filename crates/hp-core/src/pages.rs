@@ -26,7 +26,6 @@ use hp_platform::sync::lock;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
-use url::Url;
 
 use crate::sessions::{CookieWork, CookiesDone};
 
@@ -328,7 +327,7 @@ impl Pages {
     /// the site is not for another.
     pub async fn site(&self, worker: &Worker, wanted: Option<TabId>) -> Option<String> {
         let tab = self.tab(worker, wanted).await.ok()?;
-        Some(site(&tab.address()))
+        Some(page::site(&tab.address()))
     }
 
     fn use_tab(&self, worker: &Worker, tab: TabId) {
@@ -349,7 +348,7 @@ impl Pages {
     }
 }
 
-/// A command on its way to a page: who has sent it and to which browser.
+/// One command on its way to a page: who has sent it and to which browser.
 pub struct Task<C> {
     pub pages: Arc<Pages>,
     pub worker: Worker,
@@ -386,7 +385,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         self.pages.tab(&self.worker, place.tab_id).await
     }
 
-    pub async fn tabs(&self) -> Result<Vec<page::Tab>, PagesError> {
+    pub async fn tabs(self) -> Result<Vec<page::Tab>, PagesError> {
         self.read(async {
             let driver = &self.pages.driver;
             // A browser always has one, but it may not be there yet.
@@ -401,7 +400,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
     }
 
     /// The person need not ask anybody: what the agent does goes on meanwhile.
-    pub async fn cookies(&self, work: CookieWork) -> Result<CookiesDone, PagesError> {
+    pub async fn cookies(self, work: CookieWork) -> Result<CookiesDone, PagesError> {
         let done = async { Ok(work.run(&self.pages.driver).await?) };
         if self.worker.agent.is_none() {
             done.await
@@ -412,7 +411,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         }
     }
 
-    pub async fn open_tab(&self, request: TabOpen) -> Result<page::Tab, PagesError> {
+    pub async fn open_tab(self, request: TabOpen) -> Result<page::Tab, PagesError> {
         let address = request.url.as_deref().map(address).transpose()?;
         self.write(async {
             let tab = self.pages.driver.open().await?;
@@ -426,7 +425,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn activate_tab(&self, request: TabActivate) -> Result<page::Tab, PagesError> {
+    pub async fn activate_tab(self, request: TabActivate) -> Result<page::Tab, PagesError> {
         self.write(async {
             let tab = self.pages.tab(&self.worker, Some(request.tab_id)).await?;
             tab.come_forward().await?;
@@ -435,7 +434,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn close_tab(&self, request: TabClose) -> Result<Ack, PagesError> {
+    pub async fn close_tab(self, request: TabClose) -> Result<Ack, PagesError> {
         self.write(async {
             let tab = self.pages.driver.tab(request.tab_id);
             tab.ok_or(PagesError::NoTab(request.tab_id))?
@@ -446,7 +445,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn navigate(&self, request: PageNavigate) -> Result<page::Tab, PagesError> {
+    pub async fn navigate(self, request: PageNavigate) -> Result<page::Tab, PagesError> {
         let address = address(&request.url)?;
         let patience = seconds(request.timeout_s, 30, 120);
         self.write(async {
@@ -457,7 +456,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn go(&self, request: PageGo) -> Result<PageGoOutput, PagesError> {
+    pub async fn go(self, request: PageGo) -> Result<PageGoOutput, PagesError> {
         self.write(async {
             let tab = self.at(request.place).await?;
             let patience = seconds(None, 30, 120);
@@ -472,7 +471,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn snapshot(&self, request: PageSnapshot) -> Result<Snapshot, PagesError> {
+    pub async fn snapshot(self, request: PageSnapshot) -> Result<Snapshot, PagesError> {
         let limit = request.limit.unwrap_or(USUAL_ELEMENTS);
         self.read(async {
             let tab = self.at(request.place).await?;
@@ -483,7 +482,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn text(&self, request: PageText) -> Result<PageTextOutput, PagesError> {
+    pub async fn text(self, request: PageText) -> Result<PageTextOutput, PagesError> {
         let limit = request.limit.unwrap_or(USUAL_TEXT).clamp(1, LONGEST_TEXT);
         self.read(async {
             let tab = self.at(request.place).await?;
@@ -500,19 +499,20 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn picture(&self, request: PageScreenshot) -> Result<Picture, PagesError> {
+    pub async fn picture(self, request: PageScreenshot) -> Result<Picture, PagesError> {
         let widest = request.max_width.unwrap_or(1280).clamp(200, 2560);
         self.read(async {
             let picture = self.at(request.place).await?.picture(widest).await?;
             Ok(Picture {
                 mime: "image/jpeg".to_owned(),
-                data: STANDARD.encode(picture),
+                data: STANDARD.encode(picture.jpeg),
+                scale: picture.scale,
             })
         })
         .await
     }
 
-    pub async fn click(&self, request: PageClick) -> Result<Outcome, PagesError> {
+    pub async fn click(self, request: PageClick) -> Result<Outcome, PagesError> {
         let target = wanted(&request.what)?;
         let click = Click {
             button: request.button,
@@ -523,7 +523,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
             .await
     }
 
-    pub async fn write_text(&self, request: PageType) -> Result<Outcome, PagesError> {
+    pub async fn write_text(self, request: PageType) -> Result<Outcome, PagesError> {
         let target = request.what.target()?;
         self.write(async {
             let tab = self.at(request.place).await?;
@@ -538,7 +538,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn press(&self, request: PagePressKey) -> Result<Outcome, PagesError> {
+    pub async fn press(self, request: PagePressKey) -> Result<Outcome, PagesError> {
         let times = request.repeat.unwrap_or(1).clamp(1, 50);
         self.write(async {
             let tab = self.at(request.place).await?;
@@ -547,7 +547,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn select(&self, request: PageSelect) -> Result<PageSelectOutput, PagesError> {
+    pub async fn select(self, request: PageSelect) -> Result<PageSelectOutput, PagesError> {
         let target = wanted(&request.what)?;
         self.write(async {
             let tab = self.at(request.place).await?;
@@ -557,13 +557,13 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn hover(&self, request: PageHover) -> Result<Outcome, PagesError> {
+    pub async fn hover(self, request: PageHover) -> Result<Outcome, PagesError> {
         let target = wanted(&request.what)?;
         self.write(async { Ok(self.at(request.place).await?.hover(&target).await?) })
             .await
     }
 
-    pub async fn scroll(&self, request: PageScroll) -> Result<Position, PagesError> {
+    pub async fn scroll(self, request: PageScroll) -> Result<Position, PagesError> {
         let scroll = request.scroll()?;
         self.write(async {
             let view = self.at(request.place).await?.scroll(&scroll).await?;
@@ -576,13 +576,13 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn drag(&self, request: PageDrag) -> Result<Outcome, PagesError> {
+    pub async fn drag(self, request: PageDrag) -> Result<Outcome, PagesError> {
         let (from, to) = (wanted(&request.from)?, wanted(&request.to)?);
         self.write(async { Ok(self.at(request.place).await?.drag(&from, &to).await?) })
             .await
     }
 
-    pub async fn wait_for(&self, request: PageWaitFor) -> Result<page::Tab, PagesError> {
+    pub async fn wait_for(self, request: PageWaitFor) -> Result<page::Tab, PagesError> {
         let conditions = [
             request.text.map(Condition::Text),
             request.text_gone.map(Condition::NoText),
@@ -603,7 +603,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn respond(&self, request: DialogRespond) -> Result<Dialog, PagesError> {
+    pub async fn respond(self, request: DialogRespond) -> Result<Dialog, PagesError> {
         self.write(async {
             let tab = self.at(request.place).await?;
             Ok(tab.answer(request.accept, request.text.as_deref()).await?)
@@ -611,7 +611,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
         .await
     }
 
-    pub async fn evaluate(&self, request: PageEvaluate) -> Result<PageEvaluateOutput, PagesError> {
+    pub async fn evaluate(self, request: PageEvaluate) -> Result<PageEvaluateOutput, PagesError> {
         let patience = seconds(request.timeout_s, 10, 30);
         let script = format!(
             "(async () => {{\n{}\n}})().then((value) => value ?? null)",
@@ -629,7 +629,7 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
     }
 
     /// The agent asks the person to go on.
-    pub async fn hand_over(&self, reason: String) -> Result<Ack, PagesError> {
+    pub async fn hand_over(self, reason: String) -> Result<Ack, PagesError> {
         self.write(async { Ok(()) }).await?;
         self.pages.take(Some(reason));
         (self.changed)();
@@ -650,40 +650,17 @@ fn wanted(what: &What) -> Result<Target, PagesError> {
     what.target()?.ok_or(PagesError::NothingMeant)
 }
 
-/// `example.com/a` too, as people write it.
-fn parsed(address: &str) -> Result<Url, url::ParseError> {
-    if address.contains("://") {
-        Url::parse(address)
-    } else {
-        Url::parse(&format!("https://{address}"))
-    }
-}
-
 /// Neither files of this computer nor the pages of the browser itself.
 fn address(wanted: &str) -> Result<String, PagesError> {
     let wanted = wanted.trim();
     if wanted == "about:blank" {
         return Ok(wanted.to_owned());
     }
-    let parsed = parsed(wanted).map_err(|_| PagesError::Address)?;
+    let parsed = page::parsed(wanted).map_err(|_| PagesError::Address)?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
         return Err(PagesError::Address);
     }
     Ok(parsed.into())
-}
-
-/// `https://shop.example`: who, but neither what nor with which password.
-pub fn site(address: &str) -> String {
-    let Ok(url) = parsed(address).or_else(|_| Url::parse(address)) else {
-        return String::new();
-    };
-    let origin = url.origin();
-    match url.host_str() {
-        _ if origin.is_tuple() => origin.ascii_serialization(),
-        Some(host) => format!("{}://{host}", url.scheme()),
-        None if url.scheme() == "about" => format!("about:{}", url.path()),
-        None => format!("{}:", url.scheme()),
-    }
 }
 
 #[cfg(test)]
@@ -723,30 +700,6 @@ mod tests {
             "ftp://a",
         ] {
             assert!(address(wrong).is_err(), "{wrong}");
-        }
-    }
-
-    #[test]
-    fn a_site_is_told_without_what_opens_it() {
-        for (address, wanted) in [
-            (
-                "https://shop.example/cart?user=ada#1",
-                "https://shop.example",
-            ),
-            ("https://ada:hunter2@shop.example/", "https://shop.example"),
-            (
-                "ada:hunter2@shop.example:8443/x",
-                "https://shop.example:8443",
-            ),
-            ("http://127.0.0.1:80/x", "http://127.0.0.1"),
-            ("blob:https://shop.example/0194", "https://shop.example"),
-            ("chrome://settings/passwords", "chrome://settings"),
-            ("about:blank", "about:blank"),
-            ("data:text/html,secret", "data:"),
-            ("file:///C:/Users/ada/x", "file:"),
-            ("", ""),
-        ] {
-            assert_eq!(site(address), wanted, "{address}");
         }
     }
 }

@@ -90,6 +90,8 @@ names! {
     AgentName, up to 64;
     /// A comma separates tags where they are typed, so a tag cannot hold one.
     Tag, up to 32, without ',';
+    /// Why an agent hands a profile over. It stands in a bar over every page.
+    HandOverReason, up to 300;
 }
 
 /// Free text about a profile; may be empty.

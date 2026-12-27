@@ -69,7 +69,10 @@ impl Details {
     /// A new version wants more than the person has agreed to.
     fn question(card: &ExtensionCard, cx: &App) -> Option<AnyElement> {
         let waiting = card.waiting.as_ref()?;
-        let id = card.id;
+        let request = ExtensionAcceptUpdate {
+            extension_id: card.id,
+            version: Some(waiting.version.clone()),
+        };
         let text = i18n::text_with("extensions.wants", "version", &waiting.version, cx);
         let wants = words::rights(&waiting.wants, cx);
         let agree = Action::new(
@@ -77,8 +80,7 @@ impl Details {
             i18n::text("extensions.agree", cx),
             ActionLook::Main,
             move |_, cx| {
-                let request = ExtensionAcceptUpdate { extension_id: id };
-                send(request, cx, |_, window, cx| {
+                send(request.clone(), cx, |_, window, cx| {
                     let text = i18n::text("extensions.agreed", cx);
                     toast::show(ToastKind::Info, text, None, window, cx);
                 });

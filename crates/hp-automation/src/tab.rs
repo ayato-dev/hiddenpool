@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hp_domain::page::{
-    Condition, Dialog, DialogKind, ElementId, Named, Point, Snapshot, Stage, TabId, Travel,
+    Condition, Dialog, DialogKind, ElementId, Named, Point, Snapshot, Stage, TabId, Travel, site,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::hand::Hand;
 use crate::link::{Frame, Link};
+use crate::picture::Picture;
 use crate::{ANSWERS_IN, DriveError, EMPTY, picture};
 
 const PAGE: &str = include_str!("page.js");
@@ -372,7 +373,7 @@ impl Tab {
                     continue;
                 };
                 let pad = "  ".repeat(depth - 1);
-                let from = origin(&frame.address);
+                let from = site(&frame.address);
                 heading = Some(format!("{pad}- frame {:?} origin={from}", owner.name));
             }
             depths.push(Some(depth));
@@ -499,11 +500,11 @@ impl Tab {
             .await
     }
 
-    /// What can be seen of the page now, as JPEG not wider than `widest`.
-    pub async fn picture(&self, widest: u32) -> Result<Vec<u8>, DriveError> {
+    /// What can be seen of the page now, not wider than `widest`.
+    pub async fn picture(&self, widest: u32) -> Result<Picture, DriveError> {
         let view = self.view().await?;
         let taken = self.unless_asked(self.link.picture(&view)).await?;
-        let made = tokio::task::spawn_blocking(move || picture::fit(&taken, widest));
+        let made = tokio::task::spawn_blocking(move || picture::fit(&taken, view.width, widest));
         made.await.map_err(|_| DriveError::Nonsense("a picture"))?
     }
 
@@ -576,28 +577,9 @@ impl Tab {
     }
 }
 
-/// `https://example.com`: enough to know who speaks.
-fn origin(address: &str) -> &str {
-    let host = address.find("://").map_or(0, |scheme| scheme + 3);
-    let end = address[host..].find(['/', '?', '#']);
-    end.map_or(address, |end| &address[..host + end])
-}
-
 pub(crate) fn named(role: &str, name: &str) -> Named {
     Named {
         role: role.to_owned(),
         name: name.to_owned(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::origin;
-
-    #[test]
-    fn an_origin_keeps_no_path() {
-        assert_eq!(origin("https://a.example/login?x=1"), "https://a.example");
-        assert_eq!(origin("http://127.0.0.1:80"), "http://127.0.0.1:80");
-        assert_eq!(origin("about:blank"), "about:blank");
     }
 }

@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 
 pub use act::Click;
 pub use cookies::Jar;
+pub use picture::Picture;
 pub use tab::{Tab, View};
 
 use hand::Hand;
@@ -79,6 +80,8 @@ pub enum DriveError {
     NoOption(String),
     #[error("there is no key {0:?}")]
     NoKey(String),
+    #[error("what the person has copied is not for pages: write a text with page_type")]
+    Clipboard,
 }
 
 /// Which language the browser of the channel speaks.

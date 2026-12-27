@@ -16,6 +16,7 @@ pub mod app;
 pub mod cookies;
 pub mod engines;
 pub mod extensions;
+mod fields;
 pub mod fingerprints;
 pub mod pages;
 pub mod profiles;

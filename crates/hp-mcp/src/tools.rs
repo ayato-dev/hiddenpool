@@ -7,8 +7,6 @@ use hp_domain::command::CommandName;
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 
-use crate::is_about_a_page;
-
 /// What an agent with these rights is shown. Whatever it may not do does not take its attention.
 pub fn list(rights: &Rights) -> Vec<Tool> {
     let all = all().iter();
@@ -26,10 +24,7 @@ fn all() -> &'static [(Area, Tool)] {
 }
 
 fn tool(name: CommandName) -> Tool {
-    let mut schema = match Value::from(name.schema()) {
-        Value::Object(schema) => schema,
-        _ => <_>::default(),
-    };
+    let mut schema = name.schema().as_object().cloned().unwrap_or_default();
     for ours in ["$schema", "title"] {
         schema.remove(ours);
     }
@@ -43,7 +38,7 @@ fn tool(name: CommandName) -> Tool {
     let hints = ToolAnnotations::default()
         .read_only(name.meta().read_only)
         .destructive(name.meta().dangerous || name.is_final())
-        .open_world(is_about_a_page(name));
+        .open_world(name.is_about_a_page());
     Tool::new(name.as_str(), words, Arc::new(schema)).with_annotations(hints)
 }
 

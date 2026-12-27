@@ -169,6 +169,16 @@ impl Key {
         }
         Some((held, key))
     }
+
+    /// Whether a browser pastes when this one is pressed with those held.
+    pub fn is_paste(&self, held: &[Modifier]) -> bool {
+        let holds = |modifier| held.contains(&modifier);
+        match self.code.as_str() {
+            "KeyV" => holds(Modifier::Control) || holds(Modifier::Meta),
+            "Insert" => holds(Modifier::Shift),
+            _ => false,
+        }
+    }
 }
 
 /// What the key of a character types with `Shift`.
@@ -212,6 +222,35 @@ mod tests {
         assert_eq!(told(&Key::of('ü')), ("ü", "", 0, false));
         assert_eq!(told(&Key::of('\n')), ("Enter", "Enter", 13, false));
         assert_eq!(RUSSIAN.chars().count(), SAME_KEYS.chars().count());
+    }
+
+    #[test]
+    fn whatever_pastes_is_known() {
+        let is_paste = |chord| {
+            let (held, key) = Key::chord(chord).unwrap();
+            key.is_paste(&held)
+        };
+        for chord in [
+            "Control+v",
+            "Ctrl+V",
+            "Control+Shift+v",
+            "Command+v",
+            "Meta+Alt+Shift+V",
+            "Control+м",
+            "Shift+Insert",
+        ] {
+            assert!(is_paste(chord), "{chord}");
+        }
+        for chord in [
+            "v",
+            "Shift+v",
+            "Alt+v",
+            "Control+c",
+            "Insert",
+            "Control+Insert",
+        ] {
+            assert!(!is_paste(chord), "{chord}");
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::page::{
     Dialog, ElementId, Modifier, MouseButton, Outcome, Point, Scroll, Snapshot, Stage, Tab, TabId,
     Target, Travel,
 };
+use crate::profile::HandOverReason;
 
 /// The longest answer to a script, in bytes of JSON.
 pub const LONGEST_RESULT: usize = 64 << 10;
@@ -186,7 +187,8 @@ pub struct PageTextOutput {
 
 request!(PageText, "page_text", READ, PageTextOutput);
 
-/// A picture of what the window of the page shows now.
+/// A picture of what the window of the page shows now. Its pixels are the `x` and `y` of the other
+/// page tools, unless the answer tells what to multiply them by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PageScreenshot {
     #[serde(flatten)]
@@ -196,12 +198,15 @@ pub struct PageScreenshot {
     pub max_width: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Picture {
     /// `image/jpeg`.
     pub mime: String,
     /// In BASE64.
     pub data: String,
+    /// More than 1 when the picture is smaller than the page: a place in it times this is the
+    /// `x` and `y` on the page.
+    pub scale: f64,
 }
 
 request!(PageScreenshot, "page_screenshot", READ, Picture);
@@ -245,7 +250,7 @@ pub struct PageType {
 request!(PageType, "page_type", WRITE, Outcome);
 
 /// Presses a key or several at once, for example `Enter`, `Escape`, `Shift+Tab`, `Control+a`
-/// (on a Mac `Command+a`).
+/// (on a Mac `Command+a`). Nothing can be pasted: `page_type` writes a text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PagePressKey {
     #[serde(flatten)]
@@ -427,8 +432,8 @@ request!(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileHandOver {
     pub profile_id: ProfileId,
-    /// What they should do, in their language.
-    pub reason: String,
+    /// What they should do, in their language: one line, 300 characters at most.
+    pub reason: HandOverReason,
 }
 
 request!(ProfileHandOver, "profile_hand_over", WRITE, Ack);

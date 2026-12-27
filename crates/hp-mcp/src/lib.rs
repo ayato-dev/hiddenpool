@@ -10,7 +10,7 @@ mod pipe;
 mod server;
 mod tools;
 
-use hp_domain::agent::{Area, PortProblem, Rights};
+use hp_domain::agent::{PortProblem, Rights};
 use hp_domain::command::CommandName;
 use hp_platform::net::listen_on_loopback;
 use hp_platform::pipe::PipeServer;
@@ -46,13 +46,7 @@ pub struct Refusal {
 /// whoever has set a cookie.
 fn is_told_by_sites(name: CommandName) -> bool {
     let cookies = [CommandName::CookieList, CommandName::CookieExport];
-    is_about_a_page(name) || cookies.contains(&name)
-}
-
-/// Whether the command does something on a page or tells what is there.
-fn is_about_a_page(name: CommandName) -> bool {
-    let pages = [Area::ReadPages, Area::UsePages, Area::Scripts];
-    name.area().is_some_and(|area| pages.contains(&area))
+    name.is_about_a_page() || cookies.contains(&name)
 }
 
 /// The program behind the door.

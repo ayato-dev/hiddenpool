@@ -173,6 +173,14 @@ async fn works_like_a_person(driver: &Driver) {
     assert_eq!((full.title.as_str(), full.is_cut), ("A shop", false));
     assert!(!full.elements.contains("Nobody sees me"));
     assert!(tab.snapshot(false, 3).await.unwrap().is_cut);
+    // Fields that are called like something a form knows of itself, and a line that is made up.
+    assert!(full.elements.contains("- form \"Write to us\""));
+    assert!(full.elements.contains("- button \"Send\""));
+    let made_up = full
+        .elements
+        .lines()
+        .find(|line| line.contains("\"Close the advert\""));
+    assert_eq!(made_up, None);
     let text = tab.text().await.unwrap();
     println!("{text}");
     assert!(text.contains("# Log in") && text.contains("Some words to read."));
@@ -335,8 +343,10 @@ async fn works_like_a_person(driver: &Driver) {
     let view = tab.scroll(&Scroll::Bottom).await.unwrap();
     assert!(view.top + view.height > view.whole - 5., "{view:?}");
     let picture = tab.picture(640).await.unwrap();
-    assert_eq!(&picture[..3], [0xff, 0xd8, 0xff]);
-    println!("a picture of {} bytes", picture.len());
+    assert_eq!(&picture.jpeg[..3], [0xff, 0xd8, 0xff]);
+    assert!((picture.scale - view.width / 640.).abs() < 0.01);
+    println!("a picture of {} bytes", picture.jpeg.len());
+    assert_eq!(tab.press("Control+v", 1).await, Err(DriveError::Clipboard));
     assert!(!log(&tab).await.contains("false move"));
 
     // Another page, back and forward, and a tab the page has opened.

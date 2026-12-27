@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hp_domain::agent::{
-    AgentCard, Allowed, Area, Ask, Consent, Door, JournalEntry, Remember, Rights, Rule,
+    AgentCard, Allowed, Ask, Consent, Door, JournalEntry, Remember, Rights, Rule, Wish,
 };
 use hp_domain::command::agents::{
     AgentAnswer, AgentCreate, AgentJournal, AgentListOutput, AgentUpdate, NewKey,
@@ -52,6 +52,11 @@ struct Inner {
     asks: Asks,
     state: Mutex<(Door, u16)>,
     open: tokio::sync::Mutex<Option<(hp_mcp::Door, u16)>>,
+}
+
+fn tell(events: &broadcast::Sender<CoreEvent>) {
+    // No subscriber is not an error: events are for whoever listens.
+    let _ = events.send(CoreEvent::AgentsChanged);
 }
 
 /// The program for the standard streams. On Windows the other one is without a console.
@@ -107,8 +112,7 @@ impl AgentsService {
     }
 
     fn tell(&self) {
-        // No subscriber is not an error: events are for whoever listens.
-        let _ = self.inner.events.send(CoreEvent::AgentsChanged);
+        tell(&self.inner.events);
     }
 
     fn state(&self) -> MutexGuard<'_, (Door, u16)> {
@@ -162,7 +166,8 @@ impl AgentsService {
         }
     }
 
-    /// Whatever an agent, or all of them, wait for or do is broken off.
+    /// Nobody answers an agent, or any of them, and pages they work with are free again. What else
+    /// they have begun goes on to its end, but its answer is not for them any more.
     fn show_out(&self, agent: Option<AgentId>) {
         self.inner.asks.forget(agent);
         if let Some(core) = self.core() {
@@ -284,73 +289,91 @@ impl AgentsService {
         Ok(())
     }
 
-    /// Does what an agent asks for, if it may, and tells what the person has said.
-    async fn decide(&self, command: Command, call: &mut Call) -> Result<Value, Refusal> {
-        let agent = call.agent.clone();
-        let mut wish = command.wish().ok_or_else(|| refused(NOT_FOR_YOU))?;
-        let core = self.core().ok_or_else(|| refused(STOPPED))?;
-        if core.goes_direct(&command).await {
-            wish.add(Area::Direct);
-        }
-        // Whatever the person has not saved there would be lost.
-        let closes = matches!(
-            command,
-            Command::ProfileStop(_) | Command::ProfileReroute(_)
-        );
-        if closes && core.is_with_person(&call.profile_ids) {
-            wish.add(Area::Delete);
-        }
-        // The strictest one counts.
-        let rule = wish.areas().map(|area| agent.rights.rule(area)).max();
-        let rule = rule.unwrap_or(Rule::Ask);
-        let wish = wish.to_string();
+    /// Whoever has this key now.
+    async fn agent(&self, guest: Guest) -> Result<AgentCard, Refusal> {
+        let agent = self.inner.store.agents().with_key(guest.0).await;
+        let agent = agent.map_err(|error| words::refusal(&command_error(&error)))?;
+        agent.ok_or_else(|| refused(SHOWN_OUT))
+    }
+
+    /// Does what an agent asks for, if it may.
+    async fn decide(&self, core: Core, command: Command, mut call: Call) -> Result<Value, Refusal> {
         let caller = Caller::Mcp {
-            agent_id: agent.id,
-            name: agent.name.to_string(),
+            agent_id: call.agent.id,
+            name: call.agent.name.to_string(),
         };
-        let is_free = match rule {
-            Rule::Allow => true,
-            Rule::Ask if is_allowed(&agent, call, &wish) => {
-                call.consent = Some(Consent::Remembered);
-                true
-            }
-            Rule::Ask => false,
-            Rule::Deny => {
-                call.error = Some(ErrorCode::NotAllowed);
-                return Err(refused(FORBIDDEN));
-            }
+        let Some(wish) = core.wish(&command).await else {
+            return Err(call.stop(ErrorCode::NotAllowed, NOT_FOR_YOU));
         };
+        let rule = call.agent.rights.rule_for(&wish);
+        if rule == Rule::Deny {
+            return Err(call.stop(ErrorCode::NotAllowed, FORBIDDEN));
+        }
         call.site = core.site_of(&command, &caller).await;
-        if !is_free {
-            self.ask(wish, call).await?;
-            // The word was for the page the person has seen.
-            if core.site_of(&command, &caller).await != call.site {
-                call.error = Some(ErrorCode::PageProblem);
-                return Err(refused(MOVED));
+        if rule == Rule::Ask {
+            let wanted = wish.to_string();
+            if is_allowed(&call, &wanted) {
+                call.consent = Some(Consent::Remembered);
+            } else {
+                self.ask(wanted, &mut call).await?;
+                // The word was for what the person has seen.
+                let wanted_now = core.wish(&command).await;
+                if !wanted_now.is_some_and(|now| wish.covers(&now)) {
+                    return Err(call.stop(ErrorCode::ConfirmationRequired, CHANGED));
+                }
+                if core.site_of(&command, &caller).await != call.site {
+                    return Err(call.stop(ErrorCode::PageProblem, MOVED));
+                }
             }
         }
+        let name = command.name();
         let envelope = Envelope {
             request_id: RequestId::new(),
             caller,
             command,
             confirmed: true,
         };
-        match core.dispatch(envelope).await {
-            Ok(reply) => {
-                call.error = None;
-                Ok(match reply {
-                    Reply::Done(value) => {
-                        // They may be of those that leave nothing behind.
-                        call.profile_ids.extend(words::made(call.name, &value));
-                        value
-                    }
-                    Reply::Started(operation) => json!({ "op_id": operation.op_id }),
-                })
+        let work = self.clone().carry_out(core, envelope, wish, call);
+        // What is done to a page can be broken off at any moment.
+        if name.meta().read_only || name.is_about_a_page() {
+            return work.await;
+        }
+        // A change goes on to its end: half of it would be saved, and nobody told.
+        let done = tokio::spawn(work).await;
+        done.unwrap_or_else(|error| Err(words::refusal(&command_error(&CoreError::from(error)))))
+    }
+
+    /// Does the command. The answer is only for an agent that may still have it: the person may
+    /// have changed their mind meanwhile.
+    async fn carry_out(
+        self,
+        core: Core,
+        envelope: Envelope,
+        wish: Wish,
+        mut call: Call,
+    ) -> Result<Value, Refusal> {
+        let done = core.dispatch(envelope).await;
+        call.error = done.as_ref().err().map(|error| error.code);
+        if let Ok(Reply::Done(value)) = &done {
+            // They may be of those that leave nothing behind.
+            call.profile_ids.extend(words::made(call.name, value));
+        }
+        let refusal = match self.agent(call.guest).await {
+            Ok(agent) if agent.rights.rule_for(&wish) == Rule::Deny => Some(refused(FORBIDDEN)),
+            Ok(_) => None,
+            Err(refusal) => Some(refusal),
+        };
+        if let Some(refusal) = refusal {
+            // Nobody has got what was read. Whatever has been changed stays changed.
+            if call.name.meta().read_only || call.name == CommandName::CookieExport {
+                call.error = Some(ErrorCode::NotAllowed);
             }
-            Err(error) => {
-                call.error = Some(error.code);
-                Err(words::refusal(&error))
-            }
+            return Err(refusal);
+        }
+        match done {
+            Ok(Reply::Done(value)) => Ok(value),
+            Ok(Reply::Started(operation)) => Ok(json!({ "op_id": operation.op_id })),
+            Err(error) => Err(words::refusal(&error)),
         }
     }
 
@@ -369,7 +392,10 @@ impl AgentsService {
             until: now + lives,
             can_remember: !call.name.is_final(),
         };
-        let told = self.inner.asks.ask(ask, call.mark, &|| self.tell()).await;
+        // Without the service itself: a question may outlive everything else.
+        let events = self.inner.events.clone();
+        let changed = move || tell(&events);
+        let told = self.inner.asks.ask(ask, call.mark, changed).await;
         if told != Told::Yes {
             call.error = Some(ErrorCode::ConfirmationRequired);
         }
@@ -392,6 +418,7 @@ impl AgentsService {
 /// even when the agent has not waited for the end.
 struct Call {
     service: AgentsService,
+    guest: Guest,
     agent: AgentCard,
     name: CommandName,
     at: i64,
@@ -403,6 +430,13 @@ struct Call {
     consent: Option<Consent>,
     /// Until it is over: that it was broken off.
     error: Option<ErrorCode>,
+}
+
+impl Call {
+    fn stop(&mut self, error: ErrorCode, words: Words) -> Refusal {
+        self.error = Some(error);
+        refused(words)
+    }
 }
 
 impl Drop for Call {
@@ -448,6 +482,11 @@ const MOVED: Words = (
     "PAGE_CHANGED",
     "The page is on another site now than the one the person has said yes to. Look at it again.",
 );
+const CHANGED: Words = (
+    "NEEDS_CONSENT",
+    "It would do something else now than what the person has said yes to. Make the same call again \
+     to ask them about it.",
+);
 const SAID_NO: Words = (
     "CONSENT_REFUSED",
     "The person has said no. Do not try another way around: ask them what they want.",
@@ -473,9 +512,9 @@ fn refused((code, message): Words) -> Refusal {
 }
 
 /// Whether the person has said yes for always, with every profile the call is about.
-fn is_allowed(agent: &AgentCard, call: &Call, wish: &str) -> bool {
+fn is_allowed(call: &Call, wish: &str) -> bool {
     let has = |profile_id| {
-        agent.allowed.contains(&Allowed {
+        call.agent.allowed.contains(&Allowed {
             command: wish.to_owned(),
             profile_id,
         })
@@ -525,13 +564,13 @@ impl Host for AgentsService {
         name: CommandName,
         mut params: Value,
     ) -> Result<Value, Refusal> {
-        let agent = self.inner.store.agents().with_key(guest.0).await;
-        let agent = agent.map_err(|error| words::refusal(&command_error(&error)))?;
-        let agent = agent.ok_or_else(|| refused(SHOWN_OUT))?;
+        let agent = self.agent(guest).await?;
+        let core = self.core().ok_or_else(|| refused(STOPPED))?;
         // The same call may come again with its parameters in another order.
         params.sort_all_objects();
         let mut call = Call {
             service: self.clone(),
+            guest,
             agent,
             name,
             at: self.inner.clock.now_ms(),
@@ -543,10 +582,11 @@ impl Host for AgentsService {
             error: Some(ErrorCode::Cancelled),
         };
         match Command::from_json(name.as_str(), params, &Caller::System) {
-            Ok(command) => {
+            Ok(mut command) => {
+                core.settle(&mut command).await;
                 call.profile_ids = words::profiles(&command);
                 call.params = words::shown(&command);
-                self.decide(command, &mut call).await
+                self.decide(core, command, call).await
             }
             Err(error) => {
                 call.error = Some(error.code);

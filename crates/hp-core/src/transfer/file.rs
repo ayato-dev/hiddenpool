@@ -424,5 +424,7 @@ pub fn bring_out(
         }
         Ok(true)
     })?;
+    // The person may delete the file as soon as the profiles are here.
+    folder::flush(&into.0)?;
     Ok(into)
 }

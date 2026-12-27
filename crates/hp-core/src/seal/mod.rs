@@ -125,12 +125,30 @@ impl SealService {
 
     /// Until the turn is over nobody else touches the files of the profile. It goes along with
     /// the work: whoever has asked for that may not wait for its end.
-    async fn turn(&self, id: ProfileId) -> OwnedMutexGuard<()> {
+    async fn turn(&self, id: ProfileId) -> Result<OwnedMutexGuard<()>, SealProblem> {
         let turn = {
             let mut turns = locked(&self.inner.turns);
             Arc::clone(turns.entry(id).or_default())
         };
-        turn.lock_owned().await
+        let turn = turn.lock_owned().await;
+        self.bring_in(id).await?;
+        Ok(turn)
+    }
+
+    /// The files of a new profile may still lie beside their place: a crash came in between, or
+    /// something has held them.
+    async fn bring_in(&self, id: ProfileId) -> Result<(), SealProblem> {
+        let folders = &self.inner.folders;
+        if !folders.is_aside(id) {
+            return Ok(());
+        }
+        let _alone = folders.alone().await;
+        // Of a deleted profile they are on their way out.
+        let is_known = self.inner.store.profiles().get(id).await.is_ok();
+        if is_known && !folders.put_back(&[id]) {
+            return Err(SealProblem::Busy);
+        }
+        Ok(())
     }
 
     /// Makes a key of the password. It takes about a second.
@@ -257,7 +275,7 @@ impl SealService {
     /// Before a browser starts: its data lie in the folder of the profile afterwards.
     pub async fn open(&self, id: ProfileId, hears: Hears) -> Result<(), SealProblem> {
         self.left_open().await;
-        let turn = self.turn(id).await;
+        let turn = self.turn(id).await?;
         let Some(row) = self.row(id).await? else {
             // The start may have met something that held the archives.
             let is_sealed = self.learn(id, None).await?;
@@ -328,7 +346,7 @@ impl SealService {
     /// are, and the next closing or the next start seals them. `false`: there was nothing to do.
     pub async fn close(&self, id: ProfileId, hears: Hears) -> Result<bool, SealProblem> {
         self.left_open().await;
-        let _turn = self.turn(id).await;
+        let _turn = self.turn(id).await?;
         let Some(row) = self.row(id).await? else {
             return Ok(false);
         };
@@ -455,7 +473,7 @@ impl SealService {
         with: &Lockable,
         hears: Hears,
     ) -> Result<(), SealProblem> {
-        let _turn = self.turn(id).await;
+        let _turn = self.turn(id).await?;
         if self.row(id).await?.is_some() {
             // Its data are in an archive, and an empty one must not take the place of that.
             return Ok(());
@@ -488,7 +506,7 @@ impl SealService {
         hears: Hears,
     ) -> Result<(), SealProblem> {
         self.left_open().await;
-        let _turn = self.turn(id).await;
+        let _turn = self.turn(id).await?;
         let _slot = self.inner.slots.acquire().await;
         let row = self.row(id).await?.ok_or(SealProblem::Missing)?;
         let seals = self.inner.store.seals();
@@ -576,7 +594,7 @@ impl SealService {
     pub async fn take(&self, id: ProfileId, hears: Hears) -> Result<(), LaunchProblem> {
         let opened = self.open(id, hears).await;
         opened.map_err(LaunchProblem::NotOpened)?;
-        let _turn = self.turn(id).await;
+        let _turn = self.turn(id).await.map_err(LaunchProblem::NotOpened)?;
         // From here on the folder is all there is of the data.
         let folders = self.inner.folders.clone();
         let flushed = blocking(move || files::flush_open(&folders, id)).await;

@@ -19,6 +19,7 @@ use hp_domain::command::profiles::{
     GroupCreate, ProfileClone, ProfilePatch, ProfileTrash, ProfileUpdate, StageCreate,
 };
 use hp_domain::engine::EngineState;
+use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::identity::{Computer, DeviceKind, DeviceParts, Monitor, Os, OsFamily};
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, ProfileKind, ProfileName, Shape, StageName,
@@ -34,6 +35,7 @@ use crate::ui::actions::DELETE;
 use crate::ui::engines;
 use crate::ui::proxies::pick;
 use crate::ui::testing::Page;
+use crate::ui::window;
 
 #[gpui_kit::test]
 fn a_profile_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
@@ -597,6 +599,22 @@ fn a_proxy_that_was_refused_is_not_asked_about(cx: &mut TestAppContext) {
     });
     page.settle();
     assert_eq!((page.has_dialog(), page.toasts()), (false, 1));
+}
+
+#[gpui_kit::test]
+fn a_refusal_names_the_profile_that_is_in_the_way(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let shop = page.create("Shop", 2)[1].id;
+    let mut told = |id: ProfileId| {
+        let id = id.to_string();
+        let error = CommandError::new(ErrorCode::ProfileRunning, [("profile_id", &*id)]);
+        page.window
+            .update(|_, cx| window::explain(&error, cx).to_string())
+    };
+    let one = "Ничего не изменено. «Shop 2»: Сначала закройте этот профиль.";
+    assert_eq!(told(shop), one);
+    let unknown = "Сначала закройте этот профиль.";
+    assert_eq!(told(ProfileId::new()), unknown);
 }
 
 /// Whoever is in the name of a profile has not changed it by that.

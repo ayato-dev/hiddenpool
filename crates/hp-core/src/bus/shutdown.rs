@@ -122,9 +122,9 @@ impl Core {
 
     /// Refuses while a browser is open or something is done with the data of a profile.
     pub(super) async fn make_sure_idle(&self) -> Result<(), CoreError> {
-        let sessions = self.inner.sessions.list();
-        if sessions.iter().any(|session| session.state.is_active()) {
-            return Err(CoreError::ProfileRunning);
+        let mut sessions = self.inner.sessions.list().into_iter();
+        if let Some(open) = sessions.find(|session| session.state.is_active()) {
+            return Err(CoreError::ProfileRunning(open.profile_id));
         }
         if self.inner.registry.is_busy().await {
             return Err(CoreError::AtWork);

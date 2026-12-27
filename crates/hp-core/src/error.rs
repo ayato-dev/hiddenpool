@@ -2,6 +2,7 @@
 
 use std::fmt::Display;
 
+use hp_domain::ProfileId;
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::extension::PackageProblem;
 use hp_domain::identity::{AgentProblem, EditProblem, ReadProblem};
@@ -60,8 +61,8 @@ pub enum CoreError {
     Pages(#[from] PagesError),
     #[error("the system gives no random numbers")]
     NoRandomness,
-    #[error("the browser of a profile is open")]
-    ProfileRunning,
+    #[error("the browser of profile {0} is open")]
+    ProfileRunning(ProfileId),
     #[error("an operation goes on")]
     AtWork,
     #[error("profiles are pinned to this version of the browser")]
@@ -101,7 +102,7 @@ impl HasErrorCode for CoreError {
                 ErrorCode::DiskFull
             }
             Self::SettingsFile { .. } => ErrorCode::StorageError,
-            Self::ProfileRunning => ErrorCode::ProfileRunning,
+            Self::ProfileRunning(_) => ErrorCode::ProfileRunning,
             Self::EnginePinned | Self::Packages(PackagesError::InUse { .. }) => {
                 ErrorCode::EngineInUse
             }
@@ -186,6 +187,14 @@ impl HasErrorCode for CoreError {
             _ => None,
         }
     }
+
+    fn profile(&self) -> Option<ProfileId> {
+        match self {
+            Self::Store(e) => e.profile(),
+            Self::ProfileRunning(id) => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 /// The answer to a command for a page. The cause goes to the caller only: it may name what is
@@ -198,8 +207,9 @@ pub(crate) fn page_error(error: &PagesError) -> CommandError {
     told
 }
 
-/// Turns an internal failure into the error the caller sees. The cause goes to the log next to
-/// the error id; only validation problems carry their text to the caller.
+/// Turns an internal failure into the error the caller sees, with the profile it is about. The
+/// cause goes to the log next to the error id; only validation problems carry their text to the
+/// caller.
 pub(crate) fn command_error<E: HasErrorCode + Display>(error: &E) -> CommandError {
     let code = error.code();
     let detail = error.to_string();
@@ -208,6 +218,8 @@ pub(crate) fn command_error<E: HasErrorCode + Display>(error: &E) -> CommandErro
         args.extend([("field", "params"), ("detail", detail.as_str())]);
     }
     args.extend(error.reason().map(|reason| ("reason", reason)));
+    let profile = error.profile().map(|id| id.to_string());
+    args.extend(profile.as_deref().map(|id| ("profile_id", id)));
     let command_error = CommandError::new(code, args);
     tracing::error!(
         error_id = %command_error.error_id,

@@ -6,10 +6,12 @@ use std::time::Duration;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Global, SharedString, Task, Window, WindowOptions,
 };
+use hp_domain::error::CommandError;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::components::window_bar;
 
 use super::placement::Spot;
+use super::profiles::entries;
 use super::settings_store::SettingsStore;
 use super::shell::Shell;
 use super::sounds::{self, Sound};
@@ -220,12 +222,21 @@ fn should_close(window: &mut Window, cx: &mut App) -> bool {
 }
 
 /// The text of a refusal of the core. A refused value comes with a reason that has words of
-/// its own.
-pub fn explain(error: &hp_domain::error::CommandError, cx: &App) -> SharedString {
-    match error.message.args.get("reason") {
+/// its own, and what one of many profiles has stopped with that profile.
+pub fn explain(error: &CommandError, cx: &App) -> SharedString {
+    let args = &error.message.args;
+    let problem = match args.get("reason") {
         Some(reason) => i18n::text(&format!("refusals.{reason}"), cx),
         None => i18n::text(&error.message.key, cx),
-    }
+    };
+    let lists = entries::lists(cx);
+    let profile = args.get("profile_id").and_then(|id| id.parse().ok());
+    let profile = profile.and_then(|id| lists.profile(id).or_else(|| lists.bin.card(id)));
+    let Some(profile) = profile else {
+        return problem;
+    };
+    let values = [("name", profile.name.as_str()), ("problem", &*problem)];
+    i18n::locale(cx).fill("errors.of_profile", &values).into()
 }
 
 #[cfg(test)]

@@ -240,14 +240,18 @@ pub(super) fn existing(
     Ok(cards)
 }
 
-/// Tags that differ only in case are one tag; the first spelling wins.
-pub(super) fn distinct(tags: impl IntoIterator<Item = Tag>) -> Result<Vec<Tag>, StoreError> {
+/// Tags that differ only in case are one tag; the first spelling wins. `whose`: the profile they
+/// are for, unless it is a new one.
+pub(super) fn distinct(
+    whose: Option<ProfileId>,
+    tags: impl IntoIterator<Item = Tag>,
+) -> Result<Vec<Tag>, StoreError> {
     let mut by_key = BTreeMap::new();
     for tag in tags {
         by_key.entry(tag.key()).or_insert(tag);
     }
     if by_key.len() > MAX_TAGS {
-        return Err(StoreError::TooManyTags);
+        return Err(StoreError::TooManyTags(whose));
     }
     Ok(by_key.into_values().collect())
 }
@@ -580,7 +584,7 @@ fn put_back(
             }
         }
         ProfilePart::Pin => card.pinned = old.pinned,
-        ProfilePart::Tags => card.tags = distinct(old.tags.iter().cloned())?,
+        ProfilePart::Tags => card.tags = distinct(Some(card.id), old.tags.iter().cloned())?,
         ProfilePart::Note => card.note.clone_from(&old.note),
         ProfilePart::Picture => card.picture = old.picture,
         ProfilePart::LaunchMode => card.launch_mode = old.launch_mode,
@@ -724,7 +728,7 @@ impl ProfilesRepo {
                         .take(identities.len())
                         .collect()
                 };
-                let tags = distinct(request.tags)?;
+                let tags = distinct(None, request.tags)?;
                 let routes = in_turn(&request.route_ids);
                 let cards: Vec<ProfileCard> = names
                     .into_iter()
@@ -779,7 +783,7 @@ impl ProfilesRepo {
                 let new_tags = request.patch.tags.is_some();
                 apply(&mut card, request.patch)?;
                 card.updated_at = now;
-                card.tags = distinct(card.tags)?;
+                card.tags = distinct(Some(id), card.tags)?;
                 check_links(conn, &card, Some(&before))?;
                 write_card(conn, &keys, &card, now)?;
                 if new_tags {
@@ -813,7 +817,7 @@ impl ProfilesRepo {
                     if new_tags {
                         card.tags.extend(request.add_tags.iter().cloned());
                         card.tags.retain(|tag| !removed.contains(&tag.key()));
-                        card.tags = distinct(card.tags)?;
+                        card.tags = distinct(Some(card.id), card.tags)?;
                         write_tags(conn, &card)?;
                     }
                     write_card(conn, &keys, &card, now)?;
@@ -1138,7 +1142,7 @@ impl ProfilesRepo {
                 drop_unused_tags(conn)?;
                 for mut card in all {
                     card.tags.retain(|tag| tag.key() != from.key());
-                    card.tags = distinct(to.iter().cloned().chain(card.tags))?;
+                    card.tags = distinct(Some(card.id), to.iter().cloned().chain(card.tags))?;
                     write_tags(conn, &card)?;
                     if card.seal.is_some() {
                         write_card(conn, &keys, &card, now)?;

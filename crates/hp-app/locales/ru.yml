@@ -294,6 +294,7 @@ unit:
   milliseconds: "%{count}\u00a0мс"
 
 errors:
+  of_profile: "Ничего не изменено. «%{name}»: %{problem}"
   AGENT_NOT_FOUND: "Агент не найден."
   NOT_ALLOWED: "Агенту запрещено это действие."
   PROFILE_NOT_RUNNING: "Профиль не открыт."

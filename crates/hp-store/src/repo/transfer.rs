@@ -526,7 +526,7 @@ fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError>
             added: all_of(added, &here.extensions),
             removed: all_of(removed, &here.extensions),
         },
-        tags: profiles::distinct(card.tags)?,
+        tags: profiles::distinct(Some(card.id), card.tags)?,
         launch: card.launch.within_limits(),
         // Whether sites may see the address of this computer is asked anew.
         skip_direct_prompt: false,

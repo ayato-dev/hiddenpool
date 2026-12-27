@@ -35,8 +35,8 @@ impl SessionsService {
     /// Holds all of the profiles, or none when one of them is not closed.
     pub fn hold_all(&self, ids: &[ProfileId], state: &SessionState) -> Result<Held, CoreError> {
         let mut entries = self.entries();
-        if ids.iter().any(|id| is_active(&entries, *id)) {
-            return Err(CoreError::ProfileRunning);
+        if let Some(open) = ids.iter().find(|id| is_active(&entries, **id)) {
+            return Err(CoreError::ProfileRunning(*open));
         }
         Ok(self.hold_closed(&mut entries, ids, state))
     }

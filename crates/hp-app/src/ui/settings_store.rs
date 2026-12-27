@@ -1,6 +1,8 @@
 //! The general settings as the interface sees them. A change goes to the core and shows only
 //! after the core has saved it; a refused change leaves the old value and an explanation.
 
+use std::collections::HashMap;
+
 use gpui_kit::{App, Context};
 use hp_domain::RouteId;
 use hp_domain::command::settings::{GeneralSettingsView, SettingsGeneralGet, SettingsGeneralSet};
@@ -15,16 +17,13 @@ use super::Ui;
 use super::core_link::CoreLink;
 
 /// A setting on screen, to show a refusal next to it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Setting {
     Theme,
     Language,
     Sounds,
     Closing,
     VerboseLog,
-    /// Kept without the person asking, so a refusal has no place on screen.
-    WindowPlace,
-    ProfileList,
     Direct,
     Downloads,
     Bin,
@@ -35,7 +34,7 @@ pub enum Setting {
 pub struct SettingsStore {
     core: CoreLink,
     view: GeneralSettingsView,
-    refused: Option<(Setting, CommandError)>,
+    refused: HashMap<Setting, CommandError>,
 }
 
 impl SettingsStore {
@@ -43,7 +42,7 @@ impl SettingsStore {
         Self {
             core,
             view,
-            refused: None,
+            refused: HashMap::new(),
         }
     }
 
@@ -59,10 +58,7 @@ impl SettingsStore {
 
     /// Why the last change of `setting` did not go through.
     pub fn refusal(&self, setting: Setting) -> Option<&CommandError> {
-        self.refused
-            .as_ref()
-            .filter(|(refused, _)| *refused == setting)
-            .map(|(_, error)| error)
+        self.refused.get(&setting)
     }
 
     /// What `setting` was changed to because the file held a value that does not exist.
@@ -73,8 +69,6 @@ impl SettingsStore {
             Setting::VerboseLog => "log.level",
             Setting::Sounds
             | Setting::Closing
-            | Setting::WindowPlace
-            | Setting::ProfileList
             | Setting::Direct
             | Setting::Downloads
             | Setting::Bin
@@ -123,19 +117,11 @@ impl SettingsStore {
     }
 
     pub fn remember_windows(&mut self, windows: &[WindowPlacement], cx: &mut Context<Self>) {
-        self.change(
-            Setting::WindowPlace,
-            json!({ "ui": { "windows": windows } }),
-            cx,
-        );
+        self.save(None, in_file(json!({ "ui": { "windows": windows } })), cx);
     }
 
     pub fn set_profile_list(&mut self, list: &ProfileListSettings, cx: &mut Context<Self>) {
-        self.change(
-            Setting::ProfileList,
-            json!({ "ui": { "profiles": list } }),
-            cx,
-        );
+        self.save(None, in_file(json!({ "ui": { "profiles": list } })), cx);
     }
 
     pub fn set_direct_policy(&mut self, policy: DirectPolicy, cx: &mut Context<Self>) {
@@ -169,11 +155,7 @@ impl SettingsStore {
     }
 
     fn change(&mut self, setting: Setting, patch: Value, cx: &mut Context<Self>) {
-        let request = SettingsGeneralSet {
-            file: Some(patch),
-            db: None,
-        };
-        self.save(setting, request, cx);
+        self.save(Some(setting), in_file(patch), cx);
     }
 
     fn change_db(&mut self, setting: Setting, patch: Value, cx: &mut Context<Self>) {
@@ -181,21 +163,30 @@ impl SettingsStore {
             file: None,
             db: Some(patch),
         };
-        self.save(setting, request, cx);
+        self.save(Some(setting), request, cx);
     }
 
-    fn save(&mut self, setting: Setting, request: SettingsGeneralSet, cx: &mut Context<Self>) {
+    /// `None`: it is kept without the person asking, and a refusal has no place on the screen.
+    fn save(
+        &mut self,
+        setting: Option<Setting>,
+        request: SettingsGeneralSet,
+        cx: &mut Context<Self>,
+    ) {
         let answer = self.core.call(request);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
-                match answer {
-                    Ok(view) => {
-                        this.refused = None;
+                match (answer, setting) {
+                    (Ok(view), setting) => {
+                        setting.and_then(|setting| this.refused.remove(&setting));
                         this.accept(view);
                     }
-                    Err(error) => this.refused = Some((setting, error)),
+                    (Err(error), Some(setting)) => {
+                        this.refused.insert(setting, error);
+                    }
+                    (Err(error), None) => tracing::warn!(%error, "a setting is not kept"),
                 }
                 cx.notify();
             });
@@ -226,5 +217,12 @@ impl SettingsStore {
             self.view = view;
         }
         newer
+    }
+}
+
+fn in_file(patch: Value) -> SettingsGeneralSet {
+    SettingsGeneralSet {
+        file: Some(patch),
+        db: None,
     }
 }

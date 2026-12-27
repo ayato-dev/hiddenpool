@@ -271,6 +271,26 @@ fn a_refused_change_keeps_the_old_value_and_is_explained(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_refusal_stays_until_the_same_setting_is_changed(cx: &mut TestAppContext) {
+    let mut stage = Stage::with(true, cx);
+    stage.change(|settings, cx| settings.set_theme(Theme::Dark, cx));
+    stage.change(|settings, cx| settings.set_sounds(false, cx));
+    let refused = |stage: &mut Stage| {
+        stage.window.update(|_, cx| {
+            let settings = Ui::global(cx).settings.read(cx);
+            [Setting::Theme, Setting::Sounds].map(|setting| settings.refusal(setting).is_some())
+        })
+    };
+    assert_eq!(refused(&mut stage), [true, true]);
+    // The place of the window is kept without the person asking.
+    stage.core.refuses.store(false, Ordering::Relaxed);
+    stage.change(|settings, cx| settings.remember_windows(&[], cx));
+    assert_eq!(refused(&mut stage), [true, true]);
+    stage.change(|settings, cx| settings.set_theme(Theme::Dark, cx));
+    assert_eq!(refused(&mut stage), [false, true]);
+}
+
+#[gpui_kit::test]
 fn the_palette_understands_the_wrong_keyboard_layout(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.press("secondary-k");

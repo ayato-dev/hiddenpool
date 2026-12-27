@@ -10,7 +10,7 @@ use gpui_kit::{
 use hp_domain::command::profiles::{
     GroupCreate, GroupDelete, GroupUpdate, StageCreate, StageDelete, StageUpdate,
 };
-use hp_domain::command::{Command, Request};
+use hp_domain::error::CommandError;
 use hp_domain::profile::{GroupName, LabelColor, StageName};
 use hp_domain::text::TextProblem;
 use hp_domain::{GroupId, StageId};
@@ -22,10 +22,14 @@ use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::MenuButton;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::store::{Changed, Lists, ProfilesStore};
+use super::store::{Changed, Label, Lists, ProfilesStore};
 use super::{entries, explain_text, label_color, send};
 use crate::ui::confirm::{self, Question};
-use crate::ui::{Ui, i18n, window};
+use crate::ui::written::Written;
+use crate::ui::{Ui, exchange, i18n, window};
+
+/// The answer to a change that is on its way.
+type Sent<T> = Task<Result<T, CommandError>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum List {
@@ -40,6 +44,14 @@ enum Id {
     Stage(StageId),
 }
 
+/// Where a name is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    /// That of the next one.
+    New,
+    Of(Id),
+}
+
 /// What to change in a row; the rest stays.
 #[derive(Default)]
 struct Edit<'a> {
@@ -52,7 +64,6 @@ struct Row {
     id: Id,
     color: LabelColor,
     name: Entity<InputState>,
-    saved_name: String,
     /// How many profiles it has.
     used: usize,
     _subscription: Subscription,
@@ -62,11 +73,12 @@ struct Labels {
     list: List,
     store: Entity<ProfilesStore>,
     rows: Vec<Row>,
+    /// The names of the rows.
+    written: Written<Field>,
     /// The name of the next one.
     new: Entity<InputState>,
     /// The core is adding it; a second press must not add another.
     is_adding: bool,
-    problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -84,38 +96,74 @@ pub fn open(list: List, window: &mut Window, cx: &mut App) {
     first_field.update(cx, |field, cx| field.focus(window, cx));
 }
 
-/// What the lists have to say about one kind of label.
-fn read(list: List, lists: &Lists) -> Vec<(Id, String, LabelColor, usize)> {
-    match list {
-        List::Groups => lists
-            .groups
-            .iter()
-            .map(|group| {
-                let used = lists.profiles.iter();
-                let used = used.filter(|card| card.group_id == Some(group.id)).count();
-                (
-                    Id::Group(group.id),
-                    group.name.to_string(),
-                    group.color,
-                    used,
-                )
-            })
-            .collect(),
-        List::Stages => lists
-            .stages
-            .iter()
-            .map(|stage| {
-                let used = lists.profiles.iter();
-                let used = used.filter(|card| card.stage_id == Some(stage.id)).count();
-                (
-                    Id::Stage(stage.id),
-                    stage.name.to_string(),
-                    stage.color,
-                    used,
-                )
-            })
-            .collect(),
+/// The rows of the list, each with how many profiles it has.
+fn read(list: List, lists: &Lists) -> Vec<(Label<Id>, usize)> {
+    fn with<I: Copy>(
+        labels: Vec<Label<I>>,
+        id: fn(I) -> Id,
+        used: impl Fn(I) -> usize,
+    ) -> Vec<(Label<Id>, usize)> {
+        let labels = labels.into_iter().map(|label| {
+            let used = used(label.id);
+            let Label { name, color, .. } = label;
+            let id = id(label.id);
+            (Label { id, name, color }, used)
+        });
+        labels.collect()
     }
+    let profiles = &lists.profiles;
+    match list {
+        List::Groups => with(lists.group_labels(), Id::Group, |id| {
+            profiles.count_in(Some(id))
+        }),
+        List::Stages => with(lists.stage_labels(), Id::Stage, |id| {
+            let at_it = profiles.iter().filter(|card| card.stage_id == Some(id));
+            at_it.count()
+        }),
+    }
+}
+
+/// Sends a change of a row. Ends with the name the core has for it now.
+fn send_edit(id: Id, edit: &Edit<'_>, cx: &App) -> Result<Sent<SharedString>, TextProblem> {
+    let Edit { name, color, order } = *edit;
+    let core = &Ui::global(cx).core;
+    Ok(match id {
+        Id::Group(group_id) => {
+            let answer = core.call(GroupUpdate {
+                group_id,
+                name: name.map(GroupName::new).transpose()?,
+                color,
+                order,
+            });
+            cx.spawn(async move |_| Ok(answer.await?.name.to_string().into()))
+        }
+        Id::Stage(stage_id) => {
+            let answer = core.call(StageUpdate {
+                stage_id,
+                name: name.map(StageName::new).transpose()?,
+                color,
+                order,
+            });
+            cx.spawn(async move |_| Ok(answer.await?.name.to_string().into()))
+        }
+    })
+}
+
+/// Sends a new one.
+fn send_new(list: List, name: &str, color: LabelColor, cx: &App) -> Result<Sent<()>, TextProblem> {
+    let core = &Ui::global(cx).core;
+    Ok(match list {
+        List::Groups => {
+            let name = GroupName::new(name)?;
+            let answer = core.call(GroupCreate { name, color });
+            cx.spawn(async move |_| answer.await.map(|_| ()))
+        }
+        List::Stages => {
+            let name = StageName::new(name)?;
+            let answer = core.call(StageCreate { name, color });
+            cx.spawn(async move |_| answer.await.map(|_| ()))
+        }
+    })
 }
 
 impl Labels {
@@ -131,19 +179,19 @@ impl Labels {
                 this.fill(window, cx);
             }),
             cx.on_release(Self::save_the_rest),
-            cx.subscribe_in(&new, window, |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.add(window, cx);
-                }
+            cx.subscribe_in(&new, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.add(window, cx),
+                InputEvent::Change => this.forgive(Field::New, cx),
+                InputEvent::Focus | InputEvent::Blur => {}
             }),
         ];
         let mut labels = Self {
             list,
             store,
             rows: Vec::new(),
+            written: Written::new([]),
             new,
             is_adding: false,
-            problem: None,
             _subscriptions: subscriptions,
         };
         labels.fill(window, cx);
@@ -153,116 +201,117 @@ impl Labels {
     /// Follows the core and keeps the fields of the rows that are still there.
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut old = std::mem::take(&mut self.rows);
-        for (id, name, color, used) in read(self.list, self.store.read(cx).lists()) {
-            let kept = old
-                .iter()
-                .position(|row| row.id == id)
-                .map(|ix| old.swap_remove(ix));
-            let mut row = kept.unwrap_or_else(|| Self::row(id, &name, window, cx));
-            if row.saved_name != name {
-                let text = name.clone();
-                row.name
-                    .update(cx, |field, cx| field.set_value(text, window, cx));
-            }
-            row.saved_name = name;
-            row.color = color;
-            row.used = used;
-            self.rows.push(row);
+        for (label, used) in read(self.list, self.store.read(cx).lists()) {
+            let Label { id, name, color } = label;
+            let kept = old.iter().position(|row| row.id == id);
+            let kept = kept.map(|ix| old.swap_remove(ix));
+            let row = kept.unwrap_or_else(|| self.row(id, window, cx));
+            self.written.follow(Field::Of(id), name, window, cx);
+            self.rows.push(Row { color, used, ..row });
+        }
+        for gone in old {
+            self.written.forget(Field::Of(gone.id));
         }
         cx.notify();
     }
 
-    fn row(id: Id, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Row {
-        let field = cx.new(|cx| InputState::new(window, cx).default_value(name.to_owned()));
-        let subscription = cx.subscribe_in(&field, window, move |this, _, event, window, cx| {
-            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                this.rename(id, window, cx);
-            }
-        });
+    fn row(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) -> Row {
+        let name = cx.new(|cx| InputState::new(window, cx));
+        self.written.add(Field::Of(id), name.clone().into());
+        let subscription =
+            cx.subscribe_in(
+                &name,
+                window,
+                move |this, _, event, window, cx| match event {
+                    InputEvent::Blur | InputEvent::PressEnter { .. } => this.rename(id, window, cx),
+                    InputEvent::Change => this.forgive(Field::Of(id), cx),
+                    InputEvent::Focus => {}
+                },
+            );
         Row {
             id,
             color: LabelColor::default(),
-            name: field,
-            saved_name: name.to_owned(),
+            name,
             used: 0,
             _subscription: subscription,
         }
     }
 
     fn rename(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.iter().find(|row| row.id == id) else {
-            return;
-        };
-        let name = row.name.read(cx).value();
-        if name.trim() == row.saved_name {
+        let field = Field::Of(id);
+        if !self.written.is_new(field, cx) {
             return;
         }
+        let name = self.written.value(field, cx);
         if name.trim().is_empty() {
             // An emptied name is a change of mind, not a wish for no name.
-            let saved = row.saved_name.clone();
-            row.name
-                .update(cx, |field, cx| field.set_value(saved, window, cx));
+            self.written.give_up(field, window, cx);
             return;
         }
         let edit = Edit {
             name: Some(&name),
             ..Edit::default()
         };
-        self.edit(id, &edit, cx);
+        self.edit(id, &edit, window, cx);
     }
 
     /// The dialog goes away together with the field the person was typing in, and not always tells
     /// the field that it has been left.
     fn save_the_rest(&mut self, cx: &mut App) {
-        for row in &self.rows {
-            let name = row.name.read(cx).value();
-            if name.trim() == row.saved_name {
-                continue;
-            }
-            match row.id {
-                Id::Group(id) => {
-                    if let Ok(name) = GroupName::new(&name) {
-                        send(group_update(id, Some(name)), cx, |_, _, _| {});
-                    }
-                }
-                Id::Stage(id) => {
-                    if let Ok(name) = StageName::new(&name) {
-                        send(stage_update(id, Some(name)), cx, |_, _, _| {});
-                    }
-                }
+        for field in self.written.new_ones(cx) {
+            let name = self.written.value(field, cx);
+            let edit = Edit {
+                name: Some(&name),
+                ..Edit::default()
+            };
+            if let Field::Of(id) = field
+                && self.written.problem(field).is_none()
+                && let Ok(sent) = send_edit(id, &edit, cx)
+            {
+                exchange::tell(sent, cx);
             }
         }
     }
 
-    fn edit(&mut self, id: Id, edit: &Edit<'_>, cx: &mut Context<Self>) {
-        let Edit { name, color, order } = *edit;
-        let sent = match id {
-            Id::Group(id) => name.map(GroupName::new).transpose().map(|name| {
-                let request = GroupUpdate {
-                    color,
-                    order,
-                    ..group_update(id, name)
-                };
-                self.call(request, cx)
-            }),
-            Id::Stage(id) => name.map(StageName::new).transpose().map(|name| {
-                let request = StageUpdate {
-                    color,
-                    order,
-                    ..stage_update(id, name)
-                };
-                self.call(request, cx)
-            }),
+    fn edit(&mut self, id: Id, edit: &Edit<'_>, window: &mut Window, cx: &mut Context<Self>) {
+        let field = Field::Of(id);
+        let sent = match send_edit(id, edit, cx) {
+            Ok(sent) => sent,
+            Err(problem) => return self.refuse(field, problem, cx),
         };
-        match sent {
-            Ok(answer) => answer.detach(),
-            Err(problem) => self.refuse(problem, cx),
-        }
+        let written = edit.name.map(str::to_owned);
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = sent.await;
+            // The dialog may be closed by now.
+            let _ = this.update_in(cx, |this, window, cx| {
+                match (answer, written) {
+                    (Ok(name), Some(written)) => {
+                        this.written.follow(field, name, window, cx);
+                        this.written.settle(field, &written, window, cx);
+                    }
+                    (Ok(_), None) => {}
+                    (Err(error), _) => {
+                        let problem = window::explain(&error, cx);
+                        this.written.refuse(field, problem);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn refuse(&mut self, problem: TextProblem, cx: &mut Context<Self>) {
-        self.problem = Some(explain_text(problem, "form.name_empty", cx));
+    fn refuse(&mut self, field: Field, problem: TextProblem, cx: &mut Context<Self>) {
+        let problem = explain_text(problem, "form.name_empty", cx);
+        self.written.refuse(field, problem);
         cx.notify();
+    }
+
+    /// What is being corrected needs no blame.
+    fn forgive(&mut self, field: Field, cx: &mut Context<Self>) {
+        if self.written.forgive(field) {
+            cx.notify();
+        }
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -279,50 +328,32 @@ impl Labels {
             .into_iter()
             .find(|color| self.rows.iter().all(|row| row.color != *color))
             .unwrap_or_default();
-        let sent = match self.list {
-            List::Groups => {
-                GroupName::new(&name).map(|name| self.call(GroupCreate { name, color }, cx))
-            }
-            List::Stages => {
-                StageName::new(&name).map(|name| self.call(StageCreate { name, color }, cx))
-            }
-        };
-        let answer = match sent {
-            Ok(answer) => answer,
-            Err(problem) => return self.refuse(problem, cx),
+        let sent = match send_new(self.list, &name, color, cx) {
+            Ok(sent) => sent,
+            Err(problem) => return self.refuse(Field::New, problem, cx),
         };
         self.is_adding = true;
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let is_added = answer.await;
+            let answer = sent.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.is_adding = false;
-                if is_added {
-                    this.new
-                        .update(cx, |field, cx| field.set_value("", window, cx));
+                match answer {
+                    // The next name may have been begun meanwhile.
+                    Ok(()) if this.new.read(cx).value() == name => {
+                        this.new
+                            .update(cx, |field, cx| field.set_value("", window, cx));
+                    }
+                    Ok(()) => {}
+                    Err(error) => {
+                        let problem = window::explain(&error, cx);
+                        this.written.refuse(Field::New, problem);
+                    }
                 }
+                cx.notify();
             });
         })
         .detach();
-    }
-
-    /// Sends a change; a refusal is shown under the list. Ends with whether the core has agreed.
-    fn call<R>(&mut self, request: R, cx: &mut Context<Self>) -> Task<bool>
-    where
-        R: Request + Into<Command>,
-    {
-        self.problem = None;
-        cx.notify();
-        let answer = Ui::global(cx).core.call(request);
-        cx.spawn(async move |this, cx| {
-            let refused = answer.await.err();
-            let is_done = refused.is_none();
-            // The dialog may be closed by now.
-            let _ = this.update(cx, |this, cx| {
-                this.problem = refused.map(|error| window::explain(&error, cx));
-                cx.notify();
-            });
-            is_done
-        })
     }
 
     fn row_element(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -330,28 +361,34 @@ impl Labels {
         let row = &self.rows[ix];
         let id = row.id;
         let this = cx.entity();
-        let key = |part: &str| SharedString::from(format!("label-{ix}-{part}"));
+        // Out of the id: after a change of the list no button stands for another row.
+        let key = |part: &str| -> SharedString {
+            match id {
+                Id::Group(id) => format!("group-{id}-{part}").into(),
+                Id::Stage(id) => format!("stage-{id}-{part}").into(),
+            }
+        };
         let recolor = this.clone();
-        let colors = entries::colors(row.color, move |color, _, cx| {
+        let colors = entries::colors(row.color, move |color, window, cx| {
             let edit = Edit {
                 color: Some(color),
                 ..Edit::default()
             };
-            recolor.update(cx, |this, cx| this.edit(id, &edit, cx));
+            recolor.update(cx, |this, cx| this.edit(id, &edit, window, cx));
         });
         let mover = |part: &str, icon: Icon, name: &str, to: Option<usize>| {
             let this = this.clone();
-            IconButton::new(key(part), icon, i18n::text(name, cx), move |_, cx| {
+            IconButton::new(key(part), icon, i18n::text(name, cx), move |window, cx| {
                 let edit = Edit {
                     order: to,
                     ..Edit::default()
                 };
-                this.update(cx, |this, cx| this.edit(id, &edit, cx));
+                this.update(cx, |this, cx| this.edit(id, &edit, window, cx));
             })
             .enabled(to.is_some())
         };
         let below = (ix + 1 < self.rows.len()).then_some(ix + 1);
-        let (used, name) = (row.used, row.saved_name.clone());
+        let (used, name) = (row.used, self.written.kept(Field::Of(id)));
         div()
             .flex()
             .flex_none()
@@ -384,24 +421,6 @@ impl Labels {
                 i18n::text("form.delete", cx),
                 move |window, cx| delete(id, &name, used, window, cx),
             ))
-    }
-}
-
-fn group_update(group_id: GroupId, name: Option<GroupName>) -> GroupUpdate {
-    GroupUpdate {
-        group_id,
-        name,
-        color: None,
-        order: None,
-    }
-}
-
-fn stage_update(stage_id: StageId, name: Option<StageName>) -> StageUpdate {
-    StageUpdate {
-        stage_id,
-        name,
-        color: None,
-        order: None,
     }
 }
 
@@ -455,10 +474,10 @@ impl Render for Labels {
             .flex()
             .gap(metrics::GAP)
             .child(TextField::new(&self.new, i18n::text("form.name", cx)))
-            .child(add.icon(Icon::Plus));
+            .child(add.icon(Icon::Plus).busy(self.is_adding));
         Contents::new()
             .child(dialog::lines().children(rows))
-            .children(self.problem.clone().map(Problem::new))
+            .children(self.written.any_problem().map(Problem::new))
             .child(new)
     }
 }

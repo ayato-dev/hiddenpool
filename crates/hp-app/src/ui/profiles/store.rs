@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use gpui_kit::{App, Context, EventEmitter, Task};
+use gpui_kit::{App, Context, EventEmitter, SharedString, Task};
 use hp_domain::command::fingerprints::PresetList;
 use hp_domain::command::profiles::{
     GroupList, ProfileList, ProfilePatch, ProfileUpdate, StageList, TagList, TagUse,
@@ -12,7 +12,7 @@ use hp_domain::command::profiles::{
 use hp_domain::command::sessions::SessionList;
 use hp_domain::error::CommandError;
 use hp_domain::identity::Preset;
-use hp_domain::profile::{EngineId, Group, ProfileCard, Stage};
+use hp_domain::profile::{EngineId, Group, LabelColor, ProfileCard, Stage};
 use hp_domain::session::{Cut, Hold, NetworkState, Session, SessionState};
 use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
@@ -64,6 +64,13 @@ impl Cards {
     }
 }
 
+/// A group or a stage.
+pub struct Label<I> {
+    pub id: I,
+    pub name: SharedString,
+    pub color: LabelColor,
+}
+
 /// Shared with the search, which runs away from the window.
 #[derive(Debug, Clone, Default)]
 pub struct Lists {
@@ -92,6 +99,24 @@ impl Lists {
 
     pub fn stage(&self, id: StageId) -> Option<&Stage> {
         self.stages.iter().find(|stage| stage.id == id)
+    }
+
+    pub fn group_labels(&self) -> Vec<Label<GroupId>> {
+        let groups = self.groups.iter().map(|group| Label {
+            id: group.id,
+            name: group.name.to_string().into(),
+            color: group.color,
+        });
+        groups.collect()
+    }
+
+    pub fn stage_labels(&self) -> Vec<Label<StageId>> {
+        let stages = self.stages.iter().map(|stage| Label {
+            id: stage.id,
+            name: stage.name.to_string().into(),
+            color: stage.color,
+        });
+        stages.collect()
     }
 
     pub fn preset(&self, id: PresetId) -> Option<&Preset> {

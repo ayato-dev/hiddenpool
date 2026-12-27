@@ -13,11 +13,9 @@ use super::details::chosen;
 use super::labels::{self, List};
 use super::opening::{self, Press};
 use super::screen::{ProfilesScreen, Work};
+use super::store::{Label, Lists};
 use super::{engine_logo, engine_name, label_color, password};
-use crate::ui::actions;
-use crate::ui::cookies;
-use crate::ui::i18n;
-use crate::ui::{Ui, profiles::store::Lists};
+use crate::ui::{Ui, actions, cookies, i18n};
 
 pub fn lists(cx: &App) -> &Lists {
     Ui::global(cx).profiles.read(cx).lists()
@@ -45,22 +43,25 @@ fn and_edit(entries: Entries, list: List) -> Entries {
     })
 }
 
-/// What it means to choose none of them, and the groups.
-fn groups(
+/// What it means to choose none of them, and all groups or stages.
+fn choices<I: Copy + 'static>(
     none: &'static str,
-    is_current: impl Fn(Option<GroupId>) -> bool + 'static,
-    choose: impl Fn(Option<GroupId>, &mut Window, &mut App) + 'static,
+    all: fn(&Lists) -> Vec<Label<I>>,
+    is_current: impl Fn(Option<I>) -> bool + 'static,
+    choose: impl Fn(Option<I>, &mut Window, &mut App) + 'static,
 ) -> Entries {
     let choose = Rc::new(choose);
     Rc::new(move |cx| {
-        let entry = |label, id: Option<GroupId>| {
+        let entry = |label, id: Option<I>| {
             let choose = Rc::clone(&choose);
             MenuEntry::item(label, move |window, cx| choose(id, window, cx)).chosen(is_current(id))
         };
         let mut entries = vec![entry(i18n::text(none, cx), None)];
-        entries.extend(lists(cx).groups.iter().map(|group| {
-            entry(group.name.to_string().into(), Some(group.id)).color(label_color(group.color, cx))
-        }));
+        entries.extend(
+            all(lists(cx))
+                .into_iter()
+                .map(|label| entry(label.name, Some(label.id)).color(label_color(label.color, cx))),
+        );
         entries
     })
 }
@@ -72,7 +73,8 @@ pub fn group_field(
     cx: &App,
     choose: impl Fn(Option<GroupId>, &mut Window, &mut App) + 'static,
 ) -> MenuButton {
-    let entries = and_edit(groups("groups.none", is(current), choose), List::Groups);
+    let entries = choices("groups.none", Lists::group_labels, is(current), choose);
+    let entries = and_edit(entries, List::Groups);
     grouped(id, "groups.none", current, entries, cx)
 }
 
@@ -85,7 +87,8 @@ pub fn group_field_in_window(
     cx: &App,
     choose: impl Fn(Option<GroupId>, &mut Window, &mut App) + 'static,
 ) -> MenuButton {
-    grouped(id, none, current, groups(none, is(current), choose), cx)
+    let entries = choices(none, Lists::group_labels, is(current), choose);
+    grouped(id, none, current, entries, cx)
 }
 
 fn grouped(
@@ -109,7 +112,8 @@ pub fn stage_field(
 ) -> MenuButton {
     let stage = current.and_then(|id| lists(cx).stage(id));
     let label = stage.map(|stage| (stage.name.to_string().into(), stage.color));
-    let entries = and_edit(stages(is(current), choose), List::Stages);
+    let entries = choices("stages.none", Lists::stage_labels, is(current), choose);
+    let entries = and_edit(entries, List::Stages);
     label_field(id, label, ["stages.none", "profiles.stage_is"], entries, cx)
 }
 
@@ -126,24 +130,6 @@ fn label_field(
     let color = color.map(|color| label_color(color, cx));
     let told = i18n::text_with(is, "name", &name, cx);
     MenuButton::new(id, told, chosen(name, color), entries)
-}
-
-fn stages(
-    is_current: impl Fn(Option<StageId>) -> bool + 'static,
-    choose: impl Fn(Option<StageId>, &mut Window, &mut App) + 'static,
-) -> Entries {
-    let choose = Rc::new(choose);
-    Rc::new(move |cx| {
-        let entry = |label, id: Option<StageId>| {
-            let choose = Rc::clone(&choose);
-            MenuEntry::item(label, move |window, cx| choose(id, window, cx)).chosen(is_current(id))
-        };
-        let mut entries = vec![entry(i18n::text("stages.none", cx), None)];
-        entries.extend(lists(cx).stages.iter().map(|stage| {
-            entry(stage.name.to_string().into(), Some(stage.id)).color(label_color(stage.color, cx))
-        }));
-        entries
-    })
 }
 
 /// The tags in use. Those that all of the profiles have are marked; choosing one gives it to
@@ -349,7 +335,8 @@ impl<'a> ProfileMenu<'a> {
             ..ProfileBulkUpdate::default()
         });
         let in_group = everywhere(&self.cards, |card| card.group_id);
-        let groups = and_edit(groups("groups.none", in_group, choose), List::Groups);
+        let groups = choices("groups.none", Lists::group_labels, in_group, choose);
+        let groups = and_edit(groups, List::Groups);
         MenuEntry::menu(i18n::text("profiles.to_group", self.cx), groups).icon(Icon::Folder)
     }
 
@@ -358,7 +345,8 @@ impl<'a> ProfileMenu<'a> {
             set_stage_id: Some(id),
             ..ProfileBulkUpdate::default()
         });
-        let stages = stages(everywhere(&self.cards, |card| card.stage_id), choose);
+        let at_stage = everywhere(&self.cards, |card| card.stage_id);
+        let stages = choices("stages.none", Lists::stage_labels, at_stage, choose);
         let stages = and_edit(stages, List::Stages);
         MenuEntry::menu(i18n::text("profiles.to_stage", self.cx), stages).icon(Icon::Flag)
     }

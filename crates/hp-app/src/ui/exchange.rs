@@ -134,7 +134,7 @@ impl Edits {
 }
 
 /// Tells of a refusal that has no place of its own on the screen.
-pub fn tell(answer: Task<Result<(), CommandError>>, cx: &App) {
+pub fn tell<T: 'static>(answer: Task<Result<T, CommandError>>, cx: &App) {
     cx.spawn(async move |cx| {
         if let Err(error) = answer.await {
             cx.update(|cx| refuse(&error, cx));

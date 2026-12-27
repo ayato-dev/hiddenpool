@@ -169,7 +169,7 @@ fn reason(cut: &Cut, cx: &App) -> SharedString {
 }
 
 /// What the person is at.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Step {
     /// The question and its buttons. `problem`: why the last answer came to nothing.
     Asks { problem: Option<SharedString> },
@@ -304,9 +304,14 @@ impl Broken {
         window.activate_window();
         let (this, broken) = (cx.entity(), self.route_id);
         let take = move |routes: Vec<RouteId>, window: &mut Window, cx: &mut App| {
-            if let Some(route_id) = routes.first() {
-                this.update(cx, |this, cx| this.go_on(*route_id, window, cx));
-            }
+            this.update(cx, |this, cx| {
+                // While a new proxy is saved, the window may have turned to the next way.
+                if let Some(route_id) = routes.first()
+                    && this.route_id == broken
+                {
+                    this.go_on(*route_id, window, cx);
+                }
+            });
         };
         window.defer(cx, move |window, cx| {
             pick::open_instead_of(broken, take, window, cx);
@@ -345,14 +350,18 @@ impl Broken {
         cx: &mut Context<Self>,
     ) {
         let cuts = self.cuts(cx);
-        self.step = Step::Works { answer, cuts };
+        let works = Step::Works { answer, cuts };
+        self.step = works.clone();
         cx.notify();
         let reply = Ui::global(cx).core.call(request);
         cx.spawn_in(window, async move |this, cx| {
             let Err(error) = reply.await else { return };
             let told = this.update_in(cx, |this, window, cx| {
-                let problem = Some(window::explain(&error, cx));
-                this.step = Step::Asks { problem };
+                // Of cuts that are over nobody has to hear any more, and the next question is asked.
+                if this.step == works {
+                    let problem = Some(window::explain(&error, cx));
+                    this.step = Step::Asks { problem };
+                }
                 this.follow(window, cx);
             });
             if told.is_err() {
@@ -794,6 +803,42 @@ mod tests {
                 Step::Picks => false,
             };
             assert!(has_answered, "the profile was to go on through it");
+        });
+    }
+
+    /// The first proxy is back before the new one is saved, and the window asks about the next way.
+    #[gpui_kit::test]
+    fn a_pasted_proxy_is_only_for_the_profiles_it_was_meant_for(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let ids: Vec<_> = page.create("Shop", 2).iter().map(|card| card.id).collect();
+        let (route, other) = (RouteId::new(), RouteId::new());
+        page.break_off(&[(ids[0], route, 1)]);
+        let (mut small, broken) = page.small().unwrap();
+        small.update(|window, cx| broken.update(cx, |broken, cx| broken.pick(window, cx)));
+        page.settle();
+        page.break_off(&[(ids[1], other, 2)]);
+        small.simulate_input("socks5://alice:s3cret@198.51.100.4:1080");
+        page.settle();
+        small.simulate_keystrokes("enter");
+        page.settle();
+        small.update(|_, cx| {
+            let broken = broken.read(cx);
+            assert_eq!(broken.route_id, other);
+            assert!(broken.step == Step::Asks { problem: None });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_refusal_that_comes_too_late_says_nothing_of_the_next_question(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let ids: Vec<_> = page.create("Shop", 2).iter().map(|card| card.id).collect();
+        let (route, unknown) = (RouteId::new(), RouteId::new());
+        page.break_off(&[(ids[0], route, 1)]);
+        let (mut small, broken) = page.small().unwrap();
+        small.update(|window, cx| broken.update(cx, |it, cx| it.go_on(unknown, window, cx)));
+        page.break_off(&[(ids[1], route, 2)]);
+        small.update(|_, cx| {
+            assert!(broken.read(cx).step == Step::Asks { problem: None });
         });
     }
 

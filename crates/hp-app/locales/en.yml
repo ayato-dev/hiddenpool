@@ -350,6 +350,7 @@ view:
 
 engines:
   none: "Download a browser to open profiles"
+  failed: "Could not load browsers"
   based_on: "%{name}, based on %{browser}"
   download: "Download, %{size}"
   queued: "Queued"

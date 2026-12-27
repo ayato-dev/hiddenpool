@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, Window, px, size};
+use gpui_kit::{
+    KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, Window, px, size,
+};
 use hp_core::{AppEnv, ShutdownSignal};
 use hp_domain::command::app::AutostartView;
 use hp_domain::command::settings::GeneralSettingsView;
@@ -26,6 +28,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::{Semaphore, broadcast, mpsc};
 
 use super::actions::CopyReport;
+use super::section::{Section, open};
 use super::settings_screen::{Part, show_part};
 use super::settings_store::{Setting, SettingsStore};
 use super::{Start, StartupNotes, Ui, launch, window};
@@ -403,6 +406,24 @@ fn the_folders_are_there_before_they_are_measured(cx: &mut TestAppContext) {
     stage.press("secondary-1");
     stage.press("secondary-,");
     assert_eq!(stage.count("storage_usage"), 2);
+}
+
+/// This core knows nothing of browsers and updates, so its answers cannot be read.
+#[gpui_kit::test]
+fn what_could_not_be_read_is_told_and_asked_for_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.window.update(|_, cx| show_part(Part::About, cx));
+    let mut asks_again = |section, command, button: &'static str| {
+        stage.window.update(|_, cx| open(section, cx));
+        stage.settle();
+        let before = stage.count(command);
+        let place = stage.window.debug_bounds(button).unwrap().center();
+        stage.window.simulate_click(place, Modifiers::default());
+        stage.settle();
+        assert_eq!(stage.count(command), before + 1, "{command}");
+    };
+    asks_again(Section::Engines, "engine_list", "empty-action");
+    asks_again(Section::Settings, "update_status", "updates-again");
 }
 
 #[gpui_kit::test]

@@ -1,7 +1,9 @@
 //! Newer versions of the program (07 §8.2): a bar over every page when there is one, and a row
 //! in the settings.
 
-use gpui_kit::{AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString};
+use gpui_kit::{
+    AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString, Window,
+};
 use hp_domain::command::upkeep::{UpdateCancel, UpdateCheck, UpdateInstall, UpdateStatus};
 use hp_domain::update::{Release, UpdateProblem, UpdateState};
 use hp_ui::components::action::{Action, ActionLook};
@@ -9,14 +11,15 @@ use hp_ui::components::banner::Banner;
 use hp_ui::components::setting_row::{Note, SettingRow};
 use hp_ui::{Icon, Tone};
 
-use super::core_link::{CoreLink, Turns, send};
+use super::core_link::{CoreLink, send};
+use super::exchange::{Reading, Reads};
 use super::settings_controls::button;
-use super::{Ui, i18n};
+use super::{Ui, i18n, window};
 
 pub struct UpdatesStore {
     core: CoreLink,
     state: UpdateState,
-    turns: Turns,
+    reads: Reads,
 }
 
 impl UpdatesStore {
@@ -24,25 +27,25 @@ impl UpdatesStore {
         let mut store = Self {
             core,
             state: UpdateState::Off,
-            turns: Turns::default(),
+            reads: Reads::default(),
         };
         store.refresh(cx);
         store
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.turns.begin() {
+        if !self.reads.begin() {
             return;
         }
         let answer = self.core.call(UpdateStatus {});
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
-                if let Ok(state) = answer {
+                if let Some(state) = this.reads.take(answer, "updates") {
                     this.state = state;
-                    cx.notify();
                 }
-                if this.turns.end() {
+                cx.notify();
+                if this.reads.end() {
                     this.refresh(cx);
                 }
             });
@@ -153,6 +156,16 @@ pub fn row(title: SharedString, cx: &App) -> AnyElement {
             send(UpdateCheck {}, cx, |_, _, _| {});
         })
     };
+    if let Reading::Failed(error) = Ui::global(cx).updates.read(cx).reads.reading() {
+        let again = |_: &mut Window, cx: &mut App| {
+            let updates = Ui::global(cx).updates.clone();
+            updates.update(cx, UpdatesStore::refresh);
+        };
+        return row
+            .note(Some(Note::Problem(window::explain(error, cx))))
+            .child(button("updates-again", "profiles.try_again", cx, again))
+            .into_any_element();
+    }
     match state(cx) {
         UpdateState::Off => row.note(Some(Note::Data(version.into()))),
         UpdateState::Unknown => row.note(Some(Note::Data(version.into()))).child(check()),

@@ -24,7 +24,8 @@ use hp_ui::{Icon, LogoPicture, Tone, metrics};
 
 use super::card::words;
 use super::confirm::{self, Question};
-use super::core_link::{self, CoreLink, Turns};
+use super::core_link::{self, CoreLink};
+use super::exchange::Reads;
 use super::format::share;
 use super::list_page::low_island;
 use super::page_head::page_head;
@@ -36,7 +37,7 @@ use super::{Ui, i18n};
 pub struct EnginesStore {
     core: CoreLink,
     versions: Vec<EngineVersion>,
-    turns: Turns,
+    reads: Reads,
 }
 
 /// Work with a version came to a good end; the key of what to say.
@@ -52,7 +53,7 @@ impl EnginesStore {
         let mut store = Self {
             core,
             versions: Vec::new(),
-            turns: Turns::default(),
+            reads: Reads::default(),
         };
         store.refresh(cx);
         store
@@ -60,7 +61,7 @@ impl EnginesStore {
 
     /// Reads everything again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if !self.turns.begin() {
+        if !self.reads.begin() {
             return;
         }
         let answer = self.core.call(EngineList {});
@@ -68,11 +69,11 @@ impl EnginesStore {
             let answer = answer.await;
             // The store lives as long as the program; there is nobody to tell after its end.
             let _ = this.update(cx, |this, cx| {
-                match answer {
-                    Ok(versions) => this.take(versions, cx),
-                    Err(error) => tracing::error!(%error, "cannot read the browsers"),
+                if let Some(versions) = this.reads.take(answer, "browsers") {
+                    this.take(versions, cx);
                 }
-                if this.turns.end() {
+                cx.notify();
+                if this.reads.end() {
                     this.refresh(cx);
                 }
             });
@@ -97,7 +98,6 @@ impl EnginesStore {
             });
         }
         self.versions = versions;
-        cx.notify();
     }
 }
 
@@ -485,7 +485,13 @@ fn controls(version: &EngineVersion, only_choice: bool, cx: &App) -> Vec<AnyElem
 
 impl Render for EnginesScreen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let versions = &self.store.read(cx).versions;
+        let store = self.store.read(cx);
+        let versions = &store.versions;
+        let read_again = self.store.clone();
+        let read_again = move |cx: &mut App| read_again.update(cx, EnginesStore::refresh);
+        let reading = store.reads.reading();
+        let instead = reading.instead("engines.failed", read_again, cx);
+        let instead = instead.filter(|_| versions.is_empty());
         // Nothing works without a browser, and nothing here is on its way yet.
         let nothing_yet = !versions.is_empty()
             && versions
@@ -509,7 +515,7 @@ impl Render for EnginesScreen {
             .min_h_0()
             .gap(metrics::GAP)
             .child(page_head(Section::Engines, about, cx))
-            .child(low_island("engines", rows, cx))
+            .child(instead.unwrap_or_else(|| low_island("engines", rows, cx).into_any_element()))
     }
 }
 

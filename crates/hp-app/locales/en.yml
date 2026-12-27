@@ -1515,6 +1515,8 @@ extensions:
   about_gone: "The extension was removed from the store. It works but no longer gets updates."
   wants_proxy: "Not updated"
   about_wants_proxy: "The new version requests control of the browser’s proxy, so it was not installed."
+  files_gone: "Files missing"
+  about_files_gone: "The extension’s files are missing. If it is not restored from the store, add it again."
   not_updated: "Not updated"
   about_not_updated: "The new version is damaged, so it was not installed."
   sets:

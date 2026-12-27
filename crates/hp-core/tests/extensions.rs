@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestCore, core_with_stores, test_core, ui_env};
+use common::{TestCore, core_in, core_with_stores, test_core, ui_env};
+use hp_core::TestHooks;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::profile::EngineId;
@@ -190,6 +191,53 @@ async fn an_addon_of_firefox_is_added_and_brought_up_to_date() {
             .await
             .contains("extension_not_found")
     );
+}
+
+/// The folder of an extension in the library.
+async fn files(core: &TestCore) -> PathBuf {
+    let known = core.store.extensions().list().await.unwrap();
+    let extensions = core.dir.path().join("extensions");
+    extensions.join(known[0].folder.to_string())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_whose_files_are_gone_is_told_and_brought_again() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("1.0", &json!(["storage"]));
+    let core = core_with_stores(shelf.stores()).await;
+    let source = json!({ "source": "https://addons.mozilla.org/en-US/firefox/addon/notes/" });
+    ask(&core, "extension_add", source).await;
+    std::fs::remove_dir_all(files(&core).await).unwrap();
+    let problem = async || library(&core).await["extensions"][0]["problem"].take();
+    assert_eq!(problem().await, "unreadable");
+    let brought = ask(&core, "extension_check_updates", json!({})).await;
+    assert_eq!(brought["updated"], 1);
+    assert_eq!(problem().await, Value::Null);
+    assert!(files(&core).await.exists());
+}
+
+/// Whoever puts the copy back finds everything it names.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_a_backup_needs_stay() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("1.0", &json!(["storage"]));
+    let core = core_with_stores(shelf.stores()).await;
+    let source = json!({ "source": "https://addons.mozilla.org/en-US/firefox/addon/notes/" });
+    ask(&core, "extension_add", source).await;
+    let old = files(&core).await;
+    ask(&core, "backup_make", json!({})).await;
+    shelf.put_addon("2.0", &json!(["storage"]));
+    ask(&core, "extension_check_updates", json!({})).await;
+    let new = files(&core).await;
+    let nobodys = old.with_file_name(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&nobodys).unwrap();
+    let TestCore { dir, core, .. } = core;
+    drop(core);
+    let _core = core_in(dir, TestHooks::default()).await;
+    while nobodys.exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(old != new && old.exists() && new.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

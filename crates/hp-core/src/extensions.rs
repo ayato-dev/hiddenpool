@@ -159,10 +159,14 @@ impl ExtensionsService {
         })
     }
 
-    /// With the whole way to its picture.
+    /// With the whole way to its picture, and whether its files are there at all: a copy of the
+    /// database may name some that were deleted since.
     fn shown(&self, stored: Stored) -> ExtensionCard {
         let folder = self.folder(stored.folder);
         let mut card = stored.card;
+        if !folder.exists() {
+            card.problem = Some(PackageProblem::Unreadable);
+        }
         let icon = card.icon.take();
         card.icon = icon.map(|icon| folder.join(icon).display().to_string());
         card
@@ -297,12 +301,19 @@ impl ExtensionsService {
         Ok(())
     }
 
+    /// Deletes the files of a version a little later, unless somebody still needs them: whoever
+    /// puts an older copy of the database back finds them there.
     pub fn throw_away(&self, version: Uuid) {
-        let folder = self.folder(version);
+        let (folder, extensions) = (self.folder(version), self.inner.store.extensions());
         tokio::spawn(async move {
             tokio::time::sleep(KEPT_FOR).await;
             // The next start of the program tries once more.
-            if let Err(error) = tokio::fs::remove_dir_all(folder).await {
+            if extensions
+                .folders()
+                .await
+                .is_ok_and(|needed| !needed.contains(&version))
+                && let Err(error) = tokio::fs::remove_dir_all(folder).await
+            {
                 tracing::info!(%error, "an old version of an extension stays for now");
             }
         });
@@ -422,7 +433,7 @@ impl ExtensionsService {
         for together in chrome.chunks(TOGETHER) {
             let ids = together.iter().map(|known| {
                 let told = &known.card.description;
-                (told.browser_id.as_str(), told.version.as_str())
+                (told.browser_id.as_str(), self.version_here(known))
             });
             let address = self.inner.stores.chrome_versions(ids, &self.chromium());
             // A refusal of the whole question says nothing about any of them.
@@ -459,9 +470,9 @@ impl ExtensionsService {
         round: &mut Round,
     ) -> Result<(), CoreError> {
         let is_newer = |newer: &Newer| {
-            let known = &known.card;
-            let than = known.waiting.as_ref().map(|waiting| &waiting.version);
-            let than = than.unwrap_or(&known.description.version);
+            let waiting = known.card.waiting.as_ref();
+            let than = waiting.map(|waiting| waiting.version.as_str());
+            let than = than.unwrap_or_else(|| self.version_here(&known));
             compare_versions(&newer.version, than).is_gt()
         };
         let brought = match newer {
@@ -500,6 +511,15 @@ impl ExtensionsService {
             Err(problem) => new.card.problem = Some(problem),
         }
         self.put(new, Some(known)).await
+    }
+
+    /// Every version is newer than one whose files are gone.
+    fn version_here<'a>(&self, known: &'a Stored) -> &'a str {
+        if self.folder(known.folder).exists() {
+            &known.card.description.version
+        } else {
+            "0"
+        }
     }
 
     async fn bring(&self, known: &Stored, newer: &Newer) -> Result<Version, PackageProblem> {
@@ -617,14 +637,13 @@ impl ExtensionsService {
     /// Folders of versions nobody knows of any more.
     async fn tidy(&self) {
         let _turn = self.inner.turn.lock().await;
-        let Ok(known) = self.inner.store.extensions().list().await else {
-            return;
+        let known = match self.inner.store.extensions().folders().await {
+            Ok(known) => known,
+            Err(error) => {
+                tracing::warn!(%error, "nobody can tell which old extensions are needed");
+                return;
+            }
         };
-        let known = known.into_iter().flat_map(|known| {
-            let waiting = known.waiting.map(|version| version.folder);
-            [Some(known.folder), waiting].into_iter().flatten()
-        });
-        let known: HashSet<Uuid> = known.collect();
         let root = self.inner.root.clone();
         let _ = tokio::task::spawn_blocking(move || delete_others(&root, &known)).await;
     }

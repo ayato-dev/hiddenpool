@@ -179,6 +179,7 @@ fn problem_key(problem: PackageProblem) -> &'static str {
     match problem {
         PackageProblem::NotFound => "gone",
         PackageProblem::ChangesProxy => "wants_proxy",
+        PackageProblem::Unreadable => "files_gone",
         _ => "not_updated",
     }
 }

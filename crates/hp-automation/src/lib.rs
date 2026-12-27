@@ -116,11 +116,10 @@ impl Driver {
         patience: Duration,
     ) -> Result<Self, DriveError> {
         let (wire, events) = Wire::open(channel);
-        let is_phone = phone.is_some();
         let tabs = Arc::new(Tabs::new(Hand::new(ChaCha8Rng::from_seed(seed))));
         let (speaks, list) = (Arc::clone(&wire), Arc::clone(&tabs));
         let follower = match language {
-            Language::Cdp => tokio::spawn(cdp::follow(speaks, events, list, phone)),
+            Language::Cdp => tokio::spawn(cdp::follow(speaks, events, list, phone.clone())),
             Language::Juggler => tokio::spawn(juggler::follow(speaks, events, list)),
         };
         let driver = Self {
@@ -130,7 +129,7 @@ impl Driver {
             follower,
         };
         match language {
-            Language::Cdp => cdp::greet(&driver.wire, is_phone, patience).await?,
+            Language::Cdp => cdp::greet(&driver.wire, phone.as_ref(), patience).await?,
             Language::Juggler => juggler::greet(&driver.wire, patience).await?,
         }
         Ok(driver)

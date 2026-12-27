@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use hp_automation::{Click, DriveError, Driver, Language, Tab};
 use hp_domain::identity::{PhoneView, ScreenSize};
 use hp_domain::page::{Condition, DialogKind, MouseButton, Outcome, Scroll, Stage, Target, Travel};
@@ -96,17 +98,24 @@ async fn site() -> String {
                 let mut request = vec![0; 8192];
                 let length = stream.read(&mut request).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
-                let (status, page) = match request.split(' ').nth(1).unwrap_or("?") {
+                let path = request.split(' ').nth(1).unwrap_or("?");
+                let (status, page) = match path {
                     "/" => ("200 OK", include_str!("site/index.html")),
                     "/frame" => ("200 OK", include_str!("site/frame.html")),
                     "/second" => ("200 OK", "<!doctype html><title>Second</title><h1>Two</h1>"),
                     "/corners" => ("200 OK", include_str!("site/corners.html")),
+                    "/worker" => ("200 OK", include_str!("site/worker.js")),
                     "/headers" => ("200 OK", &*request),
                     _ => ("404 Not Found", ""),
                 };
+                let kind = if path == "/worker" {
+                    "text/javascript"
+                } else {
+                    "text/html"
+                };
                 let length = page.len();
                 let head = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+                    "HTTP/1.1 {status}\r\nContent-Type: {kind}; charset=utf-8\r\n\
                      Content-Length: {length}\r\nConnection: close\r\n\r\n"
                 );
                 let _ = stream.write_all((head + page).as_bytes()).await;
@@ -397,6 +406,26 @@ async fn works_like_a_person(driver: &Driver) {
     tab.click(&at, &right).await.unwrap();
 }
 
+/// What the browser itself knows of the phone from its start.
+fn machine_of_an_iphone(agent: &str) -> String {
+    let machine = serde_json::json!({
+        "id": "hp-test",
+        "browser": { "user_agent": agent },
+        "platform": {
+            "name": "iOS",
+            "navigator_platform": "iPhone",
+            "version": "26.2.0",
+            "architecture": "",
+            "bitness": "",
+            "model": "iPhone",
+            "mobile": true,
+            "form_factors": ["Mobile"],
+            "wow64": false,
+        },
+    });
+    STANDARD.encode(machine.to_string())
+}
+
 /// A started browser and whoever drives it.
 async fn started(engine: Engine, phone: Option<PhoneView>) -> (Child, Driver, TempDir) {
     let since = Instant::now();
@@ -404,11 +433,16 @@ async fn started(engine: Engine, phone: Option<PhoneView>) -> (Child, Driver, Te
     let folder = data.path().display().to_string();
     let (program, args, language) = match engine {
         Engine::AliasMode => {
+            let iphone = phone.as_ref().and_then(|phone| phone.iphone.as_ref());
+            let fingerprint = match iphone {
+                Some(agent) => format!("--apostate-profile={}", machine_of_an_iphone(agent)),
+                None => "--fingerprint=07070707070707070707070707070707".into(),
+            };
             let mut args = vec![
                 format!("--user-data-dir={folder}"),
                 "--no-first-run".into(),
                 "--no-default-browser-check".into(),
-                "--fingerprint=07070707070707070707070707070707".into(),
+                fingerprint,
                 "--proxy-server=socks5://127.0.0.1:9".into(),
                 "--remote-debugging-pipe".into(),
             ];
@@ -535,17 +569,22 @@ async fn an_iphone_is_one_in_every_corner() {
     );
     println!("{told:#}");
     let corners = told.as_object().unwrap();
-    assert_eq!(corners.len(), 4);
+    assert_eq!(corners.len(), 6);
     for (corner, told) in corners {
         assert_eq!(told["agent"], agent, "{corner}");
+        assert_eq!(told["platform"], "iPhone", "{corner}");
         assert_eq!(told["chrome"], serde_json::json!([]), "{corner}");
         let headers = told["headers"].as_str().unwrap().to_lowercase();
         assert!(!headers.contains("sec-ch-ua"), "{corner}: {headers}");
         assert!(headers.contains("iphone"), "{corner}: {headers}");
     }
-    // The workers have theirs from the fingerprint the browser starts with; here is none.
     for corner in ["page", "frame"] {
-        assert_eq!(told[corner]["platform"], "iPhone", "{corner}");
         assert_eq!(told[corner]["vendor"], "Apple Computer, Inc.", "{corner}");
     }
+    // The browser needs for its own pages and for extensions what sites must not see.
+    page.go("chrome://version", Stage::Loaded, PATIENCE)
+        .await
+        .unwrap();
+    let ours = page.evaluate("typeof chrome", PATIENCE);
+    assert_eq!(ours.await.unwrap(), "object");
 }

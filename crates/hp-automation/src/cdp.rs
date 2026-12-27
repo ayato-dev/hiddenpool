@@ -18,18 +18,22 @@ use crate::{ANSWERS_IN, DriveError, EMPTY, EMPTY_BODY, text};
 /// Seen by nobody but us.
 const WORLD: &str = "hp";
 
-pub async fn greet(wire: &Wire, is_phone: bool, patience: Duration) -> Result<(), DriveError> {
+pub async fn greet(
+    wire: &Wire,
+    phone: Option<&PhoneView>,
+    patience: Duration,
+) -> Result<(), DriveError> {
     let greeted = wire.call(None, "Browser.getVersion", json!({}), patience);
     greeted.await?;
-    if is_phone {
-        // Every new tab stands still until it has got the screen of the phone.
-        let pages_only = json!([{ "type": "page" }, { "exclude": true }]);
-        let attach = json!({
-            "autoAttach": true,
-            "waitForDebuggerOnStart": true,
-            "flatten": true,
-            "filter": pages_only,
-        });
+    if let Some(phone) = phone {
+        // Every new tab stands still until it has got the screen of the phone. Workers that
+        // several pages share belong to none of them, so they are told of here as well.
+        let kinds: &[&str] = if phone.iphone.is_some() {
+            &["page", "shared_worker", "service_worker"]
+        } else {
+            &["page"]
+        };
+        let attach = attach(kinds, true);
         let attaches = wire.call(None, "Target.setAutoAttach", attach, ANSWERS_IN);
         attaches.await?;
     }
@@ -39,7 +43,10 @@ pub async fn greet(wire: &Wire, is_phone: bool, patience: Duration) -> Result<()
 }
 
 /// Takes away what Safari does not have, before any script of a page or a worker looks.
+/// The pages of extensions and of the browser itself need it. A worker that stands still has no
+/// address yet, and asking for it would be the end of its process.
 const NOT_IN_SAFARI: &str = r"(() => {
+  if (globalThis.document && location.protocol.startsWith('chrome')) return;
   const known = Object.getPrototypeOf(navigator);
   for (const name of ['userAgentData', 'deviceMemory', 'getBattery', 'connection', 'keyboard',
     'usb', 'hid', 'serial', 'bluetooth', 'scheduling', 'managed', 'ink']) delete known[name];
@@ -110,16 +117,23 @@ fn be_an_iphone(wire: &Wire, session: &str, agent: &str, is_worker: bool) {
 
 /// Which children of a page are told of. Those of an iPhone stand still until they are one too.
 fn children(is_iphone: bool) -> Value {
-    let mut kinds = vec![json!({ "type": "iframe" })];
-    if is_iphone {
-        kinds.push(json!({ "type": "worker" }));
-    }
-    kinds.push(json!({ "exclude": true }));
+    let kinds: &[&str] = if is_iphone {
+        &["iframe", "worker"]
+    } else {
+        &["iframe"]
+    };
+    attach(kinds, is_iphone)
+}
+
+/// Only these kinds are told of. `stand_still`: until they are let go.
+fn attach(kinds: &[&str], stand_still: bool) -> Value {
+    let kinds = kinds.iter().map(|kind| json!({ "type": kind }));
+    let filter: Vec<Value> = kinds.chain([json!({ "exclude": true })]).collect();
     json!({
         "autoAttach": true,
-        "waitForDebuggerOnStart": is_iphone,
+        "waitForDebuggerOnStart": stand_still,
         "flatten": true,
-        "filter": kinds,
+        "filter": filter,
     })
 }
 
@@ -490,6 +504,15 @@ pub async fn follow(
                 let session = word(&params["sessionId"]);
                 let target = word(&params["targetInfo"]["targetId"]);
                 let address = word(&params["targetInfo"]["url"]);
+                if params["targetInfo"]["type"] != "page" {
+                    // Those of extensions belong to no site.
+                    let iphone = phone.as_ref().and_then(|phone| phone.iphone.as_deref());
+                    if let Some(agent) = iphone.filter(|_| !address.starts_with("chrome")) {
+                        be_an_iphone(&wire, &session, agent, true);
+                    }
+                    wire.tell(&session, "Runtime.runIfWaitingForDebugger", &json!({}));
+                    continue;
+                }
                 if let Some(phone) = &phone {
                     let stands_still = params["waitingForDebugger"] == true;
                     dress(&wire, &session, phone, stands_still, &address);

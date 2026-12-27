@@ -19,6 +19,14 @@
     const code = `(${look})('${location.origin}').then(told => postMessage(told))`;
     return heard(new Worker(URL.createObjectURL(new Blob([code]))));
   };
+  // The site gives it out as a script too: to workers without a page of their own.
+  const share = () => heard(new SharedWorker('/worker').port);
+  const serve = async () => {
+    const { active, installing, waiting } = await navigator.serviceWorker.register('/worker');
+    const { port1, port2 } = new MessageChannel();
+    (active ?? waiting ?? installing).postMessage(null, [port2]);
+    return heard(port1);
+  };
   const both = async () => [await look(location.origin), await work()];
   if (window === top) {
     (async () => {
@@ -28,7 +36,8 @@
       document.documentElement.append(frame);
       const [page, worker] = await both();
       const [inFrame, frameWorker] = await frames;
-      const told = { page, worker, frame: inFrame, frameWorker };
+      const [shared, service] = [await share(), await serve()];
+      const told = { page, worker, frame: inFrame, frameWorker, shared, service };
       document.documentElement.dataset.told = JSON.stringify(told);
     })();
   } else {

@@ -5,7 +5,7 @@ use hp_domain::profile::{Group, GroupName, LabelColor, MAX_STAGES, Stage, StageN
 use hp_domain::{GroupId, StageId};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
-use super::profiles;
+use super::{check_name_is_free, profiles};
 use crate::error::StoreError;
 use crate::store::Store;
 
@@ -94,26 +94,6 @@ impl Kind {
         Ok(statement.query_row([id], Raw::from_row).optional()?)
     }
 
-    /// `id` is the row that may keep the name it has.
-    fn check_name_is_free(
-        &self,
-        conn: &Connection,
-        (name, key): (&str, &str),
-        id: &str,
-    ) -> Result<(), StoreError> {
-        let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE name_key = ?1 AND id <> ?2)",
-            self.table
-        );
-        let taken: bool = conn
-            .prepare_cached(&sql)?
-            .query_row([key, id], |row| row.get(0))?;
-        if taken {
-            return Err(StoreError::NameTaken(name.to_owned()));
-        }
-        Ok(())
-    }
-
     /// Adds a row to the end of the list.
     fn insert(
         &self,
@@ -123,7 +103,7 @@ impl Kind {
         color: LabelColor,
         now: i64,
     ) -> Result<(), StoreError> {
-        self.check_name_is_free(conn, (name, key), id)?;
+        check_name_is_free(conn, self.table, (name, key), id)?;
         let sql = format!(
             "INSERT INTO {0} (id, name, name_key, color, position, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position) + 1, 0) FROM {0}), ?5, ?5)",
@@ -143,7 +123,7 @@ impl Kind {
         now: i64,
     ) -> Result<bool, StoreError> {
         if let Some((name, key)) = &edit.name {
-            self.check_name_is_free(conn, (name, key), id)?;
+            check_name_is_free(conn, self.table, (name, key), id)?;
         }
         let sql = format!(
             "UPDATE {} SET name = COALESCE(?2, name), name_key = COALESCE(?3, name_key), \

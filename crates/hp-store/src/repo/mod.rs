@@ -12,6 +12,7 @@ pub mod settings;
 pub mod subscriptions;
 pub mod transfer;
 
+use rusqlite::Connection;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -28,4 +29,18 @@ fn to_text<T: Serialize>(table: &'static str, value: T) -> Result<String, StoreE
 
 fn from_text<T: DeserializeOwned>(table: &'static str, text: String) -> Result<T, StoreError> {
     serde_json::from_value(Value::String(text)).map_err(|e| StoreError::bad_row(table, e))
+}
+
+/// Fails when a row of the table besides `own` has the name. `name`: as it is shown, and its key.
+fn check_name_is_free(
+    conn: &Connection,
+    table: &str,
+    (name, key): (&str, &str),
+    own: &str,
+) -> Result<(), StoreError> {
+    let sql = format!("SELECT 1 FROM {table} WHERE name_key = ?1 AND id <> ?2");
+    if conn.prepare_cached(&sql)?.exists([key, own])? {
+        return Err(StoreError::NameTaken(name.to_owned()));
+    }
+    Ok(())
 }

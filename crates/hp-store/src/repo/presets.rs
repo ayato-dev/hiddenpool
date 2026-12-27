@@ -3,8 +3,9 @@
 use hp_domain::PresetId;
 use hp_domain::identity::Preset;
 use hp_domain::profile::{EngineId, PresetName};
-use rusqlite::{Connection, OptionalExtension as _, Row};
+use rusqlite::{Connection, Row};
 
+use super::check_name_is_free;
 use crate::error::StoreError;
 use crate::store::Store;
 
@@ -28,22 +29,6 @@ fn get(conn: &Connection, id: PresetId) -> Result<Preset, StoreError> {
     let mut statement = conn.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
     let mut rows = statement.query_and_then([id.to_string()], preset)?;
     rows.next().unwrap_or(Err(StoreError::PresetGone))
-}
-
-/// `id` is the preset that may keep the name it has.
-fn check_name_is_free(
-    conn: &Connection,
-    name: &PresetName,
-    id: PresetId,
-) -> Result<(), StoreError> {
-    let other: Option<String> = conn
-        .prepare_cached("SELECT id FROM preset WHERE name_key = ?1 AND id <> ?2")?
-        .query_row((name.key(), id.to_string()), |row| row.get(0))
-        .optional()?;
-    match other {
-        Some(_) => Err(StoreError::NameTaken(name.to_string())),
-        None => Ok(()),
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -75,15 +60,16 @@ impl PresetsRepo {
         let now = self.store.now_ms();
         self.store
             .write(move |conn| {
-                check_name_is_free(conn, &preset.name, preset.id)?;
+                let (id, key) = (preset.id.to_string(), preset.name.key());
+                check_name_is_free(conn, TABLE, (preset.name.as_str(), &key), &id)?;
                 conn.prepare_cached(
                     "INSERT INTO preset (id, name, name_key, engine, parts, created_at) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 )?
                 .execute((
-                    preset.id.to_string(),
+                    id,
                     preset.name.as_str(),
-                    preset.name.key(),
+                    key,
                     preset.engine.as_str(),
                     serde_json::to_string(&preset.parts)?,
                     now,
@@ -96,9 +82,10 @@ impl PresetsRepo {
     pub async fn rename(&self, id: PresetId, name: PresetName) -> Result<Preset, StoreError> {
         self.store
             .write(move |conn| {
-                check_name_is_free(conn, &name, id)?;
+                let (own, key) = (id.to_string(), name.key());
+                check_name_is_free(conn, TABLE, (name.as_str(), &key), &own)?;
                 conn.prepare_cached("UPDATE preset SET name = ?2, name_key = ?3 WHERE id = ?1")?
-                    .execute((id.to_string(), name.as_str(), name.key()))?;
+                    .execute((own, name.as_str(), key))?;
                 get(conn, id)
             })
             .await

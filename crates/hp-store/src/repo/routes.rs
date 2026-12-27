@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use super::seals::Keyring;
 use super::transfer::PackedRoute;
-use super::{profiles, settings};
+use super::{check_name_is_free, profiles, settings};
 use crate::error::StoreError;
 use crate::store::Store;
 use crate::vault::{Place, VaultKey};
@@ -135,17 +135,6 @@ fn check_way(conn: &Connection, id: RouteId, way: &Way) -> Result<(), StoreError
         if *hop == id || !matches!(get(conn, *hop)?.way, Way::Proxy(_)) {
             return Err(StoreError::BadChain);
         }
-    }
-    Ok(())
-}
-
-fn check_name(conn: &Connection, id: RouteId, name: &RouteName) -> Result<(), StoreError> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM route WHERE name_key = ?1 AND id <> ?2)";
-    let taken: bool = conn
-        .prepare_cached(sql)?
-        .query_row((name.key(), id.to_string()), |row| row.get(0))?;
-    if taken {
-        return Err(StoreError::NameTaken(name.to_string()));
     }
     Ok(())
 }
@@ -320,7 +309,7 @@ impl RoutesRepo {
                     return Err(StoreError::RouteIsBuiltIn);
                 }
                 let name = edit.name.unwrap_or(before.name);
-                check_name(conn, id, &name)?;
+                check_name_is_free(conn, TABLE, (name.as_str(), &name.key()), &id.to_string())?;
                 let is_another = edit.way.as_ref().is_some_and(|way| *way != before.way);
                 let way = edit.way.unwrap_or(before.way);
                 check_way(conn, id, &way)?;
@@ -559,7 +548,7 @@ pub(super) fn insert(
             None => (own_name(&route.way)?, false),
         };
         let name = if is_typed {
-            check_name(conn, id, &name)?;
+            check_name_is_free(conn, TABLE, (name.as_str(), &name.key()), &id.to_string())?;
             name
         } else {
             free_name(&name, |key| taken.contains(key))

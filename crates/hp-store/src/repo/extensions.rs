@@ -8,8 +8,8 @@ use rusqlite::{Connection, OptionalExtension as _, Row};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::profiles;
 use super::seals::Keyring;
+use super::{check_name_is_free, profiles};
 use crate::error::StoreError;
 use crate::store::Store;
 
@@ -133,13 +133,7 @@ pub(super) fn write(conn: &Connection, extension: &Stored) -> Result<(), StoreEr
 
 fn write_set(conn: &Connection, set: &ExtensionSet, now: i64) -> Result<(), StoreError> {
     let (id, key) = (set.id.to_string(), set.name.key());
-    let other: Option<String> = conn
-        .prepare_cached("SELECT id FROM extension_set WHERE name_key = ?1 AND id <> ?2")?
-        .query_row((&key, &id), |row| row.get(0))
-        .optional()?;
-    if other.is_some() {
-        return Err(StoreError::NameTaken(set.name.to_string()));
-    }
+    check_name_is_free(conn, "extension_set", (set.name.as_str(), &key), &id)?;
     conn.prepare_cached(
         "INSERT INTO extension_set (id, name, name_key, created_at) \
          VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET \

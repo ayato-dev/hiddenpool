@@ -43,13 +43,34 @@ impl Params {
     }
 
     fn is_on(&self, key: &str) -> bool {
-        matches!(self.get(key), "1" | "true")
+        let told = self.get(key);
+        told == "1" || told.eq_ignore_ascii_case("true")
     }
 
     fn number(&self, key: &str) -> Option<u32> {
-        // `100 mbps` is a hundred as well.
-        let text = self.get(key).split_whitespace().next()?;
-        text.parse().ok()
+        self.get(key).trim().parse().ok()
+    }
+
+    /// `100`, `100 mbps`, `1 Gbps`: in megabits a second. A large `B` counts bytes.
+    fn speed(&self, key: &str) -> Option<u32> {
+        let text = self.get(key).trim();
+        let end = text.find(|c: char| !c.is_ascii_digit());
+        let (number, unit) = text.split_at(end.unwrap_or(text.len()));
+        let unit = unit.trim_start();
+        let bits = match unit.to_ascii_lowercase().trim_end_matches("bps") {
+            "" if unit.is_empty() => 1_000_000,
+            "" => 1,
+            "k" | "kb" => 1_000,
+            "m" | "mb" => 1_000_000,
+            "g" | "gb" => 1_000_000_000,
+            "t" | "tb" => 1_000_000_000_000,
+            _ => return None,
+        };
+        let in_a_byte = if unit.ends_with("Bps") { 8 } else { 1 };
+        let speed = number.parse::<u64>().ok()?.checked_mul(bits * in_a_byte)?;
+        // The slowest line there is, not none at all.
+        let least = u64::from(speed > 0);
+        (speed / 1_000_000).max(least).try_into().ok()
     }
 }
 
@@ -123,8 +144,8 @@ pub fn server(
             }
             Speech::Hysteria2 {
                 ports: listed_ports,
-                up: params.number("up"),
-                down: params.number("down"),
+                up: params.speed("up"),
+                down: params.speed("down"),
             }
         }
     };
@@ -279,6 +300,11 @@ fn vmess_of_base64(rest: &str) -> Option<Result<Listed, LineProblem>> {
         ("insecure", "insecure"),
         ("pbk", "pbk"),
         ("sid", "sid"),
+        ("spx", "spx"),
+        ("pqv", "pqv"),
+        ("pcs", "pcs"),
+        ("ech", "ech"),
+        ("extra", "extra"),
     ] {
         params.put(ours, text(theirs));
     }
@@ -436,12 +462,19 @@ fn vmess_as_base64(name: &str, server: &Server, id: &str, params: &[(&str, Strin
         "none" => "",
         other => other,
     };
-    let told = json!({
+    let mut told = json!({
         "v": "2", "ps": name, "add": server.host.to_string(), "port": server.port.to_string(),
         "id": id, "aid": "0", "scy": get("encryption"), "net": get("type"), "type": kind,
         "host": host, "path": path, "tls": security, "sni": get("sni"), "alpn": get("alpn"),
         "fp": get("fp"), "pbk": get("pbk"), "sid": get("sid"),
     });
+    // Not every program knows these; they are called as in the other links.
+    for key in ["spx", "pqv", "pcs", "ech", "extra"] {
+        let value = get(key);
+        if !value.is_empty() {
+            told[key] = json!(value);
+        }
+    }
     format!("vmess://{}", STANDARD.encode(told.to_string()))
 }
 
@@ -511,6 +544,14 @@ mod tests {
                  &mode=auto&extra=%7B%22xmux%22%3A%7B%22maxConcurrency%22%3A3%7D%7D#X"
             ),
             format!("vmess://{ID}@h.example:80?encryption=zero&type=httpupgrade&path=%2Fa#V"),
+            format!(
+                "vmess://{ID}@h.example:443?security=tls&type=xhttp&mode=auto&pcs={}&ech=AEX%2B\
+                 &extra=%7B%22noSSEHeader%22%3Atrue%7D#P",
+                "ab".repeat(32)
+            ),
+            format!(
+                "vmess://{ID}@h.example:443?security=reality&pbk={PBK}&sid=6ba8&spx=%2Fa&pqv=b#R"
+            ),
             "trojan://s3%20cret@h.example:443?alpn=h2%2Chttp%2F1.1&fp=firefox#%D0%94%D0%BE%D0%BC"
                 .into(),
             "hysteria2://a%3Ab@h.example:443,20000-30000/?obfs=salamander&obfs-password=m&up=50#H"
@@ -523,6 +564,30 @@ mod tests {
             let (name, server, keys) = read(&link);
             let again = write(name.as_deref().unwrap(), &server, Some(&keys));
             assert_eq!(read(&again), (name, server, keys), "{link} and {again}");
+        }
+    }
+
+    #[test]
+    fn a_speed_is_told_in_any_unit() {
+        for (told, wanted) in [
+            ("100", Some(100)),
+            ("100%20mbps", Some(100)),
+            ("50Mbps", Some(50)),
+            ("1%20Gbps", Some(1000)),
+            ("20%20mb", Some(20)),
+            ("20%20MBps", Some(160)),
+            ("300%20kbps", Some(1)),
+            ("8000000%20bps", Some(8)),
+            ("fast", None),
+            ("5%20parsecs", None),
+            ("", None),
+        ] {
+            let (_, server, _) = read(&format!("hy2://a@h.example?up={told}"));
+            let up = match server.speech {
+                Speech::Hysteria2 { up, .. } => up,
+                _ => None,
+            };
+            assert_eq!(up, wanted, "{told}");
         }
     }
 

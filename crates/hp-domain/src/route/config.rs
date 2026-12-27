@@ -2,13 +2,15 @@
 //! `AmneziaVPN`, and lists hidden in base64. Every entry is turned into what a link or a file
 //! of `WireGuard` would tell, so the same rules judge all of them.
 
+use std::fmt;
 use std::io::Read as _;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use flate2::read::ZlibDecoder;
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::list::{from_base64, proxy};
@@ -46,17 +48,9 @@ pub fn parse_config(text: &str, kind: &Protocol) -> Option<Vec<(usize, Line)>> {
     let entries: Vec<Read> = if text.starts_with(['{', '[']) {
         from_json(&serde_json::from_str(text).ok()?)?
     } else if text.lines().any(|line| line.starts_with("proxies:")) {
-        #[derive(Deserialize, JsonSchema)]
-        struct Clash {
-            #[serde(default)]
-            proxies: Vec<Map<String, Value>>,
-        }
-        let clash: Clash = serde_yaml_ng::from_str(text).ok()?;
-        clash
-            .proxies
-            .iter()
-            .map(|told| clash_entry(Told(told)))
-            .collect()
+        let file = of_clash(text)?;
+        let proxies = Told(&file).rows("proxies").into_iter();
+        proxies.map(clash_entry).collect()
     } else {
         let list: String = text.split_whitespace().collect();
         let list = from_base64(&list).filter(|list| list.contains("://"))?;
@@ -71,6 +65,67 @@ pub fn parse_config(text: &str, kind: &Protocol) -> Option<Vec<(usize, Line)>> {
             .map(|(index, line)| (index + 1, line))
             .collect(),
     )
+}
+
+/// The proxies of a file of Clash, with nothing around them.
+fn of_clash(text: &str) -> Option<Map<String, Value>> {
+    #[derive(Deserialize, Serialize, JsonSchema)]
+    struct Clash {
+        #[serde(default)]
+        proxies: Vec<Map<String, Value>>,
+    }
+    let clash: Clash = serde_yaml_ng::from_str(text).ok()?;
+    let form = serde_json::to_value(clash).ok()?;
+    let read = AsWritten(&form).deserialize(serde_yaml_ng::Deserializer::from_str(text));
+    match read.ok()? {
+        Value::Object(file) => Some(file),
+        _ => None,
+    }
+}
+
+/// Reads a file whose form is known for the second time, and takes every value as it is written:
+/// `6e10` may be a short id and `1.10` a password, but YAML makes numbers of them. What the form
+/// does not have is passed over.
+struct AsWritten<'a>(&'a Value);
+
+impl<'de> DeserializeSeed<'de> for AsWritten<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Value, D::Error> {
+        match self.0 {
+            Value::Object(_) => from.deserialize_map(self),
+            Value::Array(_) => from.deserialize_seq(self),
+            Value::Null => IgnoredAny::deserialize(from).map(|_| Value::Null),
+            Value::Bool(_) | Value::Number(_) | Value::String(_) => {
+                String::deserialize(from).map(Value::String)
+            }
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for AsWritten<'_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the same as before")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut read = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let value = map.next_value_seed(AsWritten(&self.0[&key]))?;
+            read.insert(key, value);
+        }
+        Ok(Value::Object(read))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut read = Vec::new();
+        while let Some(value) = seq.next_element_seed(AsWritten(&self.0[read.len()]))? {
+            read.push(value);
+        }
+        Ok(Value::Array(read))
+    }
 }
 
 /// An entry of a file. What is missing is empty.
@@ -104,7 +159,7 @@ impl<'a> Told<'a> {
     }
 
     fn is(self, path: &str) -> bool {
-        self.value(path) == Some(&Value::Bool(true))
+        self.text(&[path]).eq_ignore_ascii_case("true")
     }
 
     fn has(self, path: &str) -> bool {
@@ -407,6 +462,13 @@ fn xray_entry(told: Told<'_>, kind: &str, title: Option<String>) -> Read {
             };
             let mut params = told.params(&[
                 ("type", &["streamSettings.network"]),
+                (
+                    "headerType",
+                    &[
+                        "streamSettings.rawSettings.header.type",
+                        "streamSettings.tcpSettings.header.type",
+                    ],
+                ),
                 ("security", &["streamSettings.security"]),
                 (
                     "sni",
@@ -707,6 +769,49 @@ rules:
         ));
     }
 
+    /// YAML has numbers of many kinds, and none of these is one.
+    #[test]
+    fn what_looks_like_a_number_stays_as_it_is_written() {
+        let text = format!(
+            r"
+proxies:
+  - {{ name: 1.10, type: vless, server: h.example, port: 443, uuid: {ID}, tls: True,
+      servername: a.example, reality-opts: {{ public-key: {PBK}, short-id: 6e10 }} }}
+  - {{ name: 0x1F, type: ss, server: 1.2.3.4, port: 8388, cipher: aes-256-gcm, password: 1.10 }}
+  - {{ name: b, type: http, server: h.example, port: 1, username: 1e5, password: True }}
+  - {{ name: c, type: trojan, server: h.example, port: 1, password: a, skip-cert-verify: True }}
+"
+        );
+        let lines = lines(&text);
+        let told: Vec<_> = lines.iter().map(told).collect();
+        assert_eq!(
+            told,
+            [
+                "1.10, h.example:443, vless false reality",
+                "0x1F, 1.2.3.4:8388, Shadowsocks { cipher: Aes256Gcm }",
+                "b, h.example:1, Http",
+                "Server { reason: Insecure }",
+            ]
+        );
+        let [
+            Line::Other(first),
+            Line::Other(second),
+            Line::Other(third),
+            _,
+        ] = &lines[..]
+        else {
+            panic!("{lines:?}");
+        };
+        assert!(matches!(
+            &first.way,
+            Way::Xray(server)
+                if matches!(&server.cover, Cover::Reality { short_id, .. } if short_id == "6e10")
+        ));
+        assert_eq!(second.password.expose(), "1.10");
+        assert_eq!(third.password.expose(), "True");
+        assert!(matches!(&third.way, Way::Proxy(proxy) if proxy.login == "1e5"));
+    }
+
     #[test]
     fn a_file_of_sing_box_is_read() {
         let text = json!({
@@ -763,6 +868,20 @@ rules:
             lines(&many).iter().map(told).collect::<Vec<_>>(),
             [one, one]
         );
+    }
+
+    #[test]
+    fn a_disguise_nobody_here_can_wear_is_told_about() {
+        for settings in ["rawSettings", "tcpSettings"] {
+            let mut file = xray_file();
+            let stream = &mut file["outbounds"][0]["streamSettings"];
+            stream[settings] = json!({ "header": { "type": "none" } });
+            assert!(told(&lines(&file.to_string())[0]).ends_with("reality"));
+            let stream = &mut file["outbounds"][0]["streamSettings"];
+            stream[settings] = json!({ "header": { "type": "http", "request": {} } });
+            let wanted = r#"Carrier { name: "http" }"#;
+            assert_eq!(told(&lines(&file.to_string())[0]), wanted);
+        }
     }
 
     /// As Qt does it: the length and then `zlib`.

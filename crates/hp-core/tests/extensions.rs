@@ -48,6 +48,8 @@ struct Shelf {
     address: String,
     answers: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     is_broken: Arc<AtomicBool>,
+    /// Whoever asks hears nothing for as long as somebody has this.
+    pause: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Shelf {
@@ -56,13 +58,16 @@ impl Shelf {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let answers: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
         let is_broken = Arc::<AtomicBool>::default();
+        let pause = Arc::<tokio::sync::Mutex<()>>::default();
         let (shelf, broken) = (Arc::clone(&answers), Arc::clone(&is_broken));
+        let paused = Arc::clone(&pause);
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = vec![0; 8192];
                 let length = stream.read(&mut request).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
                 let path = request.split(' ').nth(1).unwrap_or_default();
+                drop(paused.lock().await);
                 let answer = {
                     let shelf = shelf.lock().unwrap();
                     let found = shelf.iter().find(|(part, _)| path.contains(part.as_str()));
@@ -88,6 +93,7 @@ impl Shelf {
             address,
             answers,
             is_broken,
+            pause,
         }
     }
 
@@ -197,6 +203,29 @@ async fn an_addon_of_firefox_is_added_and_brought_up_to_date() {
             .await
             .contains("extension_not_found")
     );
+}
+
+/// A store may take its time. What the person does meanwhile is newer than its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_library_changes_while_a_store_is_asked() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("1.0", &json!(["storage"]));
+    let core = core_with_stores(shelf.stores()).await;
+    let source = json!({ "source": "https://addons.mozilla.org/en-US/firefox/addon/notes/" });
+    let id = ask(&core, "extension_add", source).await["id"].take();
+    shelf.put_addon("2.0", &json!(["storage"]));
+    let paused = shelf.pause.lock().await;
+    let delete = async {
+        while library(&core).await["is_checking"] != true {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        ask(&core, "extension_delete", json!({ "extension_ids": [id] })).await;
+        drop(paused);
+    };
+    let look = ask(&core, "extension_check_updates", json!({}));
+    let (updates, ()) = tokio::join!(look, delete);
+    assert_eq!(updates, json!({ "updated": 0, "waiting": 0 }));
+    assert_eq!(cards(&library(&core).await).len(), 0);
 }
 
 /// The folder of an extension in the library.

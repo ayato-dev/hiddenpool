@@ -79,7 +79,6 @@ impl ExtensionsService {
         family: Family,
         source: &Source,
     ) -> Result<ExtensionCard, CoreError> {
-        let _turn = self.inner.turn.lock().await;
         let library = self.inner.store.extensions().list().await?;
         if let Some(known) = known(&library, family, source) {
             return Ok(self.shown(known.clone()));

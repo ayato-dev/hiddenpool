@@ -40,15 +40,17 @@ pub fn window_options() -> WindowOptions {
     }
 }
 
-/// Marks `area` as a place to drag the window by.
+/// Marks `area` as a place to drag the window by. The system takes every press in it for the
+/// beginning of that, so a button has to lie beside the area and not inside.
 #[cfg(not(target_os = "macos"))]
 #[must_use]
 pub fn drags_window(area: Div) -> Div {
     area.window_control_area(WindowControlArea::Drag)
 }
 
-/// Marks `area` as a place to drag the window by. A double click does what the person has
-/// chosen in the settings of the system.
+/// Marks `area` as a place to drag the window by. The system takes every press in it for the
+/// beginning of that, so a button has to lie beside the area and not inside. A double click does
+/// what the person has chosen in the settings of the system.
 #[cfg(target_os = "macos")]
 #[must_use]
 pub fn drags_window(area: Div) -> Div {

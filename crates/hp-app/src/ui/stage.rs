@@ -387,26 +387,13 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             profiles.update(cx, super::profiles::ProfilesStore::pretend_agents);
             press(&["home", "enter"], window, cx);
         }
-        Scene::ExtensionWaits => press(&["home", "down", "enter"], window, cx),
-        Scene::ExtensionAdd => on_extensions(window, cx, ExtensionsScreen::show_add),
-        Scene::ExtensionsReady => on_extensions(window, cx, |screen, window, cx| {
-            screen.pretend_ready(None, window, cx);
-        }),
-        Scene::ExtensionReady => on_extensions(window, cx, |screen, window, cx| {
-            screen.pretend_ready(Some("translate-web-pages"), window, cx);
-        }),
-        Scene::ExtensionSets => on_extensions(window, cx, ExtensionsScreen::show_sets),
-        Scene::ExtensionTicks => {
-            let lists = Ui::global(cx).profiles.read(cx).lists();
-            let ids = lists.profiles.iter().take(1).map(|card| card.id).collect();
-            super::extensions::for_profiles(ids, window, cx);
-        }
-        Scene::ExtensionGive => {
-            let first = Ui::global(cx).extensions.read(cx).cards().first();
-            if let Some(id) = first.map(|card| card.id) {
-                super::extensions::give(super::extensions::Gift::Extension(id), window, cx);
-            }
-        }
+        Scene::ExtensionWaits
+        | Scene::ExtensionAdd
+        | Scene::ExtensionsReady
+        | Scene::ExtensionReady
+        | Scene::ExtensionSets
+        | Scene::ExtensionTicks
+        | Scene::ExtensionGive => extensions(scene, window, cx),
         Scene::ServerDetails | Scene::AgentDetails => press(&["home", "enter"], window, cx),
         Scene::Subscriptions => {
             on_proxies(window, cx, |screen, _, cx| screen.show_subscriptions(cx));
@@ -617,6 +604,32 @@ fn on_extensions(
     if let Ok(shell) = shell {
         let screen = shell.read(cx).extensions().clone();
         screen.update(cx, |screen, cx| act(screen, window, cx));
+    }
+}
+
+/// Extensions to add, to look at and to give to profiles.
+fn extensions(scene: Scene, window: &mut Window, cx: &mut App) {
+    match scene {
+        Scene::ExtensionTicks => {
+            let lists = Ui::global(cx).profiles.read(cx).lists();
+            let ids = lists.profiles.iter().take(1).map(|card| card.id).collect();
+            super::extensions::for_profiles(ids, window, cx);
+        }
+        Scene::ExtensionGive => {
+            let first = Ui::global(cx).extensions.read(cx).cards().first();
+            if let Some(id) = first.map(|card| card.id) {
+                super::extensions::give(super::extensions::Gift::Extension(id), window, cx);
+            }
+        }
+        Scene::ExtensionWaits => press(&["home", "down", "enter"], window, cx),
+        _ => on_extensions(window, cx, |screen, window, cx| match scene {
+            Scene::ExtensionAdd => screen.show_add(window, cx),
+            Scene::ExtensionSets => screen.show_sets(window, cx),
+            Scene::ExtensionReady => {
+                screen.pretend_ready(Some("translate-web-pages"), window, cx);
+            }
+            _ => screen.pretend_ready(None, window, cx),
+        }),
     }
 }
 

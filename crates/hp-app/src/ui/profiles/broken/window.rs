@@ -559,18 +559,15 @@ impl Broken {
                 }
             });
         });
+        let whom = div().flex_1().min_w_0();
+        let whom = whom.child(title.child(says.title.clone()));
+        let sign = drags_window(div()).flex().flex_1().min_w_0().items_center();
+        let sign = sign.gap(px(14.)).child(Tile::new(icon, tone).full(true));
         div()
             .flex()
             .items_center()
             .gap(px(14.))
-            .child(Tile::new(icon, tone).full(true))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(title.child(says.title.clone()))
-                    .child(Self::whose(says, cx)),
-            )
+            .child(sign.child(whom.child(Self::whose(says, cx))))
             .child(close)
     }
 
@@ -582,7 +579,8 @@ impl Broken {
         let whom = card::words(says.whom.clone(), cx);
         let texts = facts.chain([whom]).map(|text| text.line_clamp(4));
         let texts: Vec<_> = texts.collect();
-        div().flex().flex_col().gap(metrics::GAP).children(texts)
+        let texts = drags_window(div()).children(texts);
+        texts.flex().flex_col().gap(metrics::GAP)
     }
 
     fn button(&self, offer: Offer, cx: &mut Context<Self>) -> Action {
@@ -680,7 +678,7 @@ impl Render for Broken {
         // The list lies on an empty ground: it is not quite as wide as the window.
         let question = (self.step != Step::Picks).then(|| self.question(cx));
         let t = tokens(cx);
-        drags_window(div())
+        div()
             .size_full()
             .bg(t.bg.island)
             .text_color(t.text.primary)

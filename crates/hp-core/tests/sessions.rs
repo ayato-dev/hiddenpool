@@ -578,6 +578,28 @@ async fn quitting_closes_the_browsers() {
     assert!(is_free(&data(&core, &card)));
 }
 
+/// The window is still there while a browser takes its time to close.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_ends_opens_nothing_more() {
+    let core = core_with_browser().await;
+    let slow = one(&core, "Stubborn").await;
+    let other = one(&core, "Shop").await;
+    launch(&core, &slow).await;
+    until(&core, &slow, runs).await;
+    let quits = ask(&core, "app_quit", json!({}));
+    let opens = async {
+        until(&core, &slow, |state| {
+            matches!(state, Some(SessionState::Closing { .. }))
+        })
+        .await;
+        ask(&core, "profile_launch", json!({ "profile_ids": [other.id] })).await
+    };
+    let (quits, opens) = tokio::join!(quits, opens);
+    quits.unwrap();
+    assert_eq!(opens.unwrap_err().code, ErrorCode::Busy);
+    assert!(!data(&core, &other).join("args.txt").exists());
+}
+
 /// Whether the made-up browser that worked in this folder has ended.
 #[cfg(windows)]
 fn is_free(data: &Path) -> bool {

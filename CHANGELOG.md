@@ -5,10 +5,36 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 
 ## Unreleased
 
+### Added
+
+- When the traffic of a profile is stopped, you can wait for the connection and turn off reminders until the profile closes. HiddenPool goes on trying by itself.
+- A proxy that has moved to another place: "Continue with the new IP address" restarts the browser with the settings of the new place.
+
+### Changed
+
+- The window about a broken proxy says that the traffic is stopped, why, and that the real IP is hidden. Its buttons show at once that they were pressed.
+- "Opening without a proxy: blocked" in Settings blocks profiles that were allowed to open without a question as well.
+
 ### Fixed
 
+Kill switch:
+
 - A local client such as Happ, or a VPN of the whole computer, could let a few requests past its server when it was switched off. New connections of the profile wait now until the address has been checked.
-- The address behind a VPN of the whole computer is compared every 5 seconds instead of once a minute.
+- A profile makes sure itself that it goes out at the address that was checked, before its first page and after every restart of its network. A VPN that broke off in between went unnoticed.
+- A client that was switched off could be taken for its server when both were in the same city.
+- The address behind a VPN of the whole computer, or behind a system proxy, is compared every 5 seconds instead of once a minute.
+- With a VPN that was on but silent, names of sites could be asked of the network beside it.
+- A profile that was open when its proxy was edited could switch to the new server without a check.
+- A profile found with its traffic stopped after a restart of HiddenPool stayed offline for good.
+
+Fingerprints:
+
+- Checkers reported a WebRTC leak when a proxy had changed its address: a page saw the previous address of the proxy.
+
+Network:
+
+- One name that no server answers about made all others slow for a minute.
+- Connections abandoned by a page could use up all connections of the profile.
 
 ## 0.2.2 - 2026-12-27
 

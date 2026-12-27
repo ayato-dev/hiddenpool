@@ -32,13 +32,20 @@ Every profile has a picture that makes it easier to spot in the list. To change 
 
 ## If a proxy stops working
 
-HiddenPool immediately cuts off internet access in every open profile that uses the proxy. A window on top of everything else asks what to do:
+HiddenPool immediately stops the traffic of every open profile that uses the proxy and goes on trying to reach it. A window on top of everything else says why and asks what to do:
 
+- **Wait for the connection.** The profile stays offline until the proxy is back, then pages continue loading by themselves. With **Don't remind me while the profile is open** checked, the window doesn't come back for this profile; its traffic is still stopped every time the proxy breaks off.
 - **Change proxy.** The browser restarts with the same tabs. Language and time zone are adjusted to the new country.
-- **Close profiles.**
+- **Close profile.**
 - **Continue without a proxy.** Sites will see the real IP address of your computer. This lasts until the browser is closed and does not change the profile's settings.
 
-If the proxy comes back, the window closes and pages continue loading. If you close the window without answering, the profile stays offline and its row shows a **Fix** button.
+While a profile waits, its row says **Traffic is stopped** and shows a **Fix** button, which brings the window back.
+
+### When a proxy changes its address
+
+Many residential proxies change their IP address every few minutes. As long as the new one is in the same country and time zone, the profile goes on. Otherwise HiddenPool stops the traffic: the browser still tells sites the old time zone, and sites would see the two disagree. **Continue with the new IP address** restarts the browser with the same tabs and the settings of the new place. The real IP address stays hidden all the time.
+
+In a call (WebRTC), a page sees the address the proxy has now. If the proxy carries no UDP, HiddenPool shows its address only after it has stayed the same for at least an hour; before that a page sees none, as in any network that blocks UDP.
 
 ### When a proxy passes traffic straight through
 

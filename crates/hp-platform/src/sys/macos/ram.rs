@@ -57,11 +57,15 @@ fn lay(device: &str, folder: &Path) -> Result<(), PlatformError> {
 /// Takes the memory away from the `folder` with everything in it, even while programs use it. The
 /// folder itself stays, and one that has none is left alone.
 pub fn uncover(folder: &Path) -> Result<(), PlatformError> {
-    device_over(folder)?.map_or(Ok(()), |device| detach(&device))
+    let Some(device) = device_over(folder)? else {
+        return Ok(());
+    };
+    // The service of the system that ejects disks knows nothing of what it has not mounted itself.
+    run("/sbin/umount", &[OsStr::new("-f"), folder.as_os_str()])?;
+    detach(&device)
 }
 
-/// The system itself may look at a new disk for a moment, and nobody finds one again that is not over
-/// its folder any more. So this goes on until the disk is gone.
+/// Nobody finds a disk again that is not over its folder any more, so this goes on until it is gone.
 fn detach(device: &str) -> Result<(), PlatformError> {
     let args = ["detach", "-force", device].map(OsStr::new);
     patiently(|| run("/usr/bin/hdiutil", &args)).map(drop)

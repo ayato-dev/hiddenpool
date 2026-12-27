@@ -274,25 +274,30 @@ mod tests {
         let browser = TcpStream::connect(address).await.unwrap();
         let _accepted = listener.accept().await.unwrap();
         let sent = TcpStream::connect(address).await.unwrap();
-        let (mut taken, _) = listener.accept().await.unwrap();
+        let (taken, _) = listener.accept().await.unwrap();
         let meter = Meter::default();
         let metered = Metered::new(browser, &meter);
         let mut site = metered.site(sent);
 
         // Windows takes a piece of any size at once, as long as nothing waits before it.
-        let piece = vec![0; 1 << 16];
-        let waits = timeout(LONG, async {
-            loop {
-                site.write_all(&piece).await.unwrap();
-            }
-        });
-        assert!(waits.await.is_err());
+        let mut piece = vec![0; 1 << 16];
+        let mut fill = async |time| {
+            let all = async {
+                loop {
+                    site.write_all(&[0; 1 << 12]).await.unwrap();
+                }
+            };
+            let is_full: Result<(), _> = timeout(time, all).await;
+            is_full.unwrap_err();
+        };
+        fill(LONG).await;
         let mut is_abandoned = std::pin::pin!(metered.is_abandoned(SILENCE));
         for _ in 0..8 {
             let waits = timeout(SILENCE, &mut is_abandoned).await;
             assert!(waits.is_err(), "it takes a little now and then");
-            taken.read_exact(&mut vec![0; 1 << 20]).await.unwrap();
-            let _ = timeout(SILENCE / 2, site.write_all(&piece)).await;
+            taken.readable().await.unwrap();
+            while taken.try_read(&mut piece).is_ok_and(|read| read > 0) {}
+            fill(SILENCE / 2).await;
         }
         timeout(SILENCE * 8, is_abandoned).await.unwrap();
     }

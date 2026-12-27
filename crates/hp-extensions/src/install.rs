@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hp_domain::extension::Family;
-use hp_platform::files::{patiently, remove_folder, replace};
+use hp_platform::files::{patiently, remove, remove_folder, replace};
 use serde_json::Value;
 
 use crate::archive::{self, Entry};
@@ -176,13 +176,6 @@ fn is_same(one: &Path, other: &Path) -> io::Result<bool> {
     Ok(one.len() == other.len() && one.modified()? == other.modified()?)
 }
 
-fn remove(file: &Path) -> io::Result<()> {
-    match std::fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
 /// Thousands of profiles share the same bytes when the disk can do it.
 fn link(from: &Path, to: &Path) -> io::Result<()> {
     if std::fs::hard_link(from, to).is_err() {
@@ -230,8 +223,7 @@ enum Place {
 impl Foreign {
     pub fn remove(&self) -> io::Result<()> {
         match &self.place {
-            Place::Files(files) if files.is_dir() => std::fs::remove_dir_all(files),
-            Place::Files(file) => remove(file),
+            Place::Files(files) => remove(files),
             Place::Settings { folder, id } => forget(folder, id),
         }
     }

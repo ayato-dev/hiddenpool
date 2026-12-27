@@ -2,14 +2,13 @@
 //! traces away before it goes. On a Mac there is no installer: the program does it itself.
 
 use std::ffi::OsStr;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use hp_domain::ProfileId;
 use hp_domain::backup::CopyKind;
 use hp_domain::profile::EngineId;
-use hp_platform::files::remove_folder;
+use hp_platform::files::remove;
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
 use hp_platform::paths::{AppMode, DataRoots};
@@ -194,16 +193,6 @@ fn ours((folder, holder): &Holder) -> Vec<PathBuf> {
         })
         .map(|entry| entry.path())
         .collect()
-}
-
-fn remove(place: &Path) -> io::Result<()> {
-    if place.is_dir() {
-        return remove_folder(place);
-    }
-    match std::fs::remove_file(place) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
 }
 
 #[cfg(test)]

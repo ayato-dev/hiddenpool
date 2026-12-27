@@ -76,6 +76,17 @@ pub fn remove_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
+/// Deletes the file, or the folder as [`remove_folder`] does. One that is not there is as good.
+pub fn remove(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return remove_folder(path);
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// Waits until every file in the folder is on the disk: what the system has only in its memory goes
 /// with the power.
 pub fn flush(folder: &Path) -> io::Result<()> {
@@ -154,6 +165,18 @@ mod tests {
             put(&file, content.as_bytes()).unwrap();
             assert_eq!(fs::read_to_string(&file).unwrap(), content);
             assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_file_and_a_folder_go_and_a_missing_one_is_no_trouble() {
+        let root = tempfile::tempdir().unwrap();
+        let (file, folder) = (root.path().join("a"), root.path().join("b"));
+        fs::write(&file, "").unwrap();
+        fs::create_dir_all(folder.join("c")).unwrap();
+        for path in [&file, &folder, &folder] {
+            remove(path).unwrap();
+            assert!(!path.exists());
         }
     }
 

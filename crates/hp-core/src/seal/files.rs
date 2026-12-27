@@ -14,7 +14,7 @@ use hp_crypto::envelope::{DataKey, Envelope, KeyId};
 use hp_crypto::folder::{self, FolderProblem};
 use hp_domain::ProfileId;
 use hp_domain::session::SealProblem;
-use hp_platform::files::{flush, patiently, remove_folder};
+use hp_platform::files::{flush, patiently, remove, remove_folder};
 use hp_platform::held::tells_of_holder;
 use hp_store::Written;
 use serde_json::Value;
@@ -205,7 +205,7 @@ fn write_new(
     make_sure_of_room(&archives, expected + expected / 64)?;
     let path = folders.archive(id, contents.generation, NEW);
     // Of another archive that had this number.
-    remove_file(&folders.archive(id, contents.generation, FOREIGN)).map_err(|e| problem(&e))?;
+    remove(&folders.archive(id, contents.generation, FOREIGN)).map_err(|e| problem(&e))?;
     let written = (|| {
         let file = File::create(&path).map_err(|e| problem(&e))?;
         let header = Header {
@@ -450,13 +450,6 @@ pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProb
 /// Takes away what was not unpacked to its end. All of it is in the archive.
 pub fn drop_half(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
     patiently(|| remove_folder(&folders.opening(id))).map_err(|e| problem(&e))
-}
-
-fn remove_file(file: &Path) -> io::Result<()> {
-    match fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
 }
 
 /// All archives of a profile whose data lie in the open for good.

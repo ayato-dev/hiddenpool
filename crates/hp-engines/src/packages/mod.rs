@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::extension::compare_versions;
 use hp_domain::profile::{EngineId, VersionId};
-use hp_platform::files::{flush, remove_folder};
+use hp_platform::files::{flush, remove};
 use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
 use hp_platform::sync::lock;
@@ -467,7 +467,7 @@ impl Packages {
             }
         };
         if !running {
-            delete_file(&self.part(&key));
+            delete(&self.part(&key));
             self.tell();
         }
     }
@@ -512,7 +512,7 @@ impl Packages {
         }
         self.jobs().remove(&key);
         self.tell();
-        tokio::task::spawn_blocking(move || delete_folder(&trash));
+        tokio::task::spawn_blocking(move || delete(&trash));
         Ok(())
     }
 
@@ -520,7 +520,7 @@ impl Packages {
     /// Call once, before anything is installed. Works with the disk.
     pub fn tidy(&self) {
         for folder in receipt::leftovers(&self.inner.engines) {
-            delete_folder(&folder);
+            delete(&folder);
         }
         let parts = std::fs::read_dir(&self.inner.downloads);
         let parts = parts.into_iter().flatten().filter_map(Result::ok);
@@ -530,7 +530,7 @@ impl Packages {
                 .and_then(|file| file.modified())
                 .map(|changed| SystemTime::now().duration_since(changed));
             if matches!(age, Ok(Ok(age)) if age > FORGOTTEN) {
-                delete_file(&part.path());
+                delete(&part.path());
             }
         }
     }
@@ -590,9 +590,9 @@ impl Packages {
             Err(e) => Err(e),
         };
         if finished.is_err() {
-            tokio::task::spawn_blocking(move || delete_folder(&staging)).await?;
+            tokio::task::spawn_blocking(move || delete(&staging)).await?;
         } else {
-            delete_file(&part);
+            delete(&part);
         }
         finished
     }
@@ -604,7 +604,7 @@ impl Packages {
         if folder.exists() {
             let trash = self.beside(key, TRASH);
             move_away(&folder, &trash).await?;
-            tokio::task::spawn_blocking(move || delete_folder(&trash));
+            tokio::task::spawn_blocking(move || delete(&trash));
         }
         let mut attempt = 0;
         loop {
@@ -656,7 +656,7 @@ impl Packages {
             let discard = jobs.get(key).is_some_and(|job| job.discard);
             if spoiled || discard {
                 // Until the lock is given back nobody begins to download anew.
-                delete_file(&self.part(key));
+                delete(&self.part(key));
             }
             match problem.filter(|_| !discard) {
                 // The disk tells the rest: installed, half downloaded or neither.
@@ -828,19 +828,10 @@ fn not_installed((engine, version): &Key) -> PackagesError {
     }
 }
 
-fn delete_file(path: &Path) {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => {
-            tracing::warn!(error = %e, "cannot delete a download");
-        }
-        _ => {}
-    }
-}
-
 /// What cannot be deleted now is deleted by [`Packages::tidy`] at the next start.
-fn delete_folder(path: &Path) {
-    if let Err(error) = remove_folder(path) {
-        tracing::warn!(%error, "cannot delete a folder of a browser");
+fn delete(path: &Path) {
+    if let Err(error) = remove(path) {
+        tracing::warn!(%error, "something of a browser is not deleted");
     }
 }
 

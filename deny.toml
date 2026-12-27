@@ -10,6 +10,10 @@ ignore = [
   # the one pinned here, leaves that code out, and x25519, the only thing WireGuard takes from the
   # crate, never uses it. Look again on 2027-03-01: boringtun may be on version 5.
   "RUSTSEC-2026-0620",
+  # zbus 5 under the accessibility and the dialogs of GPUI on Linux: a strange message cuts a program
+  # off from D-Bus. There is no build for Linux, and on Windows and a Mac nothing pulls it in. Look
+  # again on 2027-03-01: accesskit_unix and ashpd may be on version 6.
+  "RUSTSEC-2026-0724",
 ]
 
 [licenses]

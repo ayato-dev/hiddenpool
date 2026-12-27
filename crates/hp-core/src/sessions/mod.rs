@@ -30,7 +30,7 @@ use hp_domain::session::{
     Cut, Hold, LaunchProblem, OnMismatch, SealProblem, Session, SessionState,
 };
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
-use hp_engines::{Hands, Packages};
+use hp_engines::Hands;
 use hp_platform::process::{Process, SpawnError, spawn, spawn_with_channel};
 use hp_store::Store;
 use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
@@ -38,6 +38,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::checks::ChecksService;
+use crate::engines::EnginesService;
 use crate::error::CoreError;
 use crate::extensions::ExtensionsService;
 use crate::network::{Entrance, NetworkService, Watch};
@@ -158,7 +159,7 @@ pub(crate) struct Parts {
     pub settings: SettingsService,
     pub profiles: ProfilesService,
     pub folders: ProfileFolders,
-    pub packages: Packages,
+    pub engines: EnginesService,
     pub extensions: ExtensionsService,
     pub seals: SealService,
     pub network: NetworkService,

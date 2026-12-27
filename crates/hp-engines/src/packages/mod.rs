@@ -316,6 +316,18 @@ impl Packages {
         }
     }
 
+    /// The version for a profile whose own one does not open here and has left the list, so that
+    /// nobody can bring it any more. `None`: it can stay where it is. Reads the disk.
+    #[must_use]
+    pub fn successor(&self, engine: &EngineId, version: &str) -> Option<String> {
+        let index = self.index();
+        if index.find(engine, version).is_some() || self.trusted_executable(engine, version).is_ok()
+        {
+            return None;
+        }
+        Some(index.recommended(engine)?.version.clone())
+    }
+
     /// The version of Chromium or Firefox inside an installed browser. Reads the disk.
     #[must_use]
     pub fn browser_version(&self, engine: &EngineId, version: &str) -> Option<String> {

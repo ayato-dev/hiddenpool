@@ -10,7 +10,7 @@ use hp_platform::process::Process;
 use hp_store::Vault;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 
-use super::upkeep::{keep_copies, keep_trash_tidy};
+use super::upkeep::{keep_copies, keep_trash_tidy, leave_withdrawn};
 use super::{Core, CoreDeps, Inner, ShutdownSignal};
 use crate::agents::AgentsService;
 use crate::app_env::AppEnv;
@@ -125,10 +125,10 @@ impl Core {
         let bring = |index, folder: &str, news: CoreEvent| {
             packages_in(&deps.env, index, folder, &way_out, &events, news)
         };
-        let packages = bring(deps.index.clone(), ENGINES, CoreEvent::EnginesChanged);
+        let packages = bring(deps.index, ENGINES, CoreEvent::EnginesChanged);
+        let engines = EnginesService::new(deps.store.clone(), packages.clone(), &deps.env);
         let tools = EngineIndex::parse(&deps.tools)?;
-        let tools = bring(tools, "tools", CoreEvent::RoutesChanged);
-        let tools = ToolsService::new(tools);
+        let tools = ToolsService::new(bring(tools, "tools", CoreEvent::RoutesChanged));
         network.use_tools(tools.clone());
         let subscriptions = SubscriptionsService::new(
             deps.store.clone(),
@@ -139,7 +139,7 @@ impl Core {
         );
         let extensions = ExtensionsService::new(
             deps.store.clone(),
-            packages.clone(),
+            packages,
             Arc::new(way_out.clone()),
             Arc::clone(&deps.clock),
             events.clone(),
@@ -177,7 +177,7 @@ impl Core {
             settings: deps.settings.clone(),
             profiles: profiles.clone(),
             folders: folders.clone(),
-            packages: packages.clone(),
+            engines: engines.clone(),
             extensions: extensions.clone(),
             network: network.clone(),
             state,
@@ -190,7 +190,7 @@ impl Core {
             vault,
             clock: Arc::clone(&deps.clock),
             folders,
-            index: deps.index,
+            engines: engines.clone(),
             extensions: extensions.clone(),
             seals,
             sessions: sessions.clone(),
@@ -211,7 +211,7 @@ impl Core {
                 transfer,
                 updates,
                 clock: deps.clock,
-                engines: EnginesService::new(deps.store.clone(), packages),
+                engines,
                 sessions,
                 network,
                 checks,
@@ -256,6 +256,7 @@ impl Core {
         agents.serve(self.weak());
         let settings = self.inner.settings.clone();
         tokio::spawn(async move { agents.follow(&settings).await });
+        tokio::spawn(leave_withdrawn(Arc::downgrade(&self.inner)));
         // What was on its way when the program ended the last time.
         self.bring_programs();
         self.tidy_ways();

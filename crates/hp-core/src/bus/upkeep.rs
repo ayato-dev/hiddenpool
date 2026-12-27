@@ -40,6 +40,18 @@ pub(super) async fn keep_trash_tidy(core: Weak<Inner>) {
     }
 }
 
+/// This may be another version of the program than the last time, with other browsers.
+pub(super) async fn leave_withdrawn(core: Weak<Inner>) {
+    let Some(core) = core.upgrade().map(|inner| Core { inner }) else {
+        return;
+    };
+    match core.inner.engines.leave_withdrawn().await {
+        Ok(true) => core.publish_profiles(),
+        Ok(false) => {}
+        Err(error) => tracing::error!(%error, "profiles stay with browsers nobody can bring"),
+    }
+}
+
 /// Copies the database once a day, if the person has not switched it off (08 §2.11). Ends with
 /// the core.
 pub(super) async fn keep_copies(core: Weak<Inner>) {

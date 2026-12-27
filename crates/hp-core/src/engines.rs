@@ -1,23 +1,31 @@
 //! The versions of the browsers together with the profiles that need them (02 §5.11).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use hp_domain::engine::EngineVersion;
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use hp_store::Store;
 
+use crate::app_env::AppEnv;
 use crate::error::CoreError;
 
 #[derive(Debug, Clone)]
 pub(crate) struct EnginesService {
     store: Store,
     pub packages: Packages,
+    /// The folder with everything that has been downloaded.
+    components: PathBuf,
 }
 
 impl EnginesService {
-    pub fn new(store: Store, packages: Packages) -> Self {
-        Self { store, packages }
+    pub fn new(store: Store, packages: Packages, env: &AppEnv) -> Self {
+        Self {
+            store,
+            packages,
+            components: env.roots.components.clone(),
+        }
     }
 
     pub async fn list(&self) -> Result<Vec<EngineVersion>, CoreError> {
@@ -31,17 +39,49 @@ impl EnginesService {
         Ok(versions)
     }
 
-    /// Profiles by the version they are pinned to. Those in the bin may come back.
+    /// Profiles by the version they are pinned to. Those in the bin may come back, and what a
+    /// locked one is pinned to nobody sees.
     async fn pinned(&self) -> Result<HashMap<(EngineId, String), usize>, CoreError> {
         let mut pinned = HashMap::new();
         for in_trash in [false, true] {
-            for card in self.store.profiles().list(in_trash).await? {
+            let cards = self.store.profiles().list(in_trash).await?;
+            for card in cards.into_iter().filter(|card| !card.is_locked()) {
                 *pinned
                     .entry((card.engine, card.engine_version))
                     .or_default() += 1;
             }
         }
         Ok(pinned)
+    }
+
+    /// Profiles whose version can be neither opened nor brought any more go on with the one new
+    /// profiles get. Call when the list of versions may be another one than theirs: after the
+    /// start, after an import, and when a password shows what a profile is pinned to. Tells
+    /// whether there were any.
+    pub async fn leave_withdrawn(&self) -> Result<bool, CoreError> {
+        let pinned = self.pinned().await?;
+        let (packages, components) = (self.packages.clone(), self.components.clone());
+        let look = move || {
+            // On a disk that is away the browsers are not gone.
+            if !components.is_dir() {
+                return Vec::new();
+            }
+            let successor = |(engine, old): (EngineId, String)| {
+                let new = packages.successor(&engine, &old)?;
+                Some((engine, old, new))
+            };
+            pinned.into_keys().filter_map(successor).collect()
+        };
+        let withdrawn = tokio::task::spawn_blocking(look).await?;
+        let are_any = !withdrawn.is_empty();
+        for (engine, old, new) in withdrawn {
+            tracing::info!(%engine, old, new, "profiles leave a version nobody can bring");
+            self.store
+                .profiles()
+                .change_version(engine, old, new)
+                .await?;
+        }
+        Ok(are_any)
     }
 
     /// Refuses while a profile is pinned to the version.

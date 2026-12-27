@@ -8,14 +8,17 @@
 mod common;
 
 use std::io::{Cursor, Write as _};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{TestCore, cli_env, core_after, core_with_index, ui_env};
 use hp_core::EngineIndex;
 use hp_domain::ProfileId;
-use hp_domain::command::{CommandBus as _, Envelope, Reply};
+use hp_domain::command::{CommandBus as _, Envelope, OperationOutcome, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
+use hp_domain::profile::EngineId;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
+use hp_engines::Packages;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -61,16 +64,21 @@ async fn core_with_shop() -> (TestCore, watch::Sender<bool>) {
             });
         }
     });
+    let file = json!({
+        "url": url, "size": size, "sha256": hash, "archive_root": "",
+        "executable": "browser.exe", "unpacked_size": unpacked, "entries": 1,
+    });
+    (core_with_index(index_of("159.0", &file)).await, lets)
+}
+
+/// A list with nothing but this version of `AliasMode`.
+fn index_of(version: &str, file: &Value) -> EngineIndex {
     let index = json!({ "schema": 1, "components": [{
-        "id": "aliasmode", "name": "AliasMode", "based_on": "Chromium", "version": "159.0",
-        "browser_version": "159.0", "recommended": true, "license": "MIT",
-        "source_url": "https://example.invalid", "platforms": { hp_engines::PLATFORM: {
-            "url": url, "size": size, "sha256": hash, "archive_root": "",
-            "executable": "browser.exe", "unpacked_size": unpacked, "entries": 1,
-        } },
+        "id": "aliasmode", "name": "AliasMode", "based_on": "Chromium", "version": version,
+        "browser_version": version, "recommended": true, "license": "MIT",
+        "source_url": "https://example.invalid", "platforms": { hp_engines::PLATFORM: file },
     }] });
-    let index = EngineIndex::parse(&index.to_string()).unwrap();
-    (core_with_index(index).await, lets)
+    EngineIndex::parse(&index.to_string()).unwrap()
 }
 
 async fn send(core: &TestCore, envelope: Envelope) -> Result<Value, CommandError> {
@@ -290,4 +298,134 @@ async fn the_next_start_of_the_program_remembers_no_waiting_and_no_failure() {
     for id in ids {
         until_is(&core, id, Some(MISSING)).await;
     }
+}
+
+/// A core of an older program: the next one has only `AliasMode` 159.0 in its list.
+async fn older_core() -> TestCore {
+    let file = json!({
+        "url": "https://example.invalid/browser.zip", "size": 1, "sha256": "0".repeat(64),
+        "archive_root": "", "executable": "browser.exe", "unpacked_size": 1, "entries": 1,
+    });
+    core_with_index(index_of(OLD, &file)).await
+}
+
+const OLD: &str = "150.0";
+const PASSWORD: &str = "seven quiet lamps under water";
+
+fn put_browser(core: &TestCore, version: &str) -> PathBuf {
+    let engines = core.dir.path().join(hp_engines::ENGINES);
+    let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+    Packages::pretend_installed(&engines, &EngineId::ALIASMODE, version, browser).unwrap();
+    engines.join("aliasmode").join(version).join("browser.exe")
+}
+
+async fn next_start(core: TestCore) -> TestCore {
+    let TestCore { dir, keychain, .. } = core;
+    core_after(dir, keychain).await
+}
+
+async fn version_of(core: &TestCore, id: ProfileId) -> Value {
+    ask(core, "profile_get", json!({ "profile_id": id })).await["engine_version"].take()
+}
+
+/// The program looks at its profiles after the start, while others ask it already.
+async fn until_pinned(core: &TestCore, id: ProfileId, version: &str) {
+    for _ in 0..500 {
+        if version_of(core, id).await == version {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("still {}", version_of(core, id).await);
+}
+
+async fn seal(core: &TestCore, id: ProfileId) {
+    let seal = json!({ "profile_ids": [id], "password": PASSWORD });
+    ask(core, "profile_seal", seal).await;
+    until_is(core, id, None).await;
+}
+
+/// Answers with the version the password shows.
+async fn unlock(core: &TestCore, id: ProfileId) -> Value {
+    let unlock = json!({ "profile_ids": [id], "password": PASSWORD });
+    ask(core, "profile_unlock", unlock).await["profiles"][0]["engine_version"].take()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_leaves_a_version_nobody_can_bring() {
+    let core = older_core().await;
+    let ids = create(&core, 2).await;
+    assert_eq!(version_of(&core, ids[0]).await, OLD);
+    ask(&core, "profile_trash", json!({ "profile_ids": [ids[1]] })).await;
+
+    let core = next_start(core).await;
+    until_pinned(&core, ids[0], "159.0").await;
+    let in_bin = ask(&core, "profile_list", json!({ "in_trash": true })).await;
+    assert_eq!(in_bin["items"][0]["engine_version"], "159.0");
+    put_browser(&core, "159.0");
+    open(&core, &ids[..1]).await;
+    until_runs(&core, ids[0]).await;
+    ask(&core, "profile_stop", json!({ "profile_ids": [ids[0]] })).await;
+    until_is(&core, ids[0], None).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_locked_profile_leaves_it_when_its_password_is_given() {
+    let core = older_core().await;
+    let ids = create(&core, 2).await;
+    for id in &ids {
+        seal(&core, *id).await;
+    }
+    let core = next_start(core).await;
+    assert_eq!(version_of(&core, ids[0]).await, "");
+    assert_eq!(unlock(&core, ids[0]).await, "159.0");
+    // It is written down behind the password.
+    let core = next_start(core).await;
+    assert_eq!(version_of(&core, ids[0]).await, "");
+    assert_eq!(unlock(&core, ids[0]).await, "159.0");
+
+    // So does one that loses its password without having been unlocked.
+    let core = next_start(core).await;
+    let unseal = json!({ "profile_ids": [ids[1]], "password": PASSWORD });
+    ask(&core, "profile_unseal", unseal).await;
+    until_is(&core, ids[1], None).await;
+    assert_eq!(version_of(&core, ids[1]).await, "159.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_out_of_a_file_leaves_it_as_well() {
+    let old = older_core().await;
+    let ids = create(&old, 2).await;
+    seal(&old, ids[1]).await;
+    let path = old.dir.path().join("shops.hiddenpool");
+    let there = common::test_core().await;
+    let file = json!({ "path": path, "profile_ids": ids, "password": PASSWORD });
+    for (core, command) in [(&old, "profile_export"), (&there, "profile_import")] {
+        let Ok(Reply::Started(started)) = core.dispatch(ui_env(command, file.clone())).await else {
+            panic!("{command} does not start")
+        };
+        let ended = core.wait(started.op_id, Duration::from_secs(60)).await;
+        let is_done = matches!(ended, Ok(OperationOutcome::Succeeded(_)));
+        assert!(is_done, "{command}: {ended:?}");
+    }
+    assert_eq!(version_of(&there, ids[0]).await, "159.0");
+    assert_eq!(unlock(&there, ids[1]).await, "159.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_is_still_here_keeps_its_profiles_until_it_breaks() {
+    let core = older_core().await;
+    let id = create(&core, 1).await[0];
+    let program = put_browser(&core, OLD);
+    let core = next_start(core).await;
+    open(&core, &[id]).await;
+    until_runs(&core, id).await;
+    ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
+    until_is(&core, id, None).await;
+    assert_eq!(version_of(&core, id).await, OLD);
+
+    // An antivirus has taken it, and there is nowhere to get it from again.
+    std::fs::remove_file(program).unwrap();
+    let core = next_start(core).await;
+    until_pinned(&core, id, "159.0").await;
 }

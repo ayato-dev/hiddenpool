@@ -143,7 +143,8 @@ impl Parts {
         card: &ProfileCard,
         wishes: &Wishes,
     ) -> Result<Program, LaunchProblem> {
-        let (packages, folder) = (self.packages.clone(), self.folders.path(card.id));
+        let packages = self.engines.packages.clone();
+        let folder = self.folders.path(card.id);
         let (engine, version) = (card.engine.clone(), card.engine_version.clone());
         let has_data = wishes.purpose.has_data();
         let found = tokio::task::spawn_blocking(move || {

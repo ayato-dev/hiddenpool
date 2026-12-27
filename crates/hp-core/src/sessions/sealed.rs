@@ -94,7 +94,7 @@ impl SessionsService {
         }
         let password = judge(&request.new, &cards)?;
         let mut held = self.hold_to_seal(&ids)?;
-        self.seals().unlock(&ids, words(&request.old)).await?;
+        self.open_with(&ids, words(&request.old)).await?;
         let lock = Arc::new(self.seals().prepare(password).await?);
         for id in ids {
             let lock = Arc::clone(&lock);
@@ -113,7 +113,7 @@ impl SessionsService {
             return Err(refused("password_wrong"));
         }
         let mut held = self.hold_to_seal(&ids)?;
-        self.seals().unlock(&ids, words(&request.password)).await?;
+        self.open_with(&ids, words(&request.password)).await?;
         for id in ids {
             self.work_on(&mut held, id, move |seals, hears| async move {
                 seals.take(id, hears).await
@@ -122,10 +122,22 @@ impl SessionsService {
         Ok(())
     }
 
+    /// Opens what the password opens, and answers with it. What these profiles are pinned to is
+    /// seen only now.
+    async fn open_with(
+        &self,
+        ids: &[ProfileId],
+        password: Zeroizing<String>,
+    ) -> Result<Vec<ProfileId>, CoreError> {
+        let opened = self.seals().unlock(ids, password).await?;
+        self.inner.parts.engines.leave_withdrawn().await?;
+        Ok(opened)
+    }
+
     /// Answers with the profiles that are open now.
     pub async fn unlock(&self, request: ProfileUnlock) -> Result<Vec<ProfileCard>, CoreError> {
         let password = words(&request.password);
-        let opened = self.seals().unlock(&request.profile_ids, password).await?;
+        let opened = self.open_with(&request.profile_ids, password).await?;
         self.cards(&opened).await
     }
 

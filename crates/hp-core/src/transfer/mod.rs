@@ -15,13 +15,13 @@ use hp_domain::extension::ExtensionCard;
 use hp_domain::route::Password;
 use hp_domain::session::{SealProblem, SessionState};
 use hp_domain::{Clock, ProfileId};
-use hp_engines::EngineIndex;
 use hp_store::{Known, Luggage, Store, Stored, Vault, VaultKey};
 use uuid::Uuid;
 
 pub use file::TransferProblem;
 use file::{About, Brought, Data, Source};
 
+use crate::engines::EnginesService;
 use crate::error::CoreError;
 use crate::extensions::ExtensionsService;
 use crate::profiles::ProfileFolders;
@@ -34,7 +34,7 @@ pub(crate) struct TransferParts {
     pub vault: Vault,
     pub clock: Arc<dyn Clock>,
     pub folders: ProfileFolders,
-    pub index: EngineIndex,
+    pub engines: EnginesService,
     pub extensions: ExtensionsService,
     pub seals: SealService,
     pub sessions: SessionsService,
@@ -273,21 +273,6 @@ impl TransferService {
         if luggage.profiles.is_empty() {
             return Err(TransferProblem::Nothing.into());
         }
-        for card in luggage
-            .profiles
-            .iter_mut()
-            .filter_map(|one| one.open_card())
-        {
-            // Its version may have been taken back since, or it is older than all we know.
-            if parts
-                .index
-                .find(&card.engine, &card.engine_version)
-                .is_none()
-                && let Some(entry) = parts.index.recommended(&card.engine)
-            {
-                card.engine_version.clone_from(&entry.version);
-            }
-        }
         let new: HashMap<Uuid, ExtensionCard> = luggage
             .extensions
             .iter()
@@ -322,6 +307,7 @@ impl TransferService {
         let profile_ids = self.or_give_back(&extensions, unpacked)?;
         placed.stay();
         parts.extensions.tell();
+        parts.engines.leave_withdrawn().await?;
         Ok(ProfileImportOutput { profile_ids })
     }
 

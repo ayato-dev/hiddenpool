@@ -8,7 +8,8 @@ use hp_domain::command::profiles::{
 };
 use hp_domain::identity::Identity;
 use hp_domain::profile::{
-    LAUNCH_SCHEMA, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Seal, Tag, numbered_names,
+    EngineId, LAUNCH_SCHEMA, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Seal, Tag,
+    numbered_names,
 };
 use hp_domain::{ProfileId, RouteId};
 use rusqlite::{Connection, OptionalExtension as _, Row, ToSql};
@@ -479,7 +480,7 @@ fn replace<T>(slot: &mut T, new: Option<T>) {
 ///
 /// `before`: only what differs from it is looked at. The proxy of a sealed profile may be gone,
 /// and its note can be changed all the same.
-fn check_links(
+pub(super) fn check_links(
     conn: &Connection,
     card: &ProfileCard,
     before: Option<&ProfileCard>,
@@ -757,6 +758,36 @@ impl ProfilesRepo {
                     identities::write(conn, card.id, &identity, now)?;
                 }
                 Ok(card)
+            })
+            .await
+    }
+
+    /// Pins every profile of the version `old` to the version `new`, those in the bin too. What
+    /// a locked one is pinned to nobody sees.
+    pub async fn change_version(
+        &self,
+        engine: EngineId,
+        old: String,
+        new: String,
+    ) -> Result<(), StoreError> {
+        let keys = self.store.keys().clone();
+        self.store
+            .write_bulk(move |conn| {
+                conn.prepare_cached(
+                    "UPDATE profile SET engine_version = ?3 \
+                     WHERE engine = ?1 AND engine_version = ?2",
+                )?
+                .execute((engine.as_str(), &old, &new))?;
+                for card in unlocked(conn, &keys)? {
+                    if card.engine != engine || card.engine_version != old {
+                        continue;
+                    }
+                    if let Some(mut hidden) = seals::hidden(conn, &keys, card.id)? {
+                        hidden.card.engine_version.clone_from(&new);
+                        seals::hide(conn, &keys, card.id, &hidden)?;
+                    }
+                }
+                Ok(())
             })
             .await
     }

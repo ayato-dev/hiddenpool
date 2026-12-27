@@ -28,13 +28,23 @@ impl SessionsService {
     ) -> Result<(), LaunchProblem> {
         let parts = &self.inner.parts;
         let card = parts.store.profiles().get(id).await.map_err(internal(id))?;
-        let is_busy = || parts.packages.is_busy(&card.engine, &card.engine_version);
+        let is_busy = || {
+            parts
+                .engines
+                .packages
+                .is_busy(&card.engine, &card.engine_version)
+        };
         if is_busy() {
             // Nobody waits for minutes only to be refused.
             parts.may_open(&card, wishes).await?;
             self.set(id, SessionState::AwaitsBrowser);
             // The packages live as long as this service, so there is always somebody to tell.
-            let _ = parts.packages.ends().wait_for(|()| !is_busy()).await;
+            let _ = parts
+                .engines
+                .packages
+                .ends()
+                .wait_for(|()| !is_busy())
+                .await;
             self.set(id, SessionState::Queued);
         }
         Ok(())
@@ -44,7 +54,7 @@ impl SessionsService {
     /// once at the start.
     pub fn follow_browsers(&self) {
         let this = self.clone();
-        let mut ends = this.inner.parts.packages.ends();
+        let mut ends = this.inner.parts.engines.packages.ends();
         tokio::spawn(async move {
             while ends.changed().await.is_ok() {
                 this.forget_browser_troubles().await;

@@ -34,6 +34,7 @@ Windows and lists:
 
 Profiles and data:
 
+- A profile whose browser version is no longer offered could never be opened. It moves to the current version now.
 - Cases in which the data of a password-protected profile could be lost or stay unencrypted.
 - One damaged password entry kept all other password-protected profiles locked.
 - "Undo" after deleting a group, stage or proxy brought back only the tags.

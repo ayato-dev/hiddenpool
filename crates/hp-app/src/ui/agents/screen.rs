@@ -12,7 +12,6 @@ use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Door, JournalEntry, PortProblem};
 use hp_domain::command::agents::AgentJournalClear;
 use hp_domain::command::settings::SettingsGeneralSet;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::empty_state::EmptyState;
@@ -32,7 +31,7 @@ use super::store::{AgentsStore, Changed};
 use super::words;
 use crate::connect::Program;
 use crate::ui::actions::is_delete;
-use crate::ui::card::card;
+use crate::ui::card::{OpensCards, card};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
 use crate::ui::list_page::{island, widest};
@@ -41,7 +40,7 @@ use crate::ui::section::Section;
 use crate::ui::selection::Step;
 use crate::ui::{Ui, format, i18n};
 
-enum Opened {
+pub enum Opened {
     Add(Entity<Add>),
     Agent(Entity<Details>),
     Entry(Entity<Entry>),
@@ -84,6 +83,14 @@ pub fn stop_all(cx: &mut App) {
     }
 }
 
+impl OpensCards for AgentsScreen {
+    type Card = Opened;
+
+    fn opened(&mut self) -> (&mut Option<Opened>, &FocusHandle) {
+        (&mut self.opened, &self.list)
+    }
+}
+
 impl AgentsScreen {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).agents.clone();
@@ -122,13 +129,13 @@ impl AgentsScreen {
         let joined: Joined = Rc::new(move |id, cx| {
             let _ = this.update(cx, |this, cx| this.show_joined(id, cx));
         });
-        let close = closer(cx);
+        let close = Self::closer(cx);
         self.opened = Some(Opened::Add(cx.new(|cx| Add::new(close, joined, cx))));
         cx.notify();
     }
 
     fn show_agent(&mut self, id: AgentId, cx: &mut Context<Self>) {
-        let close = closer(cx);
+        let close = Self::closer(cx);
         self.opened = Some(Opened::Agent(cx.new(|cx| Details::new(id, close, cx))));
         cx.notify();
     }
@@ -152,7 +159,7 @@ impl AgentsScreen {
     }
 
     fn show_entry(&mut self, entry: JournalEntry, cx: &mut Context<Self>) {
-        let close = closer(cx);
+        let close = Self::closer(cx);
         self.opened = Some(Opened::Entry(cx.new(|_| Entry { entry, close })));
         cx.notify();
     }
@@ -210,12 +217,6 @@ impl AgentsScreen {
             journal.entries = serde_json::from_value(json!(entries)).unwrap_or_default();
             cx.notify();
         });
-        cx.notify();
-    }
-
-    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened = None;
-        window.focus(&self.list, cx);
         cx.notify();
     }
 
@@ -556,14 +557,6 @@ fn ask_to_clear(window: &mut Window, cx: &mut App) {
     confirm::ask(question, clear, window, cx);
 }
 
-/// What the cross of an open window does.
-fn closer(cx: &mut Context<AgentsScreen>) -> Callback {
-    let this = cx.weak_entity();
-    Rc::new(move |window, cx| {
-        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
-    })
-}
-
 impl Render for AgentsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let opened = self.opened.as_ref().map(|opened| {
@@ -584,7 +577,7 @@ impl Render for AgentsScreen {
                     entry.clone().into_any_element(),
                 ),
             };
-            card(id, i18n::text(name, cx), content, closer(cx))
+            card(id, i18n::text(name, cx), content, Self::closer(cx))
         });
         div()
             .flex()

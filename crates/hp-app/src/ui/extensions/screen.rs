@@ -1,7 +1,6 @@
 //! The page with the library: the search, the list and the window about one extension.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,7 +14,6 @@ use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionCheckUpdates, ExtensionUpdates};
 use hp_domain::extension::ExtensionCard;
 use hp_domain::text::search_key;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::list_row::{ListRow, RowState};
@@ -30,7 +28,7 @@ use super::sets::Sets;
 use super::store::{Changed, ExtensionsStore};
 use super::words;
 use crate::ui::actions::{EXTENSIONS, NewExtension, is_delete};
-use crate::ui::card::card;
+use crate::ui::card::{OpensCards, card};
 use crate::ui::core_link::send;
 use crate::ui::list_page::{island, widest};
 use crate::ui::page_head::page_head;
@@ -38,7 +36,7 @@ use crate::ui::section::Section;
 use crate::ui::selection::Step;
 use crate::ui::{Ui, i18n, profiles};
 
-enum Opened {
+pub enum Opened {
     Details(Entity<Details>),
     Add,
     Sets(Entity<Sets>),
@@ -59,6 +57,14 @@ pub struct ExtensionsScreen {
     _subscriptions: Vec<Subscription>,
 }
 
+impl OpensCards for ExtensionsScreen {
+    type Card = Opened;
+
+    fn opened(&mut self) -> (&mut Option<Opened>, &FocusHandle) {
+        (&mut self.opened, &self.list)
+    }
+}
+
 impl ExtensionsScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).extensions.clone();
@@ -66,7 +72,7 @@ impl ExtensionsScreen {
         let of_profiles = Ui::global(cx).profiles.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("proxies.search", cx)));
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| {
@@ -157,7 +163,7 @@ impl ExtensionsScreen {
     }
 
     pub fn show_sets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let sets = cx.new(|cx| Sets::new(close, window, cx));
         sets.update(cx, |sets, cx| sets.focus(window, cx));
         self.opened = Some(Opened::Sets(sets));
@@ -165,7 +171,7 @@ impl ExtensionsScreen {
     }
 
     pub fn show_details(&mut self, id: ExtensionId, cx: &mut Context<Self>) {
-        let close = closer(cx);
+        let close = Self::closer(cx);
         self.opened = Some(Opened::Details(cx.new(|cx| Details::new(id, close, cx))));
         cx.notify();
     }
@@ -183,12 +189,6 @@ impl ExtensionsScreen {
             Some(Opened::Details(details)) => Some(details.read(cx).id),
             _ => None,
         }
-    }
-
-    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened = None;
-        window.focus(&self.list, cx);
-        cx.notify();
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -411,14 +411,6 @@ fn check_all(_: &mut Window, cx: &mut App) {
     });
 }
 
-/// What the cross of an open window does.
-fn closer(cx: &mut Context<ExtensionsScreen>) -> Callback {
-    let this = cx.weak_entity();
-    Rc::new(move |window, cx| {
-        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
-    })
-}
-
 impl Render for ExtensionsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let room = window.viewport_size().width >= px(1080.);
@@ -441,7 +433,7 @@ impl Render for ExtensionsScreen {
                     ("extension-sets-card", name, sets.clone().into_any_element())
                 }
             };
-            card(id, name, content, closer(cx))
+            card(id, name, content, Self::closer(cx))
         });
         let has_extensions = !self.store.read(cx).cards().is_empty();
         div()

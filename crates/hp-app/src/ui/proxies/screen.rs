@@ -2,7 +2,6 @@
 //! about one of them.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -20,7 +19,6 @@ use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{Password, RouteCard, Way};
 use hp_domain::text::search_key;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::empty_state::EmptyState;
@@ -39,7 +37,7 @@ use super::{entries, words};
 use crate::ui::actions::{
     CheckProxies, ChooseAll, DeleteProxies, NewProxy, PROXIES, PROXY_LIST, RenameProxy,
 };
-use crate::ui::card::card;
+use crate::ui::card::{OpensCards, card};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
 use crate::ui::list_page::{chosen_bar, island, widest};
@@ -66,7 +64,7 @@ pub enum Work {
     Delete,
 }
 
-enum Opened {
+pub enum Opened {
     Details(Entity<Details>),
     Add,
     Subscriptions(Entity<Subscriptions>),
@@ -95,13 +93,21 @@ pub struct ProxiesScreen {
     _subscriptions: Vec<Subscription>,
 }
 
+impl OpensCards for ProxiesScreen {
+    type Card = Opened;
+
+    fn opened(&mut self) -> (&mut Option<Opened>, &FocusHandle) {
+        (&mut self.opened, &self.list)
+    }
+}
+
 impl ProxiesScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).proxies.clone();
         let settings = Ui::global(cx).settings.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("proxies.search", cx)));
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| {
@@ -242,7 +248,7 @@ impl ProxiesScreen {
 
     pub fn show_subscriptions(&mut self, cx: &mut Context<Self>) {
         self.opened = Some(Opened::Subscriptions({
-            let close = closer(cx);
+            let close = Self::closer(cx);
             cx.new(|cx| Subscriptions::new(close, cx))
         }));
         cx.notify();
@@ -250,16 +256,10 @@ impl ProxiesScreen {
 
     fn show_details(&mut self, id: RouteId, window: &mut Window, cx: &mut Context<Self>) {
         let menu = entries::in_window(&cx.entity(), id);
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
         self.opened = Some(Opened::Details(details));
         self.selection.put_cursor(id);
-        cx.notify();
-    }
-
-    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened = None;
-        window.focus(&self.list, cx);
         cx.notify();
     }
 
@@ -859,14 +859,6 @@ fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {
         )
 }
 
-/// What the cross of an open window does.
-fn closer(cx: &mut Context<ProxiesScreen>) -> Callback {
-    let this = cx.weak_entity();
-    Rc::new(move |window, cx| {
-        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
-    })
-}
-
 fn copy_link(route_id: RouteId, with_password: bool, cx: &mut App) {
     let request = RouteLink {
         route_id,
@@ -911,7 +903,7 @@ impl Render for ProxiesScreen {
                     )
                 }
             };
-            card(id, name, content, closer(cx))
+            card(id, name, content, Self::closer(cx))
         });
         let store = self.store.read(cx);
         let knows_places = matches!(store.places(), GeoBaseState::Ready { .. });

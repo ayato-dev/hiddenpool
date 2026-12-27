@@ -1,10 +1,13 @@
 //! What a page opens over itself: a window in the middle of the screen, the same on all of
 //! them.
 
+use std::rc::Rc;
+
 use gpui_kit::component::WindowExt;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Div, Pixels, SharedString, Window, div, linear_color_stop, linear_gradient, px,
+    AnyElement, App, Context, Div, FocusHandle, Pixels, SharedString, Window, div,
+    linear_color_stop, linear_gradient, px,
 };
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
@@ -14,6 +17,29 @@ use hp_ui::components::middle::Middle;
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::i18n;
+
+/// A page that opens windows over its list.
+pub trait OpensCards: Sized + 'static {
+    type Card;
+
+    /// The open window, and the list the keyboard goes back to.
+    fn opened(&mut self) -> (&mut Option<Self::Card>, &FocusHandle);
+
+    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (opened, list) = self.opened();
+        *opened = None;
+        window.focus(list, cx);
+        cx.notify();
+    }
+
+    /// What the cross of an open window does.
+    fn closer(cx: &Context<Self>) -> Callback {
+        let this = cx.weak_entity();
+        Rc::new(move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.close_card(window, cx));
+        })
+    }
+}
 
 /// `name` is what a screen reader calls the window. `close` is what Escape and a press beside
 /// it do.

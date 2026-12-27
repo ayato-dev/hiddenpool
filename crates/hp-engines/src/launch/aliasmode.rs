@@ -110,7 +110,7 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
         values.push(("safebrowsing.enhanced", json!(false)));
     }
     // As in every Chrome: a call hides the address of this computer behind a made-up name, unless
-    // the page may use the microphone. Any other value shows it, or lets a call find nothing.
+    // the page may use the microphone. Any other value shows it, or leaves a call only relays.
     // Datagrams have no way past the proxy in either case.
     let handling = if is_call_mute(launch) {
         "disable_non_proxied_udp"
@@ -125,8 +125,8 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
     values
 }
 
-/// Whether a call finds nothing at all: nobody knows an address to tell instead, and the person
-/// wants no datagrams or goes through Tor.
+/// Whether a call finds nothing but a relay it reaches by TCP: nobody knows an address to tell
+/// instead, and the person wants no datagrams or goes through Tor.
 fn is_call_mute(launch: &Launch<'_>) -> bool {
     let network = launch.network;
     let are_unwanted = network.datagrams && !launch.has_datagrams();

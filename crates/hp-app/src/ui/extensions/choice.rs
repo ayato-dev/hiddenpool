@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::{App, IntoElement as _, SharedString, Window};
 use hp_domain::command::extensions::ProfileExtensions;
+use hp_domain::command::profiles::ProfilePart;
 use hp_domain::extension::{Chosen, ExtensionCard, ExtensionSet, Family, Misfit};
 use hp_domain::profile::{EngineId, ProfileCard, VersionId};
 use hp_domain::{ExtensionId, ExtensionSetId, ProfileId};
@@ -200,7 +201,9 @@ pub fn for_profiles(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
             (Some(Item::Extension(id)), false) => wish.remove.push(id),
             (None, _) => return,
         }
-        send(wish, cx, |_, _, _| {});
+        send(wish, cx, |before, _, cx| {
+            Undo::revert(before.profiles, [ProfilePart::Extensions]).keep(cx);
+        });
     };
     tick::open(title, parts, on_tick, window, cx);
 }
@@ -354,9 +357,11 @@ pub fn give(gift: Gift, window: &mut Window, cx: &mut App) {
             Gift::Set(id) => wish.add_sets.push(id),
         }
         send(wish, cx, move |before, window, cx| {
-            let undo = Undo::revert(before.profiles).button(cx);
+            let undo = Undo::revert(before.profiles, [ProfilePart::Extensions]);
+            undo.keep(cx);
             let text = i18n::text_counted("extensions.given", count, cx);
-            toast::show(ToastKind::Info, text, Some(undo), window, cx);
+            let undo = Some(undo.button(cx));
+            toast::show(ToastKind::Info, text, undo, window, cx);
         });
     };
     choose::open(placeholder, offers, choose, window, cx);

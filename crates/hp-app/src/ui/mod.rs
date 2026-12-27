@@ -4,6 +4,7 @@
 mod actions;
 mod agents;
 mod appearance;
+mod awaited;
 mod card;
 mod choose;
 mod close_question;
@@ -14,6 +15,7 @@ mod core_link;
 mod engines;
 mod exchange;
 mod extensions;
+mod files;
 mod format;
 mod i18n;
 mod list_page;
@@ -77,6 +79,7 @@ use crate::ui::settings_screen::Part;
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::transfer::TransferStore;
 use crate::ui::updates::UpdatesStore;
+use crate::ui::written::End;
 
 /// What went wrong before there was a window to say it in.
 #[derive(Debug, Clone, Default)]
@@ -137,6 +140,7 @@ struct Ui {
     /// Where programs with agents keep their settings.
     places: Places,
     notes: Entity<StartupNotes>,
+    end: Entity<End>,
     headless: bool,
 }
 
@@ -213,6 +217,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         env: start.env,
         places,
         notes: cx.new(|_| start.notes),
+        end: cx.new(|_| End),
         headless: start.headless,
     };
     cx.set_global(ui);
@@ -244,7 +249,7 @@ pub(crate) fn quit(cx: &mut App) {
         .app
         .keep_browsers_on_exit;
     if open == 0 || stays_open || ui.headless {
-        ui.core.quit();
+        shut_down(cx);
         return;
     }
     let Some(place) = confirm::once("quit", cx) else {
@@ -258,10 +263,18 @@ pub(crate) fn quit(cx: &mut App) {
     window::show_and(cx, |window, cx| {
         let quit = move |_: &mut Window, cx: &mut App| {
             let _held = &place;
-            Ui::global(cx).core.quit();
+            shut_down(cx);
         };
         confirm::ask(question, quit, window, cx);
     });
+}
+
+/// Saves what is still being typed and asks the core to shut down.
+fn shut_down(cx: &mut App) {
+    let end = Ui::global(cx).end.clone();
+    end.update(cx, |_, cx| cx.emit(End));
+    // When everybody has heard of it.
+    cx.defer(|cx| Ui::global(cx).core.quit());
 }
 
 fn quit_with_the_core(cx: &mut App) {

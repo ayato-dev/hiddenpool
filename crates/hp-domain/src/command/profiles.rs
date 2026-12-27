@@ -1,5 +1,7 @@
 //! Commands of profiles, the bin, groups, stages and tags (06 §7.2, 07 §3).
 
+use std::collections::BTreeSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -196,10 +198,32 @@ request!(
     ProfilesOutput
 );
 
-/// Puts the group, the stage, the pin, the tags and the proxy of these profiles back.
+/// A part of a profile that `ProfileRevert` can put back.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfilePart {
+    Name,
+    Group,
+    Stage,
+    Pin,
+    Tags,
+    Note,
+    Picture,
+    LaunchMode,
+    Launch,
+    Route,
+    Extensions,
+}
+
+/// Puts these parts of the profiles back. Whatever else has been changed since stays.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileRevert {
+    /// As they were before the change.
     pub profiles: Vec<ProfileCard>,
+    /// What the change has touched.
+    pub parts: BTreeSet<ProfilePart>,
 }
 
 request!(
@@ -261,7 +285,8 @@ pub struct DataSize {
     pub bytes: u64,
 }
 
-request!(ProfileDataSize, "profile_data_size", READ, DataSize);
+// Files are counted for as long as it takes.
+request!(ProfileDataSize, "profile_data_size", READ.slow(), DataSize);
 
 /// Removes profiles from the bin together with the data of their browsers. No way back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

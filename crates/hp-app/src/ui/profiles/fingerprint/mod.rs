@@ -18,7 +18,7 @@ use hp_domain::ProfileId;
 use hp_domain::command::fingerprints::{
     FingerprintGet, FingerprintOutput, FingerprintRegenerate, FingerprintRestore, FingerprintUpdate,
 };
-use hp_domain::command::profiles::{Changed as Count, ProfilePatch, ProfileUpdate};
+use hp_domain::command::profiles::{Changed as Count, ProfilePatch};
 use hp_domain::command::{Command, Request};
 use hp_domain::identity::{Choices, DeviceKind, IdentitySeed};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
@@ -35,7 +35,7 @@ use super::presets::Source;
 use super::store::Changed;
 use super::{device, entries, presets, send};
 use crate::ui::confirm::{self, Question};
-use crate::ui::{Ui, card, format, i18n};
+use crate::ui::{Ui, card, exchange, format, i18n};
 use parts::{Parts, Save, Take, part};
 use typed::Purpose;
 use values::Values;
@@ -201,11 +201,10 @@ impl Fingerprint {
                     }),
                     ..ProfilePatch::default()
                 };
-                let request = ProfileUpdate {
-                    profile_id: id,
-                    patch,
-                };
-                send(request, cx, |_, _, _| {});
+                let store = Ui::global(cx).profiles.clone();
+                store.update(cx, |store, cx| {
+                    exchange::tell(store.change(id, patch, cx), cx);
+                });
             },
         );
         FormRow::new(name, switch)

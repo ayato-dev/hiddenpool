@@ -4,8 +4,10 @@
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window};
-use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Window,
+};
+use hp_domain::command::profiles::{ProfilePart, ProfilePatch, ProfileUpdate};
 use hp_domain::command::routes::RouteDistribute;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::engine::EngineVersion;
@@ -20,12 +22,13 @@ use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::metrics;
 
-use super::{entries, fingerprint, password, send};
-use crate::ui::card::{cancel, words};
+use super::{entries, fingerprint, password, send, undo};
+use crate::ui::awaited::{self, Awaited, Awaits};
+use crate::ui::card::{cancel, trouble, words};
 use crate::ui::confirm::{self, Question};
 use crate::ui::proxies::{self, pick};
 use crate::ui::settings_store::SettingsStore;
-use crate::ui::{engines, i18n, window};
+use crate::ui::{Ui, engines, i18n, window};
 
 /// Opens the profiles; asks first about browsers that are not here and about those that would
 /// show this computer to sites.
@@ -106,7 +109,15 @@ fn go(profile_ids: Vec<ProfileId>, on_geo_mismatch: OnMismatch, allow_direct: bo
         allow_direct,
         ..ProfileLaunch::default()
     };
-    send(request, cx, |_, _, _| {});
+    begin(request, cx);
+}
+
+/// The rows tell how the profiles are as soon as the core has answered.
+fn begin(request: ProfileLaunch, cx: &mut App) {
+    send(request, cx, |sessions, _, cx| {
+        let profiles = Ui::global(cx).profiles.clone();
+        profiles.update(cx, |profiles, cx| profiles.learn_sessions(sessions, cx));
+    });
 }
 
 fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
@@ -122,7 +133,7 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
                 // The next dialog cannot open while this one is still there.
                 window.defer(cx, move |window, cx| {
                     // With their proxies they open at last.
-                    let open = move |_, _: &mut Window, cx: &mut App| {
+                    let open = move |_: &mut Window, cx: &mut App| {
                         go(all.clone(), OnMismatch::Ask, false, cx);
                     };
                     pick::open_instead_of(RouteId::DIRECT, give(bare, open), window, cx);
@@ -171,10 +182,10 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
     });
 }
 
-/// Gives the picked proxies to the profiles. `then` gets the profiles as they were.
+/// Gives the picked proxies to the profiles.
 pub fn give(
     profile_ids: Vec<ProfileId>,
-    then: impl Fn(Vec<ProfileCard>, &mut Window, &mut App) + 'static,
+    then: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl Fn(Vec<RouteId>, &mut Window, &mut App) {
     let then = Rc::new(then);
     move |route_ids, window, cx| {
@@ -192,7 +203,8 @@ pub fn give(
         };
         let then = Rc::clone(&then);
         send(request, cx, move |before, window, cx| {
-            then(before.profiles, window, cx);
+            undo::changed(before.profiles, [ProfilePart::Route], window, cx);
+            then(window, cx);
         });
     }
 }
@@ -207,37 +219,69 @@ pub fn offer_now(ids: &[ProfileId], routes: &[RouteId], window: &mut Window, cx:
     if profile_ids.is_empty() {
         return;
     }
+    let request = ProfileReroute {
+        profile_ids,
+        route_id,
+        only_now: false,
+    };
     // One window cannot open while the other is still there.
     window.defer(cx, move |window, cx| {
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let text = |key: &str| i18n::text(key, cx);
-            let request = ProfileReroute {
-                profile_ids: profile_ids.clone(),
-                route_id,
-                only_now: false,
-            };
-            let later = Action::new(
-                "proxy-later",
-                text("broken.next_time"),
-                ActionLook::Quiet,
-                gpui_kit::component::WindowExt::close_dialog,
-            );
-            let now = Action::new(
-                "proxy-now",
-                text("broken.now"),
-                ActionLook::Main,
-                move |window, cx| {
-                    window.close_dialog(cx);
-                    send(request.clone(), cx, |_, _, _| {});
-                },
-            );
-            dialog::titled(dialog, text("broken.now_title"), metrics::WINDOW, cx).child(
-                Contents::new()
-                    .child(words(text("broken.now_text"), cx))
-                    .buttons([later, now]),
-            )
-        });
+        let awaited = Awaited::default();
+        let offer = cx.new(|_| Reroute { awaited, request });
+        let title = |_: &Reroute, cx: &App| i18n::text("broken.now_title", cx);
+        awaited::open(&offer, title, window, cx);
     });
+}
+
+/// Whether open profiles are to go on by their new way at once.
+struct Reroute {
+    awaited: Awaited,
+    request: ProfileReroute,
+}
+
+impl Awaits for Reroute {
+    fn awaited(&mut self) -> &mut Awaited {
+        &mut self.awaited
+    }
+}
+
+impl Reroute {
+    /// The new way is tried first, and that takes some seconds.
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.awaited.begin() {
+            return;
+        }
+        cx.notify();
+        let answer = Ui::global(cx).core.call(self.request.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            if awaited::hear(&this, answer, cx).await.is_some() {
+                let _ = this.update_in(cx, |this, window, cx| this.awaited.close(window, cx));
+            }
+        })
+        .detach();
+    }
+}
+
+impl Render for Reroute {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let later = Action::new(
+            "proxy-later",
+            i18n::text("broken.next_time", cx),
+            ActionLook::Quiet,
+            gpui_kit::component::WindowExt::close_dialog,
+        );
+        let now = Action::new(
+            "proxy-now",
+            i18n::text("broken.now", cx),
+            ActionLook::Main,
+            move |window, cx| this.update(cx, |this, cx| this.go(window, cx)),
+        );
+        Contents::new()
+            .child(words(i18n::text("broken.now_text", cx), cx))
+            .children(self.awaited.problem().map(|text| trouble(text, cx)))
+            .buttons([later, now.busy(self.awaited.is_busy())])
+    }
 }
 
 /// The question a profile did not open with.
@@ -326,7 +370,7 @@ fn ask_about_foreign(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
             allow_direct: true,
             ..ProfileLaunch::default()
         };
-        send(request, cx, |_, _, _| {});
+        begin(request, cx);
     };
     confirm::ask(question, remove, window, cx);
 }
@@ -356,7 +400,7 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
                     allow_direct: true,
                     ..ProfileLaunch::default()
                 };
-                send(request, cx, |_, _, _| {});
+                begin(request, cx);
             },
         );
         let title = i18n::text("gate.computer.title", cx);

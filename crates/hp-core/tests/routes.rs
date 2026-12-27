@@ -382,7 +382,7 @@ async fn proxies_are_given_out_in_turn_and_taken_back() {
     ask(
         &core,
         "profile_revert",
-        json!({ "profiles": before["profiles"] }),
+        json!({ "profiles": before["profiles"], "parts": ["route"] }),
     )
     .await
     .unwrap();

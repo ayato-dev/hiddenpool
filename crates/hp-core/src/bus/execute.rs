@@ -370,7 +370,7 @@ impl Core {
             }
             Command::ProfileRevert(request) => {
                 let reverted = async {
-                    store.profiles().revert(request.profiles).await?;
+                    store.profiles().revert(request).await?;
                     Ok::<_, StoreError>(Ack {})
                 };
                 self.change(reverted).await

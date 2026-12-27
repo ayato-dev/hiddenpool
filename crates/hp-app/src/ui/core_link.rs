@@ -18,6 +18,7 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use super::agents::AgentsStore;
 use super::engines::EnginesStore;
@@ -30,7 +31,8 @@ use super::{Ui, window};
 
 /// The core answers simple commands at once; silence for this long means it is stuck.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
-/// Events are collected for this long after the first one, so that a burst redraws once.
+/// After every piece of news the next one is collected for this long, so that a burst does not
+/// redraw without end.
 const BATCH: Duration = Duration::from_millis(80);
 
 #[derive(Clone)]
@@ -38,6 +40,8 @@ pub struct CoreLink {
     runtime: Handle,
     bus: Arc<dyn CommandBus>,
     shutdown: ShutdownSignal,
+    /// Changes that are not answered yet: the program does not end before them.
+    changes: TaskTracker,
 }
 
 impl CoreLink {
@@ -46,6 +50,7 @@ impl CoreLink {
             runtime,
             bus,
             shutdown,
+            changes: TaskTracker::new(),
         }
     }
 
@@ -70,8 +75,11 @@ impl CoreLink {
     ) -> impl Future<Output = Result<R::Output, CommandError>> + use<R> {
         let bus = Arc::clone(&self.bus);
         let envelope = envelope(request);
+        let is_change = !R::META.read_only && !R::META.slow;
+        let change = is_change.then(|| self.changes.token());
         // A list of ten thousand profiles is decoded here as well, away from the window.
         let answer = self.run(async move {
+            let _change = change;
             let answer = bus.dispatch(envelope);
             if R::META.slow {
                 return decode::<R>(answer.await?);
@@ -114,10 +122,13 @@ impl CoreLink {
         (watching, answer)
     }
 
-    /// Asks the core to shut down; [`Self::stopped`] tells when it has.
+    /// Asks the core to shut down as soon as it has made the changes it was asked for before;
+    /// [`Self::stopped`] tells when it has.
     pub fn quit(&self) {
         let link = self.clone();
         self.runtime.spawn(async move {
+            link.changes.close();
+            link.changes.wait().await;
             hp_core::quit(&*link.bus, &link.shutdown, Caller::Ui).await;
         });
     }
@@ -311,6 +322,7 @@ pub fn watch(cx: &mut App) {
     .detach();
 }
 
+/// What comes after a pause is told at once: somebody may have pressed a button and looks at it.
 async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::UnboundedSender<News>) {
     loop {
         let mut news = News::default();
@@ -319,7 +331,6 @@ async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::Unbo
             Err(RecvError::Lagged(_)) => news.assume_everything_changed(),
             Err(RecvError::Closed) => return,
         }
-        tokio::time::sleep(BATCH).await;
         loop {
             match events.try_recv() {
                 Ok(event) => news.add(&event),
@@ -331,6 +342,7 @@ async fn collect(mut events: broadcast::Receiver<CoreEvent>, batches: mpsc::Unbo
         if batches.send(news).is_err() {
             return;
         }
+        tokio::time::sleep(BATCH).await;
     }
 }
 
@@ -372,8 +384,12 @@ fn tell(news: &News, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use hp_domain::command::BusFuture;
     use hp_domain::command::extensions::ExtensionCheckUpdates;
+    use hp_domain::command::profiles::ProfileRestore;
+    use hp_domain::command::registry::CommandName;
     use hp_domain::command::system::SystemReport;
     use hp_domain::id::OperationId;
 
@@ -409,6 +425,44 @@ mod tests {
 
     fn link(core: FakeCore) -> CoreLink {
         CoreLink::new(Handle::current(), Arc::new(core), ShutdownSignal::default())
+    }
+
+    /// Needs a second for every change and writes down what it has done.
+    #[derive(Default)]
+    struct SlowCore(Mutex<Vec<CommandName>>);
+
+    impl CommandBus for SlowCore {
+        fn dispatch(&self, envelope: Envelope) -> BusFuture<'_, Reply> {
+            Box::pin(async move {
+                let name = envelope.command.name();
+                if name != CommandName::AppQuit {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                self.0.lock().unwrap().push(name);
+                Ok(Reply::Done(serde_json::json!({})))
+            })
+        }
+
+        fn wait(&self, _: OperationId, _: Duration) -> BusFuture<'_, OperationOutcome> {
+            Box::pin(std::future::pending())
+        }
+
+        fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+            broadcast::channel(1).1
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_core_ends_after_the_changes_it_was_asked_for_before() {
+        let slow = Arc::new(SlowCore::default());
+        let bus = Arc::clone(&slow) as Arc<dyn CommandBus>;
+        let core = CoreLink::new(Handle::current(), bus, ShutdownSignal::default());
+        // Nobody waits for the answer: the window is gone.
+        drop(core.call(ProfileRestore::default()));
+        core.quit();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let done = slow.0.lock().unwrap().clone();
+        assert_eq!(done, [CommandName::ProfileRestore, CommandName::AppQuit]);
     }
 
     #[test]
@@ -464,6 +518,27 @@ mod tests {
                 .unwrap();
         }
         assert!(ready.recv().await.unwrap().settings_changed);
+        tokio::time::sleep(BATCH * 3).await;
+        assert!(ready.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_event_is_told_at_once_and_what_follows_together() {
+        let (events, received) = broadcast::channel(1000);
+        let (batches, mut ready) = mpsc::unbounded_channel();
+        tokio::spawn(collect(received, batches));
+        let started = tokio::time::Instant::now();
+        events.send(CoreEvent::SessionsChanged).unwrap();
+        assert!(ready.recv().await.unwrap().sessions_changed);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        for revision in 0..500 {
+            events
+                .send(CoreEvent::SettingsChanged { revision })
+                .unwrap();
+        }
+        let news = ready.recv().await.unwrap();
+        assert!(news.settings_changed && !news.sessions_changed);
+        assert_eq!(started.elapsed(), BATCH);
         tokio::time::sleep(BATCH * 3).await;
         assert!(ready.try_recv().is_err());
     }

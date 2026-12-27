@@ -33,7 +33,7 @@ use crate::ui::card;
 use crate::ui::core_link::send;
 use crate::ui::format;
 use crate::ui::profiles::{chosen, explain_text};
-use crate::ui::written::Written;
+use crate::ui::written::{self, Written};
 use crate::ui::{Ui, exchange, i18n, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +159,7 @@ impl Details {
                 }
             },
         ));
-        subscriptions.push(cx.on_release(Self::save_the_rest));
+        subscriptions.extend(written::save_at_the_end(Self::save_the_rest, cx));
         let mut details = Self {
             id,
             store,
@@ -315,8 +315,7 @@ impl Details {
         }
     }
 
-    /// The window goes away together with the field the person was typing in, before the field
-    /// learns that it has been left.
+    /// See [`written::save_at_the_end`].
     fn save_the_rest(&mut self, cx: &mut App) {
         if self.card(cx).is_none() {
             return;

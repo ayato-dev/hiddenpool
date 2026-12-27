@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use super::Callback;
 use super::check::CheckBox;
-use super::feedback::{Hover, ring};
+use super::feedback::{Hover, is_press, ring};
 use super::form::sign;
 use crate::motion::shade;
 use crate::{Glyph, Icon, TextRole, TextStyled as _, Tokens, metrics, tokens};
@@ -321,9 +321,11 @@ impl ListRow {
         };
         let ground = shade(id, "ground", ground, window, cx);
         let ink = shade(id, "ink", ink, window, cx);
-        let run = end.run;
+        let (run, name) = (end.run, id.to_string());
         let tail = div()
             .id(id.clone())
+            // How a test finds what to press; nothing outside the tests.
+            .debug_selector(move || name)
             .role(Role::Button)
             .aria_label(end.label.clone())
             .flex()
@@ -339,9 +341,11 @@ impl ListRow {
             .bg(ground)
             .text_role(TextRole::BodyStrong)
             .text_color(ink)
-            .on_click(move |_, window, cx| {
+            .on_click(move |click, window, cx| {
                 cx.stop_propagation();
-                run(window, cx);
+                if is_press(click) {
+                    run(window, cx);
+                }
             })
             .child(Glyph::new(end.icon, metrics::ICON_SMALL))
             .child(div().min_w_0().truncate().child(end.label));

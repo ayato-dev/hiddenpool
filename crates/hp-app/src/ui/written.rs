@@ -1,7 +1,27 @@
 //! The fields of a window whose texts the core keeps: each is saved when the person leaves it.
 
 use gpui_kit::component::input::AnyInputState;
-use gpui_kit::{App, SharedString, Window};
+use gpui_kit::{App, Context, EventEmitter, SharedString, Subscription, Window};
+
+use super::Ui;
+
+/// Tells that the program is about to end.
+pub struct End;
+
+impl EventEmitter<Self> for End {}
+
+/// Calls `save` when the fields go away with their window and when the program ends: nobody tells
+/// the one the person is typing in that it has been left.
+pub fn save_at_the_end<T: 'static>(
+    save: fn(&mut T, &mut App),
+    cx: &mut Context<T>,
+) -> [Subscription; 2] {
+    let end = Ui::global(cx).end.clone();
+    [
+        cx.on_release(save),
+        cx.subscribe(&end, move |this, _, _: &End, cx| save(this, cx)),
+    ]
+}
 
 struct Text<F> {
     at: F,
@@ -33,15 +53,29 @@ pub struct Written<F> {
 
 impl<F: Copy + Eq> Written<F> {
     pub fn new(fields: impl IntoIterator<Item = (F, AnyInputState)>) -> Self {
-        let text = |(at, field)| Text {
+        let mut written = Self {
+            texts: Vec::new(),
+            problem: None,
+        };
+        for (at, field) in fields {
+            written.add(at, field);
+        }
+        written
+    }
+
+    /// One more field: that of something that has come into a list.
+    pub fn add(&mut self, at: F, field: AnyInputState) {
+        self.texts.push(Text {
             at,
             field,
             kept: SharedString::default(),
-        };
-        Self {
-            texts: fields.into_iter().map(text).collect(),
-            problem: None,
-        }
+        });
+    }
+
+    /// What the field was for is gone.
+    pub fn forget(&mut self, at: F) {
+        self.texts.retain(|text| text.at != at);
+        self.forgive(at);
     }
 
     fn text(&self, at: F) -> Option<&Text<F>> {
@@ -51,6 +85,12 @@ impl<F: Copy + Eq> Written<F> {
     pub fn value(&self, at: F, cx: &App) -> SharedString {
         self.text(at)
             .map_or_else(SharedString::default, |text| text.value(cx))
+    }
+
+    /// What the core has.
+    pub fn kept(&self, at: F) -> SharedString {
+        self.text(at)
+            .map_or_else(SharedString::default, |text| text.kept.clone())
     }
 
     /// The fields that say something else than the core.
@@ -95,6 +135,13 @@ impl<F: Copy + Eq> Written<F> {
         }
     }
 
+    /// The person has changed their mind: the field shows what the core has.
+    pub fn give_up(&self, at: F, window: &mut Window, cx: &mut App) {
+        if let Some(text) = self.text(at) {
+            text.set(text.kept.clone(), window, cx);
+        }
+    }
+
     pub fn refuse(&mut self, at: F, problem: SharedString) {
         self.problem = Some((at, problem));
     }
@@ -107,5 +154,10 @@ impl<F: Copy + Eq> Written<F> {
     pub fn problem(&self, at: F) -> Option<SharedString> {
         let problem = self.problem.as_ref().filter(|(blamed, _)| *blamed == at);
         problem.map(|(_, text)| text.clone())
+    }
+
+    /// Whichever field it is about.
+    pub fn any_problem(&self) -> Option<SharedString> {
+        self.problem.as_ref().map(|(_, text)| text.clone())
     }
 }

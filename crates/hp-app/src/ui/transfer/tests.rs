@@ -277,6 +277,46 @@ fn cookies_wait_for_something_to_load(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn cookies_are_saved_under_the_bar(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1).remove(0).id;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("shop.json");
+    let save = |page: &mut Page| {
+        page.window
+            .update(|window, cx| cookies::run(cookies::Work::Save, id, window, cx));
+    };
+    save(&mut page);
+    // The window of the system is open already.
+    save(&mut page);
+    page.window
+        .simulate_new_path_selection(move |_| Some(file.clone()));
+    assert!(!page.window.did_prompt_for_new_path());
+    let is_at_work = |page: &mut Page| page.window.update(|_, cx| super::bar(cx).is_some());
+    page.window.run_until_parked();
+    assert!(is_at_work(&mut page));
+    // There is no browser on this computer to read them with.
+    page.is_done();
+    assert!(!is_at_work(&mut page));
+}
+
+#[gpui_kit::test]
+fn a_press_opens_one_window_of_the_system(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let ids = page.create("Shop", 1).iter().map(|card| card.id).collect();
+    page.export(ids);
+    page.click(BROWSER_DATA);
+    page.click("export-go-on");
+    page.click("export-go-on");
+    page.window.simulate_new_path_selection(|_| None);
+    assert!(!page.window.did_prompt_for_new_path());
+    // The person has changed their mind about the place, and may press again.
+    page.settle();
+    page.click("export-go-on");
+    assert!(page.window.did_prompt_for_new_path());
+}
+
+#[gpui_kit::test]
 fn what_is_kept_is_chosen_in_the_settings(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     page.go_to(crate::ui::section::Section::Settings);

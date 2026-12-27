@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, TestAppContext,
-    VisualTestContext, Window, px,
+    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent, MouseUpEvent,
+    Pixels, Point, TestAppContext, VisualTestContext, Window, px,
 };
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
 use hp_domain::SystemClock;
@@ -166,7 +166,7 @@ impl Page {
     /// Lets the core, the disk and the interface answer each other. Real time passes for the
     /// first two and pretended time for the last.
     pub fn settle(&mut self) {
-        // The core collects its events for 80 ms before it tells them.
+        // What follows an event of the core is told up to 80 ms later.
         const QUIET_ROUNDS: usize = 24;
         // Some answers come only at the end of something long.
         const PATIENCE: Duration = Duration::from_secs(10);
@@ -288,25 +288,43 @@ impl Page {
         self.settle();
     }
 
-    /// Presses the button with this id as the mouse does.
-    pub fn click(&mut self, button: &'static str) {
-        // What was moving when it was last drawn has come to its place by now.
+    /// Where this element is. What was moving when it was last drawn has come to its place by now.
+    pub fn bounds(&mut self, element: &'static str) -> Bounds<Pixels> {
         self.window.update(|window, _| window.refresh());
         self.window.run_until_parked();
-        let bounds = self.window.debug_bounds(button);
-        let bounds = bounds.unwrap_or_else(|| panic!("there is no {button} on the screen"));
-        self.window
-            .simulate_click(bounds.center(), Modifiers::default());
+        let bounds = self.window.debug_bounds(element);
+        bounds.unwrap_or_else(|| panic!("there is no {element} on the screen"))
+    }
+
+    /// Presses the button with this id as the mouse does.
+    pub fn click(&mut self, button: &'static str) {
+        let place = self.bounds(button).center();
+        self.window.simulate_click(place, Modifiers::default());
         self.settle();
+    }
+
+    /// A double click, with time enough for the first press to do its work.
+    pub fn click_twice(&mut self, position: Point<Pixels>) {
+        for click_count in [1, 2] {
+            self.window.simulate_event(MouseDownEvent {
+                position,
+                click_count,
+                ..MouseDownEvent::default()
+            });
+            self.window.simulate_event(MouseUpEvent {
+                position,
+                click_count,
+                ..MouseUpEvent::default()
+            });
+            self.settle();
+        }
     }
 
     /// Whether nothing is painted over this element, which has a ground of its own. A click does
     /// not tell: GPUI hands it out by another order than the one it paints in.
     pub fn is_seen(&mut self, element: &'static str) -> bool {
         const ROUNDING: Pixels = px(1.);
-        self.window.update(|window, _| window.refresh());
-        self.window.run_until_parked();
-        let bounds = self.window.debug_bounds(element).unwrap();
+        let bounds = self.bounds(element);
         self.window.update(|window, _| {
             let scale = window.scale_factor();
             let (place, middle) = (bounds.dilate(ROUNDING), bounds.center().scale(scale));
@@ -327,6 +345,26 @@ impl Page {
     pub fn shown(&mut self) -> Vec<String> {
         let screen = self.screen();
         self.window.update(|_, cx| screen.read(cx).shown())
+    }
+
+    /// The window is closed while the program goes on, and opened again.
+    pub fn reopen(&mut self) {
+        self.window.update(|window, _| window.remove_window());
+        self.settle();
+        let cx: &TestAppContext = &self.window;
+        cx.update(super::window::show);
+        cx.run_until_parked();
+        self.window = VisualTestContext::from_window(cx.windows()[0], cx);
+        self.settle();
+    }
+
+    /// Ends the program. What is left of the profiles is on the disk.
+    pub fn quit(mut self) -> Vec<ProfileCard> {
+        self.window.update(|_, cx| super::quit(cx));
+        self.settle();
+        let opened = Store::open(self.data.path(), Arc::new(SystemClock));
+        self.runtime
+            .block_on(async { opened.await.unwrap().profiles().list(false).await.unwrap() })
     }
 
     pub fn has_dialog(&mut self) -> bool {

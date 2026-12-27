@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div,
 };
 use hp_domain::command::transfer::{
     EXTENSION, FileContents, FilePart, FileProfile, ProfileImport, ProfileImportLook,
@@ -30,7 +30,7 @@ use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::{chosen, engine_name, entries};
 use crate::ui::proxies::pick::{Offer, ProxyList};
 use crate::ui::proxies::words;
-use crate::ui::{Ui, card, i18n, window};
+use crate::ui::{Ui, card, files, i18n, window};
 
 enum State {
     /// The file is being read. With a password that takes a second or two.
@@ -75,22 +75,12 @@ pub fn is_ours(path: &Path) -> bool {
 
 /// Lets the person choose a file and shows what is in it.
 pub fn choose_file(window: &mut Window, cx: &mut App) {
-    let chosen = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: None,
-    });
+    let chosen = files::choose(cx);
     window
         .spawn(cx, async move |cx| {
-            // No answer: the person has closed the window of Windows.
-            let Ok(Ok(Some(files))) = chosen.await else {
-                return;
-            };
-            let Some(path) = files.into_iter().next() else {
-                return;
-            };
-            let _ = cx.update(|window, cx| open(path, window, cx));
+            if let Some(path) = chosen.await {
+                let _ = cx.update(|window, cx| open(path, window, cx));
+            }
         })
         .detach();
 }
@@ -238,7 +228,7 @@ impl Import {
             let text = i18n::text_counted("transfer.imported", done.profile_ids.len(), cx);
             toast::show(ToastKind::Info, text, None, window, cx);
         };
-        run(Kind::Import, count, request, cx, tell);
+        run(Kind::Import(count), request, cx, tell);
     }
 
     fn profile(&self, ix: usize, profile: &FileProfile, cx: &mut Context<Self>) -> CheckRow {
@@ -295,15 +285,16 @@ impl Import {
     }
 
     fn open_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        // The list is kept in here, so it must not keep the window with the file.
+        let this = cx.weak_entity();
         let done: Callback = {
             let this = this.clone();
             Rc::new(move |_, cx| {
-                this.update(cx, Self::leave_list);
+                let _ = this.update(cx, Self::leave_list);
             })
         };
         let take = move |ids: Vec<RouteId>, _: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| this.set_proxies(Proxies::Own(ids), cx));
+            let _ = this.update(cx, |this, cx| this.set_proxies(Proxies::Own(ids), cx));
         };
         let list = ProxyList::new(Offer::Others, None, done, Rc::new(take), window, cx);
         list.focus(window, cx);

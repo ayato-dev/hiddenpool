@@ -19,7 +19,11 @@ pub enum Reading {
     #[default]
     First,
     Done,
-    Failed(CommandError),
+    Failed {
+        why: CommandError,
+        /// The person has asked for one more try.
+        is_tried_again: bool,
+    },
 }
 
 impl Reading {
@@ -34,11 +38,17 @@ impl Reading {
         match self {
             // The answer takes a moment; a flash of words would only distract.
             Self::First => Some(div().flex_1().into_any_element()),
-            Self::Failed(error) => {
+            Self::Failed {
+                why,
+                is_tried_again,
+            } => {
                 let label = i18n::text("profiles.try_again", cx);
-                let nothing = EmptyState::new(i18n::text(failed, cx), window::explain(error, cx));
-                let nothing = nothing.action(Icon::Undo, label, move |_, cx| again(cx));
-                Some(nothing.into_any_element())
+                let nothing = EmptyState::new(i18n::text(failed, cx), window::explain(why, cx));
+                let nothing = nothing.action(Icon::Undo, label, move |window, cx| {
+                    again(cx);
+                    window.refresh();
+                });
+                Some(nothing.busy(*is_tried_again).into_any_element())
             }
             Self::Done => None,
         }
@@ -65,6 +75,9 @@ impl Reads {
         if is_turn {
             self.has_learned = false;
         }
+        if let Reading::Failed { is_tried_again, .. } = &mut self.reading {
+            *is_tried_again = true;
+        }
         is_turn
     }
 
@@ -84,7 +97,10 @@ impl Reads {
             }
             Err(error) => {
                 tracing::error!(%error, what, "cannot read a list");
-                self.reading = Reading::Failed(error);
+                self.reading = Reading::Failed {
+                    why: error,
+                    is_tried_again: false,
+                };
                 None
             }
         }
@@ -134,7 +150,7 @@ impl Edits {
 }
 
 /// Tells of a refusal that has no place of its own on the screen.
-pub fn tell(answer: Task<Result<(), CommandError>>, cx: &App) {
+pub fn tell<T: 'static>(answer: Task<Result<T, CommandError>>, cx: &App) {
     cx.spawn(async move |cx| {
         if let Err(error) = answer.await {
             cx.update(|cx| refuse(&error, cx));
@@ -177,8 +193,13 @@ mod tests {
         assert!(reads.begin());
         let failed = CommandError::new(ErrorCode::Timeout, []);
         assert_eq!(reads.take::<()>(Err(failed), ""), None);
-        assert!(matches!(reads.reading(), Reading::Failed(_)));
+        let is_tried_again = |reads: &Reads| match reads.reading() {
+            Reading::Failed { is_tried_again, .. } => Some(*is_tried_again),
+            _ => None,
+        };
+        assert_eq!(is_tried_again(&reads), Some(false));
         assert!(!reads.end() && reads.begin());
+        assert_eq!(is_tried_again(&reads), Some(true));
         reads.take(Ok(()), "");
         assert!(matches!(reads.reading(), Reading::Done));
     }

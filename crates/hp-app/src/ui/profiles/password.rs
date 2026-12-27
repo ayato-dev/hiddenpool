@@ -4,7 +4,6 @@
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::dialog::DialogId;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     Subscription, Window,
@@ -13,19 +12,18 @@ use hp_domain::ProfileId;
 use hp_domain::command::seals::{
     ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal,
 };
-use hp_domain::error::CommandError;
 use hp_domain::profile::ProfileCard;
 use hp_domain::route::Password;
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
-use hp_ui::components::dialog::{self, Contents};
+use hp_ui::components::dialog::Contents;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::metrics;
 
 use super::{entries, gate, send};
+use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
-use crate::ui::{Ui, card, i18n, window};
+use crate::ui::{Ui, card, i18n};
 
 /// What to do with the passwords of profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,15 +141,18 @@ impl Purpose {
 }
 
 struct Form {
-    /// The one it stands in: another may be open over it when the answer comes.
-    dialog: Option<DialogId>,
+    awaited: Awaited,
     purpose: Purpose,
     ids: Vec<ProfileId>,
     fields: Entity<PasswordFields>,
     understands: bool,
-    is_busy: bool,
-    problem: Option<SharedString>,
     _subscription: Subscription,
+}
+
+impl Awaits for Form {
+    fn awaited(&mut self) -> &mut Awaited {
+        &mut self.awaited
+    }
 }
 
 fn open(purpose: Purpose, ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
@@ -160,12 +161,7 @@ fn open(purpose: Purpose, ids: Vec<ProfileId>, window: &mut Window, cx: &mut App
     }
     let form = cx.new(|cx| Form::new(purpose, ids, window, cx));
     let fields = form.read(cx).fields.clone();
-    let shown = form.clone();
-    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
-        let title = shown.read(cx).title(cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(shown.clone())
-    });
-    form.update(cx, |form, _| form.dialog = Some(dialog));
+    awaited::open(&form, Form::title, window, cx);
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     fields.update(cx, |fields, cx| fields.focus(0, window, cx));
 }
@@ -178,25 +174,21 @@ impl Form {
         cx: &mut Context<Self>,
     ) -> Self {
         let fields = cx.new(|cx| PasswordFields::new(purpose.fields(), window, cx));
-        let subscription = cx.subscribe_in(&fields, window, |this, _, event, window, cx| {
-            match event {
-                PasswordEvent::Changed if this.problem.is_some() => {
-                    // What is being corrected needs no blame.
-                    this.problem = None;
-                    cx.notify();
+        let subscription =
+            cx.subscribe_in(&fields, window, |this, _, event, window, cx| match event {
+                PasswordEvent::Changed => {
+                    if this.awaited.forgive() {
+                        cx.notify();
+                    }
                 }
-                PasswordEvent::Changed => {}
                 PasswordEvent::Done => this.submit(window, cx),
-            }
-        });
+            });
         Self {
-            dialog: None,
+            awaited: Awaited::default(),
             purpose,
             ids,
             fields,
             understands: false,
-            is_busy: false,
-            problem: None,
             _subscription: subscription,
         }
     }
@@ -216,7 +208,7 @@ impl Form {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy {
+        if self.awaited.is_busy() {
             return;
         }
         let fields = self.fields.read(cx);
@@ -235,17 +227,16 @@ impl Form {
             None
         };
         if let Some(problem) = problem {
-            self.problem = Some(i18n::text(problem, cx));
+            self.awaited.blame(i18n::text(problem, cx));
             cx.notify();
             return;
         }
-        self.is_busy = true;
-        self.problem = None;
+        self.awaited.begin();
         cx.notify();
         let (core, profile_ids) = (Ui::global(cx).core.clone(), self.ids.clone());
-        let purpose = self.purpose.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = match &purpose {
+        let (purpose, password) = (self.purpose.clone(), new.clone());
+        let answer = async move {
+            match purpose {
                 Purpose::Unlock { .. } => {
                     let request = ProfileUnlock {
                         profile_ids,
@@ -254,7 +245,6 @@ impl Form {
                     core.call(request).await.map(|output| output.profiles)
                 }
                 Purpose::Give | Purpose::New(_) => {
-                    let password = new.clone();
                     let request = ProfileSeal {
                         profile_ids,
                         password,
@@ -262,11 +252,10 @@ impl Form {
                     core.call(request).await.map(|_| Vec::new())
                 }
                 Purpose::Change => {
-                    let new = new.clone();
                     let request = ProfilePassword {
                         profile_ids,
                         old,
-                        new,
+                        new: password,
                     };
                     core.call(request).await.map(|_| Vec::new())
                 }
@@ -277,30 +266,23 @@ impl Form {
                     };
                     core.call(request).await.map(|_| Vec::new())
                 }
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.is_busy = false;
-                this.take(answer, &new, window, cx);
-                cx.notify();
-            });
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(opened) = awaited::hear(&this, answer, cx).await {
+                let _ = this.update_in(cx, |this, window, cx| this.take(opened, new, window, cx));
+            }
         })
         .detach();
     }
 
     fn take(
         &mut self,
-        answer: Result<Vec<ProfileCard>, CommandError>,
-        new: &Password,
+        opened: Vec<ProfileCard>,
+        new: Password,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let opened = match answer {
-            Ok(opened) => opened,
-            Err(error) => {
-                self.problem = Some(window::explain(&error, cx));
-                return;
-            }
-        };
         match self.purpose.clone() {
             Purpose::Unlock { launch } => {
                 let before = self.ids.len();
@@ -309,7 +291,7 @@ impl Form {
                 let store = Ui::global(cx).profiles.clone();
                 store.update(cx, |store, cx| store.learn(opened, cx));
                 if self.ids.is_empty() {
-                    self.close(window, cx);
+                    self.awaited.close(window, cx);
                     // The next question cannot open while this one is still there.
                     window.defer(cx, move |_, cx| {
                         if !launch.is_empty() {
@@ -319,7 +301,8 @@ impl Form {
                     return;
                 }
                 let is_wrong = self.ids.len() == before;
-                self.problem = Some(if is_wrong {
+                self.awaited.end();
+                self.awaited.blame(if is_wrong {
                     i18n::text("refusals.password_wrong", cx)
                 } else {
                     i18n::text_counted("password.others", self.ids.len(), cx)
@@ -330,17 +313,12 @@ impl Form {
                 });
             }
             Purpose::New(ready) => {
-                ready(new.clone(), cx);
-                self.close(window, cx);
+                ready(new, cx);
+                self.awaited.close(window, cx);
             }
-            Purpose::Give | Purpose::Change | Purpose::Take => self.close(window, cx),
+            Purpose::Give | Purpose::Change | Purpose::Take => self.awaited.close(window, cx),
         }
-    }
-
-    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.dialog {
-            window.close_dialog_by_id(dialog, cx);
-        }
+        cx.notify();
     }
 
     fn understand(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -353,7 +331,7 @@ impl Form {
             move |is_on, _, cx| {
                 this.update(cx, |this, cx| {
                     this.understands = is_on;
-                    this.problem = None;
+                    this.awaited.forgive();
                     cx.notify();
                 });
             },
@@ -367,11 +345,7 @@ impl Render for Form {
         let key = self.purpose.key();
         let about = self.purpose.about().map(|key| i18n::text(key, cx));
         let understand = self.purpose.warns().then(|| self.understand(cx));
-        let label = if self.is_busy {
-            i18n::text("password.busy", cx)
-        } else {
-            i18n::text(&format!("password.{key}.yes"), cx)
-        };
+        let label = i18n::text(&format!("password.{key}.yes"), cx);
         let yes = Action::new(
             "password-yes",
             label,
@@ -380,11 +354,15 @@ impl Render for Form {
                 this.update(cx, |this, cx| this.submit(window, cx));
             },
         );
+        let problem = self.awaited.problem();
         Contents::new()
             .children(about.map(|text| card::words(text, cx)))
             .child(self.fields.clone())
             .children(understand)
-            .children(self.problem.clone().map(|text| card::trouble(text, cx)))
-            .buttons([card::cancel("password-cancel", cx), yes])
+            .children(problem.map(|text| card::trouble(text, cx)))
+            .buttons([
+                card::cancel("password-cancel", cx),
+                yes.busy(self.awaited.is_busy()),
+            ])
     }
 }

@@ -12,7 +12,7 @@ use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use hp_domain::command::engines::{EngineCancel, EngineList};
 use hp_domain::command::fingerprints::{
-    Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate,
+    Checking, FingerprintGet, FingerprintRestore, FingerprintUpdate, PresetCreate,
 };
 use hp_domain::command::profiles::{
     GroupCreate, ProfileClone, ProfilePatch, ProfileTrash, ProfileUpdate, StageCreate,
@@ -241,6 +241,60 @@ fn the_button_of_a_toast_takes_back_what_the_toast_tells_of(cx: &mut TestAppCont
     assert_eq!(pinned(&mut page), 0);
 }
 
+/// `Ctrl+Z` is for the last thing the person has done, and for nothing else.
+#[gpui_kit::test]
+fn the_keys_take_back_the_last_change_alone(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let group = page.ask(GroupCreate {
+        name: GroupName::new("Ads").unwrap(),
+        color: LabelColor::Blue,
+    });
+    let now = |page: &mut Page| {
+        let card = page.lists().profiles[0].clone();
+        (card.pinned, card.group_id)
+    };
+    page.press("home");
+    page.press("secondary-p");
+    // Somebody else changes it meanwhile.
+    page.ask(ProfileUpdate {
+        profile_id: id,
+        patch: ProfilePatch {
+            group_id: Some(Some(group.id)),
+            ..ProfilePatch::default()
+        },
+    });
+    assert_eq!(now(&mut page), (true, Some(group.id)));
+    page.press("secondary-z");
+    assert_eq!(now(&mut page), (false, Some(group.id)));
+
+    // A change in the window of the profile is the last one as well.
+    page.press("secondary-p");
+    page.press("enter");
+    page.choose("profile-group", "menu-0");
+    page.press("escape");
+    assert_eq!(now(&mut page), (true, None));
+    page.press("secondary-z");
+    assert_eq!(now(&mut page), (true, Some(group.id)));
+    page.press("secondary-z");
+    assert_eq!(
+        now(&mut page),
+        (true, Some(group.id)),
+        "there is one way back"
+    );
+}
+
+#[gpui_kit::test]
+fn an_old_change_is_not_taken_back_by_the_keys(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("secondary-p");
+    page.window.executor().advance_clock(super::undo::IN_MIND);
+    page.press("secondary-z");
+    assert!(page.lists().profiles[0].pinned);
+}
+
 #[gpui_kit::test]
 fn a_window_goes_with_its_profile(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
@@ -326,6 +380,30 @@ fn questions_wait_for_each_other(cx: &mut TestAppContext) {
     assert!(!page.has_dialog());
 }
 
+/// The browser has met the same extension again before anybody has looked.
+#[gpui_kit::test]
+fn a_question_that_comes_back_at_once_is_asked_again(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let asks = || {
+        let names = vec!["Switch".to_owned()];
+        let problem = LaunchProblem::ForeignExtensions { names };
+        vec![session(id, SessionState::Failed(problem))]
+    };
+    page.hear(asks());
+    page.press("escape");
+    assert!(!page.has_dialog());
+    page.window.update(|_, cx| {
+        let profiles = Ui::global(cx).profiles.clone();
+        profiles.update(cx, |profiles, cx| {
+            profiles.learn_sessions(vec![session(id, SessionState::Queued)], cx);
+            profiles.take_sessions(asks(), cx);
+        });
+    });
+    page.settle();
+    assert!(page.has_dialog());
+}
+
 #[gpui_kit::test]
 fn a_profile_that_got_its_proxy_goes_on_to_open(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
@@ -347,11 +425,11 @@ fn an_open_profile_is_asked_about_another_proxy_only(cx: &mut TestAppContext) {
     let id = page.create("Shop", 1)[0].id;
     let give = |page: &mut Page, route| {
         page.window
-            .update(|window, cx| gate::give(vec![id], |_, _, _| {})(vec![route], window, cx));
+            .update(|window, cx| gate::give(vec![id], |_, _| {})(vec![route], window, cx));
         page.settle();
     };
     page.window.update(|window, cx| {
-        pick::open(None, gate::give(vec![id], |_, _, _| {}), window, cx);
+        pick::open(None, gate::give(vec![id], |_, _| {}), window, cx);
     });
     page.settle();
     page.write("socks5://198.51.100.1:1080");
@@ -473,6 +551,23 @@ fn a_new_name_is_saved_however_the_person_leaves_the_field(cx: &mut TestAppConte
     assert!(page.names().contains(&"By click".to_owned()));
 }
 
+/// Nobody tells the field that it has been left.
+#[gpui_kit::test]
+fn what_is_being_typed_outlives_the_window_and_the_program(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let rename = |page: &mut Page, name| {
+        page.press("home");
+        page.press("f2");
+        page.write(name);
+    };
+    rename(&mut page, "Store");
+    page.reopen();
+    assert_eq!(page.names(), ["Store"]);
+    rename(&mut page, "Market");
+    assert_eq!(page.quit()[0].name.as_str(), "Market");
+}
+
 #[gpui_kit::test]
 fn a_copy_has_a_name_of_its_own(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
@@ -513,7 +608,11 @@ fn deleting_for_good_asks_first(cx: &mut TestAppContext) {
     // The question is about these two, whatever comes into the bin meanwhile.
     ask(&mut page);
     trash(&mut page, &ids[2..]);
-    page.click("confirm-yes");
+    let yes = page.bounds("confirm-yes").center();
+    page.window.simulate_click(yes, Modifiers::default());
+    assert!(page.has_dialog(), "it stays until the core has done it");
+    page.settle();
+    assert!(!page.has_dialog());
     let bin = page.lists().bin;
     let left: Vec<_> = bin.iter().map(|card| card.id).collect();
     assert_eq!(left, ids[2..]);
@@ -538,6 +637,37 @@ fn a_group_is_added_in_its_dialog_and_deleted_groups_leave_the_panel(cx: &mut Te
     assert_eq!(groups[1].name.as_str(), "shop 2");
     page.press("escape");
     assert!(!page.has_dialog());
+}
+
+/// In a long list the next group comes under the pointer as soon as the first one is gone.
+#[gpui_kit::test]
+fn a_double_click_on_the_bin_deletes_one_group(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let groups: Vec<_> = (0..20)
+        .map(|number| {
+            page.ask(GroupCreate {
+                name: GroupName::new(&format!("Shop {number}")).unwrap(),
+                color: LabelColor::Blue,
+            })
+        })
+        .collect();
+    page.window
+        .update(|window, cx| labels::open(labels::List::Groups, window, cx));
+    page.settle();
+    let bin = page.bounds(format!("group-{}-delete", groups[0].id).leak());
+    page.click_twice(bin.center());
+    assert_eq!(page.lists().groups[..], groups[1..]);
+}
+
+/// Many people open everything with a double click.
+#[gpui_kit::test]
+fn a_double_click_on_a_row_opens_its_window(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let end = page.bounds(format!("{id}-end").leak());
+    let row = point(end.left() - px(30.), end.center().y);
+    page.click_twice(row);
+    assert!(page.is_open(), "the second press has closed it");
 }
 
 /// Without animations a dialog goes at once, and its fields do not hear that they were left.
@@ -579,6 +709,37 @@ fn an_answer_closes_only_its_own_dialog(cx: &mut TestAppContext) {
     page.settle();
     assert_eq!(page.lists().presets.len(), 1);
     assert!(page.has_dialog(), "the groups are still open");
+}
+
+/// Whoever has closed the window has not seen what was wrong in it.
+#[gpui_kit::test]
+fn a_refusal_is_told_even_when_its_window_is_closed(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let taken = serde_json::json!({ "name": "Old one", "profile_id": id });
+    page.ask(serde_json::from_value::<PresetCreate>(taken).unwrap());
+    let save = |page: &mut Page| {
+        page.window.update(|window, cx| {
+            super::presets::save(super::presets::Source::Profile(id), window, cx);
+        });
+        page.settle();
+        page.write("Old one");
+    };
+    let toasts = |page: &mut Page| {
+        page.window
+            .update(|window, cx| window.notifications(cx).len())
+    };
+    save(&mut page);
+    page.press("enter");
+    assert!(page.has_dialog(), "it is told in the window");
+    assert_eq!(toasts(&mut page), 0);
+    page.press("escape");
+
+    save(&mut page);
+    page.key("enter");
+    page.key("escape");
+    page.settle();
+    assert_eq!((page.has_dialog(), toasts(&mut page)), (false, 1));
 }
 
 #[gpui_kit::test]
@@ -1052,7 +1213,7 @@ fn a_broken_proxy_tells_of_itself_in_a_window_of_its_own(cx: &mut TestAppContext
     page.create("Shop", 3);
     let ids = page.lists().profiles.iter().map(|card| card.id).collect();
     page.window
-        .update(move |window, cx| pick::open(None, gate::give(ids, |_, _, _| {}), window, cx));
+        .update(move |window, cx| pick::open(None, gate::give(ids, |_, _| {}), window, cx));
     page.settle();
     page.write("socks5://198.51.100.1:1080");
     page.press("enter");

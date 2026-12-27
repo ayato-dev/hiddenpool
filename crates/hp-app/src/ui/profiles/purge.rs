@@ -3,23 +3,29 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Task, Window,
+    App, AppContext as _, AsyncApp, Context, IntoElement, ParentElement as _, Render, Task, Window,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfileDataSize, ProfilePurge, Purged};
 use hp_ui::components::action::{Action, ActionLook};
-use hp_ui::components::dialog::{self, Contents};
-use hp_ui::metrics;
+use hp_ui::components::dialog::Contents;
 
-use super::send;
-use crate::ui::card::words;
+use crate::ui::awaited::{self, Awaited, Awaits};
+use crate::ui::card::{trouble, words};
 use crate::ui::{Ui, i18n, window};
 
 struct Purge {
+    awaited: Awaited,
     ids: Vec<ProfileId>,
     /// `None`: nobody knows yet.
     size: Option<u64>,
     _counting: Task<()>,
+}
+
+impl Awaits for Purge {
+    fn awaited(&mut self) -> &mut Awaited {
+        &mut self.awaited
+    }
 }
 
 pub fn ask(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
@@ -28,9 +34,7 @@ pub fn ask(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
     }
     let title = i18n::text_counted("profiles.purge_title", ids.len(), cx);
     let purge = cx.new(|cx| Purge::new(ids, cx));
-    window.open_dialog(cx, move |dialog, _, cx| {
-        dialog::titled(dialog, title.clone(), metrics::WINDOW, cx).child(purge.clone())
-    });
+    awaited::open(&purge, move |_, _| title.clone(), window, cx);
 }
 
 impl Purge {
@@ -39,6 +43,7 @@ impl Purge {
             profile_ids: ids.clone(),
         });
         Self {
+            awaited: Awaited::default(),
             ids,
             size: None,
             _counting: cx.spawn(async move |this, cx| {
@@ -50,6 +55,25 @@ impl Purge {
                 });
             }),
         }
+    }
+
+    fn purge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.awaited.begin() {
+            return;
+        }
+        cx.notify();
+        // Only what the person was asked about, whatever has come into the bin since.
+        let answer = Ui::global(cx).core.call(ProfilePurge {
+            profile_ids: self.ids.clone(),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(purged) = awaited::hear(&this, answer, cx).await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| this.awaited.close(window, cx));
+            AsyncApp::update(cx, |cx| tell_about_kept(purged, cx));
+        })
+        .detach();
     }
 }
 
@@ -68,27 +92,24 @@ impl Render for Purge {
             ActionLook::Main,
             Window::close_dialog,
         );
-        let ids = self.ids.clone();
+        let this = cx.entity();
         let yes = Action::new(
             "confirm-yes",
             i18n::text("profiles.purge_yes", cx),
             ActionLook::Quiet,
-            move |window, cx| {
-                window.close_dialog(cx);
-                // Only what the person was asked about, whatever has come into the bin since.
-                let profile_ids = ids.clone();
-                send(ProfilePurge { profile_ids }, cx, tell_about_kept);
-            },
+            move |window, cx| this.update(cx, |this, cx| this.purge(window, cx)),
         );
-        Contents::new().child(words(text, cx)).buttons([no, yes])
+        Contents::new()
+            .child(words(text, cx))
+            .children(self.awaited.problem().map(|text| trouble(text, cx)))
+            .buttons([no, yes.busy(self.awaited.is_busy())])
     }
 }
 
 /// Profiles whose files are in use stay; the person should know why they are still there.
-fn tell_about_kept(purged: Purged, _: &mut Window, cx: &mut App) {
+fn tell_about_kept(purged: Purged, cx: &mut App) {
     if purged.kept > 0 {
         let text = i18n::text_counted("profiles.purge_kept", purged.kept, cx);
-        // Not from inside the window: telling an error opens it by itself.
-        cx.defer(move |cx| window::tell_error(&text, cx));
+        window::tell_error(&text, cx);
     }
 }

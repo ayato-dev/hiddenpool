@@ -1,8 +1,8 @@
 //! How things answer the pointer and the keyboard (07 §16.11, §16.12).
 
 use gpui_kit::{
-    App, BoxShadow, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, Pixels, Point,
-    StatefulInteractiveElement, Styled as _, Window, black, div, point, px,
+    App, BoxShadow, ClickEvent, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, Pixels,
+    Point, StatefulInteractiveElement, Styled as _, Window, black, div, point, px,
 };
 
 use crate::{Tokens, metrics, tokens};
@@ -88,6 +88,12 @@ fn after_drawing(window: &mut Window, act: impl FnOnce(&mut App) + 'static) {
     window.on_next_frame(move |window, _| window.on_next_frame(move |_, cx| act(cx)));
 }
 
+/// Whether a click is a press of its own. The second half of a double click would undo the first
+/// one, do it twice, or fall on what has just come to the same place.
+pub(super) fn is_press(click: &ClickEvent) -> bool {
+    click.click_count() < 2
+}
+
 /// The focus handle an element keeps between frames.
 pub(super) fn focus_of(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
     window
@@ -144,11 +150,16 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::{
-        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseMoveEvent,
-        ParentElement as _, Render, TestAppContext, VisualTestContext, point,
+        Context, InteractiveElement as _, IntoElement, Modifiers, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, ParentElement as _, Render, TestAppContext,
+        VisualTestContext, point,
     };
 
     use super::*;
+    use crate::Icon;
+    use crate::components::action::{Action, ActionLook};
+    use crate::components::icon_button::IconButton;
+    use crate::components::list_row::{ListRow, RowState};
 
     /// A square of a hundred pixels in the corner of a window, and what it has looked like.
     struct Square {
@@ -171,6 +182,53 @@ mod tests {
                 .child(hover.track(square))
                 .children(self.is_covered.get().then_some(cover))
         }
+    }
+
+    /// Counts the presses of two buttons and of the end of a row.
+    struct Buttons(Rc<Cell<[usize; 3]>>);
+
+    impl Render for Buttons {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let press = |ix: usize| {
+                let pressed = Rc::clone(&self.0);
+                move |_: &mut Window, _: &mut App| {
+                    let mut all = pressed.get();
+                    all[ix] += 1;
+                    pressed.set(all);
+                }
+            };
+            let state = RowState::default();
+            let row = ListRow::new("row", "Row", div(), state, |_, _, _| {}, |_, _, _| {});
+            div()
+                .child(Action::new("action", "Delete", ActionLook::Quiet, press(0)))
+                .child(IconButton::new("icon", Icon::Bin, "Delete", press(1)))
+                .child(row.end(Icon::Play, "Open", press(2)))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_double_click_is_one_press(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(crate::ThemeMode::Light, cx))
+            .unwrap();
+        let pressed = Rc::<Cell<[usize; 3]>>::default();
+        let (_, cx) = cx.add_window_view(|_, _| Buttons(Rc::clone(&pressed)));
+        cx.run_until_parked();
+        for button in ["action", "icon", "row-end"] {
+            let position = cx.debug_bounds(button).unwrap().center();
+            for click_count in [1, 2] {
+                cx.simulate_event(MouseDownEvent {
+                    position,
+                    click_count,
+                    ..MouseDownEvent::default()
+                });
+                cx.simulate_event(MouseUpEvent {
+                    position,
+                    click_count,
+                    ..MouseUpEvent::default()
+                });
+            }
+        }
+        assert_eq!(pressed.get(), [1, 1, 1]);
     }
 
     fn move_to(x: f32, held: bool, cx: &mut VisualTestContext) {

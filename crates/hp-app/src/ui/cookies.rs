@@ -4,12 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window,
-    div,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::cookies::{CookieExport, CookieImport, CookieImportOutput};
@@ -17,16 +15,15 @@ use hp_domain::cookie::{CookieFormat, parse_cookies};
 use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
-use hp_ui::components::dialog::{self, Contents};
+use hp_ui::components::dialog::Contents;
 use hp_ui::components::form::{FormRow, TextArea};
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, TextRole, TextStyled as _, metrics};
+use hp_ui::{Icon, TextRole, TextStyled as _};
 
-use super::core_link::send;
+use super::awaited::{self, Awaited, Awaits};
 use super::profiles::entries::lists;
 use super::sounds::{self, Sound};
-use super::transfer::{file_name, show_file, usual_folder};
-use super::{Ui, card, i18n, window};
+use super::{Ui, card, files, i18n, transfer};
 
 /// What to do with the cookies of a profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,21 +48,25 @@ pub fn run(work: Work, id: ProfileId, window: &mut Window, cx: &mut App) {
 }
 
 fn save(id: ProfileId, window: &mut Window, cx: &mut App) {
+    if transfer::is_busy(window, cx) {
+        return;
+    }
     let name = lists(cx).profile(id).map(|card| card.name.to_string());
-    let name = file_name(&format!("{} cookies", name.unwrap_or_default()));
-    let place = cx.prompt_for_new_path(&usual_folder(), Some(&format!("{name}.json")));
+    let name = transfer::file_name(&format!("{} cookies", name.unwrap_or_default()));
+    let place = files::choose_place(&format!("{name}.json"), cx);
     window
         .spawn(cx, async move |cx| {
-            // No answer: the person has closed the window of Windows.
-            let Ok(Ok(Some(path))) = place.await else {
-                return;
-            };
-            let _ = cx.update(|_, cx| save_to(id, path, cx));
+            if let Some(path) = place.await {
+                let _ = cx.update(|window, cx| save_to(id, path, window, cx));
+            }
         })
         .detach();
 }
 
-fn save_to(profile_id: ProfileId, path: PathBuf, cx: &mut App) {
+fn save_to(profile_id: ProfileId, path: PathBuf, window: &mut Window, cx: &mut App) {
+    if transfer::is_busy(window, cx) {
+        return;
+    }
     let is_text = path
         .extension()
         .is_some_and(|ending| ending.eq_ignore_ascii_case("txt"));
@@ -79,11 +80,10 @@ fn save_to(profile_id: ProfileId, path: PathBuf, cx: &mut App) {
         },
         path: Some(path.display().to_string()),
     };
-    send(request, cx, move |done, window, cx| {
+    transfer::save_cookies(request, cx, move |done, window, cx| {
         let text = i18n::text_counted("cookies.saved", done.count, cx);
-        let show = Some(show_file(&path, cx));
+        let show = Some(transfer::show_file(&path, cx));
         toast::show(ToastKind::Info, text, show, window, cx);
-        sounds::play(Sound::Done, cx);
     });
 }
 
@@ -94,16 +94,19 @@ enum Source {
 }
 
 struct Load {
+    awaited: Awaited,
     id: ProfileId,
     text: Entity<TextareaState>,
     /// How many cookies there are in the text.
     found: usize,
     replace: bool,
-    is_busy: bool,
-    problem: Option<SharedString>,
-    /// Its own dialog: another question may have come over it.
-    dialog: Option<DialogId>,
     _subscription: Subscription,
+}
+
+impl Awaits for Load {
+    fn awaited(&mut self) -> &mut Awaited {
+        &mut self.awaited
+    }
 }
 
 fn ask(id: ProfileId, window: &mut Window, cx: &mut App) {
@@ -112,14 +115,7 @@ fn ask(id: ProfileId, window: &mut Window, cx: &mut App) {
     }
     let load = cx.new(|cx| Load::new(id, window, cx));
     let text = load.read(cx).text.clone();
-    let name = lists(cx).profile(id).map(|card| card.name.to_string());
-    let name = name.unwrap_or_default();
-    let shown = load.clone();
-    let dialog = window.open_dialog(cx, move |dialog, _, cx| {
-        let title = i18n::text_with("cookies.title", "name", &name, cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(shown.clone())
-    });
-    load.update(cx, |load, _| load.dialog = Some(dialog));
+    awaited::open(&load, Load::title, window, cx);
     // Only now: the dialog gives the focus back to what had it when the dialog opened.
     text.update(cx, |text, cx| text.focus(window, cx));
 }
@@ -133,54 +129,49 @@ impl Load {
         Self {
             _subscription: cx.subscribe(&text, |this, text, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.problem = None;
+                    this.awaited.forgive();
                     this.found = parse_cookies(&text.read(cx).value()).cookies.len();
                     cx.notify();
                 }
             }),
+            awaited: Awaited::default(),
             id,
             text,
             found: 0,
             replace: false,
-            is_busy: false,
-            problem: None,
-            dialog: None,
         }
     }
 
+    fn title(&self, cx: &App) -> SharedString {
+        let card = lists(cx).profile(self.id);
+        let name = card.map(|card| card.name.to_string()).unwrap_or_default();
+        i18n::text_with("cookies.title", "name", &name, cx)
+    }
+
     fn choose_file(window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+        let chosen = files::choose(cx);
         cx.spawn_in(window, async move |this, cx| {
-            // No answer: the person has closed the window of Windows.
-            let Ok(Ok(Some(files))) = chosen.await else {
-                return;
-            };
-            let Some(path) = files.into_iter().next() else {
-                return;
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.load(Source::File(path), window, cx);
-            });
+            if let Some(path) = chosen.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.load(Source::File(path), window, cx);
+                });
+            }
         })
         .detach();
     }
 
     fn load(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_busy {
+        if !self.awaited.begin() {
+            // A file may be dropped here at any moment.
+            let text = i18n::text("transfer.busy", cx);
+            toast::show(ToastKind::Info, text, None, window, cx);
             return;
         }
+        cx.notify();
         let (text, path) = match source {
             Source::Pasted => (Some(self.text.read(cx).value().to_string()), None),
             Source::File(path) => (None, Some(path.display().to_string())),
         };
-        self.is_busy = true;
-        self.problem = None;
-        cx.notify();
         let answer = Ui::global(cx).core.call(CookieImport {
             profile_id: self.id,
             text,
@@ -188,25 +179,12 @@ impl Load {
             replace: self.replace,
         });
         cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let _ = cx.update(|window, cx| match (this.upgrade(), answer) {
-                (this, Ok(done)) => {
-                    let dialog = this.and_then(|this| this.read(cx).dialog);
-                    if let Some(dialog) = dialog {
-                        window.close_dialog_by_id(dialog, cx);
-                    }
-                    tell(&done, window, cx);
-                }
-                (Some(this), Err(error)) => this.update(cx, |this, cx| {
-                    this.is_busy = false;
-                    this.problem = Some(window::explain(&error, cx));
-                    cx.notify();
-                }),
-                // The person has closed the window and does not see it there.
-                (None, Err(error)) => {
-                    let text = window::explain(&error, cx);
-                    toast::show(ToastKind::Error, text, None, window, cx);
-                }
+            let Some(done) = awaited::hear(&this, answer, cx).await else {
+                return;
+            };
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| this.awaited.close(window, cx));
+                tell(&done, window, cx);
             });
         })
         .detach();
@@ -241,10 +219,9 @@ fn tell(done: &CookieImportOutput, window: &mut Window, cx: &mut App) {
 
 impl Render for Load {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (label, look) = match (self.is_busy, self.found) {
-            (true, _) => (i18n::text("cookies.loading", cx), ActionLook::Quiet),
-            (false, 0) => (i18n::text("cookies.load", cx), ActionLook::Quiet),
-            (false, found) => {
+        let (label, look) = match self.found {
+            0 => (i18n::text("cookies.load", cx), ActionLook::Quiet),
+            found => {
                 let label = i18n::text_counted("cookies.load_many", found, cx);
                 (label, ActionLook::Main)
             }
@@ -282,12 +259,15 @@ impl Render for Load {
                     .child(
                         FormRow::new(name.clone(), TextArea::new(&self.text, name))
                             .stacked()
-                            .problem(self.problem.clone()),
+                            .problem(self.awaited.problem()),
                     )
                     .child(div().flex().child(file.wide()))
                     .child(self.replace_row(cx))
                     .child(card::words(hint, cx).text_role(TextRole::Small))
-                    .buttons([card::cancel("cookies-cancel", cx), load]),
+                    .buttons([
+                        card::cancel("cookies-cancel", cx),
+                        load.busy(self.awaited.is_busy()),
+                    ]),
             )
     }
 }
@@ -303,8 +283,5 @@ pub fn pretend(id: ProfileId, window: &mut Window, cx: &mut App) {
             .update(cx, |field, cx| field.set_value(text, window, cx));
         load.found = parse_cookies(text).cookies.len();
     });
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let title = i18n::text_with("cookies.title", "name", "Shop 1", cx);
-        dialog::titled(dialog, title, metrics::WINDOW, cx).child(load.clone())
-    });
+    awaited::open(&load, Load::title, window, cx);
 }

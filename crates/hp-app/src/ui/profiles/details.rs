@@ -8,7 +8,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ProfileId;
-use hp_domain::command::profiles::{ProfilePatch, ProfileUpdate};
+use hp_domain::command::profiles::ProfilePatch;
 use hp_domain::profile::{LaunchMode, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Tag};
 use hp_domain::session::{Hold, SessionState};
 use hp_domain::text::TextProblem;
@@ -32,8 +32,8 @@ use crate::ui::agents::asks;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::section::Section;
-use crate::ui::written::Written;
-use crate::ui::{Ui, card, format, i18n, window};
+use crate::ui::written::{self, Written};
+use crate::ui::{Ui, card, exchange, format, i18n, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
@@ -79,13 +79,12 @@ impl Details {
             InputState::new(window, cx).placeholder(i18n::text("profiles.tags_hint", cx))
         });
         let note = cx.new(|cx| TextArea::state(3, 12, window, cx));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.fill(window, cx);
             }),
             // Its traffic, and who works with it.
             cx.observe(&store, |_, _, cx| cx.notify()),
-            cx.on_release(Self::save_the_rest),
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
                 this.on_input(Field::Name, event, window, cx);
             }),
@@ -99,6 +98,7 @@ impl Details {
                 }
             }),
         ];
+        subscriptions.extend(written::save_at_the_end(Self::save_the_rest, cx));
         let written = Written::new([
             (Field::Name, name.clone().into()),
             (Field::Tags, tags.clone().into()),
@@ -214,8 +214,7 @@ impl Details {
         }
     }
 
-    /// The window goes away together with the field the person was typing in, before the field
-    /// learns that it has been left. What is not valid has nobody to correct it any more.
+    /// See [`written::save_at_the_end`]. What is not valid has nobody to correct it any more.
     fn save_the_rest(&mut self, cx: &mut App) {
         if self.card(cx).is_none() {
             return;
@@ -224,28 +223,20 @@ impl Details {
         let new = new.filter(|field| self.written.problem(*field).is_none());
         let patches: Vec<_> = new.filter_map(|field| self.patch(field, cx).ok()).collect();
         for patch in patches {
-            let profile_id = self.id;
-            super::send(ProfileUpdate { profile_id, patch }, cx, |_, _, _| {});
+            self.change(patch, cx);
         }
     }
 
     fn send(&self, field: Field, patch: ProfilePatch, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.written.value(field, cx);
-        let answer = Ui::global(cx).core.call(ProfileUpdate {
-            profile_id: self.id,
-            patch,
-        });
+        let (id, text) = (self.id, self.written.value(field, cx));
+        let store = self.store.clone();
+        let answer = store.update(cx, |store, cx| store.change(id, patch, cx));
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             // The window may be closed by now; what was refused is then simply not saved.
             let _ = this.update_in(cx, |this, window, cx| {
                 match answer {
-                    Ok(card) => {
-                        this.store
-                            .update(cx, |store, cx| store.learn(vec![card], cx));
-                        this.fill(window, cx);
-                        this.written.settle(field, &text, window, cx);
-                    }
+                    Ok(()) => this.written.settle(field, &text, window, cx),
                     Err(error) => {
                         let problem = window::explain(&error, cx);
                         this.written.refuse(field, problem);
@@ -257,15 +248,11 @@ impl Details {
         .detach();
     }
 
-    fn change(&mut self, patch: ProfilePatch, cx: &mut Context<Self>) {
-        super::send(
-            ProfileUpdate {
-                profile_id: self.id,
-                patch,
-            },
-            cx,
-            |_, _, _| {},
-        );
+    fn change(&self, patch: ProfilePatch, cx: &mut App) {
+        let (id, store) = (self.id, self.store.clone());
+        store.update(cx, |store, cx| {
+            exchange::tell(store.change(id, patch, cx), cx);
+        });
     }
 
     /// What is seldom done with the profile, and the one big thing.
@@ -353,12 +340,7 @@ impl Details {
     fn proxy_field(card: &ProfileCard, cx: &App) -> FieldButton {
         let (id, current) = (card.id, card.route_id);
         proxies::field("profile-proxy", current, cx, move |window, cx| {
-            pick::open(
-                Some(current),
-                gate::give(vec![id], |_, _, _| {}),
-                window,
-                cx,
-            );
+            pick::open(Some(current), gate::give(vec![id], |_, _| {}), window, cx);
         })
     }
 

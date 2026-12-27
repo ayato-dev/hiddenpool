@@ -182,11 +182,11 @@ impl<F: Copy + Eq> Written<F> {
             .map_or_else(SharedString::default, |text| text.kept.clone())
     }
 
-    /// The fields that say something the core neither has nor is being told.
+    /// The fields that say something else than the core is going to have.
     fn new_ones(&self, cx: &App) -> Vec<F> {
         let is_new = |text: &&Text<F>| {
-            let value = text.value(cx);
-            value != text.kept && text.sent.as_ref() != Some(&value)
+            let known = text.sent.as_ref().unwrap_or(&text.kept);
+            text.value(cx) != *known
         };
         let new = self.texts.iter().filter(is_new);
         new.map(|text| text.at).collect()
@@ -222,7 +222,8 @@ impl<F: Copy + Eq> Written<F> {
             return;
         };
         let value = text.value(cx);
-        if value == text.kept && value != kept {
+        // While something is on its way, the old text is what the person has gone back to.
+        if text.sent.is_none() && value == text.kept && value != kept {
             text.set(kept.clone(), window, cx);
         }
         text.kept = kept;
@@ -268,5 +269,35 @@ impl<F: Copy + Eq> Written<F> {
     /// Whichever field it is about.
     pub fn any_problem(&self) -> Option<SharedString> {
         self.problems.first().map(|(_, text)| text.clone())
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod tests {
+    use gpui_kit::component::input::InputState;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::*;
+    use crate::ui::testing::Page;
+
+    /// The core has not answered to the new text when the person writes the old one again.
+    #[gpui_kit::test]
+    fn a_text_that_was_changed_back_is_saved_too(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.window.update(|window, cx| {
+            let field = cx.new(|cx| InputState::new(window, cx));
+            let mut written = Written::new([((), field.clone().into())]);
+            written.follow((), "old", window, cx);
+            field.update(cx, |field, cx| field.set_value("new", window, cx));
+            assert_eq!(written.new_ones(cx), [()]);
+            let sent = written.send((), cx);
+            assert_eq!(written.new_ones(cx), []);
+            field.update(cx, |field, cx| field.set_value("old", window, cx));
+            assert_eq!(written.new_ones(cx), [()]);
+            written.follow((), "new", window, cx);
+            written.arrived((), &sent);
+            assert_eq!(written.value((), cx), "old");
+            assert_eq!(written.new_ones(cx), [()]);
+        });
     }
 }

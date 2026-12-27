@@ -125,10 +125,12 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
     values
 }
 
-/// Whether a call finds nothing at all: the person wants no datagrams, and nobody knows an address to
-/// tell instead.
+/// Whether a call finds nothing at all: nobody knows an address to tell instead, and the person
+/// wants no datagrams or goes through Tor.
 fn is_call_mute(launch: &Launch<'_>) -> bool {
-    launch.network.datagrams && !launch.has_datagrams() && launch.network.exit.is_none()
+    let network = launch.network;
+    let are_unwanted = network.datagrams && !launch.has_datagrams();
+    network.exit.is_none() && (are_unwanted || network.onion)
 }
 
 fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Vec<OsString> {
@@ -212,9 +214,9 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     // Otherwise a bar in every window says that such a flag is dangerous. Pages do not see it.
     add("--test-type".to_owned());
     // To a page that may use the microphone a call shows the addresses of this computer, unless
-    // another one is told in their place. What is told stays what it was at the start, so it is only
-    // the address of a proxy that keeps it. Past any other a call finds the present one by itself,
-    // or nothing, where the entrance loses the datagrams.
+    // another one is told in their place. What is told stays what it was at the start, so it is
+    // only the address of a proxy that keeps it. Past any other a call finds the present one by
+    // itself, or nothing, where the entrance loses the datagrams.
     if let Some(exit) = network.exit {
         add(format!("--fingerprint-webrtc-ip={exit}"));
     }
@@ -532,18 +534,22 @@ mod tests {
         let block = "--fingerprint-webrtc-udp=block";
         let exit = Some([198, 51, 100, 20].into());
         let (usual, mute) = ("default", "disable_non_proxied_udp");
-        for (datagrams, exit, webrtc, wanted, handling) in [
-            (true, exit, WebRtc::Auto, vec![address], usual),
-            (true, None, WebRtc::Auto, vec![], usual),
-            (false, exit, WebRtc::Auto, vec![address, block], usual),
-            (false, None, WebRtc::Auto, vec![], usual),
-            (true, None, WebRtc::Connections, vec![block], mute),
-            (true, exit, WebRtc::Connections, vec![address, block], usual),
+        let (auto, connections) = (WebRtc::Auto, WebRtc::Connections);
+        for (datagrams, onion, exit, webrtc, wanted, handling) in [
+            (true, false, exit, auto, vec![address], usual),
+            (true, false, None, auto, vec![], usual),
+            (false, false, exit, auto, vec![address, block], usual),
+            (false, false, None, auto, vec![], usual),
+            (true, false, None, connections, vec![block], mute),
+            (true, false, exit, connections, vec![address, block], usual),
+            // Whoever goes through Tor shows this computer to no page.
+            (false, true, None, auto, vec![block], mute),
         ] {
             identity.webrtc = webrtc;
             let network = Network {
                 datagrams,
                 exit,
+                onion,
                 ..crate::launch::tests::NETWORK.clone()
             };
             let launch = Launch {

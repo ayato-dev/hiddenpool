@@ -129,6 +129,14 @@ mod tests {
             let names = CommandName::ALL.iter().filter(|name| name.area().is_some());
             // See `Command::wish`.
             let beyond = [
+                "cookie_clear_open",
+                "cookie_clear_open_direct",
+                "cookie_export_open",
+                "cookie_export_open_direct",
+                "cookie_import_open",
+                "cookie_import_open_direct",
+                "cookie_list_open",
+                "cookie_list_open_direct",
                 "profile_create_proxies",
                 "profile_create_proxies_use_pages",
                 "profile_create_use_pages",

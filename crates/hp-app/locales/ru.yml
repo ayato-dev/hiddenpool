@@ -1885,6 +1885,8 @@ agents:
     profile_purge: "Удалить профили навсегда"
     trash_empty: "Удалить навсегда всё из корзины"
     cookie_list: "Посмотреть список cookies"
+    cookie_list_open: "Посмотреть список cookies закрытого профиля"
+    cookie_list_open_direct: "Посмотреть список cookies закрытого профиля без прокси"
     cookie_import: "Импортировать cookies"
     cookie_export: "Экспортировать cookies с входами на сайты"
     cookie_clear: "Удалить cookies"

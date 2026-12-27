@@ -12,7 +12,10 @@ mod upkeep;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use hp_domain::agent::{Area, Wish};
+use hp_domain::command::cookies::{CookieClear, CookieExport, CookieImport, CookieList};
 use hp_domain::command::registry::CommandName;
+use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute, ProfileStop};
 use hp_domain::command::{
     BusFuture, Caller, Command, CommandBus, CommandMeta, Envelope, OperationOutcome, Reply,
 };
@@ -32,7 +35,7 @@ use crate::operations::{OperationRegistry, WaitError};
 use crate::places::Places;
 use crate::profiles::ProfilesService;
 use crate::routes::RoutesService;
-use crate::sessions::SessionsService;
+use crate::sessions::{Purpose, SessionsService};
 use crate::settings::SettingsService;
 use crate::subscriptions::SubscriptionsService;
 use crate::tools::ToolsService;
@@ -220,18 +223,39 @@ impl Core {
         task.pages.site(&task.worker, tab).await
     }
 
-    /// Whether the command opens a profile that goes straight to sites.
-    pub(crate) async fn goes_direct(&self, command: &Command) -> bool {
+    /// What an agent wants with a command as things stand now. `None`: it is not for agents.
+    pub(crate) async fn wish(&self, command: &Command) -> Option<Wish> {
+        let mut wish = command.wish()?;
+        let sessions = &self.inner.sessions;
         match command {
-            Command::ProfileLaunch(request) => {
-                self.inner.sessions.goes_direct(&request.profile_ids).await
+            Command::ProfileLaunch(ProfileLaunch { profile_ids, .. }) => {
+                if sessions.goes_direct(profile_ids, Purpose::Work).await {
+                    wish.add(Area::Direct);
+                }
             }
-            _ => false,
+            Command::ProfileStop(ProfileStop { profile_ids, .. })
+            | Command::ProfileReroute(ProfileReroute { profile_ids, .. }) => {
+                // Whatever the person has not saved there would be lost.
+                if sessions.with_person(profile_ids) {
+                    wish.add(Area::Delete);
+                }
+            }
+            Command::CookieList(CookieList { profile_id, .. })
+            | Command::CookieImport(CookieImport { profile_id, .. })
+            | Command::CookieExport(CookieExport { profile_id, .. })
+            | Command::CookieClear(CookieClear { profile_id, .. }) => {
+                let ids = [*profile_id];
+                // A closed profile opens for them, though nobody sees it.
+                if sessions.make_sure_closed(&ids).is_ok() {
+                    wish.add(Area::Open);
+                }
+                if sessions.goes_direct(&ids, Purpose::Cookies).await {
+                    wish.add(Area::Direct);
+                }
+            }
+            _ => {}
         }
-    }
-
-    pub(crate) fn is_with_person(&self, ids: &[hp_domain::ProfileId]) -> bool {
-        self.inner.sessions.with_person(ids)
+        Some(wish)
     }
 
     pub(crate) fn dismiss_agents(&self, agent: Option<AgentId>) {

@@ -10,14 +10,15 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{TestCore, test_core, ui_env};
+use common::{TestCore, build_core, ui_env};
+use hp_core::TestHooks;
 use hp_domain::RouteId;
 use hp_domain::agent::{Area, Rights, Rule};
-use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::command::{CommandBus as _, CommandName, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
-use rmcp::model::CallToolRequestParams;
-use rmcp::service::RunningService;
+use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest};
+use rmcp::service::{PeerRequestOptions, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{RoleClient, ServiceExt as _};
@@ -51,7 +52,11 @@ async fn until(
 
 /// A core with a browser and a free port for agents.
 async fn core() -> TestCore {
-    let core = test_core().await;
+    core_with(TestHooks::default()).await
+}
+
+async fn core_with(hooks: TestHooks) -> TestCore {
+    let core = build_core(hooks).await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
     let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
@@ -296,6 +301,168 @@ async fn the_browser_of_the_person_is_closed_only_with_their_word() {
     assert_eq!(asked["command"], "profile_stop_delete");
     let sessions = ask(&core, "session_list", json!({})).await;
     assert_eq!(sessions[0]["state"], "running");
+}
+
+/// A profile that goes without a proxy.
+async fn profile(core: &TestCore) -> Value {
+    let new = json!({ "name": "Mine", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
+    ask(core, "profile_create", new).await["profiles"][0]["id"].take()
+}
+
+async fn give(core: &TestCore, agent: &Agent, rights: Rights) {
+    let update = json!({ "agent_id": agent.id, "rights": rights });
+    ask(core, "agent_update", update).await;
+}
+
+async fn state(core: &TestCore) -> Value {
+    ask(core, "session_list", json!({})).await[0].take()
+}
+
+/// Agents may work with its pages, but whatever the person has begun there is theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_of_the_person_stays_theirs_when_agents_may_use_it() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let id = profile(&core).await;
+    let managed = json!({ "profile_id": id, "patch": { "launch_mode": "managed" } });
+    ask(&core, "profile_update", managed).await;
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    ask(&core, "profile_launch", launch).await;
+    let page = json!({ "profile_id": id });
+    claude.call("page_snapshot", page).await.unwrap();
+    let stop = json!({ "profile_ids": [id] });
+    let (told, asked) = tokio::join!(
+        claude.call("profile_stop", stop.clone()),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["command"], "profile_stop_delete");
+    assert_eq!(state(&core).await["state"], "running");
+    // Given to agents, it is one of theirs.
+    let gives = json!({ "profile_id": id, "is_taken": false });
+    ask(&core, "profile_take", gives).await;
+    claude.call("profile_stop", stop).await.unwrap();
+}
+
+/// Whoever answers the question of an agent opens the profile for it, and nobody else does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_start_after_that_of_an_agent_is_as_the_profile_says() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let id = profile(&core).await;
+    let launch = json!({ "profile_ids": [id], "wait_s": 30 });
+    let asks = claude.json("profile_launch", launch.clone()).await;
+    assert_eq!(asks[0]["state"], "failed", "{asks}");
+    let answer = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    let opened = ask(&core, "profile_launch", answer).await;
+    assert_eq!(opened[0]["hold"], json!({ "who": "nobody" }), "{opened}");
+    ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
+    until(&core, "session_list", json!({}), |list| *list == json!([])).await;
+
+    claude.json("profile_launch", launch.clone()).await;
+    let quiet = json!({ "profile_id": id, "patch": { "skip_direct_prompt": true } });
+    ask(&core, "profile_update", quiet).await;
+    let opened = ask(&core, "profile_launch", launch).await;
+    assert_eq!(opened[0]["state"], "running", "{opened}");
+    assert_eq!(opened[0]["hold"], Value::Null, "{opened}");
+}
+
+/// The question said nothing about their browser: it was not theirs yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_does_not_close_what_the_person_has_taken_since() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "all").await;
+    let id = profile(&core).await;
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    claude.json("profile_launch", launch).await;
+    let asks = Rights::all(Rule::Allow).with(Area::Open, Rule::Ask);
+    give(&core, &claude, asks).await;
+    let takes = async {
+        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
+        until(&core, "agent_list", json!({}), asks).await;
+        let takes = json!({ "profile_id": id, "is_taken": true });
+        ask(&core, "profile_take", takes).await;
+        answers(&core, true, "no").await
+    };
+    let stop = json!({ "profile_ids": [id] });
+    let (told, asked) = tokio::join!(claude.call("profile_stop", stop), takes);
+    assert_eq!(asked["command"], "profile_stop");
+    assert_eq!(code(&told), "NEEDS_CONSENT");
+    assert_eq!(state(&core).await["state"], "running");
+}
+
+/// Its browser opens for them, with its extensions, and they go online.
+#[tokio::test(flavor = "multi_thread")]
+async fn cookies_of_a_closed_profile_need_the_right_to_open_it() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "look").await;
+    let id = profile(&core).await;
+    let list = json!({ "profile_id": id });
+    let told = claude.call("cookie_list", list.clone()).await;
+    assert_eq!(code(&told), "NOT_ALLOWED");
+    // It goes past every proxy, so that is asked about as well.
+    give(&core, &claude, Rights::default()).await;
+    let (told, asked) = tokio::join!(
+        claude.call("cookie_list", list.clone()),
+        answers(&core, true, "no")
+    );
+    told.unwrap();
+    assert_eq!(asked["command"], "cookie_list_open_direct");
+    // An open one gives nothing more away.
+    give(&core, &claude, rights("look")).await;
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30,
+        "launch_mode": "managed" });
+    ask(&core, "profile_launch", launch).await;
+    claude.call("cookie_list", list).await.unwrap();
+}
+
+/// The person has seen what it does and has stopped it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_gets_no_answer_it_may_not_have_any_more() {
+    let slow = TestHooks::delay(CommandName::CookieExport, Duration::from_millis(500));
+    let core = core_with(slow).await;
+    let claude = agent(&core, "Claude", "all").await;
+    let export = json!({ "profile_id": profile(&core).await });
+    let soon = || tokio::time::sleep(Duration::from_millis(200));
+    let forbids = async {
+        soon().await;
+        let less = Rights::all(Rule::Allow).with(Area::Cookies, Rule::Deny);
+        give(&core, &claude, less).await;
+    };
+    let (told, ()) = tokio::join!(claude.call("cookie_export", export.clone()), forbids);
+    assert!(told.as_ref().unwrap_err().contains("forbidden"), "{told:?}");
+    give(&core, &claude, Rights::all(Rule::Allow)).await;
+    let removes = async {
+        soon().await;
+        ask(&core, "agent_delete", json!({ "agent_id": claude.id })).await;
+    };
+    let (told, ()) = tokio::join!(claude.call("cookie_export", export), removes);
+    assert!(told.as_ref().unwrap_err().contains("your key"), "{told:?}");
+    let are_kept = |journal: &Value| journal.as_array().unwrap().len() == 2;
+    let journal = until(&core, "agent_journal", json!({ "limit": 50 }), are_kept).await;
+    for entry in journal.as_array().unwrap() {
+        assert_eq!(entry["error"], "NOT_ALLOWED", "{entry}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_goes_on_when_the_agent_breaks_off() {
+    let slow = TestHooks::delay(CommandName::GroupCreate, Duration::from_millis(500));
+    let core = core_with(slow).await;
+    let claude = agent(&core, "Claude", "work").await;
+    let request = CallToolRequestParams::new("group_create")
+        .with_arguments(json!({ "name": "Shops" }).as_object().unwrap().clone());
+    let request = ClientRequest::CallToolRequest(CallToolRequest::new(request));
+    let options = PeerRequestOptions::no_options();
+    let call = claude.client.send_cancellable_request(request, options);
+    let call = call.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    call.cancel(None).await.unwrap();
+    let is_kept = |journal: &Value| !journal.as_array().unwrap().is_empty();
+    let journal = until(&core, "agent_journal", json!({ "limit": 50 }), is_kept).await;
+    assert_eq!(journal[0].get("error"), None, "{journal}");
+    let groups = ask(&core, "group_list", json!({})).await;
+    assert_eq!(groups[0]["name"], "Shops");
 }
 
 /// Some profiles go without a proxy, and nobody is asked about it any more.

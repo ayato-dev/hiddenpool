@@ -70,7 +70,7 @@ const UNTRUSTED: u32 = 0xC000_0428;
 
 /// What a browser is opened for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Purpose {
+pub(crate) enum Purpose {
     #[default]
     Work,
     /// Only the fingerprint is looked at: nothing of the profile changes, and it may be open.
@@ -391,9 +391,14 @@ impl SessionsService {
         })
     }
 
-    /// Whether one of these would open now and go straight to sites, with nobody asked about it.
-    pub async fn goes_direct(&self, ids: &[ProfileId]) -> bool {
+    /// Whether one of these would open now and go straight to the network, with nobody asked
+    /// about it.
+    pub async fn goes_direct(&self, ids: &[ProfileId], purpose: Purpose) -> bool {
         let parts = &self.inner.parts;
+        let wishes = Wishes {
+            purpose,
+            ..Wishes::default()
+        };
         for id in ids {
             let is_open = is_active(&self.entries(), *id);
             let card = parts.store.profiles().get(*id).await;
@@ -401,7 +406,7 @@ impl SessionsService {
             if let Ok(card) = card
                 && !is_open
                 && card.route_id == RouteId::DIRECT
-                && parts.may_open(&card, &Wishes::default()).await.is_ok()
+                && parts.may_open(&card, &wishes).await.is_ok()
             {
                 return true;
             }

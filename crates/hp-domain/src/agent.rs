@@ -141,6 +141,13 @@ impl Rights {
         self.0.get(&area).copied().unwrap_or(Rule::Ask)
     }
 
+    /// Of everything it belongs to the strictest rule counts.
+    #[must_use]
+    pub fn rule_for(&self, wish: &Wish) -> Rule {
+        let rules = wish.areas().map(|area| self.rule(area));
+        rules.fold(Rule::Allow, Rule::max)
+    }
+
     /// The one rule for everything; `None`: they differ.
     #[must_use]
     pub fn only_rule(&self) -> Option<Rule> {
@@ -179,9 +186,16 @@ impl Wish {
         }
     }
 
-    /// What it belongs to; the strictest rule of these counts.
+    /// What it belongs to.
     pub fn areas(&self) -> impl Iterator<Item = Area> {
         std::iter::once(self.own).chain(self.beyond.iter().copied())
+    }
+
+    /// Whether a yes to this is one to the `other` too, which may want less.
+    #[must_use]
+    pub fn covers(&self, other: &Self) -> bool {
+        let mut others = other.areas();
+        self.name == other.name && others.all(|area| self.areas().any(|own| own == area))
     }
 }
 
@@ -345,6 +359,13 @@ impl CommandName {
             _ if self.meta().read_only => Area::See,
             _ => Area::Edit,
         })
+    }
+
+    /// Whether the command does something on a page or tells what is there.
+    #[must_use]
+    pub fn is_about_a_page(self) -> bool {
+        let pages = [Area::ReadPages, Area::UsePages, Area::Scripts];
+        self.area().is_some_and(|area| pages.contains(&area))
     }
 
     /// There is no way back, so the word "for always" is not offered.
@@ -600,9 +621,11 @@ mod tests {
         let stop = json!({ "profile_ids": [ProfileId::new()] });
         let stop = Command::from_json("profile_stop", stop, &Caller::Ui).unwrap();
         let mut wish = stop.wish().unwrap();
+        let before = wish.clone();
         for _ in 0..2 {
             wish.add(Area::Delete);
         }
+        assert!(wish.covers(&before) && !before.covers(&wish));
         assert_eq!(wish.areas().collect::<Vec<_>>(), [Area::Open, Area::Delete]);
         assert_eq!(wish.to_string(), "profile_stop_delete");
     }

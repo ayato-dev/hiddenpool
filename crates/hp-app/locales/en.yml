@@ -1885,6 +1885,8 @@ agents:
     profile_purge: "Permanently delete profiles"
     trash_empty: "Permanently delete everything in Trash"
     cookie_list: "View the list of cookies"
+    cookie_list_open: "View the list of cookies of a closed profile"
+    cookie_list_open_direct: "View the list of cookies of a closed profile without a proxy"
     cookie_import: "Import cookies"
     cookie_export: "Export cookies with sign-ins"
     cookie_clear: "Delete cookies"

@@ -2,6 +2,7 @@
 //! person is asked about, and what is kept of their work.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::command::{Command, CommandName};
 use crate::error::ErrorCode;
 use crate::id::{AgentId, AskId, ProfileId, RouteId};
-use crate::profile::AgentName;
+use crate::profile::{AgentName, Startup};
 
 /// What the person has decided about one kind of things an agent does. The later is the stricter.
 #[derive(
@@ -162,29 +163,70 @@ impl Rights {
     }
 }
 
+/// What an agent wants with a command: that which its name tells, and what it does besides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wish {
+    name: CommandName,
+    own: Area,
+    beyond: Vec<Area>,
+}
+
+impl Wish {
+    /// For what cannot be told by the command alone.
+    pub fn add(&mut self, area: Area) {
+        if !self.beyond.contains(&area) {
+            self.beyond.push(area);
+        }
+    }
+
+    /// What it belongs to; the strictest rule of these counts.
+    pub fn areas(&self) -> impl Iterator<Item = Area> {
+        std::iter::once(self.own).chain(self.beyond.iter().copied())
+    }
+}
+
+/// What the person says yes to: `profile_update_direct_proxies`. A yes to the name alone does not
+/// cover what the command does besides.
+impl fmt::Display for Wish {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name.as_str())?;
+        self.beyond
+            .iter()
+            .try_for_each(|area| write!(f, "_{}", area.as_str()))
+    }
+}
+
 impl Command {
-    /// What it belongs to; the strictest rule of these counts. `None`: not for agents at all.
-    /// They can neither widen their rights nor touch passwords, settings and the program itself.
+    /// `None`: not for agents at all. They can neither widen their rights nor touch passwords,
+    /// settings and the program itself.
     #[must_use]
-    pub fn areas(&self) -> Option<Vec<Area>> {
-        let mut areas = vec![self.name().area()?];
-        areas.extend(self.beyond());
-        Some(areas)
+    pub fn wish(&self) -> Option<Wish> {
+        let name = self.name();
+        let besides = [
+            (self.is_direct(), Area::Direct),
+            (self.gives_proxies(), Area::Proxies),
+            (self.names_pages(), Area::UsePages),
+        ];
+        let beyond = besides.into_iter().filter(|(is_so, _)| *is_so);
+        Some(Wish {
+            name,
+            own: name.area()?,
+            beyond: beyond.map(|(_, area)| area).collect(),
+        })
     }
 
-    /// What it does besides that which its name tells.
-    fn beyond(&self) -> impl Iterator<Item = Area> {
-        let direct = self.is_direct().then_some(Area::Direct);
-        let proxies = self.gives_proxies().then_some(Area::Proxies);
-        direct.into_iter().chain(proxies)
-    }
-
-    /// Sites will see the address of this computer, now or whenever the profile opens.
+    /// Sites will see the address of this computer, now or whenever the profile opens. A new
+    /// profile has nothing to give away yet.
     fn is_direct(&self) -> bool {
         match self {
             Self::ProfileLaunch(request) => request.allow_direct,
             Self::ProfileReroute(request) => request.route_id == RouteId::DIRECT,
-            Self::ProfileUpdate(request) => request.patch.skip_direct_prompt == Some(true),
+            Self::ProfileUpdate(request) => {
+                let patch = &request.patch;
+                patch.skip_direct_prompt == Some(true) || patch.route_id == Some(RouteId::DIRECT)
+            }
+            Self::RouteDelete(request) => request.reassign_to == Some(RouteId::DIRECT),
+            Self::RouteDistribute(request) => request.route_ids.contains(&RouteId::DIRECT),
             _ => false,
         }
     }
@@ -202,13 +244,14 @@ impl Command {
         }
     }
 
-    /// What the person says yes to: its name, and what it does besides. A yes to the name alone
-    /// does not cover that.
-    #[must_use]
-    pub fn wish(&self) -> String {
-        let name = self.name().as_str().to_owned();
-        self.beyond()
-            .fold(name, |wish, area| format!("{wish}_{}", area.as_str()))
+    /// The profile goes to pages as soon as somebody opens it.
+    fn names_pages(&self) -> bool {
+        let launch = match self {
+            Self::ProfileCreate(request) => Some(&request.launch),
+            Self::ProfileUpdate(request) => request.patch.launch.as_ref(),
+            _ => None,
+        };
+        launch.is_some_and(|launch| matches!(launch.startup, Startup::Pages(_)))
     }
 }
 
@@ -423,9 +466,14 @@ mod tests {
     use super::*;
     use crate::command::Caller;
 
-    fn areas(name: &str, params: serde_json::Value) -> Vec<Area> {
+    fn told(name: &str, params: serde_json::Value) -> (Vec<Area>, String) {
         let command = Command::from_json(name, params, &Caller::Ui).unwrap();
-        command.areas().unwrap()
+        let wish = command.wish().unwrap();
+        (wish.areas().collect(), wish.to_string())
+    }
+
+    fn areas(name: &str, params: serde_json::Value) -> Vec<Area> {
+        told(name, params).0
     }
 
     #[test]
@@ -452,10 +500,6 @@ mod tests {
     #[test]
     fn whoever_gives_a_profile_another_proxy_needs_the_right_for_it() {
         let (id, route) = (ProfileId::new(), RouteId::new());
-        let told = |name: &str, params: serde_json::Value| {
-            let command = Command::from_json(name, params, &Caller::Ui).unwrap();
-            (command.areas().unwrap(), command.wish())
-        };
         let create = |routes: &[RouteId]| {
             let new = json!({ "name": "A", "engine": "aliasmode", "route_ids": routes });
             told("profile_create", new)
@@ -478,10 +522,57 @@ mod tests {
         let (areas, wish) = update(json!({ "route_id": route, "skip_direct_prompt": true }));
         assert_eq!(areas, [Area::Edit, Area::Direct, Area::Proxies]);
         assert_eq!(wish, "profile_update_direct_proxies");
-        let delete = json!({ "route_ids": [route], "reassign_to": RouteId::DIRECT });
+        let delete = json!({ "route_ids": [route], "reassign_to": RouteId::new() });
         let (areas, wish) = told("route_delete", delete);
         assert_eq!(areas, [Area::Delete, Area::Proxies]);
         assert_eq!(wish, "route_delete_proxies");
+    }
+
+    #[test]
+    fn whoever_takes_the_proxy_from_a_profile_needs_the_right_to_go_without() {
+        let (id, route, direct) = (ProfileId::new(), RouteId::new(), RouteId::DIRECT);
+        let distribute = |routes: [RouteId; 2]| {
+            let params = json!({ "profile_ids": [id], "route_ids": routes });
+            areas("route_distribute", params)
+        };
+        assert_eq!(distribute([route, route]), [Area::Proxies]);
+        assert_eq!(distribute([route, direct]), [Area::Proxies, Area::Direct]);
+        let update = json!({ "profile_id": id, "patch": { "route_id": direct } });
+        let all = [Area::Edit, Area::Direct, Area::Proxies];
+        assert_eq!(areas("profile_update", update), all);
+        let delete = json!({ "route_ids": [route], "reassign_to": direct });
+        let all = [Area::Delete, Area::Direct, Area::Proxies];
+        assert_eq!(areas("route_delete", delete), all);
+    }
+
+    #[test]
+    fn whoever_names_the_first_pages_needs_the_right_to_go_to_pages() {
+        let pages = json!({ "startup": { "pages": ["https://a.example"] } });
+        let create = |launch: &serde_json::Value| {
+            let new = json!({ "name": "A", "engine": "aliasmode", "launch": launch });
+            told("profile_create", new)
+        };
+        let both = vec![Area::Edit, Area::UsePages];
+        let wish = "profile_create_use_pages".to_owned();
+        assert_eq!(create(&pages), (both.clone(), wish));
+        assert_eq!(
+            create(&json!({ "startup": "restore_last" })).0,
+            [Area::Edit]
+        );
+        let update = json!({ "profile_id": ProfileId::new(), "patch": { "launch": pages } });
+        assert_eq!(areas("profile_update", update), both);
+    }
+
+    #[test]
+    fn a_wish_grows_by_what_is_found_out_later() {
+        let stop = json!({ "profile_ids": [ProfileId::new()] });
+        let stop = Command::from_json("profile_stop", stop, &Caller::Ui).unwrap();
+        let mut wish = stop.wish().unwrap();
+        for _ in 0..2 {
+            wish.add(Area::Delete);
+        }
+        assert_eq!(wish.areas().collect::<Vec<_>>(), [Area::Open, Area::Delete]);
+        assert_eq!(wish.to_string(), "profile_stop_delete");
     }
 
     #[test]

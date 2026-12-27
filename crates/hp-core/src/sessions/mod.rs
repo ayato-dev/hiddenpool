@@ -368,6 +368,24 @@ impl SessionsService {
         })
     }
 
+    /// Whether one of these would open now and go straight to sites, with nobody asked about it.
+    pub async fn goes_direct(&self, ids: &[ProfileId]) -> bool {
+        let parts = &self.inner.parts;
+        for id in ids {
+            let is_open = is_active(&self.entries(), *id);
+            let card = parts.store.profiles().get(*id).await;
+            // Whatever is wrong with it is told when it is to open.
+            if let Ok(card) = card
+                && !is_open
+                && card.route_id == RouteId::DIRECT
+                && parts.may_open(&card, &Wishes::default()).await.is_ok()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The person takes a profile from agents or gives it back.
     pub fn take_pages(&self, id: ProfileId, is_taken: bool) -> Result<Ack, PagesError> {
         let task = self.pages(id, &Caller::Ui)?;

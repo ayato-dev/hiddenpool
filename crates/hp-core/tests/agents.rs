@@ -277,18 +277,49 @@ async fn the_browser_of_the_person_is_closed_only_with_their_word() {
     let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
     let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
     ask(&core, "profile_launch", launch).await;
-    let refuses = async {
-        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
-        let list = until(&core, "agent_list", json!({}), asks).await;
-        let id = &list["asks"][0]["id"];
-        let word = json!({ "ask_id": id, "is_allowed": false, "remember": "no" });
-        ask(&core, "agent_answer", word).await;
-    };
-    let stop = claude.call("profile_stop", json!({ "profile_ids": [id] }));
-    let (told, ()) = tokio::join!(stop, refuses);
+    // A yes for always to closing what the agent itself has opened does not cover it.
+    let update = json!({ "agent_id": claude.id, "rights": Rights::all(Rule::Ask) });
+    ask(&core, "agent_update", update).await;
+    let stop = |id: &Value| json!({ "profile_ids": [id] });
+    let nobody = json!(hp_domain::ProfileId::new());
+    let (told, _) = tokio::join!(
+        claude.call("profile_stop", stop(&nobody)),
+        answers(&core, true, "everywhere")
+    );
+    told.unwrap();
+    claude.call("profile_stop", stop(&nobody)).await.unwrap();
+    let (told, asked) = tokio::join!(
+        claude.call("profile_stop", stop(&id)),
+        answers(&core, false, "no")
+    );
     assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["command"], "profile_stop_delete");
     let sessions = ask(&core, "session_list", json!({})).await;
     assert_eq!(sessions[0]["state"], "running");
+}
+
+/// Some profiles go without a proxy, and nobody is asked about it any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_without_the_right_opens_nothing_that_goes_without_a_proxy() {
+    let core = core().await;
+    let rights = Rights::all(Rule::Allow).with(Area::Direct, Rule::Deny);
+    let claude = agent(&core, "Claude", "all").await;
+    let update = json!({ "agent_id": claude.id, "rights": rights });
+    ask(&core, "agent_update", update).await;
+    let new = json!({ "name": "Mine", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
+    let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    let launch = json!({ "profile_ids": [id], "wait_s": 30 });
+    // It would run into the question to the person.
+    let asks = claude.json("profile_launch", launch.clone()).await;
+    assert_eq!(asks[0]["state"], "failed", "{asks}");
+    let quiet = json!({ "profile_id": id, "patch": { "skip_direct_prompt": true } });
+    ask(&core, "profile_update", quiet).await;
+    let told = claude.call("profile_launch", launch.clone()).await;
+    assert_eq!(code(&told), "NOT_ALLOWED");
+    // The person opens it, and what is open already gives nothing more away.
+    ask(&core, "profile_launch", launch.clone()).await;
+    let opened = claude.json("profile_launch", launch).await;
+    assert_eq!(opened[0]["state"], "running", "{opened}");
 }
 
 /// The question shows neither of the passwords, but a yes to one is no yes to the other.

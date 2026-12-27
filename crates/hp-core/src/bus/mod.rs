@@ -220,6 +220,16 @@ impl Core {
         task.pages.site(&task.worker, tab).await
     }
 
+    /// Whether the command opens a profile that goes straight to sites.
+    pub(crate) async fn goes_direct(&self, command: &Command) -> bool {
+        match command {
+            Command::ProfileLaunch(request) => {
+                self.inner.sessions.goes_direct(&request.profile_ids).await
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn is_with_person(&self, ids: &[hp_domain::ProfileId]) -> bool {
         self.inner.sessions.with_person(ids)
     }

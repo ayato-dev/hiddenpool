@@ -289,26 +289,30 @@ impl AgentsService {
     /// Does what an agent asks for, if it may, and tells what the person has said.
     async fn decide(&self, command: Command, call: &mut Call) -> Result<Value, Refusal> {
         let agent = call.agent.clone();
-        let mut areas = command.areas().ok_or_else(|| refused(NOT_FOR_YOU))?;
+        let mut wish = command.wish().ok_or_else(|| refused(NOT_FOR_YOU))?;
         let core = self.core().ok_or_else(|| refused(STOPPED))?;
+        if core.goes_direct(&command).await {
+            wish.add(Area::Direct);
+        }
         // Whatever the person has not saved there would be lost.
         let closes = matches!(
             command,
             Command::ProfileStop(_) | Command::ProfileReroute(_)
         );
         if closes && core.is_with_person(&call.profile_ids) {
-            areas.push(Area::Delete);
+            wish.add(Area::Delete);
         }
-        let rules = areas.into_iter().map(|area| agent.rights.rule(area));
         // The strictest one counts.
-        let rule = rules.max().unwrap_or(Rule::Ask);
+        let rule = wish.areas().map(|area| agent.rights.rule(area)).max();
+        let rule = rule.unwrap_or(Rule::Ask);
+        let wish = wish.to_string();
         let caller = Caller::Mcp {
             agent_id: agent.id,
             name: agent.name.to_string(),
         };
         let is_free = match rule {
             Rule::Allow => true,
-            Rule::Ask if is_allowed(&agent, call, &command) => {
+            Rule::Ask if is_allowed(&agent, call, &wish) => {
                 call.consent = Some(Consent::Remembered);
                 true
             }
@@ -320,7 +324,7 @@ impl AgentsService {
         };
         call.site = core.site_of(&command, &caller).await;
         if !is_free {
-            self.ask(&command, call).await?;
+            self.ask(wish, call).await?;
             // The word was for the page the person has seen.
             if core.site_of(&command, &caller).await != call.site {
                 call.error = Some(ErrorCode::PageProblem);
@@ -348,14 +352,14 @@ impl AgentsService {
         }
     }
 
-    async fn ask(&self, command: &Command, call: &mut Call) -> Result<(), Refusal> {
+    async fn ask(&self, command: String, call: &mut Call) -> Result<(), Refusal> {
         let now = self.inner.clock.now_ms();
         let lives = i64::try_from(asks::LIVES.as_millis()).unwrap_or(i64::MAX);
         let ask = Ask {
             id: AskId::new(),
             agent_id: call.agent.id,
             agent: call.agent.name.clone(),
-            command: command.wish(),
+            command,
             profile_ids: call.profile_ids.clone(),
             site: call.site.clone(),
             params: call.params.clone(),
@@ -467,11 +471,10 @@ fn refused((code, message): Words) -> Refusal {
 }
 
 /// Whether the person has said yes for always, with every profile the call is about.
-fn is_allowed(agent: &AgentCard, call: &Call, command: &Command) -> bool {
-    let wish = command.wish();
+fn is_allowed(agent: &AgentCard, call: &Call, wish: &str) -> bool {
     let has = |profile_id| {
         agent.allowed.contains(&Allowed {
-            command: wish.clone(),
+            command: wish.to_owned(),
             profile_id,
         })
     };

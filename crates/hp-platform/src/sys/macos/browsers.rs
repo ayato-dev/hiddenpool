@@ -71,7 +71,9 @@ pub fn close_windows(pids: &[u32]) {
     // write its data down.
     let pids = ids(pids);
     let is_helper = |pid| parent(pid).is_some_and(|parent| pids.contains(&parent));
-    for pid in pids.iter().copied().filter(|pid| !is_helper(*pid)) {
+    // Told apart before the first is asked: with it they lose their parent.
+    let programs: Vec<_> = pids.iter().filter(|pid| !is_helper(**pid)).collect();
+    for &pid in programs {
         if let Err(error) = signal(pid, libc::SIGTERM) {
             tracing::debug!(%error, "a program cannot be asked to quit");
         }

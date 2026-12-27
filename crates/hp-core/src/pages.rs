@@ -505,7 +505,8 @@ impl<C: Fn() + Clone + Send + 'static> Task<C> {
             let picture = self.at(request.place).await?.picture(widest).await?;
             Ok(Picture {
                 mime: "image/jpeg".to_owned(),
-                data: STANDARD.encode(picture),
+                data: STANDARD.encode(picture.jpeg),
+                scale: picture.scale,
             })
         })
         .await

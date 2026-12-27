@@ -66,7 +66,7 @@ async fn visit(driver: &Driver, folder: &Path, site: (&str, &str, u64)) -> Resul
     let text = text.as_str().unwrap_or_default();
     std::fs::write(folder.join(format!("{name}.txt")), text).unwrap();
     let picture = page.picture(u32::MAX).await?;
-    std::fs::write(folder.join(format!("{name}.jpg")), picture).unwrap();
+    std::fs::write(folder.join(format!("{name}.jpg")), picture.jpeg).unwrap();
     Ok(())
 }
 

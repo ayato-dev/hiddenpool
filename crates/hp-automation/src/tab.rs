@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout};
 
 use crate::hand::Hand;
 use crate::link::{Frame, Link};
+use crate::picture::Picture;
 use crate::{ANSWERS_IN, DriveError, EMPTY, picture};
 
 const PAGE: &str = include_str!("page.js");
@@ -499,11 +500,11 @@ impl Tab {
             .await
     }
 
-    /// What can be seen of the page now, as JPEG not wider than `widest`.
-    pub async fn picture(&self, widest: u32) -> Result<Vec<u8>, DriveError> {
+    /// What can be seen of the page now, not wider than `widest`.
+    pub async fn picture(&self, widest: u32) -> Result<Picture, DriveError> {
         let view = self.view().await?;
         let taken = self.unless_asked(self.link.picture(&view)).await?;
-        let made = tokio::task::spawn_blocking(move || picture::fit(&taken, widest));
+        let made = tokio::task::spawn_blocking(move || picture::fit(&taken, view.width, widest));
         made.await.map_err(|_| DriveError::Nonsense("a picture"))?
     }
 

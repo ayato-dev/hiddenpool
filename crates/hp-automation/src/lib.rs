@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 
 pub use act::Click;
 pub use cookies::Jar;
+pub use picture::Picture;
 pub use tab::{Tab, View};
 
 use hand::Hand;

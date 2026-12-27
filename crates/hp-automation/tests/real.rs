@@ -342,8 +342,10 @@ async fn works_like_a_person(driver: &Driver) {
     let view = tab.scroll(&Scroll::Bottom).await.unwrap();
     assert!(view.top + view.height > view.whole - 5., "{view:?}");
     let picture = tab.picture(640).await.unwrap();
-    assert_eq!(&picture[..3], [0xff, 0xd8, 0xff]);
-    println!("a picture of {} bytes", picture.len());
+    assert_eq!(&picture.jpeg[..3], [0xff, 0xd8, 0xff]);
+    assert!((picture.scale - view.width / 640.).abs() < 0.01);
+    println!("a picture of {} bytes", picture.jpeg.len());
+    assert_eq!(tab.press("Control+v", 1).await, Err(DriveError::Clipboard));
     assert!(!log(&tab).await.contains("false move"));
 
     // Another page, back and forward, and a tab the page has opened.

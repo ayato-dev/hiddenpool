@@ -30,7 +30,13 @@ pub fn done(name: CommandName, value: &Value) -> CallToolResult {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let content = match name {
         CommandName::PageScreenshot => {
-            ContentBlock::image(text(&value["data"]), text(&value["mime"]))
+            let picture = ContentBlock::image(text(&value["data"]), text(&value["mime"]));
+            let scale = value["scale"].as_f64().filter(|scale| *scale > 1.);
+            let hint = scale.map(|scale| {
+                let hint = "The page is larger than this picture. Multiply x and y from it by";
+                ContentBlock::text(format!("{hint} {scale:.4} for the page tools."))
+            });
+            return CallToolResult::success(std::iter::once(picture).chain(hint).collect());
         }
         // A list with its lines is easier to read than JSON with `\n` in it.
         CommandName::PageSnapshot => {
@@ -118,6 +124,20 @@ mod tests {
                 text(&told).matches("</page_content>").count()
             ),
             (Some(true), 1)
+        );
+    }
+
+    #[test]
+    fn a_smaller_picture_tells_where_to_click() {
+        let told = |scale: f64| {
+            let picture = json!({ "mime": "image/jpeg", "data": "", "scale": scale });
+            done(CommandName::PageScreenshot, &picture).content
+        };
+        assert_eq!(told(1.).len(), 1);
+        let hint = serde_json::to_value(&told(1.2)[1]).unwrap();
+        assert!(
+            hint["text"].as_str().unwrap().contains("by 1.2000 "),
+            "{hint}"
         );
     }
 

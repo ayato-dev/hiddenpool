@@ -187,7 +187,8 @@ pub struct PageTextOutput {
 
 request!(PageText, "page_text", READ, PageTextOutput);
 
-/// A picture of what the window of the page shows now.
+/// A picture of what the window of the page shows now. Its pixels are the `x` and `y` of the other
+/// page tools, unless the answer tells what to multiply them by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PageScreenshot {
     #[serde(flatten)]
@@ -197,12 +198,15 @@ pub struct PageScreenshot {
     pub max_width: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Picture {
     /// `image/jpeg`.
     pub mime: String,
     /// In BASE64.
     pub data: String,
+    /// More than 1 when the picture is smaller than the page: a place in it times this is the
+    /// `x` and `y` on the page.
+    pub scale: f64,
 }
 
 request!(PageScreenshot, "page_screenshot", READ, Picture);

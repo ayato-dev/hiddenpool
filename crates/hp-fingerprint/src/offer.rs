@@ -74,7 +74,8 @@ pub(crate) struct Limits {
 pub(crate) fn limits(identity: &Identity, computer: &Computer) -> Limits {
     let (kind, engine) = (identity.kind(), identity.engine());
     let device = identity.device.as_ref();
-    let phone = device.and_then(|device| known_phone(device, computer));
+    let ready = device.and_then(|device| whole(device, computer));
+    let phone = ready.filter(|_| kind.is_phone());
     let mut screens = match phone {
         Some(phone) => vec![phone.shown.size()],
         None => devices::screens(kind, &engine, computer),
@@ -83,7 +84,6 @@ pub(crate) fn limits(identity: &Identity, computer: &Computer) -> Limits {
         let monitor = computer.monitor.map(Monitor::css_size);
         screens.extend(monitor.filter(|real| !screens.contains(real)));
     }
-    let ready = device.and_then(|device| whole(device, computer));
     let mut cores = ready.map_or_else(
         || {
             let common = COMMON_CORES.into_iter();

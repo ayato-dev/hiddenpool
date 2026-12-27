@@ -24,7 +24,7 @@ pub struct Network {
     pub port: u16,
     /// Whether datagrams come back through it.
     pub datagrams: bool,
-    /// The address sites see, when it stays the same. A call without datagrams shows it.
+    /// The address sites see, when it stays the same. A call shows it.
     pub exit: Option<IpAddr>,
     /// Ports of this computer that pages must not notice.
     pub closed_ports: Vec<u16>,
@@ -34,8 +34,9 @@ pub struct Network {
     pub point: Option<Point>,
 }
 
-/// The task bar of Windows, in CSS pixels.
+/// The task bar of Windows 11 and that of Windows 10, in CSS pixels.
 const TASK_BAR: u32 = 48;
+const TASK_BAR_10: u32 = 40;
 /// The menu bar of a Mac, in CSS pixels, and of those with a notch in the screen.
 const MENU_BAR: u32 = 25;
 const NOTCH_BAR: u32 = 38;
@@ -117,9 +118,14 @@ impl Launch<'_> {
 
     /// What the system keeps of the screen at its top and at its bottom, in CSS pixels.
     fn bars(&self) -> (u32, u32) {
+        let task_bar = if self.identity.os.version == "10" {
+            TASK_BAR_10
+        } else {
+            TASK_BAR
+        };
         match self.identity.kind() {
-            DeviceKind::This if cfg!(windows) => (0, TASK_BAR),
-            DeviceKind::Windows => (0, TASK_BAR),
+            DeviceKind::This if cfg!(windows) => (0, task_bar),
+            DeviceKind::Windows => (0, task_bar),
             DeviceKind::This | DeviceKind::Mac => {
                 let screen = self.identity.screen;
                 let size = screen.map(|screen| (screen.width, screen.height));
@@ -273,7 +279,7 @@ fn is_unwanted(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Geo, IdentitySeed, Os};
+    use hp_domain::identity::{Device, Geo, IdentitySeed, Os};
 
     use super::*;
 
@@ -326,6 +332,30 @@ mod tests {
             hands: Hands::Person,
             is_unseen: false,
             extensions: &[],
+        }
+    }
+
+    #[test]
+    fn a_window_leaves_room_for_the_task_bar_of_its_windows() {
+        let mut identity = identity(Machine::ALIASMODE);
+        let gpu = Gpu {
+            vendor: String::new(),
+            renderer: String::new(),
+        };
+        identity.device = Some(Device {
+            kind: DeviceKind::Windows,
+            model: String::new(),
+            gpu,
+            density: 10_000,
+            battery: None,
+            cameras: 0,
+            microphones: 0,
+        });
+        let options = LaunchOptions::default();
+        for (version, height) in [("11", 1032), ("10", 1040)] {
+            version.clone_into(&mut identity.os.version);
+            let window = launch(&identity, &options).window().unwrap();
+            assert_eq!((window.y, window.height), (0, height), "{version}");
         }
     }
 

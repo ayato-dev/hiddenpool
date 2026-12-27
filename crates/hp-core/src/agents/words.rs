@@ -4,10 +4,9 @@
 use hp_domain::command::Command;
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::id::ProfileId;
+use hp_domain::page::site;
 use hp_mcp::Refusal;
 use serde_json::{Value, json};
-
-use crate::pages::site;
 
 /// The longest parameters the journal keeps, in bytes.
 const LONGEST: usize = 4096;

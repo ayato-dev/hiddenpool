@@ -2,6 +2,7 @@
 //! (02 §5).
 
 mod cookie_key;
+mod foreign;
 mod geo_files;
 mod index;
 mod launch;
@@ -11,6 +12,7 @@ mod page;
 mod way_out;
 
 pub use cookie_key::{bind_cookie_key, cookie_key};
+pub use foreign::keep_only_data;
 pub use geo_files::{GEO_SOURCE, GeoFiles, GeoPaths};
 pub use index::{EngineIndex, IndexEntry, IndexError, IndexFile, PLATFORM, TOOLS};
 pub use launch::{Hands, Launch, Network, refusal};

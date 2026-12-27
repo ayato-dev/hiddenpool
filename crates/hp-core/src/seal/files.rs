@@ -159,6 +159,9 @@ pub fn change_key(
             }
         }
     })?;
+    if is_foreign(folders, id, generation) {
+        mark_foreign(folders, id, contents.generation).map_err(|e| problem(&e))?;
+    }
     let mut half = |done: u64| progress(size + done.min(size), whole);
     settle(folders, id, contents.generation, new, &mut half)?;
     Ok(Written {
@@ -173,6 +176,18 @@ pub fn change_key(
 const NEW: &str = "hpa.new";
 pub const WHOLE: &str = "hpa";
 const SPARED: &str = "hpa.old";
+/// Beside an archive that has come in a file. Nobody can look into it without its password, so what
+/// the browser may have of it is judged when it is opened.
+const FOREIGN: &str = "hpa.foreign";
+
+/// To be called before the archive gets its place.
+pub fn mark_foreign(folders: &ProfileFolders, id: ProfileId, generation: u64) -> io::Result<()> {
+    File::create(folders.archive(id, generation, FOREIGN))?.sync_all()
+}
+
+fn is_foreign(folders: &ProfileFolders, id: ProfileId, generation: u64) -> bool {
+    folders.archive(id, generation, FOREIGN).exists()
+}
 
 type Sink = Writer<BufWriter<File>>;
 
@@ -189,6 +204,8 @@ fn write_new(
     fs::create_dir_all(&archives).map_err(|e| problem(&e))?;
     make_sure_of_room(&archives, expected + expected / 64)?;
     let path = folders.archive(id, contents.generation, NEW);
+    // Of another archive that had this number.
+    remove_file(&folders.archive(id, contents.generation, FOREIGN)).map_err(|e| problem(&e))?;
     let written = (|| {
         let file = File::create(&path).map_err(|e| problem(&e))?;
         let header = Header {
@@ -273,6 +290,9 @@ pub fn unpack(
             let (_, reader) = Reader::new(file, key).map_err(|e| problem(&e))?;
             let mut done = |done| progress(done, open_bytes);
             let settings = folder::unpack(reader, &half, &mut done).map_err(of_folder)?;
+            if is_foreign(folders, id, generation) {
+                hp_engines::keep_only_data(&half).map_err(|e| problem(&e))?;
+            }
             bind_cookies(&settings, &half).map_err(|e| problem(&e))?;
             // From now on they count instead of the archive, even when the power fails.
             patiently(|| folder::flush(&half)).map_err(of_folder)?;
@@ -407,8 +427,8 @@ pub fn spare(folders: &ProfileFolders, id: ProfileId, now: i64) -> Result<(), Se
 
 /// Takes away every archive but those with these numbers and those that are [`spare`]d.
 pub fn keep_only(folders: &ProfileFolders, id: ProfileId, numbers: &[u64]) {
-    let kept = |number: &u64| folders.archive(id, *number, WHOLE);
-    let kept: Vec<_> = numbers.iter().map(kept).collect();
+    let kept = |number: &u64| [WHOLE, FOREIGN].map(|ending| folders.archive(id, *number, ending));
+    let kept: Vec<_> = numbers.iter().flat_map(kept).collect();
     let entries = fs::read_dir(folders.archives(id))
         .into_iter()
         .flatten()
@@ -436,6 +456,13 @@ pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProb
         Ok(())
     });
     dropped.map_err(|e| problem(&e))
+}
+
+fn remove_file(file: &Path) -> io::Result<()> {
+    match fs::remove_file(file) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 fn remove(folder: &Path) -> io::Result<()> {
@@ -626,6 +653,40 @@ mod tests {
         assert_eq!(find(&desk.folders, desk.id, desk.key.id), Some(2));
         desk.unpack(2).unwrap();
         assert_eq!(desk.read("browser/Cookies").unwrap(), b"cookies");
+    }
+
+    /// Nobody can look into it on its way, and another password does not make it ours.
+    #[test]
+    fn what_comes_from_elsewhere_is_looked_through_when_it_is_opened() {
+        let mut desk = Desk::new();
+        let open_and_read = |desk: &Desk, generation| {
+            drop_open(&desk.folders, desk.id).unwrap();
+            desk.unpack(generation).unwrap();
+            let names = ["browser/cookies.sqlite", "browser/pkcs11.txt"];
+            names.map(|name| desk.read(name).is_some())
+        };
+        for name in ["browser/cookies.sqlite", "browser/pkcs11.txt"] {
+            desk.write(name, b"x");
+        }
+        desk.pack(1).unwrap();
+        mark_foreign(&desk.folders, desk.id, 1).unwrap();
+        let new = DataKey::random().unwrap();
+        desk.envelope = wrapped(&new);
+        let (contents, old) = (desk.contents(2), (1, &desk.key));
+        change_key(&desk.folders, desk.id, old, &new, &contents, &mut |_, _| {
+            true
+        })
+        .unwrap();
+        desk.key = new;
+        keep_only(&desk.folders, desk.id, &[2]);
+        assert_eq!(open_and_read(&desk, 2), [true, false]);
+        // What the browser writes here is ours, whatever had this number before.
+        desk.write("browser/pkcs11.txt", b"own");
+        mark_foreign(&desk.folders, desk.id, 3).unwrap();
+        desk.pack(3).unwrap();
+        assert_eq!(open_and_read(&desk, 3), [true, true]);
+        drop_archives(&desk.folders, desk.id);
+        assert!(!desk.folders.archives(desk.id).exists());
     }
 
     #[test]

@@ -132,6 +132,8 @@ A preset works only in the browser it was made for: Chrome and Firefox name the 
 
 When importing, you can take the proxies from the file, take none or choose your own. If you paste several, the profiles get them in turn.
 
+Cookies, sign-ins, saved passwords, history, bookmarks and site data come along. Browser settings, site permissions and open tabs don't: in a file from a stranger they could make the browser start programs or go around the proxy.
+
 A profile with its own password moves encrypted. Its proxy can stay behind, but notes and tags remain inside, under the profile password. You give such a profile a proxy of your own after unlocking it.
 
 A profile that already exists there is not added again: sites could link two profiles with the same fingerprint.

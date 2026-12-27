@@ -94,7 +94,7 @@ impl Core {
                 let routes = cards.iter().map(|card| card.id).collect();
                 let tidied = tokio::task::spawn_blocking(move || network.tidy(&routes)).await;
                 if let Err(error) = tidied {
-                    tracing::warn!(%error, "the folders of Tor are not tidied");
+                    tracing::warn!(%error, "what deleted routes have left is not tidied");
                 }
             }
         });

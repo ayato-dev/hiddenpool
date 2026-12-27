@@ -101,7 +101,7 @@ async fn go_through(core: &TestCore, proxy: &str) -> Value {
 
 /// Asks for the base and waits until it is `wanted`.
 async fn places(core: &TestCore, wanted: &str) -> Value {
-    ask(core, "route_check", json!({ "route_ids": [] })).await;
+    ask(core, "places_bring", json!({})).await;
     let mut places = Value::Null;
     for _ in 0..1500 {
         places = ask(core, "route_list", json!({})).await["places"].take();

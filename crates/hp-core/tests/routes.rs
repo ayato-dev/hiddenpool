@@ -9,9 +9,10 @@ mod common;
 
 use std::time::Duration;
 
-use common::{TestCore, env_for, test_core, ui_env};
-use hp_domain::AgentId;
+use common::{TestCore, core_in, env_for, test_core, ui_env};
+use hp_core::TestHooks;
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
+use hp_domain::{AgentId, RouteId};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
 use hp_domain::route::xray::{Browser, Carrier, Cover, Server, Speech};
@@ -42,6 +43,34 @@ fn results(lines: &[Value]) -> Vec<&str> {
         .iter()
         .map(|line| line["result"].as_str().unwrap())
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_route_leaves_nothing_on_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("logs/workers");
+    let tor = dir.path().join("tor").join(RouteId::new().to_string());
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::create_dir_all(&tor).unwrap();
+    let log = |name: String| {
+        let file = logs.join(name);
+        std::fs::write(&file, "the network is up").unwrap();
+        file
+    };
+    let left = log(format!("{}.2026-12-01.log", RouteId::new()));
+    let kept = [
+        log(format!("{}.2026-12-01.log", RouteId::DIRECT)),
+        log("notes.txt".to_owned()),
+    ];
+    let _core = core_in(dir, TestHooks::default()).await;
+    for _ in 0..500 {
+        if !left.exists() && !tor.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!left.exists() && !tor.exists());
+    assert!(kept.iter().all(|file| file.exists()));
 }
 
 #[tokio::test(flavor = "multi_thread")]

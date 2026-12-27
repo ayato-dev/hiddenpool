@@ -116,28 +116,30 @@ impl AppEnv {
         })
     }
 
+    /// The folders with the data, each once. Those that do not exist yet are left out.
+    #[must_use]
+    pub fn folders(&self) -> Vec<(FolderKind, &Path)> {
+        let roots = &self.roots;
+        let mut told = HashSet::new();
+        [
+            (FolderKind::Data, &*roots.data),
+            (FolderKind::Profiles, &*roots.profiles),
+            (FolderKind::Components, &*roots.components),
+        ]
+        .into_iter()
+        .filter(|(_, path)| told.insert(*path) && path.is_dir())
+        .collect()
+    }
+
     /// Walks the folders, so it belongs on a blocking thread.
     pub(crate) fn storage_usage(&self) -> Vec<FolderUsage> {
         let roots = &self.roots;
-        let mut counted = HashSet::from([
-            roots.data.clone(),
-            roots.profiles.clone(),
-            roots.components.clone(),
-        ]);
-        [
-            (FolderKind::Data, &roots.data),
-            (FolderKind::Profiles, &roots.profiles),
-            (FolderKind::Components, &roots.components),
-        ]
-        .into_iter()
-        // The same folder under a second kind has been counted already.
-        .filter(|(_, path)| counted.remove(*path) && path.is_dir())
-        .map(|(kind, path)| FolderUsage {
+        let usage = |(kind, path): (FolderKind, &Path)| FolderUsage {
             kind,
             path: path.display().to_string(),
             bytes: folder_size(path, &[&roots.data, &roots.profiles, &roots.components]),
-        })
-        .collect()
+        };
+        self.folders().into_iter().map(usage).collect()
     }
 }
 

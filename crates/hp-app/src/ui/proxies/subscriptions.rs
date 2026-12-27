@@ -67,11 +67,6 @@ impl Subscriptions {
             };
             send(request, cx, |_, _, _| {});
         };
-        let label = if refreshing {
-            "proxies.subs.refreshing"
-        } else {
-            "proxies.subs.refresh"
-        };
         let button = |what: &str, label: &str, press| {
             let id = SharedString::from(format!("{what}-{id}"));
             Action::new(id, i18n::text(label, cx), ActionLook::Nested, press).small()
@@ -97,7 +92,14 @@ impl Subscriptions {
                     .flex()
                     .gap(metrics::GAP)
                     .pt(px(12.))
-                    .child(button("refresh", label, Box::new(refresh) as Press))
+                    .child(
+                        button(
+                            "refresh",
+                            "proxies.subs.refresh",
+                            Box::new(refresh) as Press,
+                        )
+                        .busy(refreshing),
+                    )
                     .child(button("delete", "proxies.delete", Box::new(delete))),
             )
             .into_any_element()

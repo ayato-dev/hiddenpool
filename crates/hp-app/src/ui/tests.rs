@@ -2,11 +2,14 @@
 //! few lines.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, Window, px, size};
+use gpui_kit::{
+    KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, Window, px, size,
+};
 use hp_core::{AppEnv, ShutdownSignal};
 use hp_domain::command::app::AutostartView;
 use hp_domain::command::settings::GeneralSettingsView;
@@ -20,10 +23,12 @@ use hp_platform::paths::{AppMode, DataRoots};
 use hp_ui::ThemeMode;
 use hp_ui::theme;
 use serde_json::json;
+use tempfile::TempDir;
 use tokio::runtime::Runtime;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Semaphore, broadcast, mpsc};
 
 use super::actions::CopyReport;
+use super::section::{Section, open};
 use super::settings_screen::{Part, show_part};
 use super::settings_store::{Setting, SettingsStore};
 use super::{Start, StartupNotes, Ui, launch, window};
@@ -33,7 +38,9 @@ struct FakeCore {
     /// The names of the commands that came.
     asked: Mutex<Vec<&'static str>>,
     /// Refuses to change anything and to shut down.
-    refuses: bool,
+    refuses: AtomicBool,
+    /// Without a permit the folders are being measured for ever.
+    disk: Semaphore,
     events: broadcast::Sender<CoreEvent>,
 }
 
@@ -43,7 +50,7 @@ impl FakeCore {
             command,
             Command::SettingsGeneralSet(_) | Command::AppQuit(_)
         );
-        if self.refuses && changes {
+        if self.refuses.load(Ordering::Relaxed) && changes {
             return Err(CommandError::new(ErrorCode::StorageError, []));
         }
         let lock = || self.view.lock().unwrap_or_else(PoisonError::into_inner);
@@ -81,7 +88,13 @@ impl CommandBus for FakeCore {
             .unwrap_or_else(PoisonError::into_inner)
             .push(envelope.command.name().as_str());
         let answer = self.answer(&envelope.command).map(Reply::Done);
-        Box::pin(std::future::ready(answer))
+        let is_walk = matches!(envelope.command, Command::StorageUsage(_));
+        Box::pin(async move {
+            if is_walk {
+                let _walked = self.disk.acquire().await;
+            }
+            answer
+        })
     }
 
     fn wait(&self, _: OperationId, _: Duration) -> BusFuture<'_, OperationOutcome> {
@@ -100,6 +113,7 @@ struct Stage {
     core: Arc<FakeCore>,
     shutdown: ShutdownSignal,
     window: VisualTestContext,
+    data: TempDir,
 }
 
 impl Stage {
@@ -124,12 +138,15 @@ impl Stage {
         let core = Arc::new(FakeCore {
             view: Mutex::new(view.clone()),
             asked: Mutex::new(Vec::new()),
-            refuses,
+            refuses: AtomicBool::new(refuses),
+            disk: Semaphore::new(1),
             events: broadcast::channel(16).0,
         });
+        let data = tempfile::tempdir().unwrap();
+        let roots = data.path().to_path_buf();
         let env = AppEnv {
             exe: "hiddenpool.exe".into(),
-            roots: DataRoots::from("data".into(), AppMode::Installed, &FileSettings::default()),
+            roots: DataRoots::from(roots, AppMode::Installed, &FileSettings::default()),
             version: "1.2.3",
             commit: "",
             built_at: None,
@@ -154,6 +171,7 @@ impl Stage {
             core,
             shutdown,
             window,
+            data,
         };
         stage.settle();
         stage
@@ -187,8 +205,9 @@ impl Stage {
         self.window.update(Window::has_active_dialog)
     }
 
-    fn was_asked(&self, command: &str) -> bool {
-        self.core.asked.lock().unwrap().contains(&command)
+    fn count(&self, command: &str) -> usize {
+        let asked = self.core.asked.lock().unwrap();
+        asked.iter().filter(|name| **name == command).count()
     }
 
     fn change(
@@ -255,6 +274,26 @@ fn a_refused_change_keeps_the_old_value_and_is_explained(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_refusal_stays_until_the_same_setting_is_changed(cx: &mut TestAppContext) {
+    let mut stage = Stage::with(true, cx);
+    stage.change(|settings, cx| settings.set_theme(Theme::Dark, cx));
+    stage.change(|settings, cx| settings.set_sounds(false, cx));
+    let refused = |stage: &mut Stage| {
+        stage.window.update(|_, cx| {
+            let settings = Ui::global(cx).settings.read(cx);
+            [Setting::Theme, Setting::Sounds].map(|setting| settings.refusal(setting).is_some())
+        })
+    };
+    assert_eq!(refused(&mut stage), [true, true]);
+    // The place of the window is kept without the person asking.
+    stage.core.refuses.store(false, Ordering::Relaxed);
+    stage.change(|settings, cx| settings.remember_windows(&[], cx));
+    assert_eq!(refused(&mut stage), [true, true]);
+    stage.change(|settings, cx| settings.set_theme(Theme::Dark, cx));
+    assert_eq!(refused(&mut stage), [false, true]);
+}
+
+#[gpui_kit::test]
 fn the_palette_understands_the_wrong_keyboard_layout(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.press("secondary-k");
@@ -296,7 +335,7 @@ fn closing_without_a_tray_icon_shuts_the_core_down_first(cx: &mut TestAppContext
         "the window went before the core"
     );
     stage.settle();
-    assert!(stage.was_asked("app_quit"));
+    assert_eq!(stage.count("app_quit"), 1);
 }
 
 #[gpui_kit::test]
@@ -342,19 +381,49 @@ fn f6_leads_to_the_menu_and_arrows_walk_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn opening_a_part_of_the_settings_asks_the_core_anew(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
-    let asked = |stage: &Stage| {
-        let asked = stage.core.asked.lock().unwrap();
-        asked
-            .iter()
-            .filter(|&&name| name == "storage_usage")
-            .count()
-    };
-    let at_start = asked(&stage);
     stage.window.update(|_, cx| show_part(Part::Storage, cx));
     stage.settle();
-    assert_eq!(asked(&stage), at_start, "the settings are not on screen");
+    let asked = stage.count("storage_usage");
+    assert_eq!(asked, 0, "the settings are not on screen");
     stage.press("secondary-,");
-    assert_eq!(asked(&stage), at_start + 1);
+    assert_eq!(stage.count("storage_usage"), 1);
+}
+
+#[gpui_kit::test]
+fn the_folders_are_there_before_they_are_measured(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.core.disk.forget_permits(1);
+    stage.window.update(|_, cx| show_part(Part::Storage, cx));
+    stage.press("secondary-,");
+    let folder = format!("open-{}", stage.data.path().display());
+    assert!(stage.window.debug_bounds(folder.leak()).is_some());
+    // Whoever comes back waits for the same answer.
+    stage.press("secondary-1");
+    stage.press("secondary-,");
+    assert_eq!(stage.count("storage_usage"), 1);
+    stage.core.disk.add_permits(1);
+    stage.settle();
+    stage.press("secondary-1");
+    stage.press("secondary-,");
+    assert_eq!(stage.count("storage_usage"), 2);
+}
+
+/// This core knows nothing of browsers and updates, so its answers cannot be read.
+#[gpui_kit::test]
+fn what_could_not_be_read_is_told_and_asked_for_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.window.update(|_, cx| show_part(Part::About, cx));
+    let mut asks_again = |section, command, button: &'static str| {
+        stage.window.update(|_, cx| open(section, cx));
+        stage.settle();
+        let before = stage.count(command);
+        let place = stage.window.debug_bounds(button).unwrap().center();
+        stage.window.simulate_click(place, Modifiers::default());
+        stage.settle();
+        assert_eq!(stage.count(command), before + 1, "{command}");
+    };
+    asks_again(Section::Engines, "engine_list", "empty-action");
+    asks_again(Section::Settings, "update_status", "updates-again");
 }
 
 #[gpui_kit::test]

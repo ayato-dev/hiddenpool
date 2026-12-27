@@ -118,7 +118,7 @@ pub struct StorageUsageOutput {
 request!(
     StorageUsage,
     "storage_usage",
-    CommandMeta::immediate(true),
+    CommandMeta::immediate(true).slow(),
     StorageUsageOutput
 );
 

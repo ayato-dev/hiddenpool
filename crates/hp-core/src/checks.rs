@@ -293,7 +293,7 @@ impl ChecksService {
     }
 
     /// Gets the base of places in the background when somebody needs it.
-    fn bring_places(&self) {
+    pub fn bring_places(&self) {
         if self.inner.places.is_wanted() {
             let this = self.clone();
             tokio::spawn(async move {

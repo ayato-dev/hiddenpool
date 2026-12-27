@@ -106,10 +106,10 @@ pub fn init(logs_dir: &Path, level: LogLevel, env: Option<&str>) -> anyhow::Resu
     install(&Journal::application(logs_dir), level, env)
 }
 
-/// The log of a network process.
-pub fn init_worker(logs_dir: &Path, route: &str, env: Option<&str>) -> anyhow::Result<LogGuard> {
+/// The log of a network process. `folder` is for the logs of all of them.
+pub fn init_worker(folder: &Path, route: &str, env: Option<&str>) -> anyhow::Result<LogGuard> {
     let journal = Journal {
-        folder: &logs_dir.join("workers"),
+        folder,
         name: route,
         kept_files: 3,
     };

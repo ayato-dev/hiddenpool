@@ -8,6 +8,7 @@ mod link;
 mod way;
 
 use std::collections::{HashMap, HashSet};
+use std::fs::DirEntry;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -39,6 +40,7 @@ struct Home {
     program: PathBuf,
     /// Keeps the channels of two copies of HiddenPool apart.
     instance: String,
+    /// `<route>.2026-12-27.log`.
     logs: PathBuf,
     /// What Tor knows of its network, a folder for each route.
     tor: PathBuf,
@@ -99,7 +101,7 @@ impl NetworkService {
         let home = Home {
             program: env.exe.clone(),
             instance,
-            logs: env.roots.logs(),
+            logs: env.roots.worker_logs(),
             tor: env.roots.data.join("tor"),
         };
         let shared = Shared {
@@ -127,15 +129,27 @@ impl NetworkService {
         self.shared.routes.system_proxy()
     }
 
-    /// Deletes what Tor remembers for routes that are not there any more. Works with the disk.
+    /// Deletes what Tor remembers for routes that are not there any more, and their logs. Works
+    /// with the disk.
     pub fn tidy(&self, routes: &HashSet<RouteId>) {
-        let folders = std::fs::read_dir(&self.shared.home.tor);
-        for folder in folders.into_iter().flatten().filter_map(Result::ok) {
-            let route = folder.file_name().to_string_lossy().parse::<RouteId>();
-            if route.is_ok_and(|route| !routes.contains(&route))
-                && let Err(error) = std::fs::remove_dir_all(folder.path())
-            {
-                tracing::warn!(%error, "cannot delete a folder of Tor");
+        let home = &self.shared.home;
+        let is_left = |entry: &DirEntry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let route = name.split('.').next().unwrap_or_default().parse();
+            route.is_ok_and(|route: RouteId| !routes.contains(&route))
+        };
+        let folders = [&home.tor, &home.logs].into_iter();
+        let entries = folders.filter_map(|folder| std::fs::read_dir(folder).ok());
+        for entry in entries.flatten().flatten().filter(is_left) {
+            let path = entry.path();
+            let deleted = if path.is_dir() {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+            if let Err(error) = deleted {
+                tracing::warn!(%error, "something of a deleted route stays on the disk");
             }
         }
     }

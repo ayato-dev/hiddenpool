@@ -1,6 +1,7 @@
 //! Proxies as the core has them. Lives as long as the program.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
 use std::rc::Rc;
 
 use gpui_kit::{Context, EventEmitter, Task};
@@ -20,11 +21,35 @@ use crate::ui::core_link::CoreLink;
 use crate::ui::exchange::{Edits, Reading, Reads};
 use crate::ui::sounds::{self, Sound};
 
+/// Proxies by name as people count, each found by its id in every row and every frame.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Cards {
+    all: Vec<RouteCard>,
+    places: HashMap<RouteId, usize>,
+}
+
+impl From<Vec<RouteCard>> for Cards {
+    fn from(mut all: Vec<RouteCard>) -> Self {
+        all.sort_by_cached_key(|card| natural_key(card.name.as_str()));
+        let places = all.iter().enumerate();
+        let places = places.map(|(ix, card)| (card.id, ix)).collect();
+        Self { all, places }
+    }
+}
+
+impl Deref for Cards {
+    type Target = [RouteCard];
+
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
 pub struct ProxiesStore {
     core: CoreLink,
-    /// Without the direct way, by name as people count. Shared, so that whoever shows them sees
-    /// at once that they are still the same.
-    cards: Rc<Vec<RouteCard>>,
+    /// Without the direct way. Shared, so that whoever shows them sees at once that they are still
+    /// the same.
+    cards: Rc<Cards>,
     /// Tells where this computer itself goes online from.
     direct: Option<RouteCard>,
     checking: HashSet<RouteId>,
@@ -61,18 +86,18 @@ impl ProxiesStore {
         store
     }
 
-    pub fn cards(&self) -> &Rc<Vec<RouteCard>> {
+    pub fn cards(&self) -> &Rc<Cards> {
         &self.cards
     }
 
     pub fn card(&self, id: RouteId) -> Option<&RouteCard> {
-        self.cards.iter().find(|card| card.id == id)
+        self.cards.get(*self.cards.places.get(&id)?)
     }
 
     /// Where a route was seen to go online from by the last check.
     pub fn place(&self, id: RouteId) -> Option<&Place> {
-        let mut all = self.cards.iter().chain(&self.direct);
-        let card = all.find(|card| card.id == id)?;
+        let direct = self.direct.as_ref().filter(|direct| direct.id == id);
+        let card = self.card(id).or(direct)?;
         card.last_check.as_ref()?.place.as_ref()
     }
 
@@ -120,12 +145,12 @@ impl ProxiesStore {
     /// Takes in a card the core has just answered with, before the next reading: a window about
     /// a new proxy opens at once.
     pub fn learn(&mut self, card: RouteCard, cx: &mut Context<Self>) {
-        let cards = Rc::make_mut(&mut self.cards);
-        match cards.iter_mut().find(|known| known.id == card.id) {
-            Some(known) => *known = card,
+        let mut cards = self.cards.to_vec();
+        match self.cards.places.get(&card.id) {
+            Some(&ix) => cards[ix] = card,
             None => cards.push(card),
         }
-        in_order(cards);
+        self.cards = Rc::new(cards.into());
         self.reads.learn();
         cx.emit(Changed);
         cx.notify();
@@ -187,11 +212,10 @@ impl ProxiesStore {
     }
 
     fn take(&mut self, answer: RouteListOutput) {
-        let (direct, mut cards): (Vec<_>, Vec<_>) =
+        let (direct, cards): (Vec<_>, Vec<_>) =
             answer.items.into_iter().partition(RouteCard::is_built_in);
         self.direct = direct.into_iter().next();
-        in_order(&mut cards);
-        self.cards = Rc::new(cards);
+        self.cards = Rc::new(cards.into());
         self.checking = answer.checking.into_iter().collect();
         self.places = answer.places;
         self.programs = answer.programs;
@@ -244,7 +268,7 @@ impl ProxiesStore {
             card.subscription = self.subscriptions.first().map(|known| known.id);
             card.last_check = report;
         }
-        self.cards = Rc::new(cards);
+        self.cards = Rc::new(cards.into());
         self.checking.clear();
         let xray = serde_json::json!({
             "engine": "xray", "name": "Xray", "based_on": "", "version": "1",
@@ -260,12 +284,14 @@ impl ProxiesStore {
     /// Shows every state of a proxy there is, for pictures.
     #[cfg(feature = "test-support")]
     pub fn pretend(&mut self, cx: &mut Context<Self>) {
-        for (card, report) in Rc::make_mut(&mut self.cards).iter_mut().zip(sample()) {
+        let mut cards = self.cards.to_vec();
+        for (card, report) in cards.iter_mut().zip(sample()) {
             card.last_check = report.map(|report| CheckReport {
                 checked_at: card.created_at,
                 ..report
             });
         }
+        self.cards = Rc::new(cards.into());
         self.checking = self
             .cards
             .iter()
@@ -279,11 +305,6 @@ impl ProxiesStore {
         cx.emit(Changed);
         cx.notify();
     }
-}
-
-/// By name as people count.
-fn in_order(cards: &mut [RouteCard]) {
-    cards.sort_by_cached_key(|card| natural_key(card.name.as_str()));
 }
 
 /// VPN servers of every kind with a subscription, for pictures.

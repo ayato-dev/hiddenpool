@@ -350,6 +350,7 @@ view:
 
 engines:
   none: "Download a browser to open profiles"
+  failed: "Could not load browsers"
   based_on: "%{name}, based on %{browser}"
   download: "Download, %{size}"
   queued: "Queued"
@@ -745,7 +746,6 @@ proxies:
   total_few: "%{count}\u00a0proxies"
   total_many: "%{count}\u00a0proxies"
   add_none: "Add"
-  adding: "Adding"
   add_and_check: "Add and check"
   add_many_one: "Add %{count}\u00a0proxy"
   add_many_few: "Add %{count}\u00a0proxies"
@@ -997,7 +997,6 @@ proxies:
     ends: "Valid until: %{at}"
     updated: "Updated: %{at}"
     refresh: "Update"
-    refreshing: "Updating"
     delete_title: "Delete subscription “%{name}”?"
     delete_text: "Its servers will be deleted too, except those used by profiles."
   unclear:
@@ -1467,13 +1466,11 @@ mcp:
 extensions:
   add: "Add extension"
   add_it: "Add"
-  adding: "Adding"
   add_hint: "Paste a link from the Chrome Web Store or Firefox Add-ons, or choose a file or folder on your computer."
   link: "Extension link"
   choose_file: "File"
   choose_folder: "Folder"
   check: "Update"
-  checking: "Updating"
   all_fresh: "No updates, the latest versions are installed."
   brought_one: "%{count}\u00a0extension updated."
   brought_few: "%{count}\u00a0extensions updated."
@@ -1745,6 +1742,7 @@ agents:
   ready: "The agent is connected. Restart %{name} to apply the settings."
   not_written:
     unreadable: "The program’s settings could not be read: they contain comments or an error. The file was not changed, paste this text manually."
+    unclear: "Could not tell which version of the program is installed. The file was not changed, paste the text for your version manually."
     disk: "The program’s settings could not be written. Paste this text manually."
   other: "Other program"
   on: "Agent access is on"

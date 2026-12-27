@@ -7,7 +7,7 @@ use gpui_kit::{
     div, px,
 };
 use hp_domain::RouteId;
-use hp_domain::command::routes::RouteCheck;
+use hp_domain::command::routes::PlacesBring;
 use hp_domain::geo::GeoBaseState;
 use hp_domain::settings::{DirectPolicy, Language, Theme};
 use hp_ui::components::action::{Action, ActionLook};
@@ -172,16 +172,7 @@ pub fn places_row(title: SharedString, cx: &App) -> AnyElement {
                 "places-again",
                 "proxies.places.again",
                 cx,
-                |_, cx| {
-                    // Asking to check nothing asks for the base again.
-                    send(
-                        RouteCheck {
-                            route_ids: Vec::new(),
-                        },
-                        cx,
-                        |_, _, _| {},
-                    );
-                },
+                |_, cx| send(PlacesBring {}, cx, |_, _, _| {}),
             )),
     }
     .into_any_element()
@@ -207,18 +198,23 @@ pub fn button(
     Action::new(id, label, ActionLook::Quiet, on_press).small()
 }
 
-pub fn folder_row(title: SharedString, path: &Path, bytes: Option<u64>, cx: &App) -> AnyElement {
+pub fn folder_row(
+    title: SharedString,
+    path: &Path,
+    size: Option<SharedString>,
+    cx: &App,
+) -> AnyElement {
     let shown = path.display().to_string();
     let id = SharedString::from(format!("open-{shown}"));
     let path = path.to_path_buf();
     SettingRow::new(Icon::Folder, Tone::Peach, title)
         .note(Some(Note::Data(shown.into())))
-        .children(bytes.map(|bytes| {
+        .children(size.map(|size| {
             div()
                 .flex_none()
                 .text_role(TextRole::Body)
                 .text_color(tokens(cx).text.secondary)
-                .child(i18n::file_size(bytes, cx))
+                .child(size)
         }))
         .child(button(id, "settings.folder.open", cx, move |_, cx| {
             cx.open_with_system(&path);

@@ -42,11 +42,13 @@ pub fn low_island(
 
 /// The width of a column: as wide as the widest value in it, so that the room between the columns
 /// is the same for the eye as well. The values of a list repeat; each is measured once.
-pub fn widest(values: impl IntoIterator<Item = SharedString>, window: &Window) -> Pixels {
+pub fn widest(
+    role: TextRole,
+    values: impl IntoIterator<Item = SharedString>,
+    window: &Window,
+) -> Pixels {
     let values: HashSet<_> = values.into_iter().collect();
-    let widths = values
-        .into_iter()
-        .map(|value| TextRole::Body.width(value, window));
+    let widths = values.into_iter().map(|value| role.width(value, window));
     widths.fold(px(0.), Pixels::max)
 }
 

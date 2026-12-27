@@ -12,7 +12,6 @@ use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Door, JournalEntry, PortProblem};
 use hp_domain::command::agents::AgentJournalClear;
 use hp_domain::command::settings::SettingsGeneralSet;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::empty_state::EmptyState;
@@ -20,7 +19,7 @@ use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::switch::Switch;
 use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, Tone, metrics};
+use hp_ui::{Icon, TextRole, Tone, metrics};
 use serde_json::json;
 
 use super::add::Add;
@@ -32,7 +31,7 @@ use super::store::{AgentsStore, Changed};
 use super::words;
 use crate::connect::Program;
 use crate::ui::actions::is_delete;
-use crate::ui::card::card;
+use crate::ui::card::{OpensCards, card};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
 use crate::ui::list_page::{island, widest};
@@ -41,7 +40,7 @@ use crate::ui::section::Section;
 use crate::ui::selection::Step;
 use crate::ui::{Ui, format, i18n};
 
-enum Opened {
+pub enum Opened {
     Add(Entity<Add>),
     Agent(Entity<Details>),
     Entry(Entity<Entry>),
@@ -84,6 +83,14 @@ pub fn stop_all(cx: &mut App) {
     }
 }
 
+impl OpensCards for AgentsScreen {
+    type Card = Opened;
+
+    fn opened(&mut self) -> (&mut Option<Opened>, &FocusHandle) {
+        (&mut self.opened, &self.list)
+    }
+}
+
 impl AgentsScreen {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).agents.clone();
@@ -122,13 +129,13 @@ impl AgentsScreen {
         let joined: Joined = Rc::new(move |id, cx| {
             let _ = this.update(cx, |this, cx| this.show_joined(id, cx));
         });
-        let close = closer(cx);
+        let close = Self::closer(cx);
         self.opened = Some(Opened::Add(cx.new(|cx| Add::new(close, joined, cx))));
         cx.notify();
     }
 
     fn show_agent(&mut self, id: AgentId, cx: &mut Context<Self>) {
-        let close = closer(cx);
+        let close = Self::closer(cx);
         self.opened = Some(Opened::Agent(cx.new(|cx| Details::new(id, close, cx))));
         cx.notify();
     }
@@ -152,7 +159,7 @@ impl AgentsScreen {
     }
 
     fn show_entry(&mut self, entry: JournalEntry, cx: &mut Context<Self>) {
-        let close = closer(cx);
+        let close = Self::closer(cx);
         self.opened = Some(Opened::Entry(cx.new(|_| Entry { entry, close })));
         cx.notify();
     }
@@ -213,12 +220,6 @@ impl AgentsScreen {
         cx.notify();
     }
 
-    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened = None;
-        window.focus(&self.list, cx);
-        cx.notify();
-    }
-
     fn count(&self, cx: &App) -> usize {
         match self.view {
             View::Agents => self.store.read(cx).list().agents.len(),
@@ -250,6 +251,10 @@ impl AgentsScreen {
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The button below the last entry has keys of its own.
+        if !self.list.is_focused(window) {
+            return;
+        }
         match event.keystroke.key.as_str() {
             "enter" => self.open_row(self.cursor, cx),
             key if is_delete(key) && self.view == View::Agents => {
@@ -492,7 +497,7 @@ impl AgentsScreen {
             }
         };
         let count = told.len();
-        let width = widest(told, window);
+        let width = widest(TextRole::Body, told, window);
         uniform_list(
             "agents",
             count + usize::from(has_more),
@@ -556,14 +561,6 @@ fn ask_to_clear(window: &mut Window, cx: &mut App) {
     confirm::ask(question, clear, window, cx);
 }
 
-/// What the cross of an open window does.
-fn closer(cx: &mut Context<AgentsScreen>) -> Callback {
-    let this = cx.weak_entity();
-    Rc::new(move |window, cx| {
-        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
-    })
-}
-
 impl Render for AgentsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let opened = self.opened.as_ref().map(|opened| {
@@ -584,7 +581,7 @@ impl Render for AgentsScreen {
                     entry.clone().into_any_element(),
                 ),
             };
-            card(id, i18n::text(name, cx), content, closer(cx))
+            card(id, i18n::text(name, cx), content, Self::closer(cx))
         });
         div()
             .flex()
@@ -607,6 +604,30 @@ mod tests {
 
     use super::*;
     use crate::ui::testing::Page;
+
+    #[gpui_kit::test]
+    fn the_button_below_the_journal_opens_no_entry(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.go_to(Section::Agents);
+        let shell = page.shell();
+        let screen = page.window.update(|_, cx| shell.read(cx).agents().clone());
+        page.window.update(|window, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.pretend_journal(cx);
+                screen
+                    .journal
+                    .update(cx, |journal, _| journal.has_more = true);
+                window.focus(&screen.list, cx);
+            });
+        });
+        page.press("tab");
+        page.tap("enter");
+        page.window.update(|_, cx| {
+            let screen = screen.read(cx);
+            assert!(!screen.journal.read(cx).has_more, "nothing was pressed");
+            assert!(screen.opened.is_none());
+        });
+    }
 
     #[gpui_kit::test]
     fn the_row_of_the_keyboard_stays_on_the_screen(cx: &mut TestAppContext) {

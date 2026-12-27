@@ -110,6 +110,12 @@ impl DataRoots {
         self.data.join("logs")
     }
 
+    /// Of the network processes, the name of the route first.
+    #[must_use]
+    pub fn worker_logs(&self) -> PathBuf {
+        self.logs().join("workers")
+    }
+
     #[must_use]
     pub fn crash_reports(&self) -> PathBuf {
         self.logs().join("crash")

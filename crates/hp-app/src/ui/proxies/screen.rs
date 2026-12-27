@@ -2,7 +2,6 @@
 //! about one of them.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -10,22 +9,22 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, ExternalPaths,
     FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
     Render, Role, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, Window, div, px, relative, uniform_list,
+    Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{
-    RouteCheck, RouteCreate, RouteDelete, RouteLink, RouteUpdate, VaultReset,
+    PlacesBring, RouteCheck, RouteCreate, RouteDelete, RouteLink, RouteUpdate, VaultReset,
 };
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::{Password, RouteCard, Way};
 use hp_domain::text::search_key;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::menu::{MenuButton, context_menu};
+use hp_ui::components::progress::Progress;
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
@@ -39,14 +38,14 @@ use super::{entries, words};
 use crate::ui::actions::{
     CheckProxies, ChooseAll, DeleteProxies, NewProxy, PROXIES, PROXY_LIST, RenameProxy,
 };
-use crate::ui::card::card;
+use crate::ui::card::{OpensCards, card};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
 use crate::ui::list_page::{chosen_bar, island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::{Selection, Step};
-use crate::ui::{Ui, i18n, profiles};
+use crate::ui::{Ui, format, i18n, profiles};
 
 /// Whom the license of the base wants to be named wherever a place is shown.
 const PLACES_BY: (&str, &str) = ("IP Geolocation by DB-IP", "https://db-ip.com");
@@ -66,24 +65,24 @@ pub enum Work {
     Delete,
 }
 
-enum Opened {
+pub enum Opened {
     Details(Entity<Details>),
     Add,
     Subscriptions(Entity<Subscriptions>),
 }
 
 /// The widths of the values in a row.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Widths {
     kind: Pixels,
-    /// `None`: there is no room for it.
-    used: Option<Pixels>,
+    used: Pixels,
 }
 
 pub struct ProxiesScreen {
     store: Entity<ProxiesStore>,
     search: Entity<InputState>,
     rows: Vec<RouteId>,
+    widths: Widths,
     selection: Selection<RouteId>,
     list: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -95,22 +94,30 @@ pub struct ProxiesScreen {
     _subscriptions: Vec<Subscription>,
 }
 
+impl OpensCards for ProxiesScreen {
+    type Card = Opened;
+
+    fn opened(&mut self) -> (&mut Option<Opened>, &FocusHandle) {
+        (&mut self.opened, &self.list)
+    }
+}
+
 impl ProxiesScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).proxies.clone();
         let settings = Ui::global(cx).settings.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("proxies.search", cx)));
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
-            cx.subscribe(&store, |this, _, _: &Changed, cx| {
+            cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.close_after_one_that_is_gone(cx);
-                this.choose_rows(cx);
+                this.choose_rows(window, cx);
             }),
-            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            cx.subscribe_in(&search, window, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.choose_rows(cx);
+                    this.choose_rows(window, cx);
                 }
             }),
             cx.subscribe_in(&add, window, |this, _, event: &Added, window, cx| {
@@ -143,13 +150,14 @@ impl ProxiesScreen {
                 this.search.update(cx, |search, cx| {
                     search.set_placeholder(placeholder, window, cx);
                 });
-                cx.notify();
+                this.choose_rows(window, cx);
             }),
         ];
         let mut screen = Self {
             store,
             search,
             rows: Vec::new(),
+            widths: Widths::default(),
             selection: Selection::default(),
             list: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -158,7 +166,7 @@ impl ProxiesScreen {
             add,
             _subscriptions: subscriptions,
         };
-        screen.choose_rows(cx);
+        screen.choose_rows(window, cx);
         screen
     }
 
@@ -182,12 +190,12 @@ impl ProxiesScreen {
     fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
-        self.choose_rows(cx);
+        self.choose_rows(window, cx);
         window.focus(&self.list, cx);
     }
 
     /// Every word of the search has to be somewhere in what is known of a proxy.
-    fn choose_rows(&mut self, cx: &mut Context<Self>) {
+    fn choose_rows(&mut self, window: &Window, cx: &mut Context<Self>) {
         let query = search_key(&self.search.read(cx).value());
         let asked: Vec<&str> = query.split_whitespace().collect();
         let fits = |card: &RouteCard| {
@@ -198,10 +206,16 @@ impl ProxiesScreen {
             asked.iter().all(|word| known.contains(word))
         };
         let cards = self.store.read(cx).cards().iter();
-        self.rows = cards
-            .filter(|card| fits(card))
-            .map(|card| card.id)
-            .collect();
+        let cards: Vec<&RouteCard> = cards.filter(|card| fits(card)).collect();
+        self.rows = cards.iter().map(|card| card.id).collect();
+        let width = |told: fn(&RouteCard, &App) -> SharedString| {
+            let told = cards.iter().map(|card| told(card, cx));
+            widest(TextRole::Body, told, window)
+        };
+        self.widths = Widths {
+            kind: width(words::kind),
+            used: width(words::used),
+        };
         self.selection.keep_only(&self.rows);
         if let Some(awaited) = self.awaited
             && let Some(ix) = self.rows.iter().position(|id| *id == awaited)
@@ -242,7 +256,7 @@ impl ProxiesScreen {
 
     pub fn show_subscriptions(&mut self, cx: &mut Context<Self>) {
         self.opened = Some(Opened::Subscriptions({
-            let close = closer(cx);
+            let close = Self::closer(cx);
             cx.new(|cx| Subscriptions::new(close, cx))
         }));
         cx.notify();
@@ -250,16 +264,10 @@ impl ProxiesScreen {
 
     fn show_details(&mut self, id: RouteId, window: &mut Window, cx: &mut Context<Self>) {
         let menu = entries::in_window(&cx.entity(), id);
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
         self.opened = Some(Opened::Details(details));
         self.selection.put_cursor(id);
-        cx.notify();
-    }
-
-    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened = None;
-        window.focus(&self.list, cx);
         cx.notify();
     }
 
@@ -538,21 +546,12 @@ impl ProxiesScreen {
             GeoBaseState::Downloading { done, total } => {
                 notes.push(downloading(*done, *total, cx).into_any_element());
             }
-            // Asking to check nothing asks for the base again.
             GeoBaseState::Failed { .. } if !store.cards().is_empty() => {
                 let again = Action::new(
                     "places-again",
                     i18n::text("proxies.places.again", cx),
                     ActionLook::Raised,
-                    |_, cx| {
-                        send(
-                            RouteCheck {
-                                route_ids: Vec::new(),
-                            },
-                            cx,
-                            |_, _, _| {},
-                        );
-                    },
+                    |_, cx| send(PlacesBring {}, cx, |_, _, _| {}),
                 );
                 let text = i18n::text("proxies.places.failed", cx);
                 let banner = Banner::new("places-failed", text).child(again.small());
@@ -563,18 +562,11 @@ impl ProxiesScreen {
         notes
     }
 
-    fn list(
-        &self,
-        room: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn list(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let content = if self.rows.is_empty() {
             self.nothing(cx)
         } else {
-            island(cx)
-                .child(self.rows(room, window, cx))
-                .into_any_element()
+            island(cx).child(self.rows(room, cx)).into_any_element()
         };
         div()
             .id("proxy-list")
@@ -604,18 +596,7 @@ impl ProxiesScreen {
     }
 
     /// `room`: there is room to tell how many profiles go through a proxy.
-    fn rows(
-        &self,
-        room: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let store = self.store.read(cx);
-        let cards = || self.rows.iter().filter_map(|id| store.card(*id));
-        let widths = Widths {
-            kind: widest(cards().map(|card| words::kind(card, cx)), window),
-            used: room.then(|| widest(cards().map(|card| words::used(card, cx)), window)),
-        };
+    fn rows(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         uniform_list(
             "proxies",
             self.rows.len(),
@@ -635,7 +616,7 @@ impl ProxiesScreen {
                             open: open == Some(card.id),
                             under_cursor: keyboard && this.selection.cursor() == Some(card.id),
                         };
-                        this.row(&card, state, widths, cx)
+                        this.row(&card, state, room, cx)
                     })
                     .collect::<Vec<_>>()
             }),
@@ -648,7 +629,7 @@ impl ProxiesScreen {
         &self,
         card: &RouteCard,
         state: RowState,
-        widths: Widths,
+        room: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = card.id;
@@ -688,9 +669,9 @@ impl ProxiesScreen {
         )
         .detail(detail)
         .trouble(trouble)
-        .told(widths.kind, words::kind(card, cx))
-        .when_some(widths.used, |row, width| {
-            row.told(width, words::used(card, cx))
+        .told(self.widths.kind, words::kind(card, cx))
+        .when(room, |row| {
+            row.told(self.widths.used, words::used(card, cx))
         });
         let row = if checking {
             row.end(
@@ -832,7 +813,6 @@ fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {
             .fill("proxies.places.downloading", &values)
             .into()
     };
-    let line = metrics::PROGRESS / 2.;
     div()
         .flex()
         .flex_col()
@@ -844,27 +824,7 @@ fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {
         .bg(t.bg.island)
         .text_role(TextRole::Body)
         .child(text)
-        .child(
-            div()
-                .h(metrics::PROGRESS)
-                .rounded(line)
-                .bg(t.bg.hover)
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(crate::ui::format::share(done, total)))
-                        .rounded(line)
-                        .bg(t.accent.fill),
-                ),
-        )
-}
-
-/// What the cross of an open window does.
-fn closer(cx: &mut Context<ProxiesScreen>) -> Callback {
-    let this = cx.weak_entity();
-    Rc::new(move |window, cx| {
-        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
-    })
+        .child(Progress::new(format::share(done, total)))
 }
 
 fn copy_link(route_id: RouteId, with_password: bool, cx: &mut App) {
@@ -911,7 +871,7 @@ impl Render for ProxiesScreen {
                     )
                 }
             };
-            card(id, name, content, closer(cx))
+            card(id, name, content, Self::closer(cx))
         });
         let store = self.store.read(cx);
         let knows_places = matches!(store.places(), GeoBaseState::Ready { .. });
@@ -932,7 +892,7 @@ impl Render for ProxiesScreen {
             .child(self.head(cx))
             .children(has_proxies.then(|| self.finder(cx)))
             .children(self.notes(cx))
-            .child(self.list(room, window, cx))
+            .child(self.list(room, cx))
             .children((knows_places && !self.rows.is_empty()).then(|| places_by(cx)))
             .children(chosen)
             .children(opened)

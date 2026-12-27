@@ -23,6 +23,7 @@ pub mod menu;
 pub mod middle;
 pub mod places;
 pub mod pool;
+pub mod progress;
 pub mod search_field;
 pub mod setting_row;
 mod slide;

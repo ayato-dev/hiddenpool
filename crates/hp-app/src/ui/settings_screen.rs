@@ -1,7 +1,7 @@
 //! The settings (07 §8): tabs, and rows with the sign of what they are about. Every change
 //! applies at once.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
@@ -146,7 +146,10 @@ pub struct SettingsScreen {
     /// `None` until the core has answered.
     autostart: Option<AutostartView>,
     autostart_refusal: Option<CommandError>,
-    folders: Option<Vec<FolderUsage>>,
+    folders: Vec<(FolderKind, PathBuf)>,
+    /// How large they were when they were measured the last time.
+    sizes: Option<Vec<FolderUsage>>,
+    is_measuring: bool,
     /// The licenses of everybody whose work is in the program, when their file came with it.
     licenses: Option<PathBuf>,
     /// `false`: it was built here and runs from its sources.
@@ -166,14 +169,18 @@ impl SettingsScreen {
         let subscriptions = vec![
             // The proxy for downloads and the map of addresses are shown here too.
             cx.observe(&proxies, |_, _, cx| cx.notify()),
-            cx.observe(&part, |_, _, cx| {
-                Self::refresh(cx);
+            cx.observe(&part, |this, _, cx| {
+                this.refresh(cx);
                 cx.notify();
             }),
-            cx.observe(&section, |_, _, cx| Self::refresh(cx)),
+            cx.observe(&section, |this, _, cx| this.refresh(cx)),
             cx.observe(&Ui::global(cx).updates.clone(), |_, _, cx| cx.notify()),
-            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    // The search finds the folders in any part.
+                    if this.sizes.is_none() && this.wanted_rows(cx).contains(&Row::Folders) {
+                        this.measure_folders(cx);
+                    }
                     cx.notify();
                 }
             }),
@@ -186,21 +193,25 @@ impl SettingsScreen {
                 cx.notify();
             }),
         ];
+        // Its row comes with the answer, so it is asked for before anybody looks.
         Self::request_autostart(AppAutostartGet {}, cx);
-        Self::measure_folders(cx);
         let exe = &Ui::global(cx).env.exe;
         let licenses = hp_platform::desktop::beside(exe, "THIRD_PARTY_LICENSES.txt");
-        Self {
+        let mut screen = Self {
             list: cx.focus_handle(),
             search,
             autostart: None,
             autostart_refusal: None,
-            folders: None,
+            folders: Vec::new(),
+            sizes: None,
+            is_measuring: false,
             licenses: Some(licenses).filter(|file| file.is_file()),
             #[cfg(target_os = "macos")]
             can_be_removed: hp_platform::desktop::bundle_of(exe).is_some(),
             _subscriptions: subscriptions,
-        }
+        };
+        screen.refresh(cx);
+        screen
     }
 
     pub fn search(&self) -> &Entity<InputState> {
@@ -208,14 +219,14 @@ impl SettingsScreen {
     }
 
     /// Asks again for what may have changed outside the program since the page was last open.
-    fn refresh(cx: &mut Context<Self>) {
+    fn refresh(&mut self, cx: &mut Context<Self>) {
         let ui = Ui::global(cx);
         if *ui.section.read(cx) != Section::Settings {
             return;
         }
         match *ui.settings_part.read(cx) {
             Part::Work => Self::request_autostart(AppAutostartGet {}, cx),
-            Part::Storage => Self::measure_folders(cx),
+            Part::Storage => self.measure_folders(cx),
             Part::Look | Part::Network | Part::Diagnostics | Part::About => {}
         }
     }
@@ -249,16 +260,27 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    fn measure_folders(cx: &mut Context<Self>) {
+    /// Where the folders are is known at once. To measure them may take minutes, so nobody begins
+    /// anew before that has come to its end.
+    fn measure_folders(&mut self, cx: &mut Context<Self>) {
+        let folders = Ui::global(cx).env.folders().into_iter();
+        self.folders = folders
+            .map(|(kind, path)| (kind, path.to_owned()))
+            .collect();
+        if std::mem::replace(&mut self.is_measuring, true) {
+            return;
+        }
         let answer = Ui::global(cx).core.call(StorageUsage {});
-        cx.spawn(async move |this, cx| match answer.await {
-            Ok(usage) => {
-                let _ = this.update(cx, |this, cx| {
-                    this.folders = Some(usage.folders);
-                    cx.notify();
-                });
-            }
-            Err(e) => tracing::warn!(error = %e, "cannot measure the folders"),
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.is_measuring = false;
+                match answer {
+                    Ok(usage) => this.sizes = Some(usage.folders),
+                    Err(e) => tracing::warn!(error = %e, "cannot measure the folders"),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -448,30 +470,18 @@ impl SettingsScreen {
     }
 
     fn folder_rows(&self, cx: &App) -> AnyElement {
-        let Some(folders) = &self.folders else {
-            return SettingRow::new(
-                Icon::Folder,
-                Tone::Peach,
-                i18n::text("settings.folder.data", cx),
-            )
-            .note(Some(Note::Plain(i18n::text(
-                "settings.folder.counting",
-                cx,
-            ))))
-            .into_any_element();
-        };
-        let rows = folders.iter().map(|folder| {
-            let title = match folder.kind {
+        let rows = self.folders.iter().map(|(kind, path)| {
+            let title = match kind {
                 FolderKind::Data => "settings.folder.data",
                 FolderKind::Profiles => "settings.folder.profiles",
                 FolderKind::Components => "settings.folder.components",
             };
-            folder_row(
-                i18n::text(title, cx),
-                Path::new(&folder.path),
-                Some(folder.bytes),
-                cx,
-            )
+            let mut sizes = self.sizes.iter().flatten();
+            let size = sizes.find(|folder| folder.kind == *kind);
+            let size = size.map(|folder| i18n::file_size(folder.bytes, cx));
+            let counting = self.is_measuring;
+            let counting = counting.then(|| i18n::text("settings.folder.counting", cx));
+            folder_row(i18n::text(title, cx), path, size.or(counting), cx)
         });
         div().children(rows).into_any_element()
     }

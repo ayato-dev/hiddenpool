@@ -36,8 +36,8 @@ use super::profiles::{
     TagDelete, TagList, TagRename, TrashEmpty,
 };
 use super::routes::{
-    RouteCheck, RouteCreate, RouteDelete, RouteDistribute, RouteGet, RouteImport, RouteLink,
-    RouteList, RouteUpdate, VaultReset,
+    PlacesBring, RouteCheck, RouteCreate, RouteDelete, RouteDistribute, RouteGet, RouteImport,
+    RouteLink, RouteList, RouteUpdate, VaultReset,
 };
 use super::seals::{ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal};
 use super::sessions::{ProfileLaunch, ProfileReroute, ProfileStop, SessionList};
@@ -245,6 +245,7 @@ commands! {
     RouteDelete(RouteDelete),
     RouteImport(RouteImport),
     RouteCheck(RouteCheck),
+    PlacesBring(PlacesBring),
     RouteDistribute(RouteDistribute),
     RouteLink(RouteLink),
     SubscriptionList(SubscriptionList),

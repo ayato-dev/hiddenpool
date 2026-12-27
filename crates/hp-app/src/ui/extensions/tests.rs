@@ -246,6 +246,53 @@ fn every_package_that_is_dropped_is_added(cx: &mut TestAppContext) {
     assert_eq!(page.library(), 3);
 }
 
+/// The core has not answered yet when the person goes on.
+#[gpui_kit::test]
+fn what_is_given_while_something_is_added_is_not_lost(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let root = tempfile::tempdir().unwrap();
+    let [notes, tabs, clock] =
+        ["Notes", "Tabs", "Clock"].map(|name| folder(root.path(), name, false));
+    page.go_to(Section::Extensions);
+    page.click("add-extension");
+    page.write(&notes);
+    page.key("enter");
+    let shell = page.shell();
+    page.window.update(|window, cx| {
+        let screen = shell.read(cx).extensions().clone();
+        screen.update(cx, |screen, cx| screen.take(vec![tabs], window, cx));
+    });
+    page.key("secondary-a");
+    page.window.simulate_input(&clock);
+    page.settle();
+    assert_eq!(page.library(), 2);
+    page.click("add-extension");
+    page.press("enter");
+    assert_eq!(page.library(), 3);
+}
+
+#[gpui_kit::test]
+fn a_set_is_made_once(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.go_to(Section::Extensions);
+    let shell = page.shell();
+    page.window.update(|window, cx| {
+        let screen = shell.read(cx).extensions().clone();
+        screen.update(cx, |screen, cx| screen.show_sets(window, cx));
+    });
+    page.write("Wallets");
+    page.key("enter");
+    page.key("enter");
+    page.window.simulate_input(" 2");
+    page.settle();
+    assert_eq!(page.ask(ExtensionList {}).sets.len(), 1);
+    // The library is empty, so nothing asks what goes into the set, and the next name is there.
+    page.press("enter");
+    let names = page.ask(ExtensionList {}).sets.into_iter();
+    let names: Vec<_> = names.map(|set| set.name.to_string()).collect();
+    assert_eq!(names, ["Wallets", "Wallets 2"]);
+}
+
 /// The core has not answered to the first tick yet when the second one is made.
 #[gpui_kit::test]
 fn quick_ticks_do_not_undo_each_other(cx: &mut TestAppContext) {

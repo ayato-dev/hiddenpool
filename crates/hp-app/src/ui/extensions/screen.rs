@@ -1,7 +1,6 @@
 //! The page with the library: the search, the list and the window about one extension.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,13 +14,12 @@ use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionCheckUpdates, ExtensionUpdates};
 use hp_domain::extension::ExtensionCard;
 use hp_domain::text::search_key;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::toast::{self, ToastKind};
-use hp_ui::{Icon, LogoPicture, metrics};
+use hp_ui::{Icon, LogoPicture, TextRole, metrics};
 
 use super::add::{Add, Added};
 use super::choice::{self, Gift};
@@ -30,7 +28,7 @@ use super::sets::Sets;
 use super::store::{Changed, ExtensionsStore};
 use super::words;
 use crate::ui::actions::{EXTENSIONS, NewExtension, is_delete};
-use crate::ui::card::card;
+use crate::ui::card::{OpensCards, card};
 use crate::ui::core_link::send;
 use crate::ui::list_page::{island, widest};
 use crate::ui::page_head::page_head;
@@ -38,7 +36,7 @@ use crate::ui::section::Section;
 use crate::ui::selection::Step;
 use crate::ui::{Ui, i18n, profiles};
 
-enum Opened {
+pub enum Opened {
     Details(Entity<Details>),
     Add,
     Sets(Entity<Sets>),
@@ -59,6 +57,14 @@ pub struct ExtensionsScreen {
     _subscriptions: Vec<Subscription>,
 }
 
+impl OpensCards for ExtensionsScreen {
+    type Card = Opened;
+
+    fn opened(&mut self) -> (&mut Option<Opened>, &FocusHandle) {
+        (&mut self.opened, &self.list)
+    }
+}
+
 impl ExtensionsScreen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Ui::global(cx).extensions.clone();
@@ -66,7 +72,7 @@ impl ExtensionsScreen {
         let of_profiles = Ui::global(cx).profiles.clone();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text("proxies.search", cx)));
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| {
@@ -83,8 +89,7 @@ impl ExtensionsScreen {
                     this.choose_rows(cx);
                 }
             }),
-            cx.subscribe_in(&add, window, |this, add, event: &Added, window, cx| {
-                add.update(cx, |add, cx| add.clear(window, cx));
+            cx.subscribe_in(&add, window, |this, _, event: &Added, window, cx| {
                 // The person may have gone on to another window meanwhile.
                 if !matches!(this.opened, Some(Opened::Add)) {
                     return;
@@ -156,8 +161,15 @@ impl ExtensionsScreen {
         cx.notify();
     }
 
+    /// Adds the extensions in these files and folders.
+    pub fn take(&mut self, sources: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_add(window, cx);
+        self.add
+            .update(cx, |add, cx| add.add_from(sources, window, cx));
+    }
+
     pub fn show_sets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let close = closer(cx);
+        let close = Self::closer(cx);
         let sets = cx.new(|cx| Sets::new(close, window, cx));
         sets.update(cx, |sets, cx| sets.focus(window, cx));
         self.opened = Some(Opened::Sets(sets));
@@ -165,7 +177,7 @@ impl ExtensionsScreen {
     }
 
     pub fn show_details(&mut self, id: ExtensionId, cx: &mut Context<Self>) {
-        let close = closer(cx);
+        let close = Self::closer(cx);
         self.opened = Some(Opened::Details(cx.new(|cx| Details::new(id, close, cx))));
         cx.notify();
     }
@@ -183,12 +195,6 @@ impl ExtensionsScreen {
             Some(Opened::Details(details)) => Some(details.read(cx).id),
             _ => None,
         }
-    }
-
-    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opened = None;
-        window.focus(&self.list, cx);
-        cx.notify();
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -232,17 +238,14 @@ impl ExtensionsScreen {
 
     fn finder(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let sets = cx.entity();
-        let label = if self.store.read(cx).is_checking() {
-            "extensions.checking"
-        } else {
-            "extensions.check"
-        };
         let look = ActionLook::Raised;
         let title = i18n::text("extensions.sets.title", cx);
         let sets = Action::new("extension-sets-open", title, look, move |window, cx| {
             sets.update(cx, |this, cx| this.show_sets(window, cx));
         });
-        let check = Action::new("extensions-check", i18n::text(label, cx), look, check_all);
+        let check = i18n::text("extensions.check", cx);
+        let check = Action::new("extensions-check", check, look, check_all);
+        let check = check.busy(self.store.read(cx).is_checking());
         let name = i18n::text("proxies.search", cx);
         div()
             .flex()
@@ -276,7 +279,7 @@ impl ExtensionsScreen {
         ListRow::new(
             id.to_string(),
             words::name(card, cx),
-            words::picture(card, metrics::TILE),
+            words::picture(card.icon.as_deref(), metrics::TILE),
             state,
             move |_, window, cx| on_click(window, cx),
             move |_, window, cx| on_picture(window, cx),
@@ -344,7 +347,7 @@ impl ExtensionsScreen {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let used = self.rows.iter().map(|id| self.used(*id, cx));
-        let used = room.then(|| widest(used, window));
+        let used = room.then(|| widest(TextRole::Body, used, window));
         uniform_list(
             "extensions",
             self.rows.len(),
@@ -411,14 +414,6 @@ fn check_all(_: &mut Window, cx: &mut App) {
     });
 }
 
-/// What the cross of an open window does.
-fn closer(cx: &mut Context<ExtensionsScreen>) -> Callback {
-    let this = cx.weak_entity();
-    Rc::new(move |window, cx| {
-        let _ = this.update(cx, |this, cx| this.close_card(window, cx));
-    })
-}
-
 impl Render for ExtensionsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let room = window.viewport_size().width >= px(1080.);
@@ -441,7 +436,7 @@ impl Render for ExtensionsScreen {
                     ("extension-sets-card", name, sets.clone().into_any_element())
                 }
             };
-            card(id, name, content, closer(cx))
+            card(id, name, content, Self::closer(cx))
         });
         let has_extensions = !self.store.read(cx).cards().is_empty();
         div()
@@ -449,10 +444,9 @@ impl Render for ExtensionsScreen {
             .on_action(cx.listener(|this, _: &NewExtension, window, cx| this.show_add(window, cx)))
             // A package or a folder may be thrown anywhere on the page.
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                this.show_add(window, cx);
                 let paths = files.paths().iter();
                 let sources = paths.map(|path| path.display().to_string()).collect();
-                this.add.update(cx, |add, cx| add.add_from(sources, cx));
+                this.take(sources, window, cx);
             }))
             .flex()
             .flex_col()

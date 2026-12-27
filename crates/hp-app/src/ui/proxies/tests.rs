@@ -2,16 +2,16 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, Pixels, TestAppContext, Window};
-use hp_domain::SubscriptionId;
+use gpui_kit::{App, Modifiers, Pixels, TestAppContext, Window};
 use hp_domain::command::profiles::ProfileUpdate;
 use hp_domain::command::routes::{RouteDelete, RouteImport};
 use hp_domain::command::sessions::ProfileStop;
-use hp_domain::profile::ProfileCard;
+use hp_domain::profile::{ProfileCard, RouteName};
 use hp_domain::route::tor::Bridges;
 use hp_domain::route::{PasswordState, Protocol, RouteCard, Way};
 use hp_domain::session::{LaunchProblem, SessionState};
 use hp_domain::settings::DirectPolicy;
+use hp_domain::{RouteId, SubscriptionId};
 use hp_ui::metrics;
 use serde_json::json;
 
@@ -305,6 +305,25 @@ fn every_word_of_the_search_narrows_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_proxy_is_found_by_its_id_wherever_its_name_puts_it(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import(THREE);
+    let mut first = page.proxies().remove(0);
+    first.name = RouteName::new("Zagreb").unwrap();
+    page.window.update(|_, cx| {
+        let store = Ui::global(cx).proxies.clone();
+        store.update(cx, |store, cx| store.learn(first.clone(), cx));
+        let store = store.read(cx);
+        assert_eq!(store.cards().last(), Some(&first));
+        for card in store.cards().iter() {
+            assert_eq!(store.card(card.id), Some(card));
+        }
+        assert!(store.card(RouteId::new()).is_none());
+    });
+    assert_eq!(page.proxy_names().last().unwrap(), "Zagreb");
+}
+
+#[gpui_kit::test]
 fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);
     page.import("socks5://198.51.100.1:1080#Paris");
@@ -549,6 +568,47 @@ fn what_is_wrong_with_files_is_told(cx: &mut TestAppContext) {
         drop_files(&mut page, &[("c.txt", good.as_bytes())]),
         (true, 0)
     );
+}
+
+/// The core has not answered yet when the person goes on.
+#[gpui_kit::test]
+fn what_is_given_while_something_is_added_is_not_lost(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.click("add-proxies");
+    page.write("a.example.com");
+    page.press("tab");
+    page.write("108");
+    page.key("enter");
+    page.window.simulate_input("0");
+    page.settle();
+    assert_eq!(page.proxy_names(), ["a.example.com:108"]);
+    // The next one is in the fields.
+    page.click("add-proxies");
+    page.click("add-proxy");
+    assert_eq!(page.proxies().len(), 2);
+
+    let folder = tempfile::tempdir().unwrap();
+    let shell = page.shell();
+    let screen = page.window.update(|_, cx| shell.read(cx).proxies().clone());
+    let line = |number: u8| format!("socks5://198.51.100.{number}:1080#File {number}\n");
+    page.window.update(|window, cx| {
+        for number in [1, 2] {
+            let file = folder.path().join(number.to_string());
+            std::fs::write(&file, line(number)).unwrap();
+            screen.update(cx, |screen, cx| screen.take_files(vec![file], window, cx));
+        }
+    });
+    page.settle();
+    assert_eq!(page.proxy_names()[2..], ["File 1", "File 2"]);
+
+    page.paste(&line(3));
+    let place = page.window.debug_bounds("add-pasted").unwrap().center();
+    page.window.simulate_click(place, Modifiers::default());
+    page.paste(&format!("{}{}", line(3), line(4)));
+    assert_eq!(page.proxies().len(), 5);
+    page.click("add-proxies");
+    page.click("add-pasted");
+    assert_eq!(page.proxies().len(), 6);
 }
 
 #[gpui_kit::test]

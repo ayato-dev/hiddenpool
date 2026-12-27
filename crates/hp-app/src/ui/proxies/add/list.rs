@@ -49,6 +49,8 @@ pub struct List {
     problem: Option<SharedString>,
     reading: Task<()>,
     busy: bool,
+    /// Files that have come while something else is being added.
+    waiting: Vec<PathBuf>,
     _subscriptions: [Subscription; 1],
 }
 
@@ -74,6 +76,7 @@ impl List {
             problem: None,
             reading: Task::ready(()),
             busy: false,
+            waiting: Vec::new(),
         }
     }
 
@@ -104,13 +107,21 @@ impl List {
         .detach();
     }
 
-    /// Adds what is in the files at once: there is nothing in them to look at first.
     pub fn take_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        self.waiting.extend(files);
+        if !self.busy {
+            self.problem = None;
+            self.add_files(window, cx);
+        }
+    }
+
+    /// Adds what is in the files at once: there is nothing in them to look at first.
+    fn add_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let files = std::mem::take(&mut self.waiting);
+        if files.is_empty() {
             return;
         }
         self.busy = true;
-        self.problem = None;
         cx.notify();
         let core = Ui::global(cx).core.clone();
         let protocol = self.protocol.clone();
@@ -134,7 +145,7 @@ impl List {
                 let lines = core.call(request).await.map(|done| done.lines);
                 read.push((name, lines));
             }
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 let lines = read.iter().filter_map(|(_, lines)| lines.as_ref().ok());
                 let added: Vec<_> = lines.flatten().filter_map(added).collect();
@@ -148,6 +159,7 @@ impl List {
                         cx.defer(move |cx| window::tell_error(&problem, cx));
                     }
                 }
+                this.add_files(window, cx);
                 cx.notify();
             });
         })
@@ -196,8 +208,11 @@ impl List {
         cx.notify();
     }
 
-    /// Everything in it has been added.
-    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The text `added` is in the list of proxies now. What was written since then stays.
+    fn clear(&mut self, added: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text.read(cx).value() != added {
+            return self.read_soon(cx);
+        }
         self.text
             .update(cx, |text, cx| text.set_value("", window, cx));
         self.subscription = None;
@@ -207,6 +222,7 @@ impl List {
 
     fn subscribe(&mut self, url: &Url, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = true;
+        let sent = self.text.read(cx).value();
         let request = SubscriptionAdd {
             url: Password::new(url.to_string()),
             name: None,
@@ -218,13 +234,14 @@ impl List {
                 this.busy = false;
                 match answer {
                     Ok(card) => {
-                        this.clear(window, cx);
+                        this.clear(&sent, window, cx);
                         let proxies = Ui::global(cx).proxies.clone();
                         proxies.update(cx, |proxies, cx| proxies.learn_subscription(card, cx));
                         cx.emit(Added::Subscription);
                     }
                     Err(error) => this.problem = Some(window::explain(&error, cx)),
                 }
+                this.add_files(window, cx);
                 cx.notify();
             });
         })
@@ -250,6 +267,8 @@ impl List {
             return;
         }
         self.busy = true;
+        cx.notify();
+        let sent = self.text.read(cx).value();
         let answer = Ui::global(cx).core.call(self.request(false, cx));
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
@@ -257,12 +276,13 @@ impl List {
                 this.busy = false;
                 match answer {
                     Ok(done) => {
-                        this.clear(window, cx);
+                        this.clear(&sent, window, cx);
                         let added = done.lines.iter().filter_map(added);
                         cx.emit(Added::Proxies(added.collect()));
                     }
                     Err(error) => this.problem = Some(window::explain(&error, cx)),
                 }
+                this.add_files(window, cx);
                 cx.notify();
             });
         })
@@ -405,16 +425,14 @@ impl Render for List {
         let this = cx.entity();
         let count = self.new_ones();
         let is_subscription = self.subscription.is_some();
-        let press = if self.busy {
-            i18n::text("proxies.adding", cx)
-        } else if is_subscription {
+        let press = if is_subscription {
             i18n::text("proxies.subs.add", cx)
         } else if count == 0 {
             i18n::text("proxies.add_none", cx)
         } else {
             i18n::text_counted("proxies.add_many", count, cx)
         };
-        let look = if self.busy || count == 0 && !is_subscription {
+        let look = if count == 0 && !is_subscription {
             ActionLook::Quiet
         } else {
             ActionLook::Main
@@ -477,7 +495,7 @@ impl Render for List {
                     .children(question)
                     .children(left_out),
             )
-            .child(card::foot(cx).child(add.wide()))
+            .child(card::foot(cx).child(add.wide().busy(self.busy)))
     }
 }
 

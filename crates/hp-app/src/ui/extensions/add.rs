@@ -28,6 +28,8 @@ pub struct Add {
     close: Callback,
     source: Entity<InputState>,
     is_busy: bool,
+    /// What was given while something else is being added.
+    waiting: Vec<String>,
     problem: Option<SharedString>,
     _changes: Subscription,
 }
@@ -39,16 +41,17 @@ impl Add {
         });
         Self {
             close,
-            _changes: cx.subscribe(&source, |this, _, event: &InputEvent, cx| match event {
+            _changes: cx.subscribe_in(&source, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => {
                     this.problem = None;
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => this.add(cx),
+                InputEvent::PressEnter { .. } => this.add(window, cx),
                 _ => {}
             }),
             source,
             is_busy: false,
+            waiting: Vec::new(),
             problem: None,
         }
     }
@@ -58,39 +61,56 @@ impl Add {
             .update(cx, |source, cx| source.focus(window, cx));
     }
 
-    fn add(&mut self, cx: &mut Context<Self>) {
-        let source = self.source.read(cx).value().to_string();
-        self.add_from(vec![source], cx);
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_busy {
+            let source = self.source.read(cx).value().to_string();
+            self.add_from(vec![source], window, cx);
+        }
     }
 
     /// `sources`: whatever the person has given.
-    pub fn add_from(&mut self, mut sources: Vec<String>, cx: &mut Context<Self>) {
-        sources.retain(|source| !source.trim().is_empty());
-        if self.is_busy || sources.is_empty() {
+    pub fn add_from(&mut self, sources: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let given = sources.into_iter();
+        self.waiting
+            .extend(given.filter(|source| !source.trim().is_empty()));
+        if self.is_busy || self.waiting.is_empty() {
             return;
         }
+        let mut sources = std::mem::take(&mut self.waiting);
         self.is_busy = true;
         self.problem = None;
         cx.notify();
         let ui = Ui::global(cx);
         let (core, store) = (ui.core.clone(), ui.extensions.clone());
-        cx.spawn(async move |this, cx| {
-            let (mut added, mut refused) = (Vec::new(), Vec::new());
-            let is_one = sources.len() == 1;
-            for source in sources {
-                let request = ExtensionAdd {
-                    source: source.clone(),
-                };
-                match core.call(request).await {
-                    Ok(card) => added.push(card),
-                    Err(error) => refused.push((source, error)),
+        cx.spawn_in(window, async move |this, cx| {
+            let (mut added, mut taken, mut refused) = (Vec::new(), Vec::new(), Vec::new());
+            while !sources.is_empty() {
+                for source in sources {
+                    let request = ExtensionAdd {
+                        source: source.clone(),
+                    };
+                    match core.call(request).await {
+                        Ok(card) => {
+                            added.push(card);
+                            taken.push(source);
+                        }
+                        Err(error) => refused.push((source, error)),
+                    }
                 }
+                let waiting = this.update(cx, |this, _| std::mem::take(&mut this.waiting));
+                sources = waiting.unwrap_or_default();
             }
+            let is_one = added.len() + refused.len() == 1;
             let ids = added.iter().map(|card| card.id).collect();
             store.update(cx, |store, cx| store.learn(added, cx));
             // It lives as long as the page.
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.is_busy = false;
+                // What was written since then stays.
+                if taken.contains(&this.source.read(cx).value().to_string()) {
+                    this.source
+                        .update(cx, |source, cx| source.set_value("", window, cx));
+                }
                 if refused.is_empty() {
                     cx.emit(Added(ids));
                 } else {
@@ -102,25 +122,21 @@ impl Add {
         .detach();
     }
 
-    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.problem = None;
-        self.source
-            .update(cx, |source, cx| source.set_value("", window, cx));
-    }
-
-    fn choose(folders: bool, cx: &mut Context<Self>) {
+    fn choose(folders: bool, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: !folders,
             directories: folders,
             multiple: true,
             prompt: None,
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
             };
             let paths = paths.iter().map(|path| path.display().to_string());
-            let _ = this.update(cx, |this, cx| this.add_from(paths.collect(), cx));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.add_from(paths.collect(), window, cx);
+            });
         })
         .detach();
     }
@@ -147,19 +163,19 @@ impl Render for Add {
         let is_empty = self.source.read(cx).value().trim().is_empty();
         let choose = |id: &'static str, label: &str, folders: bool| {
             let this = this.clone();
-            let press = move |_: &mut Window, cx: &mut App| {
-                this.update(cx, |_, cx| Self::choose(folders, cx));
+            let press = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |_, cx| Self::choose(folders, window, cx));
             };
             Action::new(id, i18n::text(label, cx), ActionLook::Quiet, press)
         };
-        let (label, look) = match (self.is_busy, is_empty) {
-            (true, _) => ("extensions.adding", ActionLook::Quiet),
-            (false, true) => ("extensions.add_it", ActionLook::Quiet),
-            (false, false) => ("extensions.add_it", ActionLook::Main),
+        let look = if is_empty {
+            ActionLook::Quiet
+        } else {
+            ActionLook::Main
         };
-        let adding = cx.entity();
-        let add = Action::new("add-it", i18n::text(label, cx), look, move |_, cx| {
-            adding.update(cx, Self::add);
+        let (label, adding) = (i18n::text("extensions.add_it", cx), cx.entity());
+        let add = Action::new("add-it", label, look, move |window, cx| {
+            adding.update(cx, |this, cx| this.add(window, cx));
         });
         let title = card::title(i18n::text("extensions.add", cx));
         let file = choose("choose-package", "extensions.choose_file", false).icon(Icon::Journal);
@@ -190,6 +206,6 @@ impl Render for Add {
                             .child(folder.wide()),
                     ),
             )
-            .child(card::foot(cx).child(add.wide()))
+            .child(card::foot(cx).child(add.wide().busy(self.is_busy)))
     }
 }

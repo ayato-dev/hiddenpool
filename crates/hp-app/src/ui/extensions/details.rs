@@ -62,7 +62,7 @@ impl Details {
     fn head(card: &ExtensionCard, cx: &App) -> impl IntoElement {
         let at = format::moment(card.updated_at, cx);
         let updated = i18n::text_with("extensions.updated", "at", &at, cx);
-        let picture = words::picture(card, metrics::FLAG_LARGE);
+        let picture = words::picture(card.icon.as_deref(), metrics::FLAG_LARGE);
         card::subject(picture, words::name(card, cx), updated, cx)
     }
 

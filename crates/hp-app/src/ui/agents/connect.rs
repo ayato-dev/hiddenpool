@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, InteractiveElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, px,
+    AnyElement, App, AppContext as _, ClipboardItem, ElementId, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, px,
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Rights};
@@ -20,7 +21,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::programs;
-use crate::connect::{ByHand, NotConnected, Program};
+use crate::connect::{Program, Recipe, Spot, Trouble};
 use crate::ui::exchange;
 use crate::ui::{Ui, card, i18n, window};
 
@@ -58,7 +59,7 @@ pub fn by_hand(program: Program, cx: &mut App) -> Joining {
     let new = create(program, cx);
     cx.spawn(async move |cx| {
         let new = new.await?;
-        cx.update(|cx| window::with_window(cx, |window, cx| show(&new, None, window, cx)));
+        cx.update(|cx| window::with_window(cx, |window, cx| show(&new, window, cx)));
         None
     })
 }
@@ -105,21 +106,22 @@ fn write_down(program: Program, new: Task<Option<NewKey>>, cx: &mut App) -> Join
             let places = ui.places.clone();
             cx.background_spawn(async move { program.connect(&places, &way) })
         });
-        let trouble = match work.await {
-            Ok(()) => return Some(new.agent.id),
+        let Err(left) = work.await else {
+            return Some(new.agent.id);
+        };
+        tracing::warn!(error = %left, ?program, "a program is not connected");
+        let trouble = match left.why {
             // Nobody has promised anything about it.
-            Err(NotConnected::NotHere) => None,
-            Err(error) => {
-                tracing::warn!(%error, ?program, "a program is not connected");
-                Some(match error {
-                    NotConnected::Unreadable(_) => "agents.not_written.unreadable",
-                    _ => "agents.not_written.disk",
-                })
-            }
+            Trouble::NotHere => None,
+            Trouble::Unclear => Some("agents.not_written.unclear"),
+            Trouble::Unreadable(_) => Some("agents.not_written.unreadable"),
+            Trouble::Disk(_) => Some("agents.not_written.disk"),
         };
         cx.update(|cx| {
             let trouble = trouble.map(|key| i18n::text(key, cx));
-            window::with_window(cx, |window, cx| show(&new, trouble, window, cx));
+            window::with_window(cx, |window, cx| {
+                tell(&new, trouble, left.by_hand, window, cx);
+            });
         });
         None
     })
@@ -134,58 +136,100 @@ pub fn forget(card: &AgentCard, cx: &App) {
         .detach();
 }
 
-/// What to put where. `trouble`: why the program could not do it by itself.
-pub fn show(new: &NewKey, trouble: Option<SharedString>, window: &mut Window, cx: &mut App) {
-    let name = new.agent.name.to_string();
+/// What to put where, for whoever does it with their own hands.
+pub fn show(new: &NewKey, window: &mut Window, cx: &mut App) {
     let ui = Ui::global(cx);
     let way = programs::way(ui.agents.read(cx).list(), &new.key);
-    let (place, text) = match Program::of(&name).by_hand(&ui.places, &way) {
-        ByHand::Command(text) => (i18n::text("agents.recipe.terminal", cx), text),
-        ByHand::File(file, text) => {
-            let file = file.display().to_string();
-            (
-                i18n::text_with("agents.recipe.file", "file", &file, cx),
-                text,
-            )
-        }
-        ByHand::Words(text) => (i18n::text("agents.recipe.other", cx), text),
-    };
+    let recipes = Program::of(new.agent.name.as_str()).by_hand(&ui.places, &way);
+    tell(new, None, recipes, window, cx);
+}
+
+/// `trouble`: why the program could not do it by itself.
+fn tell(
+    new: &NewKey,
+    trouble: Option<SharedString>,
+    recipes: Vec<Recipe>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let name = new.agent.name.to_string();
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text_with("agents.connect", "name", &name, cx);
-        let copied = text.clone();
-        let copy = Action::new(
-            "recipe-copy",
-            i18n::text("agents.copy", cx),
-            ActionLook::Main,
-            move |window, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                let text = i18n::text("agents.copied", cx);
-                toast::show(ToastKind::Info, text, None, window, cx);
-            },
-        );
         let done = Action::new(
             "recipe-done",
             i18n::text("agents.done", cx),
             ActionLook::Quiet,
             gpui_kit::Window::close_dialog,
         );
+        // The only text is what the window is for; of several each has a button of its own.
+        let copy = match &recipes[..] {
+            [only] => Some(copy("recipe-copy", only, ActionLook::Main, cx)),
+            _ => None,
+        };
         let trouble = trouble.clone().map(|trouble| card::words(trouble, cx));
         dialog::titled(dialog, title, metrics::WINDOW_WIDE, cx).child(
             Contents::new()
                 .children(trouble)
-                .child(card::words(place.clone(), cx))
-                .child(
-                    card::note(text.clone(), cx)
-                        .id("recipe")
-                        .max_h(px(260.))
-                        .overflow_y_scroll()
-                        .text_role(TextRole::Mono)
-                        .text_color(tokens(cx).text.primary),
-                )
+                .children(blocks(&recipes, cx))
                 .child(card::words(i18n::text("agents.once", cx), cx))
-                .buttons([done, copy.icon(Icon::Copy)]),
+                .buttons(std::iter::once(done).chain(copy)),
         )
     });
+}
+
+fn copy(id: impl Into<ElementId>, recipe: &Recipe, look: ActionLook, cx: &App) -> Action {
+    let text = recipe.text.clone();
+    let copy = move |window: &mut Window, cx: &mut App| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let text = i18n::text("agents.copied", cx);
+        toast::show(ToastKind::Info, text, None, window, cx);
+    };
+    Action::new(id, i18n::text("agents.copy", cx), look, copy).icon(Icon::Copy)
+}
+
+/// Every text below the words about its place. The place of several versions is told once.
+fn blocks(recipes: &[Recipe], cx: &App) -> Vec<AnyElement> {
+    // The buttons of all of them are in sight at once.
+    let height = px(if recipes.len() > 1 { 140. } else { 260. });
+    let mut blocks = Vec::new();
+    let mut told = None;
+    for (ix, recipe) in recipes.iter().enumerate() {
+        let place = match &recipe.spot {
+            Spot::Terminal => i18n::text("agents.recipe.terminal", cx),
+            Spot::File(file) => {
+                let file = file.display().to_string();
+                i18n::text_with("agents.recipe.file", "file", &file, cx)
+            }
+            Spot::Program => i18n::text("agents.recipe.other", cx),
+        };
+        let place = card::words(place, cx);
+        let head = match recipe.version {
+            Some(version) => {
+                if told.replace(&recipe.spot) != Some(&recipe.spot) {
+                    blocks.push(place.into_any_element());
+                }
+                div().text_role(TextRole::BodyStrong).child(version)
+            }
+            None => place,
+        };
+        let copy = (recipes.len() > 1)
+            .then(|| copy(("recipe-copy", ix), recipe, ActionLook::Quiet, cx).small());
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(metrics::GAP)
+            .child(head.flex_1().min_w_0())
+            .children(copy);
+        let text = card::note(recipe.text.clone(), cx)
+            .id(("recipe", ix))
+            .max_h(height)
+            .overflow_y_scroll()
+            .text_role(TextRole::Mono)
+            .text_color(tokens(cx).text.primary);
+        let block = div().flex().flex_col().flex_none().gap(metrics::PART_SPACE);
+        blocks.push(block.child(head).child(text).into_any_element());
+    }
+    blocks
 }
 
 /// For pictures.
@@ -200,6 +244,6 @@ pub fn pretend_new_key(window: &mut Window, cx: &mut App) {
         .cloned();
     if let Some(agent) = agent {
         let key = format!("hpmcp_{}", "Xk7Qp2Lm9".repeat(5));
-        show(&NewKey { agent, key }, None, window, cx);
+        show(&NewKey { agent, key }, window, cx);
     }
 }

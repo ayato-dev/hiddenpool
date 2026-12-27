@@ -132,6 +132,26 @@ fn one_press_connects_a_program_and_another_takes_it_away(cx: &mut TestAppContex
     assert_eq!(settings(), theirs);
 }
 
+/// Nothing on this computer tells which version it is.
+#[gpui_kit::test]
+fn a_person_gets_a_text_for_each_version_of_opencode(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    let folder = page.home().join(".config/opencode");
+    std::fs::create_dir_all(&folder).unwrap();
+    page.go_to(Section::Agents);
+    page.click("add-agent");
+    page.click("join-opencode");
+    assert!(page.has_dialog() && !folder.join("opencode.json").exists());
+    let copied = |button| {
+        page.click(button);
+        let copied = page.window.read_from_clipboard();
+        copied.and_then(|item| item.text()).unwrap()
+    };
+    let texts = ["recipe-copy-0", "recipe-copy-1"].map(copied);
+    assert!(!texts[0].contains("servers") && texts[1].contains("servers"));
+}
+
 /// Both presses come before the core has answered.
 #[gpui_kit::test]
 fn a_second_press_does_not_let_in_a_second_agent(cx: &mut TestAppContext) {

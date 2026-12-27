@@ -54,10 +54,10 @@ pub fn mode_about(rights: &Rights, cx: &App) -> SharedString {
 /// How many names are told before "and more".
 const SHOWN: usize = 3;
 
-/// "Shop 1, Shop 2 and 3 more": those of the first ones of so many things.
+/// "Shop 1, Shop 2 and 3 more": of so many things. Whatever has no name is one of the others.
 fn first_names(names: &[String], whole: usize, cx: &App) -> SharedString {
     let shown = names.join(", ");
-    let more = whole.saturating_sub(SHOWN);
+    let more = whole.saturating_sub(names.len());
     if more == 0 {
         return shown.into();
     }
@@ -113,7 +113,7 @@ pub fn name_of(id: &str, cx: &App) -> Option<SharedString> {
 fn things(params: &Value, cx: &App) -> Option<SharedString> {
     let mut ids = Vec::new();
     find_ids(params, &mut ids);
-    let names = ids.iter().take(SHOWN).filter_map(|id| name_of(id, cx));
+    let names = ids.iter().filter_map(|id| name_of(id, cx)).take(SHOWN);
     let names: Vec<String> = names.map(|name| name.to_string()).collect();
     (!names.is_empty()).then(|| first_names(&names, ids.len(), cx))
 }
@@ -238,8 +238,13 @@ mod tests {
             assert_eq!(asks_about(&two, cx), format!("{does}: A, B"));
             let four = asks_about(&ask(json!({ "route_ids": routes })), cx);
             assert!(four.contains("A, B, C") && !four.contains('D'), "{four}");
-            // Whoever is not there any more has no name.
-            let gone = ask(json!({ "route_ids": [RouteId::new()] }));
+            // Whoever is not there any more has no name, and hides nobody else's.
+            let gone = [RouteId::new(), RouteId::new(), RouteId::new()];
+            let one = [&gone[..], &routes[3..]].concat();
+            let one = asks_about(&ask(json!({ "route_ids": one })), cx);
+            let more = i18n::locale(cx).fill("agents.and_more", &[("names", "D"), ("more", "3")]);
+            assert_eq!(one, format!("{does}: {more}"));
+            let gone = ask(json!({ "route_ids": gone }));
             assert_eq!(asks_about(&gone, cx), does);
             assert_eq!(name_of(&other.to_string(), cx).unwrap(), "Other");
         });

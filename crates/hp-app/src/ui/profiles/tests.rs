@@ -705,7 +705,7 @@ fn a_missing_browser_is_asked_about_once_and_waited_for(cx: &mut TestAppContext)
     let missing = Some(SessionState::Failed(LaunchProblem::NotInstalled));
     assert_eq!(states(&mut page), [missing.clone(), missing.clone()]);
     page.window.update(|_, cx| {
-        assert!(opening::trouble(missing.as_ref(), None, false, cx).is_some());
+        assert!(opening::trouble(missing.as_ref(), None, None, cx).is_some());
         let button = opening::button(missing.as_ref(), false);
         opening::press(button.press, vec![card.id], cx);
     });
@@ -1067,7 +1067,12 @@ fn a_broken_proxy_tells_of_itself_in_a_window_of_its_own(cx: &mut TestAppContext
     let windows = page.window.windows();
     assert_eq!(windows.len(), 2);
     let mut small = VisualTestContext::from_window(windows[1], &page.window);
-    for button in ["broken-replace", "broken-stop", "broken-direct"] {
+    for button in [
+        "broken-wait",
+        "broken-replace",
+        "broken-stop",
+        "broken-anyway",
+    ] {
         assert!(small.debug_bounds(button).is_some(), "{button}");
     }
     let button = |page: &mut Page| {
@@ -1094,7 +1099,7 @@ fn a_broken_proxy_tells_of_itself_in_a_window_of_its_own(cx: &mut TestAppContext
     small.update(|window, cx| {
         let small = Root::read(window, cx).view().clone();
         let small = small.downcast::<Broken>().unwrap();
-        small.update(cx, |small, cx| small.put_off(window, cx));
+        small.update(cx, |small, cx| small.wait(window, cx));
     });
     page.settle();
     assert_eq!(page.window.windows().len(), 1);

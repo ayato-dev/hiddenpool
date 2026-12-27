@@ -152,10 +152,10 @@ impl Outside {
     pub fn tells(&self, file: &Path) {
         let names = self.names.lock().unwrap();
         let pages = names.iter().filter(|(name, _)| *name != "stun.test");
-        let lines: String = pages
-            .map(|(name, address)| format!("{name} {address}\n"))
+        let lines: Vec<String> = pages
+            .map(|(name, address)| format!("{name} {address}"))
             .collect();
-        std::fs::write(file, lines).unwrap();
+        std::fs::write(file, lines.join("\n")).unwrap();
     }
 
     pub fn find(&self, name: &str) -> Option<SocketAddr> {

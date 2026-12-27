@@ -100,6 +100,16 @@ impl WorkLine {
     }
 }
 
+/// Whether a button can be pressed now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Ready,
+    /// What it was pressed for is being done.
+    Busy,
+    /// Something else has to be over first.
+    Off,
+}
+
 /// As wide as its words, unless it is told to fill its parent.
 #[derive(IntoElement)]
 pub struct Action {
@@ -110,7 +120,7 @@ pub struct Action {
     small: bool,
     wide: bool,
     line: Option<WorkLine>,
-    is_busy: bool,
+    state: State,
     on_press: Callback,
 }
 
@@ -129,7 +139,7 @@ impl Action {
             small: false,
             wide: false,
             line: None,
-            is_busy: false,
+            state: State::Ready,
             on_press: Rc::new(on_press),
         }
     }
@@ -159,7 +169,18 @@ impl Action {
     /// be pressed again. The button keeps its size.
     #[must_use]
     pub fn busy(mut self, is_busy: bool) -> Self {
-        self.is_busy = is_busy;
+        if is_busy {
+            self.state = State::Busy;
+        }
+        self
+    }
+
+    /// Pale and deaf while something else has to be over first.
+    #[must_use]
+    pub fn enabled(mut self, is_enabled: bool) -> Self {
+        if !is_enabled {
+            self.state = State::Off;
+        }
         self
     }
 
@@ -196,7 +217,7 @@ impl RenderOnce for Action {
             .line
             .filter(|_| lineness > 0.)
             .map(|line| line.filling(&self.id, radius, window, cx));
-        let background = if self.is_busy {
+        let background = if self.state != State::Ready {
             self.look.grounds(t)[0]
         } else if is_line {
             t.bg.hover
@@ -210,7 +231,8 @@ impl RenderOnce for Action {
         hover
             .track(Button::new(self.id).track_focus(&focus))
             .accessibility_label(self.label.clone())
-            .disabled(is_line || self.is_busy)
+            .disabled(is_line || self.state != State::Ready)
+            .when(self.state == State::Off, |this| this.opacity(0.5))
             .on_click(move |event, window, cx| {
                 // The second half of a double click would undo the first, or do it twice.
                 if event.click_count() < 2 {
@@ -241,7 +263,7 @@ impl RenderOnce for Action {
                     .px(side)
                     .text_role(TextRole::BodyStrong)
                     .text_color(self.look.ink(t))
-                    .when(self.is_busy, |this| this.opacity(0.))
+                    .when(self.state == State::Busy, |this| this.opacity(0.))
                     // Gone before the line is too thin for words.
                     .when(lineness > 0., |this| {
                         this.opacity((1. - 2.5 * lineness).max(0.))
@@ -250,7 +272,7 @@ impl RenderOnce for Action {
                     // Words never leave their button.
                     .child(div().min_w_0().truncate().child(self.label)),
             )
-            .children(self.is_busy.then(|| {
+            .children((self.state == State::Busy).then(|| {
                 let ring = div()
                     .absolute()
                     .inset_0()

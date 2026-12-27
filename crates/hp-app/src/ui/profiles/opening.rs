@@ -7,7 +7,7 @@ use hp_domain::command::seals::ProfileLock;
 use hp_domain::command::sessions::ProfileStop;
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::ProfileCard;
-use hp_domain::session::{Hold, LaunchProblem, NetworkState, SealProblem, SessionState};
+use hp_domain::session::{Cut, Hold, LaunchProblem, NetworkState, SealProblem, SessionState};
 use hp_ui::Icon;
 
 use super::store::Asked;
@@ -172,12 +172,14 @@ pub fn held_by(hold: Option<&Hold>, cx: &App) -> Option<SharedString> {
 pub fn trouble(
     state: Option<&SessionState>,
     network: Option<&NetworkState>,
-    is_cut: bool,
+    cut: Option<&Cut>,
     cx: &App,
 ) -> Option<SharedString> {
     let problem = match state? {
-        SessionState::Running { .. } if is_cut => return Some(i18n::text("broken.row", cx)),
         SessionState::Running { .. } => {
+            if let Some(cut) = cut {
+                return Some(broken::line(cut, cx));
+            }
             let network = network?;
             if network.is_down {
                 return Some(i18n::text("profiles.problem.network_down", cx));
@@ -356,7 +358,7 @@ mod tests {
         page.window.update(|_, cx| {
             let is_words = |text: &str| assert!(text.contains(' '), "{text}");
             for problem in problems {
-                is_words(&trouble(Some(&SessionState::Failed(problem)), None, false, cx).unwrap());
+                is_words(&trouble(Some(&SessionState::Failed(problem)), None, None, cx).unwrap());
             }
             for problem in on_the_way {
                 let problem = HopProblem { hop: 1, problem };

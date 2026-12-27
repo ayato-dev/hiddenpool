@@ -164,8 +164,8 @@ impl ProfilesScreen {
             metrics::PICTURE
         };
         let portrait = Portrait::new(profiles::picture(card, cx), size).works(works);
-        let is_cut = lists.cuts.contains_key(&id);
-        let button = opening::button(session, is_cut);
+        let cut = lists.cuts.get(&id);
+        let button = opening::button(session, cut.is_some());
         let tells_proxy = columns.has(Column::Proxy);
         // A flag in the list means a proxy.
         let proxy_flag = Some(card.route_id).filter(|route| *route != RouteId::DIRECT);
@@ -204,12 +204,11 @@ impl ProfilesScreen {
         )
         .dense(dense)
         .detail(detail)
-        .trouble(opening::trouble(
-            session,
-            lists.network(card.id),
-            is_cut,
-            cx,
-        ))
+        .trouble(match cut {
+            // The reason does not fit into the line.
+            Some(_) => Some(i18n::text("broken.title", cx)),
+            None => opening::trouble(session, lists.network(card.id), None, cx),
+        })
         .when_some(proxy_flag, ListRow::mark)
         .when_some(card.seal, |row, seal| {
             let icon = if seal.is_locked {

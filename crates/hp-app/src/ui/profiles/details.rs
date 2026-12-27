@@ -611,8 +611,8 @@ impl Render for Details {
         }
         let session = self.store.read(cx).lists().session(self.id).cloned();
         let network = self.store.read(cx).lists().network(self.id).cloned();
-        let is_cut = self.store.read(cx).lists().cuts.contains_key(&self.id);
-        let trouble = opening::trouble(session.as_ref(), network.as_ref(), is_cut, cx);
+        let cut = self.store.read(cx).lists().cuts.get(&self.id).cloned();
+        let trouble = opening::trouble(session.as_ref(), network.as_ref(), cut.as_ref(), cx);
         let trouble = trouble.map(|trouble| card::alert(trouble, cx));
         let refused = self.written.problem(Field::Name).map(Problem::new);
         let head = card::head(self.head(&card, cx), self.close.clone(), cx);

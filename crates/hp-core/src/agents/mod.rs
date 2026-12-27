@@ -53,6 +53,11 @@ struct Inner {
     open: tokio::sync::Mutex<Option<(hp_mcp::Door, u16)>>,
 }
 
+fn tell(events: &broadcast::Sender<CoreEvent>) {
+    // No subscriber is not an error: events are for whoever listens.
+    let _ = events.send(CoreEvent::AgentsChanged);
+}
+
 /// The program for the standard streams. On Windows the other one is without a console.
 fn for_streams(exe: &Path) -> PathBuf {
     let console = exe.with_file_name("hiddenpool-console.exe");
@@ -106,8 +111,7 @@ impl AgentsService {
     }
 
     fn tell(&self) {
-        // No subscriber is not an error: events are for whoever listens.
-        let _ = self.inner.events.send(CoreEvent::AgentsChanged);
+        tell(&self.inner.events);
     }
 
     fn state(&self) -> MutexGuard<'_, (Door, u16)> {
@@ -367,7 +371,10 @@ impl AgentsService {
             until: now + lives,
             can_remember: !call.name.is_final(),
         };
-        let told = self.inner.asks.ask(ask, call.mark, &|| self.tell()).await;
+        // Without the service itself: a question may outlive everything else.
+        let events = self.inner.events.clone();
+        let changed = move || tell(&events);
+        let told = self.inner.asks.ask(ask, call.mark, changed).await;
         if told != Told::Yes {
             call.error = Some(ErrorCode::ConfirmationRequired);
         }

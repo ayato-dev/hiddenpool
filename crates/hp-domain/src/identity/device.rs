@@ -261,7 +261,7 @@ pub fn user_agent(own: Option<&str>, os: &Os, engine: &EngineId, version: &str) 
     format!("Mozilla/5.0 ({system}; rv:{major}.0) Gecko/20100101 Firefox/{major}.0")
 }
 
-/// Puts the `major` version in the place of the one the words name. More than that no browser tells.
+/// Puts the `major` version in the place of the one the words name. No browser tells more of it.
 fn with_version(agent: &str, engine: &EngineId, major: &str) -> String {
     let rest = if *engine == EngineId::ALIASMODE {
         ".0.0.0"

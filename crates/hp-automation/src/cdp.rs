@@ -42,8 +42,8 @@ pub async fn greet(
     discovers.await.map(|_| ())
 }
 
-/// Takes away what Safari does not have, before any script of a page or a worker looks, and names the
-/// graphics card in its words: the browser may need others.
+/// Takes away what Safari does not have, before any script of a page or a worker looks, and names
+/// the graphics card in its words: the browser may need others.
 /// The pages of extensions and of the browser itself need it. A worker that stands still has no
 /// address yet, and asking for it would be the end of its process.
 const NOT_IN_SAFARI: &str = r"(() => {

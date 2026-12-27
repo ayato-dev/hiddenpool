@@ -705,8 +705,8 @@ fn generic_fonts(kind: DeviceKind) -> Value {
     })
 }
 
-/// The keys of the layout most sites expect; the real one may tell where the person is from. A phone
-/// has none, but told of none the engine would show the real one.
+/// The keys of the layout most sites expect; the real one may tell where the person is from. A
+/// phone has none, but told of none the engine would show the real one.
 fn keyboard(kind: DeviceKind) -> Map<String, Value> {
     const SIGNS: [(&str, &str); 11] = [
         ("Backquote", "`"),

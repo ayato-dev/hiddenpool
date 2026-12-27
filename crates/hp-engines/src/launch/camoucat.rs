@@ -175,8 +175,8 @@ fn of_device(device: &Device) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// The addresses are those the Firefox of the system gives its voices: a Mac has a name of its own for
-/// each, Windows only the words a person reads.
+/// The addresses are those the Firefox of the system gives its voices: a Mac has a name of its own
+/// for each, Windows only the words a person reads.
 fn voices(kind: DeviceKind) -> Value {
     const WINDOWS: [(&str, &str); 2] = [
         ("Microsoft David - English (United States)", "en-US"),

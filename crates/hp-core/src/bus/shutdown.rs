@@ -28,6 +28,7 @@ impl ShutdownSignal {
         self.fired.cancel();
     }
 
+    #[cfg(feature = "test-support")]
     #[must_use]
     pub fn is_triggered(&self) -> bool {
         self.fired.is_cancelled()

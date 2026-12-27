@@ -23,12 +23,12 @@ use hp_engines::{Packages, WayOut, load};
 use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_mozilla};
 use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, prepare};
 use hp_store::{Store, Stored, Version};
-use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, broadcast};
 use tokio::time::{MissedTickBehavior, interval_at};
 use uuid::Uuid;
 
 use crate::error::CoreError;
+use crate::updates::is_hash;
 
 const LARGEST: usize = 128 << 20;
 const LONGEST_ANSWER: usize = 4 << 20;
@@ -637,11 +637,4 @@ fn delete_others(root: &Path, known: &HashSet<PathBuf>) {
             tracing::warn!(%error, "an old version of an extension is not deleted");
         }
     }
-}
-
-fn is_hash(expected: &str, content: &[u8]) -> bool {
-    let digits = |ix: usize| expected.get(ix * 2..ix * 2 + 2);
-    let byte = |ix| u8::from_str_radix(digits(ix)?, 16).ok();
-    let mut hash = Sha256::digest(content).into_iter().enumerate();
-    expected.len() == 64 && hash.all(|(ix, wanted)| byte(ix) == Some(wanted))
 }

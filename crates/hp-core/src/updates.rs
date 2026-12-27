@@ -466,7 +466,8 @@ fn check_signature(list: &[u8], signature: &[u8], keys: &[String]) -> Result<(),
     is_ours.then_some(()).ok_or(UpdateProblem::Signature)
 }
 
-fn is_hash(expected: &str, content: &[u8]) -> bool {
+/// `expected`: SHA-256 in hexadecimal digits.
+pub(crate) fn is_hash(expected: &str, content: &[u8]) -> bool {
     let hash = Sha256::digest(content);
     expected.eq_ignore_ascii_case(&hp_crypto::digits(&hash))
 }

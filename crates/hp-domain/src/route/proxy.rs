@@ -149,10 +149,7 @@ impl Proxy {
     /// `host:port`, an IPv6 address in brackets.
     #[must_use]
     pub fn address(&self) -> String {
-        match &self.host {
-            Host::Ip(IpAddr::V6(address)) => format!("[{address}]:{}", self.port),
-            host => format!("{host}:{}", self.port),
-        }
+        self.host.with_port(self.port.get())
     }
 
     /// Checks the login and the password against what the protocol can carry.

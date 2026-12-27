@@ -3,7 +3,6 @@
 pub(super) mod link;
 
 use std::fmt;
-use std::net::IpAddr;
 use std::num::NonZeroU16;
 
 use base64::Engine as _;
@@ -279,10 +278,7 @@ impl Server {
     /// `host:port`, an IPv6 address in brackets.
     #[must_use]
     pub fn address(&self) -> String {
-        match &self.host {
-            Host::Ip(IpAddr::V6(address)) => format!("[{address}]:{}", self.port),
-            host => format!("{host}:{}", self.port),
-        }
+        self.host.with_port(self.port.get())
     }
 
     /// Whether the parts fit together, as far as it can be told without the server.

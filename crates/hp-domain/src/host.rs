@@ -32,6 +32,17 @@ pub enum Host {
     Name(String),
 }
 
+impl Host {
+    /// `host:port`, an IPv6 address in brackets.
+    #[must_use]
+    pub fn with_port(&self, port: u16) -> String {
+        match self {
+            Self::Ip(IpAddr::V6(address)) => format!("[{address}]:{port}"),
+            host => format!("{host}:{port}"),
+        }
+    }
+}
+
 impl FromStr for Host {
     type Err = NotAHost;
 
@@ -103,6 +114,17 @@ mod tests {
         }
         for text in ["::1", "[::1]"] {
             assert_eq!(host(text), Host::Ip("::1".parse().unwrap()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_port_stands_apart_from_every_host() {
+        for (text, wanted) in [
+            ("proxy.example.com", "proxy.example.com:80"),
+            ("192.0.2.7", "192.0.2.7:80"),
+            ("2001:db8::7", "[2001:db8::7]:80"),
+        ] {
+            assert_eq!(host(text).with_port(80), wanted);
         }
     }
 

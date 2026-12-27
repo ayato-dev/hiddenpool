@@ -50,14 +50,13 @@ impl AppEnv {
     /// The command the system runs at sign-in; `None` in portable mode, which leaves no traces
     /// in the system (08 §1.4).
     fn autostart_command(&self) -> Option<Vec<String>> {
+        let DataRoots { mode, data, .. } = &self.roots;
+        if *mode == AppMode::Portable {
+            return None;
+        }
         let mut command = vec![self.exe.display().to_string(), "--background".to_owned()];
-        match self.roots.mode {
-            AppMode::Installed => {}
-            AppMode::CustomDir => {
-                let folder = self.roots.data.display().to_string();
-                command.extend(["--data-dir".to_owned(), folder]);
-            }
-            AppMode::Portable => return None,
+        if let Some(folder) = mode.chosen_folder(data) {
+            command.extend(["--data-dir".to_owned(), folder.display().to_string()]);
         }
         Some(command)
     }

@@ -21,7 +21,6 @@ use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
 use hp_domain::{AgentId, AskId, Clock, ErrorCode, ProfileId};
 use hp_mcp::{Guest, Host, KEY_PREFIX, Refusal};
-use hp_platform::paths::AppMode;
 use hp_store::{KeyMark, Store};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -78,7 +77,7 @@ impl AgentsService {
         instance: &str,
     ) -> Self {
         let program = for_streams(&env.exe);
-        let is_elsewhere = env.roots.mode == AppMode::CustomDir;
+        let folder = env.roots.mode.chosen_folder(&env.roots.data);
         Self {
             inner: Arc::new(Inner {
                 store,
@@ -87,7 +86,7 @@ impl AgentsService {
                 pipe: hp_platform::pipe::pipe_name(instance, "mcp"),
                 version: env.version,
                 program: program.display().to_string(),
-                data_dir: is_elsewhere.then(|| env.roots.data.display().to_string()),
+                data_dir: folder.map(|folder| folder.display().to_string()),
                 core: OnceLock::new(),
                 asks: Asks::default(),
                 state: Mutex::new((Door::Closed, 0)),

@@ -319,17 +319,25 @@ impl Packages {
         let folder = self.folder(&key);
         let program = folder.join(&receipt.executable);
         let hash = unpack::hash_of(&program, &CancellationToken::new());
-        let expected = receipt
-            .files
-            .iter()
-            .find(|file| file.path == receipt.executable);
-        match (hash, expected) {
+        match (hash, receipt.program()) {
             (Ok(hash), Some(expected)) if hash == expected.sha256 => Ok(program),
             _ => Err(PackagesError::Damaged {
                 engine: key.0,
                 version: key.1,
             }),
         }
+    }
+
+    /// Whether the program of an installed version is still there, and as long as it was. Only a
+    /// look at the disk: [`Self::trusted_executable`] reads the whole file.
+    #[must_use]
+    pub fn is_in_place(&self, engine: &EngineId, version: &VersionId) -> bool {
+        let key = (engine.clone(), version.clone());
+        self.receipt(&key).is_some_and(|receipt| {
+            let program = std::fs::metadata(self.folder(&key).join(&receipt.executable));
+            let found = program.ok().map(|file| file.len());
+            found.is_some() && found == receipt.program().map(|file| file.size)
+        })
     }
 
     /// Whether the version can be brought or is there. Reads the disk.

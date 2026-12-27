@@ -252,6 +252,8 @@ impl Core {
         let settings = self.inner.settings.clone();
         tokio::spawn(async move { agents.follow(&settings).await });
         tokio::spawn(leave_withdrawn(Arc::downgrade(&self.inner)));
+        let tools = self.inner.tools.clone();
+        tokio::spawn(async move { tools.drop_old().await });
         // What was on its way when the program ended the last time.
         self.bring_programs();
         self.tidy_ways();

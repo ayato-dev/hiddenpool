@@ -347,6 +347,26 @@ impl Page {
         self.window.update(|_, cx| screen.read(cx).shown())
     }
 
+    /// The window is closed while the program goes on, and opened again.
+    pub fn reopen(&mut self) {
+        self.window.update(|window, _| window.remove_window());
+        self.settle();
+        let cx: &TestAppContext = &self.window;
+        cx.update(super::window::show);
+        cx.run_until_parked();
+        self.window = VisualTestContext::from_window(cx.windows()[0], cx);
+        self.settle();
+    }
+
+    /// Ends the program. What is left of the profiles is on the disk.
+    pub fn quit(mut self) -> Vec<ProfileCard> {
+        self.window.update(|_, cx| super::quit(cx));
+        self.settle();
+        let opened = Store::open(self.data.path(), Arc::new(SystemClock));
+        self.runtime
+            .block_on(async { opened.await.unwrap().profiles().list(false).await.unwrap() })
+    }
+
     pub fn has_dialog(&mut self) -> bool {
         self.window.update(Window::has_active_dialog)
     }

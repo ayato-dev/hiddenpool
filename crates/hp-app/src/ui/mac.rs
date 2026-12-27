@@ -32,7 +32,7 @@ pub fn follow_the_system(cx: &App) {
         app.update(|cx| match request {
             QuitRequest::Person => super::quit(cx),
             // The browsers are asked to close as well; a question would only keep the Mac on.
-            QuitRequest::System => Ui::global(cx).core.quit(),
+            QuitRequest::System => super::shut_down(cx),
         });
     });
 }

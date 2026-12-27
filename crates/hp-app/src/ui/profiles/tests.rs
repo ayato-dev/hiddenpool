@@ -551,6 +551,23 @@ fn a_new_name_is_saved_however_the_person_leaves_the_field(cx: &mut TestAppConte
     assert!(page.names().contains(&"By click".to_owned()));
 }
 
+/// Nobody tells the field that it has been left.
+#[gpui_kit::test]
+fn what_is_being_typed_outlives_the_window_and_the_program(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let rename = |page: &mut Page, name| {
+        page.press("home");
+        page.press("f2");
+        page.write(name);
+    };
+    rename(&mut page, "Store");
+    page.reopen();
+    assert_eq!(page.names(), ["Store"]);
+    rename(&mut page, "Market");
+    assert_eq!(page.quit()[0].name.as_str(), "Market");
+}
+
 #[gpui_kit::test]
 fn a_copy_has_a_name_of_its_own(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);

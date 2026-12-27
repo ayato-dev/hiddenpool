@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{App, Entity, SharedString, Window};
+use gpui_kit::{App, Entity, SharedString, WeakEntity, Window};
 use hp_domain::command::profiles::ProfileBulkUpdate;
 use hp_domain::profile::{EngineId, LabelColor, ProfileCard, ProfileKind, Tag};
 use hp_domain::{GroupId, ProfileId, StageId};
@@ -222,10 +222,15 @@ pub fn profiles(
     })
 }
 
-/// What can be done with a profile besides what its window shows.
-pub fn in_window(screen: &Entity<ProfilesScreen>, id: ProfileId) -> Entries {
-    let screen = screen.clone();
-    Rc::new(move |cx| ProfileMenu::new(&screen, &[id], cx).in_window())
+/// What can be done with a profile besides what its window shows. The page keeps the window and
+/// with it these entries, so they must not keep the page.
+pub fn in_window(screen: WeakEntity<ProfilesScreen>, id: ProfileId) -> Entries {
+    Rc::new(move |cx| {
+        let screen = screen.upgrade();
+        screen.map_or_else(Vec::new, |screen| {
+            ProfileMenu::new(&screen, &[id], cx).in_window()
+        })
+    })
 }
 
 /// The menu of some profiles while it is made.

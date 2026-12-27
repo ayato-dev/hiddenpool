@@ -386,7 +386,7 @@ impl ProfilesScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let menu = entries::in_window(&cx.entity(), id);
+        let menu = entries::in_window(cx.weak_entity(), id);
         let close = closer(cx);
         let details = cx.new(|cx| Details::new(id, menu, close, window, cx));
         details.update(cx, |details, cx| match door {

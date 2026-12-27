@@ -25,7 +25,7 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 use super::store::{Changed, Label, Lists, ProfilesStore};
 use super::{entries, explain_text, label_color, send};
 use crate::ui::confirm::{self, Question};
-use crate::ui::written::Written;
+use crate::ui::written::{self, Written};
 use crate::ui::{Ui, exchange, i18n, window};
 
 /// The answer to a change that is on its way.
@@ -174,17 +174,17 @@ impl Labels {
             List::Stages => "stages.new",
         };
         let new = cx.new(|cx| InputState::new(window, cx).placeholder(i18n::text(hint, cx)));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.fill(window, cx);
             }),
-            cx.on_release(Self::save_the_rest),
             cx.subscribe_in(&new, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.add(window, cx),
                 InputEvent::Change => this.forgive(Field::New, cx),
                 InputEvent::Focus | InputEvent::Blur => {}
             }),
         ];
+        subscriptions.extend(written::save_at_the_end(Self::save_the_rest, cx));
         let mut labels = Self {
             list,
             store,
@@ -255,8 +255,7 @@ impl Labels {
         self.edit(id, &edit, window, cx);
     }
 
-    /// The dialog goes away together with the field the person was typing in, and not always tells
-    /// the field that it has been left.
+    /// See [`written::save_at_the_end`].
     fn save_the_rest(&mut self, cx: &mut App) {
         for field in self.written.new_ones(cx) {
             let name = self.written.value(field, cx);

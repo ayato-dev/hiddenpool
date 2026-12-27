@@ -32,7 +32,7 @@ use crate::ui::agents::asks;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
 use crate::ui::section::Section;
-use crate::ui::written::Written;
+use crate::ui::written::{self, Written};
 use crate::ui::{Ui, card, exchange, format, i18n, window};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,13 +79,12 @@ impl Details {
             InputState::new(window, cx).placeholder(i18n::text("profiles.tags_hint", cx))
         });
         let note = cx.new(|cx| TextArea::state(3, 12, window, cx));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
                 this.fill(window, cx);
             }),
             // Its traffic, and who works with it.
             cx.observe(&store, |_, _, cx| cx.notify()),
-            cx.on_release(Self::save_the_rest),
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
                 this.on_input(Field::Name, event, window, cx);
             }),
@@ -99,6 +98,7 @@ impl Details {
                 }
             }),
         ];
+        subscriptions.extend(written::save_at_the_end(Self::save_the_rest, cx));
         let written = Written::new([
             (Field::Name, name.clone().into()),
             (Field::Tags, tags.clone().into()),
@@ -214,8 +214,7 @@ impl Details {
         }
     }
 
-    /// The window goes away together with the field the person was typing in, before the field
-    /// learns that it has been left. What is not valid has nobody to correct it any more.
+    /// See [`written::save_at_the_end`]. What is not valid has nobody to correct it any more.
     fn save_the_rest(&mut self, cx: &mut App) {
         if self.card(cx).is_none() {
             return;

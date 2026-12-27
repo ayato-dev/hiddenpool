@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::{App, Entity, Window};
+use gpui_kit::{App, Entity, WeakEntity, Window};
 use hp_domain::RouteId;
 use hp_domain::route::tor::Bridges;
 use hp_domain::route::{Cipher, LONGEST_CHAIN, PasswordState, Protocol, RouteCard, Way};
@@ -150,10 +150,13 @@ pub fn proxies(
     })
 }
 
-/// What can be done with a proxy besides what its window shows.
-pub fn in_window(screen: &Entity<ProxiesScreen>, id: RouteId) -> Entries {
-    let screen = screen.clone();
+/// What can be done with a proxy besides what its window shows. The page keeps the window and with
+/// it these entries, so they must not keep the page.
+pub fn in_window(screen: WeakEntity<ProxiesScreen>, id: RouteId) -> Entries {
     Rc::new(move |cx| {
+        let Some(screen) = screen.upgrade() else {
+            return Vec::new();
+        };
         let menu = ProxyMenu {
             screen: &screen,
             ids: &[id],

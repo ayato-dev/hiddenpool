@@ -295,15 +295,16 @@ impl Import {
     }
 
     fn open_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity();
+        // The list is kept in here, so it must not keep the window with the file.
+        let this = cx.weak_entity();
         let done: Callback = {
             let this = this.clone();
             Rc::new(move |_, cx| {
-                this.update(cx, Self::leave_list);
+                let _ = this.update(cx, Self::leave_list);
             })
         };
         let take = move |ids: Vec<RouteId>, _: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| this.set_proxies(Proxies::Own(ids), cx));
+            let _ = this.update(cx, |this, cx| this.set_proxies(Proxies::Own(ids), cx));
         };
         let list = ProxyList::new(Offer::Others, None, done, Rc::new(take), window, cx);
         list.focus(window, cx);

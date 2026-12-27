@@ -124,6 +124,15 @@ try {
     Assert ((Invoke-Setup $Setup @('/S')) -eq 0) 'it is installed once more'
     Assert ((Invoke-Uninstall @('/S', '/REMOVEDATA')) -eq 0) 'it is removed with its data'
     Assert (-not (Test-Path $data)) 'the data are gone'
+
+    # An antivirus has taken the program away.
+    Assert ((Invoke-Setup $Setup @('/S')) -eq 0) 'it is installed for the last time'
+    Remove-Item (Join-Path $place 'hiddenpool.exe')
+    $autostart = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    Set-ItemProperty $autostart 'HiddenPool' (Join-Path $place 'hiddenpool.exe')
+    Assert ((Invoke-Uninstall @('/S')) -eq 0) 'it is removed without its program'
+    Assert (-not (Get-ItemProperty $autostart).HiddenPool) 'Windows does not start it any more'
+    Assert (-not (Test-Path $key)) 'nothing of it is left'
 } finally {
     foreach ($folder in $data, $elsewhere, $another) {
         if (Test-Path $folder) { Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue }

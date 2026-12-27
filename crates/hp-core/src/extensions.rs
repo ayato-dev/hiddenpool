@@ -624,19 +624,39 @@ impl ExtensionsService {
             let waiting = known.waiting.map(|version| version.folder);
             [Some(known.folder), waiting].into_iter().flatten()
         });
-        let known: HashSet<PathBuf> = known.map(|version| self.folder(version)).collect();
+        let known: HashSet<Uuid> = known.collect();
         let root = self.inner.root.clone();
         let _ = tokio::task::spawn_blocking(move || delete_others(&root, &known)).await;
     }
 }
 
-fn delete_others(root: &Path, known: &HashSet<PathBuf>) {
+/// A folder with a name of another kind is of the person, who may have chosen where all this lies.
+fn delete_others(root: &Path, known: &HashSet<Uuid>) {
     let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
-    for path in entries.map(|entry| entry.path()) {
-        if !known.contains(&path)
-            && let Err(error) = std::fs::remove_dir_all(path)
+    for entry in entries {
+        let version = entry.file_name().to_string_lossy().parse::<Uuid>();
+        if version.is_ok_and(|version| !known.contains(&version))
+            && let Err(error) = std::fs::remove_dir_all(entry.path())
         {
             tracing::warn!(%error, "an old version of an extension is not deleted");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_versions_nobody_knows_of_are_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let (known, old) = (Uuid::new_v4(), Uuid::new_v4());
+        let names = [known.to_string(), old.to_string(), "Mine".to_owned()];
+        for name in &names {
+            std::fs::create_dir(root.path().join(name)).unwrap();
+        }
+        delete_others(root.path(), &HashSet::from([known]));
+        let is_there = names.map(|name| root.path().join(name).exists());
+        assert_eq!(is_there, [true, false, true]);
     }
 }

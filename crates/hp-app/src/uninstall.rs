@@ -164,7 +164,7 @@ fn is_ours(holder: &str, name: &str) -> bool {
             let is_kind = |kind: CopyKind| kind.as_str() == name;
             name == "restore.json" || CopyKind::ALL.into_iter().any(is_kind)
         }
-        "downloads" => name.ends_with(".part"),
+        "downloads" => Path::new(name).extension() == Some(OsStr::new("part")),
         "extensions" | "tor" => is_id(name),
         "geo" => name.contains(".mmdb"),
         "logs" => name.starts_with("app.") || ["crash", "workers"].contains(&name),

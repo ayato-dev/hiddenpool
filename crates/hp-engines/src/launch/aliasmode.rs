@@ -26,6 +26,8 @@ const ALLOWED_PLACES: [&str; 2] = [
     "profile.content_settings.exceptions.geolocation",
     "profile.content_settings.exceptions.geolocation_with_options",
 ];
+/// Single sites that see the address of this computer in a call.
+const SHOWN_TO: [&str; 2] = ["webrtc.ip_handling_url", "webrtc.local_ips_allowed_urls"];
 /// How exact a phone or a laptop without satellites is, in metres.
 const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
@@ -107,13 +109,26 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
         // With this protection on, Chromium passes over the extensions it is told about.
         values.push(("safebrowsing.enhanced", json!(false)));
     }
-    // As in every Chrome: a call hides the address of this computer behind a made-up name. Any
-    // other value shows it. Datagrams have no way past the proxy in either case.
-    values.push(("webrtc.ip_handling_policy", json!("default")));
+    // As in every Chrome: a call hides the address of this computer behind a made-up name, unless
+    // the page may use the microphone. Any other value shows it, or lets a call find nothing.
+    // Datagrams have no way past the proxy in either case.
+    let handling = if is_call_mute(launch) {
+        "disable_non_proxied_udp"
+    } else {
+        "default"
+    };
+    values.push(("webrtc.ip_handling_policy", json!(handling)));
+    values.extend(SHOWN_TO.map(|shown| (shown, json!([]))));
     if let Some(geo) = &launch.identity.geo {
         values.push(("intl.accept_languages", json!(geo.languages.join(","))));
     }
     values
+}
+
+/// Whether a call finds nothing at all: the person wants no datagrams, and nobody knows an address to
+/// tell instead.
+fn is_call_mute(launch: &Launch<'_>) -> bool {
+    launch.network.datagrams && !launch.has_datagrams() && launch.network.exit.is_none()
 }
 
 fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Vec<OsString> {
@@ -196,16 +211,16 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     }
     // Otherwise a bar in every window says that such a flag is dangerous. Pages do not see it.
     add("--test-type".to_owned());
+    // To a page that may use the microphone a call shows the addresses of this computer, unless
+    // another one is told in their place. What is told stays what it was at the start, so it is only
+    // the address of a proxy that keeps it. Past any other a call finds the present one by itself,
+    // or nothing, where the entrance loses the datagrams.
+    if let Some(exit) = network.exit {
+        add(format!("--fingerprint-webrtc-ip={exit}"));
+    }
     if !launch.has_datagrams() {
         add("--disable-quic".to_owned());
-        // Where datagrams come back, a call finds the address by itself, and always the present
-        // one. Here it is told, and stays what it was at the start: a proxy that has changed its
-        // address meanwhile would give itself away. Then the entrance loses the datagrams, and
-        // the call finds nothing, as in any network that lets none through.
-        if let Some(exit) = network.exit {
-            add(format!("--fingerprint-webrtc-ip={exit}"));
-        }
-        if network.exit.is_some() || network.datagrams {
+        if network.exit.is_some() || is_call_mute(launch) {
             add("--fingerprint-webrtc-udp=block".to_owned());
         }
     }
@@ -499,24 +514,31 @@ mod tests {
         ] {
             assert!(args.iter().any(|arg| arg == wanted), "no {wanted}");
         }
-        let policy = ("webrtc.ip_handling_policy", json!("default"));
-        assert!(preferences(&launch).contains(&policy));
+        assert_eq!(
+            told(&launch, "webrtc.ip_handling_policy"),
+            Some(json!("default"))
+        );
+        // Whatever the browser remembers of single sites.
+        for shown in SHOWN_TO {
+            assert_eq!(told(&launch, shown), Some(json!([])));
+        }
     }
 
     #[test]
-    fn a_call_is_told_an_address_only_where_it_cannot_find_it_and_it_stays() {
+    fn a_call_is_told_the_address_of_a_proxy_that_keeps_it() {
         let mut identity = identity(Machine::ALIASMODE);
         let options = LaunchOptions::default();
-        let told = "--fingerprint-webrtc-ip=198.51.100.20";
+        let address = "--fingerprint-webrtc-ip=198.51.100.20";
         let block = "--fingerprint-webrtc-udp=block";
         let exit = Some([198, 51, 100, 20].into());
-        for (datagrams, exit, webrtc, wanted) in [
-            (true, exit, WebRtc::Auto, vec![]),
-            (true, None, WebRtc::Auto, vec![]),
-            (false, exit, WebRtc::Auto, vec![told, block]),
-            (false, None, WebRtc::Auto, vec![]),
-            (true, None, WebRtc::Connections, vec![block]),
-            (true, exit, WebRtc::Connections, vec![told, block]),
+        let (usual, mute) = ("default", "disable_non_proxied_udp");
+        for (datagrams, exit, webrtc, wanted, handling) in [
+            (true, exit, WebRtc::Auto, vec![address], usual),
+            (true, None, WebRtc::Auto, vec![], usual),
+            (false, exit, WebRtc::Auto, vec![address, block], usual),
+            (false, None, WebRtc::Auto, vec![], usual),
+            (true, None, WebRtc::Connections, vec![block], mute),
+            (true, exit, WebRtc::Connections, vec![address, block], usual),
         ] {
             identity.webrtc = webrtc;
             let network = Network {
@@ -532,6 +554,8 @@ mod tests {
             let args = args.iter().filter_map(|arg| arg.to_str());
             let of_calls: Vec<_> = args.filter(|arg| arg.contains("webrtc")).collect();
             assert_eq!(of_calls, wanted, "{datagrams} {exit:?} {webrtc:?}");
+            let policy = told(&launch, "webrtc.ip_handling_policy");
+            assert_eq!(policy, Some(json!(handling)), "{datagrams} {exit:?}");
         }
     }
 

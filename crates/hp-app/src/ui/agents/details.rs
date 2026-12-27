@@ -248,7 +248,7 @@ impl Details {
             let renew = move |_: &mut Window, cx: &mut App| {
                 let request = AgentRenew { agent_id: id };
                 send(request, cx, |new, window, cx| {
-                    connect::show(&new, None, window, cx);
+                    connect::show(&new, window, cx);
                 });
             };
             confirm::ask(question, renew, window, cx);

@@ -1730,6 +1730,7 @@ agents:
   ready: "The agent is connected. Restart %{name} to apply the settings."
   not_written:
     unreadable: "The program’s settings could not be read: they contain comments or an error. The file was not changed, paste this text manually."
+    unclear: "Could not tell which version of the program is installed. The file was not changed, paste the text for your version manually."
     disk: "The program’s settings could not be written. Paste this text manually."
   other: "Other program"
   on: "Agent access is on"

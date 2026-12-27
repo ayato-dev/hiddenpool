@@ -3,6 +3,7 @@
 //! it is, to the letter. The ways of others change: when one does, it is here.
 
 mod json;
+mod toml;
 mod yaml;
 
 use std::fs;
@@ -10,8 +11,7 @@ use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::{Value, json};
-use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
+use serde_json::{Map, Value, json};
 
 use crate::mcp::KEY_ENV;
 
@@ -58,30 +58,56 @@ enum Shape {
     Cursor,
     Codex,
     Antigravity,
-    OpenCode,
+    /// `None`: nobody can tell which edition is here.
+    OpenCode(Option<Edition>),
     Hermes,
     OpenClaw,
 }
 
+/// The versions of `OpenCode` with words of their own. The first one refuses to start with those of
+/// the second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edition {
+    First,
+    Second,
+}
+
 /// What a person puts somewhere themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ByHand {
-    /// Into a terminal.
-    Command(String),
-    /// Into this file.
-    File(PathBuf, String),
+pub struct Recipe {
+    /// The version of the program it is for, when nobody can tell which one is here.
+    pub version: Option<&'static str>,
+    pub spot: Spot,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spot {
+    Terminal,
+    File(PathBuf),
     /// Wherever their program wants an address and a header.
-    Words(String),
+    Program,
 }
 
 /// The file has comments or mistakes in it: a person has to put our entry there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unreadable;
 
+/// Not all the settings of a program have the way in now.
 #[derive(Debug, thiserror::Error)]
-pub enum NotConnected {
+#[error("{why}")]
+pub struct NotConnected {
+    pub why: Trouble,
+    /// What is left to do where it did not work.
+    pub by_hand: Vec<Recipe>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Trouble {
     #[error("this program is not on the computer")]
     NotHere,
+    #[error("nobody can tell which version of it is on the computer")]
+    Unclear,
     #[error("its settings cannot be read: {}", .0.display())]
     Unreadable(PathBuf),
     #[error("its settings cannot be written: {0}")]
@@ -154,7 +180,8 @@ impl Places {
                 } else {
                     "opencode.json"
                 };
-                one(Shape::OpenCode, ".config/opencode", file)
+                let edition = self.edition(&at_home(".config/opencode").join(file));
+                one(Shape::OpenCode(edition), ".config/opencode", file)
             }
             Program::Hermes => {
                 let folders = [self.local.join("hermes"), at_home(".hermes")];
@@ -164,6 +191,37 @@ impl Places {
             }
             Program::OpenClaw => one(Shape::OpenClaw, ".openclaw", "openclaw.json"),
             Program::Other => Vec::new(),
+        }
+    }
+
+    /// The edition of `OpenCode` that reads this file, by the words others have in it already or by
+    /// what is installed. `None`: neither tells.
+    fn edition(&self, file: &Path) -> Option<Edition> {
+        let known = fs::read_to_string(file).unwrap_or_default();
+        let known: Value = serde_json::from_str(&known).unwrap_or_default();
+        let (first, second) = (&known["mcp"], &known["mcp"]["servers"]);
+        let has_others = |servers: &Value| {
+            let mut servers = servers.as_object().into_iter().flatten();
+            servers.any(|(name, server)| name != ENTRY && server.get("type").is_some())
+        };
+        if has_others(second) {
+            return Some(Edition::Second);
+        }
+        if has_others(first) || known.get("provider").is_some() {
+            return Some(Edition::First);
+        }
+        let folders = [
+            self.roaming.join("npm/node_modules"),
+            self.home.join(".bun/install/global/node_modules"),
+        ];
+        let has = |package: &str| folders.iter().any(|folder| folder.join(package).is_dir());
+        match (has("opencode-ai"), has("@opencode/cli")) {
+            (true, false) => Some(Edition::First),
+            (false, true) => Some(Edition::Second),
+            // Our own entry stands where a person has put it.
+            _ if second.get(ENTRY).is_some() => Some(Edition::Second),
+            _ if first.get(ENTRY).is_some() => Some(Edition::First),
+            _ => None,
         }
     }
 
@@ -231,13 +289,18 @@ impl Program {
     /// Puts the way in into the settings of the program, in the place of an older one.
     pub fn connect(self, places: &Places, way: &Way) -> Result<(), NotConnected> {
         let files = places.files(self);
-        if files.is_empty() {
-            return Err(NotConnected::NotHere);
-        }
+        let mut failed = files.is_empty().then(|| NotConnected {
+            why: Trouble::NotHere,
+            by_hand: self.by_hand(places, way),
+        });
         for (shape, file) in files {
-            change(shape, &file, Some(way))?;
+            if let Err(why) = change(shape, &file, Some(way)) {
+                let by_hand = Vec::new();
+                let failed = failed.get_or_insert(NotConnected { why, by_hand });
+                failed.by_hand.extend(shape.recipes(&file, way));
+            }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// Takes our entry out of the settings of the program, if it is the one with this key: its
@@ -263,17 +326,32 @@ impl Program {
     }
 
     /// What a person tells the program with their own hands.
-    pub fn by_hand(self, places: &Places, way: &Way) -> ByHand {
-        let Way { address, key, .. } = way;
-        let found = places.files(self);
-        if found.iter().any(|(shape, _)| *shape == Shape::ClaudeCode) {
-            return ByHand::Command(format!(
-                "claude mcp add --scope user --transport http {ENTRY} {address} \
-                 --header \"Authorization: Bearer {key}\""
-            ));
+    pub fn by_hand(self, places: &Places, way: &Way) -> Vec<Recipe> {
+        let mut files = places.files(self);
+        if files.is_empty() {
+            files.extend(self.usual_file(places));
         }
+        // Several files of one kind are the same file for its older and newer versions.
+        files.dedup_by_key(|(shape, _)| *shape);
+        let recipes = files
+            .iter()
+            .flat_map(|(shape, file)| shape.recipes(file, way));
+        let mut recipes: Vec<Recipe> = recipes.collect();
+        if recipes.is_empty() {
+            let Way { address, key, .. } = way;
+            recipes.push(Recipe {
+                version: None,
+                spot: Spot::Program,
+                text: format!("{address}\nAuthorization: Bearer {key}"),
+            });
+        }
+        recipes
+    }
+
+    /// Where the settings will be when the program is here.
+    fn usual_file(self, places: &Places) -> Option<(Shape, PathBuf)> {
         let home = |file: &str| places.home.join(file);
-        let usual = match self {
+        Some(match self {
             Self::Claude => {
                 let folder = places.roaming.join("Claude");
                 (
@@ -284,24 +362,22 @@ impl Program {
             Self::Cursor => (Shape::Cursor, home(".cursor/mcp.json")),
             Self::Codex => (Shape::Codex, home(".codex/config.toml")),
             Self::Antigravity => (Shape::Antigravity, home(".gemini/config/mcp_config.json")),
-            Self::OpenCode => (Shape::OpenCode, home(".config/opencode/opencode.json")),
+            Self::OpenCode => {
+                let file = home(".config/opencode/opencode.json");
+                (Shape::OpenCode(places.edition(&file)), file)
+            }
             Self::Hermes => (Shape::Hermes, home(".hermes/config.yaml")),
             Self::OpenClaw => (Shape::OpenClaw, home(".openclaw/openclaw.json")),
-            Self::Other => {
-                return ByHand::Words(format!("{address}\nAuthorization: Bearer {key}"));
-            }
-        };
-        let (shape, file) = found.into_iter().next().unwrap_or(usual);
-        // In the words the file speaks already.
-        let known = fs::read_to_string(&file).unwrap_or_default();
-        // As this system writes it.
-        let file = file.components().collect();
-        ByHand::File(file, shape.text_alone(&known, way))
+            Self::Other => return None,
+        })
     }
 }
 
 /// Reads the file, changes our entry in it and puts it back whole.
-fn change(shape: Shape, file: &Path, way: Option<&Way>) -> Result<(), NotConnected> {
+fn change(shape: Shape, file: &Path, way: Option<&Way>) -> Result<(), Trouble> {
+    if way.is_some() && shape == Shape::OpenCode(None) {
+        return Err(Trouble::Unclear);
+    }
     let _lock = (shape == Shape::ClaudeCode).then(|| Lock::take(file));
     let old = match fs::read_to_string(file) {
         Ok(text) => text,
@@ -311,7 +387,7 @@ fn change(shape: Shape, file: &Path, way: Option<&Way>) -> Result<(), NotConnect
     // Some programs of Windows put an invisible mark at the beginning.
     let old = old.trim_start_matches('\u{feff}');
     let new = shape.put(old, way);
-    let new = new.map_err(|Unreadable| NotConnected::Unreadable(file.to_owned()))?;
+    let new = new.map_err(|Unreadable| Trouble::Unreadable(file.to_owned()))?;
     if new != old {
         replace(file, &new)?;
     }
@@ -378,93 +454,159 @@ impl Drop for Lock {
     }
 }
 
+/// How the lines of a text end.
+fn line_end(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+impl Edition {
+    const ALL: [Self; 2] = [Self::First, Self::Second];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::First => "OpenCode 1",
+            Self::Second => "OpenCode 2",
+        }
+    }
+}
+
 impl Shape {
-    fn entry(self, way: &Way) -> Value {
+    fn entry(self, way: &Way) -> Map<String, Value> {
         let Way {
             address,
             key,
             program,
             args,
         } = way;
+        let address = json!(address);
         let headers = json!({ "Authorization": format!("Bearer {key}") });
-        match self {
-            Self::ClaudeCode => json!({ "type": "http", "url": address, "headers": headers }),
-            Self::ClaudeDesktop | Self::Codex => {
-                json!({ "command": program, "args": args, "env": { KEY_ENV: key } })
-            }
-            Self::Cursor | Self::Hermes => json!({ "url": address, "headers": headers }),
-            Self::Antigravity => json!({ "serverUrl": address, "headers": headers }),
-            Self::OpenCode => {
-                json!({ "type": "remote", "url": address, "oauth": false, "headers": headers })
-            }
-            Self::OpenClaw => {
-                json!({ "url": address, "transport": "streamable-http", "headers": headers })
-            }
-        }
-    }
-
-    /// Where the entries of servers are in a file of JSON.
-    fn path(self, known: &str) -> &'static [&'static str] {
-        match self {
-            Self::OpenCode if is_old_opencode(known) => &["mcp", ENTRY],
-            Self::OpenCode | Self::OpenClaw => &["mcp", "servers", ENTRY],
-            _ => &["mcpServers", ENTRY],
-        }
-    }
-
-    /// The text of the settings with our entry, or without it when there is no `way`.
-    fn put(self, text: &str, way: Option<&Way>) -> Result<String, Unreadable> {
-        let entry = way.map(|way| self.entry(way));
-        match self {
-            Self::Codex => put_toml(text, way),
-            Self::Hermes => yaml::put(text, entry.as_ref()),
-            _ => json::put(text, self.path(text), entry.as_ref()),
-        }
-    }
-
-    /// Settings with nothing but our entry in them.
-    fn text_alone(self, known: &str, way: &Way) -> String {
-        let alone = match self {
-            Self::OpenCode => json::put("", self.path(known), Some(&self.entry(way))),
-            _ => self.put("", Some(way)),
+        let members = match self {
+            Self::ClaudeCode => vec![
+                ("type", json!("http")),
+                ("url", address),
+                ("headers", headers),
+            ],
+            Self::ClaudeDesktop | Self::Codex => vec![
+                ("command", json!(program)),
+                ("args", json!(args)),
+                ("env", json!({ KEY_ENV: key })),
+            ],
+            Self::Cursor | Self::Hermes => vec![("url", address), ("headers", headers)],
+            Self::Antigravity => vec![("serverUrl", address), ("headers", headers)],
+            Self::OpenCode(_) => vec![
+                ("type", json!("remote")),
+                ("url", address),
+                ("oauth", json!(false)),
+                ("headers", headers),
+            ],
+            Self::OpenClaw => vec![
+                ("url", address),
+                ("transport", json!("streamable-http")),
+                ("headers", headers),
+            ],
         };
-        alone.unwrap_or_default().trim().to_owned()
+        let members = members.into_iter();
+        members
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect()
     }
-}
 
-/// Its first version has the servers one step higher and refuses to start with what it does not
-/// know.
-fn is_old_opencode(text: &str) -> bool {
-    let Ok(known) = serde_json::from_str::<Value>(text) else {
-        return false;
-    };
-    let servers = known["mcp"].as_object().into_iter().flatten();
-    let mut servers = servers.filter(|(name, _)| *name != "servers");
-    known.get("provider").is_some() || servers.any(|(_, server)| server.get("type").is_some())
-}
-
-fn put_toml(text: &str, way: Option<&Way>) -> Result<String, Unreadable> {
-    const TABLE: &str = "mcp_servers";
-    let mut whole: DocumentMut = text.parse().map_err(|_| Unreadable)?;
-    let Some(way) = way else {
-        if let Some(servers) = whole.get_mut(TABLE).and_then(Item::as_table_like_mut) {
-            servers.remove(ENTRY);
+    /// Where our entry belongs, and after that where it may stand for another edition.
+    fn paths(self) -> &'static [&'static [&'static str]] {
+        const FIRST: &[&str] = &["mcp", ENTRY];
+        const SECOND: &[&str] = &["mcp", "servers", ENTRY];
+        match self {
+            Self::OpenCode(Some(Edition::First)) => &[FIRST, SECOND],
+            Self::OpenCode(_) => &[SECOND, FIRST],
+            Self::OpenClaw => &[SECOND],
+            Self::Codex | Self::Hermes => &[&["mcp_servers", ENTRY]],
+            Self::ClaudeCode | Self::ClaudeDesktop | Self::Cursor | Self::Antigravity => {
+                &[&["mcpServers", ENTRY]]
+            }
         }
-        return Ok(whole.to_string());
-    };
-    let servers = whole.entry(TABLE).or_insert_with(|| {
-        let mut servers = Table::new();
-        servers.set_implicit(true);
-        Item::Table(servers)
-    });
-    let servers = servers.as_table_like_mut().ok_or(Unreadable)?;
-    let mut entry = Table::new();
-    entry["command"] = value(&way.program);
-    entry["args"] = value(way.args.iter().collect::<Array>());
-    let env: InlineTable = [(KEY_ENV, way.key.as_str())].into_iter().collect();
-    entry["env"] = value(env);
-    servers.insert(ENTRY, Item::Table(entry));
-    Ok(whole.to_string())
+    }
+
+    fn remove(self, text: &str, path: &[&str]) -> Result<String, Unreadable> {
+        match self {
+            Self::Codex => toml::remove(text, path),
+            Self::Hermes => yaml::remove(text, path),
+            _ => json::remove(text, path),
+        }
+    }
+
+    /// The text of the settings with our entry, or without it when there is no `way`. What the
+    /// person has added to it stays.
+    fn put(self, text: &str, way: Option<&Way>) -> Result<String, Unreadable> {
+        /// What leads to the other side. With two of them an entry could go the wrong way.
+        const LEADS: [&str; 6] = ["type", "url", "serverUrl", "command", "args", "transport"];
+        let Some((path, others)) = self.paths().split_first() else {
+            return Ok(text.to_owned());
+        };
+        let mut text = text.to_owned();
+        for other in others {
+            text = self.remove(&text, other)?;
+        }
+        let Some(way) = way else {
+            return self.remove(&text, path);
+        };
+        let entry = self.entry(way);
+        for lead in LEADS.iter().filter(|lead| !entry.contains_key(**lead)) {
+            text = self.remove(&text, &[path, &[*lead][..]].concat())?;
+        }
+        let ours = path.iter().rev().fold(entry, |inside, name| {
+            Map::from_iter([((*name).to_owned(), Value::Object(inside))])
+        });
+        match self {
+            Self::Codex => toml::merge(&text, &ours),
+            Self::Hermes => yaml::merge(&text, &ours),
+            _ => json::merge(&text, &ours),
+        }
+    }
+
+    /// What a person does when it is up to them to change this `file`.
+    fn recipes(self, file: &Path, way: &Way) -> Vec<Recipe> {
+        let recipe = |spot, text| Recipe {
+            version: None,
+            spot,
+            text,
+        };
+        match self {
+            Self::ClaudeCode => {
+                let Way { address, key, .. } = way;
+                // It does not take a second one with the same name.
+                let is_known = match fs::read_to_string(file) {
+                    Ok(known) => known.contains(&format!("\"{ENTRY}\"")),
+                    Err(error) => error.kind() != ErrorKind::NotFound,
+                };
+                let remove = if is_known {
+                    format!("claude mcp remove --scope user {ENTRY}\n")
+                } else {
+                    String::new()
+                };
+                let text = format!(
+                    "{remove}claude mcp add --scope user --transport http {ENTRY} {address} \
+                     --header \"Authorization: Bearer {key}\""
+                );
+                vec![recipe(Spot::Terminal, text)]
+            }
+            Self::OpenCode(None) => {
+                let of_edition = |edition: Edition| {
+                    let recipes = Self::OpenCode(Some(edition)).recipes(file, way).into_iter();
+                    recipes.map(move |recipe| Recipe {
+                        version: Some(edition.title()),
+                        ..recipe
+                    })
+                };
+                Edition::ALL.into_iter().flat_map(of_edition).collect()
+            }
+            _ => {
+                let alone = self.put("", Some(way)).unwrap_or_default();
+                // As this system writes it.
+                let file = file.components().collect();
+                vec![recipe(Spot::File(file), alone.trim().to_owned())]
+            }
+        }
+    }
 }
 
 #[cfg(test)]

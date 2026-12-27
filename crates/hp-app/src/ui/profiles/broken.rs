@@ -653,7 +653,7 @@ mod tests {
                         problem: NetProblem::ServerSilent,
                     },
                 }),
-                other_way: None,
+                route_id: None,
                 hold: None,
             }
         }

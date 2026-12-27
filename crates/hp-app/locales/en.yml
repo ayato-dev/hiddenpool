@@ -488,7 +488,8 @@ broken:
   trying: "Checking the proxy. The browser will reopen with the same tabs."
   restarting: "The browser will reopen with the same tabs."
   now_title: "Change the proxy now?"
-  now_text: "The profile is still using the old proxy. The browser has to restart to apply the new one. Tabs are kept."
+  now_bare: "Sites see the real IP address now."
+  now_text: "The change takes effect after the browser restarts. Tabs are kept."
   now: "Change now"
   next_time: "Next time it opens"
 

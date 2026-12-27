@@ -436,17 +436,17 @@ fn count(count: usize) -> f32 {
 /// The way a profile goes online: its picture, its name and whether it is another one than the
 /// person has chosen. Until it closes, an open profile may go another way than its own.
 fn way_of(card: &ProfileCard, lists: &Lists, cx: &App) -> (AnyElement, SharedString, bool) {
-    let other = lists.other_ways.get(&card.id).copied();
-    let route = other.unwrap_or(card.route_id);
+    let route = lists.way_of(card.id).unwrap_or(card.route_id);
+    let is_other = route != card.route_id;
     let icon = |icon| Glyph::new(icon, metrics::ICON_SMALL).into_any_element();
-    let picture = if other.is_some() {
+    let picture = if is_other {
         icon(Icon::Alert)
     } else if route == RouteId::DIRECT {
         icon(Icon::Door)
     } else {
         proxies::flag(route, cx).unwrap_or_else(|| icon(Icon::Globe))
     };
-    (picture, proxies::words::name(route, cx), other.is_some())
+    (picture, proxies::words::name(route, cx), is_other)
 }
 
 /// The proxy of a profile, as a field that changes it.

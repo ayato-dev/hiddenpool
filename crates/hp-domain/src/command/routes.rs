@@ -29,8 +29,8 @@ pub struct RouteList {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RouteListOutput {
     pub items: Vec<RouteCard>,
-    /// `false`: the key to the passwords is gone, and `vault_reset` is the only way on.
-    pub passwords_readable: bool,
+    /// Whether the passwords can be read.
+    pub key: KeyState,
     /// The routes that are being checked now.
     pub checking: Vec<RouteId>,
     /// The base that tells the countries.
@@ -41,6 +41,19 @@ pub struct RouteListOutput {
 }
 
 request!(RouteList, "route_list", READ, RouteListOutput);
+
+/// How it stands with the key to the passwords, which the system keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyState {
+    /// It is there, or there is no password it would be needed for.
+    Known,
+    /// It is gone for good, and `vault_reset` is the only way on.
+    Lost,
+    /// The system does not give it: its keychain is locked, or the person has said no. Nobody is
+    /// asked again before `vault_open`.
+    Refused,
+}
 
 /// One proxy, chain or VPN without its password.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -228,3 +241,17 @@ request!(
 pub struct VaultReset {}
 
 request!(VaultReset, "vault_reset", DANGER, Ack);
+
+/// Asks the system for the key to the passwords once more. The person may have to answer it first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VaultOpen {}
+
+request!(
+    VaultOpen,
+    "vault_open",
+    CommandMeta {
+        ui_only: true,
+        ..WRITE.slow()
+    },
+    Ack
+);

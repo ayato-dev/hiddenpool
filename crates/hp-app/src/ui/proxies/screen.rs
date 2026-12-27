@@ -13,7 +13,8 @@ use gpui_kit::{
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::{
-    PlacesBring, RouteCheck, RouteCreate, RouteDelete, RouteLink, RouteUpdate, VaultReset,
+    KeyState, PlacesBring, RouteCheck, RouteCreate, RouteDelete, RouteLink, RouteUpdate, VaultOpen,
+    VaultReset,
 };
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
@@ -521,27 +522,7 @@ impl ProxiesScreen {
     fn notes(&self, cx: &App) -> Vec<AnyElement> {
         let store = self.store.read(cx);
         let mut notes = Vec::new();
-        if !store.passwords_readable() {
-            let forget = Action::new(
-                "forget-passwords",
-                i18n::text("proxies.forget", cx),
-                ActionLook::Raised,
-                |window, cx| {
-                    let question = Question {
-                        title: i18n::text("proxies.forget_title", cx),
-                        text: i18n::text("proxies.forget_text", cx),
-                        yes: i18n::text("proxies.forget", cx),
-                    };
-                    let run = |_: &mut Window, cx: &mut App| {
-                        send(VaultReset {}, cx, |_, _, _| {});
-                    };
-                    confirm::ask(question, run, window, cx);
-                },
-            );
-            let text = i18n::text("proxies.passwords_lost", cx);
-            let banner = Banner::new("passwords-lost", text).child(forget.small());
-            notes.push(banner.into_any_element());
-        }
+        notes.extend(about_the_key(store.key(), cx).map(IntoElement::into_any_element));
         match store.places() {
             GeoBaseState::Downloading { done, total } => {
                 notes.push(downloading(*done, *total, cx).into_any_element());
@@ -825,6 +806,37 @@ fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {
         .text_role(TextRole::Body)
         .child(text)
         .child(Progress::new(format::share(done, total)))
+}
+
+/// Why the passwords cannot be read, with the way out of it.
+fn about_the_key(key: KeyState, cx: &App) -> Option<Banner> {
+    let (id, text, action) = match key {
+        KeyState::Known => return None,
+        KeyState::Lost => {
+            let label = i18n::text("proxies.forget", cx);
+            let forget = Action::new("forget-passwords", label, ActionLook::Raised, ask_to_forget);
+            ("passwords-lost", "proxies.passwords_lost", forget)
+        }
+        KeyState::Refused => {
+            let label = i18n::text("proxies.key_again", cx);
+            let ask = |_: &mut Window, cx: &mut App| send(VaultOpen {}, cx, |_, _, _| {});
+            let ask = Action::new("ask-for-the-key", label, ActionLook::Raised, ask);
+            ("key-refused", "proxies.key_refused", ask)
+        }
+    };
+    Some(Banner::new(id, i18n::text(text, cx)).child(action.small()))
+}
+
+fn ask_to_forget(window: &mut Window, cx: &mut App) {
+    let question = Question {
+        title: i18n::text("proxies.forget_title", cx),
+        text: i18n::text("proxies.forget_text", cx),
+        yes: i18n::text("proxies.forget", cx),
+    };
+    let run = |_: &mut Window, cx: &mut App| {
+        send(VaultReset {}, cx, |_, _, _| {});
+    };
+    confirm::ask(question, run, window, cx);
 }
 
 fn copy_link(route_id: RouteId, with_password: bool, cx: &mut App) {

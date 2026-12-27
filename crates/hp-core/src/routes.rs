@@ -3,11 +3,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use hp_domain::command::Caller;
 use hp_domain::command::routes::{
     ImportedLine, LineResult, Link, MAX_LINES, Reading, RouteCreate, RouteDelete, RouteImport,
     RouteImportOutput, RouteLink, RouteListOutput, RouteUpdate,
 };
+use hp_domain::command::{Ack, Caller};
 use hp_domain::engine::EngineVersion;
 use hp_domain::event::CoreEvent;
 use hp_domain::geo::GeoBaseState;
@@ -67,7 +67,7 @@ impl RoutesService {
     ) -> Result<RouteListOutput, CoreError> {
         Ok(RouteListOutput {
             items: self.store.routes().list().await?,
-            passwords_readable: self.vault.is_readable().await?,
+            key: self.vault.state().await?,
             checking,
             places,
             programs,
@@ -246,6 +246,12 @@ impl RoutesService {
         Ok(self.vault.reset().await?)
     }
 
+    /// Asks the system for the key to the passwords, even if it has refused before.
+    pub async fn ask_for_the_key(&self) -> Result<Ack, CoreError> {
+        self.vault.key().await?;
+        Ok(Ack {})
+    }
+
     /// The proxy every program of this computer is asked to use: some VPN programs work so.
     /// Without a proxy of its own a profile goes where they go.
     pub fn system_proxy(&self) -> Option<Proxy> {
@@ -284,8 +290,8 @@ impl RoutesService {
             match error {
                 StoreError::PasswordLost(_)
                 | StoreError::VaultKeyMissing
-                | StoreError::Keychain(_)
                 | StoreError::Crypto(_) => LaunchProblem::PasswordLost,
+                StoreError::Keychain(_) => LaunchProblem::KeyRefused,
                 _ => LaunchProblem::Internal,
             }
         })

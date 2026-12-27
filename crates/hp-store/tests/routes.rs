@@ -2,8 +2,10 @@
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use hp_domain::backup::CopyKind;
+use hp_domain::command::routes::KeyState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::tor::{Bridges, Tor, TorProblem};
 use hp_domain::route::{
@@ -171,10 +173,8 @@ async fn without_the_key_the_passwords_are_asked_for_again() {
         vault,
         keychain,
     } = setup().await;
-    assert!(
-        vault.is_readable().await.unwrap(),
-        "there are no secrets yet"
-    );
+    let state = vault.state().await.unwrap();
+    assert_eq!(state, KeyState::Known, "there are no secrets yet");
     let key = vault.key().await.unwrap();
     let added = store
         .routes()
@@ -190,7 +190,7 @@ async fn without_the_key_the_passwords_are_asked_for_again() {
         keychain,
         ..
     } = again(dir, keychain).await;
-    assert!(!vault.is_readable().await.unwrap());
+    assert_eq!(vault.state().await.unwrap(), KeyState::Lost);
     assert!(matches!(
         vault.key().await,
         Err(StoreError::VaultKeyMissing)
@@ -223,6 +223,37 @@ async fn without_the_key_the_passwords_are_asked_for_again() {
     assert_eq!(card.password, PasswordState::Set);
     let hops = store.routes().full_way(card.id, Some(key)).await.unwrap();
     assert_eq!(hops.proxies()[0].password.expose(), "again");
+}
+
+/// Whoever takes a locked keychain for a lost key deletes all the passwords.
+#[tokio::test]
+async fn a_locked_keychain_is_no_lost_key() {
+    let Setup {
+        dir,
+        store,
+        vault,
+        keychain,
+    } = setup().await;
+    let key = vault.key().await.unwrap();
+    let route = vec![new("a:b@1.1.1.1:80")];
+    let added = store.routes().add(route, Some(key), true).await.unwrap();
+    store.close().await.unwrap();
+
+    keychain.is_locked.store(true, Ordering::Relaxed);
+    let Setup {
+        store,
+        vault,
+        keychain,
+        ..
+    } = again(dir, keychain).await;
+    assert_eq!(vault.state().await.unwrap(), KeyState::Refused);
+    // Nobody is asked again only because somebody looks at the list.
+    keychain.is_locked.store(false, Ordering::Relaxed);
+    assert_eq!(vault.state().await.unwrap(), KeyState::Refused);
+    let key = vault.key().await.unwrap();
+    assert_eq!(vault.state().await.unwrap(), KeyState::Known);
+    let way = store.routes().full_way(added[0].id, Some(key)).await;
+    assert_eq!(way.unwrap().proxies()[0].password.expose(), "b");
 }
 
 #[tokio::test]

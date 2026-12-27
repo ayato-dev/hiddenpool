@@ -172,11 +172,15 @@ mod tests {
 
 /// A keychain that forgets everything with the test.
 #[derive(Debug, Default)]
-pub struct MemoryKeychain(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+pub struct MemoryKeychain {
+    entries: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    /// The person has locked it, or says no when they are asked.
+    pub is_locked: std::sync::atomic::AtomicBool,
+}
 
 impl MemoryKeychain {
     fn entries(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Vec<u8>>> {
-        self.0
+        self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -189,6 +193,12 @@ impl MemoryKeychain {
 
 impl crate::keychain::Keychain for MemoryKeychain {
     fn read(&self, name: &str) -> Result<Option<hp_domain::Secret<Vec<u8>>>, crate::PlatformError> {
+        if self.is_locked.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::PlatformError::Os {
+                call: "keychain",
+                message: "it is locked".to_owned(),
+            });
+        }
         Ok(self
             .entries()
             .get(name)

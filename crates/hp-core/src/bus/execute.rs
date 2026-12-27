@@ -585,6 +585,7 @@ impl Core {
                 let reset = async { routes.forget_passwords().await.map(|()| Ack {}) };
                 self.change_routes(reset).await
             }
+            Command::VaultOpen(_) => self.change_routes(routes.ask_for_the_key()).await,
             Command::EngineList(_) => answer(engines.list()).await,
             Command::EngineInstall(EngineInstall { engine, version }) => {
                 let begun = engines.packages.install(&engine, &version);

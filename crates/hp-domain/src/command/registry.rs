@@ -37,7 +37,7 @@ use super::profiles::{
 };
 use super::routes::{
     PlacesBring, RouteCheck, RouteCreate, RouteDelete, RouteDistribute, RouteGet, RouteImport,
-    RouteLink, RouteList, RouteUpdate, VaultReset,
+    RouteLink, RouteList, RouteUpdate, VaultOpen, VaultReset,
 };
 use super::seals::{ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock, ProfileUnseal};
 use super::sessions::{ProfileLaunch, ProfileReroute, ProfileStop, SessionList};
@@ -253,6 +253,7 @@ commands! {
     SubscriptionRefresh(SubscriptionRefresh),
     SubscriptionDelete(SubscriptionDelete),
     VaultReset(VaultReset),
+    VaultOpen(VaultOpen),
     EngineList(EngineList),
     EngineInstall(EngineInstall),
     EnginePause(EnginePause),

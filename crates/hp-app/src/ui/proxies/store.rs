@@ -5,7 +5,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 
 use gpui_kit::{Context, EventEmitter, Task};
-use hp_domain::command::routes::{RouteList, RouteListOutput, RouteUpdate};
+use hp_domain::command::routes::{KeyState, RouteList, RouteListOutput, RouteUpdate};
 use hp_domain::command::subscriptions::SubscriptionList;
 use hp_domain::engine::{EngineState, EngineVersion};
 use hp_domain::error::CommandError;
@@ -57,7 +57,7 @@ pub struct ProxiesStore {
     programs: Vec<EngineVersion>,
     subscriptions: Vec<SubscriptionCard>,
     refreshing: HashSet<SubscriptionId>,
-    passwords_readable: bool,
+    key: KeyState,
     reads: Reads,
     edits: Edits,
 }
@@ -78,7 +78,7 @@ impl ProxiesStore {
             programs: Vec::new(),
             subscriptions: Vec::new(),
             refreshing: HashSet::new(),
-            passwords_readable: true,
+            key: KeyState::Known,
             reads: Reads::default(),
             edits: Edits::default(),
         };
@@ -134,8 +134,9 @@ impl ProxiesStore {
         })
     }
 
-    pub fn passwords_readable(&self) -> bool {
-        self.passwords_readable
+    /// How it stands with the key to the passwords.
+    pub fn key(&self) -> KeyState {
+        self.key
     }
 
     pub fn reading(&self) -> &Reading {
@@ -219,7 +220,7 @@ impl ProxiesStore {
         self.checking = answer.checking.into_iter().collect();
         self.places = answer.places;
         self.programs = answer.programs;
-        self.passwords_readable = answer.passwords_readable;
+        self.key = answer.key;
     }
 
     /// Whoever waits for the last check may look elsewhere.

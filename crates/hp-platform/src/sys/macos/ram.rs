@@ -11,16 +11,18 @@ use std::process::Command;
 use super::computer::memory_gb;
 use crate::PlatformError;
 
-/// A disk is as long as so many of these, in bytes.
-const SECTOR: u64 = 512;
-/// When the computer does not tell how much memory it has.
-const LITTLE_GB: u16 = 8;
+/// A disk is as long as so many of these.
+const SECTORS_IN_GB: u32 = 1 << 21;
+/// The system takes about half of a disk at once, however little is on it. A browser needs a few
+/// hundred megabytes, and a little more for what somebody downloads.
+const DISK_GB: std::ops::RangeInclusive<u16> = 1..=4;
+const PART_OF_MEMORY: u16 = 8;
 
-/// Lays memory over an empty `folder`: up to half of what the computer has, and taken only as
-/// files come. `false`: see [`crate::memory::IS_OFFERED`].
+/// Lays memory over an empty `folder`. `false`: see [`crate::memory::IS_OFFERED`].
 pub fn cover(folder: &Path) -> Result<bool, PlatformError> {
-    let half = u64::from(memory_gb().unwrap_or(LITTLE_GB)) << 29;
-    let sectors = format!("ram://{}", half / SECTOR);
+    let part = memory_gb().unwrap_or_default() / PART_OF_MEMORY;
+    let size = part.clamp(*DISK_GB.start(), *DISK_GB.end());
+    let sectors = format!("ram://{}", u32::from(size) * SECTORS_IN_GB);
     let told = run(
         "/usr/bin/hdiutil",
         &["attach", "-nomount", &sectors].map(OsStr::new),

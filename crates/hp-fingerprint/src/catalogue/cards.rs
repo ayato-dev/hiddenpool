@@ -14,6 +14,9 @@ pub struct Card {
     /// The fewest and the most threads of the processors it is sold with.
     pub cores: (u16, u16),
     pub is_in_laptops: bool,
+    /// Whether it is part of a processor of the seventh generation or older: Windows 11 does not
+    /// take those.
+    pub is_before_11: bool,
 }
 
 const fn desktop(maker: &'static str, name: &'static str, id: u16, cores: (u16, u16)) -> Card {
@@ -24,6 +27,7 @@ const fn desktop(maker: &'static str, name: &'static str, id: u16, cores: (u16, 
         id,
         cores,
         is_in_laptops: false,
+        is_before_11: false,
     }
 }
 
@@ -31,6 +35,13 @@ const fn laptop(maker: &'static str, name: &'static str, id: u16, cores: (u16, u
     Card {
         is_in_laptops: true,
         ..desktop(maker, name, id, cores)
+    }
+}
+
+const fn old(card: Card) -> Card {
+    Card {
+        is_before_11: true,
+        ..card
     }
 }
 
@@ -119,8 +130,8 @@ pub const CARDS: [Card; 98] = [
     laptop(AMD, "AMD Radeon(TM) Graphics", 0x15E7, (8, 16)),
     laptop(AMD, "AMD Radeon(TM) 610M", 0x1506, (8, 8)),
     laptop(AMD, "AMD Radeon 780M Graphics", 0x15BF, (16, 16)),
-    with_mesa("Mesa Intel(R) HD Graphics 520 (SKL GT2)", laptop(INTEL, "Intel(R) HD Graphics 520", 0x1916, (4, 4))),
-    with_mesa("Mesa Intel(R) HD Graphics 620 (KBL GT2)", laptop(INTEL, "Intel(R) HD Graphics 620", 0x5916, (4, 4))),
+    with_mesa("Mesa Intel(R) HD Graphics 520 (SKL GT2)", old(laptop(INTEL, "Intel(R) HD Graphics 520", 0x1916, (4, 4)))),
+    with_mesa("Mesa Intel(R) HD Graphics 620 (KBL GT2)", old(laptop(INTEL, "Intel(R) HD Graphics 620", 0x5916, (4, 4)))),
     with_mesa("Mesa Intel(R) UHD Graphics 620 (KBL GT2)", laptop(INTEL, "Intel(R) UHD Graphics 620", 0x5917, (8, 8))),
     with_mesa("Mesa Intel(R) UHD Graphics 620 (WHL GT2)", laptop(INTEL, "Intel(R) UHD Graphics 620", 0x3EA0, (8, 8))),
     with_mesa("Mesa Intel(R) UHD Graphics (CML GT2)", laptop(INTEL, "Intel(R) UHD Graphics", 0x9B41, (4, 8))),
@@ -131,8 +142,8 @@ pub const CARDS: [Card; 98] = [
     laptop(INTEL, "Intel(R) Iris(R) Xe Graphics", 0x46A6, (12, 20)),
     laptop(INTEL, "Intel(R) Iris(R) Xe Graphics", 0xA7A1, (12, 12)),
     laptop(INTEL, "Intel(R) Iris(R) Xe Graphics", 0xA7A0, (12, 20)),
-    with_mesa("Mesa Intel(R) HD Graphics 530 (SKL GT2)", desktop(INTEL, "Intel(R) HD Graphics 530", 0x1912, (4, 8))),
-    with_mesa("Mesa Intel(R) HD Graphics 630 (KBL GT2)", desktop(INTEL, "Intel(R) HD Graphics 630", 0x5912, (4, 8))),
+    with_mesa("Mesa Intel(R) HD Graphics 530 (SKL GT2)", old(desktop(INTEL, "Intel(R) HD Graphics 530", 0x1912, (4, 8)))),
+    with_mesa("Mesa Intel(R) HD Graphics 630 (KBL GT2)", old(desktop(INTEL, "Intel(R) HD Graphics 630", 0x5912, (4, 8)))),
     with_mesa("Mesa Intel(R) UHD Graphics 630 (CFL GT2)", desktop(INTEL, "Intel(R) UHD Graphics 630", 0x3E92, (4, 12))),
     with_mesa("Mesa Intel(R) UHD Graphics 630 (CML GT2)", desktop(INTEL, "Intel(R) UHD Graphics 630", 0x9BC5, (4, 20))),
     desktop(INTEL, "Intel(R) UHD Graphics 730", 0x4682, (8, 12)),

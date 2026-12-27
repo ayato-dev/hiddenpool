@@ -317,6 +317,75 @@ fn another_windows_has_the_fonts_the_browser_can_draw() {
 }
 
 #[test]
+fn a_version_of_windows_goes_with_the_card_and_the_fonts() {
+    let on_10 = Computer {
+        os: windows("10"),
+        cores: 4,
+        ..computer()
+    };
+    let on_11 = Computer {
+        cores: 4,
+        ..computer()
+    };
+    let on_mac = Computer { cores: 4, ..mac() };
+    let kind = DeviceKind::Windows;
+    let versions = |engine: &EngineId, computer: &Computer| {
+        let drawn = (0..200).map(|number| {
+            let identity = generate(engine, kind, computer, seed(number), 0);
+            let name = identity.device.unwrap().gpu.name().to_owned();
+            // Of the sixth and the seventh generation of processors.
+            let old = [
+                "HD Graphics 520",
+                "HD Graphics 530",
+                "HD Graphics 620",
+                "HD Graphics 630",
+            ];
+            let is_old = old.iter().any(|old| name == format!("Intel(R) {old}"));
+            (is_old, identity.os.version)
+        });
+        drawn.collect::<BTreeSet<_>>()
+    };
+    let told = |is_old, version: &str| (is_old, version.to_owned());
+    let (chrome, fox) = (EngineId::ALIASMODE, EngineId::CAMOUCAT);
+    let all = BTreeSet::from([told(false, "10"), told(false, "11"), told(true, "10")]);
+    assert_eq!(versions(&chrome, &on_11), all);
+    assert_eq!(versions(&chrome, &on_mac), all);
+    // The fonts of Windows 11 are not there, and only Camoucat brings them along.
+    let old = BTreeSet::from([told(false, "10"), told(true, "10")]);
+    assert_eq!(versions(&chrome, &on_10), old);
+    let of_fox = BTreeSet::from([told(false, "10"), told(false, "11")]);
+    assert_eq!(versions(&fox, &on_10), of_fox);
+
+    let this = generate(&chrome, DeviceKind::This, &on_10, seed(3), 0);
+    let other = edited(&this, &of_kind(kind), &on_10).unwrap();
+    assert_eq!(choices(&other, &on_10).systems, ["10"]);
+    let edit = |edit: &str| serde_json::from_str::<IdentityEdit>(edit).unwrap();
+    let newer = edit(r#"{ "system": "11" }"#);
+    assert!(edited(&other, &newer, &on_10).is_err());
+    // Whoever takes a card of old gets the Windows that goes with it.
+    let model = edit(r#"{ "device": "windows", "model": "thinkpad-t480", "system": "11" }"#);
+    let laptop = edited(&this, &model, &computer()).unwrap();
+    assert_eq!(laptop.os, windows("11"));
+    let offered = choices(&laptop, &computer());
+    let mut cards = offered.gpus.iter().chain(&offered.other_gpus);
+    let card = cards.find(|gpu| gpu.name() == "Intel(R) HD Graphics 620");
+    let gpu = card.cloned();
+    let card = DeviceParts {
+        gpu,
+        ..DeviceParts::default()
+    };
+    let old = edited(&laptop, &card.into(), &computer()).unwrap();
+    assert_eq!(old.os, windows("10"));
+    let has_new_fonts = |identity: &Identity| match &identity.machine {
+        Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. } => {
+            fonts.contains(&"Segoe Fluent Icons".to_owned())
+        }
+    };
+    assert_eq!((has_new_fonts(&laptop), has_new_fonts(&old)), (true, false));
+    assert_eq!(choices(&old, &computer()).systems, ["10"]);
+}
+
+#[test]
 fn a_drawn_battery_is_on_the_mains() {
     for kind in [DeviceKind::Windows, DeviceKind::Mac, DeviceKind::Android] {
         for number in 0..20 {
@@ -855,6 +924,12 @@ fn a_device_is_changed_by_hand_within_reason() {
     assert_eq!(named.user_agent.as_deref(), Some(own));
     let usual = change(&named, r#"{ "user_agent": "" }"#).unwrap();
     assert_eq!(usual, phone);
+    // Another phone does not call itself by the name of this one, nor does another version.
+    for edit in [r#"{ "model": "SM-S918B" }"#, r#"{ "system": "16" }"#] {
+        assert_eq!(change(&named, edit).unwrap().user_agent, None, "{edit}");
+    }
+    let foreign = own.replace("SM-S911B", "Pixel 9");
+    assert!(change(&phone, &format!(r#"{{ "user_agent": "{foreign}" }}"#)).is_err());
 
     for (identity, edit) in [
         (&this, r#"{ "density": 20000 }"#),
@@ -863,6 +938,9 @@ fn a_device_is_changed_by_hand_within_reason() {
         (&phone, r#"{ "system": "9" }"#),
         (&phone, r#"{ "cameras": 9 }"#),
         (&phone, r#"{ "memory": 0 }"#),
+        (&phone, r#"{ "memory": 4 }"#),
+        (&phone, r#"{ "density": 26250 }"#),
+        (&phone, r#"{ "screen": { "width": 412, "height": 915 } }"#),
         (
             &phone,
             r#"{ "gpu": { "vendor": "ARM", "renderer": "Mali-G715" } }"#,

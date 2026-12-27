@@ -4,15 +4,15 @@
 use std::sync::LazyLock;
 
 use hp_domain::identity::{
-    Computer, ComputerChange, DeviceKind, DeviceParts, EditProblem, Geo, Geolocation, Identity,
-    IdentityEdit, IdentitySeed, MAX_INPUTS, Machine, Os, OsFamily, ScreenSize, WebRtc,
-    device_of_agent,
+    Computer, ComputerChange, Device, DeviceKind, DeviceParts, EditProblem, Geo, Geolocation,
+    Identity, IdentityEdit, IdentitySeed, MAX_INPUTS, Machine, Os, OsFamily, ScreenSize, WebRtc,
+    device_of_agent, phone_of_agent,
 };
 use hp_domain::profile::EngineId;
 use icu_locale::LanguageIdentifier;
 use tzf_rs::DefaultFinder;
 
-use crate::offer::{choices, fitting_memory, limits};
+use crate::offer::{choices, fitting_memory, known_phone, limits};
 use crate::place::current_name;
 use crate::settle::settle;
 use crate::{Draw, devices, fonts, languages, stock_fonts};
@@ -80,12 +80,26 @@ pub fn edited(
             crate::become_device(&mut new, &engine, kind, computer);
         }
     }
-    take_model(&mut new, parts, computer)?;
+    if let Some(code) = &parts.model {
+        let mut draw = Draw::new(&new.seed, code);
+        let drawn = devices::model(new.kind(), code, &engine, computer, &mut draw);
+        crate::take_drawn(&mut new, drawn.ok_or(EditProblem::Model)?, computer);
+    }
     let whole = new.clone();
     edit_outside(&mut new, parts, computer)?;
+    if let Some(version) = &parts.system {
+        let device = new.device.as_ref().ok_or(EditProblem::System)?;
+        if !devices::systems(device, &engine, computer).contains(version) {
+            return Err(EditProblem::System);
+        }
+        take_version(&mut new, version, computer);
+    }
+    // Those of the phone it was are not its own.
+    let agent = new.user_agent.take();
+    new.user_agent = agent.filter(|agent| !names_another(agent, &new));
     let limits = limits(&new, computer);
     if let Some(screen) = parts.screen {
-        if !limits.screens.contains(&screen) && !is_likely(screen, new.kind(), computer) {
+        if !limits.screens.contains(&screen) && !is_likely(screen, &new, computer) {
             return Err(EditProblem::Screen);
         }
         new.screen = Some(screen);
@@ -136,7 +150,7 @@ pub fn edited(
         if agent.is_empty() {
             new.user_agent = None;
         } else {
-            if device_of_agent(agent, &engine)? != new.os.family {
+            if device_of_agent(agent, &engine)? != new.os.family || names_another(agent, &new) {
                 return Err(EditProblem::AgentDevice);
             }
             new.user_agent = Some(agent.to_owned());
@@ -155,33 +169,25 @@ pub fn edited(
     Ok(new)
 }
 
-/// Another model, and another version of its system.
-fn take_model(
-    new: &mut Identity,
-    parts: &DeviceParts,
-    computer: &Computer,
-) -> Result<(), EditProblem> {
-    let engine = new.engine();
-    if let Some(code) = &parts.model {
-        let kind = new.kind();
-        let mut draw = Draw::new(&new.seed, code);
-        let drawn = devices::model(kind, code, &engine, computer, &mut draw);
-        crate::take_drawn(new, drawn.ok_or(EditProblem::Model)?, computer);
+/// Another version of the system.
+pub(crate) fn take_version(new: &mut Identity, version: &str, computer: &Computer) {
+    version.clone_into(&mut new.os.version);
+    let (kind, engine) = (new.kind(), new.engine());
+    if kind == DeviceKind::Windows {
+        // Another version of Windows comes with other fonts.
+        let (Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. }) = &mut new.machine;
+        *fonts = fonts::device_fonts(kind, version, &engine, computer);
     }
-    if let Some(version) = &parts.system {
-        let device = new.device.as_ref().ok_or(EditProblem::System)?;
-        if !devices::systems(device.kind, &device.model, computer).contains(version) {
-            return Err(EditProblem::System);
-        }
-        new.os.version.clone_from(version);
-        if device.kind == DeviceKind::Windows {
-            // Another version of Windows comes with other fonts.
-            let (Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. }) =
-                &mut new.machine;
-            *fonts = fonts::device_fonts(device.kind, version, &engine, computer);
-        }
-    }
-    Ok(())
+}
+
+/// Whether the words name another phone, or another version of its system. The headers beside them
+/// tell those of the identity.
+fn names_another(agent: &str, identity: &Identity) -> bool {
+    let model = identity.device.as_ref().map(|device| device.model.as_str());
+    phone_of_agent(agent).is_some_and(|(version, named)| {
+        let is_named = named.is_empty() || Some(named) == model;
+        version != identity.os.version || !is_named
+    })
 }
 
 /// What only a device that is not this computer has.
@@ -203,11 +209,10 @@ fn edit_outside(
             _ => Ok(()),
         };
     };
+    let phone = known_phone(device, computer);
     if let Some(gpu) = &parts.gpu {
-        let kind = device.kind;
-        let phone = devices::known(kind, &device.model, computer).filter(|_| kind.is_phone());
-        // Its model tells sites which card it has.
-        let own = phone.and_then(|phone| devices::ready_gpu(phone, kind, &engine, computer));
+        let own = |phone| devices::ready_gpu(phone, device.kind, &engine, computer);
+        let own = phone.and_then(own);
         if !gpu.is_sane() || own.is_some_and(|own| own != *gpu) {
             return Err(EditProblem::Gpu);
         }
@@ -215,7 +220,10 @@ fn edit_outside(
     }
     if let Some(density) = parts.density {
         let is_told = matches!(new.machine, Machine::AliasMode { .. });
-        if !is_told || !(10_000..=40_000).contains(&density) {
+        let is_likely = phone.map_or((10_000..=40_000).contains(&density), |phone| {
+            phone.shown.density == density
+        });
+        if !is_told || !is_likely {
             return Err(EditProblem::Density);
         }
         device.density = density;
@@ -230,7 +238,7 @@ fn edit_outside(
         };
     }
     if let Some(charge) = parts.battery {
-        if charge > 100 {
+        if charge > Device::FULL {
             return Err(EditProblem::Inputs);
         }
         device.battery = (charge != 0).then_some(charge);
@@ -238,10 +246,14 @@ fn edit_outside(
     Ok(())
 }
 
-/// A screen that is not in the list may still be somebody's.
-fn is_likely(screen: ScreenSize, kind: DeviceKind, computer: &Computer) -> bool {
-    if kind.is_phone() {
-        return (320..=480).contains(&screen.width) && (560..=1100).contains(&screen.height);
+/// A screen that is not in the list may still be somebody's, unless it is known whose.
+fn is_likely(screen: ScreenSize, identity: &Identity, computer: &Computer) -> bool {
+    if identity.kind().is_phone() {
+        let device = identity.device.as_ref();
+        let is_known = device.is_some_and(|device| known_phone(device, computer).is_some());
+        let is_of_phones =
+            (320..=480).contains(&screen.width) && (560..=1100).contains(&screen.height);
+        return !is_known && is_of_phones;
     }
     let fits = devices::is_within(screen, computer);
     fits && (1024..=7680).contains(&screen.width) && (600..=4320).contains(&screen.height)

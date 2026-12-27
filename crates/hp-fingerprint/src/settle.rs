@@ -4,8 +4,10 @@
 use hp_domain::identity::{
     Computer, Device, DeviceKind, DeviceParts, Gpu, Identity, Machine, ScreenSize,
 };
+use hp_domain::profile::EngineId;
 
 use crate::catalogue::{Card, Form, Shown};
+use crate::edit::take_version;
 use crate::offer::{Limits, limits};
 use crate::{Draw, devices, fits};
 
@@ -59,6 +61,8 @@ pub fn settle(new: &mut Identity, named: &DeviceParts, before: &Identity, comput
         let fitting = limits.memory.iter().copied().filter(|size| *size >= least);
         *memory = nearest(fitting, *memory).unwrap_or(*memory);
     }
+    let has_other_card = was.is_none_or(|was| was.id != card.id);
+    let systems = devices::systems(device, &EngineId::ALIASMODE, computer);
     let shown = match (named.screen, named.density) {
         (Some(_), Some(_)) => None,
         // The same screen at another scale shows more or less.
@@ -71,6 +75,12 @@ pub fn settle(new: &mut Identity, named: &DeviceParts, before: &Identity, comput
     if let Some(shown) = shown.filter(|shown| limits.screens.contains(&shown.size())) {
         new.screen = Some(shown.size());
         device.density = shown.density;
+    }
+    if has_other_card
+        && !systems.contains(&new.os.version)
+        && let Some(version) = systems.first()
+    {
+        take_version(new, version, computer);
     }
 }
 

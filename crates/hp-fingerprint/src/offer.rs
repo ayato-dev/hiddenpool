@@ -55,6 +55,11 @@ fn whole(device: &Device, computer: &Computer) -> Option<&'static Ready> {
         .flatten()
 }
 
+/// The phone it is. Its model tells sites what it has, so nothing of it can be another.
+pub(crate) fn known_phone(device: &Device, computer: &Computer) -> Option<&'static Ready> {
+    whole(device, computer).filter(|_| device.kind.is_phone())
+}
+
 /// What this computer can carry in such a device, whatever goes with the rest of it. A fingerprint
 /// from elsewhere may be anything within this.
 #[derive(Clone)]
@@ -68,12 +73,16 @@ pub(crate) struct Limits {
 
 pub(crate) fn limits(identity: &Identity, computer: &Computer) -> Limits {
     let (kind, engine) = (identity.kind(), identity.engine());
-    let mut screens = devices::screens(kind, &engine, computer);
+    let device = identity.device.as_ref();
+    let phone = device.and_then(|device| known_phone(device, computer));
+    let mut screens = match phone {
+        Some(phone) => vec![phone.shown.size()],
+        None => devices::screens(kind, &engine, computer),
+    };
     if kind == DeviceKind::This {
         let monitor = computer.monitor.map(Monitor::css_size);
         screens.extend(monitor.filter(|real| !screens.contains(real)));
     }
-    let device = identity.device.as_ref();
     let ready = device.and_then(|device| whole(device, computer));
     let mut cores = ready.map_or_else(
         || {
@@ -90,7 +99,9 @@ pub(crate) fn limits(identity: &Identity, computer: &Computer) -> Limits {
         Machine::Camoucat { .. } => Vec::new(),
         Machine::AliasMode { .. } => match kind {
             DeviceKind::Iphone => Vec::new(),
-            DeviceKind::Android => MEMORY_OF_PHONES.to_vec(),
+            DeviceKind::Android => phone
+                .map_or(&MEMORY_OF_PHONES[..], |phone| phone.memory)
+                .to_vec(),
             _ => fitting_memory(kind, computer),
         },
     };
@@ -227,14 +238,15 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         memory,
         screens,
     } = offer.limits;
-    let model = device.map_or("", |device| device.model.as_str());
     Choices {
         devices: DeviceKind::ALL
             .into_iter()
             .filter(|kind| kind.fits(&engine))
             .collect(),
         models: devices::models(kind, &engine, computer),
-        systems: devices::systems(kind, model, computer),
+        systems: device.map_or_else(Vec::new, |device| {
+            devices::systems(device, &engine, computer)
+        }),
         gpus: offer.gpus,
         other_gpus: offer.other_gpus,
         densities: offer.densities,

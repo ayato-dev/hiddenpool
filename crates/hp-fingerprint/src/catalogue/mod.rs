@@ -80,7 +80,8 @@ pub struct Ready {
     pub memory: &'static [u16],
     pub shown: Shown,
     pub form: Form,
-    /// The versions of its system, the newest first. Nobody tells those of Linux.
+    /// The versions its system may have, the newest first, whatever its card takes. Nobody tells
+    /// those of Linux.
     pub versions: &'static [&'static str],
 }
 
@@ -88,6 +89,14 @@ impl Ready {
     /// `Samsung Galaxy S23`.
     pub fn full_name(&self) -> String {
         format!("{} {}", self.maker, self.name)
+    }
+
+    /// `None`: its card is sold only in it.
+    pub fn card(&self) -> Option<&'static Card> {
+        match self.graphics {
+            Graphics::Card(id) => CARDS.iter().find(|card| card.id == id),
+            Graphics::Built(..) => None,
+        }
     }
 }
 
@@ -124,13 +133,6 @@ mod tests {
 
     use super::*;
     use crate::fits;
-
-    fn card(ready: &Ready) -> Option<&'static Card> {
-        match ready.graphics {
-            Graphics::Card(id) => CARDS.iter().find(|card| card.id == id),
-            Graphics::Built(..) => None,
-        }
-    }
 
     /// The maker and the name.
     fn chip(ready: &Ready) -> Option<(&'static str, &'static str)> {
@@ -195,7 +197,7 @@ mod tests {
         let of_windows = computers::LAPTOPS.iter().chain(&computers::DESKTOPS);
         for ready in of_windows.chain(&computers::LINUX_LAPTOPS) {
             let name = ready.full_name();
-            let card = card(ready).expect(&name);
+            let card = ready.card().expect(&name);
             assert_eq!(card.is_in_laptops, ready.form == Form::Laptop, "{name}");
             for cores in ready.cores {
                 assert!(card.goes_with(*cores), "{name}: {cores}");
@@ -207,7 +209,7 @@ mod tests {
             assert!(ready.memory.iter().all(|size| *size >= least), "{name}");
         }
         for ready in &computers::LINUX_LAPTOPS {
-            let own = card(ready).expect(ready.name);
+            let own = ready.card().expect(ready.name);
             let mut known = fits::cards(DeviceKind::Linux);
             assert!(known.any(|(card, _)| card.id == own.id), "{}", ready.name);
         }

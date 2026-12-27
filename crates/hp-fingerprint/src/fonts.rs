@@ -445,6 +445,14 @@ pub fn stock_fonts(os: &Os, installed: &BTreeSet<String>) -> Vec<String> {
         .collect()
 }
 
+/// Whether another computer with Windows 11 shows the fonts that came with it as well as one with
+/// Windows 10 shows its own. `AliasMode` has only what is here: Windows 10 has the older ones alone, and
+/// a Mac has neither.
+pub fn has_those_of_11(engine: &EngineId, computer: &Computer) -> bool {
+    let is_on_10 = computer.os.family == OsFamily::Windows && computer.os.version == "10";
+    *engine != EngineId::ALIASMODE || !is_on_10
+}
+
 /// The fonts of a device that is not this computer.
 #[must_use]
 pub fn device_fonts(

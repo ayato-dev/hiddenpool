@@ -10,7 +10,7 @@ use hp_domain::identity::{
 use hp_domain::profile::EngineId;
 
 use crate::catalogue::{
-    self, AMD, CARDS, FIREFOX_LINUX, FIREFOX_WINDOWS, Form, Graphics, INTEL, MONITORS, Ready, Shown,
+    self, AMD, Card, FIREFOX_LINUX, FIREFOX_WINDOWS, Form, Graphics, INTEL, MONITORS, Ready, Shown,
 };
 use crate::draw::Draw;
 use crate::offer::{fitting_memory, narrow};
@@ -64,20 +64,26 @@ pub fn known(kind: DeviceKind, code: &str, computer: &Computer) -> Option<&'stat
     catalogue::all(kind, computer).find(|ready| ready.code == code)
 }
 
-/// The code of a phone with this card, and with this screen if one of them has it.
+/// The code of a phone with this card, or else with this screen, and as much like it as there is
+/// one.
 pub fn phone_with(
     kind: DeviceKind,
-    gpu: &Gpu,
+    gpu: Option<&Gpu>,
     screen: Option<ScreenSize>,
+    density: Option<u16>,
     computer: &Computer,
     draw: &mut Draw,
 ) -> Option<String> {
     let own = |ready| ready_gpu(ready, kind, &EngineId::ALIASMODE, computer);
+    let has_screen = |ready: &Ready| Some(ready.shown.size()) == screen;
     let phones = catalogue::all(kind, computer);
     let mut fitting: Vec<_> = phones
-        .filter(|ready| own(ready).as_ref() == Some(gpu))
+        .filter(|ready| {
+            gpu.map_or_else(|| has_screen(ready), |gpu| own(ready).as_ref() == Some(gpu))
+        })
         .collect();
-    narrow(&mut fitting, |ready| Some(ready.shown.size()) == screen);
+    narrow(&mut fitting, has_screen);
+    narrow(&mut fitting, |ready| Some(ready.shown.density) == density);
     one(&fitting, draw).map(|ready| ready.code.to_owned())
 }
 
@@ -97,8 +103,8 @@ pub fn ready_gpu(
             vendor: maker.into(),
             renderer: card.into(),
         }),
-        Graphics::Card(id) => {
-            let card = CARDS.iter().find(|card| card.id == id)?;
+        Graphics::Card(_) => {
+            let card = ready.card()?;
             if is_chrome {
                 return fits::gpu_of(card, kind);
             }
@@ -266,13 +272,35 @@ pub fn models(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<M
     fitting.into_iter().map(model).collect()
 }
 
-/// The versions of the system, the newest first. `model`: of this device.
-pub fn systems(kind: DeviceKind, model: &str, computer: &Computer) -> Vec<String> {
-    let versions: &[&str] = match known(kind, model, computer) {
+/// The versions of the system such a device may have, the newest first.
+pub fn systems(device: &Device, engine: &EngineId, computer: &Computer) -> Vec<String> {
+    let kind = device.kind;
+    let ready = known(kind, &device.model, computer);
+    // Firefox tells only the class of its card.
+    let card = fits::card_of(&device.gpu, kind).or_else(|| ready.and_then(Ready::card));
+    let versions = versions(kind, ready, card, engine, computer);
+    versions.into_iter().map(str::to_owned).collect()
+}
+
+/// Of a `ready` device, or of one with this `card`.
+fn versions(
+    kind: DeviceKind,
+    ready: Option<&Ready>,
+    card: Option<&Card>,
+    engine: &EngineId,
+    computer: &Computer,
+) -> Vec<&'static str> {
+    let versions = match ready {
         Some(ready) if kind != DeviceKind::Linux => ready.versions,
         _ => catalogue::versions(kind),
     };
-    versions.iter().map(|version| (*version).into()).collect()
+    let is_old = card.is_some_and(|card| card.is_before_11);
+    let is_11 = |version: &str| kind == DeviceKind::Windows && version == "11";
+    let can_be_11 = !is_old && fonts::has_those_of_11(engine, computer);
+    let versions = versions.iter().copied();
+    versions
+        .filter(|version| can_be_11 || !is_11(version))
+        .collect()
 }
 
 /// Whether the screen is no larger than the monitor of this computer.
@@ -383,9 +411,8 @@ fn whole(
     computer: &Computer,
     draw: &mut Draw,
 ) -> Option<Drawn> {
-    let versions = systems(kind, ready.code, computer);
-    let version = versions.get(draw.below(versions.len())).cloned();
-    let version = version.unwrap_or_default();
+    let versions = versions(kind, Some(ready), ready.card(), engine, computer);
+    let version = one(&versions, draw).unwrap_or_default();
     let can_tell = fitting_memory(kind, computer);
     let is_told = |size: &u16| kind.is_phone() || can_tell.contains(size);
     let sold: Vec<u16> = ready.memory.iter().copied().filter(is_told).collect();
@@ -405,7 +432,7 @@ fn whole(
     let cores = one(&cores_of(ready, computer), draw)?;
     let (battery, cameras, microphones) = outside(ready.form, draw);
     Some(Drawn {
-        fonts: fonts::device_fonts(kind, &version, engine, computer),
+        fonts: fonts::device_fonts(kind, version, engine, computer),
         device: Device {
             kind,
             model: ready.code.into(),
@@ -417,7 +444,7 @@ fn whole(
         },
         os: Os {
             family: kind.family()?,
-            version,
+            version: version.into(),
         },
         screen: shown.size(),
         cores,
@@ -452,15 +479,14 @@ fn put_together(
     draw: &mut Draw,
 ) -> Option<Drawn> {
     let is_chrome = *engine == EngineId::ALIASMODE;
-    let versions = systems(kind, "", computer);
-    let version = versions.get(draw.below(versions.len())).cloned();
-    let version = version.unwrap_or_default();
     let named_as = if is_chrome { kind } else { DeviceKind::Windows };
     let cards: Vec<(_, Gpu)> = fits::cards(named_as).collect();
     let can_be = cards.iter().filter(|(card, _)| card.fits(computer.cores));
     let can_be: Vec<_> = can_be.collect();
     let (card, gpu) = one(&can_be, draw)?;
     let gpu = fitting_gpu(gpu, kind, engine, computer)?;
+    let versions = versions(kind, None, Some(card), engine, computer);
+    let version = one(&versions, draw).unwrap_or_default();
     let sold = COMMON_CORES.into_iter();
     let sold = sold.filter(|cores| card.goes_with(*cores) && *cores <= computer.cores);
     let sold: Vec<u16> = sold.collect();
@@ -493,7 +519,7 @@ fn put_together(
     };
     let (battery, cameras, microphones) = outside(form, draw);
     Some(Drawn {
-        fonts: fonts::device_fonts(kind, &version, engine, computer),
+        fonts: fonts::device_fonts(kind, version, engine, computer),
         device: Device {
             kind,
             model: String::new(),
@@ -505,7 +531,7 @@ fn put_together(
         },
         os: Os {
             family: kind.family()?,
-            version,
+            version: version.into(),
         },
         screen: shown.size(),
         cores,

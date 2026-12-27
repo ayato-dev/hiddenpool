@@ -19,7 +19,8 @@ use crate::profile::EngineId;
 use crate::route::Point;
 
 pub use device::{
-    AgentProblem, Device, DeviceKind, Gpu, Model, PhoneView, device_of_agent, user_agent,
+    AgentProblem, Device, DeviceKind, Gpu, Model, PhoneView, device_of_agent, phone_of_agent,
+    user_agent, without_phone,
 };
 pub use parts::{DeviceParts, Preset};
 

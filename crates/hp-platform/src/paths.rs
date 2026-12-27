@@ -122,6 +122,34 @@ impl DataRoots {
     }
 }
 
+/// Where Chromium keeps the caches of data in `~/Library/Application Support` on a Mac: apart from
+/// them, in `~/Library/Caches`. There they outlive the profile, and no password covers them.
+/// `None`: it keeps them with the data.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn caches_apart(data: &Path) -> Option<PathBuf> {
+    let library = std::env::home_dir()?.join("Library");
+    let inside = data.strip_prefix(library.join("Application Support"));
+    Some(library.join("Caches").join(inside.ok()?))
+}
+
+/// The same folder by another name, for which Chromium keeps the caches with the data.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn with_its_caches(data: &Path) -> PathBuf {
+    /// Everything that is not of the system itself lies on this volume, and shows through at `/`.
+    const VOLUME: &str = "/System/Volumes/Data";
+    let Ok(rest) = data.strip_prefix("/") else {
+        return data.to_path_buf();
+    };
+    let same = Path::new(VOLUME).join(rest);
+    if caches_apart(data).is_some() && same.exists() {
+        same
+    } else {
+        data.to_path_buf()
+    }
+}
+
 /// A reason to refuse to start; the text is shown in a message box (08 §1.3).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StartupProblem {
@@ -236,6 +264,28 @@ mod tests {
         assert_eq!(plain, forward);
         assert_eq!(plain, dotted);
         assert!(!plain.to_string_lossy().starts_with(r"\\?\"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn caches_stay_with_the_data_of_the_browser() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let library = std::env::home_dir().unwrap().join("Library");
+        let folder = tempfile::tempdir_in(library.join("Application Support")).unwrap();
+        let data = folder.path().join("a profile");
+        std::fs::create_dir(&data).unwrap();
+        let name = folder.path().file_name().unwrap();
+        let apart = library.join("Caches").join(name).join("a profile");
+        assert_eq!(caches_apart(&data), Some(apart));
+        let same = with_its_caches(&data);
+        assert_eq!(caches_apart(&same), None);
+        let number = |path: &Path| std::fs::metadata(path).unwrap().ino();
+        assert_eq!(number(&same), number(&data));
+        // Elsewhere nobody parts them.
+        let elsewhere = Path::new("/Volumes/Work/HiddenPool");
+        assert_eq!(caches_apart(elsewhere), None);
+        assert_eq!(with_its_caches(elsewhere), elsewhere);
     }
 
     #[test]

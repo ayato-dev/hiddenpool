@@ -847,6 +847,13 @@ async fn closes_with_its_last_window(engine: &str) {
         "{engine}: closed {:?} after its last window",
         since.elapsed()
     );
+    #[cfg(target_os = "macos")]
+    {
+        let folder = core.dir.path().join("profiles");
+        let folder = folder.join(profile.as_str().unwrap()).canonicalize();
+        let apart = hp_platform::paths::caches_apart(&folder.unwrap()).unwrap();
+        assert!(!apart.exists(), "caches lie outside the profile");
+    }
 }
 
 /// Some things are only seen with a window.

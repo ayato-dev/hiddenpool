@@ -59,6 +59,9 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
     if launch.hands.has_channel() {
         args.push("-juggler-pipe".into());
     }
+    // Otherwise the system writes the titles of its windows down, outside the profile.
+    #[cfg(target_os = "macos")]
+    args.extend(["-ApplePersistence".into(), "NO".into()]);
     #[cfg(target_os = "macos")]
     if launch.is_unseen {
         args.push(UNSEEN.into());

@@ -229,7 +229,15 @@ pub async fn core_after(dir: TempDir, keychain: Arc<MemoryKeychain>) -> TestCore
 
 /// A core with the browsers installed in the folder `components`.
 pub async fn core_with_real_browsers(components: &Path) -> TestCore {
-    let dir = tempfile::tempdir().unwrap();
+    // Where a person has it: on a Mac browsers treat that place in a way of their own.
+    let library = std::env::home_dir()
+        .unwrap()
+        .join("Library/Application Support");
+    let dir = if cfg!(target_os = "macos") {
+        tempfile::tempdir_in(library).unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    };
     let mut env = portable_env(dir.path());
     env.roots.components = components.to_path_buf();
     // The program itself, for those who ask the real internet.

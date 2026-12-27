@@ -23,6 +23,9 @@ use crate::profile::RouteName;
 const LARGEST_FILE: usize = 64 << 20;
 /// A key of `AmneziaVPN` unpacks into no more than this.
 const LARGEST_KEY: u64 = 4 << 20;
+/// Settings pack into a few times less. What packs into so much less is no key, and one list may
+/// hold thousands of them.
+const TIGHTEST: u64 = 32;
 /// What the settings of `AmneziaWG` are called in every one of these files.
 const MASK: [&str; 16] = [
     "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4",
@@ -725,7 +728,8 @@ pub(super) fn amnezia(key: &str) -> Read {
         json = bytes;
     } else {
         let packed = bytes.get(4..).ok_or(LineProblem::Form)?;
-        let mut unpacked = ZlibDecoder::new(packed).take(LARGEST_KEY);
+        let most = LARGEST_KEY.min(packed.len() as u64 * TIGHTEST);
+        let mut unpacked = ZlibDecoder::new(packed).take(most);
         unpacked
             .read_to_end(&mut json)
             .map_err(|_| LineProblem::Form)?;
@@ -1024,6 +1028,8 @@ proxies:
         let other = json!({ "container": "amnezia-openvpn", "openvpn": { "last_config": "{}" } });
         assert_eq!(read(key(other)), r#"Scheme { scheme: "amnezia-openvpn" }"#);
         assert_eq!(read("vpn://rubbish".to_owned()), "Form");
+        let endless = json!({ "container": "a".repeat(1 << 20) });
+        assert_eq!(read(key(endless)), "Form");
     }
 
     #[test]

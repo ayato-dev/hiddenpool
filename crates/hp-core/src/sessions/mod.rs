@@ -272,8 +272,8 @@ impl SessionsService {
         Ok(sessions)
     }
 
-    /// Refuses when the program ends. Call when the profiles are held: whatever was held before
-    /// that is waited for.
+    /// Refuses when the program ends. Call with the profiles held or the entries locked: whatever has
+    /// begun before that is waited for.
     fn make_sure_not_ending(&self) -> Result<(), CoreError> {
         if self.inner.is_ending.load(Ordering::Relaxed) {
             return Err(CoreError::AtWork);
@@ -323,6 +323,7 @@ impl SessionsService {
         }
         {
             let mut entries = self.entries();
+            self.make_sure_not_ending()?;
             for id in &ids {
                 let Some(entry) = entries.get_mut(id) else {
                     continue;

@@ -747,9 +747,11 @@ async fn a_program_that_ends_opens_nothing_more() {
         .await;
         let launch = json!({ "profile_ids": [other.id] });
         let cookies = json!({ "profile_id": other.id });
+        let another_way = json!({ "profile_ids": [slow.id], "route_id": RouteId::DIRECT });
         [
             ask(&core, "profile_launch", launch).await,
             ask(&core, "cookie_list", cookies).await,
+            ask(&core, "profile_reroute", another_way).await,
         ]
     };
     let (quits, opens) = tokio::join!(quits, opens);

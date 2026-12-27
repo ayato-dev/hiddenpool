@@ -182,7 +182,7 @@ pub(crate) fn take_version(new: &mut Identity, version: &str, computer: &Compute
 
 /// Whether the words name another phone, or another version of its system. The headers beside them
 /// tell those of the identity.
-fn names_another(agent: &str, identity: &Identity) -> bool {
+pub(crate) fn names_another(agent: &str, identity: &Identity) -> bool {
     let model = identity.device.as_ref().map(|device| device.model.as_str());
     phone_of_agent(agent).is_some_and(|(version, named)| {
         let is_named = named.is_empty() || Some(named) == model;

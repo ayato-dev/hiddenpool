@@ -8,6 +8,7 @@ use hp_domain::identity::{
 };
 use serde_json::Value;
 
+use crate::edit::names_another;
 use crate::place::current_name;
 
 const PROBE: &str = include_str!("probe.js");
@@ -39,6 +40,7 @@ pub fn compare(
 
     let agent = page["agent"].as_str().unwrap_or_default();
     let own = identity.user_agent.as_deref();
+    let own = own.filter(|own| !names_another(own, identity));
     let wanted = user_agent(own, &identity.os, &identity.engine(), browser);
     note(Aspect::Browser, told(agent == wanted, &wanted, agent));
     let platform = page["platform"].as_str().unwrap_or_default();
@@ -304,6 +306,15 @@ mod tests {
         seen["touch"] =
             json!({ "points": 5, "events": true, "width": screen.width, "upright": true });
         assert_eq!(wrong(&identity, &seen), []);
+        // The words of the person are of another phone than the headers beside them.
+        let (named, usual) = (identity.clone(), seen.clone());
+        let words = "Mozilla/5.0 (Linux; Android 9; SM-G960F) Gecko/20100101 Firefox/159.0";
+        identity.user_agent = Some(words.to_owned());
+        for corner in ["page", "frame", "worker"] {
+            seen[corner]["agent"] = json!(words);
+        }
+        assert_eq!(wrong(&identity, &seen), [Aspect::Browser]);
+        (identity, seen) = (named, usual);
         // Whatever the browser needs to be told here, pages of an iPhone hear what Safari says.
         let own = identity.device.as_mut().unwrap();
         own.kind = DeviceKind::Iphone;

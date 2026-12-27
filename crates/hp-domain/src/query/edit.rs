@@ -23,9 +23,16 @@ pub fn has_filter(query: &str, filter: &str) -> bool {
 #[must_use]
 pub fn toggle_filter(query: &str, filter: &str) -> String {
     let field = field_of(filter);
-    let removed = has_filter(query, filter);
-    let kept = words(query).filter(|word| field.is_none() || field_of(word) != field);
-    let added = (!removed).then_some(filter);
+    let is_there = has_filter(query, filter);
+    let is_in_the_way = |word: &str| {
+        if is_there {
+            word == filter
+        } else {
+            field.is_some() && field_of(word) == field
+        }
+    };
+    let kept = words(query).filter(|word| !is_in_the_way(word));
+    let added = (!is_there).then_some(filter);
     kept.chain(added).collect::<Vec<_>>().join(" ")
 }
 
@@ -73,6 +80,13 @@ mod tests {
             "\"two words\" tag:a stage:=New"
         );
         assert_eq!(toggle_filter(&query, &warm), "\"two words\" tag:a");
+    }
+
+    #[test]
+    fn a_filter_goes_alone() {
+        let query = "tag:=ads tag:=warm -tag:old";
+        let rest = toggle_filter(query, &filter("tag", "ads"));
+        assert_eq!(rest, "tag:=warm -tag:old");
     }
 
     #[test]

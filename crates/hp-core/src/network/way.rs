@@ -1,6 +1,7 @@
 //! One route in use: its process, the entrances of its profiles, and their life after a fall.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,6 +42,8 @@ pub(super) enum Ask {
         listener_id: Uuid,
         /// Whether datagrams come back this way.
         datagrams: bool,
+        /// Where it is known to come out.
+        approved: Option<IpAddr>,
         reply: Answer,
     },
     FindAgain {
@@ -62,9 +65,10 @@ pub(super) enum Ask {
         is_shut: bool,
         done: oneshot::Sender<()>,
     },
-    /// The entrance begins anew where this computer is now.
+    /// The entrance begins anew where this computer is now, and shut.
     Reopen {
         listener_id: Uuid,
+        done: oneshot::Sender<()>,
     },
     Check {
         wanted: RouteCheck,
@@ -99,7 +103,8 @@ pub(super) struct Way {
     entrances: HashMap<Uuid, Lease>,
     falls: VecDeque<Instant>,
     missed: u32,
-    /// The process works with a route that has been changed since.
+    /// The route has been changed since, and new profiles go another way. This one has only the
+    /// browsers it had then, and no record of its process, which would be taken for the other's.
     is_old: bool,
     /// Where Xray or Tor listens for the process. Pages must not notice it.
     inner_port: Option<u16>,
@@ -181,9 +186,10 @@ impl Way {
             Ask::Open {
                 listener_id,
                 datagrams,
+                approved,
                 reply,
             } => {
-                let opened = self.open(listener_id, datagrams).await;
+                let opened = self.open(listener_id, datagrams, approved).await;
                 let _ = reply.send(opened);
             }
             Ask::FindAgain {
@@ -225,7 +231,10 @@ impl Way {
                 self.shut(listener_id, is_shut).await;
                 let _ = done.send(());
             }
-            Ask::Reopen { listener_id } => self.reopen(listener_id).await,
+            Ask::Reopen { listener_id, done } => {
+                self.reopen(listener_id).await;
+                let _ = done.send(());
+            }
             Ask::Check { wanted, reply } => match self.linked().await {
                 Ok(link) => {
                     let check = link.check(wanted);
@@ -244,7 +253,7 @@ impl Way {
                 }
             },
             Ask::Renew => {
-                self.is_old = self.link.is_some();
+                self.is_old = true;
                 self.renew().await;
             }
             Ask::WindUp { .. } => {}
@@ -257,7 +266,7 @@ impl Way {
             let state = &self.shared.state;
             let known = {
                 let state = state.state();
-                let mut workers = state.workers.iter();
+                let mut workers = state.workers.iter().filter(|_| !self.is_old);
                 workers
                     .find(|worker| worker.route_id == self.route_id)
                     .cloned()
@@ -278,12 +287,14 @@ impl Way {
                     LaunchProblem::NoNetwork
                 })?;
                 self.pipe = Some(record.pipe_name.clone());
-                state.change(|state| {
-                    state
-                        .workers
-                        .retain(|worker| worker.route_id != record.route_id);
-                    state.workers.push(record);
-                });
+                if !self.is_old {
+                    state.change(|state| {
+                        state
+                            .workers
+                            .retain(|worker| worker.route_id != record.route_id);
+                        state.workers.push(record);
+                    });
+                }
                 (new, told)
             };
             // One that has begun before a crash only tells once more where it listens.
@@ -308,7 +319,6 @@ impl Way {
                 .note_kinds(self.route_id, started.found)
                 .await;
             self.link = Some((link, told));
-            self.is_old = false;
             self.missed = 0;
             self.next_beat = Instant::now() + BEAT;
         }
@@ -320,6 +330,7 @@ impl Way {
         &mut self,
         listener_id: Uuid,
         datagrams: bool,
+        approved: Option<IpAddr>,
     ) -> Result<Entrance, LaunchProblem> {
         let wanted = ListenerOpen {
             listener_id,
@@ -327,6 +338,7 @@ impl Way {
             avoid_ports: self.promised_ports(),
             datagrams,
             is_shut: false,
+            approved,
         };
         let port = self.linked().await?.open(&wanted).await.map_err(|error| {
             tracing::error!(%error, "no entrance");
@@ -337,6 +349,7 @@ impl Way {
             listener_id: wanted.listener_id,
             port,
             datagrams: wanted.datagrams,
+            approved: wanted.approved,
         };
         self.promise(record, None, false)
     }
@@ -348,10 +361,10 @@ impl Way {
     ) -> Result<Entrance, LaunchProblem> {
         let link = self.linked().await?;
         let listeners = link.listeners().await.unwrap_or_default();
-        let is_open = listeners
-            .iter()
-            .any(|open| open.listener_id == record.listener_id && open.port == record.port);
-        if !is_open {
+        let mut listeners = listeners.iter();
+        let open = listeners
+            .find(|open| open.listener_id == record.listener_id && open.port == record.port);
+        if open.is_none() {
             // Where it leads out by now nobody knows yet.
             reopen(link, &record, Some(holder), true)
                 .await
@@ -360,8 +373,9 @@ impl Way {
                     lost_port(&error)
                 })?;
         }
-        // One that has been opened anew is shut until somebody has looked.
-        self.promise(record, Some(holder), !is_open)
+        // One that has been opened anew, or was shut before, is shut until somebody has looked.
+        let is_shut = open.is_none_or(|open| open.is_shut);
+        self.promise(record, Some(holder), is_shut)
     }
 
     /// From now on the port belongs to the profile, whatever happens to the process.
@@ -473,8 +487,9 @@ impl Way {
             let _ = link.process.terminate();
         }
         self.forget();
-        // Without a proxy the next process goes out from wherever this computer is by then.
-        let is_unsure = self.route_id == RouteId::DIRECT;
+        // Without a proxy the next process goes out from wherever this computer is by then, and a
+        // route that has been changed leads elsewhere.
+        let is_unsure = self.route_id == RouteId::DIRECT || self.is_old;
         for lease in self.entrances.values_mut() {
             lease.is_shut |= is_unsure;
             lease.fall();
@@ -524,6 +539,7 @@ impl Way {
         };
         // Should it fail, the next one does not open either.
         let _ = link.close(listener_id).await;
+        lease.is_shut = true;
         lease.fall();
         let opened = reopen(link, &lease.record, lease.holder, lease.is_shut).await;
         match opened {
@@ -615,6 +631,7 @@ async fn reopen(
         avoid_ports: Vec::new(),
         datagrams: record.datagrams,
         is_shut,
+        approved: record.approved,
     };
     link.open(&wanted).await?;
     match holder {
@@ -676,6 +693,7 @@ mod tests {
             listener_id: Uuid::new_v4(),
             port: 4711,
             datagrams: false,
+            approved: None,
         };
         let entrance = way.promise(record, None, false).unwrap();
         way.lose(record.listener_id, LaunchProblem::PortTaken);

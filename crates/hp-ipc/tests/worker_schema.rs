@@ -40,9 +40,10 @@ fn messages_keep_their_form() {
             avoid_ports: vec![5],
             datagrams: true,
             is_shut: false,
+            approved: Some([198, 51, 100, 1].into()),
         },
         &json!({ "listener_id": id, "port": 0, "avoid_ports": [5], "datagrams": true,
-            "is_shut": false }),
+            "is_shut": false, "approved": "198.51.100.1" }),
     );
     same(
         &ListenerShut {
@@ -73,6 +74,7 @@ fn messages_keep_their_form() {
         active_conns: 3,
         udp_assocs: 4,
         rejected: 5,
+        is_shut: true,
         trouble: Some(HopProblem {
             hop: 1,
             problem: NetProblem::Rejected,
@@ -85,6 +87,7 @@ fn messages_keep_their_form() {
         &json!({ "listeners": [{
             "listener_id": id, "port": 5, "holder": { "pid": 1, "created": 2 },
             "up_bytes": 1, "down_bytes": 2, "active_conns": 3, "udp_assocs": 4, "rejected": 5,
+            "is_shut": true,
             "trouble": { "hop": 1, "problem": "rejected" }
         }] }),
     );

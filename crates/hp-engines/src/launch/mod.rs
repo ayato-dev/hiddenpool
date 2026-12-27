@@ -23,7 +23,7 @@ pub struct Network {
     pub port: u16,
     /// Whether datagrams come back through it.
     pub datagrams: bool,
-    /// The address sites see, when it is known.
+    /// The address sites see, when it stays the same. A call without datagrams shows it.
     pub exit: Option<IpAddr>,
     /// Ports of this computer that pages must not notice.
     pub closed_ports: Vec<u16>,

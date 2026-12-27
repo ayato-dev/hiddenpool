@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use hp_domain::route::NetProblem;
 use hp_net::check::Probes;
-use hp_net::{Entrance, Route};
+use hp_net::{Entrance, Opening, Route};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 
 use hp_net::world::{
-    Kind, Outside, SITE, Spy, Teller, ask, browse, hop, limits, named_hop, proxy, talk, through,
+    Kind, Outside, PUBLIC, SITE, Spy, Teller, ask, browse, hop, limits, named_hop, proxy, talk,
+    through,
 };
 
 const SHORT: Duration = Duration::from_millis(300);
@@ -21,15 +22,21 @@ const SOON: Duration = Duration::from_secs(5);
 const SERVER: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 1);
 const OURS: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
 
-/// An entrance with a tripwire, tied to the service of this name.
-fn watched(route: Arc<Route>, name: &str) -> Entrance {
+/// An entrance with a tripwire, tied to the service of this name, for a way that is known to come
+/// out at `approved`.
+fn watched(route: Arc<Route>, name: &str, approved: Option<Ipv4Addr>) -> Entrance {
     let probes = Outside::probes();
     let mut v4 = probes.v4.clone();
     v4.truncate(1);
     v4[0].target.host = name.parse().unwrap();
     let listener = hp_platform::net::listen_on_loopback(0).unwrap();
     let probes = Probes { v4, ..probes };
-    Entrance::open(listener, route, true, &probes, limits(), false).unwrap()
+    let opening = Opening {
+        datagrams: true,
+        is_shut: false,
+        approved: approved.map(Into::into),
+    };
+    Entrance::open(listener, route, opening, &probes, limits()).unwrap()
 }
 
 /// A profile behind a program such as Happ.
@@ -38,7 +45,7 @@ async fn client() -> (Outside, Teller, Entrance) {
     let teller = Teller::at(&outside, "a.test", SERVER).await;
     let socks = proxy(&outside, Kind::Socks5, "", "").await;
     let route = through(&Spy::default(), vec![hop(Kind::Socks5, socks, "", "")]);
-    let entrance = watched(route, "a.test");
+    let entrance = watched(route, "a.test", Some(SERVER));
     timeout(SOON, teller.is_held()).await.unwrap();
     // It is held a moment before its first answer is read.
     sleep(Duration::from_millis(50)).await;
@@ -63,6 +70,7 @@ async fn nothing_goes_past_a_program_that_was_switched_off() {
     radio.connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
     outside.asked();
 
+    let early = entrance.look();
     teller.switches(OURS);
     sleep(Duration::from_millis(50)).await;
     let late = timeout(SHORT, browse(&entrance, SITE, 80)).await;
@@ -78,10 +86,50 @@ async fn nothing_goes_past_a_program_that_was_switched_off() {
     let trouble = entrance.trouble().unwrap().problem;
     assert_eq!(trouble, NetProblem::HungUp, "the application hears of it");
 
+    // Looks that have begun before tell of the way as it was.
+    early.done();
+    entrance.shut(false);
+    let late = timeout(SHORT, browse(&entrance, SITE, 80)).await;
+    assert!(late.is_err(), "it still waits");
     // It has looked, and lets the pages go on.
+    entrance.look().done();
     entrance.shut(false);
     assert_eq!(entrance.trouble(), None);
     opens(&entrance).await;
+}
+
+/// It was switched off between the check of the way and its first page.
+#[tokio::test]
+async fn nothing_goes_out_before_the_way_has_shown_the_address_it_was_checked_with() {
+    for (kind, comes_out_at) in [(Some(Kind::Socks5), OURS), (None, OURS), (None, SERVER)] {
+        let outside = Outside::with_a_site().await;
+        let _teller = Teller::at(&outside, "a.test", comes_out_at).await;
+        let spy = Spy::default();
+        let route = if let Some(kind) = kind {
+            let client = proxy(&outside, kind, "", "").await;
+            through(&spy, vec![hop(kind, client, "", "")])
+        } else {
+            let service = Ipv4Addr::new(93, 184, 216, 35).into();
+            for (name, address) in [("a.test", service), (SITE, PUBLIC)] {
+                spy.names(name, &[address]);
+                spy.leads(address, outside.address_of(name));
+            }
+            Arc::new(Route::direct(Arc::new(spy.clone())))
+        };
+        let entrance = watched(route, "a.test", Some(SERVER));
+        if comes_out_at == SERVER {
+            opens(&entrance).await;
+            continue;
+        }
+        let early = timeout(Duration::from_secs(1), browse(&entrance, SITE, 80)).await;
+        assert!(early.is_err(), "{kind:?}: it waits");
+        let asked = [outside.asked(), spy.seen()].concat();
+        assert!(!asked.iter().any(|asked| asked.contains(SITE)), "{kind:?}");
+        // The person knows, and goes on from there.
+        entrance.look().done();
+        entrance.shut(false);
+        opens(&entrance).await;
+    }
 }
 
 #[tokio::test]
@@ -116,7 +164,7 @@ async fn a_program_that_is_gone_is_waited_for() {
     };
     let program = leads(door);
     let route = through(&Spy::default(), vec![hop(Kind::Socks5, address, "", "")]);
-    let entrance = watched(route, "a.test");
+    let entrance = watched(route, "a.test", None);
     timeout(SOON, teller.is_held()).await.unwrap();
     opens(&entrance).await;
 
@@ -136,7 +184,7 @@ async fn services_that_never_stay_do_not_stop_the_pages() {
     outside.exits_at(SERVER).await;
     let socks = proxy(&outside, Kind::Socks5, "", "").await;
     let route = through(&Spy::default(), vec![hop(Kind::Socks5, socks, "", "")]);
-    let entrance = watched(route, "a.test");
+    let entrance = watched(route, "a.test", Some(SERVER));
     for _ in 0..5 {
         opens(&entrance).await;
         sleep(Duration::from_millis(50)).await;
@@ -155,7 +203,7 @@ async fn a_proxy_somewhere_else_needs_no_tripwire() {
     let spy = Spy::default();
     spy.names("proxy.test", &[socks.ip()]);
     let far = named_hop(Kind::Socks5, "proxy.test", socks.port(), "", "");
-    let entrance = watched(through(&spy, vec![far]), "a.test");
+    let entrance = watched(through(&spy, vec![far]), "a.test", Some(OURS));
     opens(&entrance).await;
     sleep(SHORT).await;
     assert_eq!(outside.asked(), [SITE]);

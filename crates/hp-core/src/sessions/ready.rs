@@ -10,7 +10,7 @@ use std::time::Duration;
 use hp_domain::extension::Family;
 use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason, ScreenSize};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
-use hp_domain::route::{DatagramCheck, Place, Way};
+use hp_domain::route::{DatagramCheck, Exit, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
@@ -60,6 +60,10 @@ pub(super) struct Program {
 pub struct Surroundings {
     /// The address, when somebody has asked.
     pub exit: Option<IpAddr>,
+    /// Whether it stays the same.
+    pub is_steady: bool,
+    /// The way begins with a program that is switched on and off by hand.
+    pub is_near: bool,
     /// Where that address is.
     pub place: Option<Place>,
     pub datagrams: bool,
@@ -128,12 +132,15 @@ impl Parts {
         card: &ProfileCard,
         wishes: &Wishes,
     ) -> Result<(), LaunchProblem> {
-        if card.route_id != RouteId::DIRECT || wishes.allow_direct || card.skip_direct_prompt {
+        if card.route_id != RouteId::DIRECT {
             return Ok(());
         }
+        let is_allowed = wishes.allow_direct || card.skip_direct_prompt;
         match self.settings.view().await.db.launch_direct_policy {
             DirectPolicy::Deny => Err(LaunchProblem::DirectForbidden),
-            DirectPolicy::Ask if wishes.purpose.is_seen() => Err(LaunchProblem::DirectAsks),
+            DirectPolicy::Ask if wishes.purpose.is_seen() && !is_allowed => {
+                Err(LaunchProblem::DirectAsks)
+            }
             DirectPolicy::Ask | DirectPolicy::Allow => Ok(()),
         }
     }
@@ -254,16 +261,15 @@ impl Parts {
             wish => wish,
         };
         let is_direct = card.route_id == RouteId::DIRECT;
+        let way = self.store.routes().get(card.route_id).await;
+        let way = way.map_err(internal(card.id))?.way;
+        let is_near = self.checks.is_near(&way).await;
         let report = self.checks.for_launch(card.route_id, ready.listener_id);
         let report = report.await;
-        // Those nobody could check are not let through.
+        // Those nobody could check are not let through, and neither are those from another
+        // address: a site would see both, and that of this computer past its VPN may be one.
         let datagrams = report.as_ref().is_ok_and(|report| {
-            if is_direct {
-                // Datagrams that leave this computer past its VPN would show its real address.
-                report.datagrams == DatagramCheck::Yes
-            } else {
-                report.datagrams.come_back()
-            }
+            matches!(report.exit, Exit::Known { .. }) && report.datagrams == DatagramCheck::Yes
         });
         let seen = async {
             let report = report?;
@@ -275,6 +281,8 @@ impl Parts {
                 let verdict = gate::judge(card, identity, &place, accepted, wish);
                 let surroundings = Surroundings {
                     exit: report.ip(),
+                    is_steady: self.checks.is_steady(card.route_id).await,
+                    is_near,
                     place: Some(place),
                     datagrams,
                 };
@@ -290,6 +298,7 @@ impl Parts {
                 let here = self.profiles.here().await.map_err(internal(card.id))?;
                 let verdict = gate::judge_by_clock(card, identity, here, accepted, wish);
                 let surroundings = Surroundings {
+                    is_near,
                     datagrams,
                     ..Surroundings::default()
                 };
@@ -349,7 +358,10 @@ impl Parts {
         let network = Network {
             port: entrance.record.port,
             datagrams: entrance.record.datagrams,
-            exit: ready.surroundings.exit,
+            exit: ready
+                .surroundings
+                .exit
+                .filter(|_| ready.surroundings.is_steady),
             closed_ports: self.network.ports(),
             onion: ready.onion,
             point: point.map(|point| hp_fingerprint::around(point, &ready.identity.seed)),

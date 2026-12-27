@@ -1,6 +1,6 @@
 //! Datagrams on their way out, one set of sockets for every association.
 
-use std::future::ready;
+use std::future::{pending, ready};
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -37,6 +37,8 @@ pub enum Datagrams {
     },
     Shadowsocks(Box<Sealed>),
     Tunnel(tunnel::Datagrams),
+    /// A network that carries none: they are lost without a word.
+    Nowhere,
 }
 
 impl Datagrams {
@@ -104,6 +106,7 @@ impl Datagrams {
             Self::Socks5 { .. } | Self::Shadowsocks(_) => {
                 Box::pin(ready(Some(Target { host, port })))
             }
+            Self::Nowhere => Box::pin(ready(None)),
         }
     }
 
@@ -136,6 +139,7 @@ impl Datagrams {
                 }
                 Ok(())
             }
+            Self::Nowhere => Ok(()),
         };
         if let Err(error) = sent {
             tracing::debug!(kind = ?error.kind(), "a datagram was not sent");
@@ -177,6 +181,7 @@ impl Datagrams {
                     Err(_) => sleep(AFTER_ERROR).await,
                 }
             },
+            Self::Nowhere => pending().await,
         }
     }
 }

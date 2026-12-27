@@ -59,7 +59,10 @@ impl WayOut for ProgramWay {
             let Some(route_id) = route else {
                 return Line::straight(left);
             };
-            let entrance = self.network.open(route_id, Uuid::new_v4(), false).await;
+            let entrance = self
+                .network
+                .open(route_id, Uuid::new_v4(), false, None)
+                .await;
             let entrance = entrance.map_err(|problem| NoLine(format!("{problem:?}")))?;
             Line::through(entrance.record.port, left, entrance)
         })

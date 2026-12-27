@@ -232,14 +232,19 @@ struct Line {
     sender: SendRequest<Full<Bytes>>,
 }
 
+/// The connection to one of the services.
 #[derive(Default)]
-struct State {
+struct Services {
     line: Option<Line>,
     silent_until: Option<Instant>,
-    /// The servers of the network have said nothing the last time.
-    near_silent_until: Option<Instant>,
-    /// Somebody has answered here, so the system is never asked again.
     is_heard: bool,
+}
+
+/// The servers of the network.
+#[derive(Debug, Default)]
+struct Near {
+    silent_until: Option<Instant>,
+    heard_at: Option<Instant>,
 }
 
 pub struct Names {
@@ -248,7 +253,9 @@ pub struct Names {
     services: Vec<(String, SocketAddr)>,
     trust: Trust,
     known: Known,
-    state: tokio::sync::Mutex<State>,
+    /// Whoever asks while a connection is being opened waits for the same one.
+    services_now: tokio::sync::Mutex<Services>,
+    near_now: Mutex<Near>,
 }
 
 impl std::fmt::Debug for Names {
@@ -274,18 +281,19 @@ impl Names {
             services,
             trust,
             known: Known::default(),
-            state: tokio::sync::Mutex::default(),
+            services_now: tokio::sync::Mutex::default(),
+            near_now: Mutex::default(),
         }
     }
 
-    /// The addresses of a name. Where nobody can be reached at all, the system is asked
-    /// `otherwise`: no VPN keeps its people from every one of the services.
+    /// The addresses of a name. Where nobody has ever answered, the system is asked `otherwise`,
+    /// if there is no VPN: it would ask the networks beside a VPN as well.
     pub async fn look_up(
         &self,
         dialer: &dyn Dialer,
         name: &str,
         has_six: bool,
-        otherwise: &dyn Dialer,
+        otherwise: Option<&dyn Dialer>,
     ) -> io::Result<Vec<IpAddr>> {
         if let Some(found) = self.known.get(name) {
             return Ok(found);
@@ -298,24 +306,30 @@ impl Names {
         if search.is_enough() {
             return Ok(self.known.put(name, search));
         }
-        if self.state.lock().await.is_heard {
-            return Err(io::ErrorKind::NotFound.into());
+        let is_heard = self.near().heard_at.is_some() || self.services_now.lock().await.is_heard;
+        match otherwise.filter(|_| !is_heard) {
+            Some(system) => system.lookup(name).await,
+            None => Err(io::ErrorKind::NotFound.into()),
         }
-        otherwise.lookup(name).await
+    }
+
+    fn near(&self) -> MutexGuard<'_, Near> {
+        self.near_now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn ask_near(&self, dialer: &dyn Dialer, search: &mut Search) {
-        let silent = self.state.lock().await.near_silent_until;
+        let silent = self.near().silent_until;
         if self.near.is_empty() || silent.is_some_and(|until| Instant::now() < until) {
             return;
         }
         let asked = search.ask_servers(&dialer, &self.near, NEAR_ANSWERS);
         let is_heard = asked.await;
-        let mut state = self.state.lock().await;
+        let (mut near, now) = (self.near(), Instant::now());
         if is_heard {
-            state.is_heard = true;
-        } else {
-            state.near_silent_until = Some(Instant::now() + SILENCE);
+            near.heard_at = Some(now);
+        } else if near.heard_at.is_none_or(|heard| now - heard >= SILENCE) {
+            // They answer about other names: this one is at fault, not they.
+            near.silent_until = Some(now + SILENCE);
         }
     }
 
@@ -325,7 +339,7 @@ impl Names {
                 return;
             };
             let is_heard = search.ask(|name, kind| line.ask(name, kind)).await;
-            let mut state = self.state.lock().await;
+            let mut state = self.services_now.lock().await;
             if is_heard {
                 state.is_heard = true;
             } else {
@@ -339,8 +353,7 @@ impl Names {
     }
 
     async fn line(&self, dialer: &dyn Dialer) -> Option<Line> {
-        // Whoever asks meanwhile waits for the same connection.
-        let mut state = self.state.lock().await;
+        let mut state = self.services_now.lock().await;
         if let Some(line) = state.line.clone().filter(|line| !line.sender.is_closed()) {
             return Some(line);
         }
@@ -549,7 +562,7 @@ mod tests {
         let (address, works) = service().await;
         let names = Names::of(vec![("dns.test".to_owned(), address)], Trust::Anything);
         let computer = Computer::default();
-        let ask = |name| names.look_up(&computer, name, true, &computer);
+        let ask = |name| names.look_up(&computer, name, true, Some(&computer));
         assert_eq!(ask("shop.test").await.unwrap(), [IpAddr::V4(SITE)]);
         works.abort();
         let _ = works.await;
@@ -572,7 +585,7 @@ mod tests {
             }
         };
         let computer = Computer::default();
-        let asks = names.look_up(&computer, "shop.test", true, &computer);
+        let asks = names.look_up(&computer, "shop.test", true, Some(&computer));
         let (found, ()) = tokio::join!(asks, answers);
         assert_eq!(found.unwrap(), [IpAddr::V4(SITE)]);
         assert_eq!(computer.0.load(Ordering::Relaxed), 0);
@@ -598,7 +611,7 @@ mod tests {
         };
         let computer = Computer::default();
         tokio::select! {
-            found = names.look_up(&computer, "shop.test", true, &computer) => {
+            found = names.look_up(&computer, "shop.test", true, Some(&computer)) => {
                 assert_eq!(found.unwrap(), [IpAddr::V4(SITE)]);
             }
             () = answers => {}
@@ -614,16 +627,20 @@ mod tests {
             let mut buffer = [0; 512];
             loop {
                 let (length, from) = router.recv_from(&mut buffer).await.unwrap();
+                // Its own servers are gone, and this one still waits for them.
+                if buffer[..length].windows(4).any(|part| part == b"dead") {
+                    continue;
+                }
                 let reply = answer_to(&buffer[..length]).unwrap();
                 router.send_to(&reply, from).await.unwrap();
             }
         };
         let computer = Computer::default();
         let asks = async {
-            let ask = |name| names.look_up(&computer, name, true, &computer);
+            let ask = |name| names.look_up(&computer, name, true, Some(&computer));
             assert_eq!(ask("other.test").await.unwrap(), [IpAddr::V4(SITE)]);
             // A browser takes the second one, and no server does.
-            for name in ["broken.test", "a!b.test"] {
+            for name in ["broken.test", "a!b.test", "dead.test"] {
                 assert!(ask(name).await.is_err(), "{name}");
             }
             assert_eq!(ask("shop.test").await.unwrap(), [IpAddr::V4(SITE)]);
@@ -663,7 +680,7 @@ mod tests {
             stream.write_all(&whole).await.unwrap();
         };
         let computer = Computer::default();
-        let asks = names.look_up(&computer, "shop.test", false, &computer);
+        let asks = names.look_up(&computer, "shop.test", false, Some(&computer));
         let (found, ()) = tokio::join!(asks, answers);
         assert_eq!(found.unwrap(), [IpAddr::V4(SITE)]);
     }
@@ -676,9 +693,13 @@ mod tests {
         let names = Names::of(vec![("dns.test".to_owned(), address)], Trust::Anything);
         let computer = Computer::default();
         for name in ["printer.test", "wiki.test"] {
-            let found = names.look_up(&computer, name, false, &computer).await;
+            let found = names.look_up(&computer, name, false, Some(&computer)).await;
             assert_eq!(found.unwrap(), [IpAddr::V4(Ipv4Addr::LOCALHOST)]);
         }
+        assert_eq!(computer.0.load(Ordering::Relaxed), 2);
+        // With a VPN it would ask past it.
+        let found = names.look_up(&computer, "shop.test", false, None).await;
+        assert!(found.is_err());
         assert_eq!(computer.0.load(Ordering::Relaxed), 2);
     }
 
@@ -688,7 +709,9 @@ mod tests {
         for (service, ip) in SERVICES {
             let names = Names::of(vec![(service.to_owned(), (ip, 443).into())], Trust::System);
             let computer = Computer::default();
-            let found = names.look_up(&System, "example.com", true, &computer).await;
+            let found = names
+                .look_up(&System, "example.com", true, Some(&computer))
+                .await;
             assert!(!found.unwrap().is_empty(), "{service}");
             assert_eq!(computer.0.load(Ordering::Relaxed), 0, "{service}");
         }

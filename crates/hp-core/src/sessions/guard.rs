@@ -47,6 +47,15 @@ pub struct Seen {
     /// The address of this computer in its own network. A VPN that breaks off takes it along.
     #[serde(default)]
     pub own: Option<IpAddr>,
+    /// The way begins with a program of this computer or of the home network, or with a VPN of
+    /// the computer.
+    #[serde(default = "nobody_knows")]
+    pub is_near: bool,
+}
+
+/// An earlier version has not written it down, and it is better to look too often.
+fn nobody_knows() -> bool {
+    true
 }
 
 /// Where the profile leads out now.
@@ -65,7 +74,6 @@ struct Guard<'a> {
     entrance: &'a Entrance,
     seen: &'a Seen,
     is_tor: bool,
-    /// The way begins with a program of this computer or of the home network.
     is_near: bool,
     /// Addresses the way may show: the one of the start, and others of the same place.
     known: Mutex<HashSet<IpAddr>>,
@@ -84,10 +92,12 @@ impl SessionsService {
         let parts = &self.inner.parts;
         let way = parts.store.routes().get(entrance.record.route_id).await;
         let way = way.map(|card| card.way);
-        let is_near = match &way {
-            Ok(way) => parts.checks.is_near(way).await,
-            Err(_) => false,
-        };
+        // It may have been switched off since, or on.
+        let is_near = seen.is_near
+            || match &way {
+                Ok(way) => parts.checks.is_near(way).await,
+                Err(_) => false,
+            };
         let guard = Guard {
             sessions: self,
             id,
@@ -118,13 +128,15 @@ impl Guard<'_> {
                     () = self.seems_elsewhere(next, every) => is_elsewhere = true,
                 }
                 next = every;
-                // Its process alone has fallen over, and the computer is where it was.
+                // Its process alone has fallen over, and the computer is where it was. The entrance
+                // makes sure of the address by itself.
                 let is_at_home = self.is_straight() && !self.is_near && self.is_at_home();
                 if self.entrance.is_unsure() && is_at_home {
                     self.entrance.open_again().await;
                     continue;
                 }
             }
+            is_unsure |= self.begins_anew().await;
             let look = if is_elsewhere {
                 if self.is_near {
                     // Somebody has switched it off, more likely than not. First shut, then look.
@@ -152,13 +164,23 @@ impl Guard<'_> {
                         || self.is_straight()
                         || self.entrance.is_unsure();
                     if riddles >= RIDDLES && is_shut && way_out().is_some() {
-                        self.cut(CutReason::Moved { place: None }).await;
+                        self.cut(CutReason::Unclear).await;
                         (is_unsure, riddles) = (false, 0);
                     }
                 }
             }
             sleep(BREATH).await;
         }
+    }
+
+    /// Without a proxy a VPN that has broken off, or has another address, ends the way. The next
+    /// one is shut, and has to be looked through.
+    async fn begins_anew(&self) -> bool {
+        let has_moved = self.entrance.has_moved() && way_out().is_some();
+        if has_moved {
+            self.entrance.begin_anew().await;
+        }
+        has_moved
     }
 
     fn is_straight(&self) -> bool {
@@ -256,9 +278,13 @@ impl Guard<'_> {
                 } else {
                     self.own_address().await
                 };
-                let is_same = own != Some(ip)
-                    && (self.is_tor || is_same_place(self.seen, &place, self.is_straight()));
-                if is_same {
+                if own == Some(ip) {
+                    return Look::Broken(CutReason::Bare);
+                }
+                // The server of a VPN, or of a program such as Happ, may be in the country of the
+                // person. When nobody knows their own address, only the network tells them apart.
+                let has_twin = self.is_straight() || self.is_near && own.is_none();
+                if self.is_tor || is_same_place(self.seen, &place, has_twin) {
                     let known = self.known.lock();
                     known.unwrap_or_else(PoisonError::into_inner).insert(ip);
                     Look::Same
@@ -292,6 +318,7 @@ impl Guard<'_> {
                 why: why.clone(),
             }));
             sleep(*pause).await;
+            self.begins_anew().await;
             match self.look().await {
                 Look::Same => break,
                 Look::Broken(now) => why = now,
@@ -318,14 +345,14 @@ impl Guard<'_> {
     }
 }
 
-/// Whether sites would take it for the same place. Without a proxy the network counts too: a VPN
-/// may have its server in the country of the person.
-fn is_same_place(seen: &Seen, now: &Place, is_straight: bool) -> bool {
+/// Whether sites would take it for the same place. `has_twin`: the address of the person may be in
+/// the same place, so the network counts too.
+fn is_same_place(seen: &Seen, now: &Place, has_twin: bool) -> bool {
     let Some(place) = &seen.place else {
         return false;
     };
     let is_there = (&place.country, &place.time_zone) == (&now.country, &now.time_zone);
-    is_there && (!is_straight || place.network == now.network)
+    is_there && (!has_twin || place.network == now.network)
 }
 
 #[cfg(test)]
@@ -347,6 +374,7 @@ mod tests {
             ip: Some([198, 51, 100, 20].into()),
             place: Some(place("DE", "One")),
             own: None,
+            is_near: false,
         };
         // A proxy that changes its address stays in its country.
         assert!(is_same_place(&seen, &place("DE", "Two"), false));

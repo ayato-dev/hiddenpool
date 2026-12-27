@@ -8,6 +8,7 @@ mod link;
 mod way;
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -139,17 +140,19 @@ impl NetworkService {
         }
     }
 
-    /// A port that leads to the route.
+    /// A port that leads to the route, which is known to come out at `approved`.
     pub async fn open(
         &self,
         route_id: RouteId,
         listener_id: Uuid,
         datagrams: bool,
+        approved: Option<IpAddr>,
     ) -> Result<Entrance, LaunchProblem> {
         let (reply, answer) = oneshot::channel();
         let open = Ask::Open {
             listener_id,
             datagrams,
+            approved,
             reply,
         };
         self.ask(route_id, open);
@@ -306,16 +309,27 @@ impl Entrance {
         self.set_shut(true).await;
     }
 
-    /// Lets the pages out again. Without a proxy they go from where this computer is now.
+    /// Lets the pages out again.
     pub async fn open_again(&self) {
-        let trouble = self.state.borrow().state.trouble;
-        let has_moved = trouble.is_some_and(|trouble| trouble.problem == NetProblem::Moved);
         self.set_shut(false).await;
-        if has_moved {
-            let _ = self.way.send(Ask::Reopen {
-                listener_id: self.record.listener_id,
-            });
-        }
+    }
+
+    /// Without a proxy pages go out from the address this computer had at the start, and from no
+    /// other. This one is gone.
+    pub fn has_moved(&self) -> bool {
+        let trouble = self.state.borrow().state.trouble;
+        trouble.is_some_and(|trouble| trouble.problem == NetProblem::Moved)
+    }
+
+    /// From now on the way goes from where this computer is now. It is shut until somebody has
+    /// looked.
+    pub async fn begin_anew(&self) {
+        let (done, is_done) = oneshot::channel();
+        let _ = self.way.send(Ask::Reopen {
+            listener_id: self.record.listener_id,
+            done,
+        });
+        let _ = is_done.await;
     }
 
     async fn set_shut(&self, is_shut: bool) {

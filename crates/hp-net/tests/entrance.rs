@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use hp_domain::host::NAMELESS;
 use hp_domain::route::{Cipher, NetProblem};
-use hp_net::{Counts, Entrance, Route};
+use hp_net::{Counts, Entrance, Opening, Route};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Semaphore;
@@ -367,32 +367,35 @@ async fn nothing_goes_out_once_the_computer_has_moved() {
     assert_eq!(trouble.problem, NetProblem::Moved);
 }
 
-/// K7: a way without datagrams says so, and nothing leaves.
+/// K7: a page that calls somebody learns what it would learn in any network that lets no
+/// datagrams through, and nothing leaves.
 #[tokio::test]
-async fn datagrams_are_refused_where_they_cannot_go() {
+async fn datagrams_are_lost_where_they_cannot_go() {
     let outside = Outside::with_a_site().await;
     let socks = proxy(&outside, Kind::Socks5, "", "").await;
     let http = proxy(&outside, Kind::Http, "", "").await;
     let spy = Spy::default();
-    for hops in [
+    let mut entrances: Vec<Entrance> = [
         vec![hop(Kind::Http, http, "", "")],
         vec![hop(Kind::Socks4, http, "", "")],
         vec![
             hop(Kind::Socks5, socks, "", ""),
             hop(Kind::Socks5, socks, "", ""),
         ],
-    ] {
-        assert_eq!(
-            Radio::open(&entrance(&through(&spy, hops))).await.err(),
-            Some(7)
-        );
-    }
+    ]
+    .map(|hops| entrance(&through(&spy, hops)))
+    .into();
     // The proxy could, but the check saw no answer.
     let route = through(&spy, vec![hop(Kind::Socks5, socks, "", "")]);
     let listener = hp_platform::net::listen_on_loopback(0).unwrap();
-    let probes = Outside::unwatched();
-    let unchecked = Entrance::open(listener, route, false, &probes, limits(), false).unwrap();
-    assert_eq!(Radio::open(&unchecked).await.err(), Some(7));
+    let (opening, probes) = (Opening::default(), Outside::unwatched());
+    entrances.push(Entrance::open(listener, route, opening, &probes, limits()).unwrap());
+    for entrance in &entrances {
+        let radio = Radio::open(entrance).await.unwrap();
+        radio.send(SITE, b"where am I").await;
+        assert_eq!(radio.hear().await, None);
+    }
+    assert_eq!(outside.asked(), Vec::<String>::new());
     assert_eq!(spy.seen(), Vec::<String>::new());
 }
 

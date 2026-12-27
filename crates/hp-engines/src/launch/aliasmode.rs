@@ -87,14 +87,8 @@ fn preferences(launch: &Launch<'_>) -> Vec<(&'static str, Value)> {
         values.push(("safebrowsing.enhanced", json!(false)));
     }
     // As in every Chrome: a call hides the address of this computer behind a made-up name. Any
-    // other value shows it, though replaced. Without anything to replace it with, only the main
-    // one is shown. Datagrams have no way past the proxy in either case.
-    let handling = if launch.network.exit.is_some() {
-        "default"
-    } else {
-        "default_public_interface_only"
-    };
-    values.push(("webrtc.ip_handling_policy", json!(handling)));
+    // other value shows it. Datagrams have no way past the proxy in either case.
+    values.push(("webrtc.ip_handling_policy", json!("default")));
     if launch.identity.kind().is_phone() {
         // A phone hands such files to another program and says so.
         values.push(("plugins.always_open_pdf_externally", json!(true)));
@@ -179,12 +173,18 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     }
     // Otherwise a bar in every window says that such a flag is dangerous. Pages do not see it.
     add("--test-type".to_owned());
-    if let Some(exit) = network.exit {
-        add(format!("--fingerprint-webrtc-ip={exit}"));
-    }
     if !launch.has_datagrams() {
-        add("--fingerprint-webrtc-udp=block".to_owned());
         add("--disable-quic".to_owned());
+        // Where datagrams come back, a call finds the address by itself, and always the present
+        // one. Here it is told, and stays what it was at the start: a proxy that has changed its
+        // address meanwhile would give itself away. Then the entrance loses the datagrams, and
+        // the call finds nothing, as in any network that lets none through.
+        if let Some(exit) = network.exit {
+            add(format!("--fingerprint-webrtc-ip={exit}"));
+        }
+        if network.exit.is_some() || network.datagrams {
+            add("--fingerprint-webrtc-udp=block".to_owned());
+        }
     }
     if !network.closed_ports.is_empty() {
         let ports: Vec<_> = network.closed_ports.iter().map(u16::to_string).collect();
@@ -375,6 +375,38 @@ mod tests {
         }
         let policy = ("webrtc.ip_handling_policy", json!("default"));
         assert!(preferences(&launch).contains(&policy));
+    }
+
+    #[test]
+    fn a_call_is_told_an_address_only_where_it_cannot_find_it_and_it_stays() {
+        let mut identity = identity(Machine::ALIASMODE);
+        let options = LaunchOptions::default();
+        let told = "--fingerprint-webrtc-ip=198.51.100.20";
+        let block = "--fingerprint-webrtc-udp=block";
+        let exit = Some([198, 51, 100, 20].into());
+        for (datagrams, exit, webrtc, wanted) in [
+            (true, exit, WebRtc::Auto, vec![]),
+            (true, None, WebRtc::Auto, vec![]),
+            (false, exit, WebRtc::Auto, vec![told, block]),
+            (false, None, WebRtc::Auto, vec![]),
+            (true, None, WebRtc::Connections, vec![block]),
+            (true, exit, WebRtc::Connections, vec![told, block]),
+        ] {
+            identity.webrtc = webrtc;
+            let network = Network {
+                datagrams,
+                exit,
+                ..crate::launch::tests::NETWORK.clone()
+            };
+            let launch = Launch {
+                network: &network,
+                ..launch(&identity, &options)
+            };
+            let args = arguments(&launch, None, None);
+            let args = args.iter().filter_map(|arg| arg.to_str());
+            let of_calls: Vec<_> = args.filter(|arg| arg.contains("webrtc")).collect();
+            assert_eq!(of_calls, wanted, "{datagrams} {exit:?} {webrtc:?}");
+        }
     }
 
     #[test]

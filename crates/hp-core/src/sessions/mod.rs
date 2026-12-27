@@ -29,6 +29,7 @@ use hp_domain::profile::{LaunchMode, ProfileKind};
 use hp_domain::session::{
     Cut, Hold, LaunchProblem, OnMismatch, SealProblem, Session, SessionState,
 };
+use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_engines::Hands;
 use hp_platform::process::{Process, SpawnError, spawn, spawn_with_channel};
@@ -280,6 +281,14 @@ impl SessionsService {
             only_now,
         } = request;
         let parts = &self.inner.parts;
+        if route_id == RouteId::DIRECT
+            && parts.settings.view().await.db.launch_direct_policy == DirectPolicy::Deny
+        {
+            return Err(CoreError::Invalid {
+                field: "route_id",
+                reason: "direct_forbidden",
+            });
+        }
         // The browser that is open has something to lose, so a way that is no better is refused.
         let report = parts.checks.for_launch(route_id, Uuid::new_v4()).await;
         if route_id != RouteId::DIRECT && !report.is_ok_and(|report| report.works()) {
@@ -542,18 +551,23 @@ impl SessionsService {
             self.set(id, SessionState::Starting);
             // The network comes first: a browser must not run a moment without it.
             let network = &self.inner.parts.network;
-            let entrance = network
-                .open(
-                    start.card.route_id,
-                    start.listener_id,
-                    start.surroundings.datagrams,
-                )
-                .await?;
+            let entrance = network.open(
+                start.card.route_id,
+                start.listener_id,
+                start.surroundings.datagrams,
+                start.surroundings.exit,
+            );
+            // Its program may take long to start.
+            let entrance = tokio::select! {
+                entrance = entrance => entrance?,
+                () = wishes.close.cancelled() => return Ok(()),
+            };
             self.connect(id, &entrance);
             let seen = Seen {
                 ip: start.surroundings.exit,
                 place: start.surroundings.place.clone(),
                 own: hp_platform::net::way_out(),
+                is_near: start.surroundings.is_near,
             };
             let parts = &self.inner.parts;
             let mode = wishes.launch_mode.unwrap_or(start.card.launch_mode);
@@ -671,6 +685,7 @@ impl SessionsService {
             ready.card.route_id,
             ready.listener_id,
             ready.surroundings.datagrams,
+            ready.surroundings.exit,
         );
         let entrance = entrance.await?;
         let language = language(&ready.identity.machine);

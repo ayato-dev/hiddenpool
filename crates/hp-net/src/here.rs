@@ -71,7 +71,8 @@ impl Here {
 impl Dialer for Here {
     fn lookup<'a>(&'a self, name: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
         let has_six = self.six.is_some();
-        Box::pin(self.names.look_up(self, name, has_six, &System))
+        let system = (!self.is_near && !self.is_gone()).then_some(&System as &dyn Dialer);
+        Box::pin(self.names.look_up(self, name, has_six, system))
     }
 
     fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<TcpStream>> {
@@ -157,12 +158,14 @@ mod tests {
     #[tokio::test]
     #[ignore = "asks the real internet"]
     async fn this_computer_goes_online_from_its_own_address() {
+        use hp_domain::route::DatagramCheck;
+
         use crate::check::{Depth, Probes, check};
 
         let route = crate::Route::straight(|| std::sync::Arc::new(Here::now()));
         let report = check(&route, &Probes::default(), Depth::LAUNCH, 0).await;
         assert!(report.ip().is_some(), "{:?}", report.problem);
-        assert!(report.datagrams.come_back(), "{:?}", report.datagrams);
+        assert_ne!(report.datagrams, DatagramCheck::No);
         assert!(!route.has_moved());
     }
 }

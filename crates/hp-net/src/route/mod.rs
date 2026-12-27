@@ -37,6 +37,8 @@ use crate::{Target, policy};
 
 /// How long the first proxy has to answer a connection.
 const SERVER_ANSWERS: Duration = Duration::from_secs(10);
+/// How long the others wait in Tor for the first connection.
+const FOLLOWS: Duration = Duration::from_secs(5);
 
 /// Gives the straight way of one entrance. It may keep to what this computer is at that moment.
 pub type Straight = fn() -> Arc<dyn Dialer>;
@@ -286,7 +288,10 @@ impl Route {
         let Some(trodden) = &self.trodden else {
             return self.beyond_the_proxies(target).await;
         };
-        let mut trodden = trodden.lock().await;
+        // The first may be on its way to a site that is not there.
+        let Ok(mut trodden) = timeout(FOLLOWS, trodden.lock()).await else {
+            return self.beyond_the_proxies(target).await;
+        };
         if *trodden {
             drop(trodden);
             return self.beyond_the_proxies(target).await;
@@ -323,6 +328,12 @@ impl Route {
             Some(first) => self.program.is_none() && first.hop.proxy.is_near(),
             None => self.tunnel.is_none() && self.dialer.is_near(),
         }
+    }
+
+    /// Whether the way may come out elsewhere without any proxy breaking off: past a program that
+    /// was switched off, or past the VPN of the computer.
+    pub fn may_lead_elsewhere(&self) -> bool {
+        self.is_near() || self.hops.is_empty() && self.tunnel.is_none()
     }
 
     /// Whether datagrams may go this way at all. Whether the proxy lets them through shows

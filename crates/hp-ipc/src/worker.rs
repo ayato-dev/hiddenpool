@@ -3,6 +3,7 @@
 //! Secrets go one way only: inside [`WorkerInit`], through the standard input of the new
 //! process. Nothing that goes through the pipe can carry a [`Secret`].
 
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use hp_domain::route::tor::Tor;
@@ -210,6 +211,10 @@ pub struct ListenerOpen {
     pub datagrams: bool,
     /// Nothing goes through until `listener.shut` says otherwise.
     pub is_shut: bool,
+    /// Where the way is known to come out. One that may come out elsewhere by now lets nothing
+    /// through before the entrance has seen this address itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<IpAddr>,
 }
 
 /// `listener.shut`: the entrance keeps its port, but nothing goes through any more, and what is
@@ -264,6 +269,9 @@ pub struct ListenerState {
     pub active_conns: u32,
     pub udp_assocs: u32,
     pub rejected: u64,
+    /// Nothing goes through until `listener.shut` says otherwise.
+    #[serde(default)]
+    pub is_shut: bool,
     /// What is wrong with a proxy now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<HopProblem>,

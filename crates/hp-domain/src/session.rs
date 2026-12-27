@@ -252,12 +252,16 @@ pub enum CutReason {
         hop: usize,
         problem: NetProblem,
     },
-    /// The way leads out elsewhere: sites would see another country, or this very computer.
-    /// Programs that are switched off often let everything through past their server.
+    /// The way comes out in another place, or, without a `place`, in several at once.
     Moved {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         place: Option<Place>,
     },
+    /// It goes past the proxy, and sites would see the address of this computer. Programs that are
+    /// switched off often let everything through past their server.
+    Bare,
+    /// Nobody can tell where it comes out.
+    Unclear,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

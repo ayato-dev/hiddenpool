@@ -33,13 +33,6 @@ pub enum DatagramCheck {
     NotSupported,
 }
 
-impl DatagramCheck {
-    #[must_use]
-    pub fn come_back(self) -> bool {
-        matches!(self, Self::Yes | Self::OtherAddress { .. })
-    }
-}
-
 /// A place on the map, in millionths of a degree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Point {

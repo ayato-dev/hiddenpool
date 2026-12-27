@@ -3,7 +3,6 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
-use std::net::IpAddr;
 
 use hp_domain::identity::{Device, DeviceKind, Identity, OsFamily, WebRtc, user_agent};
 use hp_domain::profile::{EngineId, Startup};
@@ -91,11 +90,6 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
     set("navigator.hardwareConcurrency", json!(cores));
     if !fonts.is_empty() {
         set("fonts", json!(fonts));
-    }
-    match launch.network.exit {
-        Some(IpAddr::V4(exit)) => set("webrtc:ipv4", json!(exit)),
-        Some(IpAddr::V6(exit)) => set("webrtc:ipv6", json!(exit)),
-        None => {}
     }
     if let Some(screen) = launch.other_screen() {
         let (top, below) = launch.bars();
@@ -403,7 +397,6 @@ mod tests {
                 "locale:region": "DE",
                 "locale:all": "de-DE, de",
                 "timezone": "Europe/Berlin",
-                "webrtc:ipv4": "198.51.100.20",
             })
         );
         assert_eq!(

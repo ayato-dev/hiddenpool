@@ -32,7 +32,7 @@ use zeroize::Zeroizing;
 use crate::check::{Depth, Probes, check, glance};
 use crate::here::Here;
 use crate::port::listen_beside;
-use crate::{Counts, Dialer, Entrance, Limits, Route, Straight, System, Unexplored};
+use crate::{Counts, Dialer, Entrance, Limits, Opening, Route, Straight, System, Unexplored};
 
 /// How often the application learns what has changed.
 const TICK: Duration = Duration::from_secs(1);
@@ -165,6 +165,7 @@ impl Door {
             active_conns: counts.connections,
             udp_assocs: counts.associations,
             rejected: counts.turned_away,
+            is_shut: self.entrance.is_shut(),
             trouble,
         }
     }
@@ -285,15 +286,23 @@ impl Worker {
     }
 
     async fn check(&self, wanted: RouteCheck) -> Result<Value, RpcError> {
-        let route = self.route()?.apart(wanted.listener_id);
-        let depth = match wanted.depth {
-            CheckDepth::Glance => {
-                return to_value(&glance(&route, &self.probes, wanted.now_ms).await);
-            }
-            CheckDepth::Launch => Depth::LAUNCH,
-            CheckDepth::Full => Depth::FULL,
+        // An open entrance is asked itself: another way like it may come out elsewhere.
+        let look = lock(&self.doors)
+            .get(&wanted.listener_id)
+            .map(|door| door.entrance.look());
+        let route = match &look {
+            Some(look) => Arc::clone(look.route()),
+            None => self.route()?.apart(wanted.listener_id),
         };
-        to_value(&check(&route, &self.probes, depth, wanted.now_ms).await)
+        let report = match wanted.depth {
+            CheckDepth::Glance => glance(&route, &self.probes, wanted.now_ms).await,
+            CheckDepth::Launch => check(&route, &self.probes, Depth::LAUNCH, wanted.now_ms).await,
+            CheckDepth::Full => check(&route, &self.probes, Depth::FULL, wanted.now_ms).await,
+        };
+        if let Some(look) = look {
+            look.done();
+        }
+        to_value(&report)
     }
 
     async fn open(&self, wanted: ListenerOpen) -> Result<Value, RpcError> {
@@ -303,8 +312,12 @@ impl Worker {
             .map_err(taken)?;
         let limits = Limits::new(Arc::clone(&self.everywhere));
         let route = self.route()?.apart(wanted.listener_id);
-        let (datagrams, is_shut) = (wanted.datagrams, wanted.is_shut);
-        let entrance = Entrance::open(listener, route, datagrams, &self.probes, limits, is_shut);
+        let opening = Opening {
+            datagrams: wanted.datagrams,
+            is_shut: wanted.is_shut,
+            approved: wanted.approved,
+        };
+        let entrance = Entrance::open(listener, route, opening, &self.probes, limits);
         let entrance = entrance.map_err(taken)?;
         let port = entrance.port();
         let door = Door {

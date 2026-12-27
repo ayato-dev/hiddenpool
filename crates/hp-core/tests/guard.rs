@@ -12,13 +12,15 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{TestCore, put_base, test_core, ui_env};
+use common::{TestCore, core_in, put_base, test_core, ui_env};
+use hp_core::TestHooks;
 use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, Teller, page_with, proxy};
+use hp_platform::process::Process;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -112,6 +114,13 @@ async fn open(core: &TestCore, route: &Value) -> Value {
     ask(core, "profile_launch", json!({ "profile_ids": [id] })).await;
     until(core, "it opens", |session| session["state"] == "running").await;
     id
+}
+
+fn network_process(core: &TestCore) -> Process {
+    let state = std::fs::read(core.dir.path().join("run/state.json")).unwrap();
+    let state: Value = serde_json::from_slice(&state).unwrap();
+    let pid = state["workers"][0]["process"]["pid"].as_u64().unwrap();
+    Process::open(pid.try_into().unwrap()).unwrap()
 }
 
 fn args(core: &TestCore, id: &Value) -> String {
@@ -280,4 +289,121 @@ async fn a_profile_goes_on_the_way_the_person_says() {
         "{started}"
     );
     assert!(!started.contains("--restore-last-session"), "{started}");
+}
+
+/// The server of the person may be in their own city, and their own address unknown: the network
+/// tells the two apart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_is_switched_off_is_not_taken_for_its_server_next_door() {
+    let next_door = Entry {
+        ip: Ipv4Addr::new(198, 51, 100, 3),
+        network: "Home Net",
+        ..CHICAGO
+    };
+    let core = core_with_browser().await;
+    put_base(core.dir.path(), &[CHICAGO, next_door]);
+    let (outside, elsewhere) = (Outside::default(), Outside::default());
+    outside.exits_at(CHICAGO.ip).await;
+    elsewhere.exits_at(TOKYO.ip).await;
+    let own = route(&core, proxy(&elsewhere, Kind::Socks5, "", "").await).await;
+    let way_of_the_program = json!({ "db": { "network.app_route": own } });
+    ask(&core, "settings_general_set", way_of_the_program).await;
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    assert!(page(&core, &id).await.is_some());
+
+    outside.exits_at(next_door.ip).await;
+    let since = Instant::now();
+    while !is_cut(&session(&core).await) {
+        page(&core, &id).await;
+        assert!(since.elapsed() < PATIENCE, "nobody has noticed");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(page(&core, &id).await, None);
+}
+
+/// The browser that is open belongs to the server it has begun with.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_proxy_does_not_take_over_an_open_browser() {
+    let core = core_with_browser().await;
+    let (home, abroad) = (Outside::default(), Outside::default());
+    home.exits_at(CHICAGO.ip).await;
+    abroad.exits_at(TOKYO.ip).await;
+    let route = route(&core, proxy(&home, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    assert!(page(&core, &id).await.is_some());
+    let old = network_process(&core);
+
+    let other = proxy(&abroad, Kind::Socks5, "", "").await;
+    let way = json!({ "kind": "proxy", "protocol": "socks5", "host": "127.0.0.1",
+        "port": other.port() });
+    ask(
+        &core,
+        "route_update",
+        json!({ "route_id": route, "way": way }),
+    )
+    .await;
+    let new = json!({ "name": "Bank", "engine": "aliasmode", "route_ids": [route] });
+    let bank = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    ask(&core, "profile_launch", json!({ "profile_ids": [bank] })).await;
+    let both = Instant::now();
+    while ask(&core, "session_list", json!({})).await[1]["state"] != "running" {
+        assert!(both.elapsed() < PATIENCE, "the other one does not open");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    old.terminate().unwrap();
+    old.exited().await.unwrap();
+    let cut = async {
+        loop {
+            let sessions = ask(&core, "session_list", json!({})).await;
+            let mut sessions = sessions.as_array().unwrap().iter();
+            let shop = sessions
+                .find(|session| session["profile_id"] == id)
+                .unwrap();
+            if is_cut(shop) {
+                return shop["cut"]["place"]["country"].clone();
+            }
+            let page = page(&core, &id).await.unwrap_or_default();
+            assert!(
+                !page.contains("198.51.100.2"),
+                "it goes out at the other one"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    assert_eq!(tokio::time::timeout(PATIENCE, cut).await.unwrap(), "JP");
+    // The other browser has lost nothing.
+    assert!(page(&core, &bank).await.unwrap().contains("198.51.100.2"));
+}
+
+/// The program is started again while the network of a profile is shut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_is_found_shut_opens_when_its_proxy_is_back() {
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let (address, works) = switch((Ipv4Addr::LOCALHOST, 0).into(), server).await;
+    // It ends at once, and only its processes go on: as after a crash.
+    let before = tokio::runtime::Runtime::new().unwrap();
+    let first = before.spawn(async move {
+        let core = core_with_browser().await;
+        let route = route(&core, address).await;
+        let id = open(&core, &route).await;
+        works.abort();
+        let _ = works.await;
+        page(&core, &id).await;
+        until(&core, "it is cut", is_cut).await;
+        (core.dir, id)
+    });
+    let (dir, id) = first.await.unwrap();
+    before.shutdown_background();
+
+    let core = core_in(dir, TestHooks::default()).await;
+    let _works = switch(address, server).await;
+    let since = Instant::now();
+    while page(&core, &id).await.is_none() {
+        assert!(since.elapsed() < PATIENCE, "it stays shut for ever");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }

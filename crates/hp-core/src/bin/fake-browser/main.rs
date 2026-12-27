@@ -29,6 +29,7 @@ fn net_worker() {
     if let (Ok(runtime), Ok(init)) = (runtime, hp_net::worker::read_init(std::io::stdin())) {
         // A test carries the computer away with a file.
         let sign = init.folder.join("moves");
+        hp_net::world::read_names_in(init.folder.join("atlas"));
         std::thread::spawn(move || {
             loop {
                 if std::fs::remove_file(&sign).is_ok() {

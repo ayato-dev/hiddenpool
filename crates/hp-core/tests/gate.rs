@@ -256,7 +256,6 @@ async fn a_new_profile_takes_the_place_of_its_proxy() {
     for wanted in [
         "--fingerprint-timezone=America/Chicago",
         "--fingerprint-locale=en-US,en",
-        "--fingerprint-webrtc-ip=198.51.100.1",
         "--proxy-bypass-list=<-loopback>",
     ] {
         assert!(
@@ -440,8 +439,7 @@ async fn without_a_proxy_the_person_is_asked_first() {
 
     let deny = json!({ "db": { "launch.direct_policy": "deny" } });
     ask(&shop.core, "settings_general_set", deny).await;
-    let patch = json!({ "profile_id": shop.profile, "patch": { "skip_direct_prompt": false } });
-    ask(&shop.core, "profile_update", patch).await;
+    // Whatever was allowed before.
     assert_eq!(shop.fails("fail").await, LaunchProblem::DirectForbidden);
 }
 
@@ -455,15 +453,8 @@ async fn without_a_proxy_the_profile_takes_the_place_of_the_computer() {
     shop.core.computer_is_at(TOKYO.ip).await;
     shop.runs("fail").await;
     let args = shop.args().unwrap();
-    for wanted in [
-        "--fingerprint-timezone=Asia/Tokyo",
-        "--fingerprint-webrtc-ip=198.51.100.2",
-    ] {
-        assert!(
-            args.lines().any(|arg| arg == wanted),
-            "no {wanted} in {args}"
-        );
-    }
+    let wanted = "--fingerprint-timezone=Asia/Tokyo";
+    assert!(args.lines().any(|arg| arg == wanted), "{args}");
     shop.close().await;
 
     // The VPN is off, or another one is on.
@@ -507,7 +498,45 @@ async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
     routes.note_check(RouteId::DIRECT, nothing).await.unwrap();
     shop.runs("fail").await;
     let args = shop.args().unwrap();
-    assert!(args.contains("--fingerprint-webrtc-udp=block"), "{args}");
+    assert!(args.contains("--disable-quic"), "{args}");
+}
+
+/// A site that hears another address in a call than the one the page comes from takes the proxy
+/// for what it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_is_told_the_address_of_a_proxy_only_when_it_stays() {
+    const HOUR: i64 = 60 * 60 * 1000;
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    // Nobody answers a datagram.
+    shop.outside
+        .names("stun.test", (Ipv4Addr::LOCALHOST, 9).into());
+    let calls = async || {
+        shop.runs("fail").await;
+        let args = shop.args().unwrap();
+        shop.close().await;
+        let of_calls = args.lines().filter(|arg| arg.contains("webrtc"));
+        of_calls.map(str::to_owned).collect::<Vec<_>>()
+    };
+    assert_eq!(calls().await, [""; 0], "it may be another one in a minute");
+
+    let route: RouteId = serde_json::from_value(shop.route.clone()).unwrap();
+    let seen_at = async |ip: Ipv4Addr, ago: i64| {
+        let report = json!({ "checked_at": SystemClock.now_ms() - ago, "exit": "known",
+            "ip": ip, "datagrams": "no" });
+        let report = serde_json::from_value(report).unwrap();
+        let routes = shop.core.store.routes();
+        routes.note_check(route, report).await.unwrap();
+    };
+    seen_at(CHICAGO.ip, 3 * HOUR).await;
+    let told = [
+        "--fingerprint-webrtc-ip=198.51.100.1",
+        "--fingerprint-webrtc-udp=block",
+    ];
+    assert_eq!(calls().await, told);
+
+    seen_at(OSAKA.ip, 2 * HOUR).await;
+    assert_eq!(calls().await, [""; 0], "it has changed before");
 }
 
 /// Puts the stand-in for a program where the real one would be.
@@ -620,15 +649,8 @@ async fn a_profile_goes_through_a_server_of_xray() {
 
     shop.runs("fail").await;
     let args = shop.args().unwrap();
-    for wanted in [
-        "--fingerprint-timezone=Asia/Tokyo",
-        "--fingerprint-webrtc-ip=198.51.100.2",
-    ] {
-        assert!(
-            args.lines().any(|arg| arg == wanted),
-            "no {wanted} in {args}"
-        );
-    }
+    let wanted = "--fingerprint-timezone=Asia/Tokyo";
+    assert!(args.lines().any(|arg| arg == wanted), "{args}");
     // Neither the port of the profile nor that of Xray can be noticed by a page.
     let closed = args
         .lines()
@@ -724,15 +746,8 @@ async fn a_profile_goes_through_the_vpn_of_a_file() {
     ask(&shop.core, "profile_update", patch).await;
     shop.runs("fail").await;
     let args = shop.args().unwrap();
-    for wanted in [
-        "--fingerprint-timezone=Asia/Tokyo",
-        "--fingerprint-webrtc-ip=198.51.100.2",
-    ] {
-        assert!(
-            args.lines().any(|arg| arg == wanted),
-            "no {wanted} in {args}"
-        );
-    }
+    let wanted = "--fingerprint-timezone=Asia/Tokyo";
+    assert!(args.lines().any(|arg| arg == wanted), "{args}");
     shop.close().await;
 
     let wrong = json!({ "text": vpn.conf().replace("Endpoint", "Ende") });

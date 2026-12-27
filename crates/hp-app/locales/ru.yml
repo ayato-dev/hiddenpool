@@ -1328,6 +1328,7 @@ query:
 
 refusals:
   way_broken: "Этот прокси тоже не работает. Выберите другой."
+  direct_forbidden: "Работа без прокси запрещена в настройках."
   transfer_not_one: "В этом файле нет профилей HiddenPool."
   transfer_newer: "Файл создан в более новой версии HiddenPool. Обновите программу."
   transfer_locked: "Файл защищён паролем."

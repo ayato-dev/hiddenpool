@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use hp_domain::RouteId;
 use hp_domain::route::{CheckReport, FullWay, HopProblem};
+use hp_ipc::rpc::MAX_IN_FLIGHT;
 use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
     AttachHolder, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN,
@@ -22,6 +23,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::sync::Semaphore;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
@@ -68,6 +70,8 @@ pub enum NotBegun {
 pub struct Link {
     pub process: Process,
     client: Arc<RpcClient<ClientEnd>>,
+    /// Checks take long and come all at once when a way breaks off. They leave room for the rest.
+    checks: Arc<Semaphore>,
 }
 
 pub type Told = UnboundedReceiver<RpcRequest>;
@@ -148,6 +152,7 @@ impl Link {
         let link = Self {
             process,
             client: Arc::new(client),
+            checks: Arc::new(Semaphore::new(MAX_IN_FLIGHT / 2)),
         };
         let hello = Hello::current(&record.session_key);
         link.ask::<Value>(HELLO, &hello, ANSWERS_IN).await?;
@@ -189,8 +194,10 @@ impl Link {
         &self,
         wanted: RouteCheck,
     ) -> impl Future<Output = Result<CheckReport, IpcError>> + Send + 'static {
-        let client = Arc::clone(&self.client);
+        let (client, checks) = (Arc::clone(&self.client), Arc::clone(&self.checks));
         async move {
+            // Nobody closes it.
+            let _turn = checks.acquire().await;
             let params = to_value(&wanted).map_err(IpcError::Rpc)?;
             let answer = client.call(ROUTE_CHECK, params, CHECKS_IN).await?;
             parse_params(answer).map_err(IpcError::Rpc)

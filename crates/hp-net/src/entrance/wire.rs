@@ -2,8 +2,12 @@
 //! system. One press switches it off, and then many of them let everything through past their
 //! server. Whatever went through breaks off at that very moment, so one connection is kept open
 //! all the time: once it breaks, new ones wait until somebody has seen where they come out.
+//!
+//! The straight way without a VPN needs that only once: a VPN may have broken off between the
+//! check of the way and its first page.
 
-use std::net::Ipv4Addr;
+use std::collections::HashSet;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use http_body_util::{BodyExt as _, Empty, Limited};
@@ -31,9 +35,11 @@ const LATER: Duration = Duration::from_secs(60);
 /// An address and perhaps a line break.
 const LONGEST: usize = 64;
 
-/// Does not end. `pages`: services that tell the address they see.
-pub async fn watch(gate: &Gate, pages: &[Page]) {
-    let (mut known, mut silent, mut useless) = (None, 0, 0);
+/// `pages`: services that tell the address they see. `approved`: the one the way is known to come
+/// out at.
+pub async fn watch(gate: &Gate, pages: &[Page], approved: Option<IpAddr>) {
+    let mut known: HashSet<IpAddr> = approved.into_iter().collect();
+    let (mut silent, mut useless) = (0, 0);
     for page in pages.iter().cycle() {
         let Some(mut wire) = Wire::tie(&gate.route, page).await else {
             silent += 1;
@@ -42,16 +48,22 @@ pub async fn watch(gate: &Gate, pages: &[Page]) {
             continue;
         };
         silent = 0;
-        if gate.is_held() && known != Some(wire.ip) {
+        let ip = IpAddr::from(wire.ip);
+        // When nobody could tell at the start where the way comes out, this is the start.
+        if !known.is_empty() && !known.contains(&ip) {
             // Only the application can tell whether this is the same place.
+            gate.hold();
             tokio::select! {
                 () = gate.is_free() => {}
                 () = wire.breaks() => continue,
             }
         }
         // Only now, when somebody has seen where it leads out, may anything go on.
-        known = Some(wire.ip);
-        gate.hold(false);
+        known.insert(ip);
+        gate.free();
+        if !gate.route.is_near() {
+            return;
+        }
         if useless == USELESS {
             useless = 0;
             sleep(LATER).await;
@@ -59,7 +71,7 @@ pub async fn watch(gate: &Gate, pages: &[Page]) {
         }
         let since = Instant::now();
         wire.breaks().await;
-        gate.hold(true);
+        gate.hold();
         let was_useless = since.elapsed() < HOLDS;
         useless = if was_useless { useless + 1 } else { 0 };
     }

@@ -3,6 +3,7 @@
 //! file.
 
 use std::io::ErrorKind;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -37,6 +38,9 @@ pub struct EntranceRecord {
     pub listener_id: Uuid,
     pub port: u16,
     pub datagrams: bool,
+    /// Where the way came out when the profile opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<IpAddr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -21,6 +21,7 @@ use hp_domain::settings::{FileSettings, Settings};
 use hp_domain::{Clock as _, RouteId, SystemClock};
 use hp_extensions::store::Stores;
 use hp_fingerprint::sample::{Entry, bases};
+use hp_net::world::Outside;
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::test_support::MemoryKeychain;
 use hp_store::Store;
@@ -70,6 +71,20 @@ impl TestCore {
         let report = serde_json::from_value(report).unwrap();
         let routes = self.store.routes();
         routes.note_check(RouteId::DIRECT, report).await.unwrap();
+        self.shows(ip).await;
+    }
+
+    /// Whoever leaves this computer without a proxy is seen under `ip`.
+    pub async fn shows(&self, ip: Ipv4Addr) {
+        let outside = Outside::with_a_site().await;
+        outside.exits_at(ip).await;
+        let folder = self
+            .dir
+            .path()
+            .join("tor")
+            .join(RouteId::DIRECT.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        outside.tells(&folder.join("atlas"));
     }
 }
 

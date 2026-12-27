@@ -1328,6 +1328,7 @@ query:
 
 refusals:
   way_broken: "This proxy is not working either. Choose another one."
+  direct_forbidden: "Going online without a proxy is blocked in Settings."
   transfer_not_one: "This file contains no HiddenPool profiles."
   transfer_newer: "The file was created by a newer version of HiddenPool. Update the program."
   transfer_locked: "The file is protected with a password."

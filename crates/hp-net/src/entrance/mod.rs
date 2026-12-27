@@ -7,7 +7,7 @@ mod nameless;
 mod wire;
 
 use std::io;
-use std::net::TcpListener as StdListener;
+use std::net::{IpAddr, TcpListener as StdListener};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use self::handshake::{Reply, Request};
 use self::meter::{Meter, Metered};
 use crate::check::Probes;
+use crate::route::Datagrams;
 use crate::{Route, Target, address};
 
 pub use self::meter::Counts;
@@ -28,6 +29,8 @@ pub use self::meter::Counts;
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const CONNECTED: Duration = Duration::from_secs(20);
 const COPY_BUFFER: usize = 16 * 1024;
+/// How long a site may be silent after the browser has said its last word.
+const LINGERS: Duration = Duration::from_secs(60);
 /// Whoever waits no longer than this has not lost anything, and nobody has to hear of it.
 const HICCUP: Duration = Duration::from_secs(1);
 /// A pause after a failed accept, which happens when the system runs out of something.
@@ -63,6 +66,18 @@ pub struct Entrance {
     _open: DropGuard,
 }
 
+/// What an entrance begins with.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Opening {
+    /// Whether the check of the route saw datagrams come back.
+    pub datagrams: bool,
+    /// Nothing goes through until [`Entrance::shut`] says otherwise.
+    pub is_shut: bool,
+    /// Where the route is known to come out. One that may come out elsewhere by now lets nothing
+    /// through before it has seen this address itself.
+    pub approved: Option<IpAddr>,
+}
+
 #[derive(Debug)]
 struct Gate {
     route: Arc<Route>,
@@ -80,22 +95,47 @@ struct Gate {
     passage: Mutex<Option<CancellationToken>>,
     /// Since when nobody knows where new connections would come out: they wait.
     held: watch::Sender<Option<Instant>>,
+    /// When the latest look at the way through this entrance has begun.
+    looked: Mutex<Option<Instant>>,
+}
+
+/// Somebody asks where the way of an entrance comes out.
+#[derive(Debug)]
+pub struct Look {
+    gate: Arc<Gate>,
+    since: Instant,
+}
+
+impl Look {
+    pub fn route(&self) -> &Arc<Route> {
+        &self.gate.route
+    }
+
+    /// The answer is there.
+    pub fn done(self) {
+        *lock(&self.gate.looked) = Some(self.since);
+    }
 }
 
 impl Entrance {
-    /// Lets connections in at `listener`. `probes`: the services that tell an address. One that
-    /// `is_shut` lets nothing through until [`Self::shut`] says otherwise.
+    /// Lets connections in at `listener`. `probes`: the services that tell an address.
     /// Must be called inside a runtime.
     pub fn open(
         listener: StdListener,
         route: Arc<Route>,
-        datagrams: bool,
+        opening: Opening,
         probes: &Probes,
         limits: Limits,
-        is_shut: bool,
     ) -> io::Result<Self> {
+        let Opening {
+            datagrams,
+            is_shut,
+            approved,
+        } = opening;
         let port = listener.local_addr()?.port();
         let listener = TcpListener::from_std(listener)?;
+        let is_watched = route.may_lead_elsewhere() && !probes.v4.is_empty();
+        let is_held = is_watched && approved.is_some();
         let gate = Arc::new(Gate {
             datagrams: datagrams && route.carries_datagrams(),
             route,
@@ -106,12 +146,13 @@ impl Entrance {
             meter: Meter::default(),
             trouble: watch::Sender::new(None),
             passage: Mutex::new((!is_shut).then(CancellationToken::new)),
-            held: watch::Sender::new(None),
+            held: watch::Sender::new(is_held.then(Instant::now)),
+            looked: Mutex::new(None),
         });
         let closing = CancellationToken::new();
-        if gate.route.is_near() && !probes.v4.is_empty() {
+        if is_watched {
             let (gate, pages, closing) = (Arc::clone(&gate), probes.v4.clone(), closing.clone());
-            let watch = async move { wire::watch(&gate, &pages).await };
+            let watch = async move { wire::watch(&gate, &pages, approved).await };
             tokio::spawn(closing.run_until_cancelled_owned(watch));
         }
         tokio::spawn(let_in(listener, Arc::clone(&gate), closing.clone()));
@@ -137,7 +178,19 @@ impl Entrance {
             passage.get_or_insert_default();
             // Somebody has looked, and the way is good.
             self.gate.trouble.send_replace(None);
-            self.gate.hold(false);
+            self.gate.is_good();
+        }
+    }
+
+    pub fn is_shut(&self) -> bool {
+        self.gate.passage().is_none()
+    }
+
+    /// Begins a look at where the way through this very entrance comes out.
+    pub fn look(&self) -> Look {
+        Look {
+            gate: Arc::clone(&self.gate),
+            since: Instant::now(),
         }
     }
 
@@ -189,17 +242,25 @@ async fn let_in(listener: TcpListener, gate: Arc<Gate>, closing: CancellationTok
 
 impl Gate {
     fn passage(&self) -> MutexGuard<'_, Option<CancellationToken>> {
-        self.passage.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.passage)
     }
 
-    fn hold(&self, is_held: bool) {
-        self.held.send_if_modified(|held| {
-            let changes = held.is_some() != is_held;
-            if changes {
-                *held = is_held.then(Instant::now);
-            }
-            changes
-        });
+    /// New connections wait from now on.
+    fn hold(&self) {
+        self.held.send_replace(Some(Instant::now()));
+    }
+
+    fn free(&self) {
+        self.held.send_if_modified(|held| held.take().is_some());
+    }
+
+    /// Somebody has looked. A look from before the hold tells where the way came out then.
+    fn is_good(&self) {
+        let looked = *lock(&self.looked);
+        let held = *self.held.borrow();
+        if held.is_some_and(|held| looked >= Some(held)) {
+            self.free();
+        }
     }
 
     fn is_held(&self) -> bool {
@@ -271,19 +332,28 @@ impl Gate {
         stream.set_nodelay(true)?;
         handshake::answer(&mut stream, Reply::Done).await?;
         let mut browser = Metered::new(stream, &self.meter);
-        copy_bidirectional_with_sizes(&mut browser, &mut site, COPY_BUFFER, COPY_BUFFER).await?;
-        Ok(())
+        let is_abandoned = browser.is_abandoned(LINGERS);
+        tokio::select! {
+            copied = copy_bidirectional_with_sizes(&mut browser, &mut site, COPY_BUFFER, COPY_BUFFER) => {
+                copied.map(|_| ())
+            }
+            () = is_abandoned => Ok(()),
+        }
     }
 
     async fn associate(&self, mut stream: TcpStream, port: u16) -> io::Result<()> {
-        if !self.datagrams {
-            return handshake::answer(&mut stream, Reply::NotSupported).await;
-        }
         let Ok(_here) = self.associations.try_acquire() else {
             self.meter.turn_away();
             return handshake::answer(&mut stream, Reply::Failed).await;
         };
-        let way = self.beyond(|| self.route.datagrams());
+        let way = async {
+            if self.datagrams {
+                self.beyond(|| self.route.datagrams()).await
+            } else {
+                // As in any network that lets none through. A refusal would tell a page more.
+                Ok(Datagrams::Nowhere)
+            }
+        };
         let way = match timeout(CONNECTED, way).await {
             Ok(Ok(way)) => way,
             Ok(Err(problem)) => {
@@ -308,4 +378,8 @@ impl Gate {
             self.trouble.send_replace(Some(problem));
         }
     }
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }

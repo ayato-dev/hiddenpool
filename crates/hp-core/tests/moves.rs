@@ -7,15 +7,25 @@
 
 mod common;
 
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{HOME, TestCore, test_core, ui_env};
+use common::{HOME, TestCore, put_base, test_core, ui_env};
 use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
+use hp_fingerprint::sample::Entry;
 use serde_json::{Value, json};
+
+const AWAY: Entry = Entry {
+    ip: Ipv4Addr::new(203, 0, 113, 9),
+    country: "NL",
+    city: "Amsterdam",
+    point: (4.9, 52.37),
+    network: "Example Net",
+};
 
 async fn ask(core: &TestCore, name: &str, params: Value) -> Value {
     match core.dispatch(ui_env(name, params)).await {
@@ -24,18 +34,22 @@ async fn ask(core: &TestCore, name: &str, params: Value) -> Value {
     }
 }
 
-async fn trouble(core: &TestCore) -> Value {
-    ask(core, "session_list", json!({})).await[0]["network"]["trouble"]["problem"].take()
+async fn session(core: &TestCore) -> Value {
+    ask(core, "session_list", json!({})).await[0].take()
 }
 
-async fn until(core: &TestCore, wanted: Value) {
+async fn until(core: &TestCore, what: &str, is_so: impl Fn(&Value) -> bool) -> Value {
     let look = async {
-        while trouble(core).await != wanted {
+        loop {
+            let session = session(core).await;
+            if is_so(&session) {
+                return session;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    let seen = tokio::time::timeout(Duration::from_secs(20), look).await;
-    assert!(seen.is_ok(), "it never was {wanted}");
+    let seen = tokio::time::timeout(Duration::from_secs(40), look).await;
+    seen.unwrap_or_else(|_| panic!("never: {what}"))
 }
 
 /// The network process of the tests carries the computer away when it finds this file.
@@ -52,6 +66,7 @@ fn carry_away(core: &TestCore) {
 #[tokio::test(flavor = "multi_thread")]
 async fn pages_wait_until_the_computer_is_back() {
     let core = test_core().await;
+    put_base(core.dir.path(), &[HOME, AWAY]);
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
     let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
@@ -62,18 +77,23 @@ async fn pages_wait_until_the_computer_is_back() {
     while ask(&core, "session_list", json!({})).await[0]["state"] != "running" {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(trouble(&core).await, Value::Null);
+    until(&core, "it opens", |session| {
+        session["network"]["trouble"].is_null()
+    })
+    .await;
 
     // The VPN of the computer has broken off, and sites would see somebody else.
-    core.computer_is_at([203, 0, 113, 9].into()).await;
+    core.shows(AWAY.ip).await;
     carry_away(&core);
-    until(&core, json!("moved")).await;
-    tokio::time::sleep(Duration::from_secs(12)).await;
-    assert_eq!(trouble(&core).await, "moved");
-    let sessions = ask(&core, "session_list", json!({})).await;
-    assert_eq!(sessions[0]["state"], "running", "the browser stays open");
+    let cut = until(&core, "it is cut", |session| !session["cut"].is_null()).await;
+    assert_eq!(cut["cut"]["why"], "moved");
+    assert_eq!(cut["cut"]["place"]["country"], "NL");
+    assert_eq!(cut["state"], "running", "the browser stays open");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!session(&core).await["cut"].is_null());
 
-    // It has begun anew and leads to the same place.
-    core.computer_is_at(HOME.ip).await;
-    until(&core, Value::Null).await;
+    // It is on again, and this computer has another address in its network.
+    carry_away(&core);
+    core.shows(HOME.ip).await;
+    until(&core, "it goes on", |session| session["cut"].is_null()).await;
 }

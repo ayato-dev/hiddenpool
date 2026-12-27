@@ -16,11 +16,12 @@ use std::future::pending;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::check::{Page, Probes};
-use crate::{Dialer, Entrance, Limits, Route, System, Target};
+use crate::{Dialer, Entrance, Limits, Opening, Route, System, Target};
 use futures::future::BoxFuture;
 use hp_domain::Secret;
 use hp_domain::host::Host;
@@ -145,6 +146,16 @@ impl Outside {
         self.says("ping.test", "HTTP/1.1 204 No Content\r\n\r\n")
             .await;
         self.stun("stun.test", ip).await;
+    }
+
+    /// Writes down where its pages are, for a process that has [`read_names_in`] this `file`.
+    pub fn tells(&self, file: &Path) {
+        let names = self.names.lock().unwrap();
+        let pages = names.iter().filter(|(name, _)| *name != "stun.test");
+        let lines: String = pages
+            .map(|(name, address)| format!("{name} {address}\n"))
+            .collect();
+        std::fs::write(file, lines).unwrap();
     }
 
     pub fn find(&self, name: &str) -> Option<SocketAddr> {
@@ -697,7 +708,11 @@ pub fn limits() -> Limits {
 pub fn entrance_with(route: &Arc<Route>, limits: Limits) -> Entrance {
     let listener = hp_platform::net::listen_on_loopback(0).unwrap();
     let probes = Outside::unwatched();
-    Entrance::open(listener, Arc::clone(route), true, &probes, limits, false).unwrap()
+    let opening = Opening {
+        datagrams: true,
+        ..Opening::default()
+    };
+    Entrance::open(listener, Arc::clone(route), opening, &probes, limits).unwrap()
 }
 
 /// A browser at the door: says hello, asks for `name` and gets a connection or the code of
@@ -761,6 +776,30 @@ pub fn carry_away() {
     JOURNEYS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Where [`Outside::tells`] has written what names mean.
+static ATLAS: OnceLock<PathBuf> = OnceLock::new();
+
+/// From now on the straight ways of this process find names in the `file`, and none elsewhere.
+pub fn read_names_in(file: PathBuf) {
+    let _ = ATLAS.set(file);
+}
+
+/// The names of the atlas, each at a public address of its own.
+fn atlas() -> Vec<(String, IpAddr, SocketAddr)> {
+    let text = ATLAS
+        .get()
+        .and_then(|file| std::fs::read_to_string(file).ok());
+    let text = text.unwrap_or_default();
+    let lines = text.lines().zip(1_u8..);
+    lines
+        .filter_map(|(line, number)| {
+            let (name, address) = line.split_once(' ')?;
+            let public = Ipv4Addr::new(93, 184, 216, number).into();
+            Some((name.to_owned(), public, address.parse().ok()?))
+        })
+        .collect()
+}
+
 /// The network of this computer until somebody carries it away.
 #[derive(Debug)]
 struct Movable {
@@ -778,11 +817,17 @@ pub fn movable() -> Arc<dyn Dialer> {
 
 impl Dialer for Movable {
     fn lookup<'a>(&'a self, name: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
-        self.dialer.lookup(name)
+        let found = atlas().into_iter().find(|(known, ..)| known == name);
+        let found = found.map(|(_, public, _)| vec![public]);
+        Box::pin(async move { found.ok_or_else(|| io::ErrorKind::NotFound.into()) })
     }
 
     fn connect(&self, to: SocketAddr) -> BoxFuture<'_, io::Result<TcpStream>> {
-        self.dialer.connect(to)
+        let place = atlas()
+            .into_iter()
+            .find(|(_, public, _)| *public == to.ip());
+        self.dialer
+            .connect(place.map_or(to, |(_, _, address)| address))
     }
 
     fn datagrams(&self, to: IpAddr) -> BoxFuture<'_, io::Result<UdpSocket>> {

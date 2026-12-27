@@ -24,8 +24,11 @@ use crate::tools::ToolsService;
 
 /// Profiles opened one after another go by one check.
 const FRESH_MS: i64 = 10 * 60 * 1000;
-/// A VPN of the computer itself may be switched on at any moment.
-const FRESH_DIRECT_MS: i64 = 15 * 1000;
+/// The same where the address may be another one at any moment.
+const FRESH_RESTLESS_MS: i64 = 15 * 1000;
+/// A proxy that has shown one address for so long keeps it. Those that lend the address of
+/// somebody's home change it after minutes.
+const STEADY_MS: i64 = 60 * 60 * 1000;
 /// How long the address of this computer is remembered, only to know it when a proxy shows it.
 const OWN_MS: i64 = 10 * 60 * 1000;
 /// Without an answer Windows tells the time zone, so nobody has to wait long.
@@ -48,8 +51,15 @@ struct Inner {
     turns: Mutex<HashMap<RouteId, Arc<AsyncMutex<()>>>>,
     /// The last look at every way open profiles lead out by.
     looks: Mutex<HashMap<Uuid, Look>>,
-    /// The address of this computer, and when it has been asked for.
-    own: AsyncMutex<Option<(i64, Option<IpAddr>)>>,
+    own: AsyncMutex<Option<Own>>,
+}
+
+/// The address sites see this computer under.
+struct Own {
+    ip: IpAddr,
+    asked_at: i64,
+    /// Its address in its own network then. A VPN that is switched on or off changes both.
+    here: Option<IpAddr>,
 }
 
 type Look = Arc<AsyncMutex<Option<CheckReport>>>;
@@ -141,12 +151,13 @@ impl ChecksService {
             LaunchProblem::Internal
         })?;
         let fresh = match last.way {
-            Way::Direct if self.is_same_computer() => FRESH_DIRECT_MS,
+            Way::Direct if self.is_same_computer() => FRESH_RESTLESS_MS,
             // In Tor every entrance has an address of its own.
             Way::Direct | Way::Tor(_) => 0,
             // A program that is switched off may let everything through past its server.
             _ if self.is_near(&last.way).await => 0,
-            _ => FRESH_MS,
+            _ if self.is_steady(id).await => FRESH_MS,
+            _ => FRESH_RESTLESS_MS,
         };
         self.inner.tools.ready(last.way.program()).await?;
         if let Some(report) = last.last_check
@@ -166,11 +177,21 @@ impl ChecksService {
         Ok(report)
     }
 
+    /// Whether sites have seen one and the same address of the way for long enough to rely on it.
+    pub async fn is_steady(&self, id: RouteId) -> bool {
+        let checks = self.inner.store.routes().checks(id).await;
+        checks.is_ok_and(|checks| is_steady(&checks))
+    }
+
     /// Whether the way begins with a program that is switched on and off by hand: a proxy of this
     /// computer or of the home network, or the VPN of the system.
     pub async fn is_near(&self, way: &Way) -> bool {
         let first = match way {
-            Way::Direct => return way_out().is_some_and(is_virtual),
+            Way::Direct => {
+                let proxy = self.inner.network.system_proxy();
+                return proxy.is_some_and(|proxy| proxy.is_near())
+                    || way_out().is_some_and(is_virtual);
+            }
             Way::Proxy(proxy) => return proxy.is_near(),
             Way::Chain { hops } => hops.first(),
             _ => None,
@@ -196,8 +217,14 @@ impl ChecksService {
         is_tor: bool,
     ) -> Result<CheckReport, LaunchProblem> {
         let (listener_id, route_id) = (entrance.record.listener_id, entrance.record.route_id);
-        // In Tor every entrance has an address of its own.
-        let key = if is_tor { listener_id } else { entrance.way_id };
+        // In Tor every entrance has an address of its own. Without a proxy each goes from the
+        // address this computer had when it opened.
+        let is_alone = is_tor || route_id == RouteId::DIRECT;
+        let key = if is_alone {
+            listener_id
+        } else {
+            entrance.way_id
+        };
         let look = {
             let mut looks = lock(&self.inner.looks);
             looks.retain(|other, look| *other == key || Arc::strong_count(look) > 1);
@@ -206,15 +233,6 @@ impl ChecksService {
         let mut last = look.lock().await;
         if let Some(last) = last.as_ref().filter(|last| last.checked_at >= since) {
             return Ok(last.clone());
-        }
-        if route_id == RouteId::DIRECT {
-            // Somebody else may have asked for this computer.
-            let way = self.inner.store.routes().get(route_id).await;
-            let known = way.ok().and_then(|way| way.last_check);
-            let known = known.filter(|known| known.checked_at >= since && known.ip().is_some());
-            if let Some(known) = known {
-                return Ok(known);
-            }
         }
         let wanted = self.wanted(CheckDepth::Launch, listener_id);
         let now = wanted.now_ms;
@@ -237,11 +255,12 @@ impl ChecksService {
     /// The address of this computer without any proxy.
     pub async fn own_address(&self) -> Option<IpAddr> {
         let mut own = self.inner.own.lock().await;
-        let now = self.inner.clock.now_ms();
-        if let Some((asked_at, ip)) = *own
-            && now - asked_at < OWN_MS
+        let (now, here) = (self.inner.clock.now_ms(), way_out());
+        if let Some(own) = &*own
+            && now - own.asked_at < OWN_MS
+            && own.here == here
         {
-            return ip;
+            return Some(own.ip);
         }
         let wanted = self.wanted(CheckDepth::Glance, Uuid::nil());
         let seen = self.inner.network.check(RouteId::DIRECT, wanted);
@@ -250,7 +269,11 @@ impl ChecksService {
             .ok()
             .and_then(|(_, seen)| seen.ok())
             .and_then(|report| report.ip());
-        *own = Some((now, ip));
+        *own = ip.map(|ip| Own {
+            ip,
+            asked_at: now,
+            here,
+        });
         ip
     }
 
@@ -366,6 +389,17 @@ impl ChecksService {
     }
 }
 
+/// `checks`: the latest first. One without an answer tells nothing about the address.
+fn is_steady(checks: &[CheckReport]) -> bool {
+    let seen = || checks.iter().filter(|check| check.works());
+    let (Some(last), Some(first)) = (seen().next(), seen().next_back()) else {
+        return false;
+    };
+    matches!(last.exit, Exit::Known { .. })
+        && seen().all(|check| check.exit == last.exit)
+        && last.checked_at - first.checked_at >= STEADY_MS
+}
+
 /// A proxy that did not even let the route start is a result of the check as well.
 fn broken_at(
     checked: Result<CheckReport, LaunchProblem>,
@@ -391,4 +425,49 @@ fn broken_at(
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_steady_when_nobody_has_seen_another_one_for_long() {
+        const MINUTE: i64 = 60 * 1000;
+        let one = Exit::Known {
+            ip: [198, 51, 100, 1].into(),
+        };
+        let other = Exit::Known {
+            ip: [198, 51, 100, 2].into(),
+        };
+        let silent = Exit::Unknown { answers: 0 };
+        let changing = Exit::Changing {
+            ips: vec![[198, 51, 100, 1].into(), [198, 51, 100, 2].into()],
+        };
+        let check = |(minute, exit): &(i64, &Exit)| CheckReport {
+            checked_at: minute * MINUTE,
+            exit: (*exit).clone(),
+            ipv6: None,
+            latency_ms: None,
+            datagrams: DatagramCheck::No,
+            problem: None,
+            told: Vec::new(),
+            place: None,
+        };
+        for (checks, wanted) in [
+            (vec![], false),
+            (vec![(90, &one)], false),
+            (vec![(90, &one), (80, &one)], false),
+            (vec![(90, &one), (30, &one)], true),
+            (
+                vec![(95, &silent), (90, &one), (30, &one), (0, &silent)],
+                true,
+            ),
+            (vec![(90, &one), (60, &other), (30, &one)], false),
+            (vec![(90, &changing), (30, &changing)], false),
+        ] {
+            let checks: Vec<CheckReport> = checks.iter().map(check).collect();
+            assert_eq!(is_steady(&checks), wanted, "{checks:?}");
+        }
+    }
 }

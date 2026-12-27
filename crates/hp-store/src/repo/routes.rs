@@ -367,6 +367,21 @@ impl RoutesRepo {
             .await
     }
 
+    /// What is still known of the checks of a route, the latest first.
+    pub async fn checks(&self, id: RouteId) -> Result<Vec<CheckReport>, StoreError> {
+        self.store
+            .read(move |conn| {
+                let mut statement = conn.prepare_cached(
+                    "SELECT report FROM route_check WHERE route_id = ?1 \
+                     ORDER BY checked_at DESC, id DESC",
+                )?;
+                let reports = statement.query_map([id.to_string()], |row| row.get(0))?;
+                let read = |report: rusqlite::Result<String>| Ok(serde_json::from_str(&report?)?);
+                reports.map(read).collect()
+            })
+            .await
+    }
+
     /// Keeps the result of a check, the latest few of every route.
     pub async fn note_check(&self, id: RouteId, report: CheckReport) -> Result<(), StoreError> {
         self.store

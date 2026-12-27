@@ -16,7 +16,7 @@ mod text;
 pub mod theme;
 
 pub use flags::Flag;
-pub use icons::{Glyph, Icon, Icons};
+pub use icons::{Glyph, Icon, Icons, Spinner};
 pub use logo::{Logo, LogoPicture};
 pub use picture::{Figure, Mark, Picture, Portrait};
 pub use text::{TextRole, TextStyled};

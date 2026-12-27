@@ -3,11 +3,12 @@
 //! colour changes both.
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 use gpui_kit::assets::Assets;
 use gpui_kit::{
-    App, AssetSource, IntoElement, Pixels, RenderOnce, Result, SharedString, Styled as _, Window,
-    svg,
+    Animation, AnimationExt as _, App, AssetSource, IntoElement, Pixels, RenderOnce, Result,
+    SharedString, Styled as _, Transformation, Window, percentage, svg,
 };
 
 macro_rules! icons {
@@ -88,6 +89,7 @@ icons! {
     Search = "search";
     Site = "external-link";
     Sound = "volume-2";
+    Spinner = "loader-circle";
     Stop = "square";
     Sun = "sun";
     Tag = "tag";
@@ -187,6 +189,36 @@ impl RenderOnce for Glyph {
             .size(self.size)
             .path(self.icon.path())
             .text_color(window.text_style().color)
+    }
+}
+
+/// A ring that turns while something is being done and nobody can tell how long it takes.
+#[derive(Debug, IntoElement)]
+pub struct Spinner {
+    size: Pixels,
+}
+
+impl Spinner {
+    const TURN: Duration = Duration::from_millis(900);
+
+    #[must_use]
+    pub fn new(size: Pixels) -> Self {
+        Self { size }
+    }
+}
+
+impl RenderOnce for Spinner {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        svg()
+            .flex_none()
+            .size(self.size)
+            .path(Icon::Spinner.path())
+            .text_color(window.text_style().color)
+            .with_animation(
+                "turns",
+                Animation::new(Self::TURN).repeat(),
+                |ring, passed| ring.with_transformation(Transformation::rotate(percentage(passed))),
+            )
     }
 }
 

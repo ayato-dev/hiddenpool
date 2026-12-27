@@ -26,7 +26,7 @@ use super::read_text;
 use crate::ui::files::{self, Wanted};
 use crate::ui::profiles::{chosen, explain_text};
 use crate::ui::proxies::{entries, words};
-use crate::ui::{Ui, card, i18n, window};
+use crate::ui::{Ui, card, exchange, i18n, window};
 
 /// What has come of the fields.
 pub enum Filled {
@@ -371,28 +371,23 @@ impl Fields {
         self.busy = true;
         self.problem = None;
         let answer = Ui::global(cx).core.call(request);
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match answer {
-                    Ok(card) => {
-                        // What was written since then is about the next one, and that is likely to
-                        // be of the same kind.
-                        if this.written(cx) == sent {
-                            this.fill(Draft::new(sent.kind), window, cx);
-                        }
-                        cx.emit(Filled::Added(card.id));
+        exchange::hear(answer, window, cx, move |this, answer, window, cx| {
+            this.busy = false;
+            match answer {
+                Ok(card) => {
+                    // What was written since then is about the next one, and that is likely to be
+                    // of the same kind.
+                    if this.written(cx) == sent {
+                        this.fill(Draft::new(sent.kind), window, cx);
                     }
-                    // Nothing but the name may be refused after all that was looked at here.
-                    Err(error) => {
-                        this.problem = Some((Slot::Name, window::explain(&error, cx)));
-                    }
+                    cx.emit(Filled::Added(card.id));
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                // Nothing but the name may be refused after all that was looked at here.
+                Err(error) => {
+                    this.problem = Some((Slot::Name, window::explain(&error, cx)));
+                }
+            }
+        });
     }
 
     /// The kinds of the group, all in sight.

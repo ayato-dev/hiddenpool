@@ -54,7 +54,7 @@ use browser::{Browser, LOOK_EVERY};
 pub(crate) use cookies::{CookieWork, CookiesDone};
 pub(crate) use guard::Seen;
 use held::Place;
-use ready::{Prepared, Ready};
+use ready::{Prepared, Ready, Stays};
 pub(crate) use sealed::judge;
 
 /// A browser that has not closed after this long is probably asking the person something.
@@ -494,7 +494,9 @@ impl SessionsService {
     pub fn find_again(&self, still_open: Vec<(SessionRecord, Process)>) {
         for (record, process) in still_open {
             let (id, wishes) = (record.profile_id, Wishes::default());
-            let (entrance, seen) = (record.entrance, record.seen.clone());
+            let (mut entrance, seen) = (record.entrance, record.seen.clone());
+            // Versions up to 0.2.2 have written it down only once.
+            entrance.approved = entrance.approved.or(seen.ip);
             let other_way = record.is_other_way.then_some(entrance.route_id);
             tracing::info!(profile = %id, "a browser has outlived the program");
             let state = SessionState::Running {
@@ -596,6 +598,7 @@ impl SessionsService {
                 place: start.surroundings.place.clone(),
                 own: hp_platform::net::way_out(),
                 is_near: start.surroundings.is_near,
+                is_changing: start.surroundings.stays == Stays::ForOneConnection,
             };
             let parts = &self.inner.parts;
             let mode = wishes.launch_mode.unwrap_or(start.card.launch_mode);

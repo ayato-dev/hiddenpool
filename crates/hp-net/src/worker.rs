@@ -208,10 +208,15 @@ impl Service for Worker {
                 let ListenerShut {
                     listener_id,
                     is_shut,
+                    approved,
                 } = parse_params(request.params)?;
                 let doors = lock(&self.doors);
                 let door = doors.get(&listener_id).ok_or_else(no_entrance)?;
-                door.entrance.shut(is_shut);
+                if is_shut {
+                    door.entrance.shut();
+                } else {
+                    door.entrance.open_again(approved);
+                }
                 Ok(json!({}))
             }
             STATE_DUMP => {
@@ -296,7 +301,8 @@ impl Worker {
             None => self.route()?.apart(wanted.listener_id),
         };
         let report = match wanted.depth {
-            CheckDepth::Glance => glance(&route, &self.probes, wanted.now_ms).await,
+            CheckDepth::Glance => glance(&route, &self.probes.v4, wanted.now_ms).await,
+            CheckDepth::Own => glance(&route, &self.probes.own, wanted.now_ms).await,
             CheckDepth::Launch => check(&route, &self.probes, Depth::LAUNCH, wanted.now_ms).await,
             CheckDepth::Full => check(&route, &self.probes, Depth::FULL, wanted.now_ms).await,
         };

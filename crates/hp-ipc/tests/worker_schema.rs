@@ -49,8 +49,17 @@ fn messages_keep_their_form() {
         &ListenerShut {
             listener_id: ID,
             is_shut: true,
+            approved: None,
         },
         &json!({ "listener_id": id, "is_shut": true }),
+    );
+    same(
+        &ListenerShut {
+            listener_id: ID,
+            is_shut: false,
+            approved: Some([198, 51, 100, 1].into()),
+        },
+        &json!({ "listener_id": id, "is_shut": false, "approved": "198.51.100.1" }),
     );
     same(&ListenerOpened { port: 5 }, &json!({ "port": 5 }));
     same(

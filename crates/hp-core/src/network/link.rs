@@ -1,6 +1,7 @@
 //! A network process and our connection to it.
 
 use std::ffi::OsString;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,10 +81,16 @@ impl Link {
     /// Starts a new process. It goes on without us.
     pub async fn start(
         home: &Home,
-        route_id: RouteId,
+        (route_id, way_id): (RouteId, Uuid),
         way: FullWay,
         program: Option<PathBuf>,
     ) -> Result<(Self, Told, WorkerRecord), NoLink> {
+        let system_proxy = match &way {
+            FullWay::Proxies(hops) if route_id == RouteId::DIRECT => {
+                hops.first().map(|hop| hop.proxy.clone())
+            }
+            _ => None,
+        };
         let worker_id = Uuid::new_v4();
         let init = WorkerInit {
             major: MAJOR,
@@ -111,6 +118,9 @@ impl Link {
             process: child.process.identity().clone(),
             pipe_name: init.pipe_name,
             session_key: init.session_key,
+            way_id,
+            is_old: false,
+            system_proxy,
         };
         let (link, told) = Self::connect(child.process, &record).await?;
         Ok((link, told, record))
@@ -227,10 +237,17 @@ impl Link {
             .map(|_| ())
     }
 
-    pub async fn shut(&self, listener_id: Uuid, is_shut: bool) -> Result<(), IpcError> {
+    /// `approved`: see [`ListenerShut`].
+    pub async fn shut(
+        &self,
+        listener_id: Uuid,
+        is_shut: bool,
+        approved: Option<IpAddr>,
+    ) -> Result<(), IpcError> {
         let params = ListenerShut {
             listener_id,
             is_shut,
+            approved,
         };
         self.ask::<Value>(LISTENER_SHUT, &params, ANSWERS_IN)
             .await

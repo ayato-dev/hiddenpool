@@ -64,8 +64,7 @@ impl TestCore {
     /// real network about it then.
     pub async fn computer_is_at(&self, ip: Ipv4Addr) {
         let report = json!({
-            // Long enough ahead to be fresh in a slow test.
-            "checked_at": SystemClock.now_ms() + 600_000, "exit": "known", "ip": ip,
+            "checked_at": SystemClock.now_ms(), "exit": "known", "ip": ip,
             "datagrams": "yes",
         });
         let report = serde_json::from_value(report).unwrap();
@@ -141,6 +140,16 @@ pub async fn core_with_system_proxy(read: fn() -> Option<String>) -> TestCore {
         ..Around::default()
     };
     start_anew(around).await
+}
+
+/// The same with the data of an earlier core.
+pub async fn core_in_with_system_proxy(dir: TempDir, read: fn() -> Option<String>) -> TestCore {
+    let around = Around {
+        system_proxy: read,
+        ..Around::default()
+    };
+    let env = portable_env(dir.path());
+    start(dir, env, around).await
 }
 
 /// A core that gets the base of addresses from `source`.

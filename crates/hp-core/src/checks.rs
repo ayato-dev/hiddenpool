@@ -15,7 +15,7 @@ use hp_platform::net::{is_virtual, way_out};
 use hp_platform::sync::lock;
 use hp_store::Store;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore, broadcast};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use uuid::Uuid;
 
 use crate::network::{Entrance, NetworkService};
@@ -30,8 +30,8 @@ const FRESH_RESTLESS_MS: i64 = 15 * 1000;
 /// A proxy that has shown one address for so long keeps it. Those that lend the address of
 /// somebody's home change it after minutes.
 const STEADY_MS: i64 = 60 * 60 * 1000;
-/// How long the address of this computer is remembered, only to know it when a proxy shows it.
-const OWN_MS: i64 = 10 * 60 * 1000;
+/// How long the address of this computer is remembered for a glance.
+pub const REMEMBERED_MS: i64 = 10 * 60 * 1000;
 /// Without an answer Windows tells the time zone, so nobody has to wait long.
 const DIRECT_ANSWERS: Duration = Duration::from_secs(8);
 
@@ -46,8 +46,9 @@ struct Inner {
     /// As many at once as the settings allow.
     slots: OnceCell<Semaphore>,
     running: Mutex<HashSet<RouteId>>,
-    /// The proxy of Windows at the last start without a proxy.
-    system_proxy: Mutex<Option<Proxy>>,
+    /// How this computer went online at the last start without a proxy: the proxy of the system,
+    /// and its address in its own network. `None`: there has been none since the program began.
+    computer: Mutex<Option<(Option<Proxy>, Option<IpAddr>)>>,
     /// One check of a route at a time: whoever comes second finds the result of the first.
     turns: Mutex<HashMap<RouteId, Arc<AsyncMutex<()>>>>,
     /// The last look at every way open profiles lead out by.
@@ -63,7 +64,8 @@ struct Own {
     here: Option<IpAddr>,
 }
 
-type Look = Arc<AsyncMutex<Option<CheckReport>>>;
+/// With the moment it has begun. The clock of the computer may be set back meanwhile.
+type Look = Arc<AsyncMutex<Option<(Instant, CheckReport)>>>;
 
 /// A cheap handle; clones share one state.
 #[derive(Clone)]
@@ -92,7 +94,7 @@ impl ChecksService {
                 settings,
                 slots: OnceCell::new(),
                 running: Mutex::default(),
-                system_proxy: Mutex::default(),
+                computer: Mutex::default(),
                 turns: Mutex::default(),
                 looks: Mutex::default(),
                 own: AsyncMutex::default(),
@@ -163,12 +165,12 @@ impl ChecksService {
         self.inner.tools.ready(last.way.program()).await?;
         if let Some(report) = last.last_check
             && matches!(report.exit, Exit::Known { .. })
-            && self.inner.clock.now_ms() - report.checked_at < fresh
+            && (0..fresh).contains(&(self.inner.clock.now_ms() - report.checked_at))
         {
             return Ok(report);
         }
         let checked = self.check(id, CheckDepth::Launch, listener_id);
-        let report = if id == RouteId::DIRECT {
+        let report = if id == RouteId::DIRECT && !self.is_hidden() {
             let checked = timeout(DIRECT_ANSWERS, checked).await;
             checked.map_err(|_late| LaunchProblem::ExitUnknown)??
         } else {
@@ -184,22 +186,35 @@ impl ChecksService {
         checks.is_ok_and(|checks| is_steady(&checks))
     }
 
-    /// Whether the way begins with a program that is switched on and off by hand: a proxy of this
-    /// computer or of the home network, or the VPN of the system.
+    /// Whether everything of this computer goes through a proxy or a VPN of the system. Then
+    /// nobody sees its own address.
+    pub fn is_hidden(&self) -> bool {
+        self.inner.network.system_proxy().is_some() || way_out().is_some_and(is_virtual)
+    }
+
+    /// Whether the way is only a program that is switched on and off by hand: a proxy of this
+    /// computer or of the home network, or the VPN of the system. Behind such a one a proxy
+    /// elsewhere still hides everything.
     pub async fn is_near(&self, way: &Way) -> bool {
-        let first = match way {
+        let hops = match way {
             Way::Direct => {
                 let proxy = self.inner.network.system_proxy();
-                return proxy.is_some_and(|proxy| proxy.is_near())
-                    || way_out().is_some_and(is_virtual);
+                return match proxy {
+                    Some(proxy) => proxy.is_near(),
+                    None => way_out().is_some_and(is_virtual),
+                };
             }
             Way::Proxy(proxy) => return proxy.is_near(),
-            Way::Chain { hops } => hops.first(),
-            _ => None,
+            Way::Chain { hops } => hops,
+            _ => return false,
         };
-        let Some(first) = first else { return false };
-        let first = self.inner.store.routes().get(*first).await;
-        first.is_ok_and(|card| matches!(&card.way, Way::Proxy(proxy) if proxy.is_near()))
+        for hop in hops {
+            let hop = self.inner.store.routes().get(*hop).await;
+            if !hop.is_ok_and(|card| matches!(&card.way, Way::Proxy(proxy) if proxy.is_near())) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Only the address an open profile shows, as one service sees it. Costs next to nothing.
@@ -214,27 +229,27 @@ impl ChecksService {
     pub async fn look(
         &self,
         entrance: &Entrance,
-        since: i64,
+        since: Instant,
         is_tor: bool,
     ) -> Result<CheckReport, LaunchProblem> {
         let (listener_id, route_id) = (entrance.record.listener_id, entrance.record.route_id);
         // In Tor every entrance has an address of its own. Without a proxy each goes from the
         // address this computer had when it opened.
         let is_alone = is_tor || route_id == RouteId::DIRECT;
-        let key = if is_alone {
-            listener_id
-        } else {
-            entrance.way_id
-        };
+        let way_id = entrance.record.way_id;
+        let key = if is_alone { listener_id } else { way_id };
         let look = {
             let mut looks = lock(&self.inner.looks);
             looks.retain(|other, look| *other == key || Arc::strong_count(look) > 1);
             Arc::clone(looks.entry(key).or_default())
         };
         let mut last = look.lock().await;
-        if let Some(last) = last.as_ref().filter(|last| last.checked_at >= since) {
-            return Ok(last.clone());
+        if let Some((begun, report)) = &*last
+            && *begun >= since
+        {
+            return Ok(report.clone());
         }
+        let begun = Instant::now();
         let wanted = self.wanted(CheckDepth::Launch, listener_id);
         let now = wanted.now_ms;
         let checked = async { broken_at(entrance.check(wanted).await, now) };
@@ -245,25 +260,30 @@ impl ChecksService {
             checked.await?
         };
         self.find_place(&mut report, None).await;
-        if self.inner.network.is_current(route_id, entrance.way_id) {
+        // An open profile without a proxy may go out from where the computer was before.
+        if route_id != RouteId::DIRECT && self.inner.network.is_current(route_id, way_id) {
             self.remember(route_id, &report).await;
             self.tell();
         }
-        *last = Some(report.clone());
+        *last = Some((begun, report.clone()));
         Ok(report)
     }
 
-    /// The address of this computer without any proxy.
-    pub async fn own_address(&self) -> Option<IpAddr> {
+    /// The address of this computer without any proxy, as somebody has seen it not longer ago than
+    /// this. `None` when nobody knows it.
+    pub async fn own_address(&self, not_older_than_ms: i64) -> Option<IpAddr> {
+        if self.is_hidden() {
+            return None;
+        }
         let mut own = self.inner.own.lock().await;
         let (now, here) = (self.inner.clock.now_ms(), way_out());
         if let Some(own) = &*own
-            && now - own.asked_at < OWN_MS
+            && (0..not_older_than_ms).contains(&(now - own.asked_at))
             && own.here == here
         {
             return Some(own.ip);
         }
-        let wanted = self.wanted(CheckDepth::Glance, Uuid::nil());
+        let wanted = self.wanted(CheckDepth::Own, Uuid::nil());
         let seen = self.inner.network.check(RouteId::DIRECT, wanted);
         let seen = timeout(DIRECT_ANSWERS, seen).await;
         let ip = seen
@@ -286,11 +306,11 @@ impl ChecksService {
         }
     }
 
-    /// Whether Windows sends its programs the same way as the last time somebody asked.
+    /// Whether the system sends its programs the same way as the last time somebody asked.
     fn is_same_computer(&self) -> bool {
-        let now = self.inner.network.system_proxy();
-        let before = std::mem::replace(&mut *lock(&self.inner.system_proxy), now.clone());
-        before == now
+        let now = (self.inner.network.system_proxy(), way_out());
+        let before = lock(&self.inner.computer).replace(now.clone());
+        before == Some(now)
     }
 
     /// Gets the base of places in the background when somebody needs it.
@@ -382,7 +402,9 @@ impl ChecksService {
     }
 
     fn turn(&self, id: RouteId) -> Arc<AsyncMutex<()>> {
-        Arc::clone(lock(&self.inner.turns).entry(id).or_default())
+        let mut turns = lock(&self.inner.turns);
+        turns.retain(|other, turn| *other == id || Arc::strong_count(turn) > 1);
+        Arc::clone(turns.entry(id).or_default())
     }
 
     fn tell(&self) {

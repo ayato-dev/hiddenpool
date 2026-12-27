@@ -27,6 +27,12 @@ Kill switch:
 - With a VPN that was on but silent, names of sites could be asked of the network beside it.
 - A profile that was open when its proxy was edited could switch to the new server without a check.
 - A profile found with its traffic stopped after a restart of HiddenPool stayed offline for good.
+- A proxy that failed for a moment cost all open connections at once. It gets two more tries now, and pages go on meanwhile.
+- A chain through a local client and a rotating proxy was stopped every ten seconds.
+- A profile without a proxy stayed offline after the VPN of the computer had dropped and come back, or after its client had moved to another port. When such a VPN is switched on later, the profile goes over to it and asks first.
+- When the local client was also the proxy of the whole computer, a change of its server was taken for a client that is switched off.
+- After a crash of HiddenPool, open browsers whose proxy had been edited meanwhile were closed, and new profiles without a proxy could pass by a system proxy switched on since.
+- A profile in Camoucat used an HTTP proxy that was typed into the settings of Firefox or came with imported data, instead of its own.
 
 Fingerprints:
 
@@ -35,7 +41,11 @@ Fingerprints:
 Network:
 
 - One name that no server answers about made all others slow for a minute.
-- Connections abandoned by a page could use up all connections of the profile.
+- Connections abandoned by a page, or to a site that takes nothing, could use up all connections of the profile.
+- A proxy that accepts connections and says nothing is told of. Before, pages waited and the profile looked healthy.
+- After a short break in the connection, profiles without a proxy found no sites for a minute.
+- Behind Clash, mihomo and other clients with made-up addresses (fake-ip) profiles without a proxy opened no site on Windows.
+- "Check all" with thousands of proxies started hundreds of processes.
 
 ## 0.2.2 - 2026-12-27
 

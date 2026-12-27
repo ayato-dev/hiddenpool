@@ -55,14 +55,24 @@ pub(super) struct Program {
     browser_version: String,
 }
 
+/// How long the address of a way stays the same.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Stays {
+    /// Nobody has looked at it for long enough.
+    #[default]
+    Unknown,
+    ForLong,
+    /// The next connection shows another one.
+    ForOneConnection,
+}
+
 /// What sites will see of the way.
 #[derive(Default)]
 pub struct Surroundings {
     /// The address, when somebody has asked.
     pub exit: Option<IpAddr>,
-    /// Whether it stays the same.
-    pub is_steady: bool,
-    /// The way begins with a program that is switched on and off by hand.
+    pub stays: Stays,
+    /// The way is only a program that is switched on and off by hand.
     pub is_near: bool,
     /// Where that address is.
     pub place: Option<Place>,
@@ -289,7 +299,11 @@ impl Parts {
                 let verdict = gate::judge(card, identity, &place, accepted, wish);
                 let surroundings = Surroundings {
                     exit: report.ip(),
-                    is_steady: self.checks.is_steady(card.route_id).await,
+                    stays: match &report.exit {
+                        Exit::Changing { .. } => Stays::ForOneConnection,
+                        _ if self.checks.is_steady(card.route_id).await => Stays::ForLong,
+                        _ => Stays::Unknown,
+                    },
                     is_near,
                     place: Some(place),
                     datagrams,
@@ -298,7 +312,7 @@ impl Parts {
             }
             // Nobody tells where this computer goes online from. Its own clock knows it well
             // enough, unless there is a VPN.
-            Err(problem) if is_direct => {
+            Err(problem) if is_direct && !self.checks.is_hidden() => {
                 tracing::warn!(
                     ?problem,
                     "the place of this computer is taken from its own clock"
@@ -369,7 +383,7 @@ impl Parts {
             exit: ready
                 .surroundings
                 .exit
-                .filter(|_| ready.surroundings.is_steady),
+                .filter(|_| ready.surroundings.stays == Stays::ForLong),
             closed_ports: self.network.ports(),
             onion: ready.onion,
             point: point.map(|point| hp_fingerprint::around(point, &ready.identity.seed)),

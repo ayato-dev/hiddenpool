@@ -88,14 +88,35 @@ async fn nothing_goes_past_a_program_that_was_switched_off() {
 
     // Looks that have begun before tell of the way as it was.
     early.done();
-    entrance.shut(false);
+    entrance.open_again(Some(OURS.into()));
     let late = timeout(SHORT, browse(&entrance, SITE, 80)).await;
     assert!(late.is_err(), "it still waits");
     // It has looked, and lets the pages go on.
     entrance.look().done();
-    entrance.shut(false);
+    entrance.open_again(Some(OURS.into()));
     assert_eq!(entrance.trouble(), None);
     opens(&entrance).await;
+}
+
+/// The program goes through its server again, but does not end what goes past it.
+#[tokio::test]
+async fn a_connection_that_stays_past_the_server_makes_its_address_no_good_one() {
+    let (_outside, teller, entrance) = client().await;
+    teller.switches(OURS);
+    sleep(Duration::from_millis(50)).await;
+    timeout(SOON, teller.is_held()).await.unwrap();
+    let late = timeout(SHORT, browse(&entrance, SITE, 80)).await;
+    assert!(late.is_err(), "it waits");
+
+    teller.shows(SERVER);
+    entrance.look().done();
+    entrance.open_again(Some(SERVER.into()));
+    opens(&entrance).await;
+
+    teller.switches(OURS);
+    sleep(Duration::from_millis(50)).await;
+    let late = timeout(Duration::from_secs(2), browse(&entrance, SITE, 80)).await;
+    assert!(late.is_err(), "it waits again");
 }
 
 /// It was switched off between the check of the way and its first page.
@@ -127,7 +148,7 @@ async fn nothing_goes_out_before_the_way_has_shown_the_address_it_was_checked_wi
         assert!(!asked.iter().any(|asked| asked.contains(SITE)), "{kind:?}");
         // The person knows, and goes on from there.
         entrance.look().done();
-        entrance.shut(false);
+        entrance.open_again(Some(OURS.into()));
         opens(&entrance).await;
     }
 }

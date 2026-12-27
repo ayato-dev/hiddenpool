@@ -478,6 +478,9 @@ async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
     let patch = json!({ "route_id": RouteId::DIRECT, "skip_direct_prompt": true });
     let patch = json!({ "profile_id": shop.profile, "patch": patch });
     ask(&shop.core, "profile_update", patch).await;
+    // From now on the program knows the computer, and takes a check of a moment ago for a new one.
+    shop.runs("fail").await;
+    shop.close().await;
     shop.core.computer_is_at(Ipv4Addr::new(9, 9, 9, 9)).await;
     shop.runs("fail").await;
     let args = shop.args().unwrap();
@@ -490,9 +493,8 @@ async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
     shop.close().await;
 
     // Nobody answers at all. Datagrams might go past a VPN nobody knows of.
-    let later = SystemClock.now_ms() + 1_200_000;
-    let nothing =
-        json!({ "checked_at": later, "exit": "unknown", "answers": 0, "datagrams": "no" });
+    let now = SystemClock.now_ms();
+    let nothing = json!({ "checked_at": now, "exit": "unknown", "answers": 0, "datagrams": "no" });
     let nothing = serde_json::from_value(nothing).unwrap();
     let routes = shop.core.store.routes();
     routes.note_check(RouteId::DIRECT, nothing).await.unwrap();

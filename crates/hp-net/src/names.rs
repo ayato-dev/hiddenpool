@@ -62,6 +62,11 @@ fn question(id: u16, name: &Name, kind: RecordType) -> Option<Vec<u8>> {
     question.to_vec().ok()
 }
 
+/// Whether a VPN client gives such addresses out instead of the real ones, which it alone knows.
+fn is_stand_in(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(ip) if ip.octets()[0] == 198 && ip.octets()[1] & 0xfe == 18)
+}
+
 /// `None` when the server has said nothing useful, so that another one is asked. No addresses:
 /// there is no such name.
 fn answer(message: &Message) -> Option<Answer> {
@@ -78,7 +83,11 @@ fn answer(message: &Message) -> Option<Answer> {
             RData::AAAA(ip) => Some(IpAddr::V6(ip.0)),
             _ => None,
         });
-    Some((found.collect(), lives.unwrap_or_default()))
+    let found: Vec<IpAddr> = found.collect();
+    if found.iter().any(|ip| is_stand_in(*ip)) {
+        return None;
+    }
+    Some((found, lives.unwrap_or_default()))
 }
 
 /// The network the servers for names are in: that of this computer, or one inside of a tunnel.
@@ -247,6 +256,13 @@ struct Near {
     heard_at: Option<Instant>,
 }
 
+impl Near {
+    fn is_resting(&self) -> bool {
+        self.silent_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+}
+
 pub struct Names {
     /// Of the network the pages go by.
     near: Vec<SocketAddr>,
@@ -299,9 +315,17 @@ impl Names {
             return Ok(found);
         }
         let mut search = Search::new(name, has_six).ok_or(io::ErrorKind::NotFound)?;
-        self.ask_near(dialer, &mut search).await;
+        let are_near_resting = self.near().is_resting();
+        if !are_near_resting {
+            self.ask_near(dialer, &mut search).await;
+        }
         if !search.is_enough() {
-            self.ask_services(dialer, &mut search).await;
+            let is_told = self.ask_services(dialer, &mut search).await;
+            // Whoever has answered before is asked all the same when nobody else is there: the
+            // whole network may have been away for a moment.
+            if !is_told && are_near_resting && self.near().heard_at.is_some() {
+                self.ask_near(dialer, &mut search).await;
+            }
         }
         if search.is_enough() {
             return Ok(self.known.put(name, search));
@@ -318,8 +342,7 @@ impl Names {
     }
 
     async fn ask_near(&self, dialer: &dyn Dialer, search: &mut Search) {
-        let silent = self.near().silent_until;
-        if self.near.is_empty() || silent.is_some_and(|until| Instant::now() < until) {
+        if self.near.is_empty() {
             return;
         }
         let asked = search.ask_servers(&dialer, &self.near, NEAR_ANSWERS);
@@ -333,13 +356,16 @@ impl Names {
         }
     }
 
-    async fn ask_services(&self, dialer: &dyn Dialer, search: &mut Search) {
+    /// `false`: none of them has said a word.
+    async fn ask_services(&self, dialer: &dyn Dialer, search: &mut Search) -> bool {
+        let mut is_told = false;
         for _ in 0..TRIES {
             let Some(line) = self.line(dialer).await else {
-                return;
+                break;
             };
             let is_heard = search.ask(|name, kind| line.ask(name, kind)).await;
             let mut state = self.services_now.lock().await;
+            is_told |= is_heard;
             if is_heard {
                 state.is_heard = true;
             } else {
@@ -347,9 +373,10 @@ impl Names {
                 state.line = None;
             }
             if search.is_enough() {
-                return;
+                break;
             }
         }
+        is_told
     }
 
     async fn line(&self, dialer: &dyn Dialer) -> Option<Line> {
@@ -364,7 +391,8 @@ impl Names {
             return None;
         }
         state.line = self.open_first(dialer).await;
-        state.silent_until = (state.line.is_none() && !state.is_heard).then(|| {
+        let is_anybody_there = state.is_heard || self.near().heard_at.is_some();
+        state.silent_until = (state.line.is_none() && !is_anybody_there).then(|| {
             tracing::warn!("no public service tells the names of sites here");
             Instant::now() + SILENCE
         });
@@ -650,6 +678,55 @@ mod tests {
             () = answers => {}
         }
         assert_eq!(computer.0.load(Ordering::Relaxed), 0);
+    }
+
+    /// The network was away for a moment, and with it everybody who could be asked.
+    #[tokio::test]
+    async fn names_are_found_as_soon_as_the_network_is_back() {
+        let router = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let names = only_near(&router);
+        let computer = Computer::default();
+        let ask = |name| names.look_up(&computer, name, false, Some(&computer));
+        let answers = async {
+            let mut buffer = [0; 512];
+            loop {
+                let (length, from) = router.recv_from(&mut buffer).await.unwrap();
+                let reply = answer_to(&buffer[..length]).unwrap();
+                router.send_to(&reply, from).await.unwrap();
+            }
+        };
+        let found = tokio::select! {
+            found = ask("shop.test") => found,
+            () = answers => unreachable!(),
+        };
+        assert_eq!(found.unwrap(), [IpAddr::V4(SITE)]);
+        names.near().heard_at = Instant::now().checked_sub(SILENCE);
+        assert!(ask("other.test").await.is_err());
+        assert!(names.near().is_resting());
+        let mut buffer = [0; 512];
+        while router.try_recv(&mut buffer).is_ok() {}
+        let answers = async {
+            let (length, from) = router.recv_from(&mut buffer).await.unwrap();
+            let reply = answer_to(&buffer[..length]).unwrap();
+            router.send_to(&reply, from).await.unwrap();
+        };
+        let (found, ()) = tokio::join!(ask("other.test"), answers);
+        assert_eq!(found.unwrap(), [IpAddr::V4(SITE)]);
+    }
+
+    /// Only the client behind the name of the site knows what such an address means.
+    #[test]
+    fn an_address_that_stands_for_another_one_is_no_answer() {
+        let about = |ip: [u8; 4]| {
+            let mut told = Message::new(0, MessageType::Response, OpCode::Query);
+            let name = Name::from_ascii("shop.test.").unwrap();
+            let site = RData::A(A(ip.into()));
+            told.add_answer(Record::from_rdata(name, 60, site));
+            answer(&told)
+        };
+        assert_eq!(about([198, 18, 0, 5]), None);
+        assert_eq!(about([198, 19, 255, 1]), None);
+        assert!(about([198, 20, 0, 5]).is_some());
     }
 
     #[tokio::test]

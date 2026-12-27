@@ -132,7 +132,7 @@ fn open_history(
 ) -> Result<Vec<ReplacedIdentity>, StoreError> {
     let mut statement = conn.prepare_cached(
         "SELECT id, reason, replaced_at FROM identity_history WHERE profile_id = ?1 \
-         ORDER BY replaced_at DESC, rowid DESC",
+         ORDER BY rowid DESC",
     )?;
     let entries = statement.query_and_then([profile.to_string()], |row| {
         Ok(ReplacedIdentity {
@@ -203,7 +203,7 @@ fn replace(
     conn.prepare_cached(
         "DELETE FROM identity_history WHERE profile_id = ?1 AND id NOT IN (\
          SELECT id FROM identity_history WHERE profile_id = ?1 \
-         ORDER BY replaced_at DESC, rowid DESC LIMIT ?2)",
+         ORDER BY rowid DESC LIMIT ?2)",
     )?
     .execute((&id, MAX_HISTORY))?;
     Ok(())

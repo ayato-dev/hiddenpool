@@ -7,6 +7,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use hp_domain::route::Proxy;
 use hp_domain::{ProfileId, RouteId};
 use hp_platform::files::replace;
 use hp_platform::process::{Identity, Process};
@@ -37,6 +38,9 @@ pub struct SessionRecord {
 pub struct EntranceRecord {
     pub route_id: RouteId,
     pub listener_id: Uuid,
+    /// The way it belongs to: see [`WorkerRecord::way_id`].
+    #[serde(default)]
+    pub way_id: Uuid,
     pub port: u16,
     pub datagrams: bool,
     /// Where the way came out when the profile opened.
@@ -51,6 +55,24 @@ pub struct WorkerRecord {
     pub pipe_name: String,
     /// Proves to the worker that we are the ones who started it.
     pub session_key: String,
+    /// The way it carries out. The next process of the same way has the same.
+    #[serde(default)]
+    pub way_id: Uuid,
+    /// The route has been changed since, and new profiles go another way.
+    #[serde(default)]
+    pub is_old: bool,
+    /// For the straight way: the proxy of the system it goes through.
+    #[serde(default)]
+    pub system_proxy: Option<Proxy>,
+}
+
+impl WorkerRecord {
+    /// Whether a new profile on the route may go this way.
+    pub fn suits(&self, route_id: RouteId, system_proxy: Option<&Proxy>) -> bool {
+        let is_same_computer =
+            route_id != RouteId::DIRECT || self.system_proxy.as_ref() == system_proxy;
+        self.route_id == route_id && !self.is_old && is_same_computer
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -58,6 +80,28 @@ pub struct RunState {
     format: u32,
     pub sessions: Vec<SessionRecord>,
     pub workers: Vec<WorkerRecord>,
+}
+
+impl RunState {
+    /// Versions up to 0.2.2 have not written down which process an entrance belongs to: it was the
+    /// only one of its route.
+    fn name_ways(mut self) -> Self {
+        for worker in &mut self.workers {
+            if worker.way_id.is_nil() {
+                worker.way_id = Uuid::new_v4();
+            }
+        }
+        for session in &mut self.sessions {
+            let entrance = &mut session.entrance;
+            let mut workers = self.workers.iter();
+            if entrance.way_id.is_nil()
+                && let Some(own) = workers.find(|worker| worker.route_id == entrance.route_id)
+            {
+                entrance.way_id = own.way_id;
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug)]
@@ -113,7 +157,7 @@ fn read(path: &Path) -> RunState {
         }
     };
     match serde_json::from_slice::<RunState>(&bytes) {
-        Ok(state) if state.format == FORMAT => state,
+        Ok(state) if state.format == FORMAT => state.name_ways(),
         _ => {
             tracing::warn!("the file with what was running is damaged");
             empty

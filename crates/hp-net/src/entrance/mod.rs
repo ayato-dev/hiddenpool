@@ -98,6 +98,8 @@ struct Gate {
     held: watch::Sender<Option<Instant>>,
     /// When the latest look at the way through this entrance has begun.
     looked: Mutex<Option<Instant>>,
+    /// Where the way comes out, as far as the application knows and agrees with it.
+    approved: Mutex<Option<IpAddr>>,
 }
 
 /// Somebody asks where the way of an entrance comes out.
@@ -149,11 +151,12 @@ impl Entrance {
             passage: Mutex::new((!is_shut).then(CancellationToken::new)),
             held: watch::Sender::new(is_held.then(Instant::now)),
             looked: Mutex::new(None),
+            approved: Mutex::new(approved),
         });
         let closing = CancellationToken::new();
         if is_watched {
             let (gate, pages, closing) = (Arc::clone(&gate), probes.v4.clone(), closing.clone());
-            let watch = async move { wire::watch(&gate, &pages, approved).await };
+            let watch = async move { wire::watch(&gate, &pages).await };
             tokio::spawn(closing.run_until_cancelled_owned(watch));
         }
         tokio::spawn(let_in(listener, Arc::clone(&gate), closing.clone()));
@@ -168,19 +171,20 @@ impl Entrance {
         self.port
     }
 
-    /// Lets nothing through from now on, and ends what is open. Or lets through again.
-    pub fn shut(&self, is_shut: bool) {
-        let mut passage = self.gate.passage();
-        if is_shut {
-            if let Some(open) = passage.take() {
-                open.cancel();
-            }
-        } else {
-            passage.get_or_insert_default();
-            // Somebody has looked, and the way is good.
-            self.gate.trouble.send_replace(None);
-            self.gate.is_good();
+    /// Lets nothing through from now on, and ends what is open.
+    pub fn shut(&self) {
+        if let Some(open) = self.gate.passage().take() {
+            open.cancel();
         }
+    }
+
+    /// Lets through again: somebody has looked, and the way is good. `approved`: where it comes
+    /// out, unless that is another address every time.
+    pub fn open_again(&self, approved: Option<IpAddr>) {
+        self.gate.passage().get_or_insert_default();
+        *lock(&self.gate.approved) = approved;
+        self.gate.trouble.send_replace(None);
+        self.gate.is_good();
     }
 
     pub fn is_shut(&self) -> bool {
@@ -264,6 +268,10 @@ impl Gate {
         }
     }
 
+    fn approved(&self) -> Option<IpAddr> {
+        *lock(&self.approved)
+    }
+
     fn is_held(&self) -> bool {
         self.held.borrow().is_some()
     }
@@ -278,11 +286,14 @@ impl Gate {
     where
         F: Future<Output = Result<T, HopProblem>>,
     {
+        let mut held = self.held.subscribe();
         loop {
-            self.is_free().await;
+            // The sender lives as long as this gate.
+            let _ = held.wait_for(Option::is_none).await;
             let opened = open().await;
-            // What was opened at the very moment may have come out elsewhere.
-            if opened.is_err() || !self.is_held() {
+            // What was opened at the very moment may have come out elsewhere, even if the hold is
+            // over by now.
+            if opened.is_err() || !held.has_changed().unwrap_or(false) {
                 return opened;
             }
         }
@@ -317,8 +328,9 @@ impl Gate {
             return handshake::answer(&mut stream, Reply::Failed).await;
         };
         let _open = self.meter.connection();
+        let before = self.meter.counts().down;
         let site = self.beyond(|| self.route.connect(target));
-        let mut site = match timeout(CONNECTED, site).await {
+        let site = match timeout(CONNECTED, site).await {
             Ok(Ok(site)) => {
                 self.trouble
                     .send_if_modified(|trouble| trouble.take().is_some());
@@ -328,11 +340,21 @@ impl Gate {
                 self.note(problem);
                 return handshake::answer(&mut stream, problem.problem.into()).await;
             }
-            Err(_) => return handshake::answer(&mut stream, Reply::Silent).await,
+            Err(_) => {
+                // One site may be silent. When nothing at all has come meanwhile, the proxy is.
+                if self.meter.counts().down == before
+                    && !self.is_held()
+                    && let Some(problem) = self.route.silent()
+                {
+                    self.note(problem);
+                }
+                return handshake::answer(&mut stream, Reply::Silent).await;
+            }
         };
         stream.set_nodelay(true)?;
         handshake::answer(&mut stream, Reply::Done).await?;
         let mut browser = Metered::new(stream, &self.meter);
+        let mut site = browser.site(site);
         let is_abandoned = browser.is_abandoned(LINGERS);
         tokio::select! {
             copied = copy_bidirectional_with_sizes(&mut browser, &mut site, COPY_BUFFER, COPY_BUFFER) => {
@@ -378,5 +400,36 @@ impl Gate {
         if problem.problem.is_about_the_proxy() {
             self.trouble.send_replace(Some(problem));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use crate::System;
+
+    #[tokio::test]
+    async fn what_was_opened_during_a_hold_that_is_over_is_opened_again() {
+        let route = Arc::new(Route::direct(Arc::new(System)));
+        let listener = hp_platform::net::listen_on_loopback(0).unwrap();
+        let limits = Limits::new(Arc::new(Semaphore::new(1)));
+        let probes = Probes {
+            v4: Vec::new(),
+            ..Probes::default()
+        };
+        let entrance =
+            Entrance::open(listener, route, Opening::default(), &probes, limits).unwrap();
+        let (gate, times) = (&entrance.gate, AtomicU32::new(0));
+        let open = || async {
+            let time = times.fetch_add(1, Ordering::Relaxed);
+            if time == 0 {
+                gate.hold();
+                gate.free();
+            }
+            Ok(time)
+        };
+        assert_eq!(gate.beyond(open).await.unwrap(), 1);
     }
 }

@@ -122,6 +122,7 @@ impl Outside {
         Probes {
             v4: ["a.test", "b.test", "c.test"].map(page).into(),
             v4_spare: page("spare.test"),
+            own: vec![page("own.test")],
             v6: vec![page("six.test")],
             ping: page("ping.test"),
             stun: vec![target("silent.test"), target("stun.test")],
@@ -140,7 +141,7 @@ impl Outside {
     /// Everybody who leaves this world is seen under `ip`.
     pub async fn exits_at(&self, ip: Ipv4Addr) {
         let answer = page_with(&ip.to_string());
-        for name in ["a.test", "b.test", "c.test"] {
+        for name in ["a.test", "b.test", "c.test", "own.test"] {
             self.says(name, answer).await;
         }
         self.says("ping.test", "HTTP/1.1 204 No Content\r\n\r\n")
@@ -216,10 +217,15 @@ impl Teller {
         }
     }
 
+    /// From now on everybody is seen under `ip`. What is open stays.
+    pub fn shows(&self, ip: Ipv4Addr) {
+        *self.ip.lock().unwrap() = ip;
+    }
+
     /// The program on the way is switched off, or on again: whatever goes through it ends, and
     /// from now on everybody is seen under `ip`.
     pub fn switches(&self, ip: Ipv4Addr) {
-        *self.ip.lock().unwrap() = ip;
+        self.shows(ip);
         self.tears.notify_waiters();
     }
 }

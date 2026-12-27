@@ -536,9 +536,12 @@ impl Core {
             }
             Command::RouteUpdate(request) => {
                 let id = request.route_id;
+                let leads_elsewhere = request.way.is_some() || request.password.is_some();
                 let updated = async {
                     let card = routes.update(request, caller).await?;
-                    self.follow_routes(&[id]).await?;
+                    if leads_elsewhere {
+                        self.follow_routes(&[id]).await?;
+                    }
                     Ok::<_, CoreError>(card)
                 };
                 self.change_routes(updated).await

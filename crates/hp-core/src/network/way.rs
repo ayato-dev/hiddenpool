@@ -6,10 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::RouteId;
-use hp_domain::route::CheckReport;
+use hp_domain::profile::EngineId;
+use hp_domain::route::{CheckReport, Proxy};
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{
-    Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, RouteCheck, STATS_TICK,
+    CheckDepth, Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, RouteCheck,
+    STATS_TICK,
 };
 use hp_ipc::{IpcError, RpcRequest};
 use hp_platform::sync::lock;
@@ -17,9 +19,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until};
 use uuid::Uuid;
 
-use super::link::{CHECKS_IN, Link, NotBegun, Told};
+use super::link::{Link, NotBegun, Told};
 use super::{Door, Entrance, Shared};
-use crate::run_state::EntranceRecord;
+use crate::run_state::{EntranceRecord, WorkerRecord};
 
 const BEAT: Duration = Duration::from_secs(5);
 /// A process that has missed this many beats hangs.
@@ -64,6 +66,7 @@ pub(super) enum Ask {
     Shut {
         listener_id: Uuid,
         is_shut: bool,
+        approved: Option<IpAddr>,
         done: oneshot::Sender<()>,
     },
     /// The entrance begins anew where this computer is now, and shut.
@@ -75,6 +78,8 @@ pub(super) enum Ask {
         wanted: RouteCheck,
         reply: oneshot::Sender<Result<CheckReport, LaunchProblem>>,
     },
+    /// A check that was asked for has come to its end.
+    Checked(CheckDepth),
     /// The route is not what the process was started with.
     Renew,
     WindUp {
@@ -88,6 +93,8 @@ enum Event {
     Fallen,
     Told(RpcRequest),
     Beat,
+    /// There is no process, and nobody has asked for one for long.
+    Idle,
 }
 
 pub(super) struct Way {
@@ -95,8 +102,8 @@ pub(super) struct Way {
     route_id: RouteId,
     /// Tells this way from an older one of the same route.
     id: Uuid,
-    /// The channel of the process, by which its record is known.
-    pipe: Option<String>,
+    /// Its process from before a crash, until somebody needs it.
+    known: Option<WorkerRecord>,
     asks: mpsc::UnboundedReceiver<Ask>,
     /// For the entrances we give out.
     own: mpsc::WeakUnboundedSender<Ask>,
@@ -104,9 +111,15 @@ pub(super) struct Way {
     entrances: HashMap<Uuid, Lease>,
     falls: VecDeque<Instant>,
     missed: u32,
+    /// Checks that go on now.
+    checking: usize,
     /// The route has been changed since, and new profiles go another way. This one has only the
-    /// browsers it had then, and no record of its process, which would be taken for the other's.
+    /// browsers it had then.
     is_old: bool,
+    /// Its process takes long to begin, so it stays a while after a check.
+    begins_slowly: bool,
+    /// See [`WorkerRecord::system_proxy`].
+    system_proxy: Option<Proxy>,
     /// Where Xray or Tor listens for the process. Pages must not notice it.
     inner_port: Option<u16>,
     next_beat: Instant,
@@ -125,26 +138,44 @@ struct Lease {
 }
 
 impl Way {
-    pub fn start(shared: Arc<Shared>, route_id: RouteId, id: Uuid) -> mpsc::UnboundedSender<Ask> {
-        let (way, sender) = Self::new(shared, route_id, id);
+    pub fn start(shared: Arc<Shared>, route_id: RouteId) -> (Uuid, mpsc::UnboundedSender<Ask>) {
+        let (way, sender) = Self::new(shared, route_id);
+        let id = way.id;
+        tokio::spawn(way.run());
+        (id, sender)
+    }
+
+    /// With the process an earlier start of the program has left.
+    pub fn go_on(shared: Arc<Shared>, known: WorkerRecord) -> mpsc::UnboundedSender<Ask> {
+        let (way, sender) = Self::new(shared, known.route_id);
+        let way = Self {
+            id: known.way_id,
+            is_old: known.is_old,
+            system_proxy: known.system_proxy.clone(),
+            known: Some(known),
+            ..way
+        };
         tokio::spawn(way.run());
         sender
     }
 
-    fn new(shared: Arc<Shared>, route_id: RouteId, id: Uuid) -> (Self, mpsc::UnboundedSender<Ask>) {
+    fn new(shared: Arc<Shared>, route_id: RouteId) -> (Self, mpsc::UnboundedSender<Ask>) {
         let (sender, asks) = mpsc::unbounded_channel();
         let way = Self {
             shared,
             route_id,
-            id,
-            pipe: None,
+            id: Uuid::new_v4(),
+            known: None,
             asks,
             own: sender.downgrade(),
             link: None,
             entrances: HashMap::new(),
             falls: VecDeque::new(),
             missed: 0,
+            checking: 0,
             is_old: false,
+            begins_slowly: true,
+            system_proxy: None,
             inner_port: None,
             next_beat: Instant::now() + BEAT,
             idle_since: Instant::now(),
@@ -166,13 +197,18 @@ impl Way {
                 Event::Told(notice) => self.hear(notice),
                 Event::Fallen => self.get_up().await,
                 Event::Beat => self.beat().await,
+                Event::Idle if self.leaves() => return,
+                Event::Idle => self.idle_since = Instant::now(),
             }
         }
     }
 
     async fn next(&mut self) -> Event {
         let Some((link, told)) = &mut self.link else {
-            return Event::Ask(self.asks.recv().await);
+            return tokio::select! {
+                ask = self.asks.recv() => Event::Ask(ask),
+                () = sleep_until(self.idle_since + IDLE) => Event::Idle,
+            };
         };
         tokio::select! {
             ask = self.asks.recv() => Event::Ask(ask),
@@ -182,7 +218,21 @@ impl Way {
         }
     }
 
+    /// Whether it has taken itself out of the ways: the next profile gets a new one.
+    fn leaves(&mut self) -> bool {
+        // Whoever asks holds the same lock.
+        let mut ways = lock(&self.shared.ways);
+        let current = ways.current.get(&self.route_id);
+        let is_needed = !self.entrances.is_empty() || !self.asks.is_empty();
+        if is_needed || current.is_none_or(|way| way.id != self.id) {
+            return false;
+        }
+        ways.current.remove(&self.route_id);
+        true
+    }
+
     async fn answer(&mut self, ask: Ask) {
+        self.idle_since = Instant::now();
         match ask {
             Ask::Open {
                 listener_id,
@@ -221,38 +271,50 @@ impl Way {
                     // Should it fail, the entrance closes after its browser.
                     let _ = link.close(listener_id).await;
                 }
-                self.idle_since = Instant::now();
                 self.renew().await;
             }
             Ask::Shut {
                 listener_id,
                 is_shut,
+                approved,
                 done,
             } => {
-                self.shut(listener_id, is_shut).await;
+                self.shut(listener_id, is_shut, approved).await;
                 let _ = done.send(());
             }
             Ask::Reopen { listener_id, done } => {
                 self.reopen(listener_id).await;
                 let _ = done.send(());
             }
-            Ask::Check { wanted, reply } => match self.linked().await {
-                Ok(link) => {
-                    let check = link.check(wanted);
-                    // The process has to live as long as the check may take.
-                    self.idle_since = Instant::now() + CHECKS_IN;
-                    tokio::spawn(async move {
-                        let checked = check.await.map_err(|error| {
-                            tracing::error!(%error, "a check came to nothing");
-                            LaunchProblem::NoNetwork
+            Ask::Check { wanted, reply } => {
+                let depth = wanted.depth;
+                let check = self.linked().await.map(|link| link.check(wanted));
+                match (check, self.own.upgrade()) {
+                    (Ok(check), Some(own)) => {
+                        self.checking += 1;
+                        tokio::spawn(async move {
+                            let checked = check.await.map_err(|error| {
+                                tracing::error!(%error, "a check came to nothing");
+                                LaunchProblem::NoNetwork
+                            });
+                            let _ = reply.send(checked);
+                            let _ = own.send(Ask::Checked(depth));
                         });
-                        let _ = reply.send(checked);
-                    });
+                    }
+                    (check, _) => {
+                        let problem = check.err().unwrap_or(LaunchProblem::NoNetwork);
+                        let _ = reply.send(Err(problem));
+                    }
                 }
-                Err(problem) => {
-                    let _ = reply.send(Err(problem));
+            }
+            Ask::Checked(depth) => {
+                self.checking = self.checking.saturating_sub(1);
+                // Whoever checks thousands of proxies needs none of them now.
+                let is_only_checked = depth == CheckDepth::Full && !self.begins_slowly;
+                if is_only_checked && !self.is_needed() && self.asks.is_empty() {
+                    self.let_go().await;
                 }
-            },
+            }
             Ask::Renew => {
                 self.is_old = true;
                 self.renew().await;
@@ -264,38 +326,31 @@ impl Way {
     /// The process of this route: the one we have, the one from before a crash, or a new one.
     async fn linked(&mut self) -> Result<&Link, LaunchProblem> {
         if self.link.is_none() {
-            let state = &self.shared.state;
-            let known = {
-                let state = state.state();
-                let mut workers = state.workers.iter().filter(|_| !self.is_old);
-                workers
-                    .find(|worker| worker.route_id == self.route_id)
-                    .cloned()
+            let link = match self.known.take() {
+                Some(known) => Link::find(&known).await,
+                None => None,
             };
-            let mut link = None;
-            if let Some(known) = known {
-                link = Link::find(&known).await;
-                self.pipe = Some(known.pipe_name);
-            }
             let (link, told) = if let Some(found) = link {
                 found
             } else {
                 let way = self.shared.routes.full_way(self.route_id).await?;
+                self.begins_slowly = way.program() == Some(EngineId::TOR);
                 let program = self.shared.program(way.program()).await?;
-                let started = Link::start(&self.shared.home, self.route_id, way, program).await;
+                let ids = (self.route_id, self.id);
+                let started = Link::start(&self.shared.home, ids, way, program).await;
                 let (new, told, record) = started.map_err(|error| {
                     tracing::error!(%error, route = %self.route_id, "no network process");
                     LaunchProblem::NoNetwork
                 })?;
-                self.pipe = Some(record.pipe_name.clone());
-                if !self.is_old {
-                    state.change(|state| {
-                        state
-                            .workers
-                            .retain(|worker| worker.route_id != record.route_id);
-                        state.workers.push(record);
-                    });
-                }
+                let record = WorkerRecord {
+                    is_old: self.is_old,
+                    ..record
+                };
+                self.system_proxy.clone_from(&record.system_proxy);
+                self.shared.state.change(|state| {
+                    state.workers.retain(|worker| worker.way_id != self.id);
+                    state.workers.push(record);
+                });
                 (new, told)
             };
             // One that has begun before a crash only tells once more where it listens.
@@ -348,6 +403,7 @@ impl Way {
         let record = EntranceRecord {
             route_id: self.route_id,
             listener_id: wanted.listener_id,
+            way_id: self.id,
             port,
             datagrams: wanted.datagrams,
             approved: wanted.approved,
@@ -386,6 +442,10 @@ impl Way {
         holder: Option<Holder>,
         is_shut: bool,
     ) -> Result<Entrance, LaunchProblem> {
+        let record = EntranceRecord {
+            way_id: self.id,
+            ..record
+        };
         let way = self.own.upgrade().ok_or(LaunchProblem::NoNetwork)?;
         lock(&self.shared.ports).insert(record.port);
         let (door, state) = watch::channel(Door {
@@ -400,12 +460,7 @@ impl Way {
             before: (0, 0),
         };
         self.entrances.insert(record.listener_id, lease);
-        Ok(Entrance {
-            record,
-            way_id: self.id,
-            state,
-            way,
-        })
+        Ok(Entrance { record, state, way })
     }
 
     /// Of all profiles, whether their entrances are up now or not.
@@ -434,7 +489,7 @@ impl Way {
 
     async fn beat(&mut self) {
         self.next_beat = Instant::now() + BEAT;
-        if !self.entrances.is_empty() {
+        if self.is_needed() {
             self.idle_since = Instant::now();
         } else if self.idle_since.elapsed() >= IDLE {
             self.let_go().await;
@@ -453,6 +508,10 @@ impl Way {
         }
     }
 
+    fn is_needed(&self) -> bool {
+        !self.entrances.is_empty() || self.checking > 0
+    }
+
     /// Lets an old process go as soon as no browser is left on it. The next one gets a new.
     async fn renew(&mut self) {
         if self.is_old && self.entrances.is_empty() {
@@ -464,18 +523,17 @@ impl Way {
     async fn let_go(&mut self) {
         if let Some((link, _)) = self.link.take() {
             link.shut_down().await;
+            self.forget();
         }
-        self.forget();
     }
 
+    /// The process is gone.
     fn forget(&mut self) {
         if let Some(port) = self.inner_port.take() {
             self.free(port);
         }
-        if let Some(pipe) = self.pipe.take() {
-            let state = &self.shared.state;
-            state.change(|state| state.workers.retain(|worker| worker.pipe_name != pipe));
-        }
+        let state = &self.shared.state;
+        state.change(|state| state.workers.retain(|worker| worker.way_id != self.id));
     }
 
     /// The process is gone. The browsers have no network until another one listens on the same
@@ -517,14 +575,17 @@ impl Way {
         self.shared.tell();
     }
 
-    async fn shut(&mut self, listener_id: Uuid, is_shut: bool) {
+    async fn shut(&mut self, listener_id: Uuid, is_shut: bool, approved: Option<IpAddr>) {
         let Some(lease) = self.entrances.get_mut(&listener_id) else {
             return;
         };
         lease.is_shut = is_shut;
+        if !is_shut {
+            lease.record.approved = approved;
+        }
         lease.door.send_modify(|door| door.is_unsure &= is_shut);
         let Some((link, _)) = &self.link else { return };
-        if let Err(error) = link.shut(listener_id, is_shut).await {
+        if let Err(error) = link.shut(listener_id, is_shut, approved).await {
             tracing::error!(%error, "an entrance is not shut");
             if is_shut {
                 // The next process opens it shut.
@@ -534,6 +595,15 @@ impl Way {
     }
 
     async fn reopen(&mut self, listener_id: Uuid) {
+        let is_straight = self.route_id == RouteId::DIRECT;
+        if is_straight && self.system_proxy != self.shared.routes.system_proxy() {
+            // Whatever is wrong with the old one is wrong for everybody on this way. The next
+            // process goes through the one of now, and opens every entrance shut.
+            if let Some((link, _)) = &self.link {
+                let _ = link.process.terminate();
+            }
+            return;
+        }
         let (Some((link, _)), Some(lease)) = (&self.link, self.entrances.get_mut(&listener_id))
         else {
             return;
@@ -688,10 +758,11 @@ mod tests {
         let network = NetworkService::new(&env, "0123".to_owned(), routes, state, events);
 
         let shared = Arc::clone(&network.shared);
-        let (mut way, _asks) = Way::new(shared, RouteId::DIRECT, Uuid::new_v4());
+        let (mut way, _asks) = Way::new(shared, RouteId::DIRECT);
         let record = EntranceRecord {
             route_id: RouteId::DIRECT,
             listener_id: Uuid::new_v4(),
+            way_id: way.id,
             port: 4711,
             datagrams: false,
             approved: None,

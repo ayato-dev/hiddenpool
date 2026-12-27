@@ -14,7 +14,7 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::sleep;
 
 use super::shadowsocks::{Cryptor, Sealed};
-use super::{Ready, socks5};
+use super::{Ready, in_time, socks5};
 use crate::address;
 use crate::dial::{self, Dialer, Miss};
 use crate::{Stream, Target, policy, tunnel};
@@ -56,7 +56,8 @@ impl Datagrams {
     ) -> Result<Self, NetProblem> {
         let server = control.peer_addr().map_err(|_| NetProblem::HungUp)?;
         let mut control: Stream = Box::new(control);
-        let relay = socks5::associate(&mut control, hop.login()).await?;
+        in_time(socks5::greet(&mut control, hop.login())).await?;
+        let relay = socks5::associate(&mut control).await?;
         // Many servers answer "at my own address" with zeros, some with an address of their
         // home network. Neither may send our datagrams to this computer or its neighbours: they
         // go where the server has answered.

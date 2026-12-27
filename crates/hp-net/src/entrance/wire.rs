@@ -32,10 +32,9 @@ const SOON: Duration = Duration::from_secs(1);
 /// Before the next try, when the services cannot be reached or are of no use.
 const LATER: Duration = Duration::from_secs(60);
 
-/// `pages`: services that tell the address they see. `approved`: the one the way is known to come
-/// out at.
-pub async fn watch(gate: &Gate, pages: &[Page], approved: Option<IpAddr>) {
-    let mut known: HashSet<IpAddr> = approved.into_iter().collect();
+/// `pages`: services that tell the address they see.
+pub async fn watch(gate: &Gate, pages: &[Page]) {
+    let mut known = HashSet::new();
     let (mut silent, mut useless) = (0, 0);
     for page in pages.iter().cycle() {
         let Some(mut wire) = Wire::tie(&gate.route, page).await else {
@@ -46,6 +45,7 @@ pub async fn watch(gate: &Gate, pages: &[Page], approved: Option<IpAddr>) {
         };
         silent = 0;
         let ip = IpAddr::from(wire.ip);
+        known.extend(gate.approved());
         // When nobody could tell at the start where the way comes out, this is the start.
         if !known.is_empty() && !known.contains(&ip) {
             // Only the application can tell whether this is the same place.
@@ -53,6 +53,11 @@ pub async fn watch(gate: &Gate, pages: &[Page], approved: Option<IpAddr>) {
             tokio::select! {
                 () = gate.is_free() => {}
                 () = wire.breaks() => continue,
+            }
+            // This very connection may still go past the server the others go through again.
+            if gate.approved().is_some_and(|approved| approved != ip) {
+                gate.hold();
+                continue;
             }
         }
         // Only now, when somebody has seen where it leads out, may anything go on.

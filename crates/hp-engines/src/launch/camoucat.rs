@@ -266,7 +266,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 38] = [
+    let prefs: [(&str, Value); 45] = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -278,6 +278,18 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("network.proxy.allow_hijacking_localhost", json!(true)),
         ("network.proxy.failover_direct", json!(false)),
         ("network.proxy.allow_bypass", json!(false)),
+        // Firefox prefers each of these to the one above, and remembers what was typed into its
+        // settings or has come with the data of a profile.
+        ("network.proxy.http", json!("")),
+        ("network.proxy.http_port", json!(0)),
+        ("network.proxy.ssl", json!("")),
+        ("network.proxy.ssl_port", json!(0)),
+        ("network.proxy.system_wpad", json!(false)),
+        ("network.proxy.autoconfig_url", json!("")),
+        (
+            "media.peerconnection.ice.obfuscate_host_addresses",
+            json!(true),
+        ),
         ("network.trr.mode", json!(5)),
         ("network.dns.disablePrefetch", json!(true)),
         ("network.dns.blockDotOnion", json!(!network.onion)),
@@ -571,6 +583,10 @@ mod tests {
             "user_pref(\"network.proxy.type\", 1);\n",
             "user_pref(\"network.proxy.socks_port\", 40123);\n",
             "user_pref(\"network.proxy.failover_direct\", false);\n",
+            // Whatever stands in the data of the profile, no other proxy is asked.
+            "user_pref(\"network.proxy.http\", \"\");\n",
+            "user_pref(\"network.proxy.ssl_port\", 0);\n",
+            "user_pref(\"network.proxy.system_wpad\", false);\n",
             // Nobody asks where this computer really is, even for a site that was allowed to know.
             "user_pref(\"geo.provider.use_corelocation\", false);\n",
             "user_pref(\"geo.provider.ms-windows-location\", false);\n",

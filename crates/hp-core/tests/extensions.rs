@@ -13,16 +13,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestCore, core_in, core_with_stores, test_core, ui_env};
+use common::{TestCore, core_in, core_with_catalogue, core_with_stores, test_core, ui_env};
 use hp_core::TestHooks;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
+use hp_extensions::ChromeId;
 use hp_extensions::sample::{Author, zip};
 use hp_extensions::store::Stores;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
@@ -105,12 +107,11 @@ impl Shelf {
         let manifest = json!({ "manifest_version": 2, "name": "Notes", "version": version,
             "permissions": permissions, "browser_specific_settings": { "gecko": {
             "id": "notes@example.com" } } });
-        let package = zip(&[("manifest.json", &manifest.to_string())]);
-        let hash = hp_platform::digits::hex(&Sha256::digest(&package));
+        let package = package(&manifest);
         let page = json!({ "type": "extension", "slug": "notes", "guid": "notes@example.com",
             "current_version": { "version": version, "file": {
             "url": format!("{}/files/{version}.xpi", self.address),
-            "hash": format!("sha256:{hash}") } } });
+            "hash": format!("sha256:{}", hash(&package)) } } });
         self.put("/addon/notes/", page.to_string());
         self.put(&format!("/files/{version}.xpi"), package);
     }
@@ -242,6 +243,229 @@ async fn the_files_a_backup_needs_stay() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(old != new && old.exists() && new.exists());
+}
+
+/// What everybody gets for this package of Chromium.
+const KEY: &[u8] = b"a key for the tests";
+
+fn package(manifest: &Value) -> Vec<u8> {
+    zip(&[("manifest.json", &manifest.to_string())])
+}
+
+fn hash(content: &[u8]) -> String {
+    hp_platform::digits::hex(&Sha256::digest(content))
+}
+
+impl Shelf {
+    /// Releases the ready extension `notes` in this version. What the list of the program says
+    /// about it is the answer.
+    fn release(&self, version: &str, permissions: &Value) -> Value {
+        use base64::Engine as _;
+        let chromium = json!({ "manifest_version": 3, "name": "Notes", "version": version,
+            "permissions": permissions });
+        let firefox = json!({ "manifest_version": 2, "name": "Notes", "version": version,
+            "permissions": permissions,
+            "browser_specific_settings": { "gecko": { "id": "notes@example.com" } } });
+        let build = |family: &str, manifest: &Value| {
+            let (file, content) = (format!("/{version}/{family}.zip"), package(manifest));
+            let told = json!({ "version": version, "url": format!("{}{file}", self.address),
+                "size": content.len(), "sha256": hash(&content) });
+            self.put(&file, content);
+            told
+        };
+        let (mut one, mut other) = (build("chromium", &chromium), build("firefox", &firefox));
+        one["key"] = json!(base64::engine::general_purpose::STANDARD.encode(KEY));
+        one["browser_id"] = json!(ChromeId::of_key(KEY).to_string());
+        one["store_id"] = json!("b".repeat(32));
+        other["browser_id"] = json!("notes@example.com");
+        json!({ "extensions": [{ "id": "notes", "name": "Notes", "category": "tools",
+            "about": { "en": "Keeps notes", "ru": "Хранит заметки" }, "license": "MIT",
+            "home": "https://example.com", "chromium": { "package": one },
+            "firefox": { "package": other } }] })
+    }
+}
+
+async fn core_with(shelf: &Shelf, dir: TempDir, catalogue: Value) -> TestCore {
+    core_with_catalogue(dir, shelf.stores(), catalogue).await
+}
+
+/// Versions that lie in the folder of the library.
+fn versions(core: &TestCore) -> usize {
+    let folder = std::fs::read_dir(core.dir.path().join("extensions"));
+    folder.map_or(0, Iterator::count)
+}
+
+fn cards(library: &Value) -> &Vec<Value> {
+    library["extensions"].as_array().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ready_extension_is_added_for_every_browser_and_only_once() {
+    let shelf = Shelf::open().await;
+    let list = shelf.release("1.0", &json!(["storage"]));
+    let core = core_with(&shelf, tempfile::tempdir().unwrap(), list).await;
+    let builds = async || {
+        let mut catalogue = ask(&core, "extension_catalogue", json!({})).await;
+        catalogue[0]["builds"].take()
+    };
+    let there = json!([{ "family": "chromium", "version": "1.0" },
+        { "family": "firefox", "version": "1.0" }]);
+    assert_eq!(builds().await, there);
+
+    let add = json!({ "entry": "notes" });
+    let done = ask(&core, "extension_catalogue_add", add.clone()).await;
+    assert_eq!(done["refused"], json!([]));
+    let added = done["added"].as_array().unwrap();
+    let ids: Vec<_> = added.iter().map(|card| &card["browser_id"]).collect();
+    let id = ChromeId::of_key(KEY).to_string();
+    assert_eq!(ids, [&json!(id), &json!("notes@example.com")]);
+    let origin = (&added[0]["origin"], &added[0]["entry"]);
+    assert_eq!(origin, (&json!("catalogue"), &json!("notes")));
+    let known = builds().await;
+    let id = |ix: usize| &known[ix]["extension_id"];
+    assert_eq!([id(0), id(1)], [&added[0]["id"], &added[1]["id"]]);
+
+    // Neither once more, nor from the store that calls it otherwise.
+    let again = ask(&core, "extension_catalogue_add", add).await;
+    assert_eq!(again["added"], done["added"]);
+    let in_store = json!({ "source": "b".repeat(32) });
+    let same = ask(&core, "extension_add", in_store).await;
+    assert_eq!(same, done["added"][0]);
+    assert_eq!(cards(&library(&core).await).len(), 2);
+
+    for wish in [json!({ "entry": "nothing" }), json!({ "entry": "" })] {
+        refused(&core, "extension_catalogue_add", wish).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ready_extension_may_come_from_a_store() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("3.0", &json!([]));
+    let mut list = shelf.release("1.0", &json!([]));
+    list["extensions"][0]["firefox"] = json!({ "store": "notes" });
+    let core = core_with(&shelf, tempfile::tempdir().unwrap(), list).await;
+    let done = ask(
+        &core,
+        "extension_catalogue_add",
+        json!({ "entry": "notes" }),
+    )
+    .await;
+    let origin = |ix: usize| &done["added"][ix]["origin"];
+    assert_eq!([origin(0), origin(1)], ["catalogue", "mozilla"]);
+    let catalogue = ask(&core, "extension_catalogue", json!({})).await;
+    let build = json!({ "family": "firefox", "extension_id": done["added"][1]["id"] });
+    assert_eq!(catalogue[0]["builds"][1], build);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_was_swapped_is_not_even_opened() {
+    let shelf = Shelf::open().await;
+    let list = shelf.release("1.0", &json!([]));
+    let evil = json!({ "manifest_version": 3, "name": "Notes", "version": "1.0",
+        "permissions": ["cookies"] });
+    shelf.put("/1.0/chromium.zip", package(&evil));
+    let core = core_with(&shelf, tempfile::tempdir().unwrap(), list).await;
+    let add = json!({ "entry": "notes" });
+    let done = ask(&core, "extension_catalogue_add", add.clone()).await;
+    // The browser whose package is in order has it all the same.
+    assert_eq!(done["added"][0]["family"], "firefox");
+    assert_eq!(done["refused"][0]["family"], "chromium");
+    let reason = &done["refused"][0]["error"]["message"]["args"]["reason"];
+    assert_eq!(reason, "extension_signature");
+    assert_eq!(
+        (cards(&library(&core).await).len(), versions(&core)),
+        (1, 1)
+    );
+
+    let only = json!({ "entry": "notes", "families": ["chromium"] });
+    let answer = refused(&core, "extension_catalogue_add", only.clone()).await;
+    assert!(answer.contains("extension_signature"), "{answer}");
+    // The next try brings what is missing.
+    shelf.release("1.0", &json!([]));
+    let done = ask(&core, "extension_catalogue_add", only).await;
+    assert_eq!(done["added"][0]["family"], "chromium");
+    assert_eq!(cards(&library(&core).await).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_program_brings_newer_ready_extensions() {
+    let shelf = Shelf::open().await;
+    let list = shelf.release("1.0", &json!(["storage"]));
+    let core = core_with(&shelf, tempfile::tempdir().unwrap(), list).await;
+    ask(
+        &core,
+        "extension_catalogue_add",
+        json!({ "entry": "notes" }),
+    )
+    .await;
+    let look = async |core: &TestCore| ask(core, "extension_check_updates", json!({})).await;
+    let nothing = json!({ "updated": 0, "waiting": 0 });
+    assert_eq!(look(&core).await, nothing);
+
+    let list = shelf.release("1.1", &json!(["storage"]));
+    let core = core_with(&shelf, core.dir, list).await;
+    assert_eq!(look(&core).await, json!({ "updated": 2, "waiting": 0 }));
+    let known = library(&core).await;
+    let id = ChromeId::of_key(KEY).to_string();
+    assert_eq!(
+        (
+            &cards(&known)[0]["version"],
+            &cards(&known)[0]["browser_id"]
+        ),
+        (&json!("1.1"), &json!(id))
+    );
+
+    // One that wants more waits for a word, wherever it is from.
+    let list = shelf.release("2.0", &json!(["storage", "cookies"]));
+    let core = core_with(&shelf, core.dir, list).await;
+    assert_eq!(look(&core).await, json!({ "updated": 0, "waiting": 2 }));
+
+    // One the program does not offer any more works on, and the person hears of it.
+    let core = core_with(&shelf, core.dir, json!({ "extensions": [] })).await;
+    look(&core).await;
+    let known = library(&core).await;
+    let told: Vec<_> = cards(&known).iter().map(|card| &card["problem"]).collect();
+    assert_eq!(told, [&json!("not_found"); 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_library_has_one_card_for_the_same_extension() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("3.0", &json!([]));
+    let list = shelf.release("1.0", &json!([]));
+    let core = core_with(&shelf, tempfile::tempdir().unwrap(), list).await;
+    let builds = async || {
+        let catalogue = ask(&core, "extension_catalogue", json!({})).await;
+        catalogue[0]["builds"][1]["extension_id"].clone()
+    };
+    let firefox = json!({ "entry": "notes", "families": ["firefox"] });
+
+    // A file may be anything under this name, and the real one takes its place.
+    let file = core.dir.path().join("notes.zip");
+    let imitation = json!({ "manifest_version": 2, "name": "Notes", "version": "9.0",
+        "browser_specific_settings": { "gecko": { "id": "notes@example.com" } } });
+    std::fs::write(&file, package(&imitation)).unwrap();
+    let imitation = ask(&core, "extension_add", json!({ "source": file })).await;
+    assert_eq!(builds().await, Value::Null);
+    let done = ask(&core, "extension_catalogue_add", firefox.clone()).await;
+    let real = &done["added"][0];
+    assert_eq!(
+        (&real["id"], &real["version"]),
+        (&imitation["id"], &json!("1.0"))
+    );
+
+    // The one of the store is the same extension.
+    let page = json!({ "source": "https://addons.mozilla.org/firefox/addon/notes/" });
+    ask(&core, "extension_add", page).await;
+    let done = ask(&core, "extension_catalogue_add", firefox).await;
+    let of_store = &done["added"][0];
+    assert_eq!(
+        (&of_store["origin"], &of_store["version"]),
+        (&json!("mozilla"), &json!("3.0"))
+    );
+    assert_eq!(builds().await, real["id"]);
+    assert_eq!(cards(&library(&core).await).len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

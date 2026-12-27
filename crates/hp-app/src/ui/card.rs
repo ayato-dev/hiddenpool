@@ -111,7 +111,8 @@ fn beside(picture: impl IntoElement, name: Div, about: Div) -> Div {
         .child(words)
 }
 
-fn subtitle(text: SharedString, cx: &App) -> Div {
+/// The quiet line below a name.
+pub fn subtitle(text: SharedString, cx: &App) -> Div {
     div()
         .truncate()
         .text_role(TextRole::Small)
@@ -125,6 +126,29 @@ fn close_button(close: Callback, cx: &App) -> impl IntoElement {
     IconButton::new("card-close", Icon::Close, name, press)
         .small()
         .last()
+}
+
+/// A row of a window that offers something: its picture, its name and a line below. What to press
+/// comes after them.
+pub fn offer(
+    picture: impl IntoElement,
+    name: impl Into<SharedString>,
+    about: Div,
+    cx: &App,
+) -> Div {
+    let name = name.into();
+    let name = div().truncate().text_role(TextRole::BodyStrong).child(name);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(14.))
+        .h(metrics::ROW)
+        .px(metrics::FIELD_SPACE)
+        .rounded(metrics::RADIUS_ROW)
+        .bg(tokens(cx).bg.field)
+        .child(picture)
+        .child(div().flex_1().min_w_0().child(name).child(about))
 }
 
 /// The part of a window between its heading and its buttons. It scrolls when the screen is too

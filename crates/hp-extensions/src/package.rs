@@ -28,8 +28,11 @@ const SIGNATURES: &str = "META-INF/";
 pub struct Asked {
     pub family: Option<Family>,
     pub browser_id: Option<String>,
-    /// The store has told the hash of the package, and it fits.
+    /// The hash of the package was known before it came, from the store or from the list of ready
+    /// extensions, and it fits.
     pub is_vouched_for: bool,
+    /// For a package of Chromium that brings no key of its own.
+    pub key: Option<Vec<u8>>,
 }
 
 /// What to prepare.
@@ -84,7 +87,8 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
                     .map(Uuid::into_bytes)
                     .concat()
             };
-            let key = key.or_else(|| manifest.key()).unwrap_or_else(new);
+            let key = key.or_else(|| manifest.key()).or_else(|| asked.key.clone());
+            let key = key.unwrap_or_else(new);
             let id = ChromeId::of_key(&key).to_string();
             let description = manifest.describe(family, id)?;
             let mut entries = entries.clone();
@@ -226,6 +230,7 @@ mod tests {
         let asked = Asked {
             family: Some(Family::Chromium),
             browser_id: Some(author.id().to_string()),
+            key: Some(b"not needed".to_vec()),
             ..Asked::default()
         };
         let (folder, prepared) = made(&Files::Package(crx.clone()), &asked);
@@ -281,6 +286,24 @@ mod tests {
         let old = folder.path().join("icon.png");
         std::fs::write(&old, drawing).unwrap();
         assert!(!is_picture(&old) && !is_picture(&folder.path().join("gone")));
+    }
+
+    #[test]
+    fn a_package_without_a_key_takes_the_one_it_is_given() {
+        let zip = sample::zip(&[("manifest.json", PLAIN), ("a.png", "")]);
+        let asked = Asked {
+            key: Some(b"the same for everybody".to_vec()),
+            ..Asked::default()
+        };
+        let ids = [(); 2].map(|()| {
+            let (_folder, prepared) = made(&Files::Package(zip.clone()), &asked);
+            prepared.unwrap().description.browser_id
+        });
+        assert_eq!(ids[0], ids[1]);
+        assert_eq!(
+            ids[0],
+            ChromeId::of_key(b"the same for everybody").to_string()
+        );
     }
 
     #[test]

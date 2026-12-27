@@ -3,6 +3,7 @@
 mod add;
 mod choice;
 mod details;
+mod ready;
 mod screen;
 mod sets;
 mod store;

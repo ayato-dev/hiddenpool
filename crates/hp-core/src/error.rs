@@ -37,6 +37,8 @@ pub enum CoreError {
     Reading(#[from] ReadProblem),
     #[error(transparent)]
     Tools(#[from] hp_engines::IndexError),
+    #[error("the list of ready extensions cannot be read: {0}")]
+    Catalogue(serde_json::Error),
     #[error("settings file {}: {source}", path.display())]
     SettingsFile {
         path: std::path::PathBuf,

@@ -91,6 +91,8 @@ pub enum Scene {
     ExtensionDetails,
     ExtensionWaits,
     ExtensionAdd,
+    ExtensionsReady,
+    ExtensionReady,
     ExtensionSets,
     ExtensionTicks,
     ExtensionGive,
@@ -186,6 +188,8 @@ impl Scene {
             Self::ExtensionDetails,
             Self::ExtensionWaits,
             Self::ExtensionAdd,
+            Self::ExtensionsReady,
+            Self::ExtensionReady,
             Self::ExtensionSets,
             Self::ExtensionTicks,
             Self::ExtensionGive,
@@ -261,6 +265,8 @@ pub fn show(scene: Scene, cx: &mut App) {
         | Scene::ExtensionDetails
         | Scene::ExtensionWaits
         | Scene::ExtensionAdd
+        | Scene::ExtensionsReady
+        | Scene::ExtensionReady
         | Scene::ExtensionSets
         | Scene::ExtensionGive => Section::Extensions,
         Scene::Proxies
@@ -380,6 +386,12 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         }
         Scene::ExtensionWaits => press(&["home", "down", "enter"], window, cx),
         Scene::ExtensionAdd => on_extensions(window, cx, ExtensionsScreen::show_add),
+        Scene::ExtensionsReady => on_extensions(window, cx, |screen, window, cx| {
+            screen.pretend_ready(None, window, cx);
+        }),
+        Scene::ExtensionReady => on_extensions(window, cx, |screen, window, cx| {
+            screen.pretend_ready(Some("translate-web-pages"), window, cx);
+        }),
         Scene::ExtensionSets => on_extensions(window, cx, ExtensionsScreen::show_sets),
         Scene::ExtensionTicks => {
             let lists = Ui::global(cx).profiles.read(cx).lists();

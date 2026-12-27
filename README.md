@@ -58,7 +58,7 @@ HTTP, HTTPS, SOCKS4, SOCKS5, Shadowsocks, and chains of them. WireGuard, Amnezia
 
 ### <img src="docs/media/tile-extensions.svg" width="32" align="top" alt=""> Extensions
 
-From the Chrome Web Store, addons.mozilla.org, a file or a folder. Assign them one by one or in sets; updates are automatic.
+uBlock Origin, Bitwarden, Dark Reader and other open-source ones in one click. The rest from the Chrome Web Store, addons.mozilla.org, a file or a folder. Assign them one by one or in sets; updates are automatic.
 
 </td>
 <td valign="top">
@@ -228,7 +228,7 @@ On a Mac the app itself takes the same commands: `/Applications/HiddenPool.app/C
 
 HiddenPool has no telemetry and no accounts. By itself it goes online only to:
 
-- GitHub for its updates, the browsers and Xray, and the Tor Project for Tor;
+- GitHub for its updates, the browsers, Xray and ready-made extensions, and the Tor Project for Tor;
 - DB-IP for the list of countries and cities;
 - Chrome Web Store and Firefox Add-ons for the extensions you add, and twice a day for their new versions;
 - the servers of the subscriptions you add;

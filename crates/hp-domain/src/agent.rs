@@ -338,6 +338,7 @@ impl CommandName {
             | Self::SubscriptionAdd
             | Self::SubscriptionRefresh => Area::Proxies,
             Self::ExtensionAdd
+            | Self::ExtensionCatalogueAdd
             | Self::ExtensionCheckUpdates
             | Self::ExtensionAcceptUpdate
             | Self::EngineInstall

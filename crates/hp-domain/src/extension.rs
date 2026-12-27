@@ -39,6 +39,11 @@ pub enum Origin {
     Mozilla {
         slug: String,
     },
+    /// The list of ready extensions inside the program. A newer program knows newer versions.
+    Catalogue {
+        /// What the list calls it.
+        entry: String,
+    },
     /// A file or a folder of this computer. Nobody looks for its next version.
     File,
 }

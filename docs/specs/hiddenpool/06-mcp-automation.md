@@ -30,7 +30,7 @@
 **Входит в v1:**
 - MCP-сервер в процессе приложения (`hp-mcp`): Streamable HTTP на `127.0.0.1` и stdio-мост `hiddenpool mcp`.
 - Токены клиентов, три пресета прав, центр подтверждений, журнал, общий выключатель.
-- 100 инструментов в девяти наборах (раздел 7). Для сравнения: десктоп Donut v0.38.0 отвечает на 144 инструмента (отчёт 01, проверка фактов; это единственная цифра, которую берём, 00-gaps C16), а его локальный MCP был в v0.26.0 и к v0.38.0 удалён (отчёт 06, проверено по тегу).
+- 102 инструмента в девяти наборах (раздел 7). Для сравнения: десктоп Donut v0.38.0 отвечает на 144 инструмента (отчёт 01, проверка фактов; это единственная цифра, которую берём, 00-gaps C16), а его локальный MCP был в v0.26.0 и к v0.38.0 удалён (отчёт 06, проверено по тегу).
 - `hp-automation`: CDP-клиент, Juggler-клиент, общий API страницы, снимок страницы со ссылками, доверенный ввод, самопроверка.
 - Внешний CDP-адрес для AliasMode через наш прокси с токеном.
 - Элементы интерфейса, где всё это видно (раздел 11, раскладку задаёт 07-ui).
@@ -108,7 +108,7 @@
 10. Команда шины `hp-core` с `Caller::Mcp { token_id, client_name }` (01-architecture §4.2), таймаутом инструмента и токеном отмены (`tokio_util::sync::CancellationToken`). Если решения человека просит само ядро (запуск профиля с маршрутом Direct при `launch.direct_policy = ask`, раздел 5.1), запрос попадает в тот же центр запросов и ждёт по правилам раздела 5.3.
 11. Ответ: `structuredContent` и текстовый блок; запись итога в журнал.
 
-Решение исполнителя спецификации: обработчик rmcp (`ServerHandler::list_tools` и `call_tool`) пишем сами поверх `registry`, а не макросами `#[tool]`. Причина: у всех 100 инструментов один конвейер прав, подтверждений и журнала без копипаста; схемы параметров всё равно строит `schemars` из типов.
+Решение исполнителя спецификации: обработчик rmcp (`ServerHandler::list_tools` и `call_tool`) пишем сами поверх `registry`, а не макросами `#[tool]`. Причина: у всех 102 инструментов один конвейер прав, подтверждений и журнала без копипаста; схемы параметров всё равно строит `schemars` из типов.
 
 ---
 
@@ -366,7 +366,7 @@ Off ──включить──► Starting ──успех──► Running{p
 | `group_delete`, `stage_delete`, `tag_delete`, `extension_group_delete`, `subscription_delete` | `danger` | Удаление |
 | `extension_remove`, `route_delete`, `engine_remove` | `danger` | Удаление |
 | `route_update` у маршрута с секретами или с новыми секретами | `danger` | Изменение маршрута с секретами |
-| `extension_add` из магазина | `danger` | Приравнено (раздел 4.2) |
+| `extension_add` из магазина, `extension_catalogue_add` | `danger` | Приравнено (раздел 4.2) |
 | `cdp_endpoint_open` | `danger` | Приравнено |
 | `engine_install` | `danger` | Приравнено |
 | Путь вне папки обмена: `profile_import`, `route_import`, `cookie_import`, `page_upload` | `danger` | Чтение файлов пользователя |
@@ -608,6 +608,8 @@ CREATE UNIQUE INDEX mcp_approval_rule_all ON mcp_approval_rule(token_id, tool)
 | `extension_list` | Библиотека расширений | `engine?`, `group_id?`, `updates?` (`available`, `needs_approval`) | `{ id, name, source, version, engines, profiles_count, update { version?, new_permissions[] } }[]` | R I | `read` | |
 | `extension_get` | Карточка расширения | `extension_id` | Манифест (имя, версия, права, хосты), версии, группы, профили | R I | `read` | |
 | `extension_add` | Добавить в библиотеку | `source`: `{ cws: id или ссылка }`, `{ amo: slug, ссылка или GUID }`, `{ file: path }` или `{ folder: path }`; `add_to_groups?[]` | Расширение, `permissions[]`, `engines[]` | O | `danger`; для `file` и `folder` — `always` | |
+| `extension_catalogue` | Готовые расширения из списка программы (05-extensions §5.7) | — | `{ id, name, category, about, notice?, license, home, builds: { family, version?, extension_id? }[] }[]`; `extension_id` есть у того, что уже в библиотеке | R I | `read` | |
+| `extension_catalogue_add` | Добавить готовое расширение для всех его браузеров или только для названных | `entry`, `families?[]` | `added[]`, `refused[]` | O I | `danger` | |
 | `extension_update_check` | Проверить обновления | `extension_ids?[]` | `{ extension_id, current, available, new_permissions[], store_rollback }[]` | R O I | `read` | |
 | `extension_update` | Поставить обновления | `extension_ids[]` | `updated[]`, `failed[]` | O | `write`, права | |
 | `extension_set_version` | Сделать текущей другую сохранённую версию (откат) | `extension_id`, `version_id` | Расширение, `profiles_affected` | I | `write` | |
@@ -683,7 +685,7 @@ Cookies запущенного профиля через канал автома
 | `engine_remove` | Удалить версию движка | `engine`, `version` | `freed_bytes`; если версия закреплена за профилями: `ENGINE_IN_USE` со списком; если она нужна заблокированным зашифрованным профилям (`sealed_engine_pin`, 09 §5.3): `ENGINE_IN_USE` с `details.locked_profiles: true` и без имён профилей (02-engines §5.11) | D I | `danger` |
 | `audit_list` | Свои записи журнала | `since?`, `tool?`, `limit?` (100, до 500) | Записи этого токена | R I | `read` |
 
-Всего 100 инструментов: `profiles` 22, `lifecycle` 8, `network` 12, `fingerprint` 9, `extensions` 14, `data` 5, `page` 21, `human` 4, `system` 5.
+Всего 102 инструмента: `profiles` 22, `lifecycle` 8, `network` 12, `fingerprint` 9, `extensions` 16, `data` 5, `page` 21, `human` 4, `system` 5.
 
 ### 7.11 Ошибки
 

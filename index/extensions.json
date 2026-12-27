@@ -1,0 +1,463 @@
+{
+  "schema": 1,
+  "extensions": [
+    {
+      "id": "ublock-origin",
+      "name": "uBlock Origin",
+      "category": "ads",
+      "about": {
+        "en": "Blocks ads, trackers and malicious sites",
+        "ru": "Блокирует рекламу, трекеры и вредоносные сайты"
+      },
+      "notice": {
+        "en": "Sites can notice that ads are blocked.",
+        "ru": "Сайты могут заметить, что реклама заблокирована."
+      },
+      "license": "GPL-3.0-or-later",
+      "home": "https://github.com/gorhill/uBlock",
+      "chromium": {
+        "package": {
+          "version": "1.78.2",
+          "url": "https://github.com/gorhill/uBlock/releases/download/1.78.2/uBlock0_1.78.2.chromium.crx",
+          "size": 4450487,
+          "sha256": "c72ff916ad89b734a95c9b958306a2433c70456dacc0665036939904e7815590",
+          "browser_id": "fkgkibajhfbepljeaefdnfnegdcjomkh",
+          "store_id": "cjpalhdlnbpafiamejdnhcphjbkeiagm"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "1.78.2",
+          "url": "https://github.com/gorhill/uBlock/releases/download/1.78.2/uBlock0_1.78.2.firefox.signed.xpi",
+          "size": 4650809,
+          "sha256": "8e2ab7a53250b3543318fe5bf98c5017333296b5d24d6070add67142818d10fe",
+          "browser_id": "uBlock0@raymondhill.net"
+        }
+      }
+    },
+    {
+      "id": "clearurls",
+      "name": "ClearURLs",
+      "category": "ads",
+      "about": {
+        "en": "Removes tracking parameters from links",
+        "ru": "Убирает из ссылок метки для слежки"
+      },
+      "notice": {
+        "en": "Google and Yandex can notice it.",
+        "ru": "Google и Яндекс могут его заметить."
+      },
+      "license": "LGPL-3.0-or-later",
+      "home": "https://github.com/ClearURLs/Addon",
+      "chromium": {
+        "package": {
+          "version": "1.28.0",
+          "url": "https://github.com/ClearURLs/Addon/releases/download/1.28.0/clearurls.crx",
+          "size": 1146057,
+          "sha256": "ab046070fa4dd94167a3ffd0d0a1358faa207be40037f887212efed7e373a666",
+          "browser_id": "ikakihdimdpimkegkljfgoejepnneibp",
+          "store_id": "lckanjgmijmafbedllaakclkaicjfmnk"
+        }
+      },
+      "firefox": {
+        "store": "clearurls"
+      }
+    },
+    {
+      "id": "decentraleyes",
+      "name": "Decentraleyes",
+      "category": "ads",
+      "about": {
+        "en": "Loads site libraries from your computer, not from CDNs",
+        "ru": "Загружает библиотеки сайтов с компьютера, а не с CDN"
+      },
+      "license": "MPL-2.0",
+      "home": "https://decentraleyes.org",
+      "chromium": {
+        "store": "ldpochfccmkkmhdbclfhpagapcfdljkj"
+      },
+      "firefox": {
+        "store": "decentraleyes"
+      }
+    },
+    {
+      "id": "sponsorblock",
+      "name": "SponsorBlock",
+      "category": "ads",
+      "about": {
+        "en": "Skips sponsor segments in YouTube videos",
+        "ru": "Пропускает рекламные вставки в видео на YouTube"
+      },
+      "notice": {
+        "en": "YouTube can notice it.",
+        "ru": "YouTube может его заметить."
+      },
+      "license": "GPL-3.0-or-later",
+      "home": "https://sponsor.ajay.app",
+      "chromium": {
+        "package": {
+          "version": "6.1.7",
+          "url": "https://github.com/ajayyy/SponsorBlock/releases/download/6.1.7/ChromeExtension.zip",
+          "size": 1845183,
+          "sha256": "7c8e3dc8b5e560b480ae8efdf28f4f1101fce0cc32434562a336a89e4962eda3",
+          "key": "kZUrdJjTIDrze0/A+DDVLZzMTR1F4uGwhbfjONpJ/r4=",
+          "browser_id": "mbpelpjillphpkoennojkgnaniifncfi",
+          "store_id": "mnjggcdmjocbbbhaepdhchncahnbgone"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "6.1.7",
+          "url": "https://github.com/ajayyy/SponsorBlock/releases/download/6.1.7/FirefoxExtension.zip",
+          "size": 1845201,
+          "sha256": "ce4e0d07053109de9b77a3106a32494f72c448fc44c0308ad81d01207b29e666",
+          "browser_id": "sponsorBlocker@ajay.app"
+        }
+      }
+    },
+    {
+      "id": "bitwarden",
+      "name": "Bitwarden",
+      "category": "passwords",
+      "about": {
+        "en": "Keeps passwords and passkeys and fills them in",
+        "ru": "Хранит пароли и ключи доступа и подставляет их"
+      },
+      "notice": {
+        "en": "Sites can notice it while passkeys are on in its settings.",
+        "ru": "Сайты могут его заметить, пока в его настройках включены ключи доступа."
+      },
+      "license": "GPL-3.0-only",
+      "home": "https://github.com/bitwarden/clients",
+      "chromium": {
+        "package": {
+          "version": "2026.11.2",
+          "url": "https://github.com/bitwarden/clients/releases/download/browser-v2026.11.2/oss-dist-chrome-2026.11.2.zip",
+          "size": 34209839,
+          "sha256": "cc2b928a0eb132266b60f495a672e3f3e46b5900b0033ce13546beb49004c28d",
+          "key": "PlLUaLtArq1yEkPitjubbFEErCQOgu5mj520+UzWbiY=",
+          "browser_id": "jppgihiiiemekpiafbjfpbhedpbaicel",
+          "store_id": "nngceckbapebfimnlniiiahkandclblb"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "2026.11.2",
+          "url": "https://github.com/bitwarden/clients/releases/download/browser-v2026.11.2/oss-dist-firefox-2026.11.2.zip",
+          "size": 26911732,
+          "sha256": "fc4700f25796fbb08f93a64e2ed6a307453f60970e83d9de3d7a0f5242192d2b",
+          "browser_id": "{446900e4-71c2-419f-a6a7-df9c091e268b}"
+        }
+      }
+    },
+    {
+      "id": "cookie-editor",
+      "name": "Cookie-Editor",
+      "category": "cookies",
+      "about": {
+        "en": "Shows and changes the cookies of the open site",
+        "ru": "Показывает и меняет cookies открытого сайта"
+      },
+      "notice": {
+        "en": "Exported cookies give access to your accounts.",
+        "ru": "Экспортированные cookies дают доступ к вашим аккаунтам."
+      },
+      "license": "GPL-3.0-only",
+      "home": "https://github.com/Moustachauve/cookie-editor",
+      "chromium": {
+        "package": {
+          "version": "1.13.0",
+          "url": "https://github.com/Moustachauve/cookie-editor/releases/download/v1.13.0/cookie-editor-chrome-1.13.0.zip",
+          "size": 307499,
+          "sha256": "ff4bccabc4c92622cc40db1b5f20da15928eaa2f8f7b945712f6072aec5d6582",
+          "key": "ybv9JF6dNz33qXeO83viHlWdH2nov4W2jyMWIy9fJkY=",
+          "browser_id": "gdaaoipggibmmajkcffjioheadhgjjcg",
+          "store_id": "hlkenndednhfkekhgcdicdfddnkalmdm"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "1.13.0",
+          "url": "https://github.com/Moustachauve/cookie-editor/releases/download/v1.13.0/cookie-editor-firefox-1.13.0.zip",
+          "size": 307650,
+          "sha256": "e4cdc417f7ba74691d1878ba0f83368f6f9aec505a2e20f1595622443a19ab48",
+          "browser_id": "{c3c10168-4186-445c-9c5b-63f12b8e2c87}"
+        }
+      }
+    },
+    {
+      "id": "get-cookies-txt-locally",
+      "name": "Get cookies.txt LOCALLY",
+      "category": "cookies",
+      "about": {
+        "en": "Saves cookies to a cookies.txt or JSON file",
+        "ru": "Сохраняет cookies в файл cookies.txt или JSON"
+      },
+      "notice": {
+        "en": "Exported cookies give access to your accounts.",
+        "ru": "Экспортированные cookies дают доступ к вашим аккаунтам."
+      },
+      "license": "MIT",
+      "home": "https://github.com/kairi003/Get-cookies.txt-LOCALLY",
+      "chromium": {
+        "package": {
+          "version": "0.7.2",
+          "url": "https://github.com/kairi003/Get-cookies.txt-LOCALLY/releases/download/v0.7.2/get-cookies.txt-locally_v0.7.2_chrome.zip",
+          "size": 249022,
+          "sha256": "b73fe0fa924d6ea53d278a9f406092481e76dfdf2b79934cedd3c96e58b799ab",
+          "key": "YjYQdQpwHU5KI0qdPpOdJo1ygRS1pytkeckE645+54s=",
+          "browser_id": "fnmaflmoenonnaelklfgenolekmipgic",
+          "store_id": "cclelndahbckbenkjhflpdbgdldlbecc"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "0.7.2",
+          "url": "https://github.com/kairi003/Get-cookies.txt-LOCALLY/releases/download/v0.7.2/get-cookies.txt-locally_v0.7.2_firefox.zip",
+          "size": 249069,
+          "sha256": "289ed8ad7455e67895731d32f50f94e6f5f4ef2e368ea479fb1bacac7b02b2e5",
+          "browser_id": "{ac87cfd8-47b1-4401-b32e-f033af5ed96b}"
+        }
+      }
+    },
+    {
+      "id": "cookie-autodelete",
+      "name": "Cookie AutoDelete",
+      "category": "cookies",
+      "about": {
+        "en": "Deletes the cookies of a site after its tab closes",
+        "ru": "Удаляет cookies сайта после закрытия вкладки"
+      },
+      "notice": {
+        "en": "Last updated in 2022. It does not delete the cookies of sites embedded in others.",
+        "ru": "Последнее обновление в 2022 году. Cookies сайтов, встроенных в другие, не удаляет."
+      },
+      "license": "MIT",
+      "home": "https://github.com/Cookie-AutoDelete/Cookie-AutoDelete",
+      "chromium": {
+        "package": {
+          "version": "3.8.2",
+          "url": "https://github.com/Cookie-AutoDelete/Cookie-AutoDelete/releases/download/v3.8.2/Cookie-AutoDelete_v3.8.2_Chrome.zip",
+          "size": 741021,
+          "sha256": "77348d978fd6e36b1df09fa52463a815afd99e1e9c768c60f2365290cebe7723",
+          "key": "PlJQlSIl+f6UwwVytYW2ieAy4fFc53Fl+vcm/UpS3D0=",
+          "browser_id": "bfajpfaooopdgnhcfnbhhiockaglmnkb",
+          "store_id": "fhcgjolkccmbidfldomjliifgaodjagh"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "3.8.2",
+          "url": "https://github.com/Cookie-AutoDelete/Cookie-AutoDelete/releases/download/v3.8.2/Cookie-AutoDelete_v3.8.2_Firefox.xpi",
+          "size": 741078,
+          "sha256": "31028b2eb965bc1f992faaee6fffce37c28cee3e4828999a0410911a4fc6e5ab",
+          "browser_id": "CookieAutoDelete@kennydo.com"
+        }
+      }
+    },
+    {
+      "id": "consent-o-matic",
+      "name": "Consent-O-Matic",
+      "category": "cookies",
+      "about": {
+        "en": "Refuses cookies in consent windows for you",
+        "ru": "Отказывается от cookies в окнах согласия за вас"
+      },
+      "notice": {
+        "en": "Any site can notice it.",
+        "ru": "Его может заметить любой сайт."
+      },
+      "license": "MIT",
+      "home": "https://github.com/cavi-au/Consent-O-Matic",
+      "chromium": {
+        "package": {
+          "version": "1.1.5",
+          "url": "https://github.com/cavi-au/Consent-O-Matic/releases/download/v1.1.5/consent-o-matic-v1.1.5-unpacked-release-chromium.zip",
+          "size": 88188,
+          "sha256": "37cec881fc5f53c84419e39d6a01cb79ff0b06b8df556219ac5c74887ba1473a",
+          "key": "U37lGd4xDiGwbE0ObJhCwFTI7HEw8b/gIifrNbE1Orw=",
+          "browser_id": "mfoafcnbgjafhlflijemklknjjajcpli",
+          "store_id": "mdjildafknihdffpkfmmpnpoiajfjnjd"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "1.1.5",
+          "url": "https://github.com/cavi-au/Consent-O-Matic/releases/download/v1.1.5/consent-o-matic-v1.1.5-unpacked-release-firefox.zip",
+          "size": 88244,
+          "sha256": "62f00344d790d679fc639e4dd102b1fd9f29c035df6f468955b33740efaf2106",
+          "browser_id": "gdpr@cavi.au.dk"
+        }
+      }
+    },
+    {
+      "id": "dark-reader",
+      "name": "Dark Reader",
+      "category": "appearance",
+      "about": {
+        "en": "Makes every site dark",
+        "ru": "Делает любой сайт тёмным"
+      },
+      "notice": {
+        "en": "Any site can notice it.",
+        "ru": "Его может заметить любой сайт."
+      },
+      "license": "MIT",
+      "home": "https://github.com/darkreader/darkreader",
+      "chromium": {
+        "package": {
+          "version": "4.9.138",
+          "url": "https://github.com/darkreader/darkreader/releases/download/v4.9.138/darkreader-chrome-mv3.zip",
+          "size": 858868,
+          "sha256": "78670b6509aa75776e21d85d9587cb8e9c77450df98dc17d46f05e4c2ed1ab19",
+          "key": "kOBlzyORk08AF2LCe7yaz2g8o3XHQa3eDYW/ARAhaWQ=",
+          "browser_id": "cilcickbnnmcbleacmilkcfjcjocpeac",
+          "store_id": "eimadpbcbfnmbkopoojfekhnkhdbieeh"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "4.9.138",
+          "url": "https://github.com/darkreader/darkreader/releases/download/v4.9.138/darkreader-firefox.xpi",
+          "size": 859029,
+          "sha256": "8258cd0bc1a24b1ec9e24f842bff5f6cf5eb57851c9fc22a82ee2c7a29befa6f",
+          "browser_id": "addon@darkreader.org"
+        }
+      }
+    },
+    {
+      "id": "stylus",
+      "name": "Stylus",
+      "category": "appearance",
+      "about": {
+        "en": "Changes how sites look with styles of your choice",
+        "ru": "Меняет вид сайтов по стилям на ваш выбор"
+      },
+      "notice": {
+        "en": "In Chrome, any site can notice it.",
+        "ru": "В Chrome его может заметить любой сайт."
+      },
+      "license": "GPL-3.0-only",
+      "home": "https://github.com/openstyles/stylus",
+      "chromium": {
+        "package": {
+          "version": "2.4.20",
+          "url": "https://github.com/openstyles/stylus/releases/download/v2.4.20/stylus-chrome-mv3-v2.4.20-id.zip",
+          "size": 1231645,
+          "sha256": "0af2c8fbaef8bf5ed20340bb169eb48ae709de6ef16b11292a7c5abc31d3adac",
+          "browser_id": "clngdbkpkpeebahjckkjfobafhncgmne"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "2.4.20",
+          "url": "https://github.com/openstyles/stylus/releases/download/v2.4.20/stylus-firefox-v2.4.20.zip",
+          "size": 1231949,
+          "sha256": "c4ba1d3ec624116fde0d643cddf4b13257a090338462b1970734ec653aa9a52d",
+          "browser_id": "{7a7a4a92-a2a0-41d1-9fd7-1e92480d612d}"
+        }
+      }
+    },
+    {
+      "id": "singlefile",
+      "name": "SingleFile",
+      "category": "tools",
+      "about": {
+        "en": "Saves a whole page as one HTML file",
+        "ru": "Сохраняет страницу целиком в один файл HTML"
+      },
+      "notice": {
+        "en": "Any site can notice it.",
+        "ru": "Его может заметить любой сайт."
+      },
+      "license": "AGPL-3.0-or-later",
+      "home": "https://github.com/gildas-lormeau/SingleFile",
+      "chromium": {
+        "package": {
+          "version": "1.48.1",
+          "url": "https://github.com/gildas-lormeau/SingleFile-MV3/releases/download/v1.48.1/singlefile-extension-chromium.zip",
+          "size": 1810621,
+          "sha256": "46d785dca23516e03d1d173c7f0653408e8a7ac07d5a5f6db868d1e9f2365e23",
+          "key": "BiGo3Fc2ytFX110cokz37KPFBm0VhIUP/AXVZg2DCwM=",
+          "browser_id": "npocmpgjcdakbehbebpmfajfjldlmhcl",
+          "store_id": "mpiodijhokgodhhofbcjdecpffjipkle"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "1.48.1",
+          "url": "https://github.com/gildas-lormeau/SingleFile/releases/download/v1.48.1/singlefile-extension-firefox.zip",
+          "size": 1760919,
+          "sha256": "52ae41df5f9490e36c7de257ae1c7545e65bbfc3be5552f894062df67c5e24af",
+          "browser_id": "{531906d3-e22f-4a6c-a102-8057b88a1a63}"
+        }
+      }
+    },
+    {
+      "id": "translate-web-pages",
+      "name": "Translate Web Pages",
+      "category": "tools",
+      "about": {
+        "en": "Translates pages with Google, Bing or Yandex",
+        "ru": "Переводит страницы через Google, Bing или Яндекс"
+      },
+      "notice": {
+        "en": "The text of a translated page goes to the translation service, and the site can notice it.",
+        "ru": "Текст переводимой страницы уходит в сервис перевода, и сайт может это заметить."
+      },
+      "license": "MPL-2.0",
+      "home": "https://github.com/FilipePS/Traduzir-paginas-web",
+      "chromium": {
+        "package": {
+          "version": "10.2.1.0",
+          "url": "https://github.com/FilipePS/Traduzir-paginas-web/releases/download/v10.2.1.0/TWP_10.2.1.0_Chromium_MV2_deprecated.crx",
+          "size": 486301,
+          "sha256": "bb2e9dee2ac7414c1804ff08fd7df42123e76792a15107c533d5ee10b6b7da32",
+          "browser_id": "bolggfoncklhniejomgplkjcllmnonbh"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "10.2.0.0",
+          "url": "https://github.com/FilipePS/Traduzir-paginas-web/releases/download/v10.2.0.0/TWP_10.2.0.0_Firefox.xpi",
+          "size": 511171,
+          "sha256": "2c770f1bdeeaf4c93fdd13b99858981c12c8da316668c3c957fbe7e36e4c6784",
+          "browser_id": "{036a55b4-5e72-4d05-a06c-cba2dfcc134a}"
+        }
+      }
+    },
+    {
+      "id": "ublacklist",
+      "name": "uBlacklist",
+      "category": "tools",
+      "about": {
+        "en": "Hides the sites you choose from search results",
+        "ru": "Убирает выбранные сайты из результатов поиска"
+      },
+      "notice": {
+        "en": "In Chrome, any site can notice it.",
+        "ru": "В Chrome его может заметить любой сайт."
+      },
+      "license": "MIT",
+      "home": "https://github.com/iorate/ublacklist",
+      "chromium": {
+        "package": {
+          "version": "10.1.3",
+          "url": "https://github.com/iorate/ublacklist/releases/download/v10.1.3/ublacklist-v10.1.3-chrome.zip",
+          "size": 2501115,
+          "sha256": "f3f1fb21501cddd9e269555455c80f641c1c1d2efe9f5978254ecdcaebbad07e",
+          "browser_id": "pncfbmialoiaghdehhbnbhkkgmjanfhe"
+        }
+      },
+      "firefox": {
+        "package": {
+          "version": "10.1.3",
+          "url": "https://github.com/iorate/ublacklist/releases/download/v10.1.3/ublacklist-v10.1.3-firefox.zip",
+          "size": 2500894,
+          "sha256": "164a463289daa9dcb6ecbd68fc3534a73f114f7b833d9c7c8a7c9e5926d3c575",
+          "browser_id": "@ublacklist"
+        }
+      }
+    }
+  ]
+}

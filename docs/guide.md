@@ -10,6 +10,7 @@ HiddenPool works the same way on Windows and macOS; differences are noted where 
 - [Fingerprints](#fingerprints)
 - [Profile passwords](#profile-passwords)
 - [Moving to another computer](#moving-to-another-computer)
+- [Extensions](#extensions)
 - [Cookies](#cookies)
 - [Agents](#agents)
 - [Command line](#command-line)
@@ -143,6 +144,22 @@ A profile with its own password moves encrypted. Its proxy can stay behind, but 
 A profile that already exists there is not added again: sites could link two profiles with the same fingerprint.
 
 Profiles move between Windows and macOS too, and stay signed in. Windows, Mac, Linux, Android and iPhone profiles remain the same device to sites. A profile with the **Real** device takes on the hardware of the new computer; HiddenPool offers to update its fingerprint the first time you open it.
+
+## Extensions
+
+Extensions are kept in one library on the **Extensions** page and installed in the profiles you choose. There are three ways to add one:
+
+- **Ready-made.** Open-source extensions such as uBlock Origin, Bitwarden, Dark Reader and Cookie-Editor, for Chrome and Firefox at once. HiddenPool downloads each from its author's page on GitHub and checks that the file is exactly the one it knows; ClearURLs for Firefox and Decentraleyes come from the stores. Click an extension to see its version, license and what sites can notice about it.
+- **Add extension.** Paste a link from the Chrome Web Store or Firefox Add-ons.
+- **A file or a folder.** Choose it in the same window, or drop it onto the page: `.crx`, `.xpi`, `.zip` or an unpacked extension.
+
+**Install** next to an extension gives it to one profile, a group or all profiles. In a profile, the **Extensions** field shows what it has. An open profile gets the change the next time it opens.
+
+**Sets** go to profiles as a whole. An extension added to a set later appears in every profile that has the set.
+
+Extensions update by themselves. A version that asks for new permissions waits until you allow it. Extensions from files are not updated, and new versions of ready-made ones come with new versions of HiddenPool.
+
+Chrome profiles run older extensions too, those made for Manifest V2: the full uBlock Origin works, not only the Lite version. Extensions that can change the proxy are not added, because they could reveal your real IP address.
 
 ## Cookies
 

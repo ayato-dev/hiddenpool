@@ -16,7 +16,7 @@ use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
 use crate::error::CoreError;
-use crate::extensions::ExtensionsService;
+use crate::extensions::{ExtensionsService, Sources};
 use crate::network::NetworkService;
 use crate::operations::OperationRegistry;
 use crate::places::Places;
@@ -139,7 +139,7 @@ impl Core {
             Arc::new(way_out.clone()),
             Arc::clone(&deps.clock),
             events.clone(),
-            deps.stores,
+            Sources::new(deps.stores, &deps.catalogue)?,
             deps.env.roots.data.join("extensions"),
         );
         let places = Places::new(

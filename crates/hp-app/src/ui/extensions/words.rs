@@ -1,6 +1,7 @@
 //! What extensions are called and what they may do, in words.
 
 use gpui_kit::{AnyElement, App, IntoElement as _, Pixels, SharedString, Styled as _, img};
+use hp_domain::catalogue::ReadyExtension;
 use hp_domain::extension::{
     ALL_SITES, ExtensionCard, Family, Misfit, Origin, PackageProblem, Rights,
 };
@@ -8,7 +9,7 @@ use hp_domain::profile::EngineId;
 use hp_ui::components::tile::Tile;
 use hp_ui::{Icon, Logo, Tone};
 
-use crate::ui::{i18n, profiles};
+use crate::ui::{Ui, i18n, profiles};
 
 pub fn name(card: &ExtensionCard, cx: &App) -> SharedString {
     let language = i18n::locale(cx).code();
@@ -46,25 +47,53 @@ pub fn logo(family: Family) -> Option<Logo> {
 
 pub fn origin(card: &ExtensionCard, cx: &App) -> SharedString {
     match card.origin {
-        // Names of the stores are the same in every language.
-        Origin::ChromeStore => "Chrome Web Store".into(),
-        Origin::Mozilla { .. } => "Firefox Add-ons".into(),
+        Origin::ChromeStore => store(Family::Chromium),
+        Origin::Mozilla { .. } => store(Family::Firefox),
+        Origin::Catalogue { .. } => i18n::text("extensions.ready.title", cx),
         Origin::File => i18n::text("extensions.from_file", cx),
     }
 }
 
-/// The page of the extension in its store.
-pub fn page(card: &ExtensionCard) -> Option<String> {
+/// The store of a family of browsers. Its name is the same in every language.
+pub fn store(family: Family) -> SharedString {
+    match family {
+        Family::Chromium => "Chrome Web Store".into(),
+        Family::Firefox => "Firefox Add-ons".into(),
+    }
+}
+
+/// What the list of ready extensions says about one that has come from there.
+pub fn ready<'a>(card: &ExtensionCard, cx: &'a App) -> Option<&'a ReadyExtension> {
+    match &card.origin {
+        Origin::Catalogue { entry } => Ui::global(cx).extensions.read(cx).ready_one(entry),
+        _ => None,
+    }
+}
+
+/// The page of the extension in its store, or that of its author, and what to call it.
+pub fn page(card: &ExtensionCard, cx: &App) -> Option<(SharedString, String)> {
+    let in_store = |address| Some((i18n::text("extensions.in_store", cx), address));
     match &card.origin {
         Origin::ChromeStore => {
             let id = &card.description.browser_id;
-            Some(format!("https://chromewebstore.google.com/detail/{id}"))
+            in_store(format!("https://chromewebstore.google.com/detail/{id}"))
         }
         Origin::Mozilla { slug } => {
-            Some(format!("https://addons.mozilla.org/firefox/addon/{slug}/"))
+            in_store(format!("https://addons.mozilla.org/firefox/addon/{slug}/"))
+        }
+        Origin::Catalogue { .. } => {
+            let home = ready(card, cx)?.home.clone();
+            Some((i18n::text("extensions.home", cx), home))
         }
         Origin::File => None,
     }
+}
+
+/// What is good to know about a ready extension before it is given to a profile.
+pub fn notice(ready: &ReadyExtension, cx: &App) -> Option<SharedString> {
+    let notice = ready.notice.as_ref()?;
+    let language = i18n::locale(cx).code();
+    Some(notice.in_language(language).to_owned().into())
 }
 
 /// The picture its author has drawn, by its file, or ours.

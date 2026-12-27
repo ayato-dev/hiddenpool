@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod app_id;
 pub mod backup;
+pub mod catalogue;
 pub mod clock;
 pub mod command;
 pub mod cookie;

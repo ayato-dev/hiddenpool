@@ -115,7 +115,7 @@ impl Details {
 
     /// What is seldom done with an extension.
     fn menu(card: &ExtensionCard, count: usize, cx: &App) -> Entries {
-        let (id, name, page) = (card.id, words::name(card, cx), words::page(card));
+        let (id, name, page) = (card.id, words::name(card, cx), words::page(card, cx));
         Rc::new(move |cx| {
             let text = |key: &str| i18n::text(key, cx);
             let name = name.clone();
@@ -123,9 +123,8 @@ impl Details {
                 profiles::show_with("ext", &name, cx);
             });
             let mut entries = vec![show.icon(Icon::Users).enabled(count > 0)];
-            entries.extend(page.clone().map(|page| {
-                MenuEntry::item(text("extensions.in_store"), move |_, cx| cx.open_url(&page))
-                    .icon(Icon::Site)
+            entries.extend(page.clone().map(|(label, page)| {
+                MenuEntry::item(label, move |_, cx| cx.open_url(&page)).icon(Icon::Site)
             }));
             entries.push(MenuEntry::separator());
             let delete = MenuEntry::item(text("extensions.delete"), move |window, cx| {
@@ -183,6 +182,7 @@ impl Render for Details {
         let trouble = words::trouble_in_full(&card, cx);
         let about = card.description.about.in_language(i18n::locale(cx).code());
         let about = (!about.is_empty()).then(|| card::words(about.to_owned(), cx).flex_none());
+        let notice = words::ready(&card, cx).and_then(|ready| words::notice(ready, cx));
         let more = MenuButton::icon(
             "extension-more",
             i18n::text("card.more", cx),
@@ -213,6 +213,7 @@ impl Render for Details {
                     .children(Self::question(&card, cx))
                     .children(trouble.map(|text| card::alert(text, cx)))
                     .children(about)
+                    .children(notice.map(|notice| card::hint(notice, cx)))
                     .children(Self::about(&card, count, cx)),
             )
             .child(

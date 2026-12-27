@@ -6,6 +6,7 @@ use std::io::{Cursor, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use hp_domain::extension::{Description, Family, PackageProblem};
+use hp_platform::files::flush;
 use uuid::Uuid;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -131,6 +132,8 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
         written.is_ok().then_some(name)
     });
     let size = entries.iter().map(|entry| entry.content.len() as u64).sum();
+    // The library names it from here on, and forgets the files of the version before.
+    flush(into).map_err(disk)?;
     Ok(Prepared {
         description,
         size,

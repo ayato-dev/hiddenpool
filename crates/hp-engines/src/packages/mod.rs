@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::extension::compare_versions;
 use hp_domain::profile::{EngineId, VersionId};
-use hp_platform::files::remove_folder;
+use hp_platform::files::{flush, remove_folder};
 use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
 use hp_platform::sync::lock;
@@ -809,7 +809,9 @@ fn put_together(
         files,
         links,
     }
-    .write(staging)
+    .write(staging)?;
+    // From here on the version counts by its name alone.
+    Ok(flush(staging)?)
 }
 
 fn unknown((engine, version): &Key) -> PackagesError {

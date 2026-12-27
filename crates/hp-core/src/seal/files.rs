@@ -14,7 +14,7 @@ use hp_crypto::envelope::{DataKey, Envelope, KeyId};
 use hp_crypto::folder::{self, FolderProblem};
 use hp_domain::ProfileId;
 use hp_domain::session::SealProblem;
-use hp_platform::files::{patiently, remove_folder};
+use hp_platform::files::{flush, patiently, remove_folder};
 use hp_platform::held::tells_of_holder;
 use hp_store::Written;
 use serde_json::Value;
@@ -298,7 +298,7 @@ pub fn unpack(
             }
             bind_cookies(&settings, &half).map_err(|e| problem(&e))?;
             // From now on they count instead of the archive, even when the power fails.
-            patiently(|| folder::flush(&half)).map_err(of_folder)?;
+            flush(&half).map_err(|e| problem(&e))?;
         }
         patiently(|| fs::rename(&half, folders.path(id))).map_err(|e| problem(&e))
     })();
@@ -312,7 +312,7 @@ pub fn unpack(
 
 /// Waits until what lies in the open is on the disk, whatever it is that has written it.
 pub fn flush_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
-    patiently(|| folder::flush(&folders.path(id))).map_err(of_folder)
+    flush(&folders.path(id)).map_err(|e| problem(&e))
 }
 
 /// What an archive says of itself, and its size.

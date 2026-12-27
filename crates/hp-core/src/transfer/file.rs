@@ -15,7 +15,7 @@ use hp_crypto::envelope::{DataKey, Envelope};
 use hp_crypto::folder::{self, FolderProblem, Packer, Part};
 use hp_domain::ProfileId;
 use hp_domain::profile::EngineId;
-use hp_platform::files::remove_folder;
+use hp_platform::files::{flush, remove_folder};
 use hp_platform::held::tells_of_holder;
 use hp_store::Luggage;
 use serde::{Deserialize, Serialize};
@@ -426,6 +426,6 @@ pub fn bring_out(
         Ok(true)
     })?;
     // The person may delete the file as soon as the profiles are here.
-    folder::flush(&into.0)?;
+    flush(&into.0)?;
     Ok(into)
 }

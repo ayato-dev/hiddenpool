@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{AnyElement, App, Context, IntoElement as _, Styled as _, Task, div};
+use gpui_kit::{
+    AnyElement, App, AsyncApp, Context, IntoElement as _, Styled as _, Task, Window, div,
+};
 use hp_domain::command::{Command, Request};
 use hp_domain::error::CommandError;
 use hp_ui::Icon;
@@ -207,6 +209,31 @@ impl Edits {
             Ok(())
         })
     }
+}
+
+/// Waits for the answer to what `this` has asked for, and `take` puts it there. Of a refusal that finds
+/// nobody there any more nobody else would know.
+pub fn hear<S, T>(
+    answer: impl Future<Output = Result<T, CommandError>> + 'static,
+    window: &Window,
+    cx: &Context<S>,
+    take: impl FnOnce(&mut S, Result<T, CommandError>, &mut Window, &mut Context<S>) + 'static,
+) where
+    S: 'static,
+    T: 'static,
+{
+    cx.spawn_in(window, async move |this, cx| {
+        let answer = answer.await;
+        let refusal = answer.as_ref().err().cloned();
+        let heard = this.update_in(cx, |this, window, cx| {
+            take(this, answer, window, cx);
+            cx.notify();
+        });
+        if let (Err(_), Some(error)) = (heard, refusal) {
+            AsyncApp::update(cx, |cx| refuse(&error, cx));
+        }
+    })
+    .detach();
 }
 
 /// Tells of a refusal that has no place of its own on the screen.

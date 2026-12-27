@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px,
 };
 use hp_domain::command::fingerprints::{DeviceModels, ModelsOfDevice};
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate, ProfilesOutput};
@@ -348,30 +348,20 @@ impl Create {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let heard = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match &answer {
-                    Ok(created) => {
-                        this.forget(window, cx);
-                        let cards = created.profiles.clone();
-                        this.store.update(cx, |store, cx| {
-                            store.keep_nothing();
-                            store.learn(cards.clone(), cx);
-                        });
-                        cx.emit(Ended::Created(cards));
-                    }
-                    Err(error) => cx.emit(Ended::Refused(error.clone())),
+        exchange::hear(answer, window, cx, |this, answer, window, cx| {
+            this.busy = false;
+            match answer {
+                Ok(ProfilesOutput { profiles }) => {
+                    this.forget(window, cx);
+                    this.store.update(cx, |store, cx| {
+                        store.keep_nothing();
+                        store.learn(profiles.clone(), cx);
+                    });
+                    cx.emit(Ended::Created(profiles));
                 }
-                cx.notify();
-            });
-            // The window has gone meanwhile, and nobody knows that there are no profiles.
-            if let (Err(_), Err(error)) = (heard, answer) {
-                AsyncApp::update(cx, |cx| exchange::refuse(&error, cx));
+                Err(error) => cx.emit(Ended::Refused(error)),
             }
-        })
-        .detach();
+        });
     }
 
     /// Says what is wrong, and brings the field it is about into sight.

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent, MouseUpEvent,
-    Pixels, Point, TestAppContext, VisualTestContext, Window, px,
+    App, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent,
+    MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, Window, px,
 };
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, ShutdownSignal};
 use hp_domain::command::profiles::ProfileCreate;
@@ -363,9 +363,15 @@ impl Page {
 
     /// The window is closed while the program goes on, and opened again.
     pub fn reopen(&mut self) {
+        self.reopen_after(|_| {});
+    }
+
+    /// The same, and this happens meanwhile.
+    pub fn reopen_after(&mut self, meanwhile: impl FnOnce(&mut App)) {
         self.window.update(|window, _| window.remove_window());
         self.settle();
         let cx: &TestAppContext = &self.window;
+        cx.update(meanwhile);
         cx.update(super::window::show);
         cx.run_until_parked();
         self.window = VisualTestContext::from_window(cx.windows()[0], cx);

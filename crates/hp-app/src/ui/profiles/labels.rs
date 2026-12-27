@@ -297,26 +297,19 @@ impl Labels {
         };
         self.is_adding = true;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = sent.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.is_adding = false;
-                if answer.is_ok() {
-                    undo::forget(cx);
-                }
-                match answer {
-                    // The next name may have been begun meanwhile.
-                    Ok(()) if this.new.read(cx).value() == name => {
-                        this.new
-                            .update(cx, |field, cx| field.set_value("", window, cx));
-                    }
-                    Ok(()) => {}
-                    Err(error) => this.problem = Some(window::explain(&error, cx)),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        exchange::hear(sent, window, cx, move |this, answer, window, cx| {
+            this.is_adding = false;
+            if let Err(error) = answer {
+                this.problem = Some(window::explain(&error, cx));
+                return;
+            }
+            undo::forget(cx);
+            // The next name may have been begun meanwhile.
+            if this.new.read(cx).value() == name {
+                this.new
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+            }
+        });
     }
 
     fn row_element(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {

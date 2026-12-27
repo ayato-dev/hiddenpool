@@ -22,7 +22,7 @@ use crate::ui::card;
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
 use crate::ui::profiles::explain_text;
-use crate::ui::{Ui, i18n, window};
+use crate::ui::{Ui, exchange, i18n, window};
 
 pub struct Sets {
     close: Callback,
@@ -88,26 +88,21 @@ impl Sets {
         self.is_busy = true;
         cx.notify();
         let created = Ui::global(cx).core.call(request);
-        cx.spawn_in(window, async move |this, cx| {
-            let created = created.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.is_busy = false;
-                match created {
-                    Ok(set) => {
-                        // What was written since then is the name of the next one.
-                        if this.name.read(cx).value() == sent {
-                            this.name
-                                .update(cx, |name, cx| name.set_value("", window, cx));
-                        }
-                        choice::for_set(&set, window, cx);
-                        this.store.update(cx, |store, cx| store.learn_set(set, cx));
+        exchange::hear(created, window, cx, move |this, created, window, cx| {
+            this.is_busy = false;
+            match created {
+                Ok(set) => {
+                    // What was written since then is the name of the next one.
+                    if this.name.read(cx).value() == sent {
+                        this.name
+                            .update(cx, |name, cx| name.set_value("", window, cx));
                     }
-                    Err(error) => this.problem = Some(window::explain(&error, cx)),
+                    choice::for_set(&set, window, cx);
+                    this.store.update(cx, |store, cx| store.learn_set(set, cx));
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => this.problem = Some(window::explain(&error, cx)),
+            }
+        });
     }
 
     fn block(&self, set: &ExtensionSet, cx: &App) -> AnyElement {
@@ -220,6 +215,26 @@ mod tests {
 
     use super::*;
     use crate::ui::testing::Page;
+
+    /// The page goes with the window of the program.
+    #[gpui_kit::test]
+    fn a_refusal_is_told_when_the_page_is_gone(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.ask(ExtensionSetCreate {
+            name: GroupName::new("Shop").unwrap(),
+            extension_ids: Vec::new(),
+        });
+        page.window.update(|window, cx| {
+            let sets = cx.new(|cx| Sets::new(Rc::new(|_, _| {}), window, cx));
+            sets.update(cx, |sets, cx| {
+                sets.name
+                    .update(cx, |name, cx| name.set_value("Shop", window, cx));
+                sets.create(window, cx);
+            });
+        });
+        page.settle();
+        assert_eq!(page.toasts(), 1);
+    }
 
     #[gpui_kit::test]
     fn a_name_that_cannot_be_is_told(cx: &mut TestAppContext) {

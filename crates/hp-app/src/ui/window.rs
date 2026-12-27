@@ -17,6 +17,8 @@ use super::shell::Shell;
 use super::sounds::{self, Sound};
 use super::{Failure, Ui, UiError, appearance, close_question, i18n, placement, tray};
 
+/// Troubles that wait for the window: a program without it may run into the same ones for days.
+const MOST_UNTOLD: usize = 3;
 /// The place of the window is saved this long after it was last moved.
 const SETTLED: Duration = Duration::from_millis(500);
 
@@ -31,6 +33,12 @@ enum Presence {
 }
 
 impl Global for Presence {}
+
+/// What went wrong while there was no window to tell it in, the last ones.
+#[derive(Default)]
+struct Untold(Vec<SharedString>);
+
+impl Global for Untold {}
 
 /// Opens the window at the start of the program. A program without a window and without a way
 /// to say so would be a riddle, so a failure ends it.
@@ -89,14 +97,29 @@ pub fn with_window<T>(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) -> T
     handle.update(cx, |_, window, cx| act(window, cx)).ok()
 }
 
-/// Tells about a failure: with a toast and a sound while the window is open. Without a window
-/// the log has it.
+/// Tells about a failure with a toast and a sound. Without a window the toast comes as soon as there
+/// is one.
 pub fn tell_error(text: &SharedString, cx: &mut App) {
     let shown = with_window(cx, |window, cx| tell_error_in(text.clone(), window, cx));
     if shown.is_none() {
         tracing::warn!(%text, "an error came while the window was closed");
         sounds::play(Sound::Failed, cx);
+        let Untold(untold) = cx.default_global();
+        untold.retain(|known| known != text);
+        untold.push(text.clone());
+        let too_many = untold.len().saturating_sub(MOST_UNTOLD);
+        untold.drain(..too_many);
     }
+}
+
+/// The sound of them has been heard already.
+fn tell_the_untold(cx: &mut App) {
+    let Untold(untold) = std::mem::take(cx.default_global());
+    with_window(cx, |window, cx| {
+        for text in untold {
+            toast::show(ToastKind::Error, text, None, window, cx);
+        }
+    });
 }
 
 /// The same in the window it belongs to, which need not be that of the program.
@@ -135,6 +158,7 @@ pub(super) fn open_at(spot: Option<Spot>, cx: &mut App) -> Task<Result<(), UiErr
                         with_window(cx, act);
                     }
                 }
+                tell_the_untold(cx);
                 // Windows may have changed its theme while there was no window to notice it.
                 appearance::follow(cx);
                 Ok(())

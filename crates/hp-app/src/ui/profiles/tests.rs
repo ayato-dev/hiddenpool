@@ -602,6 +602,19 @@ fn a_proxy_that_was_refused_is_not_asked_about(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn what_goes_wrong_without_the_window_is_told_when_it_opens_again(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.reopen_after(|cx| {
+        for text in ["one", "two", "one"] {
+            window::tell_error(&text.into(), cx);
+        }
+    });
+    assert_eq!(page.toasts(), 2);
+    page.reopen();
+    assert_eq!(page.toasts(), 0);
+}
+
+#[gpui_kit::test]
 fn a_refusal_names_the_profile_that_is_in_the_way(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     let shop = page.create("Shop", 2)[1].id;

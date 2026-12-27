@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Global, SharedString, Task, Window, WindowBounds,
-    WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Global, SharedString, Task, Window, WindowOptions,
 };
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::components::window_bar;
 
+use super::placement::Spot;
 use super::settings_store::SettingsStore;
 use super::shell::Shell;
 use super::sounds::{self, Sound};
@@ -104,10 +104,11 @@ fn open(cx: &mut App) -> Task<Result<(), UiError>> {
     open_at(placement::restore(saved, cx), cx)
 }
 
-pub(super) fn open_at(bounds: Option<WindowBounds>, cx: &mut App) -> Task<Result<(), UiError>> {
+pub(super) fn open_at(spot: Option<Spot>, cx: &mut App) -> Task<Result<(), UiError>> {
     let headless = Ui::global(cx).headless;
     let options = WindowOptions {
-        window_bounds: bounds,
+        window_bounds: spot.map(|spot| spot.bounds),
+        display_id: spot.map(|spot| spot.display),
         window_min_size: Some(placement::min_size()),
         show: !headless,
         focus: !headless,
@@ -142,16 +143,16 @@ pub(super) fn open_at(bounds: Option<WindowBounds>, cx: &mut App) -> Task<Result
 
 /// Saves where the window is once it has stopped moving. The returned task is the wait: the
 /// next move replaces it.
-pub fn remember_place(window: &Window, cx: &mut App) -> Task<()> {
-    let bounds = window.window_bounds();
+pub fn remember_place(cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(SETTLED).await;
         cx.update(|cx| {
-            let saved = &SettingsStore::read(cx).ui.windows;
-            let Some(places) = placement::remember(saved, bounds, cx) else {
+            let saved = SettingsStore::read(cx).ui.windows.clone();
+            let places = with_window(cx, |window, cx| placement::remember(&saved, window, cx));
+            let Some(places) = places.flatten() else {
                 return;
             };
-            if places != *saved {
+            if places != saved {
                 let settings = Ui::global(cx).settings.clone();
                 settings.update(cx, |settings, cx| settings.remember_windows(&places, cx));
             }

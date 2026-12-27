@@ -75,8 +75,8 @@ impl Shell {
             cx.observe(&Ui::global(cx).transfer.clone(), |_, _, cx| cx.notify()),
             cx.observe(&Ui::global(cx).updates.clone(), |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, _, cx| appearance::follow(cx)),
-            cx.observe_window_bounds(window, |this, window, cx| {
-                this.settling = window::remember_place(window, cx);
+            cx.observe_window_bounds(window, |this, _, cx| {
+                this.settling = window::remember_place(cx);
             }),
             // What had the focus went away: with its section, or with a page of a window that is
             // still open and keeps the keyboard.

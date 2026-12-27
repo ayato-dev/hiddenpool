@@ -305,11 +305,12 @@ impl Gate {
         loop {
             // The sender lives as long as this gate.
             let _ = held.wait_for(Option::is_none).await;
-            let opened = open().await;
-            // What was opened at the very moment may have come out elsewhere, even if the hold is
-            // over by now.
-            if opened.is_err() || !held.has_changed().unwrap_or(false) {
-                return opened;
+            // What is being opened when a hold begins may come out elsewhere, even if the hold is
+            // over by the time it is open. So nobody waits for it, and it begins anew.
+            tokio::select! {
+                biased;
+                _ = held.changed() => {}
+                opened = open() => return opened,
             }
         }
     }

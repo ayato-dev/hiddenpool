@@ -9,7 +9,7 @@ use std::time::Duration;
 use hp_domain::route::NetProblem;
 use hp_net::check::Probes;
 use hp_net::{Entrance, Opening, Route};
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::time::{sleep, timeout};
 
@@ -108,6 +108,54 @@ async fn what_was_opened_right_before_a_hold_ends() {
     teller.switches(OURS);
     let ended = timeout(SHORT, new.read(&mut [0; 8])).await;
     assert_eq!(ended.unwrap().unwrap_or_default(), 0);
+}
+
+/// A site that has not answered yet must not hear from this computer after the hold either.
+#[tokio::test]
+async fn what_is_still_being_opened_is_given_up_with_the_hold() {
+    let outside = Outside::with_a_site().await;
+    let teller = Teller::at(&outside, "a.test", SERVER).await;
+    let told = outside.address_of("a.test");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let client = listener.local_addr().unwrap();
+    let (asks, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let (mut browser, _) = listener.accept().await.unwrap();
+            let asks = asks.clone();
+            tokio::spawn(async move {
+                browser.read_exact(&mut [0; 3]).await.unwrap();
+                browser.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0; 64];
+                let length = browser.read(&mut request).await.unwrap();
+                if request[..length].windows(6).any(|part| part == b"a.test") {
+                    let mut site = TcpStream::connect(told).await.unwrap();
+                    let done = [5, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+                    browser.write_all(&done).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut browser, &mut site).await;
+                } else {
+                    asks.send(true).unwrap();
+                    let _ = browser.read(&mut request).await;
+                    asks.send(false).unwrap();
+                }
+            });
+        }
+    });
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, client, "", "")]);
+    let entrance = watched(route, "a.test", Some(SERVER));
+    timeout(SOON, teller.is_held()).await.unwrap();
+    sleep(Duration::from_millis(50)).await;
+    let page = browse(&entrance, SITE, 80);
+    let given_up = async {
+        assert_eq!(asked.recv().await, Some(true));
+        teller.switches(OURS);
+        assert_eq!(asked.recv().await, Some(false));
+        assert!(timeout(SHORT, asked.recv()).await.is_err(), "it waits");
+    };
+    tokio::select! {
+        page = page => panic!("nobody has answered: {page:?}"),
+        given_up = timeout(SOON, given_up) => given_up.unwrap(),
+    }
 }
 
 /// The program goes through its server again, but does not end what goes past it.

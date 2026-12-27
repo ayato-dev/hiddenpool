@@ -12,16 +12,32 @@ struct Open(Weak<()>);
 
 impl Global for Open {}
 
-/// The file the person chooses. Nothing when they have closed the window, or have one open already.
-pub fn choose(cx: &mut App) -> Task<Option<PathBuf>> {
+/// What is chosen in the window of the system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    Files,
+    Folders,
+}
+
+/// The one the person chooses. Nothing when they have closed the window, or have one open already.
+pub fn choose(wanted: Wanted, cx: &mut App) -> Task<Option<PathBuf>> {
+    let chosen = prompt(wanted, false, cx);
+    cx.spawn(async move |_| chosen.await?.into_iter().next())
+}
+
+/// The same with as many of them as the person likes.
+pub fn choose_many(wanted: Wanted, cx: &mut App) -> Task<Option<Vec<PathBuf>>> {
+    prompt(wanted, true, cx)
+}
+
+fn prompt(wanted: Wanted, multiple: bool, cx: &mut App) -> Task<Option<Vec<PathBuf>>> {
     let options = PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
+        files: wanted == Wanted::Files,
+        directories: wanted == Wanted::Folders,
+        multiple,
         prompt: None,
     };
-    let files = one(cx, |cx| cx.prompt_for_paths(options));
-    cx.spawn(async move |_| files.await?.into_iter().next())
+    one(cx, |cx| cx.prompt_for_paths(options))
 }
 
 /// The place the person chooses for a new file with this name.

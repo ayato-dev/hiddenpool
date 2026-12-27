@@ -145,7 +145,7 @@ impl Setup {
             "setup-folder",
             i18n::text("setup.change_folder", cx),
             ActionLook::Nested,
-            move |window, cx| this.update(cx, |_, cx| Self::choose_folder(window, cx)),
+            move |_, cx| this.update(cx, |_, cx| Self::choose_folder(cx)),
         );
         let line = div()
             .flex()

@@ -13,8 +13,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, BackgroundExecutor, Bounds, Context, PathPromptOptions,
-    QuitMode, SharedString, Task, WeakEntity, Window, WindowBounds, WindowOptions, px, size,
+    App, AppContext as _, AsyncApp, BackgroundExecutor, Bounds, Context, QuitMode, SharedString,
+    Task, WeakEntity, Window, WindowBounds, WindowOptions, px, size,
 };
 use hp_platform::desktop;
 use hp_platform::instance::InstanceLock;
@@ -26,6 +26,7 @@ use hp_ui::components::window_bar;
 use self::unpacked::Unpacked;
 use self::words::{Text, Words};
 use super::{appearance, i18n};
+use crate::ui::files::{self, Wanted};
 use crate::uninstall::{self, UNINSTALLER};
 
 /// The installer goes on with its own plain pages when it hears this.
@@ -353,18 +354,10 @@ impl Setup {
         }
     }
 
-    fn choose_folder(window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            // No answer: the person has closed the window of Windows.
-            if let Ok(Ok(Some(folders))) = chosen.await
-                && let Some(folder) = folders.into_iter().next()
-            {
+    fn choose_folder(cx: &mut Context<Self>) {
+        let chosen = files::choose(Wanted::Folders, cx);
+        cx.spawn(async move |this, cx| {
+            if let Some(folder) = chosen.await {
                 let _ = this.update(cx, |this, cx| this.take_folder(&folder, cx));
             }
         })

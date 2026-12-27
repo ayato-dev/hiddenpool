@@ -27,6 +27,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::{Kind, is_busy, parts, run};
+use crate::ui::files::Wanted;
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::{chosen, engine_name, entries};
 use crate::ui::proxies::pick::{Offer, ProxyList};
@@ -76,7 +77,7 @@ pub fn is_ours(path: &Path) -> bool {
 
 /// Lets the person choose a file and shows what is in it.
 pub fn choose_file(window: &mut Window, cx: &mut App) {
-    let chosen = files::choose(cx);
+    let chosen = files::choose(Wanted::Files, cx);
     window
         .spawn(cx, async move |cx| {
             if let Some(path) = chosen.await {

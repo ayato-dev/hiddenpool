@@ -7,8 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Subscription, Window,
-    div, px,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::RouteId;
 use hp_domain::command::routes::RouteCreate;
@@ -24,6 +23,7 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::draft::{Draft, Group, Kind, Reason, Shield, Slot, Transport};
 use super::read_text;
+use crate::ui::files::{self, Wanted};
 use crate::ui::profiles::{chosen, explain_text};
 use crate::ui::proxies::{entries, words};
 use crate::ui::{Ui, card, i18n, window};
@@ -272,18 +272,9 @@ impl Fields {
     }
 
     fn choose_file(window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
+        let chosen = files::choose(Wanted::Files, cx);
         cx.spawn_in(window, async move |this, cx| {
-            // No answer: the person has closed the window of Windows.
-            let Ok(Ok(Some(files))) = chosen.await else {
-                return;
-            };
-            let Some(file) = files.into_iter().next() else {
+            let Some(file) = chosen.await else {
                 return;
             };
             let path = file.clone();

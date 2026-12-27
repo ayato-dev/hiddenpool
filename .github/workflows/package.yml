@@ -38,6 +38,19 @@ jobs:
         run: |
           choco install nsis --version 3.11 --yes --no-progress
           ./installer/package.ps1 -Build target/release -Out dist -Repo $env:GITHUB_REPOSITORY -Licenses target/licenses.txt -MakeNsis 'C:\Program Files (x86)\NSIS\makensis.exe'
+      # With the signatures of today and the strictest cloud: what it distrusts does not go out.
+      - name: Microsoft Defender finds nothing
+        run: |
+          $platform = "$env:ProgramData\Microsoft\Windows Defender\Platform"
+          $defender = (Get-ChildItem $platform -Directory | Sort-Object Name | Select-Object -Last 1).FullName + '\MpCmdRun.exe'
+          Set-MpPreference -MAPSReporting Advanced -CloudBlockLevel High -CloudExtendedTimeout 50 -PUAProtection Enabled
+          & $defender -SignatureUpdate
+          Copy-Item dist scanned -Recurse
+          Expand-Archive scanned/*-portable.zip scanned/portable
+          # This way it also looks where the machine has told it not to.
+          $answer = & $defender -Scan -ScanType 3 -File (Resolve-Path scanned).Path -DisableRemediation | Out-String
+          Write-Output "signatures $((Get-MpComputerStatus).AntivirusSignatureVersion)" $answer
+          if ($answer -notmatch 'found no threats') { throw 'Defender distrusts the release: docs/release.md' }
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: windows

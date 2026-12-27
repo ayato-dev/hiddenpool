@@ -13,6 +13,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - A long list opens down from its field and scrolls.
 - An agent needs the permission for proxies to give a profile another proxy.
 - Up to 16 proxies are checked at once instead of 8.
+- A release goes out only after Microsoft Defender has found nothing in it, and GitHub confirms where its files come from.
 - The disk image for the Mac is alive: a beast hops from HiddenPool to Applications. The image has its own icon on the desktop.
 
 ### Fixed

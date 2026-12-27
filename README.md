@@ -137,6 +137,27 @@ Windows 10 22H2 or newer, 64-bit. No administrator rights needed.
 
 If Smart App Control is on, Windows will block HiddenPool, and there is no way to add an exception.
 
+### If the antivirus calls it a trojan
+
+If you got the file from our [releases page](https://github.com/ayato-dev/hiddenpool/releases), this is a false alarm. HiddenPool has no code-signing certificate, few people have downloaded it so far, and it starts browsers and proxies. Antivirus programs distrust that combination without having found anything harmful.
+
+Starting with 0.2.1, a release goes out only after Microsoft Defender, with that day's signatures, has found nothing in it.
+
+You don't have to take our word for it. Check where the file comes from before you allow it:
+
+- Everything HiddenPool does is in this repository, and GitHub builds the releases from it. Browsers, Xray and Tor come from their authors, and their hashes are checked. Starting with 0.2.1, GitHub confirms that a file was built here ([gh](https://cli.github.com) is needed):
+
+  ```powershell
+  gh attestation verify .\HiddenPool-0.2.1-windows-x64-setup.exe --repo ayato-dev/hiddenpool
+  ```
+
+- Compare the hash as described in [Verifying the download](#macos).
+- Or [build it yourself](#building-from-source).
+
+If the file is genuine, bring it back: **Windows Security** → **Virus & threat protection** → **Protection history** → **Actions** → **Restore**. Please also [tell us](https://github.com/ayato-dev/hiddenpool/issues) the name of the threat and the file from that page, so that we can report it to the maker of the antivirus.
+
+The word "Trojan" in the list of connections is the name of a VPN protocol, not of malware.
+
 ### macOS
 
 A Mac with Apple silicon (M1 or newer) and macOS 13 or newer.
@@ -202,6 +223,18 @@ hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 ```
 
 On a Mac the app itself takes the same commands: `/Applications/HiddenPool.app/Contents/MacOS/hiddenpool cli profile_list`.
+
+## Privacy
+
+HiddenPool has no telemetry and no accounts. By itself it goes online only to:
+
+- GitHub for its updates, the browsers and Xray, and the Tor Project for Tor;
+- DB-IP for the list of countries and cities;
+- Chrome Web Store and Firefox Add-ons for the extensions you add;
+- public services that tell an IP address, when it checks a proxy;
+- the name servers of Cloudflare, Google or Quad9, when your network has none of its own.
+
+You can turn off the check for updates in the settings.
 
 ## Limitations
 

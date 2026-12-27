@@ -184,6 +184,7 @@ When a new version is out, a bar with an **Update** button appears at the top of
 | Problem | Solution |
 |---|---|
 | SmartScreen blocks the program | Click **More info**, then **Run anyway**. HiddenPool has no code-signing certificate yet |
+| The antivirus calls the program a trojan or deletes its files | Check where the file comes from and restore it: [how](../README.md#if-the-antivirus-calls-it-a-trojan) |
 | Smart App Control blocks the program | There is no way to add an exception. HiddenPool runs only with Smart App Control turned off |
 | macOS won't open the program | Click **Done**, then go to **System Settings** → **Privacy & Security** and click **Open Anyway** at the bottom |
 | HiddenPool asks to be moved to Applications | It was opened from inside the `.dmg` file. Drag it to Applications and open it there |

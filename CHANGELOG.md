@@ -24,6 +24,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - A site in Chrome that may use the microphone sees the address of the proxy in a call, or none. Through Tor it sees none.
 - A profile you opened yourself stays yours: an agent asks before it closes it or changes its proxy, even if agents are allowed in that profile.
 - Only you can allow agents in a profile. Before, they could switch it on themselves.
+- When Windows shuts down or you sign out, HiddenPool closes the browsers and encrypts protected profiles first, and tells Windows why it needs a moment. Whatever Windows does not wait for is done at the next start.
 - For the cookies of a closed profile an agent needs the permission to open profiles, and without a proxy also the one to go online without it. You may be asked once more where you had answered "Always".
 - In the command line a misspelled parameter is an error, deleting extensions or their sets needs `--yes`, and `tab_close` leaves the last tab open.
 - Profiles deleted for good are removed from backups as well.
@@ -112,6 +113,17 @@ Passwords and data:
 - Importing a profile deleted data of the same profile that were already on the disk.
 - The settings were reset when another program held their file at the start.
 - On a Mac, saved changes could be lost with a sudden loss of power.
+- What you were typing about a profile or a proxy was lost when an update, an agent or Windows ended the program.
+- If the system does not give the key to the proxy passwords, HiddenPool offers to try again instead of deleting them.
+- After a restart, HiddenPool did not find its data if the folder was given as a relative path.
+
+Open profiles:
+
+- On Windows, a Chrome profile opened again with only its last window. It opens with all of them.
+- Reading or changing the cookies of a closed profile replaced its tabs with an empty one.
+- A profile can be closed at any moment of its opening, and a browser found again after a crash closes with all its processes.
+- A profile whose browser refused to close was not watched any more.
+- Many open profiles take less of the processor on a Mac.
 
 Agents:
 
@@ -130,6 +142,8 @@ Window and installer:
 - Space on a button under the list left the profile under the cursor out of the action, and Enter opened its window.
 - Screen readers read out the row or the menu line the keyboard is on.
 - On a new computer the installer could put the program into the folder of its own data, and a removal with the data then stopped halfway.
+- The switch for starting with the system did not know when you had turned HiddenPool off in the Task Manager or in the login items.
+- The window opens on the monitor it was on, and a start in the background no longer brings the window of the running program forward.
 
 ## 0.2.2 - 2026-12-27
 

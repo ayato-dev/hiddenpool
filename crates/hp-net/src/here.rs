@@ -142,8 +142,9 @@ mod tests {
 
     #[tokio::test]
     async fn everything_leaves_from_the_address_of_the_beginning() {
-        let here = Here::at(Some(LOOPBACK), None);
-        let listener = TcpListener::bind((LOOPBACK, 0)).await.unwrap();
+        let own = own_address(SOMEWHERE).unwrap_or(LOOPBACK);
+        let here = Here::at(Some(own), None);
+        let listener = TcpListener::bind((own, 0)).await.unwrap();
         let (stream, accepted) = tokio::join!(
             here.connect(listener.local_addr().unwrap()),
             listener.accept()
@@ -151,8 +152,8 @@ mod tests {
         let stream = stream.unwrap();
         assert_eq!(stream.local_addr().unwrap(), accepted.unwrap().1);
         assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
-        let datagrams = here.datagrams(LOOPBACK).await.unwrap();
-        assert_eq!(datagrams.local_addr().unwrap().ip(), LOOPBACK);
+        let datagrams = here.datagrams(own).await.unwrap();
+        assert_eq!(datagrams.local_addr().unwrap().ip(), own);
         assert!(here.connect("[::1]:9".parse().unwrap()).await.is_err());
         tokio::time::sleep(FRESH).await;
         assert!(!here.is_gone());

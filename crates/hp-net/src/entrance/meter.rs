@@ -279,15 +279,20 @@ mod tests {
         let metered = Metered::new(browser, &meter);
         let mut site = metered.site(sent);
 
-        let all = vec![0; 32 << 20];
-        let waits = timeout(LONG, site.write_all(&all)).await;
-        assert!(waits.is_err(), "it takes nothing");
+        // Windows takes a piece of any size at once, as long as nothing waits before it.
+        let piece = vec![0; 1 << 16];
+        let waits = timeout(LONG, async {
+            loop {
+                site.write_all(&piece).await.unwrap();
+            }
+        });
+        assert!(waits.await.is_err());
         let mut is_abandoned = std::pin::pin!(metered.is_abandoned(SILENCE));
         for _ in 0..8 {
             let waits = timeout(SILENCE, &mut is_abandoned).await;
             assert!(waits.is_err(), "it takes a little now and then");
             taken.read_exact(&mut vec![0; 1 << 20]).await.unwrap();
-            let _ = timeout(SILENCE / 2, site.write_all(&all)).await;
+            let _ = timeout(SILENCE / 2, site.write_all(&piece)).await;
         }
         timeout(SILENCE * 8, is_abandoned).await.unwrap();
     }

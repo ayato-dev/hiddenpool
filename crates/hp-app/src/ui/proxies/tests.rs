@@ -321,7 +321,7 @@ fn a_check_changes_only_its_own_proxy(cx: &mut TestAppContext) {
     let _subscription = page.window.update(|_, cx| {
         let proxies = Ui::global(cx).proxies.clone();
         cx.subscribe(&proxies, move |_, _: &Changed, _| {
-            count.set(count.get() + 1)
+            count.set(count.get() + 1);
         })
     });
     let mut card = page.proxies().remove(0);

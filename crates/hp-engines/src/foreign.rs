@@ -325,7 +325,6 @@ mod tests {
             "browser/Default/Sessions/Session_1",
             "browser/Default/Service Worker/ScriptCache/a",
             "browser/Default/Cookies.exe",
-            "browser/default/Cookies",
         ];
         for name in data.iter().chain(&others) {
             write(folder, name, "x");

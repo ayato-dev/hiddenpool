@@ -544,7 +544,7 @@ async fn page_if_open(core: &TestCore, id: &Value) -> String {
 #[test]
 fn after_a_crash_a_new_profile_without_a_proxy_goes_by_the_proxy_of_the_system() {
     static SYSTEM: Mutex<Option<String>> = Mutex::new(None);
-    let direct = |name: &str| json!({ "name": name, "engine": "aliasmode", "patch": { "skip_direct_prompt": true } });
+    let direct = |name: &str| json!({ "name": name, "engine": "aliasmode" });
     let shop = direct("Shop");
     let dir = crashed(async move {
         let core = core_with_browser().await;

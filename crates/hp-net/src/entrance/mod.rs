@@ -308,9 +308,12 @@ impl Gate {
             // What is being opened when a hold begins may come out elsewhere, even if the hold is
             // over by the time it is open. So nobody waits for it, and it begins anew.
             tokio::select! {
-                biased;
                 _ = held.changed() => {}
-                opened = open() => return opened,
+                opened = open() => {
+                    if opened.is_err() || !held.has_changed().unwrap_or(false) {
+                        return opened;
+                    }
+                }
             }
         }
     }

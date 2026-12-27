@@ -378,7 +378,7 @@ mod tests {
             );
             let list = ProxyList::new(Offer::Others, None, done, on_pick, window, cx);
             let made_of = |text: &'static str| list.made_of(text.into(), cx);
-            assert!(made_of("Ber") == made_of("Berlin"));
+            assert_eq!(made_of("Ber"), made_of("Berlin"));
             // The row of a pasted one is found by all that was pasted.
             let one = made_of("socks5://198.51.100.4:1080");
             assert!(one != made_of("Berlin") && one != made_of("socks5://198.51.100.4:1080 "));

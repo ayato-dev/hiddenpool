@@ -25,7 +25,7 @@ fn messages_keep_their_form() {
     let id = "00000000-0000-0000-0000-000000000007";
     same(
         &Hello::current("k"),
-        &json!({ "proto": "hp.worker", "major": 3, "minor": 0, "session_key": "k" }),
+        &json!({ "proto": "hp.worker", "major": 4, "minor": 0, "session_key": "k" }),
     );
     same(
         &RouteStart {

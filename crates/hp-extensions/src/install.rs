@@ -5,10 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hp_domain::extension::Family;
-use hp_platform::files::replace;
+use hp_platform::files::{patiently, remove_folder, replace};
 use serde_json::Value;
 
 use crate::archive::{self, Entry};
+use crate::crx::ChromeId;
 use crate::manifest::{self, Manifest};
 use crate::package::{UNPACKED, XPI, is_gecko_id};
 use crate::second;
@@ -241,6 +242,8 @@ const SETTINGS: [&str; 2] = ["Secure Preferences", "Preferences"];
 /// The browser itself consists of extensions too. Its settings number the ways an extension has come
 /// by, and this is the one of its own parts, `kComponent`: it knows them without the settings.
 const PART_OF_THE_BROWSER: u64 = 5;
+/// `kInternal`: the browser has loaded it itself and keeps its files.
+const FROM_A_STORE: u64 = 1;
 
 /// The settings of a browser. A file that is not there has nothing in it.
 fn read(path: &Path) -> io::Result<Value> {
@@ -261,6 +264,60 @@ fn forget(folder: &Path, id: &str) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Deletes what the extensions with these identifiers have kept in a profile of Chromium. It does not
+/// do that itself for those it gets from us. What they share with the pages of sites stays.
+pub fn forget_data(profile: &Path, deleted: &[String]) -> io::Result<()> {
+    let data = profile.join("browser").join("Default");
+    for id in deleted.iter().filter(|id| ChromeId::parse(id).is_some()) {
+        let settings = ["Local Extension Settings", "Sync Extension Settings"];
+        let settings = settings.map(|place| data.join(place).join(id));
+        let databases = ["leveldb", "blob"]
+            .map(|kind| format!("IndexedDB/chrome-extension_{id}_0.indexeddb.{kind}"))
+            .map(|place| data.join(place));
+        let places = settings.iter().chain(&databases);
+        let mut there = places.filter(|place| place.exists()).peekable();
+        // The person may have put the same one into this browser by hand.
+        if there.peek().is_some() && !from_a_store(&data)?.contains_key(id) {
+            there.try_for_each(|place| patiently(|| remove_folder(place)))?;
+        }
+    }
+    Ok(())
+}
+
+/// By their identifiers.
+fn from_a_store(folder: &Path) -> io::Result<BTreeMap<String, String>> {
+    let mut found = BTreeMap::new();
+    for file in SETTINGS {
+        let settings = read(&folder.join(file))?;
+        for (id, extension) in known_in(&settings) {
+            if extension["location"] == FROM_A_STORE {
+                found.insert(id.clone(), name_of(folder, id, extension));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// What the settings of Chromium tell of extensions.
+fn known_in(settings: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    let known = settings.pointer("/extensions/settings");
+    known.and_then(Value::as_object).into_iter().flatten()
+}
+
+fn name_of(folder: &Path, id: &str, extension: &Value) -> String {
+    let there = manifest_of(folder, id, extension);
+    let name = name_in(&extension["manifest"]).or_else(|| name_in(&there));
+    name.or_else(|| extension["path"].as_str())
+        .unwrap_or(id)
+        .to_owned()
+}
+
+/// The manifest among the files of the extension.
+fn manifest_of(folder: &Path, id: &str, extension: &Value) -> Value {
+    let path = extension["path"].as_str().unwrap_or(id);
+    manifest_there(&folder.join("Extensions").join(path)).unwrap_or_default()
 }
 
 /// The extensions besides `ours` that may lead the browser past its proxy, or may do anything.
@@ -294,14 +351,11 @@ fn in_chromium(folder: &Path, is_ours: impl Fn(&str) -> bool) -> Vec<Foreign> {
     let mut found = BTreeMap::new();
     for file in SETTINGS {
         let settings = read(&folder.join(file)).unwrap_or_default();
-        let known = settings.pointer("/extensions/settings");
-        for (id, extension) in known.and_then(Value::as_object).into_iter().flatten() {
-            let path = extension["path"].as_str().unwrap_or(id);
-            let there = manifest_there(&folder.join("Extensions").join(path)).unwrap_or_default();
+        for (id, extension) in known_in(&settings) {
+            let there = manifest_of(folder, id, extension);
             let is_known = is_ours(id) || extension["location"] == PART_OF_THE_BROWSER;
             if has_set_proxy(extension) || !is_known && may_set_proxy(extension, &there) {
-                let name = name_in(&extension["manifest"]).or_else(|| name_in(&there));
-                let name = name.unwrap_or(path).to_owned();
+                let name = name_of(folder, id, extension);
                 let place = Place::Settings {
                     folder: folder.to_path_buf(),
                     id: id.clone(),
@@ -646,6 +700,40 @@ mod tests {
         let left = ["ours@x.y.xpi", "notes@x.y.xpi"];
         assert!(left.iter().all(|name| folder.join(name).exists()));
         assert_eq!(std::fs::read_dir(staged).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn what_a_deleted_extension_has_kept_goes_unless_the_browser_has_it_from_a_store() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("browser/Default");
+        let [gone, by_hand, kept] = ["a", "b", "c"].map(|letter| letter.repeat(32));
+        let places = |id: &str| {
+            [
+                format!("Local Extension Settings/{id}"),
+                format!("IndexedDB/chrome-extension_{id}_0.indexeddb.leveldb"),
+            ]
+            .map(|place| data.join(place))
+        };
+        for id in [&gone, &by_hand, &kept] {
+            for place in places(id) {
+                std::fs::create_dir_all(place).unwrap();
+            }
+        }
+        let manifest = json!({ "name": "Notes" });
+        let known = json!({
+            &gone: { "location": 8 }, &by_hand: { "location": 1, "manifest": manifest },
+        });
+        let settings = json!({ "extensions": { "settings": known } });
+        std::fs::write(data.join(SETTINGS[0]), settings.to_string()).unwrap();
+        let deleted = [gone.clone(), by_hand.clone(), "..".to_owned()];
+        forget_data(root.path(), &deleted).unwrap();
+        forget_data(&root.path().join("new"), &deleted).unwrap();
+        let is_there = |id: &str| places(id).map(|place| place.exists());
+        assert_eq!(is_there(&gone), [false; 2]);
+        assert_eq!(
+            (is_there(&by_hand), is_there(&kept)),
+            ([true; 2], [true; 2])
+        );
     }
 
     #[test]

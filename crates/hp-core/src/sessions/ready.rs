@@ -15,7 +15,7 @@ use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_engines::{Hands, Launch, Network, PackagesError, bring_tabs_back, keep_tabs};
-use hp_extensions::{Installed, foreign_with_proxy, has_files, install};
+use hp_extensions::{Installed, foreign_with_proxy, forget_data, has_files, install};
 use hp_platform::held::is_held;
 use hp_platform::memory;
 use hp_platform::process::{Process, SpawnSpec};
@@ -221,7 +221,14 @@ impl Parts {
         let (ours, names): (Vec<_>, Vec<_>) = ours.into_iter().unzip();
         let (folder, remove) = (self.folders.path(card.id), wishes.remove_foreign);
         let family = Family::of(&card.engine);
+        let deleted = self.extensions.deleted().await.map_err(internal(card.id))?;
         let looked = tokio::task::spawn_blocking(move || {
+            if family == Family::Chromium
+                && let Err(error) = forget_data(&folder, &deleted)
+            {
+                // Something holds it, and the next start tries again.
+                tracing::warn!(%error, "the data of a deleted extension stay for now");
+            }
             let mut named = ours.iter().zip(names);
             if let Some((_, name)) = named.find(|(one, _)| !has_files(&folder, family, one)) {
                 return Err(LaunchProblem::NoExtension { name });

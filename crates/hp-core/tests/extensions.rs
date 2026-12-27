@@ -298,6 +298,20 @@ async fn a_profile_tells_which_of_its_extensions_has_no_files() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_extension_is_remembered_until_it_comes_back() {
+    let core = test_core().await;
+    let source = unpacked(&core.dir.path().join("work"), "1.0");
+    let id = ask(&core, "extension_add", json!({ "source": source })).await["id"].take();
+    let extensions = core.store.extensions();
+    let stored = extensions.list().await.unwrap().remove(0);
+    ask(&core, "extension_delete", json!({ "extension_ids": [id] })).await;
+    let told = stored.card.description.browser_id.clone();
+    assert_eq!(extensions.deleted().await.unwrap(), [told]);
+    extensions.put(stored).await.unwrap();
+    assert_eq!(extensions.deleted().await.unwrap(), [] as [&str; 0]);
+}
+
 /// Whoever puts the copy back finds everything it names.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_files_a_backup_needs_stay() {
@@ -615,6 +629,17 @@ async fn sets_reach_the_browsers_and_follow_the_library() {
     let given = json!({ "profile_ids": [id], "add": [notes] });
     ask(&core, "profile_extensions", given).await;
     let folder = core.dir.path().join("profiles").join(id.as_str().unwrap());
+    let known = library(&core).await;
+    // What an extension has kept in the profile.
+    let kept_by = |id: &Value| {
+        let card = cards(&known).iter().find(|card| card["id"] == *id);
+        let settings = folder.join("browser/Default/Local Extension Settings");
+        settings.join(card.unwrap()["browser_id"].as_str().unwrap())
+    };
+    let kept = [&clock, &notes].map(kept_by);
+    for place in &kept {
+        std::fs::create_dir_all(place).unwrap();
+    }
     let runs = async || {
         let launch = json!({ "profile_ids": [id], "allow_direct": true });
         ask(&core, "profile_launch", launch).await;
@@ -667,6 +692,8 @@ async fn sets_reach_the_browsers_and_follow_the_library() {
     );
     assert_eq!(loaded(&runs().await), 0);
     close().await;
+    // Only one of them is gone from the library as well.
+    assert_eq!(kept.map(|place| place.exists()), [true, false]);
 
     // One that the person has put there and that may change the proxy.
     let default = folder.join("browser").join("Default");

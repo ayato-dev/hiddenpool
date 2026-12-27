@@ -717,6 +717,11 @@ impl ExtensionsService {
         })
     }
 
+    /// See [`hp_extensions::forget_data`].
+    pub async fn deleted(&self) -> Result<Vec<String>, CoreError> {
+        Ok(self.inner.store.extensions().deleted().await?)
+    }
+
     /// What the browser of the profile gets, with the names of all that. An extension it does not
     /// take is left out, and the list where the person ticks them tells why.
     pub async fn of_profile(

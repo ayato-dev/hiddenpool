@@ -162,7 +162,9 @@ async fn a_dead_proxy_means_no_network() {
     spy.leads(PUBLIC, echo().await);
 
     // It breaks in the middle of the talk.
-    let entrance = entrance(&through(&spy, vec![hop(Kind::Http, server, "", "")]));
+    spy.names("proxy.test", &[server.ip()]);
+    let hop = named_hop(Kind::Http, "proxy.test", server.port(), "", "");
+    let entrance = entrance(&through(&spy, vec![hop]));
     let answering = async {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = vec![0; 1024];
@@ -186,9 +188,10 @@ async fn a_dead_proxy_means_no_network() {
         entrance.trouble().unwrap().problem,
         NetProblem::ServerRefused
     );
+    let way = ["lookup proxy.test".to_owned(), format!("connect {server}")];
     assert_eq!(
         spy.seen(),
-        vec![format!("connect {server}"); 2],
+        [way.clone(), way].concat(),
         "something went past the proxy"
     );
     assert_eq!(outside.asked(), Vec::<String>::new());

@@ -81,7 +81,8 @@ fn answer(message: &Message) -> Option<Answer> {
     Some((found.collect(), lives.unwrap_or_default()))
 }
 
-/// The network the servers for names are in: that of this computer, or one inside of a tunnel.
+/// The network the servers for names are in: that of this computer, or one inside of a tunnel or
+/// behind a proxy.
 pub trait Network: Sync {
     /// Sends the `question` in a datagram and waits for the answer of this very server to the
     /// question `id`.
@@ -247,6 +248,15 @@ struct Near {
     heard_at: Option<Instant>,
 }
 
+/// Nobody has said where a name leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Silence {
+    /// Others are told about.
+    OfOne,
+    /// Nobody has ever told about any here.
+    OfAll,
+}
+
 pub struct Names {
     /// Of the network the pages go by.
     near: Vec<SocketAddr>,
@@ -275,7 +285,7 @@ impl Names {
         }
     }
 
-    fn of(services: Vec<(String, SocketAddr)>, trust: Trust) -> Self {
+    pub fn of(services: Vec<(String, SocketAddr)>, trust: Trust) -> Self {
         Self {
             near: Vec::new(),
             services,
@@ -295,34 +305,49 @@ impl Names {
         has_six: bool,
         otherwise: Option<&dyn Dialer>,
     ) -> io::Result<Vec<IpAddr>> {
+        match (self.ask(&dialer, name, has_six).await, otherwise) {
+            (Ok(found), _) => Ok(found),
+            (Err(Silence::OfAll), Some(system)) => system.lookup(name).await,
+            (Err(_), _) => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    /// What the servers say, asked by this `network`. Empty when there is no such name.
+    pub async fn ask(
+        &self,
+        network: &dyn Network,
+        name: &str,
+        has_six: bool,
+    ) -> Result<Vec<IpAddr>, Silence> {
         if let Some(found) = self.known.get(name) {
             return Ok(found);
         }
-        let mut search = Search::new(name, has_six).ok_or(io::ErrorKind::NotFound)?;
-        self.ask_near(dialer, &mut search).await;
+        let mut search = Search::new(name, has_six).ok_or(Silence::OfOne)?;
+        self.ask_near(network, &mut search).await;
         if !search.is_enough() {
-            self.ask_services(dialer, &mut search).await;
+            self.ask_services(network, &mut search).await;
         }
         if search.is_enough() {
             return Ok(self.known.put(name, search));
         }
         let is_heard = self.near().heard_at.is_some() || self.services_now.lock().await.is_heard;
-        match otherwise.filter(|_| !is_heard) {
-            Some(system) => system.lookup(name).await,
-            None => Err(io::ErrorKind::NotFound.into()),
-        }
+        Err(if is_heard {
+            Silence::OfOne
+        } else {
+            Silence::OfAll
+        })
     }
 
     fn near(&self) -> MutexGuard<'_, Near> {
         self.near_now.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn ask_near(&self, dialer: &dyn Dialer, search: &mut Search) {
+    async fn ask_near(&self, network: &dyn Network, search: &mut Search) {
         let silent = self.near().silent_until;
         if self.near.is_empty() || silent.is_some_and(|until| Instant::now() < until) {
             return;
         }
-        let asked = search.ask_servers(&dialer, &self.near, NEAR_ANSWERS);
+        let asked = search.ask_servers(network, &self.near, NEAR_ANSWERS);
         let is_heard = asked.await;
         let (mut near, now) = (self.near(), Instant::now());
         if is_heard {
@@ -333,9 +358,9 @@ impl Names {
         }
     }
 
-    async fn ask_services(&self, dialer: &dyn Dialer, search: &mut Search) {
+    async fn ask_services(&self, network: &dyn Network, search: &mut Search) {
         for _ in 0..TRIES {
-            let Some(line) = self.line(dialer).await else {
+            let Some(line) = self.line(network).await else {
                 return;
             };
             let is_heard = search.ask(|name, kind| line.ask(name, kind)).await;
@@ -352,7 +377,7 @@ impl Names {
         }
     }
 
-    async fn line(&self, dialer: &dyn Dialer) -> Option<Line> {
+    async fn line(&self, network: &dyn Network) -> Option<Line> {
         let mut state = self.services_now.lock().await;
         if let Some(line) = state.line.clone().filter(|line| !line.sender.is_closed()) {
             return Some(line);
@@ -363,7 +388,7 @@ impl Names {
         {
             return None;
         }
-        state.line = self.open_first(dialer).await;
+        state.line = self.open_first(network).await;
         state.silent_until = (state.line.is_none() && !state.is_heard).then(|| {
             tracing::warn!("no public service tells the names of sites here");
             Instant::now() + SILENCE
@@ -372,12 +397,12 @@ impl Names {
     }
 
     /// To the service that answers first.
-    async fn open_first(&self, dialer: &dyn Dialer) -> Option<Line> {
+    async fn open_first(&self, network: &dyn Network) -> Option<Line> {
         let services = self.services.iter().zip(0_u32..);
         let mut lines: FuturesUnordered<_> = services
             .map(|((service, address), turn)| async move {
                 sleep(HEAD_START * turn).await;
-                let line = Line::open(dialer, service, *address, self.trust);
+                let line = Line::open(network, service, *address, self.trust);
                 timeout(ANSWERS, line).await.ok().flatten()
             })
             .collect();
@@ -420,12 +445,12 @@ impl Network for &dyn Dialer {
 
 impl Line {
     async fn open(
-        dialer: &dyn Dialer,
+        network: &dyn Network,
         service: &str,
         address: SocketAddr,
         trust: Trust,
     ) -> Option<Self> {
-        let stream: Stream = Box::new(dialer.connect(address).await.ok()?);
+        let stream = network.call(address).await.ok()?;
         let connector = tls::speaking(trust, &[b"h2"]).ok()?;
         let name = Host::Name(service.to_owned());
         let stream = tls::wrap(&connector, &name, stream).await.ok()?;
@@ -461,7 +486,7 @@ impl Line {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -478,7 +503,11 @@ mod tests {
     use super::*;
     use crate::dial::System;
 
-    const SITE: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
+    const SITE: Ipv4Addr = Ipv4Addr::new(93, 184, 216, 34);
+    /// Leads to the router of the home network.
+    pub const HOME: &str = "home.test";
+    /// There is no such name.
+    pub const NOBODY: &str = "nobody.test";
 
     /// The network of this computer. Counts what the system is asked.
     #[derive(Debug, Default)]
@@ -509,15 +538,22 @@ mod tests {
         Ok(Response::new(Full::new(Bytes::from(reply))))
     }
 
-    /// Every site is at the same address, but for one the server cannot tell about.
+    /// Every site is at the same address, but for a few odd ones.
     fn answer_to(asked: &[u8]) -> io::Result<Vec<u8>> {
         let asked = Message::from_vec(asked).map_err(io::Error::other)?;
         let query = asked.queries[0].clone();
         let mut reply = Message::new(asked.metadata.id, MessageType::Response, OpCode::Query);
-        if query.name().to_ascii() == "broken.test." {
-            reply.metadata.response_code = ResponseCode::ServFail;
-        } else if query.query_type() == RecordType::A {
-            let site = RData::A(A(SITE));
+        let ip = match query.name().to_ascii().trim_end_matches('.') {
+            "broken.test" => {
+                reply.metadata.response_code = ResponseCode::ServFail;
+                None
+            }
+            NOBODY => None,
+            HOME => Some(Ipv4Addr::new(192, 168, 1, 1)),
+            _ => Some(SITE),
+        };
+        if let Some(ip) = ip.filter(|_| query.query_type() == RecordType::A) {
+            let site = RData::A(A(ip));
             reply.add_answer(Record::from_rdata(query.name().clone(), 60, site));
         }
         reply.to_vec().map_err(io::Error::other)
@@ -533,7 +569,7 @@ mod tests {
     }
 
     /// A service that says that every site is at the same address.
-    async fn service() -> (SocketAddr, JoinHandle<()>) {
+    pub async fn service() -> (SocketAddr, JoinHandle<()>) {
         let own = rcgen::generate_simple_self_signed(["dns.test".to_owned()]).unwrap();
         let key = PrivatePkcs8KeyDer::from(own.signing_key.serialize_der());
         let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());

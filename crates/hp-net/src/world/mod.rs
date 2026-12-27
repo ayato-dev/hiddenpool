@@ -47,6 +47,9 @@ pub const SITE: &str = "site.test";
 /// A public address that the dialer of a test leads to the site.
 pub const PUBLIC: IpAddr = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
 
+/// Where public services tell names over HTTPS. Nobody is there unless a test puts somebody.
+pub const NAME_SERVICES: [&str; 3] = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
+
 /// What names mean outside this computer, and what the proxies were asked for.
 #[derive(Debug, Clone, Default)]
 pub struct Outside {
@@ -159,7 +162,11 @@ impl Outside {
     }
 
     pub fn find(&self, name: &str) -> Option<SocketAddr> {
-        self.asked.lock().unwrap().push(name.into());
+        if !NAME_SERVICES.contains(&name) {
+            let is_name = name.parse::<IpAddr>().is_err();
+            assert!(is_name, "only names are asked for, not {name}");
+            self.asked.lock().unwrap().push(name.into());
+        }
         self.names.lock().unwrap().get(name).copied()
     }
 }
@@ -453,13 +460,14 @@ async fn socks5(
     if stream.read_exact(&mut head).await.is_err() {
         return;
     }
-    let Address::DomainNameAddress(name, _) = read_address(&mut stream).await else {
-        assert_eq!(head[1], 3, "only names are asked for");
-        if is_mute {
+    let name = match read_address(&mut stream).await {
+        Address::DomainNameAddress(name, _) => name,
+        Address::SocketAddress(address) if head[1] == 1 => address.ip().to_string(),
+        Address::SocketAddress(_) if is_mute => {
             let _ = stream.read_u8().await;
             return;
         }
-        return relay(stream, outside).await;
+        Address::SocketAddress(_) => return relay(stream, outside).await,
     };
     match outside.find(&name) {
         Some(address) => {

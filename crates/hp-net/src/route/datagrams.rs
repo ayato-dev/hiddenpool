@@ -34,8 +34,12 @@ pub enum Datagrams {
         socket: UdpSocket,
         /// The proxy forgets the association when this connection closes.
         control: Stream,
+        way: Arc<Proxies>,
     },
-    Shadowsocks(Box<Sealed>),
+    Shadowsocks {
+        sealed: Box<Sealed>,
+        way: Arc<Proxies>,
+    },
     Tunnel(tunnel::Datagrams),
     /// A network that carries none: they are lost without a word.
     Nowhere,
@@ -50,28 +54,33 @@ impl Datagrams {
     }
 
     /// Through the only proxy of the `way`: no chain carries them.
-    pub(super) async fn beyond(way: &Proxies) -> Result<Self, NetProblem> {
+    pub(super) async fn beyond(way: &Arc<Proxies>) -> Result<Self, NetProblem> {
         let [hop] = &*way.hops else {
             return Err(NetProblem::NoNetwork);
         };
-        let dialer = &*way.dialer;
+        let (dialer, way) = (&*way.dialer, Arc::clone(way));
         match &hop.kit {
             Kit::Socks5 => {
                 let control = reach(dialer, &hop.server).await?;
                 let (socket, control) = associated(dialer, hop, control).await?;
-                Ok(Self::Socks5 { socket, control })
+                Ok(Self::Socks5 {
+                    socket,
+                    control,
+                    way,
+                })
             }
             Kit::Shadowsocks(cryptor) => {
                 let server = dial::server(dialer, &hop.server).await;
                 let socket = connected(dialer, server.map_err(Miss::of_server)?).await?;
-                Ok(Self::Shadowsocks(Box::new(cryptor.datagrams(socket))))
+                let sealed = Box::new(cryptor.datagrams(socket));
+                Ok(Self::Shadowsocks { sealed, way })
             }
             Kit::Http | Kit::Https(_) | Kit::Socks4 => Err(NetProblem::NoNetwork),
         }
     }
 
-    /// Where `target` is, to be asked before [`Self::send`]. A proxy looks names up by itself.
-    /// Elsewhere it may take a while, and nothing else has to wait for it.
+    /// Where `target` is, to be asked before [`Self::send`]. A proxy looks names up by itself, if
+    /// they lead anywhere but home. It may take a while, and nothing else has to wait for it.
     pub fn find(&self, target: &Target) -> BoxFuture<'static, Option<Target>> {
         let Target { host, port } = target.clone();
         let at = move |ip| Target {
@@ -94,8 +103,12 @@ impl Datagrams {
                 let found = tunnel.find(host);
                 Box::pin(async move { found.await.map(at) })
             }
-            Self::Socks5 { .. } | Self::Shadowsocks(_) => {
-                Box::pin(ready(Some(Target { host, port })))
+            Self::Socks5 { way, .. } | Self::Shadowsocks { way, .. } => {
+                let way = Arc::clone(way);
+                Box::pin(async move {
+                    let leads_out = way.leads_out(&host).await;
+                    leads_out.then_some(Target { host, port })
+                })
             }
             Self::Nowhere => Box::pin(ready(None)),
         }
@@ -123,7 +136,7 @@ impl Datagrams {
                 packet.extend(data);
                 socket.send(&packet).await.map(|_| ())
             }
-            Self::Shadowsocks(sealed) => sealed.send(target, data).await,
+            Self::Shadowsocks { sealed, .. } => sealed.send(target, data).await,
             Self::Tunnel(tunnel) => {
                 if let Host::Ip(ip) = target.host {
                     tunnel.send(SocketAddr::new(ip, target.port), data);
@@ -148,7 +161,9 @@ impl Datagrams {
                 let (length, from) = from_either(four, six.as_ref(), buffer).await;
                 Ok((from.into(), &buffer[..length]))
             }
-            Self::Socks5 { socket, control } => loop {
+            Self::Socks5 {
+                socket, control, ..
+            } => loop {
                 let length = tokio::select! {
                     _ = control.read_u8() => return Err(NetProblem::HungUp),
                     received = socket.recv(buffer) => received,
@@ -166,7 +181,7 @@ impl Datagrams {
                 let (length, from) = tunnel.receive(buffer).await;
                 Ok((from.into(), &buffer[..length]))
             }
-            Self::Shadowsocks(sealed) => loop {
+            Self::Shadowsocks { sealed, .. } => loop {
                 match sealed.receive(buffer).await {
                     Ok((length, from)) => return Ok((from, &buffer[..length])),
                     Err(_) => sleep(AFTER_ERROR).await,

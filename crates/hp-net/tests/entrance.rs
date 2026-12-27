@@ -223,7 +223,9 @@ async fn datagrams_go_through_the_proxies_that_carry_them() {
     ] {
         let server = proxy(&outside, kind, login, password).await;
         let spy = Spy::default();
-        let entrance = entrance(&through(&spy, vec![hop(kind, server, login, password)]));
+        spy.names("proxy.test", &[server.ip()]);
+        let hop = named_hop(kind, "proxy.test", server.port(), login, password);
+        let entrance = entrance(&through(&spy, vec![hop]));
         let radio = Radio::open(&entrance).await.unwrap();
         for text in [&b"one"[..], b"two", &[7; 1200]] {
             radio.send(SITE, text).await;
@@ -243,8 +245,9 @@ async fn datagrams_go_through_the_proxies_that_carry_them() {
         assert_eq!(radio.hear().await, None, "{kind:?}");
         assert_eq!(stranger.hear().await, None, "{kind:?}");
         assert_eq!(outside.asked(), Vec::<String>::new(), "{kind:?}");
+        let mut seen = spy.seen().into_iter();
         assert!(
-            !spy.seen().iter().any(|seen| seen.starts_with("lookup")),
+            seen.all(|seen| !seen.starts_with("lookup") || seen == "lookup proxy.test"),
             "{kind:?}"
         );
 
@@ -296,7 +299,9 @@ async fn a_name_told_by_the_proxy_does_not_lead_datagrams_home() {
     };
     let spy = Spy::default();
     spy.names(NAME, &[Ipv4Addr::new(192, 168, 1, 1).into()]);
-    let entrance = entrance(&through(&spy, vec![hop(Kind::Socks5, server, "", "")]));
+    spy.names("proxy.test", &[server.ip()]);
+    let hop = named_hop(Kind::Socks5, "proxy.test", server.port(), "", "");
+    let entrance = entrance(&through(&spy, vec![hop]));
     let (radio, _control) = tokio::join!(Radio::open(&entrance), answers);
     let radio = radio.unwrap();
     radio.send(SITE, b"hello").await;

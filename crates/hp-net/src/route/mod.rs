@@ -8,10 +8,14 @@ mod socks4;
 mod socks5;
 
 use std::fmt;
+use std::io;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
+use hickory_proto::op::Message;
 use hp_domain::Secret;
 use hp_domain::host::Host;
 use hp_domain::route::tor::Tor;
@@ -30,6 +34,7 @@ pub use self::explore::{Explored, Unexplored};
 use self::shadowsocks::Cryptor;
 pub(crate) use self::socks5::greet;
 use crate::dial::{self, Dialer};
+use crate::names::{Names, Network, Silence};
 use crate::program::{Program, tor, xray};
 use crate::tls::{self, NoTls, Trust};
 use crate::tunnel::Tunnel;
@@ -171,7 +176,8 @@ impl Route {
 
     /// The same way for the profile behind one entrance. Tor gives each of them an address of
     /// its own, so that sites do not see that they belong together. The straight way begins
-    /// where this computer is now.
+    /// where this computer is now. Which names one of them has asked about the others do not
+    /// find out.
     pub fn apart(self: Arc<Self>, listener_id: Uuid) -> Arc<Self> {
         let apart = match &self.0 {
             Kind::Straight { begin, .. } => begin.map(Self::straight),
@@ -301,10 +307,13 @@ impl Route {
 }
 
 /// One proxy after another.
-struct Proxies {
+pub(crate) struct Proxies {
     dialer: Arc<dyn Dialer>,
     hops: Arc<[Ready]>,
     program: Option<Inner>,
+    /// Where the last proxy looks names up here: on this computer or in its home network. What
+    /// the rest of the world knows of them.
+    names: Option<Names>,
 }
 
 /// Our own program, the only hop of its way.
@@ -339,10 +348,12 @@ impl From<Proxies> for Route {
 
 impl Proxies {
     fn outside(hops: Vec<Ready>, dialer: Arc<dyn Dialer>) -> Self {
+        let looks_here = hops.iter().all(|ready| ready.hop.proxy.is_near());
         Self {
             dialer,
             hops: hops.into(),
             program: None,
+            names: looks_here.then(|| Names::new(Vec::new())),
         }
     }
 
@@ -351,11 +362,21 @@ impl Proxies {
             dialer,
             hops: [hop].into(),
             program: Some(program),
+            names: None,
         }
     }
 
     /// See [`Route::apart`]. `None`: one way is good for all.
     fn apart(&self, listener_id: Uuid) -> Option<Self> {
+        let dialer = Arc::clone(&self.dialer);
+        if self.names.is_some() {
+            return Some(Self {
+                dialer,
+                hops: Arc::clone(&self.hops),
+                program: None,
+                names: Some(Names::new(Vec::new())),
+            });
+        }
         let inner = self.program.as_ref().filter(|_| self.is_tor())?;
         let hop = &self.hops.first()?.hop;
         let mut proxy = hop.proxy.clone();
@@ -367,7 +388,7 @@ impl Proxies {
         // The same hop has been good a moment ago.
         let hop = Ready::new(hop).ok()?;
         let program = Inner::tor(Arc::clone(&inner.program));
-        Some(Self::inside(program, hop, Arc::clone(&self.dialer)))
+        Some(Self::inside(program, hop, dialer))
     }
 
     fn is_tor(&self) -> bool {
@@ -376,6 +397,10 @@ impl Proxies {
     }
 
     async fn connect(&self, target: &Target) -> Result<Stream, HopProblem> {
+        if !self.leads_out(&target.host).await {
+            let problem = NetProblem::Forbidden;
+            return Err(HopProblem { hop: 0, problem });
+        }
         let trodden = self.program.as_ref().and_then(|it| it.trodden.as_ref());
         let Some(trodden) = trodden else {
             return self.beyond(target).await;
@@ -391,6 +416,21 @@ impl Proxies {
         let first = self.beyond(target).await;
         *trodden = first.is_ok();
         first
+    }
+
+    /// Whether `host` is somewhere in the internet. A proxy of this computer looks a name up
+    /// here, where it may lead to a program beside it or to the router, and nobody would judge
+    /// the address. So the name is asked about first, through the same proxy.
+    async fn leads_out(&self, host: &Host) -> bool {
+        let (Some(names), Host::Name(name)) = (&self.names, host) else {
+            return true;
+        };
+        match names.ask(self, name, true).await {
+            Ok(found) => !found.is_empty() && found.into_iter().all(policy::allows_address),
+            Err(Silence::OfOne) => false,
+            // Otherwise no page at all would open here.
+            Err(Silence::OfAll) => true,
+        }
     }
 
     /// A connection to `target` from the last proxy, or from here when there are none yet.
@@ -422,6 +462,26 @@ async fn reach(dialer: &dyn Dialer, server: &Target) -> Result<TcpStream, NetPro
         Ok(Ok(stream)) => Ok(stream),
         Ok(Err(miss)) => Err(miss.of_server()),
         Err(_) => Err(NetProblem::ServerSilent),
+    }
+}
+
+/// The network behind the last proxy.
+impl Network for Proxies {
+    fn write<'a>(
+        &'a self,
+        _: SocketAddr,
+        _: u16,
+        _: &'a [u8],
+    ) -> BoxFuture<'a, io::Result<Message>> {
+        // Not every proxy carries datagrams, and the services are asked without them.
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
+    fn call(&self, server: SocketAddr) -> BoxFuture<'_, io::Result<Stream>> {
+        Box::pin(async move {
+            let stream = self.beyond(&server.into()).await;
+            stream.map_err(|_| io::ErrorKind::NetworkUnreachable.into())
+        })
     }
 }
 
@@ -487,5 +547,76 @@ impl Ready {
             }
             Kit::Shadowsocks(cryptor) => Ok(cryptor.wrap(stream, next)),
         }
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+#[allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
+mod tests {
+    use super::*;
+    use crate::names::tests::{HOME, NOBODY, service};
+    use crate::tls::Trust;
+    use crate::world::{Kind as Proxy, NAME_SERVICES, Outside, SITE, Spy, hop, proxy};
+
+    fn site(name: &str) -> Target {
+        Target {
+            host: name.parse().unwrap(),
+            port: 443,
+        }
+    }
+
+    /// A way through a proxy of this computer, which knows every name.
+    async fn near(outside: &Outside) -> Proxies {
+        for name in [HOME, NOBODY] {
+            outside.names(name, outside.address_of(SITE));
+        }
+        let server = proxy(outside, Proxy::Socks5, "", "").await;
+        let hop = Ready::new(hop(Proxy::Socks5, server, "", "")).unwrap();
+        let service = SocketAddr::new(NAME_SERVICES[0].parse().unwrap(), 443);
+        let names = Names::of(vec![("dns.test".to_owned(), service)], Trust::Anything);
+        Proxies {
+            names: Some(names),
+            ..Proxies::outside(vec![hop], Arc::new(Spy::default()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_that_leads_home_is_closed_behind_a_proxy_of_this_computer() {
+        let outside = Outside::with_a_site().await;
+        let (service, _works) = service().await;
+        outside.names(NAME_SERVICES[0], service);
+        let route = Route::from(near(&outside).await);
+        assert!(route.connect(&site(SITE)).await.is_ok());
+        for name in [HOME, NOBODY] {
+            let refused = route.connect(&site(name)).await;
+            let refused = refused.map(|_| ()).unwrap_err().problem;
+            assert_eq!(refused, NetProblem::Forbidden, "{name}");
+        }
+        let datagrams = route.datagrams().await.unwrap();
+        assert_eq!(datagrams.find(&site(SITE)).await, Some(site(SITE)));
+        assert_eq!(datagrams.find(&site(HOME)).await, None);
+    }
+
+    /// Otherwise no page would open where the public services are closed.
+    #[tokio::test]
+    async fn where_nobody_tells_names_the_proxy_is_believed() {
+        let outside = Outside::with_a_site().await;
+        let route = Route::from(near(&outside).await);
+        assert!(route.connect(&site(SITE)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn only_a_proxy_of_this_computer_is_asked_about_names() {
+        let hops = |hosts: &[&str]| {
+            let hop = |host: &&str| crate::world::named_hop(Proxy::Socks5, host, 1080, "", "");
+            let hops = hosts.iter().map(hop).collect();
+            Route::through(hops, Arc::new(Spy::default())).unwrap()
+        };
+        let looks_here = |hosts: &[&str]| hops(hosts).proxies().unwrap().names.is_some();
+        assert!(looks_here(&["127.0.0.1"]));
+        assert!(looks_here(&["192.168.1.1", "localhost"]));
+        assert!(!looks_here(&["proxy.example.com"]));
+        // The last one looks the names up, and it is somewhere else.
+        assert!(!looks_here(&["127.0.0.1", "proxy.example.com"]));
     }
 }

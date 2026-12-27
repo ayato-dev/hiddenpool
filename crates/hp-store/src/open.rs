@@ -68,6 +68,8 @@ pub fn open_database(data_root: &Path, clock: &dyn Clock) -> Result<Connection, 
 fn apply_connection_pragmas(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "synchronous", "FULL")?;
+    // A Mac leaves what is flushed in the memory of the disk otherwise.
+    conn.pragma_update(None, "fullfsync", 1)?;
     conn.pragma_update(None, "foreign_keys", 1)?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "trusted_schema", 0)?;

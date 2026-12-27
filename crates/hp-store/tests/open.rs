@@ -52,6 +52,7 @@ fn new_database_gets_application_id_and_wal() {
     assert_eq!(pragma_str(&c, "journal_mode"), "wal");
     assert_eq!(pragma_i64(&c, "foreign_keys"), 1);
     assert_eq!(pragma_i64(&c, "secure_delete"), 1);
+    assert_eq!(pragma_i64(&c, "fullfsync"), 1);
     assert_eq!(pragma_i64(&c, "user_version"), hp_store::LATEST_SCHEMA);
     assert!(
         !d.path().join("backups").exists(),

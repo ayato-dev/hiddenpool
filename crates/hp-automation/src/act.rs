@@ -526,6 +526,9 @@ impl Tab {
     /// `Control+a`, `Enter`: as it is written, `count` times.
     pub async fn press(&self, chord: &str, count: u8) -> Result<Outcome, DriveError> {
         let (held, key) = Key::chord(chord).ok_or_else(|| DriveError::NoKey(chord.to_owned()))?;
+        if key.is_paste(&held) {
+            return Err(DriveError::Clipboard);
+        }
         let mut hand = self.hand.lock().await;
         let before = self.before().await?;
         let mut grip = Grip::new(self);

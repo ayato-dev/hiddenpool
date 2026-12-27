@@ -79,6 +79,8 @@ pub enum DriveError {
     NoOption(String),
     #[error("there is no key {0:?}")]
     NoKey(String),
+    #[error("what the person has copied is not for pages: write a text with page_type")]
+    Clipboard,
 }
 
 /// Which language the browser of the channel speaks.

@@ -246,7 +246,7 @@ pub struct PageType {
 request!(PageType, "page_type", WRITE, Outcome);
 
 /// Presses a key or several at once, for example `Enter`, `Escape`, `Shift+Tab`, `Control+a`
-/// (on a Mac `Command+a`).
+/// (on a Mac `Command+a`). Nothing can be pasted: `page_type` writes a text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PagePressKey {
     #[serde(flatten)]

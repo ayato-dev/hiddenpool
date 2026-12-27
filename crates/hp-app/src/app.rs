@@ -76,7 +76,8 @@ pub fn run(args: &Args) -> ExitCode {
         && wants_back(&copy, locale)
         && copy.take()
     {
-        ended = start_and_serve(args, &mut locale);
+        // A process has one log and one report of a crash. The next one gets its own.
+        ended = Ok(Some(AfterQuit::Restart));
     }
     let ended = ended.and_then(|after| match after {
         #[cfg(target_os = "macos")]
@@ -117,6 +118,10 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
         source,
     })?;
     let Some(lock) = lock else {
+        if args.background {
+            // It is there, and nobody wants its window.
+            return Ok(None);
+        }
         return second_launch(&data).map(|()| None);
     };
 

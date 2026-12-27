@@ -169,6 +169,8 @@ async fn an_addon_of_firefox_is_added_and_brought_up_to_date() {
         (&accepted["version"], accepted.get("waiting")),
         (&json!("2.0"), None)
     );
+    // A second press of the same button is no question about another one.
+    ask(&core, "extension_accept_update", accept("2.0")).await;
 
     // A store in trouble says nothing about its extensions, and the person hears of it.
     shelf.is_broken.store(true, Ordering::Relaxed);

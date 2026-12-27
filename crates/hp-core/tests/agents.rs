@@ -405,6 +405,25 @@ async fn what_the_person_has_taken_stays_theirs_with_another_proxy() {
     claude.call("page_press_key", press).await.unwrap();
 }
 
+/// What a yes is for is written into the question, even when it is nothing yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_about_an_extension_names_its_version() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let folder = core.dir.path().join("clock");
+    std::fs::create_dir_all(&folder).unwrap();
+    let manifest = r#"{ "manifest_version": 3, "name": "Clock", "version": "1.0" }"#;
+    std::fs::write(folder.join("manifest.json"), manifest).unwrap();
+    let clock = ask(&core, "extension_add", json!({ "source": folder })).await;
+    let accept = json!({ "extension_id": clock["id"] });
+    let (told, asked) = tokio::join!(
+        claude.call("extension_accept_update", accept),
+        answers(&core, true, "no")
+    );
+    told.unwrap();
+    assert_eq!(asked["params"]["version"], "1.0");
+}
+
 /// The question said nothing about their browser: it was not theirs yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_yes_does_not_close_what_the_person_has_taken_since() {

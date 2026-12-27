@@ -9,7 +9,7 @@ use hp_domain::command::profiles::{
 use hp_domain::identity::Identity;
 use hp_domain::profile::{
     EngineId, LAUNCH_SCHEMA, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Seal, Tag,
-    numbered_names,
+    VersionId, numbered_names,
 };
 use hp_domain::{ProfileId, RouteId};
 use rusqlite::{Connection, OptionalExtension as _, Row, ToSql};
@@ -83,7 +83,7 @@ fn card(row: &Row<'_>) -> Result<ProfileCard, StoreError> {
             .map(|picture| serde_json::from_str(&picture))
             .transpose()?,
         engine: row.get::<_, String>(6)?.try_into().map_err(bad_row)?,
-        engine_version: row.get(7)?,
+        engine_version: row.get::<_, String>(7)?.try_into().ok(),
         // Missing: this computer.
         device: row
             .get::<_, Option<String>>(24)?
@@ -397,7 +397,7 @@ pub(super) fn fill_open_columns(
     .execute((
         card.id.to_string(),
         card.engine.as_str(),
-        &card.engine_version,
+        version_of(&card),
         card.route_id.to_string(),
         LAUNCH_SCHEMA,
         card.last_launch_at,
@@ -406,6 +406,11 @@ pub(super) fn fill_open_columns(
     ))?;
     write_card(conn, keys, &card, now)?;
     write_tags(conn, &card)
+}
+
+/// Empty: none.
+fn version_of(card: &ProfileCard) -> &str {
+    card.engine_version.as_ref().map_or("", VersionId::as_str)
 }
 
 /// See [`ProfilesRepo::accepted_place`].
@@ -430,7 +435,7 @@ fn insert_card(conn: &Connection, keys: &Keyring, card: &ProfileCard) -> Result<
         card.id.to_string(),
         card.name.as_str(),
         card.engine.as_str(),
-        &card.engine_version,
+        version_of(card),
         card.route_id.to_string(),
         LAUNCH_SCHEMA,
         card.created_at,
@@ -563,7 +568,7 @@ impl ProfilesRepo {
     pub async fn create(
         &self,
         request: ProfileCreate,
-        engine_version: String,
+        engine_version: VersionId,
         identities: Vec<Identity>,
     ) -> Result<Vec<ProfileCard>, StoreError> {
         let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
@@ -597,7 +602,7 @@ impl ProfilesRepo {
                         note: request.note.clone(),
                         picture: request.picture,
                         engine: request.engine.clone(),
-                        engine_version: engine_version.clone(),
+                        engine_version: Some(engine_version.clone()),
                         device: identity.kind(),
                         route_id,
                         extensions: request.extensions.clone(),
@@ -776,29 +781,27 @@ impl ProfilesRepo {
     }
 
     /// Pins every profile of the version `old` to the version `new`, those in the bin too. What
-    /// a locked one is pinned to nobody sees.
+    /// a locked one is pinned to nobody sees. `None`: those that have no version.
     pub async fn change_version(
         &self,
         engine: EngineId,
-        old: String,
-        new: String,
+        old: Option<VersionId>,
+        new: VersionId,
     ) -> Result<(), StoreError> {
         let keys = self.store.keys().clone();
         self.store
             .write_bulk(move |conn| {
-                conn.prepare_cached(
-                    "UPDATE profile SET engine_version = ?3 \
-                     WHERE engine = ?1 AND engine_version = ?2",
-                )?
-                .execute((engine.as_str(), &old, &new))?;
-                for card in unlocked(conn, &keys)? {
-                    if card.engine != engine || card.engine_version != old {
+                let mut cards = select(conn, &keys, "WHERE sealed = 0", &[])?;
+                cards.extend(unlocked(conn, &keys)?);
+                cards.retain(|card| card.engine == engine && card.engine_version == old);
+                for card in cards {
+                    if let Some(mut hidden) = seals::hidden(conn, &keys, card.id)? {
+                        hidden.card.engine_version = Some(new.clone());
+                        seals::hide(conn, &keys, card.id, &hidden)?;
                         continue;
                     }
-                    if let Some(mut hidden) = seals::hidden(conn, &keys, card.id)? {
-                        hidden.card.engine_version.clone_from(&new);
-                        seals::hide(conn, &keys, card.id, &hidden)?;
-                    }
+                    conn.prepare_cached("UPDATE profile SET engine_version = ?2 WHERE id = ?1")?
+                        .execute((card.id.to_string(), new.as_str()))?;
                 }
                 Ok(())
             })

@@ -96,6 +96,10 @@ impl Parts {
         self.may_open(&card, wishes).await?;
         let program = self.program(&card, wishes).await?;
         let (identity, monitor) = self.fit_to_computer(&card, wishes).await?;
+        if identity.engine() != card.engine {
+            // Told in the words of another browser, it would not even hear of its proxy.
+            return Err(internal(id)("the fingerprint is for another browser"));
+        }
         let way = self.store.routes().get(card.route_id).await;
         let way = way.map_err(|error| match error {
             // While a profile is locked nobody knows that it needs the proxy.
@@ -152,7 +156,11 @@ impl Parts {
     ) -> Result<Program, LaunchProblem> {
         let packages = self.engines.packages.clone();
         let folder = self.folders.path(card.id);
-        let (engine, version) = (card.engine.clone(), card.engine_version.clone());
+        let engine = card.engine.clone();
+        let version = card
+            .engine_version
+            .clone()
+            .ok_or(LaunchProblem::NotInstalled)?;
         let has_data = wishes.purpose.has_data();
         let found = tokio::task::spawn_blocking(move || {
             let executable = packages.trusted_executable(&engine, &version);
@@ -166,7 +174,7 @@ impl Parts {
             let inside = packages.browser_version(&engine, &version);
             Ok(Program {
                 executable,
-                browser_version: inside.unwrap_or(version),
+                browser_version: inside.unwrap_or_else(|| version.to_string()),
             })
         });
         found.await.map_err(internal(card.id))?

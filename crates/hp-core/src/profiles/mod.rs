@@ -20,11 +20,11 @@ use hp_domain::identity::{
     user_agent,
 };
 use hp_domain::profile::{
-    EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup,
+    EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, RunState, Startup, VersionId,
 };
 use hp_domain::query::{Now, ProfileQuery, Subject};
 use hp_domain::{Clock, ProfileId, RouteId};
-use hp_engines::EngineIndex;
+use hp_engines::{Packages, PackagesError};
 use hp_store::Store;
 use tokio::sync::Mutex;
 
@@ -41,7 +41,7 @@ pub(crate) struct ProfilesService {
     store: Store,
     clock: Arc<dyn Clock>,
     folders: ProfileFolders,
-    index: EngineIndex,
+    packages: Packages,
     computer: ReadComputer,
     revision: Arc<AtomicU64>,
     /// Held while folders move in or out of `.purge`: tidying must not put back what a purge
@@ -54,14 +54,14 @@ impl ProfilesService {
         store: Store,
         clock: Arc<dyn Clock>,
         folders: ProfileFolders,
-        index: EngineIndex,
+        packages: Packages,
         computer: ReadComputer,
     ) -> Self {
         Self {
             store,
             clock,
             folders,
-            index,
+            packages,
             computer,
             revision: Arc::new(AtomicU64::new(0)),
             purging: Arc::new(Mutex::new(())),
@@ -69,13 +69,26 @@ impl ProfilesService {
     }
 
     /// The version a new profile is pinned to.
-    fn recommended(&self, engine: &EngineId) -> Result<String, CoreError> {
-        let entry = self.index.recommended(engine);
+    fn recommended(&self, engine: &EngineId) -> Result<VersionId, CoreError> {
+        let entry = self.packages.index().recommended(engine);
         let entry = entry.ok_or(CoreError::Invalid {
             field: "engine",
             reason: "engine_unknown",
         })?;
         Ok(entry.version.clone())
+    }
+
+    /// Whoever wants another version than that has to name one that can be had or is there.
+    async fn wanted(&self, engine: &EngineId, version: VersionId) -> Result<VersionId, CoreError> {
+        let (packages, engine) = (self.packages.clone(), engine.clone());
+        let look = move || {
+            if packages.is_known(&engine, &version) {
+                Ok(version)
+            } else {
+                Err(PackagesError::Unknown { engine, version })
+            }
+        };
+        Ok(tokio::task::spawn_blocking(look).await??)
     }
 
     /// Call after every change. Answers with the new revision.
@@ -147,7 +160,7 @@ impl ProfilesService {
         }
         check_launch(&request.launch)?;
         let version = match &request.engine_version {
-            Some(version) => version.clone(),
+            Some(version) => self.wanted(&request.engine, version.clone()).await?,
             None => self.recommended(&request.engine)?,
         };
         let preset = match request.preset_id {
@@ -216,7 +229,7 @@ impl ProfilesService {
                     && engine != card.engine
                 {
                     card.engine = engine;
-                    card.engine_version = version;
+                    card.engine_version = Some(version);
                 }
             })
             .await?;
@@ -245,8 +258,9 @@ impl ProfilesService {
         let computer = self.read_computer().await?;
         let card = self.store.profiles().get(id).await?;
         let own = identity.user_agent.as_deref();
+        let version = card.engine_version.as_ref().map_or("", VersionId::as_str);
         Ok(FingerprintOutput {
-            user_agent: user_agent(own, &identity.os, &card.engine, &card.engine_version),
+            user_agent: user_agent(own, &identity.os, &card.engine, version),
             checked: self.store.identities().last_check(id).await?,
             checking: None,
             choices: hp_fingerprint::choices(&identity, &computer),

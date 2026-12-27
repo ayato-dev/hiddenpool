@@ -2,7 +2,7 @@
 //! each agent uses, and the commands themselves.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -22,6 +22,7 @@ use hp_domain::identity::PhoneView;
 use hp_domain::page::{self, Condition, Dialog, Outcome, Snapshot, Stage, TabId, Target};
 use hp_domain::session::Hold;
 use hp_platform::process::Channel;
+use hp_platform::sync::lock;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
@@ -674,10 +675,6 @@ pub fn site(address: &str) -> String {
     let host = address.find("://").map_or(0, |scheme| scheme + 3);
     let end = address[host..].find(['/', '?', '#']);
     end.map_or(address, |end| &address[..host + end]).to_owned()
-}
-
-fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

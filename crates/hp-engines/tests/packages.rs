@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
-use hp_domain::profile::EngineId;
+use hp_domain::profile::{EngineId, VersionId};
 use hp_engines::{ENGINES, EngineIndex, Line, Opening, Packages, PackagesError, WayOut};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -24,6 +24,14 @@ use zip::write::SimpleFileOptions;
 
 const VERSION: &str = "1.0";
 const ENGINE: EngineId = EngineId::CAMOUCAT;
+
+fn id_of(version: &str) -> VersionId {
+    version.to_owned().try_into().unwrap()
+}
+
+fn the_version() -> VersionId {
+    id_of(VERSION)
+}
 
 /// No proxy in between.
 #[derive(Default)]
@@ -240,7 +248,7 @@ impl Shop {
     }
 
     async fn install(&self) -> EngineState {
-        self.packages.install(&ENGINE, VERSION).unwrap();
+        self.packages.install(&ENGINE, &the_version()).unwrap();
         self.until(|state| !state.is_busy()).await
     }
 }
@@ -265,14 +273,17 @@ async fn open(content: Vec<u8>, moods: Vec<Mood>) -> (Shop, Server) {
 async fn a_version_is_downloaded_installed_and_removed() {
     let (shop, _server) = open(good_archive(), vec![]).await;
     assert_eq!(shop.version().state, EngineState::Available);
-    let missing = shop.packages.trusted_executable(&ENGINE, VERSION);
+    let missing = shop.packages.trusted_executable(&ENGINE, &the_version());
     assert!(
         matches!(missing, Err(PackagesError::NotInstalled { .. })),
         "{missing:?}"
     );
 
     assert_eq!(shop.install().await, EngineState::Installed);
-    let program = shop.packages.trusted_executable(&ENGINE, VERSION).unwrap();
+    let program = shop
+        .packages
+        .trusted_executable(&ENGINE, &the_version())
+        .unwrap();
     assert_eq!(std::fs::read(&program).unwrap(), noise(200_000));
     assert_eq!(
         std::fs::read(shop.folder().join("app/data/a b.txt")).unwrap(),
@@ -284,10 +295,14 @@ async fn a_version_is_downloaded_installed_and_removed() {
     // Another start of the program finds it.
     let again = shop_in(shop.dir, shop.packages.index().clone());
     assert_eq!(again.version().state, EngineState::Installed);
-    again.packages.remove(&ENGINE, VERSION).await.unwrap();
+    again
+        .packages
+        .remove(&ENGINE, &the_version())
+        .await
+        .unwrap();
     assert_eq!(again.version().state, EngineState::Available);
     assert!(!again.folder().exists());
-    let gone = again.packages.remove(&ENGINE, VERSION).await;
+    let gone = again.packages.remove(&ENGINE, &the_version()).await;
     assert!(
         matches!(gone, Err(PackagesError::NotInstalled { .. })),
         "{gone:?}"
@@ -315,7 +330,7 @@ async fn a_server_that_cannot_continue_sends_everything_again() {
 async fn a_new_way_out_takes_over_what_is_being_loaded() {
     let moods = vec![Mood::FallsSilentAfter(80_000)];
     let (shop, server) = open(good_archive(), moods).await;
-    shop.packages.install(&ENGINE, VERSION).unwrap();
+    shop.packages.install(&ENGINE, &the_version()).unwrap();
     shop.until(|state| matches!(state, EngineState::Downloading { done } if done >= 80_000))
         .await;
     shop.way.leave();
@@ -331,22 +346,22 @@ async fn a_pause_keeps_what_has_arrived_and_a_cancel_does_not() {
         Mood::FallsSilentAfter(10_000),
     ];
     let (shop, server) = open(good_archive(), moods).await;
-    shop.packages.install(&ENGINE, VERSION).unwrap();
+    shop.packages.install(&ENGINE, &the_version()).unwrap();
     shop.until(|state| matches!(state, EngineState::Downloading { done } if done >= 80_000))
         .await;
     // Asking again while it goes on is the same request.
-    shop.packages.install(&ENGINE, VERSION).unwrap();
-    let busy = shop.packages.remove(&ENGINE, VERSION).await;
+    shop.packages.install(&ENGINE, &the_version()).unwrap();
+    let busy = shop.packages.remove(&ENGINE, &the_version()).await;
     assert!(matches!(busy, Err(PackagesError::Busy { .. })), "{busy:?}");
-    shop.packages.pause(&ENGINE, VERSION);
+    shop.packages.pause(&ENGINE, &the_version());
     let paused = shop.until(|state| !state.is_busy()).await;
     assert_eq!(paused, EngineState::Paused { done: 80_000 });
 
-    shop.packages.install(&ENGINE, VERSION).unwrap();
+    shop.packages.install(&ENGINE, &the_version()).unwrap();
     shop.until(|state| matches!(state, EngineState::Downloading { done } if done >= 90_000))
         .await;
     assert_eq!(*server.asked_from.lock().unwrap(), [0, 80_000]);
-    shop.packages.cancel(&ENGINE, VERSION);
+    shop.packages.cancel(&ENGINE, &the_version());
     let cancelled = shop.until(|state| !state.is_busy()).await;
     assert_eq!(cancelled, EngineState::Available);
     assert!(!shop.part().exists());
@@ -355,13 +370,13 @@ async fn a_pause_keeps_what_has_arrived_and_a_cancel_does_not() {
 #[tokio::test]
 async fn a_paused_download_can_be_forgotten() {
     let (shop, _server) = open(good_archive(), vec![Mood::FallsSilentAfter(80_000)]).await;
-    shop.packages.install(&ENGINE, VERSION).unwrap();
+    shop.packages.install(&ENGINE, &the_version()).unwrap();
     shop.until(|state| matches!(state, EngineState::Downloading { done } if done >= 80_000))
         .await;
-    shop.packages.pause(&ENGINE, VERSION);
+    shop.packages.pause(&ENGINE, &the_version());
     shop.until(|state| matches!(state, EngineState::Paused { .. }))
         .await;
-    shop.packages.cancel(&ENGINE, VERSION);
+    shop.packages.cancel(&ENGINE, &the_version());
     assert_eq!(shop.version().state, EngineState::Available);
 }
 
@@ -451,13 +466,13 @@ async fn an_archive_that_lies_about_itself_installs_nothing() {
 async fn changed_files_are_noticed_and_can_be_installed_again() {
     let (shop, _server) = open(good_archive(), vec![]).await;
     shop.install().await;
-    shop.packages.check(&ENGINE, VERSION).unwrap();
+    shop.packages.check(&ENGINE, &the_version()).unwrap();
     let state = shop.until(|state| !state.is_busy()).await;
     assert_eq!(state, EngineState::Installed);
 
     let program = shop.folder().join("app/browser.exe");
     std::fs::write(&program, b"another").unwrap();
-    let changed = shop.packages.trusted_executable(&ENGINE, VERSION);
+    let changed = shop.packages.trusted_executable(&ENGINE, &the_version());
     assert!(
         matches!(changed, Err(PackagesError::Damaged { .. })),
         "{changed:?}"
@@ -466,7 +481,7 @@ async fn changed_files_are_noticed_and_can_be_installed_again() {
 
     let damaged = shop.folder().join("app/data/a b.txt");
     std::fs::write(&damaged, b"HELLO").unwrap();
-    shop.packages.check(&ENGINE, VERSION).unwrap();
+    shop.packages.check(&ENGINE, &the_version()).unwrap();
     let state = shop.until(|state| !state.is_busy()).await;
     assert_eq!(state, EngineState::Failed(InstallProblem::Damaged));
 
@@ -486,7 +501,7 @@ async fn what_is_still_held_does_not_stand_in_the_way() {
     }
     std::fs::write(shop.folder().join("app/data/a b.txt"), b"HELLO").unwrap();
     assert_eq!(shop.install().await, EngineState::Installed);
-    shop.packages.remove(&ENGINE, VERSION).await.unwrap();
+    shop.packages.remove(&ENGINE, &the_version()).await.unwrap();
     assert_eq!(shop.version().state, EngineState::Available);
     assert!(beside("trash").join("app/browser.exe").exists());
 }
@@ -529,12 +544,12 @@ mod mac {
         let mode = |name| app.join(name).metadata().unwrap().permissions().mode() & 0o111;
         assert_eq!((mode("browser.exe"), mode("versions/1/data")), (0o111, 0));
 
-        shop.packages.check(&ENGINE, VERSION).unwrap();
+        shop.packages.check(&ENGINE, &the_version()).unwrap();
         let state = shop.until(|state| !state.is_busy()).await;
         assert_eq!(state, EngineState::Installed);
         std::fs::remove_file(app.join("now")).unwrap();
         std::os::unix::fs::symlink("versions/2", app.join("now")).unwrap();
-        shop.packages.check(&ENGINE, VERSION).unwrap();
+        shop.packages.check(&ENGINE, &the_version()).unwrap();
         let state = shop.until(|state| !state.is_busy()).await;
         assert_eq!(state, EngineState::Failed(InstallProblem::Damaged));
     }
@@ -588,14 +603,14 @@ mod mac {
             env: Vec::new(),
         };
         let running = spawn(sleep, false).await.unwrap();
-        let refused = shop.packages.remove(&ENGINE, VERSION).await;
+        let refused = shop.packages.remove(&ENGINE, &the_version()).await;
         assert!(
             matches!(refused, Err(PackagesError::InUse { .. })),
             "{refused:?}"
         );
         running.job.terminate().unwrap();
         running.process.exited().await.unwrap();
-        shop.packages.remove(&ENGINE, VERSION).await.unwrap();
+        shop.packages.remove(&ENGINE, &the_version()).await.unwrap();
         assert!(!shop.folder().exists());
     }
 }
@@ -610,11 +625,27 @@ async fn a_version_that_left_the_list_is_still_there() {
     assert_eq!(versions.len(), 3);
     let old = versions
         .iter()
-        .find(|version| version.version == VERSION)
+        .find(|version| version.version.as_str() == VERSION)
         .unwrap();
     assert_eq!(old.state, EngineState::Installed);
     assert!(!old.recommended);
     assert_eq!(old.installed_size, 200_005);
+}
+
+/// A disk that does not tell large letters from small ones finds it by another name too.
+#[tokio::test]
+async fn a_version_is_there_only_by_its_own_name() {
+    let (shop, _server) = open(good_archive(), vec![]).await;
+    shop.install().await;
+    let other = id_of("1.0-a");
+    std::fs::rename(shop.folder(), shop.folder().with_file_name("1.0-a")).unwrap();
+    let packages = &shop.packages;
+    let program = packages.trusted_executable(&ENGINE, &other);
+    assert!(matches!(program, Err(PackagesError::NotInstalled { .. })));
+    let removed = packages.remove(&ENGINE, &other).await;
+    assert!(matches!(removed, Err(PackagesError::NotInstalled { .. })));
+    assert!(!packages.is_known(&ENGINE, &other));
+    assert!(packages.is_known(&ENGINE, &the_version()));
 }
 
 #[tokio::test]

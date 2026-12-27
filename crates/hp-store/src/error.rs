@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 
 use hp_crypto::CryptoError;
 use hp_domain::profile::{MAX_STAGES, MAX_TAGS};
-use hp_domain::route::LONGEST_CHAIN;
+use hp_domain::route::tor::TorProblem;
+use hp_domain::route::tunnel::TunnelProblem;
+use hp_domain::route::xray::ServerProblem;
+use hp_domain::route::{LONGEST_CHAIN, ProxyProblem, WayProblem};
 use hp_domain::settings::SettingsError;
 use hp_domain::{
     AgentId, ErrorCode, GroupId, HasErrorCode, ProfileId, RouteId, StageId, SubscriptionId,
@@ -93,6 +96,8 @@ pub enum StoreError {
     CopyGone,
     #[error("a chain is two to {LONGEST_CHAIN} different proxies")]
     BadChain,
+    #[error(transparent)]
+    Way(#[from] WayProblem),
     #[error("the password of route {0} is lost")]
     PasswordLost(RouteId),
     /// Another computer, a new Windows, or somebody has removed the key.
@@ -127,6 +132,26 @@ fn sqlite_code(code: SqliteCode) -> ErrorCode {
     }
 }
 
+fn reason_of(problem: WayProblem) -> &'static str {
+    match problem {
+        WayProblem::Proxy(problem) => match problem {
+            ProxyProblem::Login => "proxy_login",
+            ProxyProblem::LoginNotUsed => "proxy_login_not_used",
+            ProxyProblem::Password => "proxy_password",
+            ProxyProblem::PasswordNotUsed => "proxy_password_not_used",
+            ProxyProblem::PasswordMissing => "proxy_password_missing",
+            ProxyProblem::Key(_) => "proxy_key",
+        },
+        WayProblem::Tunnel(TunnelProblem::Key) | WayProblem::Server(ServerProblem::Key) => {
+            "vpn_key"
+        }
+        WayProblem::Tunnel(_) | WayProblem::Server(_) => "vpn_settings",
+        WayProblem::Tor(TorProblem::Country) => "tor_country",
+        WayProblem::Tor(TorProblem::Bridge) => "tor_bridge",
+        WayProblem::Tor(TorProblem::NoBridges) => "tor_no_bridges",
+    }
+}
+
 impl HasErrorCode for StoreError {
     fn code(&self) -> ErrorCode {
         match self {
@@ -141,6 +166,7 @@ impl HasErrorCode for StoreError {
             | Self::KindIsFinal
             | Self::RouteIsBuiltIn
             | Self::BadChain
+            | Self::Way(_)
             | Self::HistoryGone
             | Self::PresetGone
             | Self::CopyGone => ErrorCode::ValidationError,
@@ -171,6 +197,7 @@ impl HasErrorCode for StoreError {
             Self::HistoryGone => Some("history_gone"),
             Self::PresetGone => Some("preset_gone"),
             Self::BadChain => Some("bad_chain"),
+            Self::Way(problem) => Some(reason_of(*problem)),
             Self::ProgramGoesThrough => Some("program_goes_through"),
             _ => None,
         }

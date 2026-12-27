@@ -35,14 +35,6 @@ pub(crate) fn is_time_zone(name: &str) -> bool {
     TIME_ZONES.iter().any(|zone| current_name(zone) == name)
 }
 
-/// The browser the identity belongs to.
-pub(crate) fn engine_of(identity: &Identity) -> EngineId {
-    match identity.machine {
-        Machine::Camoucat { .. } => EngineId::CAMOUCAT,
-        Machine::AliasMode { .. } => EngineId::ALIASMODE,
-    }
-}
-
 /// `None`: the browser decides.
 pub(crate) fn cores_of(identity: &Identity) -> Option<u16> {
     match identity.machine {
@@ -77,7 +69,7 @@ pub fn edited(
     computer: &Computer,
 ) -> Result<Identity, EditProblem> {
     let mut new = identity.clone();
-    let engine = engine_of(identity);
+    let engine = identity.engine();
     let parts = &edit.parts;
     if let Some(kind) = parts.device {
         if !kind.fits(&engine) {
@@ -169,7 +161,7 @@ fn take_model(
     parts: &DeviceParts,
     computer: &Computer,
 ) -> Result<(), EditProblem> {
-    let engine = engine_of(new);
+    let engine = new.engine();
     if let Some(code) = &parts.model {
         let kind = new.kind();
         let mut draw = Draw::new(&new.seed, code);
@@ -356,7 +348,7 @@ fn shows_another_computer(identity: &Identity, computer: &Computer) -> bool {
 pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
     let mut new = identity.clone();
     if shows_another_computer(identity, computer) {
-        crate::become_device(&mut new, &engine_of(identity), DeviceKind::This, computer);
+        crate::become_device(&mut new, &identity.engine(), DeviceKind::This, computer);
         return new;
     }
     for change in outgrown(identity, computer) {

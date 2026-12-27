@@ -4,12 +4,13 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use flate2::bufread::GzDecoder;
 use hp_domain::clock::format_utc_date;
 use hp_domain::engine::InstallProblem;
 use hp_domain::geo::GeoBaseState;
+use hp_platform::sync::lock;
 use reqwest::StatusCode;
 use tokio_util::sync::CancellationToken;
 
@@ -206,10 +207,7 @@ impl GeoFiles {
     }
 
     fn lock(&self) -> MutexGuard<'_, GeoBaseState> {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.state)
     }
 }
 

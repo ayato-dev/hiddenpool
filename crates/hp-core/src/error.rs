@@ -6,10 +6,6 @@ use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::extension::PackageProblem;
 use hp_domain::identity::{AgentProblem, EditProblem, ReadProblem};
 use hp_domain::query::QueryError;
-use hp_domain::route::ProxyProblem;
-use hp_domain::route::tor::TorProblem;
-use hp_domain::route::tunnel::TunnelProblem;
-use hp_domain::route::xray::ServerProblem;
 use hp_domain::settings::SettingsError;
 use hp_domain::subscription::FetchProblem;
 use hp_engines::PackagesError;
@@ -40,12 +36,6 @@ pub enum CoreError {
     #[error(transparent)]
     Reading(#[from] ReadProblem),
     #[error(transparent)]
-    Tor(#[from] TorProblem),
-    #[error(transparent)]
-    Tunnel(#[from] TunnelProblem),
-    #[error(transparent)]
-    Server(#[from] ServerProblem),
-    #[error(transparent)]
     Tools(#[from] hp_engines::IndexError),
     #[error("settings file {}: {source}", path.display())]
     SettingsFile {
@@ -74,8 +64,6 @@ pub enum CoreError {
     AtWork,
     #[error("profiles are pinned to this version of the browser")]
     EnginePinned,
-    #[error(transparent)]
-    Proxy(#[from] ProxyProblem),
     /// A value of a request is outside its limits; `reason` is for the caller's own words.
     #[error("{field}: {reason}")]
     Invalid {
@@ -91,13 +79,9 @@ impl HasErrorCode for CoreError {
             Self::Settings(e) => e.code(),
             Self::Pages(e) => e.code(),
             Self::Query(_)
-            | Self::Proxy(_)
             | Self::Invalid { .. }
             | Self::Subscription(_)
             | Self::Extension(_)
-            | Self::Tor(_)
-            | Self::Tunnel(_)
-            | Self::Server(_)
             | Self::Fingerprint(_)
             | Self::Reading(_)
             | Self::Transfer(_)
@@ -124,8 +108,6 @@ impl HasErrorCode for CoreError {
         match self {
             Self::Store(e) => e.reason(),
             Self::Invalid { reason, .. } => Some(reason),
-            Self::Tunnel(TunnelProblem::Key) | Self::Server(ServerProblem::Key) => Some("vpn_key"),
-            Self::Tunnel(_) | Self::Server(_) => Some("vpn_settings"),
             Self::Fingerprint(problem) => Some(match problem {
                 EditProblem::Screen => "fingerprint_screen",
                 EditProblem::Cores => "fingerprint_cores",
@@ -165,11 +147,6 @@ impl HasErrorCode for CoreError {
                 TransferProblem::Nothing => "transfer_nothing",
                 TransferProblem::Stopped => "transfer_stopped",
             }),
-            Self::Tor(problem) => Some(match problem {
-                TorProblem::Country => "tor_country",
-                TorProblem::Bridge => "tor_bridge",
-                TorProblem::NoBridges => "tor_no_bridges",
-            }),
             Self::Subscription(problem) => Some(match problem {
                 FetchProblem::Address => "subscription_address",
                 FetchProblem::AddressLost => "subscription_address_lost",
@@ -197,14 +174,6 @@ impl HasErrorCode for CoreError {
                 PackageProblem::Disk => "extension_disk",
             }),
             Self::Packages(PackagesError::Unknown { .. }) => Some("engine_unknown"),
-            Self::Proxy(problem) => Some(match problem {
-                ProxyProblem::Login => "proxy_login",
-                ProxyProblem::LoginNotUsed => "proxy_login_not_used",
-                ProxyProblem::Password => "proxy_password",
-                ProxyProblem::PasswordNotUsed => "proxy_password_not_used",
-                ProxyProblem::PasswordMissing => "proxy_password_missing",
-                ProxyProblem::Key(_) => "proxy_key",
-            }),
             _ => None,
         }
     }

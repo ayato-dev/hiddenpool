@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::{App, IntoElement as _, SharedString, Window};
 use hp_domain::command::extensions::ProfileExtensions;
 use hp_domain::extension::{Chosen, ExtensionCard, ExtensionSet, Family, Misfit};
-use hp_domain::profile::{EngineId, ProfileCard};
+use hp_domain::profile::{EngineId, ProfileCard, VersionId};
 use hp_domain::{ExtensionId, ExtensionSetId, ProfileId};
 use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
@@ -60,7 +60,7 @@ struct Target {
 }
 
 impl Target {
-    fn of(engine: &EngineId, version: Option<&str>, cx: &App) -> Self {
+    fn of(engine: &EngineId, version: Option<&VersionId>, cx: &App) -> Self {
         Self {
             engine: engine.clone(),
             version: engines::browser_version(engine, version, cx),
@@ -167,7 +167,7 @@ pub fn for_profiles(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
             .collect();
         let mut targets: Vec<Target> = Vec::new();
         for card in &cards {
-            let target = Target::of(&card.engine, Some(&card.engine_version), cx);
+            let target = Target::of(&card.engine, card.engine_version.as_ref(), cx);
             if !targets.contains(&target) {
                 targets.push(target);
             }

@@ -19,7 +19,6 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::id::{RouteId, SubscriptionId};
 use crate::profile::{EngineId, RouteName};
 use crate::secret::Secret;
-use crate::text::text_key;
 
 pub use check::{CheckReport, DatagramCheck, Exit, Place, Point, Told};
 pub use conf::{Conf, ConfProblem, is_conf, parse_conf};
@@ -112,7 +111,49 @@ pub enum Way {
     Tor(tor::Tor),
 }
 
+/// What is wrong with a way as somebody has written it down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WayProblem {
+    #[error(transparent)]
+    Proxy(#[from] ProxyProblem),
+    #[error(transparent)]
+    Tunnel(#[from] tunnel::TunnelProblem),
+    #[error(transparent)]
+    Server(#[from] xray::ServerProblem),
+    #[error(transparent)]
+    Tor(#[from] tor::TorProblem),
+}
+
 impl Way {
+    /// Whether the settings may be used. They come from links, files and agents, and Tor and Xray
+    /// are told a part of them as it stands. Whether the proxies of a chain exist is a question to
+    /// the database.
+    pub fn check_settings(&self) -> Result<(), WayProblem> {
+        match self {
+            Self::Direct | Self::Chain { .. } => {}
+            Self::Proxy(proxy) => proxy.check_settings()?,
+            Self::Tunnel(tunnel) => tunnel.check()?,
+            Self::Xray(server) => server.check_settings()?,
+            Self::Tor(tor) => tor.check_settings()?,
+        }
+        Ok(())
+    }
+
+    /// The same, and whether the `password` goes with them.
+    pub fn check(&self, password: &str) -> Result<(), WayProblem> {
+        match self {
+            Self::Direct | Self::Chain { .. } => {}
+            Self::Proxy(proxy) => proxy.check(password)?,
+            Self::Tunnel(tunnel) => {
+                tunnel.check()?;
+                tunnel::TunnelKeys::read(password, tunnel.peers.len())?;
+            }
+            Self::Xray(server) => server.check(&xray::ServerKeys::read(password))?,
+            Self::Tor(tor) => tor.check(password)?,
+        }
+        Ok(())
+    }
+
     /// The program of somebody else that has to be here to go this way.
     #[must_use]
     pub fn program(&self) -> Option<EngineId> {
@@ -198,26 +239,6 @@ impl RouteCard {
     }
 }
 
-/// `base`, then `base 2`, `base 3` and so on: the first one whose
-/// [`text_key`] is not taken.
-#[must_use]
-pub fn free_name(base: &RouteName, is_taken: impl Fn(&str) -> bool) -> RouteName {
-    if !is_taken(&base.key()) {
-        return base.clone();
-    }
-    let numbered = (2_usize..).find_map(|number| {
-        let number = number.to_string();
-        let room = RouteName::MAX_CHARS - number.len() - 1;
-        let start: String = base.as_str().chars().take(room).collect();
-        let name = format!("{} {number}", start.trim_end());
-        (!is_taken(&text_key(&name))).then_some(name)
-    });
-    // There are more numbers than names.
-    numbered
-        .and_then(|name| RouteName::new(&name).ok())
-        .unwrap_or_else(|| base.clone())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,19 +251,6 @@ mod tests {
         assert_eq!(serde_json::to_string(&password).unwrap(), "\"<set>\"");
         assert!(Password::new(String::new()).is_empty());
         assert_eq!(serde_json::to_string(&Password::default()).unwrap(), "\"\"");
-    }
-
-    #[test]
-    fn a_taken_name_gets_a_number() {
-        let name = |text: &str| RouteName::new(text).unwrap();
-        let long = "a".repeat(100);
-        let taken = |key: &str| ["de", "de 2", &long].contains(&key);
-        assert_eq!(free_name(&name("NL"), taken), name("NL"));
-        assert_eq!(free_name(&name("DE"), taken), name("DE 3"));
-        assert_eq!(
-            free_name(&name(&"A".repeat(100)), taken),
-            name(&format!("{} 2", "A".repeat(98)))
-        );
     }
 
     #[test]

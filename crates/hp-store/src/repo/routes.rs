@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
+use std::mem::discriminant;
 use std::sync::Arc;
 
 use hp_domain::profile::RouteName;
@@ -9,7 +10,7 @@ use hp_domain::route::tunnel::TunnelKeys;
 use hp_domain::route::xray::ServerKeys;
 use hp_domain::route::{
     CheckReport, FullWay, Hop, LONGEST_CHAIN, Listed, Password, PasswordState, Protocol, Proxy,
-    RouteCard, Way, free_name,
+    RouteCard, Way,
 };
 use hp_domain::{RouteId, Secret};
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -122,10 +123,22 @@ fn mark(way: &Way, password: &str, key: Option<&VaultKey>) -> Option<String> {
     key.map(|key| key.mark(&format!("{known}\n{password}")))
 }
 
-/// Fails with what is wrong before the database refuses without saying which.
-fn check_way(conn: &Connection, id: RouteId, way: &Way) -> Result<(), StoreError> {
-    let Way::Chain { hops } = way else {
-        return Ok(());
+/// Every way is looked at before it is written, wherever it comes from. `password`: `None` when
+/// there is one, but it has stayed behind.
+fn check_way(
+    conn: &Connection,
+    id: RouteId,
+    way: &Way,
+    password: Option<&str>,
+) -> Result<(), StoreError> {
+    match password {
+        Some(password) => way.check(password)?,
+        None => way.check_settings()?,
+    }
+    let hops = match way {
+        Way::Direct => return Err(StoreError::RouteIsBuiltIn),
+        Way::Chain { hops } => hops,
+        Way::Proxy(_) | Way::Tunnel(_) | Way::Xray(_) | Way::Tor(_) => return Ok(()),
     };
     let distinct: HashSet<_> = hops.iter().collect();
     if !(2..=LONGEST_CHAIN).contains(&hops.len()) || distinct.len() != hops.len() {
@@ -311,39 +324,44 @@ impl RoutesRepo {
                 let name = edit.name.unwrap_or(before.name);
                 check_name_is_free(conn, TABLE, (name.as_str(), &name.key()), &id.to_string())?;
                 let is_another = edit.way.as_ref().is_some_and(|way| *way != before.way);
-                let way = edit.way.unwrap_or(before.way);
-                check_way(conn, id, &way)?;
+                let way = edit.way.unwrap_or_else(|| before.way.clone());
+                // The keys of a VPN are no password for a proxy: a secret goes with the kind of
+                // way it was given for.
+                let is_same_kind = discriminant(&way) == discriminant(&before.way);
+                let new = match edit.password {
+                    None if !is_same_kind => Some(Password::default()),
+                    new => new,
+                };
                 let text = id.to_string();
-                let has_password = match &edit.password {
-                    Some(password) if password.is_empty() => {
-                        forget_password(conn, &text)?;
-                        false
-                    }
-                    Some(password) => {
+                let kept = match key.as_deref() {
+                    Some(key) if new.is_none() => key.take(conn, password_of(&text))?,
+                    _ => None,
+                };
+                let password = match (&new, before.password) {
+                    (Some(new), _) => Some(new.expose()),
+                    (None, PasswordState::None) => Some(""),
+                    (None, _) => kept.as_ref().map(|kept| kept.expose().as_str()),
+                };
+                if is_another || new.is_some() {
+                    check_way(conn, id, &way, password)?;
+                }
+                match &new {
+                    Some(new) if new.is_empty() => forget_password(conn, &text)?,
+                    Some(new) => {
                         let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
-                        key.put(conn, password_of(&text), password.expose(), now)?;
-                        true
+                        key.put(conn, password_of(&text), new.expose(), now)?;
                     }
-                    None => before.password != PasswordState::None,
-                };
-                let mark = if has_password {
-                    let kept = match key.as_deref() {
-                        Some(key) => key.take(conn, password_of(&text))?,
-                        None => None,
-                    };
-                    kept.and_then(|kept| mark(&way, kept.expose(), key.as_deref()))
-                } else {
-                    mark(&way, "", None)
-                };
+                    None => {}
+                }
                 let row = NewRow {
                     id,
                     name: &name,
                     way: &way,
-                    has_password,
-                    mark,
+                    has_password: password.is_none_or(|password| !password.is_empty()),
+                    mark: password.and_then(|password| mark(&way, password, key.as_deref())),
                 };
                 write_row(conn, &row, now)?;
-                if edit.password.is_some() || is_another {
+                if new.is_some() || is_another {
                     forget_checks(conn, id)?;
                     // What a person has changed is not for the subscription to change back.
                     conn.execute(
@@ -487,22 +505,29 @@ impl RoutesRepo {
                         kept.ok_or(StoreError::PasswordLost(card.id))
                     }
                 };
+                // An earlier version has taken ways out of files without a look at them, and no
+                // program may be told what is not checked.
                 let card = get(conn, id)?;
                 let ids = match card.way {
                     Way::Direct => Vec::new(),
                     Way::Proxy(_) => vec![id],
                     Way::Chain { hops } => hops,
                     Way::Tunnel(ref tunnel) => {
+                        card.way.check_settings()?;
                         let keys = TunnelKeys::read(password(&card)?.expose(), tunnel.peers.len());
                         let keys = keys.map_err(|_| StoreError::PasswordLost(id))?;
                         return Ok(FullWay::Tunnel(Box::new(tunnel.clone()), keys));
                     }
                     Way::Xray(ref server) => {
-                        let keys = ServerKeys::read(password(&card)?.expose());
+                        let password = password(&card)?;
+                        card.way.check(password.expose())?;
+                        let keys = ServerKeys::read(password.expose());
                         return Ok(FullWay::Xray(server.clone(), keys));
                     }
                     Way::Tor(ref tor) => {
-                        let bridges = Password::new(password(&card)?.expose().clone());
+                        let password = password(&card)?;
+                        card.way.check(password.expose())?;
+                        let bridges = Password::new(password.expose().clone());
                         return Ok(FullWay::Tor(tor.clone(), bridges));
                     }
                 };
@@ -558,6 +583,7 @@ pub(super) fn insert(
     let mut added = Vec::new();
     for route in routes {
         let id = RouteId::new();
+        check_way(conn, id, &route.way, Some(route.password.expose()))?;
         let (name, is_typed) = match route.name {
             Some(name) => (name, exact),
             None => (own_name(&route.way)?, false),
@@ -566,10 +592,9 @@ pub(super) fn insert(
             check_name_is_free(conn, TABLE, (name.as_str(), &name.key()), &id.to_string())?;
             name
         } else {
-            free_name(&name, |key| taken.contains(key))
+            name.unless_taken(|key| taken.contains(key))
         };
         taken.insert(name.key());
-        check_way(conn, id, &route.way)?;
         let row = NewRow {
             id,
             name: &name,
@@ -671,13 +696,13 @@ pub(super) fn settle(
         },
         way => way.clone(),
     };
-    check_way(conn, packed.id, &way)?;
-    let taken = names(conn)?;
     let password = packed.password.expose();
     let is_lost = packed.has_password && packed.password.is_empty();
+    check_way(conn, packed.id, &way, (!is_lost).then_some(password))?;
+    let taken = names(conn)?;
     let row = NewRow {
         id: packed.id,
-        name: &free_name(&packed.name, |key| taken.contains(key)),
+        name: &packed.name.unless_taken(|key| taken.contains(key)),
         way: &way,
         has_password: packed.has_password,
         mark: mark(&way, password, key).filter(|_| !is_lost),
@@ -703,7 +728,7 @@ pub(super) fn server_of(way: &Way, password: &str) -> String {
     let server = match way {
         Way::Proxy(proxy) => format!("{} {}", proxy.address(), proxy.login),
         Way::Xray(server) => {
-            let speech = std::mem::discriminant(&server.speech);
+            let speech = discriminant(&server.speech);
             format!("{speech:?} {}", server.address())
         }
         Way::Tunnel(tunnel) => {
@@ -767,6 +792,7 @@ pub(super) fn replace(
     if is_same {
         return Ok(false);
     }
+    check_way(conn, id, &new.way, Some(new.password.expose()))?;
     let row = NewRow {
         id,
         name: &before.name,

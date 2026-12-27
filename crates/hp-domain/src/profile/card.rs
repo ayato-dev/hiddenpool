@@ -65,6 +65,69 @@ impl TryFrom<String> for EngineId {
     }
 }
 
+/// A version of an engine by the name it has in the index. It becomes the name of a folder with
+/// programs in it, and whoever names one may be a stranger: it never leads out of its place.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(into = "String", try_from = "String")]
+pub struct VersionId(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("a version is 1 to 64 letters, digits, dots and hyphens, with no dot at its ends")]
+pub struct VersionIdError;
+
+impl VersionId {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for VersionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<VersionId> for String {
+    fn from(id: VersionId) -> Self {
+        id.0
+    }
+}
+
+impl TryFrom<String> for VersionId {
+    type Error = VersionIdError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let valid = (1..=64).contains(&text.len())
+            // Windows drops a dot at the end, so two names would be one folder.
+            && !text.starts_with('.')
+            && !text.ends_with('.')
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'));
+        valid.then_some(Self(text)).ok_or(VersionIdError)
+    }
+}
+
+/// A card tells an empty text where there is no version. Whatever else is no version is none either:
+/// one odd profile must not hide the others.
+mod version_or_none {
+    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+
+    use super::VersionId;
+
+    #[allow(clippy::ref_option, reason = "serde asks for it")]
+    pub fn serialize<S: Serializer>(id: &Option<VersionId>, into: S) -> Result<S::Ok, S::Error> {
+        id.as_ref().map_or("", VersionId::as_str).serialize(into)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<VersionId>, D::Error> {
+        Ok(String::deserialize(from)?.try_into().ok())
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ProfileKind {
@@ -151,7 +214,11 @@ pub struct ProfileCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
     pub engine: EngineId,
-    pub engine_version: String,
+    /// `None`: nobody may see it, or what stood there was no version. Such a profile goes on with
+    /// the one new profiles get.
+    #[serde(with = "version_or_none")]
+    #[schemars(with = "String")]
+    pub engine_version: Option<VersionId>,
     /// Which device sites see, out of its fingerprint.
     #[serde(default)]
     pub device: DeviceKind,
@@ -227,7 +294,7 @@ impl ProfileCard {
             note: Note::default(),
             picture: None,
             engine: EngineId::ALIASMODE,
-            engine_version: String::new(),
+            engine_version: None,
             device: DeviceKind::This,
             route_id: RouteId::DIRECT,
             extensions: Chosen::default(),

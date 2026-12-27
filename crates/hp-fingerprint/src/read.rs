@@ -11,7 +11,7 @@ use hp_domain::route::Point;
 use serde_json::Value;
 
 use crate::devices;
-use crate::edit::{edited, engine_of};
+use crate::edit::edited;
 use crate::offer::limits;
 
 /// Nobody has a fingerprint longer than this.
@@ -71,7 +71,7 @@ pub fn read(
     if let (None, Some(agent)) = (parts.device, &parts.user_agent) {
         parts.device = Some(kind_of(agent)?);
     }
-    if parts.device == Some(DeviceKind::Iphone) && !DeviceKind::Iphone.fits(&engine_of(identity)) {
+    if parts.device == Some(DeviceKind::Iphone) && !DeviceKind::Iphone.fits(&identity.engine()) {
         return Err(ReadProblem::Iphone);
     }
     Ok(fit(wish, identity, computer))
@@ -175,7 +175,7 @@ fn fit(
     identity: &Identity,
     computer: &Computer,
 ) -> (IdentityEdit, Vec<EditField>) {
-    let engine = engine_of(identity);
+    let engine = identity.engine();
     let is_chrome = engine == EngineId::ALIASMODE;
     let mut trial = Trial {
         identity,

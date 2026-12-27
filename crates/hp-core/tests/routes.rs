@@ -9,8 +9,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{TestCore, test_core, ui_env};
-use hp_domain::command::{Caller, Command, CommandBus as _, Reply};
+use common::{TestCore, env_for, test_core, ui_env};
+use hp_domain::AgentId;
+use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
 use hp_domain::route::xray::{Browser, Carrier, Cover, Server, Speech};
@@ -262,6 +263,51 @@ async fn a_proxy_is_made_changed_and_removed() {
         .await
         .unwrap();
     assert_eq!(card["route_id"], direct);
+}
+
+/// Whoever may change a proxy could otherwise have its password sent to a server of their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_moves_a_proxy_only_with_its_password() {
+    let core = test_core().await;
+    let proxy = json!({ "kind": "proxy", "protocol": "socks5", "host": "proxy.example.com",
+        "port": 1080, "login": "alice", "password": "s3cret" });
+    let id = ask(&core, "route_create", proxy).await.unwrap()["id"].take();
+    let caller = Caller::Mcp {
+        agent_id: AgentId::new(),
+        name: "Claude".to_owned(),
+    };
+    let change = async |caller: &Caller, change: Value| {
+        let mut params = json!({ "route_id": id });
+        let way = json!({ "kind": "proxy", "protocol": "socks5", "host": "proxy.example.com",
+            "port": 1080, "login": "alice" });
+        params["way"] = way;
+        for (key, value) in change.as_object().unwrap() {
+            params["way"][key] = value.clone();
+        }
+        if let Some(password) = params["way"].as_object_mut().unwrap().remove("password") {
+            params["password"] = password;
+        }
+        let envelope = Envelope {
+            confirmed: true,
+            ..env_for(caller.clone(), "route_update", params)
+        };
+        core.dispatch(envelope).await
+    };
+    for elsewhere in [json!({ "host": "203.0.113.5" }), json!({ "port": 1081 })] {
+        let refused = change(&caller, elsewhere.clone()).await.unwrap_err();
+        assert_eq!(refused.message.args["reason"], "proxy_password_missing");
+        let mut whole = elsewhere;
+        whole["password"] = json!("another");
+        change(&caller, whole).await.unwrap();
+    }
+    // What stays at its place keeps its password, and the person may move it as it is.
+    let there = json!({ "port": 1081, "protocol": "http" });
+    change(&caller, there).await.unwrap();
+    change(&Caller::Ui, json!({})).await.unwrap();
+    let link = json!({ "route_id": id, "with_password": true });
+    let link = ask(&core, "route_link", link).await.unwrap()["link"].take();
+    let wanted = "socks5://alice:another@proxy.example.com:1080#proxy.example.com%3A1080";
+    assert_eq!(link, wanted);
 }
 
 #[tokio::test(flavor = "multi_thread")]

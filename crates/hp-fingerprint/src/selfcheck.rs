@@ -8,7 +8,6 @@ use hp_domain::identity::{
 };
 use serde_json::Value;
 
-use crate::edit::engine_of;
 use crate::place::current_name;
 
 const PROBE: &str = include_str!("probe.js");
@@ -40,7 +39,7 @@ pub fn compare(
 
     let agent = page["agent"].as_str().unwrap_or_default();
     let own = identity.user_agent.as_deref();
-    let wanted = user_agent(own, &identity.os, &engine_of(identity), browser);
+    let wanted = user_agent(own, &identity.os, &identity.engine(), browser);
     note(Aspect::Browser, told(agent == wanted, &wanted, agent));
     let platform = page["platform"].as_str().unwrap_or_default();
     let wanted = identity.os.family.platform();

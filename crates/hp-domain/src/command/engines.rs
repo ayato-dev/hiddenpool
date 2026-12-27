@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Ack, CommandMeta, Request};
 use crate::engine::EngineVersion;
-use crate::profile::EngineId;
+use crate::profile::{EngineId, VersionId};
 
 const WRITE: CommandMeta = CommandMeta::immediate(false);
 /// Fills the disk with gigabytes or frees it of them.
@@ -32,7 +32,7 @@ macro_rules! about_one_version {
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
         pub struct $name {
             pub engine: EngineId,
-            pub version: String,
+            pub version: VersionId,
         }
 
         request!($name, $command, $kind, Ack);

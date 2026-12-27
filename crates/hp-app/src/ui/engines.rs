@@ -12,7 +12,7 @@ use hp_domain::command::engines::{
 };
 use hp_domain::command::{Command, Request};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
-use hp_domain::profile::{EngineId, ProfileCard};
+use hp_domain::profile::{EngineId, ProfileCard, VersionId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::icon_button::IconButton;
@@ -119,13 +119,15 @@ pub fn pretend(cx: &mut App) {
         let known = store.versions.clone();
         let versions = states.into_iter().enumerate().zip(known.iter().cycle());
         store.versions = versions
-            .map(|((ix, state), known)| EngineVersion {
-                version: format!("{}-{ix}", known.version),
-                download_size: 1328 * MB,
-                installed_size: 2599 * MB,
-                profiles: ix * 7,
-                state,
-                ..known.clone()
+            .filter_map(|((ix, state), known)| {
+                Some(EngineVersion {
+                    version: format!("{}-{ix}", known.version).try_into().ok()?,
+                    download_size: 1328 * MB,
+                    installed_size: 2599 * MB,
+                    profiles: ix * 7,
+                    state,
+                    ..known.clone()
+                })
             })
             .collect();
         cx.notify();
@@ -317,17 +319,21 @@ fn installed_entries(version: &EngineVersion) -> Entries {
 }
 
 /// Without a `version` it is the one new profiles get.
-fn find<'a>(engine: &EngineId, version: Option<&str>, cx: &'a App) -> Option<&'a EngineVersion> {
+fn find<'a>(
+    engine: &EngineId,
+    version: Option<&VersionId>,
+    cx: &'a App,
+) -> Option<&'a EngineVersion> {
     let versions = &Ui::global(cx).engines.read(cx).versions;
     let mut of_engine = versions.iter().filter(|known| known.engine == *engine);
     of_engine.find(|known| match version {
-        Some(version) => known.version == version,
+        Some(version) => known.version == *version,
         None => known.recommended,
     })
 }
 
 /// The version of Chromium or Firefox inside.
-pub fn browser_version(engine: &EngineId, version: Option<&str>, cx: &App) -> Option<String> {
+pub fn browser_version(engine: &EngineId, version: Option<&VersionId>, cx: &App) -> Option<String> {
     find(engine, version, cx).map(|known| known.browser_version.clone())
 }
 
@@ -348,7 +354,7 @@ pub fn waits_for(engine: &EngineId, cx: &App) -> Option<SharedString> {
 
 /// How far the browser of the profile is.
 pub fn progress_for(card: &ProfileCard, cx: &App) -> Option<SharedString> {
-    let version = find(&card.engine, Some(&card.engine_version), cx)?;
+    let version = find(&card.engine, card.engine_version.as_ref(), cx)?;
     tell_work(version, cx)
 }
 

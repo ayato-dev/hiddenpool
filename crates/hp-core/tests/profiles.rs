@@ -14,7 +14,8 @@ use hp_core::TestHooks;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
-use hp_domain::profile::ProfileCard;
+use hp_domain::profile::{EngineId, ProfileCard};
+use hp_engines::Packages;
 use serde_json::{Value, json};
 
 async fn ask(core: &TestCore, name: &str, params: Value) -> Result<Value, CommandError> {
@@ -50,7 +51,8 @@ fn folder(core: &TestCore, card: &ProfileCard) -> PathBuf {
 async fn a_profile_is_created_found_and_everybody_hears_of_it() {
     let (core, mut events) = test_core_with_events().await;
     let created = create(&core, "Shop", 2).await;
-    assert_eq!(created[0].engine_version, "159.0");
+    let version = created[0].engine_version.as_ref().unwrap();
+    assert_eq!(version.as_str(), "159.0");
     assert_eq!(
         next_event(&mut events).await,
         CoreEvent::ProfilesChanged { revision: 1 }
@@ -74,6 +76,7 @@ async fn a_request_outside_the_limits_is_refused_with_its_reason() {
         (json!({ "count": 0 }), "count_out_of_range"),
         (json!({ "count": 501 }), "count_out_of_range"),
         (json!({ "engine": "netscape" }), "engine_unknown"),
+        (json!({ "engine_version": "42.0" }), "engine_unknown"),
         (
             json!({ "launch": { "startup": { "pages": too_many } } }),
             "start_pages_out_of_range",
@@ -87,6 +90,17 @@ async fn a_request_outside_the_limits_is_refused_with_its_reason() {
         assert_eq!(refused.message.args["reason"], reason, "{params}");
     }
     assert_eq!(names(&core, json!({})).await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_new_profile_may_have_an_older_version_that_is_still_here() {
+    let core = test_core().await;
+    let engines = core.dir.path().join(hp_engines::ENGINES);
+    let program = std::env::current_exe().unwrap();
+    Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "150.0", &program).unwrap();
+    let old = json!({ "name": "Old", "engine": "aliasmode", "engine_version": "150.0" });
+    let made = ask(&core, "profile_create", old).await.unwrap();
+    assert_eq!(made["profiles"][0]["engine_version"], "150.0");
 }
 
 #[tokio::test]

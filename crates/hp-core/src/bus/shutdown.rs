@@ -1,6 +1,6 @@
 //! The end of the program: who asks for it, what is closed on the way and what comes after.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use hp_domain::command::app::AppQuit;
 use hp_domain::command::registry::CommandName;
@@ -8,6 +8,7 @@ use hp_domain::command::{Caller, CommandBus, Envelope, OperationOutcome, Operati
 use hp_domain::error::CommandError;
 use hp_domain::event::{OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
+use hp_platform::sync::lock;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -27,6 +28,7 @@ impl ShutdownSignal {
         self.fired.cancel();
     }
 
+    #[cfg(feature = "test-support")]
     #[must_use]
     pub fn is_triggered(&self) -> bool {
         self.fired.is_cancelled()
@@ -39,14 +41,12 @@ impl ShutdownSignal {
     /// What is to happen when the program has ended, if it is not simply over.
     #[must_use]
     pub fn after(&self) -> Option<AfterQuit> {
-        let after = self.after.lock();
-        after.unwrap_or_else(PoisonError::into_inner).clone()
+        lock(&self.after).clone()
     }
 
     /// Call before the end begins.
     pub fn follow_with(&self, after: AfterQuit) {
-        let mut slot = self.after.lock().unwrap_or_else(PoisonError::into_inner);
-        *slot = Some(after);
+        *lock(&self.after) = Some(after);
     }
 }
 

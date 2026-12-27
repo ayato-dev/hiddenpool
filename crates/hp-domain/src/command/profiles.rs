@@ -9,7 +9,7 @@ use crate::id::{GroupId, PresetId, ProfileId, RouteId, StageId};
 use crate::identity::DeviceParts;
 use crate::profile::{
     EngineId, Group, GroupName, LabelColor, LaunchMode, LaunchOptions, Note, Picture, ProfileCard,
-    ProfileKind, ProfileName, Stage, StageName, Tag,
+    ProfileKind, ProfileName, Stage, StageName, Tag, VersionId,
 };
 
 /// Profiles one `profile_create` may add.
@@ -72,9 +72,9 @@ pub struct ProfileCreate {
     pub count: u32,
     /// `aliasmode`, with Chromium inside, or `camoucat`, with Firefox.
     pub engine: EngineId,
-    /// Without it: the recommended version.
+    /// One of `engine_list`. Without it: the recommended version.
     #[serde(default)]
-    pub engine_version: Option<String>,
+    pub engine_version: Option<VersionId>,
     /// The device sites see: that of a preset from `preset_list`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<PresetId>,

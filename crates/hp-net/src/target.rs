@@ -1,7 +1,7 @@
 //! Where a connection is to go.
 
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 use hp_domain::host::Host;
 
@@ -23,9 +23,6 @@ impl From<SocketAddr> for Target {
 /// `host:port`, an IPv6 address in brackets.
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.host {
-            Host::Ip(IpAddr::V6(address)) => write!(f, "[{address}]:{}", self.port),
-            host => write!(f, "{host}:{}", self.port),
-        }
+        f.write_str(&self.host.with_port(self.port))
     }
 }

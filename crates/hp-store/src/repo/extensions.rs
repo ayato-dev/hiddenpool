@@ -153,16 +153,9 @@ pub(super) fn settle_set(
     if known.iter().any(|other| other.id == set.id) {
         return Ok(set.id);
     }
-    let is_taken = |name: &GroupName| known.iter().any(|other| other.name.key() == name.key());
-    let mut names = std::iter::once(set.name.clone()).chain((2_usize..).filter_map(|number| {
-        // A name that is too long already loses its end.
-        let room = GroupName::MAX_CHARS - number.to_string().len() - 1;
-        let start: String = set.name.as_str().chars().take(room).collect();
-        GroupName::new(&format!("{} {number}", start.trim_end())).ok()
-    }));
-    let name = names.find(|name| !is_taken(name));
+    let is_taken = |key: &str| known.iter().any(|other| other.name.key() == key);
     let set = ExtensionSet {
-        name: name.unwrap_or_else(|| set.name.clone()),
+        name: set.name.unless_taken(is_taken),
         ..set.clone()
     };
     write_set(conn, &set, now)?;

@@ -8,7 +8,7 @@ use hp_domain::identity::{
 use hp_domain::profile::EngineId;
 
 use crate::catalogue::{Form, Ready, Shown};
-use crate::edit::{TIME_ZONES, cores_of, engine_of};
+use crate::edit::{TIME_ZONES, cores_of};
 use crate::{COMMON_CORES, devices, fits};
 
 /// What Chromium tells of the memory, in gigabytes. More is told as the last one.
@@ -67,7 +67,7 @@ pub(crate) struct Limits {
 }
 
 pub(crate) fn limits(identity: &Identity, computer: &Computer) -> Limits {
-    let (kind, engine) = (identity.kind(), engine_of(identity));
+    let (kind, engine) = (identity.kind(), identity.engine());
     let mut screens = devices::screens(kind, &engine, computer);
     if kind == DeviceKind::This {
         let monitor = computer.monitor.map(Monitor::css_size);
@@ -178,7 +178,7 @@ fn densities(identity: &Identity, computer: &Computer) -> Vec<u16> {
         return Vec::new();
     };
     // The styles of Firefox would go on telling the real one, and a phone has only its own.
-    if engine_of(identity) != EngineId::ALIASMODE || device.kind.is_phone() {
+    if identity.engine() != EngineId::ALIASMODE || device.kind.is_phone() {
         return Vec::new();
     }
     let is_mac = device.kind == DeviceKind::Mac;
@@ -195,7 +195,7 @@ fn densities(identity: &Identity, computer: &Computer) -> Vec<u16> {
 /// What the fingerprint may be changed to on this computer.
 #[must_use]
 pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
-    let (kind, engine) = (identity.kind(), engine_of(identity));
+    let (kind, engine) = (identity.kind(), identity.engine());
     let offer = Offer {
         limits: limits(identity, computer),
         gpus: Vec::new(),

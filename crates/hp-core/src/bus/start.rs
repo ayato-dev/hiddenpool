@@ -91,13 +91,6 @@ impl Core {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let registry = OperationRegistry::spawn(events.clone(), Arc::clone(&deps.clock))?;
         let folders = ProfileFolders::new(deps.env.roots.profiles.clone());
-        let profiles = ProfilesService::new(
-            deps.store.clone(),
-            Arc::clone(&deps.clock),
-            folders.clone(),
-            deps.index.clone(),
-            deps.computer,
-        );
         let state = Arc::new(StateFile::open(&deps.env.roots.data));
         let instance = instance_id(&current_user_id()?, &deps.env.roots.data);
         let vault = Vault::new(deps.store.clone(), deps.keychain, &instance);
@@ -127,6 +120,13 @@ impl Core {
         };
         let packages = bring(deps.index, ENGINES, CoreEvent::EnginesChanged);
         let engines = EnginesService::new(deps.store.clone(), packages.clone(), &deps.env);
+        let profiles = ProfilesService::new(
+            deps.store.clone(),
+            Arc::clone(&deps.clock),
+            folders.clone(),
+            packages.clone(),
+            deps.computer,
+        );
         let tools = EngineIndex::parse(&deps.tools)?;
         let tools = ToolsService::new(bring(tools, "tools", CoreEvent::RoutesChanged));
         network.use_tools(tools.clone());

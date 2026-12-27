@@ -1,19 +1,20 @@
 //! Servers that are reached with Xray: VLESS, `VMess`, Trojan and Hysteria2 (03 §5.9, §5.10).
 
+mod extra;
 pub(super) mod link;
 
 use std::fmt;
-use std::net::IpAddr;
 use std::num::NonZeroU16;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 use super::Password;
 use crate::host::Host;
+
+pub use extra::Extra;
 
 /// The longest text a link may put into one field.
 const LONGEST_FIELD: usize = 4096;
@@ -127,9 +128,9 @@ pub enum Carrier {
         web: Web,
         #[serde(default)]
         mode: String,
-        /// Settings of the kind itself, as they are.
-        #[serde(default, skip_serializing_if = "Map::is_empty")]
-        extra: Map<String, Value>,
+        /// Settings of the kind itself.
+        #[serde(default, skip_serializing_if = "Extra::is_empty")]
+        extra: Extra,
     },
 }
 
@@ -279,19 +280,21 @@ impl Server {
     /// `host:port`, an IPv6 address in brackets.
     #[must_use]
     pub fn address(&self) -> String {
-        match &self.host {
-            Host::Ip(IpAddr::V6(address)) => format!("[{address}]:{}", self.port),
-            host => format!("{host}:{}", self.port),
-        }
+        self.host.with_port(self.port.get())
     }
 
-    /// Whether the parts fit together, as far as it can be told without the server.
+    /// Whether the keys are there and the parts fit together, as far as it can be told without the
+    /// server.
     pub fn check(&self, keys: &ServerKeys) -> Result<(), ServerProblem> {
-        let is_text = |text: &str| text.len() <= LONGEST_FIELD && !text.contains(char::is_control);
         let main = keys.main.expose();
         if main.is_empty() || !is_text(main) || !is_text(keys.mask.expose()) {
             return Err(ServerProblem::Key);
         }
+        self.check_settings()
+    }
+
+    /// The same without the keys.
+    pub fn check_settings(&self) -> Result<(), ServerProblem> {
         let texts: Vec<&str> = match &self.carrier {
             Carrier::Raw => Vec::new(),
             Carrier::Ws(web) | Carrier::Httpupgrade(web) => vec![&web.path, &web.host],
@@ -353,6 +356,10 @@ impl Server {
         };
         fits.then_some(()).ok_or(ServerProblem::Settings)
     }
+}
+
+fn is_text(text: &str) -> bool {
+    text.len() <= LONGEST_FIELD && !text.contains(char::is_control)
 }
 
 fn is_hex(text: &str) -> bool {

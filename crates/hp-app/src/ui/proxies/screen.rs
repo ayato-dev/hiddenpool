@@ -338,7 +338,7 @@ impl ProxiesScreen {
         let Ok(base) = RouteName::new(&base) else {
             return;
         };
-        let name = hp_domain::route::free_name(&base, |key| taken.iter().any(|name| name == key));
+        let name = base.unless_taken(|key| taken.iter().any(|name| name == key));
         let request = RouteCreate {
             name: Some(name),
             way: Way::Chain { hops },

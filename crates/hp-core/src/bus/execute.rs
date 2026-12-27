@@ -533,7 +533,7 @@ impl Core {
             Command::RouteUpdate(request) => {
                 let id = request.route_id;
                 let updated = async {
-                    let card = routes.update(request).await?;
+                    let card = routes.update(request, caller).await?;
                     self.follow_routes(&[id]).await?;
                     Ok::<_, CoreError>(card)
                 };

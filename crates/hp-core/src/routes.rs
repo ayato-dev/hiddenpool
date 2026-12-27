@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use hp_domain::command::Caller;
 use hp_domain::command::routes::{
     ImportedLine, LineResult, Link, MAX_LINES, Reading, RouteCreate, RouteDelete, RouteImport,
     RouteImportOutput, RouteLink, RouteListOutput, RouteUpdate,
@@ -11,14 +12,11 @@ use hp_domain::engine::EngineVersion;
 use hp_domain::event::CoreEvent;
 use hp_domain::geo::GeoBaseState;
 use hp_domain::profile::RouteName;
-use hp_domain::route::tunnel::TunnelKeys;
-use hp_domain::route::xray::ServerKeys;
 use hp_domain::route::{
-    Conf, FullWay, Hop, Line, Listed, PasswordState, Protocol, Proxy, RouteCard, Way, is_conf,
-    link, parse_conf, parse_config, parse_line, parse_list,
+    Conf, FullWay, Hop, Line, Listed, PasswordState, Protocol, Proxy, ProxyProblem, RouteCard, Way,
+    WayProblem, is_conf, link, parse_conf, parse_config, parse_line, parse_list,
 };
 use hp_domain::session::LaunchProblem;
-use hp_domain::text::text_key;
 use hp_domain::{RouteId, Secret};
 use hp_ipc::worker::FoundKind;
 use hp_store::{NewRoute, RouteEdit, Store, StoreError, Vault, VaultKey};
@@ -77,15 +75,6 @@ impl RoutesService {
     }
 
     pub async fn create(&self, request: RouteCreate) -> Result<RouteCard, CoreError> {
-        let password = request.password.expose();
-        match &request.way {
-            Way::Tunnel(tunnel) => {
-                tunnel.check()?;
-                TunnelKeys::read(password, tunnel.peers.len())?;
-            }
-            Way::Xray(server) => server.check(&ServerKeys::read(password))?,
-            way => check(way, password)?,
-        }
         let key = self.key(!request.password.is_empty()).await?;
         let route = NewRoute {
             name: request.name,
@@ -99,36 +88,45 @@ impl RoutesService {
         })
     }
 
-    pub async fn update(&self, request: RouteUpdate) -> Result<RouteCard, CoreError> {
-        let before = self.store.routes().get(request.route_id).await?;
-        let new_password = request.password.as_ref();
-        let keeps = new_password.is_none() && before.password == PasswordState::Set;
-        let key = self
-            .key(keeps || new_password.is_some_and(|password| !password.is_empty()))
-            .await?;
-        if let Some(way) = &request.way
-            && keeps
-        {
-            // The kept password has to fit the new protocol as well.
-            let kept = self.store.routes().full_way(before.id, key.clone()).await?;
-            let kept = match &kept {
-                FullWay::Tor(_, bridges) => bridges.expose(),
-                other => other
-                    .proxies()
-                    .first()
-                    .map_or("", |hop| hop.password.expose()),
-            };
-            check(way, kept)?;
-        } else if request.way.is_some() || new_password.is_some() {
-            let way = request.way.as_ref().unwrap_or(&before.way);
-            check(way, new_password.map_or("", |password| password.expose()))?;
+    pub async fn update(
+        &self,
+        request: RouteUpdate,
+        caller: &Caller,
+    ) -> Result<RouteCard, CoreError> {
+        let RouteUpdate {
+            route_id,
+            name,
+            way,
+            password,
+        } = request;
+        let before = self.store.routes().get(route_id).await?;
+        let changed = way.as_ref().or(password.as_ref().map(|_| &before.way));
+        // Their settings and keys fit only each other, so a part of them is never changed.
+        if matches!(changed, Some(Way::Tunnel(_) | Way::Xray(_))) {
+            return Err(CoreError::Invalid {
+                field: "way",
+                reason: "way_as_a_whole",
+            });
         }
+        let keeps = password.is_none() && before.password == PasswordState::Set;
+        if keeps
+            && matches!(caller, Caller::Mcp { .. })
+            && way
+                .as_ref()
+                .is_some_and(|way| is_elsewhere(way, &before.way))
+        {
+            // Whoever does not know the password would only learn it there.
+            let missing = WayProblem::from(ProxyProblem::PasswordMissing);
+            return Err(StoreError::from(missing).into());
+        }
+        let is_new = password.as_ref().is_some_and(|new| !new.is_empty());
+        let key = self.key(keeps || is_new).await?;
         let edit = RouteEdit {
-            name: request.name,
-            way: request.way,
-            password: request.password,
+            name,
+            way,
+            password,
         };
-        Ok(self.store.routes().update(before.id, edit, key).await?)
+        Ok(self.store.routes().update(route_id, edit, key).await?)
     }
 
     pub async fn delete(&self, request: RouteDelete) -> Result<usize, CoreError> {
@@ -349,18 +347,11 @@ fn read_system_proxy(text: &str) -> Option<Proxy> {
     }
 }
 
-fn check(way: &Way, password: &str) -> Result<(), CoreError> {
-    match way {
-        Way::Proxy(proxy) => Ok(proxy.check(password)?),
-        Way::Tor(tor) => Ok(tor.check(password)?),
-        // Whether the proxies of a chain exist is a question to the database.
-        Way::Chain { .. } => Ok(()),
-        // Their settings and keys fit only each other, so a part of them is never changed.
-        Way::Tunnel(_) | Way::Xray(_) => Err(CoreError::Invalid {
-            field: "way",
-            reason: "way_as_a_whole",
-        }),
-        Way::Direct => Err(StoreError::RouteIsBuiltIn.into()),
+/// Whether both are proxies, and not at the same place.
+fn is_elsewhere(way: &Way, other: &Way) -> bool {
+    match (way, other) {
+        (Way::Proxy(proxy), Way::Proxy(other)) => proxy.address() != other.address(),
+        _ => false,
     }
 }
 
@@ -453,9 +444,9 @@ impl Names {
         let prefix = self.prefix.as_ref()?;
         loop {
             self.number += 1;
-            let name = format!("{prefix} {}", self.number);
-            if !self.taken.contains(&text_key(&name)) {
-                return RouteName::shortened(&name);
+            let name = prefix.numbered(self.number);
+            if !self.taken.contains(&name.key()) {
+                return Some(name);
             }
         }
     }

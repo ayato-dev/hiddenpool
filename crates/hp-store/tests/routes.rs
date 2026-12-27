@@ -5,7 +5,11 @@ use std::sync::Arc;
 
 use hp_domain::backup::CopyKind;
 use hp_domain::profile::RouteName;
-use hp_domain::route::{Line, Listed, Password, PasswordState, Protocol, Way, parse_line};
+use hp_domain::route::tor::{Bridges, Tor, TorProblem};
+use hp_domain::route::{
+    FullWay, Line, Listed, Password, PasswordState, Protocol, ProxyProblem, Way, WayProblem,
+    parse_line,
+};
 use hp_domain::settings::Settings;
 use hp_domain::subscription::Usage;
 use hp_domain::{RouteId, SubscriptionId, SystemClock};
@@ -479,4 +483,121 @@ async fn a_change_keeps_what_is_not_named() {
         .update(RouteId::DIRECT, RouteEdit::default(), None)
         .await;
     assert!(matches!(refused, Err(StoreError::RouteIsBuiltIn)));
+}
+
+fn tor(country: &str) -> Way {
+    Way::Tor(Tor {
+        country: Some(country.to_owned()),
+        bridges: Bridges::None,
+    })
+}
+
+fn tor_problem(result: &Result<impl Sized, StoreError>) -> Option<TorProblem> {
+    match result {
+        Err(StoreError::Way(WayProblem::Tor(problem))) => Some(*problem),
+        _ => None,
+    }
+}
+
+/// Tor reads its settings line by line.
+const TWO_LINES: &str = "DE}\nControlPort 9051\nLog {";
+
+#[tokio::test]
+async fn a_way_is_looked_at_whoever_writes_it() {
+    let setup = setup().await;
+    let routes = setup.store.routes();
+    let route = |way| NewRoute {
+        name: None,
+        way,
+        password: Password::default(),
+    };
+    let refused = routes.add(vec![route(tor(TWO_LINES))], None, true).await;
+    assert_eq!(tor_problem(&refused), Some(TorProblem::Country));
+    let added = routes.add(vec![route(tor("DE"))], None, true).await;
+    let id = added.unwrap()[0].id;
+    let edit = RouteEdit {
+        way: Some(tor(TWO_LINES)),
+        ..RouteEdit::default()
+    };
+    let refused = routes.update(id, edit, None).await;
+    assert_eq!(tor_problem(&refused), Some(TorProblem::Country));
+    assert_eq!(routes.get(id).await.unwrap().way, tor("DE"));
+}
+
+/// Earlier versions took the ways of a file with profiles without a look. They are still listed,
+/// so that they can be changed or deleted, but nobody goes there.
+#[tokio::test]
+async fn an_odd_way_of_the_past_is_seen_and_not_used() {
+    let setup = setup().await;
+    let routes = setup.store.routes();
+    let route = NewRoute {
+        name: None,
+        way: tor("DE"),
+        password: Password::default(),
+    };
+    let id = routes.add(vec![route], None, true).await.unwrap()[0].id;
+    let good = routes.full_way(id, None).await;
+    assert!(matches!(good, Ok(FullWay::Tor(..))));
+    let conn = rusqlite::Connection::open(setup.dir.path().join("hiddenpool.db")).unwrap();
+    let params = serde_json::json!({ "country": TWO_LINES, "bridges": "none" });
+    let odd = "UPDATE route SET params = ?2 WHERE id = ?1";
+    conn.execute(odd, [id.to_string(), params.to_string()])
+        .unwrap();
+    drop(conn);
+
+    assert_eq!(routes.list().await.unwrap().len(), 2);
+    let used = routes.full_way(id, None).await;
+    assert_eq!(tor_problem(&used), Some(TorProblem::Country));
+    let edit = RouteEdit {
+        way: Some(tor("NL")),
+        ..RouteEdit::default()
+    };
+    routes.update(id, edit, None).await.unwrap();
+    assert!(routes.full_way(id, None).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_secret_does_not_go_over_to_another_kind_of_way() {
+    const ID: &str = "0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f";
+    let setup = setup().await;
+    let key = setup.vault.key().await.unwrap();
+    let routes = setup.store.routes();
+    let link = format!("vless://{ID}@h.example:443?security=tls");
+    let Line::Other(server) = parse_line(&link, &Protocol::Unknown) else {
+        return assert_eq!(link, "a server");
+    };
+    let server = NewRoute {
+        name: None,
+        way: server.way,
+        password: server.password,
+    };
+    let proxy = new("a:b@1.1.1.1:80");
+    let added = routes.add(vec![server, proxy], Some(key.clone()), true);
+    let [server, proxy] = &added.await.unwrap()[..] else {
+        return assert_eq!(link, "two ways");
+    };
+    let change = |id, way| {
+        let edit = RouteEdit {
+            way: Some(way),
+            ..RouteEdit::default()
+        };
+        routes.update(id, edit, Some(key.clone()))
+    };
+    let card = change(server.id, new("socks5://a@2.2.2.2:80").way)
+        .await
+        .unwrap();
+    assert_eq!(card.password, PasswordState::None);
+    let way = routes.full_way(server.id, Some(key.clone())).await.unwrap();
+    assert_eq!(way.proxies()[0].password.expose(), "");
+    // Bridges are no password either, and the other way round.
+    let own = Way::Tor(Tor {
+        country: None,
+        bridges: Bridges::Own,
+    });
+    let refused = change(proxy.id, own).await;
+    assert_eq!(tor_problem(&refused), Some(TorProblem::NoBridges));
+    // The old password has to fit another protocol as well.
+    let refused = change(proxy.id, new("socks4://1.1.1.1:80").way).await;
+    let problem = WayProblem::Proxy(ProxyProblem::PasswordNotUsed);
+    assert!(matches!(refused, Err(StoreError::Way(told)) if told == problem));
 }

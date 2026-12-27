@@ -46,13 +46,17 @@ pub enum TorProblem {
 }
 
 impl Tor {
-    /// `lines`: the bridges of the person, one a line.
-    pub fn check(&self, lines: &str) -> Result<(), TorProblem> {
+    /// Whether Tor may be told the settings.
+    pub fn check_settings(&self) -> Result<(), TorProblem> {
         let is_code =
             |code: &String| code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase());
-        if !self.country.as_ref().is_none_or(is_code) {
-            return Err(TorProblem::Country);
-        }
+        let is_good = self.country.as_ref().is_none_or(is_code);
+        is_good.then_some(()).ok_or(TorProblem::Country)
+    }
+
+    /// The same, and whether it may be told the `lines`: the bridges of the person, one a line.
+    pub fn check(&self, lines: &str) -> Result<(), TorProblem> {
+        self.check_settings()?;
         if self.bridges != Bridges::Own {
             return Ok(());
         }

@@ -11,13 +11,14 @@ mod unpack;
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
-use hp_domain::profile::EngineId;
+use hp_domain::profile::{EngineId, VersionId};
 use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
+use hp_platform::sync::lock;
 use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -133,18 +134,33 @@ impl Failure {
 #[derive(Debug, thiserror::Error)]
 pub enum PackagesError {
     #[error("there is no version {version} of {engine} for this computer")]
-    Unknown { engine: EngineId, version: String },
+    Unknown {
+        engine: EngineId,
+        version: VersionId,
+    },
     #[error("{engine} {version} is not installed")]
-    NotInstalled { engine: EngineId, version: String },
+    NotInstalled {
+        engine: EngineId,
+        version: VersionId,
+    },
     #[error("{engine} {version} is busy")]
-    Busy { engine: EngineId, version: String },
+    Busy {
+        engine: EngineId,
+        version: VersionId,
+    },
     #[error("the program of {engine} {version} is not what was installed")]
-    Damaged { engine: EngineId, version: String },
+    Damaged {
+        engine: EngineId,
+        version: VersionId,
+    },
     #[error("the files of {engine} {version} are in use")]
-    InUse { engine: EngineId, version: String },
+    InUse {
+        engine: EngineId,
+        version: VersionId,
+    },
 }
 
-type Key = (EngineId, String);
+type Key = (EngineId, VersionId);
 
 /// What has happened to a version since the program started.
 struct Job {
@@ -280,8 +296,8 @@ impl Packages {
 
     /// Whether something is going on with the version.
     #[must_use]
-    pub fn is_busy(&self, engine: &EngineId, version: &str) -> bool {
-        let state = self.job_state(&(engine.clone(), version.to_owned()));
+    pub fn is_busy(&self, engine: &EngineId, version: &VersionId) -> bool {
+        let state = self.job_state(&(engine.clone(), version.clone()));
         state.is_some_and(EngineState::is_busy)
     }
 
@@ -296,11 +312,11 @@ impl Packages {
     pub fn trusted_executable(
         &self,
         engine: &EngineId,
-        version: &str,
+        version: &VersionId,
     ) -> Result<PathBuf, PackagesError> {
-        let key = (engine.clone(), version.to_owned());
+        let key = (engine.clone(), version.clone());
+        let receipt = self.receipt(&key).ok_or_else(|| not_installed(&key))?;
         let folder = self.folder(&key);
-        let receipt = Receipt::read(&folder).ok_or_else(|| not_installed(&key))?;
         let program = folder.join(&receipt.executable);
         let hash = unpack::hash_of(&program, &CancellationToken::new());
         let expected = receipt
@@ -316,13 +332,24 @@ impl Packages {
         }
     }
 
-    /// The version for a profile whose own one does not open here and has left the list, so that
-    /// nobody can bring it any more. `None`: it can stay where it is. Reads the disk.
+    /// Whether the version can be brought or is there. Reads the disk.
     #[must_use]
-    pub fn successor(&self, engine: &EngineId, version: &str) -> Option<String> {
+    pub fn is_known(&self, engine: &EngineId, version: &VersionId) -> bool {
+        let is_here = || self.receipt(&(engine.clone(), version.clone())).is_some();
+        self.index().find(engine, version).is_some() || is_here()
+    }
+
+    /// The version for a profile that has none, or whose own one does not open here and has left
+    /// the list, so that nobody can bring it any more. `None`: it can stay where it is. Reads the
+    /// disk.
+    #[must_use]
+    pub fn successor(&self, engine: &EngineId, version: Option<&VersionId>) -> Option<VersionId> {
         let index = self.index();
-        if index.find(engine, version).is_some() || self.trusted_executable(engine, version).is_ok()
-        {
+        let is_good = |version| {
+            index.find(engine, version).is_some()
+                || self.trusted_executable(engine, version).is_ok()
+        };
+        if version.is_some_and(is_good) {
             return None;
         }
         Some(index.recommended(engine)?.version.clone())
@@ -330,9 +357,9 @@ impl Packages {
 
     /// The version of Chromium or Firefox inside an installed browser. Reads the disk.
     #[must_use]
-    pub fn browser_version(&self, engine: &EngineId, version: &str) -> Option<String> {
-        let folder = self.folder(&(engine.clone(), version.to_owned()));
-        Receipt::read(&folder).map(|receipt| receipt.browser_version)
+    pub fn browser_version(&self, engine: &EngineId, version: &VersionId) -> Option<String> {
+        let receipt = self.receipt(&(engine.clone(), version.clone()))?;
+        Some(receipt.browser_version)
     }
 
     /// Puts a made-up version in place: a copy of `program` with a receipt.
@@ -353,7 +380,7 @@ impl Packages {
             engine: engine.clone(),
             name: text(engine.as_str()),
             based_on: text("Chromium"),
-            version: text(version),
+            version: text(version).try_into().map_err(std::io::Error::other)?,
             browser_version: text(version),
             license: text("MIT"),
             source_url: text("https://example.invalid"),
@@ -370,8 +397,8 @@ impl Packages {
     }
 
     /// Begins or goes on. Answers at once; asking for what is already going on is no error.
-    pub fn install(&self, engine: &EngineId, version: &str) -> Result<(), PackagesError> {
-        let key = (engine.clone(), version.to_owned());
+    pub fn install(&self, engine: &EngineId, version: &VersionId) -> Result<(), PackagesError> {
+        let key = (engine.clone(), version.clone());
         let entry = self.inner.index.find(engine, version).cloned();
         let entry = entry.ok_or_else(|| unknown(&key))?;
         let Some(stop) = self.begin(&key, EngineState::Queued) else {
@@ -386,15 +413,15 @@ impl Packages {
     }
 
     /// Stops a download; [`Self::install`] goes on from there.
-    pub fn pause(&self, engine: &EngineId, version: &str) {
-        if let Some(job) = self.jobs().get(&(engine.clone(), version.to_owned())) {
+    pub fn pause(&self, engine: &EngineId, version: &VersionId) {
+        if let Some(job) = self.jobs().get(&(engine.clone(), version.clone())) {
             job.stop.cancel();
         }
     }
 
     /// Stops a download and forgets it.
-    pub fn cancel(&self, engine: &EngineId, version: &str) {
-        let key = (engine.clone(), version.to_owned());
+    pub fn cancel(&self, engine: &EngineId, version: &VersionId) {
+        let key = (engine.clone(), version.clone());
         let running = {
             let mut jobs = self.jobs();
             match jobs.get_mut(&key) {
@@ -416,10 +443,10 @@ impl Packages {
     }
 
     /// Compares the files with those that were installed.
-    pub fn check(&self, engine: &EngineId, version: &str) -> Result<(), PackagesError> {
-        let key = (engine.clone(), version.to_owned());
+    pub fn check(&self, engine: &EngineId, version: &VersionId) -> Result<(), PackagesError> {
+        let key = (engine.clone(), version.clone());
+        let receipt = self.receipt(&key).ok_or_else(|| not_installed(&key))?;
         let folder = self.folder(&key);
-        let receipt = Receipt::read(&folder).ok_or_else(|| not_installed(&key))?;
         let Some(stop) = self.begin(&key, EngineState::Checking) else {
             return Ok(());
         };
@@ -433,27 +460,26 @@ impl Packages {
     }
 
     /// Whether anybody still needs the version is for the caller to know.
-    pub async fn remove(&self, engine: &EngineId, version: &str) -> Result<(), PackagesError> {
-        let key = (engine.clone(), version.to_owned());
+    pub async fn remove(
+        &self,
+        engine: &EngineId,
+        version: &VersionId,
+    ) -> Result<(), PackagesError> {
+        let key = (engine.clone(), version.clone());
         if self.job_state(&key).is_some_and(EngineState::is_busy) {
             return Err(PackagesError::Busy {
                 engine: key.0,
                 version: key.1,
             });
         }
-        let folder = self.folder(&key);
+        if self.receipt(&key).is_none() {
+            return Err(not_installed(&key));
+        }
         let trash = self.beside(&key, "trash");
-        let moved = move_away(&folder, &trash).await;
-        match moved {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => return Err(not_installed(&key)),
-            Err(e) => {
-                tracing::info!(error = %e, engine = %key.0, version = key.1, "a browser is in use");
-                return Err(PackagesError::InUse {
-                    engine: key.0,
-                    version: key.1,
-                });
-            }
+        if let Err(e) = move_away(&self.folder(&key), &trash).await {
+            let (engine, version) = key;
+            tracing::info!(error = %e, %engine, %version, "a browser is in use");
+            return Err(PackagesError::InUse { engine, version });
         }
         self.jobs().remove(&key);
         self.tell();
@@ -583,14 +609,14 @@ impl Packages {
     }
 
     async fn end(&self, key: &Key, ended: Result<(), Failure>) {
-        let (engine, version) = (&key.0, key.1.as_str());
+        let (engine, version) = key;
         let problem = match &ended {
             Ok(()) => {
-                tracing::info!(%engine, version, "a browser is in order");
+                tracing::info!(%engine, %version, "a browser is in order");
                 None
             }
             Err(failure) => {
-                tracing::warn!(%engine, version, error = %failure, "a browser is not installed");
+                tracing::warn!(%engine, %version, error = %failure, "a browser is not installed");
                 failure.problem()
             }
         };
@@ -630,33 +656,31 @@ impl Packages {
         if let Some(job) = self.jobs().get_mut(key) {
             job.state = state;
         }
-        let due = {
-            let told = self.inner.told.lock();
-            told.unwrap_or_else(PoisonError::into_inner).elapsed() >= TELL_EVERY
-        };
-        if due {
+        let since = lock(&self.inner.told).elapsed();
+        if since >= TELL_EVERY {
             self.tell();
         }
     }
 
     fn tell(&self) {
-        *self
-            .inner
-            .told
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        *lock(&self.inner.told) = Instant::now();
         (self.inner.on_change)();
     }
 
     fn jobs(&self) -> MutexGuard<'_, HashMap<Key, Job>> {
-        self.inner
-            .jobs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner.jobs)
     }
 
     fn folder(&self, (engine, version): &Key) -> PathBuf {
-        self.inner.engines.join(engine.as_str()).join(version)
+        let of_engine = self.inner.engines.join(engine.as_str());
+        of_engine.join(version.as_str())
+    }
+
+    /// `None`: the version is not installed. A disk that does not tell `A` from `a` finds the
+    /// folder of another one.
+    fn receipt(&self, key: &Key) -> Option<Receipt> {
+        let receipt = Receipt::read(&self.folder(key))?;
+        ((&receipt.engine, &receipt.version) == (&key.0, &key.1)).then_some(receipt)
     }
 
     /// A folder on the same disk whose name says that it is not a version. Another one each time: some

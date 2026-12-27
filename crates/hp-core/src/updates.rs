@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hp_domain::app_id::{GITHUB_REPO, UPDATE_KEYS};
@@ -15,6 +15,7 @@ use hp_domain::update::{Release, UpdateProblem, UpdateState};
 use hp_domain::{Clock, settings::Settings};
 use hp_engines::{PLATFORM, WayOut, load};
 use hp_platform::files::make_executable;
+use hp_platform::sync::lock;
 #[cfg(target_os = "macos")]
 use hp_platform::{desktop::bundle_of, paths::is_writable};
 use hp_store::Store;
@@ -187,10 +188,6 @@ impl Drop for Look<'_> {
     fn drop(&mut self) {
         self.service.set(self.after.clone());
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn of_fetch(problem: FetchProblem) -> UpdateProblem {
@@ -476,7 +473,8 @@ fn check_signature(list: &[u8], signature: &[u8], keys: &[String]) -> Result<(),
     is_ours.then_some(()).ok_or(UpdateProblem::Signature)
 }
 
-fn is_hash(expected: &str, content: &[u8]) -> bool {
+/// `expected`: SHA-256 in hexadecimal digits.
+pub(crate) fn is_hash(expected: &str, content: &[u8]) -> bool {
     let hash = Sha256::digest(content);
     expected.eq_ignore_ascii_case(&hp_crypto::digits(&hash))
 }

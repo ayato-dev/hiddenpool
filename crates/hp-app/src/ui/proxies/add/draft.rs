@@ -511,13 +511,9 @@ impl Draft {
         };
         let above = file.lines().count();
         let [ours, theirs] = &self.more;
-        let host = match host {
-            Host::Ip(ip) if ip.is_ipv6() => format!("[{ip}]"),
-            host => host.to_string(),
-        };
         let _ = write!(file, "{mask}\n{ours}\n[Peer]\n{theirs}\n");
         let _ = writeln!(file, "PublicKey = {}", self.text(Slot::ServerKey));
-        let _ = writeln!(file, "Endpoint = {host}:{port}");
+        let _ = writeln!(file, "Endpoint = {}", host.with_port(port.get()));
         let shared = self.text(Slot::SharedKey);
         if !shared.is_empty() {
             let _ = writeln!(file, "PresharedKey = {shared}");

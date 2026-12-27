@@ -415,7 +415,7 @@ impl Packages {
         let this = self.clone();
         tokio::spawn(async move {
             let ended = this.bring(&key, &entry, &stop).await;
-            this.end(&key, ended).await;
+            this.end(&key, ended);
         });
         Ok(())
     }
@@ -461,8 +461,7 @@ impl Packages {
         let this = self.clone();
         tokio::spawn(async move {
             let checked = tokio::task::spawn_blocking(move || receipt.check(&folder, &stop)).await;
-            this.end(&key, checked.unwrap_or_else(|e| Err(e.into())))
-                .await;
+            this.end(&key, checked.unwrap_or_else(|e| Err(e.into())));
         });
         Ok(())
     }
@@ -616,7 +615,7 @@ impl Packages {
         Some(stop)
     }
 
-    async fn end(&self, key: &Key, ended: Result<(), Failure>) {
+    fn end(&self, key: &Key, ended: Result<(), Failure>) {
         let (engine, version) = key;
         let problem = match &ended {
             Ok(()) => {
@@ -629,9 +628,13 @@ impl Packages {
             }
         };
         let spoiled = ended.is_err_and(|failure| failure.spoils_the_download());
-        let discard = {
+        {
             let mut jobs = self.jobs();
             let discard = jobs.get(key).is_some_and(|job| job.discard);
+            if spoiled || discard {
+                // Until the lock is given back nobody begins to download anew.
+                delete_file(&self.part(key));
+            }
             match problem.filter(|_| !discard) {
                 // The disk tells the rest: installed, half downloaded or neither.
                 None => {
@@ -643,10 +646,6 @@ impl Packages {
                     }
                 }
             }
-            discard
-        };
-        if spoiled || discard {
-            let _ = tokio::fs::remove_file(self.part(key)).await;
         }
         self.tell();
         self.inner.ended.send_replace(());

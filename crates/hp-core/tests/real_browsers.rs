@@ -877,7 +877,7 @@ async fn aliasmode_comes_back_with_all_its_windows() {
     let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
     let agent = Caller::Mcp {
         agent_id: AgentId::new(),
-        name: "Claude".to_owned(),
+        name: "Agent".to_owned(),
     };
     let call = async |name: &str, params: Value| match core
         .dispatch(env_for(agent.clone(), name, params))

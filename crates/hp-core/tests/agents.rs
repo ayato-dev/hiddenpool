@@ -8,6 +8,8 @@
 mod common;
 
 use std::path::Path;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{TestCore, build_core, ui_env};
@@ -60,16 +62,24 @@ async fn core_with(hooks: TestHooks) -> TestCore {
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
     let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
-    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
-    ask(
-        &core,
-        "settings_general_set",
-        json!({ "db": { "mcp.port": port } }),
-    )
-    .await;
+    let port = json!({ "db": { "mcp.port": free_port().await } });
+    ask(&core, "settings_general_set", port).await;
     core
+}
+
+/// The door opens a little later, so no other test may get the same one meanwhile. Systems give
+/// connections theirs from 32768 on.
+async fn free_port() -> u16 {
+    static NEXT: LazyLock<AtomicU16> = LazyLock::new(|| {
+        let ours = u16::try_from(std::process::id() % 10_000).unwrap();
+        AtomicU16::new(20_000 + ours)
+    });
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+            return port;
+        }
+    }
 }
 
 struct Agent {

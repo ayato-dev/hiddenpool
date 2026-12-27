@@ -98,6 +98,7 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     let (data, mode) = resolve_root(args)?;
     // Step 1a: first of all, before keys and secrets exist in memory.
     let wer = hp_platform::dumps::no_heap_in_reports();
+    let files = hp_platform::files::open_as_many_as_allowed();
 
     // Step 2.
     let roots = DataRoots::from(data.clone(), mode, &FileSettings::default());
@@ -137,6 +138,9 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     tracing::info!(version = VERSION, step = "start", mode = ?mode, "HiddenPool starts");
     if let Err(e) = wer {
         tracing::warn!(error = %e, "crash reports may include the process heap");
+    }
+    if let Err(error) = files {
+        tracing::warn!(%error, "only a few files can be open at once");
     }
     if let Some(backup) = &loaded.damaged_backup {
         tracing::warn!(backup = %backup.display(), "settings.toml was damaged, defaults applied");

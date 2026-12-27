@@ -14,6 +14,7 @@ const THREADS: usize = 2;
 pub fn run() -> ExitCode {
     // First of all: passwords are about to appear in the memory.
     let wer = hp_platform::dumps::no_heap_in_reports();
+    let files = hp_platform::files::open_as_many_as_allowed();
     let init = match worker::read_init(std::io::stdin()) {
         Ok(init) => init,
         Err(error) => {
@@ -28,6 +29,9 @@ pub fn run() -> ExitCode {
     }
     if let Err(error) = wer {
         tracing::warn!(%error, "crash reports may include the process heap");
+    }
+    if let Err(error) = files {
+        tracing::warn!(%error, "only a few files can be open at once");
     }
     tracing::info!(worker = %init.worker_id, "the network is up");
     let runtime = tokio::runtime::Builder::new_multi_thread()

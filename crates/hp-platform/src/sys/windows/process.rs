@@ -39,7 +39,7 @@ use tokio::sync::oneshot;
 use super::desktop::quoted;
 use super::{os_error, wide, wide_os};
 use crate::PlatformError;
-use crate::process::{Identity, SpawnError, SpawnSpec};
+use crate::process::{Identity, NOW_AND_THEN, SpawnError, SpawnSpec};
 
 const PATH_LENGTH: usize = 32_768;
 /// More processes than one browser has with hundreds of tabs.
@@ -398,11 +398,21 @@ impl Process {
         unsafe { TerminateProcess(self.raw(), 1) }.map_err(|e| os_error("TerminateProcess", &e))
     }
 
-    /// Waits for the end without a thread of its own.
+    /// Waits for the end without a thread of its own. Without a watch it looks for itself: a
+    /// process that runs is never taken for one that has ended.
     pub async fn exited(&self) -> Result<u32, PlatformError> {
-        let (registration, told) = self.watch()?;
-        let _ = told.await;
-        drop(registration);
+        match self.watch() {
+            Ok((registration, told)) => {
+                let _ = told.await;
+                drop(registration);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the system does not tell the end of a process");
+                while self.exit_code().is_none() {
+                    tokio::time::sleep(NOW_AND_THEN).await;
+                }
+            }
+        }
         Ok(self.exit_code().unwrap_or_default())
     }
 

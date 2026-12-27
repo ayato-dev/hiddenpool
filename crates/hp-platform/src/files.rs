@@ -17,6 +17,16 @@ pub fn make_executable(path: &Path) -> io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
+/// Lets this process and its children have as many files open as the system allows. Only a Mac
+/// begins with few.
+#[cfg(not(target_os = "macos"))]
+pub fn open_as_many_as_allowed() -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub use crate::sys::macos::open_as_many_as_allowed;
+
 /// Whether a file or a folder may be called so on every kind of Windows. An archive from elsewhere
 /// may name its files as it likes.
 #[must_use]

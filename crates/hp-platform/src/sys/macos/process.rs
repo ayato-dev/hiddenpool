@@ -16,7 +16,7 @@ use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 
 use crate::PlatformError;
-use crate::process::Identity;
+use crate::process::{Identity, NOW_AND_THEN};
 
 /// Between being announced and being known the end of a process takes a moment.
 const MOMENT: Duration = Duration::from_millis(2);
@@ -206,20 +206,29 @@ impl Process {
         }
     }
 
-    /// Waits for the end without a thread of its own.
+    /// Waits for the end without a thread of its own. Without a watch, as when no more files can
+    /// be opened, it looks for itself: a process that runs is never taken for one that has ended.
     pub async fn exited(&self) -> Result<u32, PlatformError> {
-        let watch = watch(self.id())?;
-        // Asked after the watch has begun, so that an end in between is not missed.
-        if self.exit_code().is_none()
-            && let Some(watch) = watch
-        {
-            watch.readable().await?.clear_ready();
-        }
+        let pause = match watch(self.id()) {
+            Ok(watch) => {
+                // Asked after the watch has begun, so that an end in between is not missed.
+                if self.exit_code().is_none()
+                    && let Some(watch) = watch
+                {
+                    watch.readable().await?.clear_ready();
+                }
+                MOMENT
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the system does not tell the end of a process");
+                NOW_AND_THEN
+            }
+        };
         loop {
             if let Some(code) = self.exit_code() {
                 return Ok(code);
             }
-            tokio::time::sleep(MOMENT).await;
+            tokio::time::sleep(pause).await;
         }
     }
 }

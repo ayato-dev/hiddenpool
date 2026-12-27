@@ -115,6 +115,31 @@ pub fn system_proxy() -> Result<Option<String>, PlatformError> {
     Ok((!entries.is_empty()).then(|| entries.join(";")))
 }
 
+/// See [`crate::files::open_as_many_as_allowed`]. A program from the Dock begins with 256, and
+/// every connection of a network process takes two.
+pub fn open_as_many_as_allowed() -> io::Result<()> {
+    /// `OPEN_MAX`: more is refused, whatever the system names as the limit.
+    const MOST: libc::rlim_t = 10_240;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the structure is writable and outlives the call.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let allowed = limit.rlim_max.min(MOST);
+    if limit.rlim_cur >= allowed {
+        return Ok(());
+    }
+    limit.rlim_cur = allowed;
+    // SAFETY: the structure outlives the call; affects this process and its children.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// See [`crate::os::for_old_programs`]: on a Mac even the oldest ones read UTF-8.
 #[allow(clippy::unnecessary_wraps, reason = "Windows may lack a letter")]
 pub fn for_old_programs(text: &str) -> Option<Vec<u8>> {
@@ -198,6 +223,15 @@ pub mod msgbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn many_files_can_be_open_at_once() {
+        open_as_many_as_allowed().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let open = |number: u32| File::create(dir.path().join(number.to_string()));
+        let files: Vec<_> = (0..1000).map(open).collect();
+        assert!(files.iter().all(Result::is_ok));
+    }
 
     #[test]
     fn the_drive_of_this_computer_is_near_and_has_room() {

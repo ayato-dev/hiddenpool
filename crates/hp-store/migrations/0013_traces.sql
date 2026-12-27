@@ -9,10 +9,11 @@ DELETE FROM identity_history WHERE profile_id IN (SELECT id FROM profile WHERE k
 DELETE FROM agent_journal WHERE profiles <> '[]' AND NOT EXISTS (
   SELECT 1 FROM json_each(profiles)
   WHERE value NOT IN (SELECT id FROM profile WHERE kind = 'disposable'));
--- Of one with a password the journal tells no more than that something was done.
+-- Of one with a password the journal tells no more than that something was done. Those that are
+-- gone may have been of either kind.
 UPDATE agent_journal SET site = NULL, params = '{}', profiles = (
   SELECT json_group_array(value) FROM json_each(profiles)
   WHERE value NOT IN (SELECT id FROM profile WHERE kind = 'disposable'))
 WHERE EXISTS (
   SELECT 1 FROM json_each(profiles)
-  WHERE value IN (SELECT id FROM profile WHERE kind = 'disposable' OR sealed = 1));
+  WHERE value NOT IN (SELECT id FROM profile WHERE kind = 'persistent'));

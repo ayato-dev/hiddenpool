@@ -1,64 +1,67 @@
-# Выпуск новой версии
+# Releasing a new version
 
-Обновления подписываются ключом minisign. Открытый ключ вшит в программу, без него проверка обновлений
-выключена, а выпуск собирается без списка версий. Для этого репозитория ключ уже создан, раздел «Один раз»
-нужен только форкам.
+Updates are signed with a minisign key. The public key is built into the program: without it the check for
+updates is off, and a release is built without the list of versions. This repository has its key already, so
+"Once" is only for forks.
 
-## Один раз
+## Once
 
-1. Имя репозитория стоит в двух местах: [app_id.rs](../crates/hp-domain/src/app_id.rs)
-   (`GITHUB_REPO`) и [Cargo.toml](../Cargo.toml) (`repository`). Тест следит, чтобы они совпадали.
-2. Сделайте ключ подписи одной командой. Нужен [gh](https://cli.github.com), в который вы вошли:
+1. The name of the repository is in two places: [app_id.rs](../crates/hp-domain/src/app_id.rs)
+   (`GITHUB_REPO`) and [Cargo.toml](../Cargo.toml) (`repository`). A test makes sure they agree.
+2. Make the signing key with one command. It needs [gh](https://cli.github.com), signed in:
 
    ```sh
-   cargo run -p hp-core --example update-key -- папка-для-ключа
+   cargo run -p hp-core --example update-key -- folder-for-the-key
    ```
 
-   Она делает ключ [minisign](https://jedisct1.github.io/minisign/) с паролем, кладёт их в папку и в секреты
-   репозитория (`MINISIGN_KEY`, `MINISIGN_PASSWORD`), а открытую половину вписывает в `UPDATE_KEYS` в
-   том же `app_id.rs`. Эту правку отправьте на GitHub. Если что-то сорвалось, запустите её ещё раз: она
-   продолжит с тем же ключом.
-3. Папку с ключом скопируйте в два места вне компьютера. Потеряете её, и те, у кого программа уже стоит,
-   новых версий больше не получат.
-4. Если хотите одобрять каждую подпись сами, включите обязательное одобрение у окружения `release` в
-   настройках репозитория.
+   It makes a [minisign](https://jedisct1.github.io/minisign/) key with a password, puts both into the folder
+   and into the secrets of the repository (`MINISIGN_KEY`, `MINISIGN_PASSWORD`), and writes the public half into
+   `UPDATE_KEYS` in the same `app_id.rs`. Push that change. If something goes wrong, run it again: it goes on
+   with the same key.
+3. Copy the folder with the key to two places outside the computer. If it is lost, those who already have the
+   program get no new versions.
+4. To approve every signature yourself, turn on required reviewers for the `release` environment in the settings
+   of the repository.
 
-## Каждый раз
+## Every time
 
-1. Поднимите `version` в `Cargo.toml` и опишите изменения в [CHANGELOG.md](../CHANGELOG.md) под
-   заголовком `## 0.2.0 - 2027-01-15`.
-2. Обновите список браузеров в `index/engine-index.json`, если вышли новые: он приходит людям вместе
-   с программой.
-3. Проверьте на настоящих браузерах: на GitHub, «Actions», «browsers», «Run workflow». Там они
-   ставятся самой программой и проверяются на обеих системах без окон. Как проверить у себя, написано
-   в начале [real_browsers.rs](../crates/hp-core/tests/real_browsers.rs).
-4. Отправьте всё в `main` и запустите сборку: на GitHub, «Actions», «release», «Run workflow». Она
-   возьмёт версию из `Cargo.toml`, прогонит тесты, соберёт программу для Windows и для Mac, упакует,
-   проверит Microsoft Defender со свежими базами, поставит, запустит и удалит её на чистых машинах. Если черновик этой версии уже есть, сначала
-   удалите его.
-5. Если включено одобрение, одобрите шаг `publish`. Появится черновик выпуска с одним подписанным списком версий на обе системы.
-6. Скачайте из черновика установщик и `.dmg`, поставьте их у себя и посмотрите. Затем опубликуйте
-   черновик: GitHub сам поставит метку `v0.2.0`, и программа у людей увидит новую версию в течение
-   суток.
-7. Поменяйте номер версии в ссылках на скачивание в [README.md](../README.md) и
-   [README.ru.md](../README.ru.md) и запустите [draw.py](media/draw.py): он перерисует ярлык с версией. До
-   выпуска этого делать нельзя: ссылки вели бы на файлы, которых ещё нет.
+1. Raise `version` in `Cargo.toml` and describe the changes in [CHANGELOG.md](../CHANGELOG.md) under a heading
+   like `## 0.2.0 - 2027-01-15`.
+2. Update the list of browsers in `index/engine-index.json` if there are new ones: it comes with the program.
+3. Check with real browsers: on GitHub, "Actions", "browsers", "Run workflow". The program installs them itself
+   there and checks them on both systems without windows. The beginning of
+   [real_browsers.rs](../crates/hp-core/tests/real_browsers.rs) tells how to do it on your computer.
+4. Push everything to `main` and start the build: on GitHub, "Actions", "release", "Run workflow". It takes the
+   version from `Cargo.toml`, runs the tests, builds and packs the program for Windows and the Mac, scans it with
+   Microsoft Defender and fresh definitions, then installs, starts and removes it on clean machines. If there is a
+   draft of this version already, delete it first.
+5. With approval turned on, approve the `publish` step. A draft of the release appears, with one signed list of
+   versions for both systems.
+6. Download the installer and the `.dmg` from the draft, install them and have a look. Then publish the draft:
+   GitHub puts the `v0.2.0` tag itself, and the program finds the new version within a day.
+7. Change the version in the download links of [README.md](../README.md) and [README.ru.md](../README.ru.md) and run
+   [draw.py](media/draw.py), which draws the version badge. Not before the release: the links would lead to files
+   that do not exist yet.
 
-## Если антивирус принял программу за троян
+## What never goes into the repository
 
-1. Узнайте у человека название угрозы, имя файла и антивирус. В Windows это «Безопасность Windows», «Защита от
-   вирусов и угроз», «Журнал защиты». Без названия угрозы заявку не примут.
-2. Убедитесь, что файл наш: `gh attestation verify <файл> --repo ayato-dev/hiddenpool`.
-3. Для Microsoft Defender отправьте файл на
-   [microsoft.com/wdsi/filesubmission](https://www.microsoft.com/en-us/wdsi/filesubmission) от имени «Software developer»
-   с пометкой «Incorrectly detected as malware/malicious». Название угрозы обязательно, пояснение на английском, файл до
-   50 МБ. У других антивирусов есть свои такие страницы.
-4. Новая версия — это новый файл, и всё может повториться. Надёжно помогает только подпись кода, см.
-   [11.4](specs/hiddenpool/08-storage-packaging.md).
+Reports of checks made on somebody's computer: the graphics card, the monitor, the system, the address, the
+place and the provider belong to that person. Say in the documents what was found, not where.
 
-## Собрать у себя
+## When an antivirus takes the program for a trojan
 
-На Windows:
+1. Ask for the name of the threat, the name of the file and the antivirus. On Windows it is "Windows Security",
+   "Virus & threat protection", "Protection history". Without the name of the threat no request is accepted.
+2. Make sure the file is ours: `gh attestation verify <file> --repo ayato-dev/hiddenpool`.
+3. For Microsoft Defender, send the file to
+   [microsoft.com/wdsi/filesubmission](https://www.microsoft.com/en-us/wdsi/filesubmission) as a "Software developer",
+   marked "Incorrectly detected as malware/malicious". The name of the threat is required, the file is up to 50 MB.
+   Other antiviruses have such pages of their own.
+4. A new version is a new file, and it may all happen again. Only signing the code helps for good.
+
+## Building it yourself
+
+On Windows:
 
 ```powershell
 cargo build --release -p hp-app --bins
@@ -66,7 +69,7 @@ cargo about generate --workspace --fail -o target/licenses.txt about.hbs
 pwsh installer/package.ps1 -Build target/release -Out dist -Repo owner/hiddenpool -Licenses target/licenses.txt
 ```
 
-На Mac:
+On a Mac:
 
 ```sh
 cargo build --release -p hp-app --bin hiddenpool
@@ -75,22 +78,20 @@ installer/package.sh --build target/release --out dist --repo owner/hiddenpool -
 installer/test.sh dist/HiddenPool-*-macos-arm64.dmg
 ```
 
-Везде нужен `cargo install cargo-about --features cli`, на Windows ещё
-[NSIS](https://nsis.sourceforge.io). Для Mac получаются два файла: `.dmg` для людей и `.zip`, который
-берёт программа, когда обновляется сама.
+Both need `cargo install cargo-about --features cli`, and Windows needs [NSIS](https://nsis.sourceforge.io) too. The
+Mac gets two files: a `.dmg` for people and a `.zip`, which the program takes when it updates itself.
 
-## Подпись для Mac
+## Signing for the Mac
 
-`HiddenPool.app` подписан без имени (`codesign --sign -`): без любой подписи Mac с процессором Apple
-программу не запускает вовсе. Такая подпись никого не называет, поэтому при первом открытии macOS
-предупреждает, и человеку приходится нажать «Всё равно открыть» в настройках. Чтобы предупреждения не
-было, нужна платная учётная запись разработчика Apple: сертификат Developer ID и заверение у Apple
-(`notarytool`). Скрипт этого пока не умеет.
+`HiddenPool.app` is signed without a name (`codesign --sign -`): with no signature at all, a Mac with an Apple
+processor does not start a program. Such a signature names nobody, so macOS warns at the first start, and a person
+has to press "Open Anyway" in the settings. To get rid of the warning, a paid Apple developer account is needed: a
+Developer ID certificate and notarization by Apple (`notarytool`). The script cannot do that yet.
 
-Подпись без имени у каждой версии новая, поэтому после обновления macOS может ещё раз спросить про камеру
-и микрофон.
+A signature without a name is new in every version, so after an update macOS may ask about the camera and the
+microphone again.
 
-## Сменить ключ
+## Changing the key
 
-Добавьте новый открытый ключ в `UPDATE_KEYS` вторым и выпустите версию, подписанную старым. Следующие
-версии подписывайте новым. Старый ключ уберите из списка, когда почти все обновятся.
+Add the new public key to `UPDATE_KEYS` as the second one and release a version signed with the old key. Sign the
+next versions with the new key. Take the old one out of the list when nearly everybody has updated.

@@ -107,6 +107,13 @@ async fn until(
     panic!("{}: still {:?}", card.name, state(core, card).await);
 }
 
+/// The browsers the next start of the program would look for.
+fn written_down(core: &TestCore) -> Vec<Value> {
+    let file = std::fs::read(core.dir.path().join("run/state.json"));
+    let state: Value = serde_json::from_slice(&file.unwrap_or_default()).unwrap_or_default();
+    state["sessions"].as_array().cloned().unwrap_or_default()
+}
+
 fn runs(state: Option<&SessionState>) -> bool {
     matches!(state, Some(SessionState::Running { .. }))
 }
@@ -363,6 +370,7 @@ async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_ever
     until(&core, &card, runs).await;
     let TestCore { dir, core: old, .. } = core;
     let core = core_in(dir, TestHooks::default()).await;
+    assert!(runs(state(&core, &card).await.as_ref()));
     stop(&core, &card, false).await;
     until(&core, &card, |state| state.is_none()).await;
     assert!(data(&core, &card).join("late.txt").exists());
@@ -372,12 +380,8 @@ async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_ever
 /// Tor may need minutes to find its way again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_found_again_can_be_closed_while_its_network_begins() {
-    let mut dir = None;
     for (name, force) in [("Shop", false), ("Stubborn", true)] {
-        let core = match dir.take() {
-            Some(dir) => core_in(dir, TestHooks::default()).await,
-            None => core_with_browser().await,
-        };
+        let core = core_with_browser().await;
         let card = one(&core, name).await;
         launch(&core, &card).await;
         until(&core, &card, runs).await;
@@ -388,20 +392,14 @@ async fn a_browser_found_again_can_be_closed_while_its_network_begins() {
             .join(RouteId::DIRECT.to_string());
         std::fs::write(way.join("stuck"), "").unwrap();
         crash_the_network(&core).await;
-        let TestCore {
-            dir: data,
-            core: old,
-            ..
-        } = core;
-        let core = core_in(data, TestHooks::default()).await;
+        let TestCore { dir, core: old, .. } = core;
+        let core = core_in(dir, TestHooks::default()).await;
         assert!(runs(state(&core, &card).await.as_ref()));
         let since = std::time::Instant::now();
         stop(&core, &card, force).await;
         until(&core, &card, |state| state.is_none()).await;
         assert!(since.elapsed() < Duration::from_secs(5), "{name}");
-        std::fs::remove_file(way.join("stuck")).unwrap();
         drop(old);
-        dir = Some(core.dir);
     }
 }
 
@@ -410,9 +408,8 @@ async fn a_browser_without_a_window_yet_outlives_a_crash_too() {
     let core = core_with_browser().await;
     let card = one(&core, "Slow").await;
     launch(&core, &card).await;
-    let begun = data(&core, &card).join("args.txt");
-    while !begun.exists() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    while written_down(&core).is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(!runs(state(&core, &card).await.as_ref()));
     let TestCore { dir, core: old, .. } = core;
@@ -778,7 +775,7 @@ async fn a_program_that_leaves_its_browsers_opens_no_more_of_them() {
         let begun = begun.filter(|card| data(&core, card).join("args.txt").exists());
         begun.count()
     };
-    while begun() < 4 {
+    while written_down(&core).len() < 4 {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     ask(&core, "app_quit", json!({})).await.unwrap();
@@ -790,9 +787,7 @@ async fn a_program_that_leaves_its_browsers_opens_no_more_of_them() {
         .await;
     }
     assert_eq!(begun(), 4);
-    let left = std::fs::read(core.dir.path().join("run/state.json")).unwrap();
-    let left: Value = serde_json::from_slice(&left).unwrap();
-    let left = left["sessions"].as_array().unwrap();
+    let left = written_down(&core);
     assert_eq!(left.len(), 4);
     for browser in left {
         let pid = browser["process"]["pid"].as_u64().unwrap();

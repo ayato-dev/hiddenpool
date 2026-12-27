@@ -133,6 +133,9 @@ impl SessionsService {
             has_channel,
             phone,
         } = prepared.await?;
+        if wishes.close.is_cancelled() {
+            return Err(STOPPED);
+        }
         parts.seals.touched(id);
         let (child, channel) = born(id, spec, has_channel).await?;
         let (browser, refused) = Browser::started(child, self.inner.windows.clone());

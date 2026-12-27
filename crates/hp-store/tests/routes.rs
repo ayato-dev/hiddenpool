@@ -410,6 +410,55 @@ async fn a_refresh_tells_which_servers_have_other_settings() {
     assert_eq!(changed.name.as_str(), "2.2.2.2:80");
 }
 
+/// Somebody only wants to hear less of it: it is the same proxy with the same past.
+#[tokio::test]
+async fn a_proxy_whose_new_addresses_are_ignored_stays_what_it_is() {
+    let setup = setup().await;
+    let provider = subscribe(&setup, &["http://a:b@1.1.1.1:80"]).await;
+    let routes = setup.store.routes();
+    let find = async || {
+        let cards = routes.list().await.unwrap();
+        let mut ours = cards.into_iter().filter(|card| card.subscription.is_some());
+        ours.next().unwrap()
+    };
+    let before = find().await;
+    assert!(!before.ignores_new_address);
+    let report = serde_json::from_value(serde_json::json!({
+        "checked_at": 0, "exit": "known", "ip": "198.51.100.20", "latency_ms": 1, "datagrams": "no"
+    }));
+    routes.note_check(before.id, report.unwrap()).await.unwrap();
+    let edit = RouteEdit {
+        ignores_new_address: Some(true),
+        ..RouteEdit::default()
+    };
+    assert!(!edit.is_about_the_way());
+    let after = routes.update(before.id, edit, None).await.unwrap();
+    assert!(after.ignores_new_address && after.last_check.is_some());
+    assert_eq!(
+        (after.subscription, after.password),
+        (Some(provider), PasswordState::Set)
+    );
+
+    let key = setup.vault.key().await.unwrap();
+    let asked = new("http://a:b@1.1.1.1:80");
+    let asked = vec![(asked.way, asked.password)];
+    let known = routes.known(asked, Some(key.clone())).await.unwrap();
+    assert_eq!(known[&0], before.id);
+
+    // Neither another name nor another answer of the subscription changes that.
+    let edit = RouteEdit {
+        name: Some(RouteName::new("Mine").unwrap()),
+        ..RouteEdit::default()
+    };
+    let renamed = routes.update(before.id, edit, Some(key.clone())).await;
+    assert!(renamed.unwrap().ignores_new_address);
+    let next = fetched(&["socks5://a:b@1.1.1.1:80"]);
+    let subscriptions = setup.store.subscriptions();
+    let changed = subscriptions.refresh(provider, next, key).await.unwrap();
+    assert_eq!(changed, [before.id]);
+    assert!(find().await.ignores_new_address);
+}
+
 /// Such lists are common, and they come again every few hours.
 #[tokio::test]
 async fn a_list_without_protocols_does_not_take_away_the_known_ones() {

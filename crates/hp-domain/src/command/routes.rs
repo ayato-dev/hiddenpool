@@ -76,6 +76,9 @@ pub struct RouteUpdate {
     /// An empty text takes the password away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<Password>,
+    /// Tell nobody when it shows another address of the same country.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignores_new_address: Option<bool>,
 }
 
 // An open profile keeps the old proxy until it is opened again.

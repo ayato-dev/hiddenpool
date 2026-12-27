@@ -214,6 +214,9 @@ pub struct RouteCard {
     /// The subscription does not name it any more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_gone: bool,
+    /// Nobody is told when it shows another address of the same country.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignores_new_address: bool,
     /// How many profiles outside the bin go this way.
     pub profiles: u32,
     /// `None` after a change: the old result is about another proxy.

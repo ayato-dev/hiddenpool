@@ -116,6 +116,7 @@ pub fn touched_by(patch: &ProfilePatch) -> BTreeSet<ProfilePart> {
         note,
         picture,
         launch_mode,
+        ignores_new_address,
         launch,
         route_id,
         // Answers to questions, and not fields of a profile.
@@ -131,6 +132,7 @@ pub fn touched_by(patch: &ProfilePatch) -> BTreeSet<ProfilePart> {
         (note.is_some(), ProfilePart::Note),
         (picture.is_some(), ProfilePart::Picture),
         (launch_mode.is_some(), ProfilePart::LaunchMode),
+        (ignores_new_address.is_some(), ProfilePart::NewAddress),
         (launch.is_some(), ProfilePart::Launch),
         (route_id.is_some(), ProfilePart::Route),
     ])
@@ -143,6 +145,7 @@ fn touched_by_all(change: &ProfileBulkUpdate) -> BTreeSet<ProfilePart> {
         set_group_id,
         set_stage_id,
         set_pinned,
+        set_ignores_new_address,
         add_tags,
         remove_tags,
     } = change;
@@ -151,6 +154,7 @@ fn touched_by_all(change: &ProfileBulkUpdate) -> BTreeSet<ProfilePart> {
         (set_group_id.is_some(), ProfilePart::Group),
         (set_stage_id.is_some(), ProfilePart::Stage),
         (set_pinned.is_some(), ProfilePart::Pin),
+        (set_ignores_new_address.is_some(), ProfilePart::NewAddress),
         (has_tags, ProfilePart::Tags),
     ])
 }

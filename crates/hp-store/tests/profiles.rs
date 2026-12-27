@@ -270,6 +270,44 @@ async fn a_picture_is_chosen_changed_and_taken_back() {
 }
 
 #[tokio::test]
+async fn whoever_ignores_new_addresses_goes_on_until_they_say_otherwise() {
+    let (_dir, store) = new_store().await;
+    let cards = create(&store, request("A", 2)).await;
+    let profiles = store.profiles();
+    let ignores = async || {
+        let cards = profiles.list(false).await.unwrap();
+        cards.iter().filter(|card| card.ignores_new_address).count()
+    };
+    assert_eq!(ignores().await, 0);
+    let change = ProfileBulkUpdate {
+        profile_ids: ids(&cards),
+        set_ignores_new_address: Some(true),
+        ..ProfileBulkUpdate::default()
+    };
+    let before = profiles.bulk_update(change).await.unwrap();
+    assert_eq!(ignores().await, 2);
+    let rename = |name: &str| ProfileUpdate {
+        profile_id: cards[0].id,
+        patch: ProfilePatch {
+            name: Some(ProfileName::new(name).unwrap()),
+            ..ProfilePatch::default()
+        },
+    };
+    let renamed = profiles.update(rename("B")).await.unwrap();
+    assert!(renamed.ignores_new_address);
+    let patch = ProfilePatch {
+        ignores_new_address: Some(false),
+        ..ProfilePatch::default()
+    };
+    let profile_id = cards[1].id;
+    let update = profiles.update(ProfileUpdate { profile_id, patch });
+    assert!(!update.await.unwrap().ignores_new_address);
+    let parts = [ProfilePart::NewAddress];
+    profiles.revert(back(&before, parts)).await.unwrap();
+    assert_eq!(ignores().await, 0);
+}
+
+#[tokio::test]
 async fn a_change_of_many_is_all_or_nothing_and_can_be_undone() {
     let (_dir, store) = new_store().await;
     let group = store

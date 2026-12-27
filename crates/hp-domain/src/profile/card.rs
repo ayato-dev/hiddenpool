@@ -229,6 +229,9 @@ pub struct ProfileCard {
     pub launch_mode: LaunchMode,
     /// "Do not ask for this profile" in the question about a start without a proxy.
     pub skip_direct_prompt: bool,
+    /// Nobody is told when its proxy, whichever it has, shows another address of the same country.
+    #[serde(default)]
+    pub ignores_new_address: bool,
     pub launch: LaunchOptions,
     pub created_at: i64,
     pub updated_at: i64,
@@ -301,6 +304,7 @@ impl ProfileCard {
             kind: ProfileKind::Persistent,
             launch_mode: LaunchMode::Normal,
             skip_direct_prompt: false,
+            ignores_new_address: false,
             launch: LaunchOptions::default(),
             last_launch_at: None,
             last_stop_at: None,

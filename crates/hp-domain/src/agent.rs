@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::command::{Command, CommandName};
 use crate::error::ErrorCode;
 use crate::id::{AgentId, AskId, ProfileId, RouteId};
-use crate::profile::{AgentName, Startup};
+use crate::profile::{AgentName, LaunchMode, Startup};
 
 /// What the person has decided about one kind of things an agent does. The later is the stricter.
 #[derive(
@@ -201,6 +201,9 @@ impl Command {
     /// settings and the program itself.
     #[must_use]
     pub fn wish(&self) -> Option<Wish> {
+        if self.lets_agents_in() {
+            return None;
+        }
         let name = self.name();
         let besides = [
             (self.is_direct(), Area::Direct),
@@ -213,6 +216,16 @@ impl Command {
             own: name.area()?,
             beyond: beyond.map(|(_, area)| area).collect(),
         })
+    }
+
+    /// To the pages of a profile, whenever a person opens it for themselves.
+    fn lets_agents_in(&self) -> bool {
+        let mode = match self {
+            Self::ProfileCreate(request) => Some(request.launch_mode),
+            Self::ProfileUpdate(request) => request.patch.launch_mode,
+            _ => None,
+        };
+        mode == Some(LaunchMode::Managed)
     }
 
     /// Sites will see the address of this computer, now or whenever the profile opens. A new
@@ -561,6 +574,25 @@ mod tests {
         );
         let update = json!({ "profile_id": ProfileId::new(), "patch": { "launch": pages } });
         assert_eq!(areas("profile_update", update), both);
+    }
+
+    #[test]
+    fn only_the_person_lets_agents_into_a_profile() {
+        let wish = |name, params| {
+            let command = Command::from_json(name, params, &Caller::Ui).unwrap();
+            command.wish().map(|wish| wish.to_string())
+        };
+        let id = ProfileId::new();
+        for (mode, is_theirs) in [("managed", false), ("normal", true)] {
+            let update = json!({ "profile_id": id, "patch": { "launch_mode": mode } });
+            assert_eq!(
+                wish("profile_update", update).is_some(),
+                is_theirs,
+                "{mode}"
+            );
+            let new = json!({ "name": "A", "engine": "aliasmode", "launch_mode": mode });
+            assert_eq!(wish("profile_create", new).is_some(), is_theirs, "{mode}");
+        }
     }
 
     #[test]

@@ -94,7 +94,7 @@ impl Purpose {
 /// What a person wants from an open profile.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "four wishes that have nothing to do with each other"
+    reason = "five wishes that have nothing to do with each other"
 )]
 #[derive(Debug, Clone, Default)]
 struct Wishes {
@@ -114,6 +114,24 @@ struct Wishes {
     way: Option<RouteId>,
     /// It has been open a moment ago, and the person goes on with the same pages.
     goes_on: bool,
+    /// A person has opened it, and has not given it to agents since.
+    is_of_person: bool,
+}
+
+impl Wishes {
+    /// Whether they are the answer to what an earlier start has asked.
+    fn answers(&self, before: &SessionState) -> bool {
+        let SessionState::Failed(problem) = before else {
+            return false;
+        };
+        match problem {
+            LaunchProblem::DirectAsks => self.allow_direct,
+            LaunchProblem::Geo(_) => self.on_mismatch != OnMismatch::Ask,
+            LaunchProblem::Computer { .. } => self.on_computer_change != OnMismatch::Ask,
+            LaunchProblem::ForeignExtensions { .. } => self.remove_foreign,
+            _ => false,
+        }
+    }
 }
 
 struct Entry {
@@ -255,18 +273,21 @@ impl SessionsService {
             let Some(Place { close, before }) = held.pass(*id) else {
                 continue;
             };
-            // A person has answered the question an agent has run into.
-            let mode_before = before.and_then(|entry| entry.wishes.launch_mode);
-            let wishes = Wishes {
+            let mut wishes = Wishes {
                 close,
                 on_mismatch: on_geo_mismatch,
                 on_computer_change,
                 remove_foreign,
                 allow_direct,
-                launch_mode: launch_mode.or(mode_before),
+                launch_mode,
                 awaits_browser: *caller == Caller::Ui,
+                is_of_person: !matches!(caller, Caller::Mcp { .. }),
                 ..Wishes::default()
             };
+            // A person has answered the question an agent has run into: it opens for both of them.
+            if let Some(before) = before.filter(|before| wishes.answers(&before.state)) {
+                wishes.launch_mode = launch_mode.or(before.wishes.launch_mode);
+            }
             self.begin(&mut self.entries(), *id, wishes);
         }
         self.tell();
@@ -325,6 +346,7 @@ impl SessionsService {
                     launch_mode: entry.wishes.launch_mode,
                     way: only_now.then_some(route_id),
                     goes_on: true,
+                    is_of_person: entry.wishes.is_of_person,
                     ..Wishes::default()
                 });
                 entry.wishes.close.cancel();
@@ -364,7 +386,8 @@ impl SessionsService {
         ids.iter().filter_map(|id| entries.get(id)).any(|entry| {
             let is_open = matches!(entry.state, SessionState::Running { .. });
             let hold = entry.pages.as_deref().map(Pages::hold);
-            is_open && matches!(hold, None | Some(Hold::Person { .. }))
+            let is_held = matches!(hold, None | Some(Hold::Person { .. }));
+            is_open && (is_held || entry.wishes.is_of_person)
         })
     }
 
@@ -393,6 +416,9 @@ impl SessionsService {
             task.pages.take(None);
         } else {
             task.pages.give_back();
+            if let Some(entry) = self.entries().get_mut(&id) {
+                entry.wishes.is_of_person = false;
+            }
         }
         self.tell();
         Ok(Ack {})

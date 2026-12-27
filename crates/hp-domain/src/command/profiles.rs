@@ -106,6 +106,8 @@ pub struct ProfileCreate {
     pub picture: Option<Picture>,
     #[serde(default)]
     pub kind: ProfileKind,
+    /// `managed`: agents can work with its pages when a person opens it for themselves. Only the
+    /// person can choose it; those you open are open to you anyway.
     #[serde(default)]
     pub launch_mode: LaunchMode,
     #[serde(default)]
@@ -153,6 +155,8 @@ pub struct ProfilePatch {
     /// Only from disposable to persistent (04 §10.5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<ProfileKind>,
+    /// `managed`: agents can work with its pages when a person opens it for themselves. Only the
+    /// person can choose it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch_mode: Option<LaunchMode>,
     #[serde(skip_serializing_if = "Option::is_none")]

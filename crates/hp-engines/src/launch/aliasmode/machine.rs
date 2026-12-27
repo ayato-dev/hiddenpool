@@ -587,6 +587,8 @@ fn subgroups(
 fn battery(charge: Option<u8>) -> Value {
     match charge {
         None => json!({ "present": false }),
+        // The one charge that does not change while somebody works.
+        Some(Device::FULL..) => json!({ "present": true, "charging": true, "level": 1.0 }),
         Some(charge) => json!({
             "present": true,
             "charging": false,
@@ -969,6 +971,18 @@ mod tests {
             features.sort_unstable();
             assert_eq!(features, wanted, "{renderer}");
         }
+    }
+
+    #[test]
+    fn a_full_battery_is_on_the_mains() {
+        let charging = json!({ "present": true, "charging": true, "level": 1.0 });
+        assert_eq!(battery(Some(Device::FULL)), charging);
+        let running = battery(Some(50));
+        assert_eq!(
+            (&running["charging"], &running["level"]),
+            (&json!(false), &json!(0.5))
+        );
+        assert_eq!(battery(None), json!({ "present": false }));
     }
 
     #[test]

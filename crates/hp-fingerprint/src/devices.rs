@@ -318,15 +318,10 @@ fn all_screens(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<
     screens
 }
 
-/// Nobody works long with an empty battery, and few pull the plug at a full one.
-fn charge(draw: &mut Draw) -> Option<u8> {
-    u8::try_from(35 + draw.below(63)).ok()
-}
-
 /// What a device has on the outside: the battery, the cameras and the microphones.
 pub fn outside(form: Form, draw: &mut Draw) -> (Option<u8>, u8, u8) {
-    let battery = matches!(form, Form::Laptop | Form::Phone);
-    let battery = battery.then(|| charge(draw)).flatten();
+    // Any other charge would have to change while somebody works.
+    let battery = matches!(form, Form::Laptop | Form::Phone).then_some(Device::FULL);
     let (cameras, microphones) = match form {
         Form::Phone => (2, 1),
         Form::Laptop | Form::AllInOne => (1, 1),

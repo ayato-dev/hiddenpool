@@ -142,6 +142,11 @@ pub struct Device {
     pub microphones: u8,
 }
 
+impl Device {
+    /// The charge of a battery on the mains. Pages see the same as on a computer without one.
+    pub const FULL: u8 = 100;
+}
+
 /// How a page lies in the window when the browser passes for a phone. Chromium has no window as
 /// narrow as that.
 #[derive(Debug, Clone, PartialEq, Eq)]

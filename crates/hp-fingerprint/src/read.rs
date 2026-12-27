@@ -3,7 +3,7 @@
 //! by their ends and without points and lines: `navigator.userAgent`, `navigator:user_agent`.
 
 use hp_domain::identity::{
-    Computer, DeviceKind, DeviceParts, EditField, Geolocation, Gpu, Identity, IdentityEdit,
+    Computer, Device, DeviceKind, DeviceParts, EditField, Geolocation, Gpu, Identity, IdentityEdit,
     ReadProblem, ScreenSize, user_agent,
 };
 use hp_domain::profile::EngineId;
@@ -283,6 +283,11 @@ fn fit(
 impl Told {
     fn wish(self) -> IdentityEdit {
         let vendor = self.gpu_vendor.unwrap_or_default();
+        let agent = self.agent.as_deref();
+        let is_phone = agent.is_some_and(|agent| kind_of(agent).is_ok_and(DeviceKind::is_phone));
+        // Most computers that tell of a full battery have none: pages see the same.
+        let has_none = |charge: u8| charge == Device::FULL && !is_phone;
+        let charge = |charge| if has_none(charge) { 0 } else { charge };
         let point = self.latitude.zip(self.longitude);
         let point = point
             .map(|(latitude, longitude)| Geolocation::At(Point::from_degrees(latitude, longitude)));
@@ -296,7 +301,7 @@ impl Told {
                 .zip(self.height)
                 .map(|(width, height)| ScreenSize { width, height }),
             density: self.density,
-            battery: self.battery,
+            battery: self.battery.map(charge),
             cameras: self.cameras,
             microphones: self.microphones,
             user_agent: self.agent,
@@ -521,6 +526,24 @@ mod tests {
                     devices::ready_gpu(ready, device.kind, &EngineId::ALIASMODE, &computer());
                 assert_eq!(card, Some(device.gpu));
             }
+        }
+    }
+
+    #[test]
+    fn a_full_battery_is_none_except_that_of_a_phone() {
+        let told = |system: &str, level: f64| {
+            let agent = format!("Mozilla/5.0 ({system}) Chrome/150.0.0.0 Safari/537.36");
+            let battery = json!({ "charging": true, "level": level });
+            json!({ "userAgent": agent, "battery": battery }).to_string()
+        };
+        let windows = "Windows NT 10.0; Win64; x64";
+        for (system, level, wanted) in [
+            (windows, 1., None),
+            (windows, 0.4, Some(40)),
+            ("Linux; Android 10; K", 1., Some(Device::FULL)),
+        ] {
+            let (identity, _) = after(&told(system, level), &EngineId::ALIASMODE);
+            assert_eq!(identity.device.unwrap().battery, wanted, "{system}");
         }
     }
 

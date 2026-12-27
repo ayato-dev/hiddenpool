@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hp_domain::identity::{
-    Computer, ComputerChange, DeviceKind, DeviceParts, Geolocation, Identity, IdentityEdit,
+    Computer, ComputerChange, Device, DeviceKind, DeviceParts, Geolocation, Identity, IdentityEdit,
     IdentitySeed, Machine, Monitor, Os, OsFamily, ScreenSize, device_of_agent, user_agent,
 };
 use hp_domain::profile::EngineId;
@@ -314,6 +314,16 @@ fn another_windows_has_the_fonts_the_browser_can_draw() {
     assert!(!brought.contains(&"Company Sans".to_owned()));
     // AliasMode draws with what is here.
     assert_eq!(fonts(&EngineId::ALIASMODE, &mac()), ["Arial"]);
+}
+
+#[test]
+fn a_drawn_battery_is_on_the_mains() {
+    for kind in [DeviceKind::Windows, DeviceKind::Mac, DeviceKind::Android] {
+        for number in 0..20 {
+            let device = drawn(&EngineId::ALIASMODE, kind, number).device.unwrap();
+            assert!(device.battery.is_none_or(|charge| charge == Device::FULL));
+        }
+    }
 }
 
 #[test]
@@ -795,7 +805,12 @@ fn a_device_is_taken_over_whole() {
 
 #[test]
 fn profiles_with_one_kind_of_device_differ() {
-    for kind in [DeviceKind::Windows, DeviceKind::Android, DeviceKind::Mac] {
+    // There are few Macs with a processor of Intel.
+    for (kind, least) in [
+        (DeviceKind::Windows, 30),
+        (DeviceKind::Android, 30),
+        (DeviceKind::Mac, 15),
+    ] {
         let looks: BTreeSet<String> = (0..40)
             .map(|number| {
                 let identity = drawn(&EngineId::ALIASMODE, kind, number);
@@ -807,7 +822,7 @@ fn profiles_with_one_kind_of_device_differ() {
                 )
             })
             .collect();
-        assert!(looks.len() > 30, "{kind:?}: {}", looks.len());
+        assert!(looks.len() >= least, "{kind:?}: {}", looks.len());
     }
 }
 

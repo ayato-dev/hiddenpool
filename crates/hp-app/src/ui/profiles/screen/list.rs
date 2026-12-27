@@ -25,7 +25,7 @@ use crate::ui::profiles::opening::{self, Press};
 use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::store::ProfilesStore;
 use crate::ui::profiles::view::{self, Column, Columns};
-use crate::ui::profiles::{self, entries};
+use crate::ui::profiles::{self, broken, entries};
 use crate::ui::{format, i18n, proxies};
 
 /// The list and what stands in its place.
@@ -196,7 +196,8 @@ impl ProfilesScreen {
         .trouble(match cut {
             // The reason does not fit into the line.
             Some(_) => Some(i18n::text("broken.title", cx)),
-            None => opening::trouble(session, lists.network(card.id), None, cx),
+            None => opening::trouble(session, lists.network(card.id), None, cx)
+                .or_else(|| broken::restart_line(id, cx)),
         })
         .when_some(proxy_flag, ListRow::mark)
         .when_some(card.seal, |row, seal| {

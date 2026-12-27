@@ -59,6 +59,7 @@ fn nothing(card: &RouteCard) -> RouteUpdate {
         name: None,
         way: None,
         password: None,
+        ignores_new_address: None,
     }
 }
 

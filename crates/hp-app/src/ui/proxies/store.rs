@@ -413,6 +413,7 @@ fn servers() -> Vec<RouteCard> {
             updated_at: 0,
             subscription: None,
             is_gone: name == "Рига",
+            ignores_new_address: false,
             profiles: 2,
             last_check: None,
         })

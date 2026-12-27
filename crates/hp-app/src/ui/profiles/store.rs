@@ -16,7 +16,7 @@ use hp_domain::command::{Command, Request};
 use hp_domain::error::CommandError;
 use hp_domain::identity::Preset;
 use hp_domain::profile::{EngineId, Group, LabelColor, ProfileCard, RunState, Stage};
-use hp_domain::session::{Cut, Hold, NetworkState, Session, SessionState};
+use hp_domain::session::{Cut, Hold, NetworkState, NewAddress, Session, SessionState};
 use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
 use super::undo::{self, Undo};
@@ -109,6 +109,8 @@ pub struct Lists {
     pub holds: Arc<HashMap<ProfileId, Hold>>,
     /// Open profiles nothing goes out of: their proxy has broken off.
     pub cuts: Arc<HashMap<ProfileId, Cut>>,
+    /// Open profiles whose proxy shows another address than at their start.
+    pub new_addresses: Arc<HashMap<ProfileId, NewAddress>>,
     /// The ways open profiles go.
     pub ways: Arc<HashMap<ProfileId, RouteId>>,
 }
@@ -189,6 +191,7 @@ impl Lists {
             networks: Arc::clone(&self.networks),
             holds: Arc::clone(&self.holds),
             cuts: Arc::clone(&self.cuts),
+            new_addresses: Arc::clone(&self.new_addresses),
             ways: Arc::clone(&self.ways),
         }
     }
@@ -200,6 +203,7 @@ impl Lists {
             networks,
             holds,
             cuts,
+            new_addresses,
             ways,
         } = doing;
         Self {
@@ -207,6 +211,7 @@ impl Lists {
             networks,
             holds,
             cuts,
+            new_addresses,
             ways,
             ..self
         }
@@ -584,6 +589,55 @@ impl ProfilesStore {
         Some(route_id)
     }
 
+    /// The first of so many proxies show other addresses to so many open profiles, for pictures.
+    /// Tells which proxies these are.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_new_addresses(
+        &mut self,
+        proxies: usize,
+        profiles: usize,
+        fits: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<RouteId> {
+        use hp_domain::route::Place;
+        use hp_domain::session::Address;
+        let mut cards: Vec<&ProfileCard> = self.lists.profiles.iter().collect();
+        cards.sort_by_key(|card| (!card.pinned, card.name.to_string()));
+        let mut route_ids: Vec<RouteId> = Vec::new();
+        for card in &cards {
+            if card.route_id != RouteId::DIRECT && !route_ids.contains(&card.route_id) {
+                route_ids.push(card.route_id);
+            }
+        }
+        route_ids.truncate(proxies);
+        let address = |last| Address {
+            ip: [198, 51, 100, last].into(),
+            place: Some(Place {
+                country: "DE".to_owned(),
+                city: Some("Berlin".to_owned()),
+                time_zone: Some("Europe/Berlin".to_owned()),
+                point: None,
+                network: None,
+            }),
+        };
+        let new = |route_id| NewAddress {
+            since: 0,
+            route_id,
+            was: address(5),
+            now: address(24),
+            fits,
+        };
+        let ids = cards.iter().map(|card| card.id).take(profiles);
+        let ways = route_ids.iter().copied().cycle();
+        let all: HashMap<_, _> = ids.zip(ways.map(new)).collect();
+        let running = |id: &ProfileId| (*id, SessionState::Running { since: 0 });
+        self.lists.sessions = Arc::new(all.keys().map(running).collect());
+        self.lists.new_addresses = Arc::new(all);
+        cx.emit(Changed);
+        cx.notify();
+        route_ids
+    }
+
     /// An agent at work, and a profile handed over to the person, for pictures.
     #[cfg(feature = "test-support")]
     pub fn pretend_agents(&mut self, cx: &mut Context<Self>) {
@@ -641,6 +695,7 @@ struct Doing {
     networks: ByProfile<NetworkState>,
     holds: ByProfile<Hold>,
     cuts: ByProfile<Cut>,
+    new_addresses: ByProfile<NewAddress>,
     ways: ByProfile<RouteId>,
 }
 
@@ -659,6 +714,7 @@ fn by_profile(all: Vec<Session>) -> (Doing, ByProfile<Traffic>) {
     let mut traffic = HashMap::new();
     let mut holds = HashMap::new();
     let (mut cuts, mut ways) = (HashMap::new(), HashMap::new());
+    let mut new_addresses = HashMap::new();
     for session in all {
         let id = session.profile_id;
         if matches!(session.state, SessionState::Running { .. }) {
@@ -677,6 +733,7 @@ fn by_profile(all: Vec<Session>) -> (Doing, ByProfile<Traffic>) {
             }
             holds.extend(session.hold.map(|hold| (id, hold)));
             cuts.extend(session.cut.map(|cut| (id, cut)));
+            new_addresses.extend(session.new_address.map(|new| (id, new)));
             ways.extend(session.route_id.map(|way| (id, way)));
         }
         sessions.insert(id, session.state);
@@ -686,6 +743,7 @@ fn by_profile(all: Vec<Session>) -> (Doing, ByProfile<Traffic>) {
         networks: Arc::new(networks),
         holds: Arc::new(holds),
         cuts: Arc::new(cuts),
+        new_addresses: Arc::new(new_addresses),
         ways: Arc::new(ways),
     };
     (doing, Arc::new(traffic))

@@ -9,7 +9,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 
 - When the traffic of a profile is stopped, you can wait for the connection and turn off reminders until the profile closes. HiddenPool goes on trying by itself.
 - Extensions of Manifest V2 work in AliasMode, the full uBlock Origin among them: they block requests, and their button, counter and shortcuts are in their place.
-- A proxy that has moved to another place: "Continue with the new IP address" restarts the browser with the settings of the new place.
+- A proxy that has moved to another country: "Continue with the new IP address" restarts the browser with the settings of the new place.
+- When a proxy changes its IP address within its country, traffic goes on and a window tells you about it. Continue, change the proxy or close the profile. If the fingerprint no longer matches the address, "Restart" fixes it and keeps the tabs.
+- "Ignore IP changes within the country" in that window, for this session, this profile or this proxy. "IP changes" in the windows of the profile and the proxy brings the messages back.
 
 ### Changed
 

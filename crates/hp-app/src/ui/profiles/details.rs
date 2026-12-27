@@ -28,7 +28,7 @@ use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, t
 use super::fingerprint::Fingerprint;
 use super::opening::{self, Press};
 use super::store::{Changed, Flowed, ProfilesStore, Traffic};
-use super::{browser, device, entries, explain_text, gate, password, picture};
+use super::{broken, browser, device, entries, explain_text, gate, password, picture};
 use crate::ui::agents::asks;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
@@ -550,6 +550,7 @@ impl Render for Details {
         let network = self.store.read(cx).lists().network(self.id).cloned();
         let cut = self.store.read(cx).lists().cuts.get(&self.id).cloned();
         let trouble = opening::trouble(session.as_ref(), network.as_ref(), cut.as_ref(), cx);
+        let trouble = trouble.or_else(|| broken::restart_alert(self.id, cx));
         let trouble = trouble.map(|trouble| card::alert(trouble, cx));
         let refused = self.written.problem(Field::Name).map(Problem::new);
         let head = card::head(self.head(&card, cx), self.close.clone(), cx);

@@ -199,10 +199,6 @@ impl SessionsService {
             let ended = done.as_ref().map(|_| ()).map_err(Clone::clone);
             // Whoever has asked may not wait any more.
             let _ = told.send(done);
-            // A person who has changed their mind has not met a problem.
-            if wishes.close.is_cancelled() {
-                return Ok(());
-            }
             ended
         });
         let done = hears.await.unwrap_or(Err(LaunchProblem::Internal));
@@ -221,11 +217,7 @@ impl SessionsService {
         work: CookieWork,
     ) -> Result<CookiesDone, LaunchProblem> {
         let parts = &self.inner.parts;
-        let unsealing = |done, whole| SessionState::Unsealing { done, whole };
-        let close = wishes.close.clone();
-        let hears = self.hears(id, unsealing, move || !close.is_cancelled());
-        let ready = parts.make_ready(id, wishes, hears).await?;
-        self.set(id, SessionState::Starting);
+        let (ready, entrance) = wishes.unless_closed(self.get_ready(id, wishes)).await?;
         parts.seals.touched(id);
         let work = async move |driver: Driver| {
             let done = work.run(&driver).await;
@@ -233,7 +225,8 @@ impl SessionsService {
             let _ = driver.close().await;
             done
         };
-        self.unseen(ready, parts.folders.path(id), &wishes.close, work)
+        let folder = parts.folders.path(id);
+        self.unseen(ready, entrance, folder, &wishes.close, work)
             .await
     }
 

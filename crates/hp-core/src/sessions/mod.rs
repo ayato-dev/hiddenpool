@@ -8,34 +8,28 @@ mod gate;
 mod guard;
 mod held;
 mod needed;
+mod opening;
 mod ready;
 mod sealed;
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures::FutureExt as _;
-use futures::future::FusedFuture as _;
-use hp_automation::{DriveError, Driver, Language};
 use hp_domain::command::fingerprints::Checking;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::command::{Ack, Caller};
 use hp_domain::event::CoreEvent;
-use hp_domain::identity::Machine;
 use hp_domain::profile::{LaunchMode, ProfileCard, ProfileKind};
-use hp_domain::session::{
-    Cut, Hold, LaunchProblem, OnMismatch, SealProblem, Session, SessionState,
-};
+use hp_domain::session::{Cut, Hold, LaunchProblem, OnMismatch, Session, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
-use hp_engines::Hands;
-use hp_platform::process::{Process, SpawnError, spawn, spawn_with_channel};
+use hp_platform::PlatformError;
+use hp_platform::process::Process;
 use hp_store::{Store, StoreError};
-use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot};
+use tokio::sync::{OnceCell, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -44,7 +38,7 @@ use crate::engines::EnginesService;
 use crate::error::CoreError;
 use crate::extensions::ExtensionsService;
 use crate::network::{Entrance, NetworkService, Watch};
-use crate::pages::{Pages, PagesError, SPEAKS_IN, Task, Worker};
+use crate::pages::{Pages, PagesError, Task, Worker};
 use crate::places::Places;
 use crate::profiles::{ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
@@ -54,17 +48,13 @@ use browser::{Browser, LOOK_EVERY};
 pub(crate) use cookies::{CookieWork, CookiesDone};
 pub(crate) use guard::Seen;
 use held::Place;
-use ready::{Prepared, Ready};
+use opening::STOPPED;
 pub(crate) use sealed::judge;
 
 /// A browser that has not closed after this long is probably asking the person something.
 const CLOSES_IN: Duration = Duration::from_secs(10);
-/// The last words of a browser may come after its end.
-const LAST_WORDS_IN: Duration = Duration::from_secs(1);
 /// Clients of agents break a call off after a minute.
 const LONGEST_WAIT_S: u16 = 60;
-/// `STATUS_INVALID_IMAGE_HASH`: Windows does not trust a file of the browser.
-const UNTRUSTED: u32 = 0xC000_0428;
 
 /// What a browser is opened for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -512,7 +502,17 @@ impl SessionsService {
             let browser = Browser::found(process);
             self.see_to_the_end(id, move |this| async move {
                 let network = &this.inner.parts.network;
-                match network.find_again(entrance, browser.identity()).await {
+                // It may take minutes to begin again.
+                let entrance = tokio::select! {
+                    entrance = network.find_again(entrance, browser.identity()) => entrance,
+                    code = browser.exited() => return has_ended(id, &browser, code).await,
+                    () = wishes.close.cancelled() => {
+                        this.set(id, SessionState::Closing { stuck: false });
+                        this.end(&browser, &wishes).await;
+                        return Ok(());
+                    }
+                };
+                match entrance {
                     Ok(entrance) => {
                         this.connect(id, &entrance);
                         let guard = this.guard(id, &entrance, &seen, true);
@@ -520,7 +520,7 @@ impl SessionsService {
                     }
                     Err(problem) => {
                         // Its port may lead somebody else to somewhere else from now on.
-                        this.end(&browser).await;
+                        this.end(&browser, &wishes).await;
                         Err(problem)
                     }
                 }
@@ -548,205 +548,9 @@ impl SessionsService {
                 tracing::error!(profile = %id, error = %e, "a session fell over");
                 Err(LaunchProblem::Internal)
             });
+            let ended = if ended == Err(STOPPED) { Ok(()) } else { ended };
             this.finish(id, ended).await;
         });
-    }
-
-    /// From the queue to the end of the browser.
-    async fn open(&self, id: ProfileId, wishes: &Wishes) -> Result<(), LaunchProblem> {
-        if wishes.awaits_browser {
-            tokio::select! {
-                awaited = self.await_browser(id, wishes) => awaited?,
-                () = wishes.close.cancelled() => return Ok(()),
-            }
-        }
-        let limits = self.inner.parts.settings.view().await.file.limits;
-        let slots = || async { Semaphore::new(limits.parallel_launches as usize) };
-        let slots = self.inner.slots.get_or_init(slots).await;
-        let (browser, entrance, seen, pages, hands) = {
-            let _slot = tokio::select! {
-                slot = slots.acquire() => slot,
-                () = wishes.close.cancelled() => return Ok(()),
-            };
-            self.set(id, SessionState::Starting);
-            let close = wishes.close.clone();
-            let unsealing = |done, whole| SessionState::Unsealing { done, whole };
-            let hears = self.hears(id, unsealing, move || !close.is_cancelled());
-            let start = tokio::select! {
-                start = self.inner.parts.make_ready(id, wishes, hears) => match start {
-                    Err(LaunchProblem::NotOpened(SealProblem::Stopped)) => return Ok(()),
-                    start => start?,
-                },
-                () = wishes.close.cancelled() => return Ok(()),
-            };
-            self.set(id, SessionState::Starting);
-            // The network comes first: a browser must not run a moment without it.
-            let network = &self.inner.parts.network;
-            let entrance = network.open(
-                start.card.route_id,
-                start.listener_id,
-                start.surroundings.datagrams,
-                start.surroundings.exit,
-            );
-            // Its program may take long to start.
-            let entrance = tokio::select! {
-                entrance = entrance => entrance?,
-                () = wishes.close.cancelled() => return Ok(()),
-            };
-            self.connect(id, &entrance);
-            let seen = Seen {
-                ip: start.surroundings.exit,
-                place: start.surroundings.place.clone(),
-                own: hp_platform::net::way_out(),
-                is_near: start.surroundings.is_near,
-            };
-            let parts = &self.inner.parts;
-            let mode = wishes.launch_mode.unwrap_or(start.card.launch_mode);
-            let hands = match mode {
-                LaunchMode::Normal => Hands::Person,
-                LaunchMode::Managed => Hands::Both,
-            };
-            let language = language(&start.identity.machine);
-            let prepared = parts.prepare(start, parts.folders.path(id), &entrance, hands);
-            let Prepared {
-                spec,
-                patience,
-                has_channel,
-                phone,
-            } = prepared.await?;
-            parts.seals.touched(id);
-            let started = if has_channel {
-                let started = spawn_with_channel(spec).await;
-                started.map(|(child, channel)| (child, Some(channel)))
-            } else {
-                spawn(spec, true).await.map(|child| (child, None))
-            };
-            let (child, channel) = started.map_err(|e| start_problem(id, &e))?;
-            let (browser, refused) = Browser::started(child);
-            let browser = browser.unseen(parts.are_unseen);
-            entrance.hold(browser.identity());
-            // After a crash the next start must not take its data away from it, even if there
-            // is no window yet.
-            if let Some(entry) = self.entries().get_mut(&id) {
-                entry.record = Some(SessionRecord {
-                    profile_id: id,
-                    process: browser.identity().clone(),
-                    since: parts.clock.now_ms(),
-                    entrance: entrance.record,
-                    seen: seen.clone(),
-                    is_other_way: wishes.way.is_some(),
-                });
-            }
-            self.remember();
-            let opens = async {
-                let opens = until_open(&browser, refused, patience, wishes);
-                let Some(channel) = channel else {
-                    return opens.await.map(|is_open| is_open.then_some(None));
-                };
-                // It may open its window only after it has been spoken to.
-                let (view, first_pages) = phone.unzip();
-                let mut speaks = tokio::spawn(Pages::connect(channel, language, view));
-                let opened = opens.await;
-                if !matches!(opened, Ok(true)) {
-                    speaks.abort();
-                    return opened.map(|_| None);
-                }
-                let spoken = tokio::select! {
-                    spoken = &mut speaks => spoken,
-                    () = wishes.close.cancelled() => {
-                        // It has a window, so it is closed like any open one.
-                        speaks.abort();
-                        return Ok(Some(None));
-                    }
-                };
-                match spoken {
-                    Ok(Ok(pages)) => {
-                        let pages = Arc::new(pages);
-                        if let Some(addresses) = first_pages {
-                            let opens = Arc::clone(&pages);
-                            // A slow site must not keep the profile "opening".
-                            tokio::spawn(async move { opens.begin_with(&addresses).await });
-                        }
-                        Ok(Some(Some(pages)))
-                    }
-                    silent => {
-                        tracing::warn!(profile = %id, ?silent, "a browser does not listen");
-                        Err(LaunchProblem::Silent)
-                    }
-                }
-            };
-            match opens.await {
-                Ok(Some(pages)) => (browser, entrance, seen, pages, hands),
-                // Without a window there is nothing a person could lose.
-                other => {
-                    browser.end();
-                    browser.everybody_left().await;
-                    return other.map(|_| ());
-                }
-            }
-        };
-        if let Some(entry) = self.entries().get_mut(&id) {
-            if hands.has_channel() {
-                entry.pages = pages;
-            } else {
-                entry.dresser = pages;
-            }
-            let since = self.inner.parts.clock.now_ms();
-            entry.state = SessionState::Running { since };
-        }
-        self.tell();
-        self.note(id, true).await;
-        let guard = self.guard(id, &entrance, &seen, false);
-        self.follow(id, &browser, &entrance, guard, wishes).await
-    }
-
-    /// Does the `work` in a browser nobody sees. Its data are in the `folder`.
-    async fn unseen<W, T>(
-        &self,
-        ready: Ready,
-        folder: PathBuf,
-        close: &CancellationToken,
-        work: impl FnOnce(Driver) -> W + Send,
-    ) -> Result<T, LaunchProblem>
-    where
-        W: Future<Output = Result<T, DriveError>> + Send,
-    {
-        let (id, parts) = (ready.card.id, &self.inner.parts);
-        let entrance = parts.network.open(
-            ready.card.route_id,
-            ready.listener_id,
-            ready.surroundings.datagrams,
-            ready.surroundings.exit,
-        );
-        let entrance = entrance.await?;
-        let language = language(&ready.identity.machine);
-        let prepared = parts.prepare(ready, folder, &entrance, Hands::Ours);
-        let Prepared { spec, phone, .. } = prepared.await?;
-        let view = phone.map(|(view, _)| view);
-        let started = spawn_with_channel(spec).await;
-        let (child, channel) = started.map_err(|error| start_problem(id, &error))?;
-        let (browser, refused) = Browser::started(child);
-        entrance.hold(browser.identity());
-        let work = async {
-            // Nobody looks at how its mouse moves.
-            let driver = Driver::connect(channel, language, view, [0; 32], SPEAKS_IN).await?;
-            work(driver).await
-        };
-        let done = tokio::select! {
-            biased;
-            Ok(reason) = refused => Err(LaunchProblem::Refused { reason }),
-            done = work => done.map_err(|error| {
-                tracing::warn!(profile = %id, %error, "a browser aside does not do its work");
-                LaunchProblem::Silent
-            }),
-            () = close.cancelled() => Err(LaunchProblem::Silent),
-            () = browser.stay_aside() => Err(LaunchProblem::Internal),
-        };
-        // It has been asked to close, or its channel is gone, and it closes for that too.
-        let _ = tokio::time::timeout(CLOSES_IN, browser.exited()).await;
-        browser.end();
-        browser.everybody_left().await;
-        done
     }
 
     fn connect(&self, id: ProfileId, entrance: &Entrance) {
@@ -764,54 +568,47 @@ impl SessionsService {
         guard: impl Future<Output = ()>,
         wishes: &Wishes,
     ) -> Result<(), LaunchProblem> {
-        let internal = |e| {
-            tracing::error!(profile = %id, error = %e, "cannot follow a browser");
-            LaunchProblem::Internal
-        };
         let by_itself = tokio::select! {
-            code = browser.exited() => Some(code.map_err(internal)?),
+            code = browser.exited() => Some(code),
             () = wishes.close.cancelled() => None,
             () = browser.abandoned() => None,
             problem = entrance.lost() => {
-                self.end(browser).await;
+                self.end(browser, wishes).await;
                 return Err(problem);
             }
             () = guard => None,
         };
-        if by_itself.is_none() {
-            self.set(id, SessionState::Closing { stuck: false });
-            browser.ask_to_close();
-            let patience = async {
-                tokio::time::sleep(CLOSES_IN).await;
-                if self.entries().get(&id).is_some_and(|it| it.next.is_some()) {
-                    // The person waits for it to open again, not for its questions.
-                    return;
-                }
-                self.set(id, SessionState::Closing { stuck: true });
-                std::future::pending::<()>().await;
-            };
-            tokio::select! {
-                code = browser.exited() => { code.map_err(internal)?; }
-                () = wishes.force.cancelled() => browser.end(),
-                () = patience => browser.end(),
+        if let Some(code) = by_itself {
+            return has_ended(id, browser, code).await;
+        }
+        self.set(id, SessionState::Closing { stuck: false });
+        browser.ask_to_close();
+        let patience = async {
+            tokio::time::sleep(CLOSES_IN).await;
+            if self.entries().get(&id).is_some_and(|it| it.next.is_some()) {
+                // The person waits for it to open again, not for its questions.
+                return;
             }
-            browser.exited().await.map_err(internal)?;
+            self.set(id, SessionState::Closing { stuck: true });
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            _ = browser.exited() => {}
+            () = wishes.force.cancelled() => browser.end(),
+            () = patience => browser.end(),
         }
+        browser.exited().await.map_err(cannot_follow(id))?;
         browser.everybody_left().await;
-        match by_itself {
-            None | Some(0) => Ok(()),
-            Some(code) => Err(LaunchProblem::Crashed { code }),
-        }
+        Ok(())
     }
 
     /// Ends a browser that has lost its network: what it goes to next may be another's.
-    async fn end(&self, browser: &Browser) {
+    async fn end(&self, browser: &Browser, wishes: &Wishes) {
         browser.ask_to_close();
-        if tokio::time::timeout(CLOSES_IN, browser.exited())
-            .await
-            .is_err()
-        {
-            browser.end();
+        tokio::select! {
+            _ = browser.exited() => {}
+            () = wishes.force.cancelled() => browser.end(),
+            () = tokio::time::sleep(CLOSES_IN) => browser.end(),
         }
         browser.everybody_left().await;
     }
@@ -935,54 +732,23 @@ impl SessionsService {
     }
 }
 
-/// What a browser speaks through a channel.
-fn language(machine: &Machine) -> Language {
-    match machine {
-        Machine::AliasMode { .. } => Language::Cdp,
-        Machine::Camoucat { .. } => Language::Juggler,
+fn cannot_follow(id: ProfileId) -> impl FnOnce(PlatformError) -> LaunchProblem {
+    move |error| {
+        tracing::error!(profile = %id, %error, "cannot follow a browser");
+        LaunchProblem::Internal
     }
 }
 
-fn start_problem(id: ProfileId, error: &SpawnError) -> LaunchProblem {
-    tracing::warn!(profile = %id, %error, "a browser does not start");
-    match error {
-        SpawnError::NotFound => LaunchProblem::Damaged,
-        SpawnError::Blocked => LaunchProblem::Blocked,
-        SpawnError::Other(_) => LaunchProblem::Internal,
-    }
-}
-
-/// Waits for the first window. `false`: the person has changed their mind.
-async fn until_open(
+/// A browser has ended by itself, with this code.
+async fn has_ended(
+    id: ProfileId,
     browser: &Browser,
-    refused: oneshot::Receiver<String>,
-    patience: Duration,
-    wishes: &Wishes,
-) -> Result<bool, LaunchProblem> {
-    // The browser may close its output long before its window appears.
-    let mut refused = refused.fuse();
-    let window = async {
-        while !browser.has_window() {
-            tokio::time::sleep(LOOK_EVERY).await;
-        }
-    };
-    let code = tokio::select! {
-        biased;
-        Ok(reason) = &mut refused => return Err(LaunchProblem::Refused { reason }),
-        code = browser.exited() => code,
-        () = window => return Ok(true),
-        () = wishes.close.cancelled() => return Ok(false),
-        () = tokio::time::sleep(patience) => return Err(LaunchProblem::NoWindow),
-    };
-    if !refused.is_terminated()
-        && let Ok(Ok(reason)) = tokio::time::timeout(LAST_WORDS_IN, refused).await
-    {
-        return Err(LaunchProblem::Refused { reason });
+    code: Result<u32, PlatformError>,
+) -> Result<(), LaunchProblem> {
+    let code = code.map_err(cannot_follow(id))?;
+    browser.everybody_left().await;
+    match code {
+        0 => Ok(()),
+        code => Err(LaunchProblem::Crashed { code }),
     }
-    Err(match code {
-        Ok(0) => LaunchProblem::NoWindow,
-        Ok(UNTRUSTED) => LaunchProblem::Blocked,
-        Ok(code) => LaunchProblem::Crashed { code },
-        Err(_) => LaunchProblem::Internal,
-    })
 }

@@ -30,7 +30,7 @@ use crate::seal::Hears;
 /// A profile nothing stands in the way of.
 pub struct Ready {
     /// The entrance it is going to have.
-    pub listener_id: Uuid,
+    listener_id: Uuid,
     /// Whether it goes through Tor, where other sites are.
     onion: bool,
     pub card: ProfileCard,
@@ -349,6 +349,18 @@ impl Parts {
             }
         }
         Ok(())
+    }
+
+    /// The port of the profile into its network. The program behind it may take long to start.
+    pub(super) async fn entrance(&self, ready: &Ready) -> Result<Entrance, LaunchProblem> {
+        let Ready {
+            card, surroundings, ..
+        } = ready;
+        let (datagrams, exit) = (surroundings.datagrams, surroundings.exit);
+        let network = &self.network;
+        network
+            .open(card.route_id, ready.listener_id, datagrams, exit)
+            .await
     }
 
     /// Writes what the browser reads and tells how to start it, and how long its window may

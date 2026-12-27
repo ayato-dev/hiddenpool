@@ -102,9 +102,10 @@ impl SessionsService {
             version: ready.browser_version().to_owned(),
             exit: ready.surroundings.exit,
         };
+        let entrance = parts.entrance(&ready).await?;
         let folder = Folder(parts.folders.temporary());
         let nobody_stops_it = CancellationToken::new();
-        let done = self.unseen(ready, folder.0.clone(), &nobody_stops_it, work);
+        let done = self.unseen(ready, entrance, folder.0.clone(), &nobody_stops_it, work);
         Ok((stranger, done.await?))
     }
 }

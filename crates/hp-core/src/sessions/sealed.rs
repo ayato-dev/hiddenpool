@@ -293,7 +293,7 @@ impl SessionsService {
     }
 }
 
-/// A person who has stopped an opening has not met a problem.
+/// Why the data of a profile do not lie in the open.
 pub(super) fn opening_problem(problem: SealProblem) -> LaunchProblem {
     match problem {
         SealProblem::Locked => LaunchProblem::Locked,

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use common::{TestCore, core_in, core_with, portable_env, test_core, ui_env};
 use hp_core::TestHooks;
+use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::profile::{EngineId, ProfileCard};
@@ -366,6 +367,42 @@ async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_ever
     until(&core, &card, |state| state.is_none()).await;
     assert!(data(&core, &card).join("late.txt").exists());
     drop(old);
+}
+
+/// Tor may need minutes to find its way again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_found_again_can_be_closed_while_its_network_begins() {
+    let mut dir = None;
+    for (name, force) in [("Shop", false), ("Stubborn", true)] {
+        let core = match dir.take() {
+            Some(dir) => core_in(dir, TestHooks::default()).await,
+            None => core_with_browser().await,
+        };
+        let card = one(&core, name).await;
+        launch(&core, &card).await;
+        until(&core, &card, runs).await;
+        let way = core
+            .dir
+            .path()
+            .join("tor")
+            .join(RouteId::DIRECT.to_string());
+        std::fs::write(way.join("stuck"), "").unwrap();
+        crash_the_network(&core).await;
+        let TestCore {
+            dir: data,
+            core: old,
+            ..
+        } = core;
+        let core = core_in(data, TestHooks::default()).await;
+        assert!(runs(state(&core, &card).await.as_ref()));
+        let since = std::time::Instant::now();
+        stop(&core, &card, force).await;
+        until(&core, &card, |state| state.is_none()).await;
+        assert!(since.elapsed() < Duration::from_secs(5), "{name}");
+        std::fs::remove_file(way.join("stuck")).unwrap();
+        drop(old);
+        dir = Some(core.dir);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

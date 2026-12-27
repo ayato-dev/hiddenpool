@@ -3,7 +3,8 @@
 use std::fmt;
 
 use aws_lc_rs::signature::{
-    ECDSA_P256_SHA256_ASN1, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey, VerificationAlgorithm,
+    ECDSA_P256_SHA256_ASN1, RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY, UnparsedPublicKey,
+    VerificationAlgorithm,
 };
 use hp_domain::extension::PackageProblem;
 use sha2::{Digest as _, Sha256};
@@ -101,10 +102,10 @@ impl<'a> Crx<'a> {
 
         let size = u32::try_from(signed_data.len()).map_err(|_| BROKEN)?;
         let message = [SIGNED, &size.to_le_bytes(), signed_data, zip].concat();
-        let proofs = [
-            (2, &RSA_PKCS1_2048_8192_SHA256 as &dyn VerificationAlgorithm),
-            (3, &ECDSA_P256_SHA256_ASN1),
-        ];
+        // Authors of old extensions have short keys, and the identifier hangs on the key. What comes
+        // from the store is proved by the key of the store.
+        let rsa: &dyn VerificationAlgorithm = &RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY;
+        let proofs = [(2, rsa), (3, &ECDSA_P256_SHA256_ASN1)];
         let (mut key, mut is_from_store) = (None, false);
         for (number, algorithm) in proofs {
             for (_, proof) in field(number) {
@@ -212,5 +213,18 @@ mod tests {
         let stranger = sample::Author::new().crx_named(zip, author.id());
         assert_eq!(refused(&stranger), PackageProblem::Signature);
         assert!(Crx::open(zip).is_none());
+    }
+
+    /// Signed with 1024 bits of RSA. No library makes such a key any more, so the package is a file.
+    #[test]
+    fn a_short_key_of_an_old_author_is_good_too() {
+        let mut file = include_bytes!("short-key.crx").to_vec();
+        let crx = Crx::open(&file).unwrap().unwrap();
+        assert_eq!(crx.id.to_string(), "molgjmmfpfjapmmbhjibdlodkjghodeo");
+        assert_eq!(ChromeId::of_key(&crx.key), crx.id);
+        assert!(!crx.is_from_store);
+        *file.last_mut().unwrap() ^= 1;
+        let changed = Crx::open(&file).unwrap();
+        assert_eq!(changed.unwrap_err(), PackageProblem::Signature);
     }
 }

@@ -66,6 +66,13 @@ pub enum Stays {
     ForOneConnection,
 }
 
+impl Surroundings {
+    /// The address calls are told. What is told stays what it was at the start.
+    pub fn told_to_calls(&self) -> Option<IpAddr> {
+        self.exit.filter(|_| self.stays == Stays::ForLong)
+    }
+}
+
 /// What sites will see of the way.
 #[derive(Default)]
 pub struct Surroundings {
@@ -380,10 +387,7 @@ impl Parts {
         let network = Network {
             port: entrance.record.port,
             datagrams: entrance.record.datagrams,
-            exit: ready
-                .surroundings
-                .exit
-                .filter(|_| ready.surroundings.stays == Stays::ForLong),
+            exit: ready.surroundings.told_to_calls(),
             closed_ports: self.network.ports(),
             onion: ready.onion,
             point: point.map(|point| hp_fingerprint::around(point, &ready.identity.seed)),

@@ -25,10 +25,11 @@ use hp_domain::command::fingerprints::Checking;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::command::{Ack, Caller};
 use hp_domain::event::CoreEvent;
+use hp_domain::extension::Family;
 use hp_domain::identity::Machine;
 use hp_domain::profile::{LaunchMode, ProfileKind};
 use hp_domain::session::{
-    Cut, Hold, LaunchProblem, OnMismatch, SealProblem, Session, SessionState,
+    Cut, Hold, LaunchProblem, NewAddress, OnMismatch, SealProblem, Session, SessionState,
 };
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
@@ -127,6 +128,7 @@ struct Entry {
     dresser: Option<Arc<Pages>>,
     /// Nothing goes out of it now.
     cut: Option<Cut>,
+    new_address: Option<NewAddress>,
     other_way: Option<RouteId>,
     /// It closes only to open again like this.
     next: Option<Wishes>,
@@ -143,6 +145,7 @@ impl Entry {
             pages: None,
             dresser: None,
             cut: None,
+            new_address: None,
             next: None,
         }
     }
@@ -212,6 +215,7 @@ impl SessionsService {
                 state: entry.state.clone(),
                 network: entry.network.as_ref().map(Watch::state),
                 cut: entry.cut.clone(),
+                new_address: entry.new_address.clone(),
                 other_way: entry.other_way,
                 hold: entry.pages.as_deref().map(Pages::hold),
             })
@@ -593,8 +597,11 @@ impl SessionsService {
                 () = wishes.close.cancelled() => return Ok(()),
             };
             self.connect(id, &entrance);
+            let is_told = start.surroundings.told_to_calls().is_some()
+                && Family::of(&start.card.engine) == Family::Chromium;
             let seen = Seen {
                 ip: start.surroundings.exit,
+                is_told,
                 place: start.surroundings.place.clone(),
                 own: hp_platform::net::way_out(),
                 is_near: start.surroundings.is_near,

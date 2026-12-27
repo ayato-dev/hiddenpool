@@ -41,6 +41,20 @@ const TOKYO: Entry = Entry {
     point: (139.69, 35.69),
     network: "Example Net",
 };
+const LOS_ANGELES: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 3),
+    country: "US",
+    city: "Los Angeles",
+    point: (-118.24, 34.05),
+    network: "Another Net",
+};
+const EVANSTON: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 4),
+    country: "US",
+    city: "Evanston",
+    point: (-87.69, 42.04),
+    network: "Example Net",
+};
 const PATIENCE: Duration = Duration::from_secs(40);
 
 async fn ask(core: &TestCore, name: &str, params: Value) -> Value {
@@ -192,6 +206,64 @@ async fn a_proxy_that_lets_through_past_its_server_is_shut_off() {
     outside.exits_at(CHICAGO.ip).await;
     until(&core, "it is back", |session| !is_cut(session)).await;
     assert!(page(&core, &id).await.unwrap().contains("198.51.100.1"));
+}
+
+/// Residential proxies do that all the time.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_address_of_the_same_country_stops_nothing_and_is_told_of() {
+    let core = core_with_browser().await;
+    put_base(core.dir.path(), &[CHICAGO, EVANSTON, LOS_ANGELES, TOKYO]);
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = route(&core, server).await;
+    let id = open(&core, &route).await;
+    assert!(session(&core).await["new_address"].is_null());
+
+    let moves = async |to: Entry| {
+        outside.exits_at(to.ip).await;
+        let since = Instant::now();
+        loop {
+            page(&core, &id).await;
+            let session = session(&core).await;
+            assert!(!is_cut(&session), "{}: {session}", to.city);
+            let now = &session["new_address"]["now"]["ip"];
+            if *now == json!(to.ip) || to.ip == CHICAGO.ip && now.is_null() {
+                break session["new_address"].clone();
+            }
+            assert!(since.elapsed() < PATIENCE, "{}: {session}", to.city);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let told = moves(EVANSTON).await;
+    assert_eq!(told["route_id"], route);
+    assert_eq!(told["was"]["ip"], json!(CHICAGO.ip));
+    assert_eq!(told["was"]["place"]["city"], "Chicago");
+    assert_eq!(told["now"]["place"]["city"], "Evanston");
+    assert_eq!(told["fits"], true, "the same time zone");
+    assert!(page(&core, &id).await.unwrap().contains("198.51.100.4"));
+
+    let told = moves(LOS_ANGELES).await;
+    assert_eq!(
+        told["was"]["ip"],
+        json!(EVANSTON.ip),
+        "the one right before"
+    );
+    assert_eq!(told["fits"], false, "the browser tells the time of Chicago");
+
+    let told = moves(EVANSTON).await;
+    assert_eq!(told["fits"], true, "it has been there before");
+
+    // Back at the first one there is nothing to tell.
+    assert!(moves(CHICAGO).await.is_null());
+
+    outside.exits_at(TOKYO.ip).await;
+    let since = Instant::now();
+    while !is_cut(&session(&core).await) {
+        page(&core, &id).await;
+        assert!(since.elapsed() < PATIENCE, "another country");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Its connections break when it is switched off, and that is enough to stop the next ones.

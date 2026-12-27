@@ -30,28 +30,39 @@ pub struct Accepted {
 
 /// The place all addresses of the exit are in.
 pub async fn place_of(report: &CheckReport, places: &Places) -> Result<Place, LaunchProblem> {
+    let mut found = places_of(report, places).await?.into_iter();
+    let (_, first) = found.next().ok_or(LaunchProblem::ExitUnknown)?;
+    let is_same = |(_, place): (IpAddr, Place)| {
+        (&first.country, &first.time_zone) == (&place.country, &place.time_zone)
+    };
+    if found.all(is_same) {
+        Ok(first)
+    } else {
+        Err(LaunchProblem::ExitChanging)
+    }
+}
+
+/// The addresses of the exit, each with its place.
+pub async fn places_of(
+    report: &CheckReport,
+    places: &Places,
+) -> Result<Vec<(IpAddr, Place)>, LaunchProblem> {
     let ips = match &report.exit {
         Exit::Known { ip } => match &report.place {
-            Some(place) if place.time_zone.is_some() => return Ok(place.clone()),
-            _ => vec![*ip],
+            Some(place) if place.time_zone.is_some() => return Ok(vec![(*ip, place.clone())]),
+            _ => std::slice::from_ref(ip),
         },
-        Exit::Changing { ips } => ips.clone(),
+        Exit::Changing { ips } => ips,
         Exit::Unknown { .. } => {
             let proxy = report.problem.filter(|p| p.problem.is_about_the_proxy());
             return Err(proxy.map_or(LaunchProblem::ExitUnknown, LaunchProblem::from));
         }
     };
-    let mut found: Option<Place> = None;
+    let mut found = Vec::with_capacity(ips.len());
     for ip in ips {
-        let place = find(ip, places).await?;
-        if let Some(first) = &found
-            && (&first.country, &first.time_zone) != (&place.country, &place.time_zone)
-        {
-            return Err(LaunchProblem::ExitChanging);
-        }
-        found.get_or_insert(place);
+        found.push((*ip, find(*ip, places).await?));
     }
-    found.ok_or(LaunchProblem::ExitUnknown)
+    Ok(found)
 }
 
 async fn find(ip: IpAddr, places: &Places) -> Result<Place, LaunchProblem> {

@@ -2,21 +2,21 @@
 //! through past its server, nothing goes out of the profile any more: until the way is as it
 //! was, or until the person says how to go on.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use hp_domain::ProfileId;
 use hp_domain::RouteId;
-use hp_domain::route::{Exit, HopProblem, NetProblem, Place, Way};
-use hp_domain::session::{Cut, CutReason, LaunchProblem, SessionState};
+use hp_domain::route::{HopProblem, NetProblem, Place, Way};
+use hp_domain::session::{Address, Cut, CutReason, LaunchProblem, NewAddress, SessionState};
 use hp_platform::net::way_out;
 use hp_platform::sync::lock;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep};
 
-use super::{SessionsService, gate};
+use super::{Entry, SessionsService, gate};
 use crate::checks::REMEMBERED_MS;
 use crate::network::Entrance;
 
@@ -49,6 +49,9 @@ const RIDDLES: u32 = 3;
 pub struct Seen {
     pub ip: Option<IpAddr>,
     pub place: Option<Place>,
+    /// The browser names it in calls, whatever address it has later.
+    #[serde(default)]
+    pub is_told: bool,
     /// The address of this computer in its own network. A VPN that breaks off takes it along.
     #[serde(default)]
     pub own: Option<IpAddr>,
@@ -91,8 +94,10 @@ struct Guard<'a> {
 
 /// What the way may show.
 struct Known {
-    /// The address of the start, and others of the same place.
-    ips: HashSet<IpAddr>,
+    /// The address of the start, and others of the same country.
+    places: HashMap<IpAddr, Option<Place>>,
+    /// The one it has shown last.
+    last: Option<IpAddr>,
     is_changing: bool,
 }
 
@@ -123,7 +128,12 @@ impl SessionsService {
             is_tor: matches!(way, Ok(Way::Tor(_))),
             is_near,
             known: Mutex::new(Known {
-                ips: seen.ip.into_iter().collect(),
+                places: seen
+                    .ip
+                    .map(|ip| (ip, seen.place.clone()))
+                    .into_iter()
+                    .collect(),
+                last: seen.ip,
                 is_changing: seen.is_changing,
             }),
         };
@@ -234,7 +244,7 @@ impl Guard<'_> {
             let ip = checks.glance(self.entrance).await.ok();
             let ip = ip.and_then(|report| report.ip());
             let is_other = match ip {
-                Some(ip) => !self.knows(ip) && !self.goes_on_changing(ip).await,
+                Some(ip) => !self.recognizes(ip) && !self.goes_on_changing(ip).await,
                 // A silent service is no news, and a broken proxy tells of itself.
                 None => false,
             };
@@ -272,20 +282,26 @@ impl Guard<'_> {
             {
                 return Look::Broken(CutReason::Proxy { hop, problem });
             }
-            if let Some(ip) = report.ip().filter(|ip| self.knows(*ip)) {
-                return Look::Same(self.lasting(ip));
+            if report.ip().is_some_and(|ip| self.recognizes(ip)) {
+                return Look::Same(self.lasting());
             }
         }
         self.look_closely().await
     }
 
-    fn knows(&self, ip: IpAddr) -> bool {
-        lock(&self.known).ips.contains(&ip)
+    /// Whether it has been let in already. Then it is the one the way shows from now on.
+    fn recognizes(&self, ip: IpAddr) -> bool {
+        let is_known = lock(&self.known).places.contains_key(&ip);
+        if is_known {
+            self.shows(ip);
+        }
+        is_known
     }
 
     /// The address, if it is the one the next connection shows too.
-    fn lasting(&self, ip: IpAddr) -> Option<IpAddr> {
-        (!lock(&self.known).is_changing).then_some(ip)
+    fn lasting(&self) -> Option<IpAddr> {
+        let known = lock(&self.known);
+        known.last.filter(|_| !known.is_changing)
     }
 
     /// Whether it is only the next address of a way that shows one after another. Asked of nobody:
@@ -298,12 +314,12 @@ impl Guard<'_> {
         let Ok(Some(place)) = places.find(ip).await else {
             return false;
         };
-        self.is_ours(ip, &place, REMEMBERED_MS).await == Ok(())
+        self.lets_in(ip, &place, REMEMBERED_MS).await == Ok(())
     }
 
     /// Whether the way may show this address, which nobody knows yet: a proxy that changes its
-    /// address stays where it is. From then on it is known.
-    async fn is_ours(&self, ip: IpAddr, place: &Place, own_ms: i64) -> Result<(), CutReason> {
+    /// address stays in its country. From then on it is known.
+    async fn lets_in(&self, ip: IpAddr, place: &Place, own_ms: i64) -> Result<(), CutReason> {
         // Only a program beside the profile can let it out past its server.
         let may_be_bare = self.is_near && !self.is_straight() && !self.is_tor;
         let own = if may_be_bare {
@@ -318,51 +334,78 @@ impl Guard<'_> {
         // When nobody knows their own address, only the network tells them apart.
         let has_twin = self.is_straight() || self.is_near && own.is_none();
         if !self.is_tor && !is_same_place(self.seen, place, has_twin) {
-            let place = Some(place.clone());
+            let place = place.clone();
             return Err(CutReason::Moved { place });
         }
-        lock(&self.known).ips.insert(ip);
+        lock(&self.known).places.insert(ip, Some(place.clone()));
         Ok(())
+    }
+
+    /// The way shows this address from now on, which has been let in. The person may want to know,
+    /// unless they have a proxy that shows another one with every connection.
+    fn shows(&self, ip: IpAddr) {
+        let [was, now] = {
+            let mut known = lock(&self.known);
+            let last = known.last.replace(ip);
+            let is_told = !known.is_changing && !self.is_tor && !self.is_straight();
+            let Some(last) = last.filter(|last| is_told && *last != ip) else {
+                return;
+            };
+            [last, ip].map(|ip| Address {
+                ip,
+                place: known.places.get(&ip).cloned().flatten(),
+            })
+        };
+        // Back at the one of the start there is nothing to tell any more.
+        let new = (self.seen.ip != Some(ip)).then(|| {
+            let zone = |place: &Option<Place>| place.as_ref()?.time_zone.clone();
+            NewAddress {
+                since: self.sessions.inner.parts.clock.now_ms(),
+                route_id: self.entrance.record.route_id,
+                fits: zone(&now.place) == zone(&self.seen.place) && !self.seen.is_told,
+                was,
+                now,
+            }
+        });
+        tracing::info!(profile = %self.id, "a profile shows another address");
+        self.note(|entry| &mut entry.new_address, new);
     }
 
     /// Asks several services for the address and where it is.
     async fn look_closely(&self) -> Look {
         let parts = &self.sessions.inner.parts;
-        let checks = &parts.checks;
-        let report = checks
+        let looked = parts
+            .checks
             .look(self.entrance, Instant::now(), self.is_tor)
             .await;
-        let (ip, place) = match report {
-            Ok(report) => {
-                lock(&self.known).is_changing |= matches!(report.exit, Exit::Changing { .. });
-                (report.ip(), gate::place_of(&report, &parts.places).await)
-            }
-            Err(problem) => (None, Err(problem)),
+        let shown = match looked {
+            Ok(report) => gate::places_of(&report, &parts.places).await,
+            Err(problem) => Err(problem),
         };
-        match place {
-            Err(LaunchProblem::Proxy { hop, reason }) => Look::Broken(CutReason::Proxy {
-                hop,
-                problem: reason,
-            }),
-            // One address after another, and in different places at that.
-            Err(LaunchProblem::ExitChanging) => Look::Broken(CutReason::Moved { place: None }),
+        let shown = match shown {
+            Ok(shown) => shown,
+            Err(LaunchProblem::Proxy { hop, reason }) => {
+                let problem = reason;
+                return Look::Broken(CutReason::Proxy { hop, problem });
+            }
             // It takes every connection, and none leads anywhere.
             Err(_) => match self.entrance.trouble() {
                 Some(HopProblem { hop, problem }) if problem == NetProblem::ServerSilent => {
-                    Look::Broken(CutReason::Proxy { hop, problem })
+                    return Look::Broken(CutReason::Proxy { hop, problem });
                 }
-                _ => Look::Unknown,
+                _ => return Look::Unknown,
             },
-            Ok(place) => {
-                let Some(ip) = ip else { return Look::Unknown };
-                if !self.knows(ip)
-                    && let Err(why) = self.is_ours(ip, &place, 0).await
-                {
+        };
+        lock(&self.known).is_changing |= shown.len() > 1;
+        for (ip, place) in &shown {
+            if !self.recognizes(*ip) {
+                if let Err(why) = self.lets_in(*ip, place, 0).await {
                     return Look::Broken(why);
                 }
-                Look::Same(self.lasting(ip))
+                self.shows(*ip);
             }
         }
+        Look::Same(self.lasting())
     }
 
     /// `None` when nobody knows, or when the program itself may not go online without a proxy.
@@ -384,11 +427,12 @@ impl Guard<'_> {
         let mut pauses = RETRIES.into_iter().chain(std::iter::repeat(RETRIES[3]));
         let mut around = None;
         let approved = loop {
-            self.tell(Some(Cut {
+            let cut = Cut {
                 since,
                 route_id: self.entrance.record.route_id,
                 why: why.clone(),
-            }));
+            };
+            self.note(|entry| &mut entry.cut, Some(cut));
             sleep(pauses.next().unwrap_or(BREATH)).await;
             // A VPN comes back beside the address the computer has had without it, or its program
             // listens elsewhere. Nothing goes out now, so the straight way begins anew from there.
@@ -405,32 +449,35 @@ impl Guard<'_> {
         };
         tracing::info!(profile = %self.id, "the way of a profile is back");
         self.entrance.open_again(approved).await;
-        self.tell(None);
+        self.note(|entry| &mut entry.cut, None);
     }
 
-    fn tell(&self, cut: Option<Cut>) {
+    /// Writes down, for the window and for agents, how the way of the open browser is.
+    fn note<T: PartialEq>(&self, what: impl Fn(&mut Entry) -> &mut T, value: T) {
         {
             let mut entries = self.sessions.entries();
             let Some(entry) = entries.get_mut(&self.id) else {
                 return;
             };
-            if entry.cut == cut || !matches!(entry.state, SessionState::Running { .. }) {
+            let is_running = matches!(entry.state, SessionState::Running { .. });
+            let what = what(entry);
+            if *what == value || !is_running {
                 return;
             }
-            entry.cut = cut;
+            *what = value;
         }
         self.sessions.tell();
     }
 }
 
-/// Whether sites would take it for the same place. `has_twin`: the address of the person may be in
-/// the same place, so the network counts too.
+/// Whether it may still be the way of the start. `has_twin`: the address of the person may be in the
+/// same country, so the time zone and the network count too.
 fn is_same_place(seen: &Seen, now: &Place, has_twin: bool) -> bool {
     let Some(place) = &seen.place else {
         return false;
     };
-    let is_there = (&place.country, &place.time_zone) == (&now.country, &now.time_zone);
-    is_there && (!has_twin || place.network == now.network)
+    let is_twin = || (&place.time_zone, &place.network) == (&now.time_zone, &now.network);
+    place.country == now.country && (!has_twin || is_twin())
 }
 
 #[cfg(test)]
@@ -451,9 +498,7 @@ mod tests {
         let seen = Seen {
             ip: Some([198, 51, 100, 20].into()),
             place: Some(place("DE", "One")),
-            own: None,
-            is_near: false,
-            is_changing: false,
+            ..Seen::default()
         };
         // A proxy that changes its address stays in its country.
         assert!(is_same_place(&seen, &place("DE", "Two"), false));

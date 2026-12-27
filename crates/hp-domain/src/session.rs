@@ -252,16 +252,34 @@ pub enum CutReason {
         hop: usize,
         problem: NetProblem,
     },
-    /// The way comes out in another place, or, without a `place`, in several at once.
-    Moved {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        place: Option<Place>,
-    },
+    /// The way comes out in another country or, without a proxy, in another network.
+    Moved { place: Place },
     /// It goes past the proxy, and sites would see the address of this computer. Programs that are
     /// switched off often let everything through past their server.
     Bare,
     /// Nobody can tell where it comes out.
     Unclear,
+}
+
+/// An address sites have seen, and where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Address {
+    pub ip: IpAddr,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+}
+
+/// The proxy of an open profile shows another address of the same country now. Pages go on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NewAddress {
+    pub since: i64,
+    pub route_id: RouteId,
+    /// The one right before.
+    pub was: Address,
+    pub now: Address,
+    /// What the browser tells since it opened is still true: its time zone, and the address it
+    /// names in calls. Otherwise it has to open again to fit.
+    pub fits: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -274,6 +292,9 @@ pub struct Session {
     /// The network is shut: the proxy has broken off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<Cut>,
+    /// `None`: sites see the address they have seen at the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_address: Option<NewAddress>,
     /// It goes this way until it closes, and not the one of the profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub other_way: Option<RouteId>,

@@ -113,7 +113,7 @@ async fn agent_was_here(store: &Store, id: ProfileId) {
         hash: [1; 32],
         hint: "abcd".to_owned(),
     };
-    let name = AgentName::new("Claude").unwrap();
+    let name = AgentName::new("Helper").unwrap();
     let agent = agents.create(name, Rights::default(), key).await.unwrap();
     let entry = JournalEntry {
         id: 0,

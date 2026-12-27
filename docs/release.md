@@ -11,17 +11,19 @@ updates is off, and a release is built without the list of versions. This reposi
 2. Make the signing key with one command. It needs [gh](https://cli.github.com), signed in:
 
    ```sh
-   cargo run -p hp-core --example update-key -- folder-for-the-key
+   cargo run -p hp-core --example update-key -- ../hiddenpool-key
    ```
 
-   It makes a [minisign](https://jedisct1.github.io/minisign/) key with a password, puts both into the folder
-   and into the secrets of the repository (`MINISIGN_KEY`, `MINISIGN_PASSWORD`), and writes the public half into
+   It makes a [minisign](https://jedisct1.github.io/minisign/) key with a password and puts both into the folder,
+   which must stay outside the repository. It makes the `release` environment, which only the `main` branch may
+   use, puts both into its secrets (`MINISIGN_KEY`, `MINISIGN_PASSWORD`), and writes the public half into
    `UPDATE_KEYS` in the same `app_id.rs`. Push that change. If something goes wrong, run it again: it goes on
    with the same key.
-3. Copy the folder with the key to two places outside the computer. If it is lost, those who already have the
-   program get no new versions.
-4. To approve every signature yourself, turn on required reviewers for the `release` environment in the settings
-   of the repository.
+3. Copy the key to two places outside the computer, and keep `password.txt` apart from it: whoever has both can
+   sign updates. If they are lost, those who already have the program get no new versions.
+4. In the settings of the repository, turn on required reviewers for the `release` environment, so that nothing is
+   signed without you. There must be no secrets with these names in the repository itself: a workflow on any branch
+   can read those.
 
 ## Every time
 

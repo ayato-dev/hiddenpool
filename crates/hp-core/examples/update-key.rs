@@ -1,7 +1,7 @@
 //! Makes the key updates are signed with, once in the life of the program: `update-key <folder>`.
 //!
-//! The key and its password go into the folder and into the secrets of the repository, by `gh`
-//! of whoever runs this. The public half goes into `app_id.rs`: from then on the program looks
+//! The key and its password go into the folder and into the secrets of the environment that
+//! publishes a release, by `gh` of whoever runs this. The public half goes into `app_id.rs`: from then on the program looks
 //! for newer versions and takes only those with this signature. Run again after a failure, it
 //! goes on with the key from the folder.
 #![allow(
@@ -21,6 +21,11 @@ use hp_domain::app_id::GITHUB_REPO;
 use minisign::{KeyPair, PublicKey, SecretKeyBox};
 
 const NO_KEYS: &str = "UPDATE_KEYS: &[&str] = &[];";
+/// The job that signs works in it. A secret of the whole repository would be open to a workflow
+/// on any branch.
+const ENVIRONMENT: &str = "release";
+/// The only branch that may use the environment.
+const BRANCH: &str = "main";
 
 struct Keys {
     secret: String,
@@ -36,6 +41,7 @@ fn main() -> Result<()> {
     if !source.contains(NO_KEYS) {
         return Err(Error::other("в программе уже есть ключ обновлений"));
     }
+    make_private(&folder)?;
     let keys = if folder.join("hiddenpool.key").exists() {
         read(&folder)?
     } else {
@@ -44,13 +50,16 @@ fn main() -> Result<()> {
         keys
     };
     try_out(&keys)?;
-    tell_github("MINISIGN_KEY", &keys.secret)?;
-    tell_github("MINISIGN_PASSWORD", &keys.password)?;
+    make_environment()?;
+    keep_secret("MINISIGN_KEY", &keys.secret)?;
+    keep_secret("MINISIGN_PASSWORD", &keys.password)?;
     let new = format!("UPDATE_KEYS: &[&str] = &[\"{}\"];", keys.public);
     fs::write(&known, source.replace(NO_KEYS, &new))?;
     println!(
-        "Готово. Ключ лежит в {}. Скопируйте эту папку в два места вне компьютера: если её \
-         потерять, обновления перестанут приходить всем, у кого программа уже стоит.",
+        "Готово. Ключ лежит в {}. Скопируйте его в два места вне компьютера, а пароль храните \
+         отдельно от него: если их потерять, обновления перестанут приходить всем, у кого \
+         программа уже стоит. В настройках репозитория включите для окружения {ENVIRONMENT} \
+         обязательное одобрение.",
         folder.display()
     );
     Ok(())
@@ -70,8 +79,15 @@ fn make() -> Result<Keys> {
     })
 }
 
-fn write(folder: &Path, keys: &Keys) -> Result<()> {
+/// Whoever reads the key and its password can sign updates.
+fn make_private(folder: &Path) -> Result<()> {
     fs::create_dir_all(folder)?;
+    #[cfg(unix)]
+    fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
+fn write(folder: &Path, keys: &Keys) -> Result<()> {
     fs::write(folder.join("password.txt"), &keys.password)?;
     fs::write(folder.join("hiddenpool.pub"), &keys.public)?;
     fs::write(folder.join("hiddenpool.key"), &keys.secret)
@@ -97,16 +113,43 @@ fn try_out(keys: &Keys) -> Result<()> {
     minisign::verify(&public, &signed, Cursor::new(text), true, false, false).map_err(Error::other)
 }
 
-/// Through the standard input: arguments can be seen in the list of processes.
-fn tell_github(name: &str, value: &str) -> Result<()> {
-    let mut gh = Command::new("gh")
-        .args(["secret", "set", name, "--repo", GITHUB_REPO])
-        .stdin(Stdio::piped())
-        .spawn()?;
-    if let Some(mut input) = gh.stdin.take() {
-        input.write_all(value.as_bytes())?;
+fn make_environment() -> Result<()> {
+    let place = format!("repos/{GITHUB_REPO}/environments/{ENVIRONMENT}");
+    let by_name = r#"{"deployment_branch_policy":
+        {"protected_branches": false, "custom_branch_policies": true}}"#;
+    gh(&["api", "--method", "PUT", &place, "--input", "-"], by_name)?;
+    let branches = format!("{place}/deployment-branch-policies");
+    let known = gh(&["api", &branches, "--jq", ".branch_policies[].name"], "")?;
+    if !known.lines().any(|name| name == BRANCH) {
+        let name = format!("name={BRANCH}");
+        gh(&["api", "--method", "POST", &branches, "-f", &name], "")?;
     }
-    let done = gh.wait()?;
-    let refused = || Error::other(format!("GitHub не принял {name}"));
-    done.success().then_some(()).ok_or_else(refused)
+    Ok(())
+}
+
+fn keep_secret(name: &str, value: &str) -> Result<()> {
+    let place = ["--repo", GITHUB_REPO, "--env", ENVIRONMENT];
+    gh(&[&["secret", "set", name][..], &place].concat(), value)?;
+    Ok(())
+}
+
+/// What GitHub answers. `input` goes through the standard input: arguments can be seen in the
+/// list of processes.
+fn gh(args: &[&str], input: &str) -> Result<String> {
+    let mut gh = Command::new("gh")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = gh.stdin.take() {
+        stdin.write_all(input.as_bytes())?;
+    }
+    let done = gh.wait_with_output()?;
+    if !done.status.success() {
+        return Err(Error::other(format!(
+            "GitHub отказал: gh {}",
+            args.join(" ")
+        )));
+    }
+    String::from_utf8(done.stdout).map_err(Error::other)
 }

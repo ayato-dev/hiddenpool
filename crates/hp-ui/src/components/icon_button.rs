@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use super::Callback;
 use super::action::ActionLook;
-use super::feedback::{Hover, focus_of, focus_ring};
+use super::feedback::{Hover, focus_of, focus_ring, is_press};
 use crate::motion::shade;
 use crate::{Glyph, Icon, metrics, tokens};
 
@@ -108,7 +108,11 @@ impl RenderOnce for IconButton {
             .accessibility_label(self.name)
             .disabled(!self.enabled)
             .tab_index(self.tab_index)
-            .on_click(move |_, window, cx| on_press(window, cx))
+            .on_click(move |click, window, cx| {
+                if is_press(click) {
+                    on_press(window, cx);
+                }
+            })
             .relative()
             .flex()
             .flex_none()

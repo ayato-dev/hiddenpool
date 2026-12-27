@@ -564,6 +564,37 @@ fn a_group_is_added_in_its_dialog_and_deleted_groups_leave_the_panel(cx: &mut Te
     assert!(!page.has_dialog());
 }
 
+/// In a long list the next group comes under the pointer as soon as the first one is gone.
+#[gpui_kit::test]
+fn a_double_click_on_the_bin_deletes_one_group(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let groups: Vec<_> = (0..20)
+        .map(|number| {
+            page.ask(GroupCreate {
+                name: GroupName::new(&format!("Shop {number}")).unwrap(),
+                color: LabelColor::Blue,
+            })
+        })
+        .collect();
+    page.window
+        .update(|window, cx| labels::open(labels::List::Groups, window, cx));
+    page.settle();
+    let bin = page.bounds(format!("group-{}-delete", groups[0].id).leak());
+    page.click_twice(bin.center());
+    assert_eq!(page.lists().groups[..], groups[1..]);
+}
+
+/// Many people open everything with a double click.
+#[gpui_kit::test]
+fn a_double_click_on_a_row_opens_its_window(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let end = page.bounds(format!("{id}-end").leak());
+    let row = point(end.left() - px(30.), end.center().y);
+    page.click_twice(row);
+    assert!(page.is_open(), "the second press has closed it");
+}
+
 /// Without animations a dialog goes at once, and its fields do not hear that they were left.
 #[gpui_kit::test]
 fn a_renamed_group_is_saved_when_the_dialog_is_closed(cx: &mut TestAppContext) {

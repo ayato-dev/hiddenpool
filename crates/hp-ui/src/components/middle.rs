@@ -121,7 +121,12 @@ impl RenderOnce for Middle {
                     .justify_center()
                     .bg(t.bg.scrim)
                     .opacity(arrived)
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| beside(window, cx))
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        // The second half of a double click belongs to what has opened it.
+                        if event.click_count < 2 {
+                            beside(window, cx);
+                        }
+                    })
                     .child(
                         drags_window(div())
                             .absolute()

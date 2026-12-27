@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::Callback;
-use super::feedback::{Grounds, Hover, focus_of, focus_ring};
+use super::feedback::{Grounds, Hover, focus_of, focus_ring, is_press};
 use crate::motion::{shade, stride, travel};
 use crate::{Glyph, Icon, Spinner, TextRole, TextStyled as _, Tokens, metrics, tokens};
 
@@ -211,9 +211,8 @@ impl RenderOnce for Action {
             .track(Button::new(self.id).track_focus(&focus))
             .accessibility_label(self.label.clone())
             .disabled(is_line || self.is_busy)
-            .on_click(move |event, window, cx| {
-                // The second half of a double click would undo the first, or do it twice.
-                if event.click_count() < 2 {
+            .on_click(move |click, window, cx| {
+                if is_press(click) {
                     on_press(window, cx);
                 }
             })

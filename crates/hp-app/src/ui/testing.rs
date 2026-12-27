@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, TestAppContext,
-    VisualTestContext, Window, px,
+    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent, MouseUpEvent,
+    Pixels, Point, TestAppContext, VisualTestContext, Window, px,
 };
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService};
 use hp_domain::SystemClock;
@@ -301,6 +301,23 @@ impl Page {
         let place = self.bounds(button).center();
         self.window.simulate_click(place, Modifiers::default());
         self.settle();
+    }
+
+    /// A double click, with time enough for the first press to do its work.
+    pub fn click_twice(&mut self, position: Point<Pixels>) {
+        for click_count in [1, 2] {
+            self.window.simulate_event(MouseDownEvent {
+                position,
+                click_count,
+                ..MouseDownEvent::default()
+            });
+            self.window.simulate_event(MouseUpEvent {
+                position,
+                click_count,
+                ..MouseUpEvent::default()
+            });
+            self.settle();
+        }
     }
 
     /// Whether nothing is painted over this element, which has a ground of its own. A click does

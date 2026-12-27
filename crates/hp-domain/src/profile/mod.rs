@@ -18,5 +18,5 @@ pub use launch::{
 pub use names::{
     AgentName, GroupName, HandOverReason, Note, PresetName, ProfileName, RouteName, StageName, Tag,
 };
-pub use numbering::numbered_names;
+pub use numbering::{number_of, numbered_names};
 pub use picture::{Picture, Shape};

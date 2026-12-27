@@ -228,12 +228,18 @@ impl Vault {
         let version = FIRST_VERSION;
         let (keychain, entry) = (Arc::clone(&self.keychain), self.entry(version));
         let key = blocking(move || {
+            let kept = || {
+                let kept = keychain.read(&entry)?;
+                Ok::<_, StoreError>(kept.and_then(|kept| Key::from_bytes(kept.expose())))
+            };
+            // Copies of this database may have secrets under it.
+            if let Some(key) = kept()? {
+                return Ok(key);
+            }
             let key = Key::random()?;
-            let secret = Secret::new(key.expose().to_vec());
-            keychain.write(&entry, &secret)?;
+            keychain.write(&entry, &Secret::new(key.expose().to_vec()))?;
             // A keychain that lost the key silently would lose every password later.
-            let kept = keychain.read(&entry)?;
-            if kept.is_none_or(|kept| kept.expose() != secret.expose()) {
+            if kept()?.is_none_or(|kept| kept.expose() != key.expose()) {
                 return Err(StoreError::VaultKeyMissing);
             }
             Ok(key)

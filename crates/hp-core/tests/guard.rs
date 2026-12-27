@@ -365,6 +365,47 @@ async fn a_profile_goes_on_the_way_the_person_says() {
     assert!(!started.contains("--restore-last-session"), "{started}");
 }
 
+/// "Only now" is said of the way, and its own proxy is what the profile takes at the next start too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_starts_anew_through_its_own_proxy_stays_fitted_to_its_new_place() {
+    let core = core_with_browser().await;
+    put_base(core.dir.path(), &[CHICAGO, LOS_ANGELES, TOKYO]);
+    let (home, abroad) = (Outside::default(), Outside::default());
+    home.exits_at(CHICAGO.ip).await;
+    abroad.exits_at(TOKYO.ip).await;
+    let own = route(&core, proxy(&home, Kind::Socks5, "", "").await).await;
+    let other = route(&core, proxy(&abroad, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &own).await;
+    let tells = |zone: &str| args(&core, &id).contains(&format!("--fingerprint-timezone={zone}"));
+    assert!(tells("America/Chicago"));
+
+    let goes_on = async |route: &Value, zone: &str| {
+        let way = json!({ "profile_ids": [id], "route_id": route, "only_now": true });
+        ask(&core, "profile_reroute", way).await;
+        let is_anew = |session: &Value| session["state"] == "running" && tells(zone);
+        until(&core, zone, is_anew).await;
+    };
+    let opens_again = async || {
+        let stop = json!({ "profile_ids": [id], "force": true });
+        ask(&core, "profile_stop", stop).await;
+        until(&core, "it closes", Value::is_null).await;
+        ask(&core, "profile_launch", json!({ "profile_ids": [id] })).await;
+        until(&core, "it opens without a question", |session| {
+            session["state"] == "running"
+        })
+        .await;
+    };
+    home.exits_at(LOS_ANGELES.ip).await;
+    goes_on(&own, "America/Los_Angeles").await;
+    opens_again().await;
+    assert!(tells("America/Los_Angeles"));
+
+    // The place of another proxy is forgotten with it.
+    goes_on(&other, "Asia/Tokyo").await;
+    opens_again().await;
+    assert!(tells("America/Los_Angeles"));
+}
+
 /// The server of the person may be in their own city, and their own address unknown: the network
 /// tells the two apart.
 #[tokio::test(flavor = "multi_thread")]

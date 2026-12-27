@@ -28,18 +28,33 @@ pub fn resolve_existing_root(args: &Args) -> anyhow::Result<Option<PathBuf>> {
     }
 }
 
+/// Whether the data lie where the program puts them by itself. Then nothing else lies there.
+pub fn is_usual_root(data: &Path) -> anyhow::Result<bool> {
+    let (usual, _) = resolve_data_root(&inputs()?);
+    Ok(canonical_root(&usual, false).is_ok_and(|usual| usual == data))
+}
+
 fn chosen_root(args: &Args) -> anyhow::Result<(PathBuf, AppMode)> {
+    Ok(resolve_data_root(&RootInputs {
+        data_dir_arg: args.data_dir.clone(),
+        env_data_dir: std::env::var_os(DATA_DIR_ENV).map(PathBuf::from),
+        ..inputs()?
+    }))
+}
+
+/// Where the program is and where its data would be, if nobody has chosen anything.
+fn inputs() -> anyhow::Result<RootInputs> {
     let exe = std::env::current_exe()?;
     let exe_dir = exe.parent().map_or_else(PathBuf::new, Path::to_path_buf);
     let local_app_data = directories::BaseDirs::new()
         .map(|dirs| dirs.data_local_dir().to_path_buf())
         .ok_or_else(|| anyhow::anyhow!("cannot find the local application data folder"))?;
-    Ok(resolve_data_root(&RootInputs {
-        data_dir_arg: args.data_dir.clone(),
-        env_data_dir: std::env::var_os(DATA_DIR_ENV).map(PathBuf::from),
+    Ok(RootInputs {
+        data_dir_arg: None,
+        env_data_dir: None,
         exe_dir,
         local_app_data,
-    }))
+    })
 }
 
 /// Tells two folders with data from each other, and two people of one computer.

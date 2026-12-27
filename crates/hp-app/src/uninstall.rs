@@ -7,14 +7,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use hp_core::load_file_settings;
+use hp_domain::backup::CopyKind;
+use hp_domain::profile::EngineId;
 use hp_domain::{ProfileId, SystemClock};
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
+use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::process::{Identity, running_from};
 
 use crate::args::Args;
 use crate::output::{err, out};
-use crate::paths::{instance_of, resolve_existing_root};
+use crate::paths::{instance_of, is_usual_root, resolve_existing_root};
 
 /// Somebody works with the program, so its files must stay.
 const RUNS: u8 = 3;
@@ -71,15 +74,7 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
     if let Err(error) = hp_store::forget_key(&SystemKeychain, &instance_of(&data)?) {
         err(&format!("HiddenPool: {error}"));
     }
-    let mut left = places(&data);
-    left.retain(|place| {
-        let removed = remove(place);
-        if let Err(error) = &removed {
-            err(&format!("HiddenPool: {error}"));
-            out(&place.display().to_string());
-        }
-        removed.is_err()
-    });
+    let left = delete(&data);
     if left.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
@@ -91,22 +86,98 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
-/// The folders to delete, `data` last: it tells where the others are.
+/// Deletes the data, tells of what it cannot delete, and answers with that.
+fn delete(data: &Path) -> Vec<PathBuf> {
+    let (mut left, holders) = (places(data), holders(data));
+    left.retain(|place| {
+        let removed = remove(place);
+        if let Err(error) = &removed {
+            err(&format!("HiddenPool: {error}"));
+            out(&place.display().to_string());
+        }
+        removed.is_err()
+    });
+    for (folder, _) in holders {
+        // It stays when something else is in it.
+        let _ = std::fs::remove_dir(folder);
+    }
+    left
+}
+
+/// What to delete, the settings last: they tell where the others are. When the person has chosen the
+/// folder for the `data`, there may be something else in it.
 pub fn places(data: &Path) -> Vec<PathBuf> {
+    let is_usual = is_usual_root(data).unwrap_or(false);
+    places_of(&holders(data), is_usual.then_some(data))
+}
+
+/// `own`: a folder nobody else has anything in.
+fn places_of(holders: &[Holder], own: Option<&Path>) -> Vec<PathBuf> {
+    let ours = holders.iter().flat_map(ours);
+    let elsewhere = ours.filter(|place| own.is_none_or(|own| !place.starts_with(own)));
+    elsewhere.chain(own.map(Path::to_path_buf)).collect()
+}
+
+/// A folder with things of the program, and what it is called when nobody has chosen another one.
+type Holder = (PathBuf, &'static str);
+
+const PROFILES: &str = "profiles";
+const TOOLS: &str = "tools";
+/// These lie nowhere else but with the settings.
+const BESIDE_SETTINGS: [&str; 8] = [
+    "backups",
+    "downloads",
+    "extensions",
+    "geo",
+    "logs",
+    "run",
+    "tor",
+    "updates",
+];
+const ROOT: &str = "";
+
+fn holders(data: &Path) -> Vec<Holder> {
     let settings = load_file_settings(&data.join("settings.toml"), &SystemClock).settings;
-    let mut places = Vec::new();
-    // The person has chosen these folders, so there may be something else in them.
-    let moved = |folder: &str| (!folder.is_empty()).then(|| PathBuf::from(folder));
-    if let Some(folder) = moved(&settings.paths.profiles_dir) {
-        places.extend(ours(&folder, is_of_profile));
+    let roots = DataRoots::from(data.to_path_buf(), AppMode::CustomDir, &settings);
+    let mut holders = vec![(roots.profiles, PROFILES)];
+    holders.extend([hp_core::ENGINES, TOOLS].map(|name| (roots.components.join(name), name)));
+    holders.extend(BESIDE_SETTINGS.map(|name| (roots.data.join(name), name)));
+    holders.push((roots.data, ROOT));
+    holders
+}
+
+/// Whether the program calls something so. A person may have a folder of backups or downloads too.
+fn is_ours(holder: &str, name: &str) -> bool {
+    let is_id = |name: &str| name.parse::<ProfileId>().is_ok();
+    match holder {
+        PROFILES => name == ".purge" || is_id(name.split('.').next().unwrap_or_default()),
+        hp_core::ENGINES | TOOLS => {
+            let all = [
+                EngineId::ALIASMODE,
+                EngineId::CAMOUCAT,
+                EngineId::TOR,
+                EngineId::XRAY,
+            ];
+            all.iter().any(|engine| engine.as_str() == name)
+        }
+        "backups" => {
+            let is_kind = |kind: CopyKind| kind.as_str() == name;
+            name == "restore.json" || CopyKind::ALL.into_iter().any(is_kind)
+        }
+        "downloads" => name.ends_with(".part"),
+        "extensions" | "tor" => is_id(name),
+        "geo" => name.contains(".mmdb"),
+        "logs" => name.starts_with("app.") || ["crash", "workers"].contains(&name),
+        "run" => name.starts_with("state.json"),
+        "updates" => name.starts_with(|c: char| c.is_ascii_digit()),
+        ROOT => {
+            let is_file = |file| name.starts_with(file);
+            ["hiddenpool.db", "instance.lock", "settings.toml"]
+                .into_iter()
+                .any(is_file)
+        }
+        _ => false,
     }
-    if let Some(folder) = moved(&settings.paths.components_dir) {
-        places.extend(ours(&folder, |name| {
-            [hp_core::ENGINES, "tools"].contains(&name)
-        }));
-    }
-    places.push(data.to_path_buf());
-    places
 }
 
 /// What is `left`, for the person: each place on a line of its own.
@@ -119,21 +190,24 @@ pub fn told(left: &[PathBuf]) -> String {
     lines.join("\n")
 }
 
-fn ours(folder: &Path, is_ours: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+fn ours((folder, holder): &Holder) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries
-        .filter(|entry| entry.file_name().to_str().is_some_and(&is_ours))
+        .filter(|entry| {
+            let name = entry.file_name();
+            name.to_str().is_some_and(|name| is_ours(holder, name))
+        })
         .map(|entry| entry.path())
         .collect()
 }
 
-fn is_of_profile(name: &str) -> bool {
-    let id = name.split('.').next().unwrap_or_default();
-    name == ".purge" || id.parse::<ProfileId>().is_ok()
-}
-
 fn remove(place: &Path) -> io::Result<()> {
-    match std::fs::remove_dir_all(place) {
+    let removed = if place.is_dir() {
+        std::fs::remove_dir_all(place)
+    } else {
+        std::fs::remove_file(place)
+    };
+    match removed {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -147,22 +221,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_our_folders_are_taken_out_of_a_folder_of_the_person() {
+    fn only_what_is_ours_is_taken_out_of_a_folder_of_the_person() {
         let folder = tempfile::tempdir().unwrap();
-        let id = ProfileId::new();
-        let own = [id.to_string(), format!("{id}.sealed"), ".purge".to_owned()];
-        for name in own
-            .iter()
-            .map(String::as_str)
-            .chain(["Photos", "notes.txt"])
-        {
-            std::fs::create_dir(folder.path().join(name)).unwrap();
+        let (id, engines) = (ProfileId::new(), hp_core::ENGINES);
+        let own = [
+            "profiles/.purge/x".to_owned(),
+            format!("profiles/{id}/Default"),
+            format!("profiles/{id}.sealed/1.hpa"),
+            format!("{engines}/aliasmode/159"),
+            "tools/tor/15".to_owned(),
+            "logs/crash/x".to_owned(),
+            "logs/app.2026-12-27.log".to_owned(),
+            "backups/daily/x.db".to_owned(),
+            "downloads/tor-15.zip.part".to_owned(),
+            "run/state.json".to_owned(),
+            "hiddenpool.db".to_owned(),
+            "hiddenpool.db-wal".to_owned(),
+        ];
+        let others = ["Photos/1.jpg", "downloads/film", "tools/drill"];
+        for name in own.iter().map(String::as_str).chain(others) {
+            let file = folder.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
         }
-        let mut found = ours(folder.path(), is_of_profile);
-        found.sort();
-        let mut wanted: Vec<_> = own.iter().map(|name| folder.path().join(name)).collect();
-        wanted.sort();
-        assert_eq!(found, wanted);
+        assert_eq!(delete(folder.path()), [] as [PathBuf; 0]);
+        let mut left = Vec::new();
+        let mut folders = vec![folder.path().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    left.push(path);
+                }
+            }
+        }
+        left.sort();
+        let mut others = others.map(|name| folder.path().join(name));
+        others.sort();
+        assert_eq!(left, others);
+        for name in ["profiles", engines, "logs", "backups", "run"] {
+            assert!(!folder.path().join(name).exists(), "{name}");
+        }
     }
 
     #[test]
@@ -173,8 +274,13 @@ mod tests {
         std::fs::create_dir(moved.path().join("Photos")).unwrap();
         let mut settings = FileSettings::default();
         settings.paths.profiles_dir = moved.path().display().to_string();
-        save_file_settings(&data.path().join("settings.toml"), &settings).unwrap();
-        assert_eq!(places(data.path()), [profile, data.path().to_path_buf()]);
+        let file = data.path().join("settings.toml");
+        save_file_settings(&file, &settings).unwrap();
+        let holders = holders(data.path());
+        assert_eq!(places_of(&holders, None), [profile.clone(), file]);
+        // Where nobody else has anything, all of it goes.
+        let all = [profile, data.path().to_path_buf()];
+        assert_eq!(places_of(&holders, Some(data.path())), all);
     }
 
     #[test]

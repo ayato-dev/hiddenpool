@@ -82,7 +82,7 @@ pub fn edited(
     }
     take_model(&mut new, parts, computer)?;
     let whole = new.clone();
-    edit_outside(&mut new, parts)?;
+    edit_outside(&mut new, parts, computer)?;
     let limits = limits(&new, computer);
     if let Some(screen) = parts.screen {
         if !limits.screens.contains(&screen) && !is_likely(screen, new.kind(), computer) {
@@ -185,7 +185,12 @@ fn take_model(
 }
 
 /// What only a device that is not this computer has.
-fn edit_outside(new: &mut Identity, parts: &DeviceParts) -> Result<(), EditProblem> {
+fn edit_outside(
+    new: &mut Identity,
+    parts: &DeviceParts,
+    computer: &Computer,
+) -> Result<(), EditProblem> {
+    let engine = engine_of(new);
     let Some(device) = &mut new.device else {
         // This computer shows its own.
         let has_inputs = [parts.battery, parts.cameras, parts.microphones];
@@ -199,7 +204,11 @@ fn edit_outside(new: &mut Identity, parts: &DeviceParts) -> Result<(), EditProbl
         };
     };
     if let Some(gpu) = &parts.gpu {
-        if !gpu.is_sane() {
+        let kind = device.kind;
+        let phone = devices::known(kind, &device.model, computer).filter(|_| kind.is_phone());
+        // Its model tells sites which card it has.
+        let own = phone.and_then(|phone| devices::ready_gpu(phone, kind, &engine, computer));
+        if !gpu.is_sane() || own.is_some_and(|own| own != *gpu) {
             return Err(EditProblem::Gpu);
         }
         device.gpu.clone_from(gpu);

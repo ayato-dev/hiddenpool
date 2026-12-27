@@ -6,6 +6,7 @@ use std::io::{self, BufReader, Read, Seek as _, Write};
 use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
+use hp_crypto::digits;
 use hp_platform::files::{is_safe_name, make_executable};
 use sha2::{Digest as _, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -172,7 +173,7 @@ impl Place {
         self.unpacked.files.push(InstalledFile {
             path: name,
             size,
-            sha256: hex(&hash.finalize()),
+            sha256: digits(&hash.finalize()),
         });
         Ok(())
     }
@@ -234,21 +235,12 @@ pub fn hash_of(path: &Path, stop: &CancellationToken) -> Result<String, Failure>
             return Err(Failure::Stopped);
         }
         match file.read(&mut buffer) {
-            Ok(0) => return Ok(hex(&hash.finalize())),
+            Ok(0) => return Ok(digits(&hash.finalize())),
             Ok(read) => hash.update(&buffer[..read]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e.into()),
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        // Writing into a String cannot fail.
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
 }
 
 #[cfg(test)]

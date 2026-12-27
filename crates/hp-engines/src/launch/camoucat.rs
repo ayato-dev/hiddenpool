@@ -10,7 +10,7 @@ use hp_platform::files::replace;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Map, Value, json};
 
-use super::{Launch, files, is_unwanted};
+use super::{Launch, files, has_chip_of_apple, is_unwanted};
 
 /// The longest piece the browser reads, in units of UTF-16.
 const PIECE: usize = 2047;
@@ -20,6 +20,9 @@ const BLOCK: u8 = 2;
 const ASK: u8 = 0;
 /// How exact a laptop without satellites is, in metres.
 const ABOUT: f64 = 1200.;
+/// The processor a page finds when it looks at how the browser counts.
+const INTEL: u8 = 1;
+const ARM: u8 = 3;
 
 /// For a browser nobody may see: no window and no picture in the Dock.
 #[cfg(target_os = "macos")]
@@ -155,7 +158,7 @@ fn of_device(device: &Device) -> Vec<(&'static str, Value)> {
     } else {
         24
     };
-    let mut told = vec![
+    vec![
         ("webGl:vendor", json!(device.gpu.vendor)),
         ("webGl:renderer", json!(device.gpu.renderer)),
         ("screen.colorDepth", json!(depth)),
@@ -167,11 +170,7 @@ fn of_device(device: &Device) -> Vec<(&'static str, Value)> {
         // The voices of this computer would tell its system.
         ("voices:blockIfNotDefined", json!(true)),
         ("voices", voices(device.kind)),
-    ];
-    if device.kind == DeviceKind::Mac {
-        told.push(("cpu:arch", json!("arm")));
-    }
-    told
+    ]
 }
 
 fn voices(kind: DeviceKind) -> Value {
@@ -240,6 +239,14 @@ fn prefs(identity: &Identity, may_ask: bool) -> Map<String, Value> {
     prefs.insert("permissions.default.geo".to_owned(), json!(answer));
     if let Some(device) = &identity.device {
         prefs.extend(looks(device.kind));
+        if device.kind == DeviceKind::Mac {
+            let processor = if has_chip_of_apple(&device.gpu) {
+                ARM
+            } else {
+                INTEL
+            };
+            prefs.insert("general.cpu_identity".to_owned(), json!(processor));
+        }
     }
     if let Some(main) = geo.and_then(|geo| geo.languages.first()) {
         prefs.insert("intl.locale.requested".to_owned(), json!(main));
@@ -259,7 +266,7 @@ fn user_js(launch: &Launch<'_>) -> String {
         1
     };
     let network = launch.network;
-    let prefs: [(&str, Value); 34] = [
+    let prefs: [(&str, Value); 38] = [
         // One proxy and no way around it. Names are looked up behind it.
         ("network.proxy.type", json!(1)),
         ("network.proxy.socks", json!("127.0.0.1")),
@@ -284,6 +291,12 @@ fn user_js(launch: &Launch<'_>) -> String {
             "media.peerconnection.enabled",
             json!(launch.identity.webrtc != WebRtc::Off),
         ),
+        // Where this computer is, neither the system nor a service that knows the networks
+        // around it may say, whatever a site was allowed before. A place of ours needs neither.
+        ("geo.provider.use_corelocation", json!(false)),
+        ("geo.provider.ms-windows-location", json!(false)),
+        ("geo.provider.network.scan", json!(false)),
+        ("geo.provider.network.url", json!("")),
         // A page in a window nobody sees would fall asleep.
         (
             "widget.windows.window_occlusion_tracking.enabled",
@@ -360,7 +373,7 @@ fn ascii(json: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Geolocation, Identity, Machine};
+    use hp_domain::identity::{Geolocation, Gpu, Identity, Machine};
     use hp_domain::profile::{LaunchOptions, StartPage};
     use hp_domain::route::Point;
 
@@ -456,6 +469,33 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_counts_like_the_processor_beside_its_card() {
+        let mut identity = identity(machine());
+        let processor =
+            |identity: &Identity| prefs(identity, false).get("general.cpu_identity").cloned();
+        assert_eq!(processor(&identity), None);
+        for (renderer, wanted) in [
+            ("Apple M1, or similar", ARM),
+            ("Radeon R9 200 Series, or similar", INTEL),
+            ("Intel(R) HD Graphics 400, or similar", INTEL),
+        ] {
+            identity.device = Some(Device {
+                kind: DeviceKind::Mac,
+                model: String::new(),
+                gpu: Gpu {
+                    vendor: String::new(),
+                    renderer: renderer.to_owned(),
+                },
+                density: 20_000,
+                battery: None,
+                cameras: 1,
+                microphones: 1,
+            });
+            assert_eq!(processor(&identity), Some(json!(wanted)), "{renderer}");
+        }
+    }
+
+    #[test]
     fn styles_do_not_tell_of_another_system() {
         let looks = |kind| Value::Object(looks(kind).into_iter().collect());
         let smoothing = "layout.css.osx-font-smoothing.enabled";
@@ -531,6 +571,10 @@ mod tests {
             "user_pref(\"network.proxy.type\", 1);\n",
             "user_pref(\"network.proxy.socks_port\", 40123);\n",
             "user_pref(\"network.proxy.failover_direct\", false);\n",
+            // Nobody asks where this computer really is, even for a site that was allowed to know.
+            "user_pref(\"geo.provider.use_corelocation\", false);\n",
+            "user_pref(\"geo.provider.ms-windows-location\", false);\n",
+            "user_pref(\"geo.provider.network.url\", \"\");\n",
             "user_pref(\"media.peerconnection.ice.proxy_only\", false);\n",
         ] {
             assert!(user.contains(line), "no {line}");

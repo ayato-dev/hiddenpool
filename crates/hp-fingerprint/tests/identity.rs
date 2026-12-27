@@ -850,6 +850,10 @@ fn a_device_is_changed_by_hand_within_reason() {
         (&phone, r#"{ "memory": 0 }"#),
         (
             &phone,
+            r#"{ "gpu": { "vendor": "ARM", "renderer": "Mali-G715" } }"#,
+        ),
+        (
+            &phone,
             r#"{ "user_agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/1.0" }"#,
         ),
     ] {

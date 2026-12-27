@@ -66,13 +66,7 @@ fn noise(length: usize) -> Vec<u8> {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::new(), |mut text, byte| {
-            write!(text, "{byte:02x}").unwrap();
-            text
-        })
+    hp_crypto::digits(&Sha256::digest(bytes))
 }
 
 /// How the server treats the first requests; later ones get everything they ask for.

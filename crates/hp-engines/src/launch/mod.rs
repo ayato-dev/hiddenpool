@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::identity::{
-    DeviceKind, Geolocation, Identity, Machine, OsFamily, PhoneView, ScreenSize, WebRtc, user_agent,
+    DeviceKind, Geolocation, Gpu, Identity, Machine, OsFamily, PhoneView, ScreenSize, WebRtc,
+    user_agent,
 };
 use hp_domain::profile::{EngineId, LaunchOptions, Startup, WindowSize};
 use hp_domain::route::Point;
@@ -250,6 +251,11 @@ pub fn refusal(line: &str) -> Option<&str> {
         .iter()
         .any(|marker| line.contains(marker))
         .then(|| line.trim())
+}
+
+/// Every other Mac has a processor of Intel.
+fn has_chip_of_apple(gpu: &Gpu) -> bool {
+    gpu.name().starts_with("Apple")
 }
 
 /// Variables that would change a browser behind our back. The names are in capitals.

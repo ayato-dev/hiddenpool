@@ -6,7 +6,7 @@ use hp_domain::identity::{Device, DeviceKind, Gpu, Identity, Machine, OsFamily, 
 use hp_domain::profile::EngineId;
 use serde_json::{Map, Value, json};
 
-use crate::launch::Launch;
+use crate::launch::{Launch, has_chip_of_apple};
 
 const GIBIBYTE: u64 = 1 << 30;
 
@@ -402,11 +402,6 @@ fn platform(device: &Device, family: OsFamily, version: &str, model: &str) -> Va
         "form_factors": [if is_phone { "Mobile" } else { "Desktop" }],
         "wow64": false,
     })
-}
-
-/// Every other Mac has a processor of Intel.
-fn has_chip_of_apple(gpu: &Gpu) -> bool {
-    gpu.renderer.contains("(Apple")
 }
 
 /// The cards of one maker whose numbers begin with the same digits are one family.

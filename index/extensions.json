@@ -100,9 +100,8 @@
           "url": "https://github.com/ajayyy/SponsorBlock/releases/download/6.1.7/ChromeExtension.zip",
           "size": 1845183,
           "sha256": "7c8e3dc8b5e560b480ae8efdf28f4f1101fce0cc32434562a336a89e4962eda3",
-          "key": "kZUrdJjTIDrze0/A+DDVLZzMTR1F4uGwhbfjONpJ/r4=",
-          "browser_id": "mbpelpjillphpkoennojkgnaniifncfi",
-          "store_id": "mnjggcdmjocbbbhaepdhchncahnbgone"
+          "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjc1iNthsC5JkHtm2GbB4mri2L7XOKyt6XTPg0ajyxKCcveSCZadWIQNY/K1YgrBYJoC8vkbv0dDNi9Zbgn29AsxODJWsqKkUN7q/n0rlFvzWQuDYG1IR6UUBCuMCEL8mxKCkJoz3ORZWmgAhAU8G0LEwtCaakrYvvPRpV/e/NytYMnuSeq63LUGxWB4/YhKFNCjoldqy1dpz8HfMQvqKaX5F7WeQjj1nlvtNGU21uP0FkIDY8+Hj8/cZVIb2a4dijb8HCIg/L4YHdn5GnTDoHaZ7UVM9Fvfa8uNdxbp+POQ4XztTWm4fXea0SU395ee171/CBOP7pp2UgnSrMu+VxwIDAQAB",
+          "browser_id": "mnjggcdmjocbbbhaepdhchncahnbgone"
         }
       },
       "firefox": {
@@ -135,9 +134,8 @@
           "url": "https://github.com/bitwarden/clients/releases/download/browser-v2026.11.2/oss-dist-chrome-2026.11.2.zip",
           "size": 34209839,
           "sha256": "cc2b928a0eb132266b60f495a672e3f3e46b5900b0033ce13546beb49004c28d",
-          "key": "PlLUaLtArq1yEkPitjubbFEErCQOgu5mj520+UzWbiY=",
-          "browser_id": "jppgihiiiemekpiafbjfpbhedpbaicel",
-          "store_id": "nngceckbapebfimnlniiiahkandclblb"
+          "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmqKbvreshyXRuN2gikeR1idqR6KL0Di89JZcMyD4bjJRZVmQO7aznSGSALIHzSAUGYocUYBNDOP5QAhImxXyQ1qG8+goXs93v9GzrNJETdVuCEhqBggC4/DFabryJZDiKvZ2Jl0DM7MsWdoybZPwrj70V3aJ/nVNOMkf868scNTMliwitCqqjT5baTANsG0DkZWQExD4lSXzSZHH9MEO8q0iZ7RRlNuGRBAkZgNV8FwZRsPKm/rwQ9dy3VpgLcmLp5GiMt+kAEncqKAkuRYnhVXXBsKqIyYTMjHSLkLnpfFySyOPLBdS617i/PGNiP/MT6Xy6z//v5NozUgaAZ4gJQIDAQAB",
+          "browser_id": "nngceckbapebfimnlniiiahkandclblb"
         }
       },
       "firefox": {
@@ -170,9 +168,8 @@
           "url": "https://github.com/Moustachauve/cookie-editor/releases/download/v1.13.0/cookie-editor-chrome-1.13.0.zip",
           "size": 307499,
           "sha256": "ff4bccabc4c92622cc40db1b5f20da15928eaa2f8f7b945712f6072aec5d6582",
-          "key": "ybv9JF6dNz33qXeO83viHlWdH2nov4W2jyMWIy9fJkY=",
-          "browser_id": "gdaaoipggibmmajkcffjioheadhgjjcg",
-          "store_id": "hlkenndednhfkekhgcdicdfddnkalmdm"
+          "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjBDPiriJD6/qHZGmrWkIuRkdPi5QdoQg3dtaOhmp5tZQmPbYYT65EjkTjDvdTrZRZuirvHA4cwgR17L9t/LBkEsuE1VUBpr08Y6hbueIuxR8yiowpP11n5WzubxXzNV1ZoRhRKwsM77PImFdEFffEaPmDDEMvtyP42u1Z/bHU9mrc20iHzLv2YOJDyGDm5bOt78V4hD3l1aablhb4kDAyE2u1oQ98FVPldsd7A+WrJYIeyuzVOm94Wx811F8/pKRe18JUSY4+81msdgTNOHoGUaAhhuw/umdNrg3YRH4nkrcGV2v401q0Mj8kDf49atMITPn+Wi1nn5QK/bf3ThMKQIDAQAB",
+          "browser_id": "hlkenndednhfkekhgcdicdfddnkalmdm"
         }
       },
       "firefox": {
@@ -205,9 +202,8 @@
           "url": "https://github.com/kairi003/Get-cookies.txt-LOCALLY/releases/download/v0.7.2/get-cookies.txt-locally_v0.7.2_chrome.zip",
           "size": 249022,
           "sha256": "b73fe0fa924d6ea53d278a9f406092481e76dfdf2b79934cedd3c96e58b799ab",
-          "key": "YjYQdQpwHU5KI0qdPpOdJo1ygRS1pytkeckE645+54s=",
-          "browser_id": "fnmaflmoenonnaelklfgenolekmipgic",
-          "store_id": "cclelndahbckbenkjhflpdbgdldlbecc"
+          "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs5KgbYfVwKJE4o4syIT5CsGv26096FD1Uv+iDdCKKYco5h1MYY35REr7OyFumrGTFPBRu92sB3etj/I6iNezLtOzN0/JXLEjwqsNXmdnKnKdg7QXuHMe7ol+o3wGmQ+4/UDEptMN/lxZIZfn7r89QBsPTJR2oWldAkktQfRfNa0dhErFt8uMpphYCyCXRaqzcPCxvVZx43vEuq4Jge1if+4CwEBniHNpwH32MO3nInmHhlMw0cy05f9JX82pjucbksUFMUmj2K+WwX0+gm566xDxzPktgqAqfLzCCP1DJVIU4j2/y328Nk6jajN1QBitbeq4ZvDVx3404AX2+NdTTQIDAQAB",
+          "browser_id": "cclelndahbckbenkjhflpdbgdldlbecc"
         }
       },
       "firefox": {
@@ -217,41 +213,6 @@
           "size": 249069,
           "sha256": "289ed8ad7455e67895731d32f50f94e6f5f4ef2e368ea479fb1bacac7b02b2e5",
           "browser_id": "{ac87cfd8-47b1-4401-b32e-f033af5ed96b}"
-        }
-      }
-    },
-    {
-      "id": "cookie-autodelete",
-      "name": "Cookie AutoDelete",
-      "category": "cookies",
-      "about": {
-        "en": "Deletes the cookies of a site after its tab closes",
-        "ru": "Удаляет cookies сайта после закрытия вкладки"
-      },
-      "notice": {
-        "en": "Last updated in 2022. It does not delete the cookies of sites embedded in others.",
-        "ru": "Последнее обновление в 2022 году. Cookies сайтов, встроенных в другие, не удаляет."
-      },
-      "license": "MIT",
-      "home": "https://github.com/Cookie-AutoDelete/Cookie-AutoDelete",
-      "chromium": {
-        "package": {
-          "version": "3.8.2",
-          "url": "https://github.com/Cookie-AutoDelete/Cookie-AutoDelete/releases/download/v3.8.2/Cookie-AutoDelete_v3.8.2_Chrome.zip",
-          "size": 741021,
-          "sha256": "77348d978fd6e36b1df09fa52463a815afd99e1e9c768c60f2365290cebe7723",
-          "key": "PlJQlSIl+f6UwwVytYW2ieAy4fFc53Fl+vcm/UpS3D0=",
-          "browser_id": "bfajpfaooopdgnhcfnbhhiockaglmnkb",
-          "store_id": "fhcgjolkccmbidfldomjliifgaodjagh"
-        }
-      },
-      "firefox": {
-        "package": {
-          "version": "3.8.2",
-          "url": "https://github.com/Cookie-AutoDelete/Cookie-AutoDelete/releases/download/v3.8.2/Cookie-AutoDelete_v3.8.2_Firefox.xpi",
-          "size": 741078,
-          "sha256": "31028b2eb965bc1f992faaee6fffce37c28cee3e4828999a0410911a4fc6e5ab",
-          "browser_id": "CookieAutoDelete@kennydo.com"
         }
       }
     },
@@ -275,9 +236,8 @@
           "url": "https://github.com/cavi-au/Consent-O-Matic/releases/download/v1.1.5/consent-o-matic-v1.1.5-unpacked-release-chromium.zip",
           "size": 88188,
           "sha256": "37cec881fc5f53c84419e39d6a01cb79ff0b06b8df556219ac5c74887ba1473a",
-          "key": "U37lGd4xDiGwbE0ObJhCwFTI7HEw8b/gIifrNbE1Orw=",
-          "browser_id": "mfoafcnbgjafhlflijemklknjjajcpli",
-          "store_id": "mdjildafknihdffpkfmmpnpoiajfjnjd"
+          "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArAwKA7exoTWpWfyDHW3RUrPaRIHNhTAGDFu/zH/hBbyRjY0Dcba68wGHC//10G2a0iMUJfbylvm4UN59DkXUsZGUv3hLkhe/A6TW5nGVziofNtS11ULpvVfsNJfSupLu29+qa4u6zvsykaEszvHTv9nv63liSzy9UquZbRBKu9Q9Hah83IoteF6cOLYWMz08D/E7eSSUvXxoY16CoKutgmwtbhlIi2miWkjwPN94nw0Pahgp+McoXiFZ+zWNUav92JYBRUY1lc1lQrg1nFL5O7G1Zf5pn88h4T+Go4W4g/Qg93hZ4GJhJrGJS1w51FFQVTcZmE32mn49zxBkWX8KvQIDAQAB",
+          "browser_id": "mdjildafknihdffpkfmmpnpoiajfjnjd"
         }
       },
       "firefox": {
@@ -310,9 +270,8 @@
           "url": "https://github.com/darkreader/darkreader/releases/download/v4.9.138/darkreader-chrome-mv3.zip",
           "size": 858868,
           "sha256": "78670b6509aa75776e21d85d9587cb8e9c77450df98dc17d46f05e4c2ed1ab19",
-          "key": "kOBlzyORk08AF2LCe7yaz2g8o3XHQa3eDYW/ARAhaWQ=",
-          "browser_id": "cilcickbnnmcbleacmilkcfjcjocpeac",
-          "store_id": "eimadpbcbfnmbkopoojfekhnkhdbieeh"
+          "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqBY2tfTtJYiVMirbII2r3WofqCDaxS2zwPddSsgxUWKRm/MW/ymL2ZaP24MmwnegGIoxHkBVyi4cps4/q76c98ViyijoQvdJjAv3ZtUOwbWlYnZ5pU6gPCeZrScHxoTJdxxJJ30DZpMc6qsc3yJVQJlABG2FQFPrhPEGFLP9sCq/M7pY1xH++KsG+jYLB6cU3ItvZ4zntUXRwG2ZBx+XZelsd6FdkVXbDXj/47TNk2Qq8PAqyiK45GgQ+KJjuISAo89ip1xI4tONLCjSHPinD3nz6HiMikQzwn4L8SsB4Wy7rBhMhPRGIWbwHed+L+W3LXhB05Lhwk0YxuOb7QNWRQIDAQAB",
+          "browser_id": "eimadpbcbfnmbkopoojfekhnkhdbieeh"
         }
       },
       "firefox": {
@@ -378,9 +337,8 @@
           "url": "https://github.com/gildas-lormeau/SingleFile-MV3/releases/download/v1.48.1/singlefile-extension-chromium.zip",
           "size": 1810621,
           "sha256": "46d785dca23516e03d1d173c7f0653408e8a7ac07d5a5f6db868d1e9f2365e23",
-          "key": "BiGo3Fc2ytFX110cokz37KPFBm0VhIUP/AXVZg2DCwM=",
-          "browser_id": "npocmpgjcdakbehbebpmfajfjldlmhcl",
-          "store_id": "mpiodijhokgodhhofbcjdecpffjipkle"
+          "key": "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCwwz4r3MccpaqJfvg1sKzz/dDwX5seLHA/u2GQr1ihh6+JQqWgazUPB33ScOU6IqMhAATrlsn93Avn/rJeY8v/mKiBesBmUlLMvwHA6E3RVuZf3zNYfArUI6kH7hPG4rm+b0WqSB6s9A1vnaEoVT75ycc07FhaPM+a3LLTYBlWmwIDAQAB",
+          "browser_id": "mpiodijhokgodhhofbcjdecpffjipkle"
         }
       },
       "firefox": {

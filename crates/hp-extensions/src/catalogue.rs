@@ -58,8 +58,9 @@ pub struct Package {
     pub url: String,
     pub size: u64,
     pub sha256: String,
-    /// For a package of Chromium that brings none. It is the same for everybody: an identifier of
-    /// one person alone would tell sites that several profiles are theirs.
+    /// For a package of Chromium that brings none: the one the Chrome Web Store gives the same
+    /// extension. Sites can see the identifier that comes of it, and it must be the one everybody
+    /// else has.
     key: Option<String>,
     pub browser_id: String,
     /// What the Chrome Web Store calls the same extension, when that is something else.

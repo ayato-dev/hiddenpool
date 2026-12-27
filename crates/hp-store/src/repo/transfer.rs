@@ -128,6 +128,14 @@ impl PackedProfile {
         }
     }
 
+    /// See [`Self::sealed`].
+    pub fn sealed_mut(&mut self) -> Option<&mut PackedSeal> {
+        match &mut self.inside {
+            Inside::Open(_) => None,
+            Inside::Sealed(sealed) => Some(sealed),
+        }
+    }
+
     /// The archive of a sealed profile does not go along.
     pub fn leave_data(&mut self) {
         if let Inside::Sealed(sealed) = &mut self.inside {

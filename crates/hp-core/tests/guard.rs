@@ -214,9 +214,16 @@ async fn another_address_of_the_same_country_stops_nothing_and_is_told_of() {
     let core = core_with_browser().await;
     put_base(core.dir.path(), &[CHICAGO, EVANSTON, LOS_ANGELES, TOKYO]);
     let outside = Outside::default();
-    outside.exits_at(CHICAGO.ip).await;
     let server = proxy(&outside, Kind::Socks5, "", "").await;
     let route = route(&core, server).await;
+    // Calls are told no address of a proxy that is known to change it.
+    outside.exits_at(EVANSTON.ip).await;
+    ask(&core, "route_check", json!({ "route_ids": [route] })).await;
+    let card = json!({ "route_id": route });
+    while ask(&core, "route_get", card.clone()).await["last_check"].is_null() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    outside.exits_at(CHICAGO.ip).await;
     let id = open(&core, &route).await;
     assert!(session(&core).await["new_address"].is_null());
 

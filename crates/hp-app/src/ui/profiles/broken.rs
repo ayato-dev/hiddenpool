@@ -35,12 +35,15 @@ pub const SIZE_OF_LIST: (f32, f32) = (680., 720.);
 /// Names told before "and more".
 const NAMES: usize = 3;
 
+/// A profile and the moment its network was cut.
+type CutId = (ProfileId, i64);
+
 #[derive(Default)]
 struct Alarm {
     is_opening: bool,
     window: Option<AnyWindowHandle>,
     /// The person waits for these to come back. The list of profiles still tells of them.
-    put_off: HashSet<(ProfileId, i64)>,
+    put_off: HashSet<CutId>,
     /// The person wants to hear nothing of these until they close.
     quiet: HashSet<ProfileId>,
 }
@@ -173,8 +176,8 @@ enum Step {
     Asks { problem: Option<SharedString> },
     /// The list of proxies is open, and the window is as large as it needs.
     Picks,
-    /// The answer is being carried out.
-    Works(Answer),
+    /// The answer to these cuts is being carried out.
+    Works { answer: Answer, cuts: Vec<CutId> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -239,6 +242,11 @@ impl Broken {
         cuts
     }
 
+    fn cuts(&self, cx: &App) -> Vec<CutId> {
+        let profiles = self.profiles(cx).into_iter();
+        profiles.map(|(id, cut)| (id, cut.since)).collect()
+    }
+
     fn ids(&self, cx: &App) -> Vec<ProfileId> {
         self.profiles(cx).into_iter().map(|(id, _)| id).collect()
     }
@@ -250,7 +258,8 @@ impl Broken {
         if self.step == Step::Picks {
             return;
         }
-        if self.profiles(cx).is_empty() {
+        let left = self.cuts(cx);
+        if left.is_empty() {
             if let Some(route_id) = waiting(cx) {
                 self.route_id = route_id;
                 self.step = Step::Asks { problem: None };
@@ -259,15 +268,20 @@ impl Broken {
                 cx.global_mut::<Alarm>().window = None;
                 window.remove_window();
             }
+        } else if let Step::Works { cuts, .. } = &self.step
+            && !cuts.iter().any(|cut| left.contains(cut))
+        {
+            // Those that are left were cut later, and nobody has answered for them.
+            self.step = Step::Asks { problem: None };
         }
     }
 
     /// Nothing more is said about the present cuts of this way, and the window goes.
     fn leave(&self, cx: &mut Context<Self>) {
-        let cuts = self.profiles(cx);
+        let cuts = self.cuts(cx);
         let alarm = cx.global_mut::<Alarm>();
-        for (id, cut) in cuts {
-            alarm.put_off.insert((id, cut.since));
+        for (id, since) in cuts {
+            alarm.put_off.insert((id, since));
             if self.is_quiet {
                 alarm.quiet.insert(id);
             } else {
@@ -331,7 +345,8 @@ impl Broken {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.step = Step::Works(answer);
+        let cuts = self.cuts(cx);
+        self.step = Step::Works { answer, cuts };
         cx.notify();
         let reply = Ui::global(cx).core.call(request);
         cx.spawn_in(window, async move |this, cx| {
@@ -349,9 +364,17 @@ impl Broken {
         .detach();
     }
 
+    /// The answer that is being carried out.
+    fn at_work(&self) -> Option<Answer> {
+        match self.step {
+            Step::Works { answer, .. } => Some(answer),
+            _ => None,
+        }
+    }
+
     /// Why nothing goes out, or what is being done about it.
     fn why(&self, cx: &App) -> Option<SharedString> {
-        if let Step::Works(Answer::GoOn(route_id)) = self.step {
+        if let Some(Answer::GoOn(route_id)) = self.at_work() {
             let key = if route_id == RouteId::DIRECT {
                 "broken.restarting"
             } else {
@@ -406,10 +429,7 @@ impl Broken {
     fn buttons(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         type Press = fn(&mut Broken, &mut Window, &mut Context<Broken>);
         let entity = cx.entity();
-        let works = match self.step {
-            Step::Works(answer) => Some(answer),
-            _ => None,
-        };
+        let works = self.at_work();
         let button = |id, key: &str, look, answer: Option<Answer>, press: Press| {
             let this = entity.clone();
             let label = i18n::text(key, cx);
@@ -719,14 +739,62 @@ mod tests {
         let (id, route) = (page.create("Shop", 1)[0].id, RouteId::new());
         page.break_off(&[(id, route, 1)]);
         let (mut small, broken) = page.small().unwrap();
-        // Without the core, which has no such profile open.
-        small.update(|_, cx| broken.update(cx, |it, _| it.step = Step::Works(Answer::Stop)));
+        small.update(|_, cx| broken.update(cx, |it, cx| it.pretend_work(Answer::Stop, cx)));
         page.break_off(&[(id, route, 1)]);
-        small.update(|_, cx| assert!(broken.read(cx).step == Step::Works(Answer::Stop)));
+        small.update(|_, cx| assert!(broken.read(cx).at_work() == Some(Answer::Stop)));
         let mut session = Page::broken_off(&(id, route, 1));
         session.state = SessionState::Closing { stuck: false };
         page.take(vec![session]);
         assert!(page.small().is_none());
+    }
+
+    impl Broken {
+        /// Without the core, which has no such profiles open.
+        fn pretend_work(&mut self, answer: Answer, cx: &App) {
+            let cuts = self.cuts(cx);
+            self.step = Step::Works { answer, cuts };
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_profile_that_is_cut_later_is_asked_about(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let ids: Vec<_> = page.create("Shop", 2).iter().map(|card| card.id).collect();
+        let (route, other) = (RouteId::new(), RouteId::new());
+        page.break_off(&[(ids[0], route, 1)]);
+        let (mut small, broken) = page.small().unwrap();
+        let answer = Answer::GoOn(other);
+        small.update(|_, cx| broken.update(cx, |it, cx| it.pretend_work(answer, cx)));
+        page.break_off(&[(ids[0], route, 1), (ids[1], route, 2)]);
+        small.update(|_, cx| assert!(broken.read(cx).at_work() == Some(answer)));
+        // The first one opens again through the other proxy.
+        page.break_off(&[(ids[1], route, 2)]);
+        small.update(|_, cx| {
+            assert!(broken.read(cx).step == Step::Asks { problem: None });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_pasted_proxy_is_tried_with_the_main_window_closed(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let (id, route) = (page.create("Shop", 1)[0].id, RouteId::new());
+        page.break_off(&[(id, route, 1)]);
+        let (mut small, broken) = page.small().unwrap();
+        page.window.update(|window, _| window.remove_window());
+        small.update(|window, cx| broken.update(cx, |broken, cx| broken.pick(window, cx)));
+        page.settle();
+        small.simulate_input("socks5://alice:s3cret@198.51.100.4:1080");
+        page.settle();
+        small.simulate_keystrokes("enter");
+        page.settle();
+        small.update(|_, cx| {
+            let has_answered = match &broken.read(cx).step {
+                Step::Works { .. } => true,
+                Step::Asks { problem } => problem.is_some(),
+                Step::Picks => false,
+            };
+            assert!(has_answered, "the profile was to go on through it");
+        });
     }
 
     #[gpui_kit::test]

@@ -132,6 +132,7 @@ Agents:
 - An agent could send a saved proxy password through a proxy of its own.
 - An agent could paste what you had copied into a page.
 - Requests and the activity log name proxies, extensions and groups instead of showing their identifiers, and a request about an extension lists its new permissions.
+- "Always" let an agent accept new permissions of every extension, whatever a later version asked for. Each is asked about now.
 - A request nobody answered stayed in the window after it had expired.
 - Pages with form fields called "name" or "title" broke the list of page elements, and a page could add made-up elements to it.
 - Clicks by coordinates from a screenshot missed on scaled screens and in wide windows.

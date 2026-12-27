@@ -432,6 +432,8 @@ async fn a_question_about_an_extension_names_its_version() {
     );
     told.unwrap();
     assert_eq!(asked["params"]["version"], "1.0");
+    // The next version may ask for more.
+    assert_eq!(asked["can_remember"], false);
 }
 
 /// The question said nothing about their browser: it was not theirs yet.

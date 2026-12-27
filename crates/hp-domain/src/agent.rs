@@ -369,13 +369,20 @@ impl CommandName {
         self.area().is_some_and(|area| pages.contains(&area))
     }
 
-    /// There is no way back, so the word "for always" is not offered.
+    /// There is no way back.
     #[must_use]
     pub fn is_final(self) -> bool {
         matches!(
             self,
             Self::ProfilePurge | Self::TrashEmpty | Self::CookieExport
         )
+    }
+
+    /// Whether one yes may be for every other time. What an extension asks for differs from version
+    /// to version.
+    #[must_use]
+    pub fn can_be_remembered(self) -> bool {
+        !self.is_final() && self != Self::ExtensionAcceptUpdate
     }
 }
 

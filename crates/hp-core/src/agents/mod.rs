@@ -580,7 +580,8 @@ impl Host for AgentsService {
             error: Some(ErrorCode::Cancelled),
         };
         match Command::from_json(name.as_str(), params, &Caller::System) {
-            Ok(command) => {
+            Ok(mut command) => {
+                core.settle(&mut command).await;
                 call.profile_ids = words::profiles(&command);
                 call.params = words::shown(&command);
                 self.decide(core, command, call).await

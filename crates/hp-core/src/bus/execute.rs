@@ -432,7 +432,7 @@ impl Core {
             }
             Command::ExtensionCheckUpdates(_) => answer(extensions.check_updates()).await,
             Command::ExtensionAcceptUpdate(request) => {
-                answer(extensions.accept_update(request.extension_id)).await
+                answer(extensions.accept_update(request)).await
             }
             Command::ExtensionSetCreate(request) => answer(extensions.create_set(request)).await,
             Command::ExtensionSetUpdate(request) => answer(extensions.update_set(request)).await,

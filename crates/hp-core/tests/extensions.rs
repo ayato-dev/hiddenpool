@@ -160,8 +160,11 @@ async fn an_addon_of_firefox_is_added_and_brought_up_to_date() {
     assert_eq!(waits["version"], "1.1");
     let wants = json!({ "version": "2.0", "wants": { "permissions": ["cookies"], "sites": [] } });
     assert_eq!(waits["waiting"], wants);
-    let id = json!({ "extension_id": waits["id"] });
-    let accepted = ask(&core, "extension_accept_update", id).await;
+    // The word is for the version the person has seen, and for no other.
+    let accept = |version: &str| json!({ "extension_id": waits["id"], "version": version });
+    let answer = refused(&core, "extension_accept_update", accept("1.9")).await;
+    assert!(answer.contains("another_version"), "{answer}");
+    let accepted = ask(&core, "extension_accept_update", accept("2.0")).await;
     assert_eq!(
         (&accepted["version"], accepted.get("waiting")),
         (&json!("2.0"), None)

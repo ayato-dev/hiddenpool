@@ -72,6 +72,9 @@ request!(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionAcceptUpdate {
     pub extension_id: ExtensionId,
+    /// The one that is agreed to, from `waiting`. Without it: whichever waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 request!(

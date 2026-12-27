@@ -258,6 +258,16 @@ impl Core {
         Some(wish)
     }
 
+    /// Writes into the command what it means now, so that a yes is not for what comes later.
+    pub(crate) async fn settle(&self, command: &mut Command) {
+        if let Command::ExtensionAcceptUpdate(request) = command
+            && request.version.is_none()
+        {
+            let id = request.extension_id;
+            request.version = self.inner.extensions.waiting_version(id).await;
+        }
+    }
+
     pub(crate) fn dismiss_agents(&self, agent: Option<AgentId>) {
         self.inner.sessions.dismiss_agents(agent);
     }

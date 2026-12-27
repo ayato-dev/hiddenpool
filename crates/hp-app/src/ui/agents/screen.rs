@@ -251,6 +251,10 @@ impl AgentsScreen {
     }
 
     fn on_list_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The button below the last entry has keys of its own.
+        if !self.list.is_focused(window) {
+            return;
+        }
         match event.keystroke.key.as_str() {
             "enter" => self.open_row(self.cursor, cx),
             key if is_delete(key) && self.view == View::Agents => {
@@ -600,6 +604,30 @@ mod tests {
 
     use super::*;
     use crate::ui::testing::Page;
+
+    #[gpui_kit::test]
+    fn the_button_below_the_journal_opens_no_entry(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.go_to(Section::Agents);
+        let shell = page.shell();
+        let screen = page.window.update(|_, cx| shell.read(cx).agents().clone());
+        page.window.update(|window, cx| {
+            screen.update(cx, |screen, cx| {
+                screen.pretend_journal(cx);
+                screen
+                    .journal
+                    .update(cx, |journal, _| journal.has_more = true);
+                window.focus(&screen.list, cx);
+            });
+        });
+        page.press("tab");
+        page.tap("enter");
+        page.window.update(|_, cx| {
+            let screen = screen.read(cx);
+            assert!(!screen.journal.read(cx).has_more, "nothing was pressed");
+            assert!(screen.opened.is_none());
+        });
+    }
 
     #[gpui_kit::test]
     fn the_row_of_the_keyboard_stays_on_the_screen(cx: &mut TestAppContext) {

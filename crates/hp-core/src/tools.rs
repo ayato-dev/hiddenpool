@@ -72,6 +72,14 @@ impl ToolsService {
         }
     }
 
+    /// Something that belongs to the program is gone. What is left works as well as it can until
+    /// the program is here once more.
+    pub fn bring_anew(&self, program: &EngineId) {
+        if let Some(new) = self.packages.index().recommended(program) {
+            self.begin(program, &new.version);
+        }
+    }
+
     /// Waits until the program is here. Asks for it first when nobody has.
     pub async fn ready(&self, program: Option<EngineId>) -> Result<(), LaunchProblem> {
         let Some(program) = program else {
@@ -80,12 +88,11 @@ impl ToolsService {
         let mut asked = false;
         let mut last = (EngineState::Available, Instant::now());
         loop {
-            let mut list = self.list().await;
-            list.retain(|tool| tool.engine == program);
-            if list.iter().any(|t| t.state == EngineState::Installed) {
+            if self.is_here(&program).await {
                 return Ok(());
             }
-            let tool = list.iter().find(|tool| tool.recommended);
+            let list = self.list().await;
+            let tool = list.iter().find(|t| t.engine == program && t.recommended);
             let tool = tool.ok_or(LaunchProblem::Internal)?;
             if tool.state != last.0 {
                 last = (tool.state, Instant::now());
@@ -106,6 +113,17 @@ impl ToolsService {
             }
             tokio::time::sleep(LOOK_EVERY).await;
         }
+    }
+
+    /// In any version, whatever is happening to it now.
+    async fn is_here(&self, program: &EngineId) -> bool {
+        let (packages, program) = (self.packages.clone(), program.clone());
+        let look = move || {
+            let mut tools = packages.list().into_iter();
+            tools
+                .any(|tool| tool.engine == program && packages.is_in_place(&program, &tool.version))
+        };
+        tokio::task::spawn_blocking(look).await.unwrap_or_default()
     }
 
     /// The program itself, if it is what was installed. Any other is brought anew, but it is
@@ -217,6 +235,16 @@ mod tests {
         assert_eq!(tools.ready(Some(PROGRAM)).await, Ok(()));
         std::fs::remove_file(tools.path(PROGRAM).await.unwrap()).unwrap();
         assert_eq!(state(&tools).await, EngineState::Available);
+    }
+
+    #[tokio::test]
+    async fn a_program_works_while_it_is_brought_anew() {
+        let folder = tempfile::tempdir().unwrap();
+        let tools = tools(folder.path(), &[NEW]);
+        tools.bring_anew(&PROGRAM);
+        assert_ne!(state(&tools).await, EngineState::Installed);
+        assert_eq!(tools.ready(Some(PROGRAM)).await, Ok(()));
+        assert!(tools.path(PROGRAM).await.is_ok());
     }
 
     #[tokio::test]

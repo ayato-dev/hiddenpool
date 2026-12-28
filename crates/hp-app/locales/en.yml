@@ -1003,6 +1003,7 @@ proxies:
     program_blocked: "Windows blocked the program for this connection. Check your antivirus."
     program_failed: "The program for this connection did not start. Check its settings."
     tor_silent: "Could not connect to Tor. If Tor is blocked in your network, use bridges."
+    transport_missing: "The file lyrebird is missing, and Tor bridges do not work without it. Check your antivirus: the file is being downloaded again."
     moved: "The computer’s IP address has changed, so sites do not open. Turn the VPN back on or reopen the profile."
     exit_unknown: "Sites do not open through the proxy."
     in_chain: "Proxy %{number}. %{problem}"

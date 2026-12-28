@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hp_domain::RouteId;
 use hp_domain::profile::EngineId;
-use hp_domain::route::{CheckReport, Proxy};
+use hp_domain::route::{CheckReport, NetProblem, Proxy};
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{
     CheckDepth, Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, RouteCheck,
@@ -360,7 +360,14 @@ impl Way {
                     link.shut_down().await;
                     self.forget();
                     return Err(match not_begun {
-                        NotBegun::Proxy(problem) => problem.into(),
+                        NotBegun::Proxy(problem) => {
+                            if problem.problem == NetProblem::TransportMissing
+                                && let Some(tools) = self.shared.tools.get()
+                            {
+                                tools.bring_anew(&EngineId::TOR);
+                            }
+                            problem.into()
+                        }
                         NotBegun::Impossible(reason) => {
                             tracing::error!(reason, route = %self.route_id, "no route");
                             LaunchProblem::NoNetwork

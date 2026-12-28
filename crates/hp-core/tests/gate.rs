@@ -632,6 +632,28 @@ async fn without_its_program_a_vpn_does_not_open_a_profile() {
     assert_eq!(shop.args(), None, "the browser was started");
 }
 
+/// An antivirus takes the program away that Tor speaks to its bridges with. Tor itself would only
+/// be silent.
+#[tokio::test(flavor = "multi_thread")]
+async fn tor_is_brought_anew_when_nobody_speaks_to_its_bridges() {
+    const BRIDGE: &str = "obfs4 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 cert=a";
+    let shop = shop().await;
+    put_program(&shop, &EngineId::TOR);
+    let tor = json!({ "kind": "tor", "bridges": "own", "password": BRIDGE });
+    let tor = ask(&shop.core, "route_create", tor).await;
+    let patch = json!({ "profile_id": shop.profile, "patch": { "route_id": tor["id"] } });
+    ask(&shop.core, "profile_update", patch).await;
+    let missing = LaunchProblem::Proxy {
+        hop: 0,
+        reason: NetProblem::TransportMissing,
+    };
+    assert_eq!(shop.fails("fail").await, missing);
+    let programs = ask(&shop.core, "route_list", json!({})).await["programs"].take();
+    let mut programs = programs.as_array().unwrap().iter();
+    let tor = programs.find(|program| program["engine"] == "tor").unwrap();
+    assert_ne!(tor["state"], "installed");
+}
+
 /// A key of a VPN that is spoken to by Xray.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_goes_through_a_server_of_xray() {

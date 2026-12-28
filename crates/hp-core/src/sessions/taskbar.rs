@@ -2,7 +2,7 @@
 //! its menu does not start the bare browser. No profile waits for a button or fails without one.
 
 use hp_domain::ProfileId;
-use hp_domain::profile::{Picture, ProfileName};
+use hp_domain::profile::{Picture, ProfileCard, ProfileName};
 use hp_platform::process::Identity;
 use hp_platform::taskbar::{Button, Taskbar};
 use tokio::sync::Notify;
@@ -59,18 +59,21 @@ impl SessionsService {
                 let worn_by =
                     |(id, entry): (&ProfileId, &Entry)| entry.worn.is_some().then_some(*id);
                 let open: Vec<_> = this.entries().iter().filter_map(worn_by).collect();
-                for id in open {
-                    this.draw_icon(id).await;
+                match this.inner.parts.store.profiles().get_all(open).await {
+                    Ok(cards) => {
+                        for card in cards {
+                            this.draw_icon(card).await;
+                        }
+                    }
+                    // The program may be ending.
+                    Err(error) => tracing::info!(%error, "icons stay as they are"),
                 }
             }
         });
     }
 
-    async fn draw_icon(&self, id: ProfileId) {
-        let parts = &self.inner.parts;
-        let Ok(card) = parts.store.profiles().get(id).await else {
-            return;
-        };
+    async fn draw_icon(&self, card: ProfileCard) {
+        let id = card.id;
         let look = Some((card.name.clone(), card.picture));
         let is_drawn = |entry: &Entry| {
             let worn = entry.worn.as_ref();
@@ -80,7 +83,7 @@ impl SessionsService {
         if card.is_locked() || self.entries().get(&id).is_none_or(is_drawn) {
             return;
         }
-        let draw = parts.draw_icon;
+        let draw = self.inner.parts.draw_icon;
         let drawn = tokio::task::spawn_blocking(move || draw(&card)).await;
         let icon = drawn.unwrap_or_else(|error| {
             tracing::error!(profile = %id, %error, "an icon is not drawn");

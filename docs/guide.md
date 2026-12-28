@@ -222,9 +222,9 @@ On a Mac, the program itself takes the commands:
 
 You can open the folder from the settings, under **Storage**. To use a different one, name it at launch: `hiddenpool --data-dir D:\HiddenPool`. If the folder has other things in it, HiddenPool leaves them alone.
 
-HiddenPool closes the folder to the other accounts on the computer. The folder stays open to them if it has other things in it, if the drive is formatted as exFAT or FAT32, and on Windows also if it is a USB drive: on the next computer you have another account and would be locked out yourself. The **Storage** page tells you when this is the case. Give the data a folder of its own, and if you carry the drive around, protect the profiles with a password. Extract the portable version to a folder of your own, such as Documents: in the root of a disk, other accounts can replace the program.
+HiddenPool closes the folder to the other accounts on the computer. If the folder has other things in it, only the folders HiddenPool makes there are closed, and the database with your proxies and settings stays open. Everything stays open on a drive formatted as exFAT or FAT32 and on a USB drive: on the next computer you have another account and would be locked out yourself. The **Storage** page tells you when other accounts can open the folder. Give the data a folder of its own, and if you carry the drive around, protect the profiles with a password. Extract the portable version to a folder of your own, such as Documents: in the root of a disk, other accounts can replace the program.
 
-If the internal disk with the folder ends up in another computer, or you reinstall Windows, open the folder once in Explorer and click **Continue**. This requires an administrator.
+If the disk with a closed folder ends up in another computer, or you reinstall Windows, open the folder once in Explorer and click **Continue**. This requires an administrator.
 
 Once a day HiddenPool backs up its database: profiles, proxies and settings, but not browser data such as cookies and history. Restore a backup from the same **Storage** page. If the database is damaged, HiddenPool offers the latest backup at startup.
 

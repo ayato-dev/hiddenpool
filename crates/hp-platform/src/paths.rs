@@ -195,13 +195,16 @@ pub fn starts_with_ignore_case(path: &Path, base: &Path) -> bool {
     lower(path).starts_with(lower(base))
 }
 
+/// How the name of the file begins that [`is_writable`] writes. A crash may leave it behind.
+pub const WRITE_TEST: &str = ".write-test-";
+
 /// Whether files can be put there. Creates the folder.
 #[must_use]
 pub fn is_writable(dir: &Path) -> bool {
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
-    let probe = dir.join(format!(".write-test-{}", std::process::id()));
+    let probe = dir.join(format!("{WRITE_TEST}{}", std::process::id()));
     let ok = std::fs::write(&probe, b"").is_ok();
     // A leftover probe is harmless, so a failed removal does not change the verdict.
     let _ = std::fs::remove_file(&probe);

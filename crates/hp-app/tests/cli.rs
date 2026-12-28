@@ -55,8 +55,11 @@ fn only_the_person_gets_into_the_data_wherever_they_are() {
     // Whoever has something else in there still gets to it.
     let photos = root.path().join("Family/Photos");
     std::fs::create_dir_all(&photos).unwrap();
-    start("Family");
-    assert!(!is_private(&photos));
+    let family = start("Family");
+    assert!(!is_private(&photos) && !is_private(&family));
+    for name in ["profiles", "backups", "extensions"] {
+        assert!(is_private(&family.join(name)), "{name}");
+    }
 }
 
 /// The system and the programs with agents start it so, at the same moment perhaps.

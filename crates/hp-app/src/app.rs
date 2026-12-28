@@ -36,7 +36,7 @@ use crate::output::err;
 use crate::paths::{control_pipe_name, resolve_root};
 use crate::start_error::{Remedy, StartError};
 use crate::ui::{self, Start, StartupNotes};
-use crate::uninstall::is_only_ours;
+use crate::uninstall::own_folders;
 use crate::{after, crash, logging};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -222,10 +222,12 @@ fn keep_from_others(data: &Path) {
     if is_private(data) {
         return;
     }
-    if is_only_ours(data)
-        && let Err(error) = make_private(data)
-    {
-        tracing::warn!(%error, "the folder with the data cannot be closed");
+    for folder in own_folders(data) {
+        // Whatever comes into it later is closed from the beginning.
+        let made = std::fs::create_dir_all(&folder).map_err(PlatformError::from);
+        if let Err(error) = made.and_then(|()| make_private(&folder)) {
+            tracing::warn!(%error, "a folder with data cannot be closed");
+        }
     }
     if !is_private(data) {
         tracing::warn!("other accounts of this computer can open the data");

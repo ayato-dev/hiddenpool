@@ -19,6 +19,9 @@ pub fn is_private(folder: &Path) -> bool {
 /// where the disk keeps no rights, and on Windows on a drive that people take along: on the next
 /// computer the person has another account, and would be shut out with everybody else.
 pub fn make_private(folder: &Path) -> Result<(), PlatformError> {
+    if is_private(folder) {
+        return Ok(());
+    }
     access::make_private(folder)
 }
 

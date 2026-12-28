@@ -656,6 +656,8 @@ async fn nobody_goes_back_to_an_older_browser() {
         ("2.0", None),
     ] {
         assert_eq!(successor(version), wanted, "{version}");
+        let newer = shop.packages.newer(&ENGINE, &id_of(version));
+        assert_eq!(newer, wanted, "{version}");
         let is_ahead = shop.packages.is_ahead(&ENGINE, &id_of(version));
         assert_eq!(
             is_ahead,

@@ -2,6 +2,7 @@
 //! of HiddenPool the browsers and their network go on, and the next start finds them by this
 //! file.
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -78,6 +79,9 @@ pub struct RunState {
     format: u32,
     pub sessions: Vec<SessionRecord>,
     pub workers: Vec<WorkerRecord>,
+    /// Profiles that get the newest browser as soon as they are closed and it is here.
+    #[serde(default)]
+    pub outdated: HashSet<ProfileId>,
 }
 
 impl RunState {

@@ -1159,6 +1159,33 @@ fn a_missing_browser_is_asked_about_once_and_waited_for(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn profiles_of_an_older_browser_go_on_to_the_newest_one(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.put_browser("150.0");
+    let old = page.create_on(Some("150.0"), "Old", 1).remove(0);
+    let new = page.create("New", 1).remove(0);
+    let update = |page: &mut Page, ids: &[ProfileId]| {
+        page.window
+            .update(|window, cx| engines::update(ids, window, cx));
+        page.settle();
+    };
+    let version = |page: &mut Page| page.lists().profile(old.id).unwrap().engine_version.clone();
+    // There is nothing newer for it.
+    update(&mut page, &[new.id]);
+    assert!(!page.has_dialog());
+
+    // The newest one is not here yet.
+    update(&mut page, &[old.id, new.id]);
+    page.click("browser-later");
+    assert_eq!(version(&mut page), old.engine_version);
+    page.put_browser("159.0");
+    update(&mut page, &[old.id, new.id]);
+    page.click("confirm-yes");
+    assert!(!page.has_dialog());
+    assert_eq!(version(&mut page), new.engine_version);
+}
+
+#[gpui_kit::test]
 fn a_browser_that_is_put_off_does_not_keep_the_others(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     let chrome = page.create("Shop", 1).remove(0);

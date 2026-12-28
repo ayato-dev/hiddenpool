@@ -202,6 +202,7 @@ On Windows, `hiddenpool-console.exe` sits next to the program and sends commands
 hiddenpool-console cli --list
 hiddenpool-console cli profile_list
 hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
+hiddenpool-console cli profile_update_browser --yes
 ```
 
 Dangerous commands need the `--yes` flag. With `--wait`, `engine_install` answers when the browser is installed. In PowerShell 5, escape quotes inside JSON as `\"`.
@@ -231,6 +232,8 @@ Whoever gets the folder can open the rest: the cookies of Chrome profiles on a M
 ## Updating and uninstalling
 
 When a new version is out, a bar with an **Update** button appears at the top of the window. HiddenPool downloads the update, verifies its signature and installs it once all browsers are closed and agents have finished their work. If you quit first, the update is installed then.
+
+A new version may bring newer browsers. Your profiles stay on the one they have until you update them: on the **Browsers** page, click **Update to Chrome 160** next to the older version, or choose **More** in the menu of the selected profiles. Open profiles are updated after they close. A profile can't go back to an older browser. Once nobody needs the older version, you can delete it.
 
 **Uninstalling on Windows.** Remove HiddenPool in Windows Settings. Your profiles and settings stay on the disk unless you choose to delete them. For the portable version, run `hiddenpool uninstall-cleanup --remove-data` in its folder and then delete the folder. If you only delete the folder, the key of the proxy passwords stays in Credential Manager.
 

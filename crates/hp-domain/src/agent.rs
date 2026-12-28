@@ -344,7 +344,8 @@ impl CommandName {
             | Self::EngineInstall
             | Self::EnginePause
             | Self::EngineCancel
-            | Self::EngineCheck => Area::Programs,
+            | Self::EngineCheck
+            | Self::ProfileUpdateBrowser => Area::Programs,
             Self::ProfileTrash
             | Self::ProfilePurge
             | Self::TrashEmpty

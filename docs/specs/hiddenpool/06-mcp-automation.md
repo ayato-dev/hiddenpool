@@ -368,7 +368,7 @@ Off ──включить──► Starting ──успех──► Running{p
 | `route_update` у маршрута с секретами или с новыми секретами | `danger` | Изменение маршрута с секретами |
 | `extension_add` из магазина, `extension_catalogue_add` | `danger` | Приравнено (раздел 4.2) |
 | `cdp_endpoint_open` | `danger` | Приравнено |
-| `engine_install` | `danger` | Приравнено |
+| `engine_install`, `profile_update_browser` | `danger` | Приравнено |
 | Путь вне папки обмена: `profile_import`, `route_import`, `cookie_import`, `page_upload` | `danger` | Чтение файлов пользователя |
 | `extension_add` из файла или папки | `always` | Путь на диске к коду, который получит доступ к профилю (05-extensions §13) |
 | `profile_restart` запущенного профиля со сменой режима (обычный ↔ управляемый) | `always` | Главный документ §6.1, §12 |

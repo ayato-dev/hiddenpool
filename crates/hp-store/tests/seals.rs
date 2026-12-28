@@ -214,7 +214,8 @@ async fn an_unlocked_profile_changes_like_any_other() {
     identities.note_check(id, own, check).await.unwrap();
     let old = profiles.get(id).await.unwrap().engine_version;
     let new = VersionId::try_from("160.0".to_owned()).unwrap();
-    let changed = profiles.change_version(card.engine.clone(), old, new).await;
+    let engine = card.engine.clone();
+    let changed = profiles.change_version(engine, old, new, None).await;
     changed.unwrap();
     assert_eq!(identities.last_check(id).await.unwrap(), None);
     let other = identity("Asia/Tokyo");

@@ -35,8 +35,8 @@ use super::pages::{
 use super::profiles::{
     GroupCreate, GroupDelete, GroupList, GroupUpdate, ProfileBulkUpdate, ProfileClone,
     ProfileCreate, ProfileDataSize, ProfileGet, ProfileList, ProfilePurge, ProfileRestore,
-    ProfileRevert, ProfileTrash, ProfileUpdate, StageCreate, StageDelete, StageList, StageUpdate,
-    TagDelete, TagList, TagRename, TrashEmpty,
+    ProfileRevert, ProfileTrash, ProfileUpdate, ProfileUpdateBrowser, StageCreate, StageDelete,
+    StageList, StageUpdate, TagDelete, TagList, TagRename, TrashEmpty,
 };
 use super::routes::{
     PlacesBring, RouteCheck, RouteCreate, RouteDelete, RouteDistribute, RouteGet, RouteImport,
@@ -176,6 +176,7 @@ commands! {
     ProfileCreate(ProfileCreate),
     ProfileUpdate(ProfileUpdate),
     ProfileBulkUpdate(ProfileBulkUpdate),
+    ProfileUpdateBrowser(ProfileUpdateBrowser),
     ProfileRevert(ProfileRevert),
     ProfileClone(ProfileClone),
     ProfileTrash(ProfileTrash),

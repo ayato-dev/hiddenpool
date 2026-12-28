@@ -101,6 +101,8 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
+        let mut ids = self.places.keys();
+        let is_outdated = ids.any(|id| self.sessions.is_outdated(*id));
         let mut locked = Vec::new();
         {
             let mut entries = self.sessions.entries();
@@ -117,6 +119,10 @@ impl Drop for Held {
         self.sessions.tell();
         if !locked.is_empty() {
             self.sessions.lock_at_last(locked);
+        }
+        if is_outdated {
+            let sessions = self.sessions.clone();
+            tokio::spawn(async move { sessions.give_newest_at_last(None).await });
         }
     }
 }

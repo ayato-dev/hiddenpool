@@ -7,12 +7,15 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Window, div,
 };
+use hp_domain::ProfileId;
 use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
 };
+use hp_domain::command::profiles::ProfileUpdateBrowser;
 use hp_domain::command::{Command, Request};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::{EngineId, ProfileCard, VersionId};
+use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::icon_button::IconButton;
@@ -96,10 +99,12 @@ impl EnginesStore {
     }
 }
 
+#[cfg(feature = "test-support")]
+const MB: u64 = 1_000_000;
+
 /// Shows every state there is, for pictures.
 #[cfg(feature = "test-support")]
 pub fn pretend(cx: &mut App) {
-    const MB: u64 = 1_000_000;
     let states = [
         EngineState::Installed,
         EngineState::Downloading { done: 612 * MB },
@@ -125,6 +130,39 @@ pub fn pretend(cx: &mut App) {
                 })
             })
             .collect();
+        cx.notify();
+    });
+}
+
+/// There is a newer version of every browser, and it is like this, for pictures.
+#[cfg(feature = "test-support")]
+pub fn pretend_older(state: EngineState, cx: &mut App) {
+    let store = Ui::global(cx).engines.clone();
+    store.update(cx, |store, cx| {
+        let old = std::mem::take(&mut store.versions).into_iter().map(|old| {
+            let newer = VersionId::try_from(format!("999.{}", old.version)).ok();
+            EngineVersion {
+                recommended: false,
+                newer,
+                profiles: 12,
+                installed_size: 2599 * MB,
+                state: EngineState::Installed,
+                ..old
+            }
+        });
+        let old: Vec<EngineVersion> = old.collect();
+        let new = old.iter().filter_map(|old| {
+            Some(EngineVersion {
+                version: old.newer.clone()?,
+                browser_version: "160.0".to_owned(),
+                recommended: true,
+                newer: None,
+                profiles: 3,
+                state,
+                ..old.clone()
+            })
+        });
+        store.versions = new.chain(old.iter().cloned()).collect();
         cx.notify();
     });
 }
@@ -267,6 +305,132 @@ pub fn offer(
         let contents = Contents::new().children(about).buttons([later, yes]);
         dialog::titled(dialog, title, metrics::WINDOW, cx).child(contents)
     });
+}
+
+/// The version these profiles can go on to: the newest one of the same browser.
+fn newer<'a>(version: &EngineVersion, cx: &'a App) -> Option<&'a EngineVersion> {
+    find(&version.engine, Some(version.newer.as_ref()?), cx)
+}
+
+/// The newest versions for those of the profiles that have an older one, and whose each is.
+fn newer_for<'a, 'b>(
+    cards: impl Iterator<Item = &'b ProfileCard>,
+    cx: &'a App,
+) -> Vec<(&'a EngineVersion, Vec<ProfileId>)> {
+    let mut wanted: Vec<(&EngineVersion, Vec<ProfileId>)> = Vec::new();
+    for card in cards {
+        let version = card.engine_version.as_ref();
+        let own = version.and_then(|version| find(&card.engine, Some(version), cx));
+        let Some(new) = own.and_then(|own| newer(own, cx)) else {
+            continue;
+        };
+        match wanted.iter_mut().find(|(known, _)| *known == new) {
+            Some((_, ids)) => ids.push(card.id),
+            None => wanted.push((new, vec![card.id])),
+        }
+    }
+    wanted
+}
+
+fn label_of_update(versions: &[&EngineVersion], cx: &App) -> SharedString {
+    let names: Vec<SharedString> = versions.iter().map(|version| name(version)).collect();
+    i18n::text_with("engines.update", "name", &names.join(", "), cx)
+}
+
+/// What the update of these profiles is called. `None`: there is nothing newer for them.
+pub fn update_label<'a>(
+    cards: impl Iterator<Item = &'a ProfileCard>,
+    cx: &App,
+) -> Option<SharedString> {
+    let versions: Vec<_> = newer_for(cards, cx)
+        .into_iter()
+        .map(|(new, _)| new)
+        .collect();
+    (!versions.is_empty()).then(|| label_of_update(&versions, cx))
+}
+
+/// Asks whether the profiles are to go on to the newest version of their browser. There is one
+/// question for each browser, and whoever says no is asked nothing more.
+pub fn update(profile_ids: &[ProfileId], window: &mut Window, cx: &mut App) {
+    let lists = Ui::global(cx).profiles.read(cx).lists();
+    let card = |id: &ProfileId| lists.profile(*id).or_else(|| lists.bin.card(*id));
+    let cards: Vec<&ProfileCard> = profile_ids.iter().filter_map(card).collect();
+    let locked = cards.iter().filter(|card| card.is_locked()).count();
+    let wanted = newer_for(cards.into_iter(), cx).into_iter();
+    let wanted = wanted.map(|(new, ids)| (new.clone(), ids)).collect();
+    ask_to_update(wanted, locked, window, cx);
+}
+
+fn ask_to_update(
+    mut wanted: Vec<(EngineVersion, Vec<ProfileId>)>,
+    locked: usize,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some((version, profile_ids)) = wanted.pop() else {
+        return;
+    };
+    let is_here = version.state == EngineState::Installed;
+    let count = profile_ids.len();
+    let after = i18n::text_counted("missing_browser.updates", count, cx);
+    let lists = Ui::global(cx).profiles.read(cx).lists();
+    let is_open = |id: &ProfileId| lists.session(*id).is_some_and(SessionState::is_active);
+    let open = profile_ids.iter().any(is_open);
+    let left = i18n::number(locked, cx);
+    let about: Vec<SharedString> = [
+        (!is_here).then_some(after),
+        Some(i18n::text("engines.update_final", cx)),
+        open.then(|| i18n::text("engines.update_open", cx)),
+        (locked > 0).then(|| i18n::text_with("engines.update_locked", "count", &left, cx)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let about = about.join(" ").into();
+    let go = move |window: &mut Window, cx: &mut App| {
+        let request = ProfileUpdateBrowser {
+            profile_ids: profile_ids.clone(),
+        };
+        core_link::send(request, cx, |told, window, cx| {
+            if told.updated > 0 {
+                let text = i18n::text_counted("engines.updated", told.updated, cx);
+                toast::show(ToastKind::Info, text, None, window, cx);
+            }
+        });
+        let wanted = wanted.clone();
+        // The next window cannot open while this one is still there.
+        window.defer(cx, move |window, cx| {
+            ask_to_update(wanted, locked, window, cx);
+        });
+    };
+    if version.state.is_missing() {
+        let then = move |is_coming: bool, window: &mut Window, cx: &mut App| {
+            if is_coming {
+                go(window, cx);
+            }
+        };
+        offer(version, Some(about), then, window, cx);
+        return;
+    }
+    let profiles = i18n::text_counted("engines.profiles", count, cx);
+    let values = [("profiles", &*profiles), ("name", &*name(&version))];
+    let question = Question {
+        title: i18n::locale(cx)
+            .fill("engines.update_title", &values)
+            .into(),
+        text: about,
+        yes: i18n::text("engines.update_yes", cx),
+    };
+    confirm::ask(question, go, window, cx);
+}
+
+/// Every profile of this version that is in sight, and those of which nobody can tell.
+fn update_all(version: &EngineVersion, window: &mut Window, cx: &mut App) {
+    let lists = Ui::global(cx).profiles.read(cx).lists();
+    let cards = lists.profiles.iter().chain(lists.bin.iter());
+    let wanted = cards.filter(|card| card.is_locked() || version.is_of(card));
+    let ids: Vec<ProfileId> = wanted.map(|card| card.id).collect();
+    update(&ids, window, cx);
 }
 
 fn ask_to_remove(version: &EngineVersion, window: &mut Window, cx: &mut App) {
@@ -475,11 +639,20 @@ fn controls(version: &EngineVersion, only_choice: bool, cx: &App) -> Vec<AnyElem
         EngineState::Failed(_) => vec![go_on("engines.again"), cancel()],
         EngineState::Checking | EngineState::Unpacking { .. } => Vec::new(),
         EngineState::Installed => {
+            let newer = newer(version, cx).filter(|_| version.profiles > 0);
+            let update = newer.map(|newer| {
+                let (label, version) = (label_of_update(&[newer], cx), version.clone());
+                let press = move |window: &mut Window, cx: &mut App| {
+                    update_all(&version, window, cx);
+                };
+                Action::new(id("update"), label, look, press).into_any_element()
+            });
             let name = i18n::text("engines.more", cx);
-            vec![
-                MenuButton::icon(id("more"), name, Icon::More, installed_entries(version))
-                    .into_any_element(),
-            ]
+            let more = MenuButton::icon(id("more"), name, Icon::More, installed_entries(version));
+            update
+                .into_iter()
+                .chain([more.into_any_element()])
+                .collect()
         }
     }
 }

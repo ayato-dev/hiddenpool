@@ -923,21 +923,26 @@ impl ProfilesRepo {
             .await
     }
 
-    /// Pins every profile of the version `old` to the version `new`, those in the bin too. What
-    /// a locked one is pinned to nobody sees. `None`: those that have no version. What sites see
-    /// in the new one nobody has looked at yet.
+    /// Pins the profiles of the version `old` to the version `new`, those in the bin too: all of
+    /// them, or `only` these. What a locked one is pinned to nobody sees. `old` is `None` for those
+    /// that have no version. What sites see in the new one nobody has looked at yet.
     pub async fn change_version(
         &self,
         engine: EngineId,
         old: Option<VersionId>,
         new: VersionId,
+        only: Option<Vec<ProfileId>>,
     ) -> Result<(), StoreError> {
         let keys = self.store.keys().clone();
         self.store
             .write_bulk(move |conn| {
-                let mut cards = select(conn, &keys, "WHERE sealed = 0", &[])?;
-                cards.extend(unlocked(conn, &keys)?);
-                cards.retain(|card| card.engine == engine && card.engine_version == old);
+                let mut cards = match only {
+                    Some(ids) => known(conn, &keys, &ids)?,
+                    None => select(conn, &keys, "", &[])?,
+                };
+                cards.retain(|card| {
+                    !card.is_locked() && card.engine == engine && card.engine_version == old
+                });
                 for card in cards {
                     if let Some(mut hidden) = seals::hidden(conn, &keys, card.id)? {
                         hidden.card.engine_version = Some(new.clone());

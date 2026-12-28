@@ -101,6 +101,9 @@ pub enum Scene {
     ExtensionGive,
     Engines,
     EnginesAtWork,
+    EnginesOlder,
+    BrowserUpdate,
+    BrowserUpdateMissing,
     AgentsEmpty,
     Agents,
     AgentAdd,
@@ -199,6 +202,9 @@ impl Scene {
             Self::ExtensionGive,
             Self::Engines,
             Self::EnginesAtWork,
+            Self::EnginesOlder,
+            Self::BrowserUpdate,
+            Self::BrowserUpdateMissing,
             Self::AgentsEmpty,
             Self::Agents,
             Self::AgentAdd,
@@ -263,7 +269,7 @@ pub fn show(scene: Scene, cx: &mut App) {
         | Scene::AgentDetails
         | Scene::AgentConnect
         | Scene::AgentsJournal => Section::Agents,
-        Scene::Engines | Scene::EnginesAtWork => Section::Engines,
+        Scene::Engines | Scene::EnginesAtWork | Scene::EnginesOlder => Section::Engines,
         Scene::Extensions
         | Scene::ExtensionsEmpty
         | Scene::ExtensionDetails
@@ -350,6 +356,9 @@ pub fn show(scene: Scene, cx: &mut App) {
 fn act(scene: Scene, window: &mut Window, cx: &mut App) {
     match scene {
         Scene::EnginesAtWork => super::engines::pretend(cx),
+        Scene::EnginesOlder | Scene::BrowserUpdate | Scene::BrowserUpdateMissing => {
+            older_browsers(scene, window, cx);
+        }
         Scene::Profiles
         | Scene::ProfilesEmpty
         | Scene::ProxiesEmpty
@@ -487,6 +496,24 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         #[cfg(target_os = "macos")]
         Scene::RemovalQuestion => super::removal::ask(window, cx),
     }
+}
+
+/// There is a newer version of every browser.
+fn older_browsers(scene: Scene, window: &mut Window, cx: &mut App) {
+    let state = match scene {
+        Scene::BrowserUpdateMissing => EngineState::Available,
+        _ => EngineState::Installed,
+    };
+    super::engines::pretend_older(state, cx);
+    if matches!(scene, Scene::EnginesOlder) {
+        return;
+    }
+    let profiles = Ui::global(cx).profiles.clone();
+    profiles.update(cx, super::profiles::ProfilesStore::pretend_seals);
+    profiles.update(cx, super::profiles::ProfilesStore::pretend_sessions);
+    let cards = profiles.read(cx).lists().profiles.iter();
+    let ids: Vec<ProfileId> = cards.map(|card| card.id).collect();
+    super::engines::update(&ids, window, cx);
 }
 
 fn offer_update(cx: &mut App) {

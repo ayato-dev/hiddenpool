@@ -98,6 +98,7 @@ icons! {
     Terminal = "square-terminal";
     Undo = "undo-2";
     Up = "chevron-up";
+    Upgrade = "circle-arrow-up";
     Users = "users";
     Windows = "app-window";
     Wrench = "wrench";
@@ -112,6 +113,7 @@ gpui_kit::assets::icon_assets!(
         Bookmark,
         ChevronLeft,
         ChevronRight,
+        CircleArrowUp,
         ClipboardPaste,
         Compass,
         Cookie,

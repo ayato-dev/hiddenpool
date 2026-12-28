@@ -15,7 +15,7 @@ use super::opening::{self, Press};
 use super::screen::{ProfilesScreen, Work};
 use super::store::{Label, Lists};
 use super::{engine_logo, engine_name, label_color, password, undo};
-use crate::ui::{Ui, actions, cookies, i18n};
+use crate::ui::{Ui, actions, cookies, engines, i18n};
 
 pub fn lists(cx: &App) -> &Lists {
     Ui::global(cx).profiles.read(cx).lists()
@@ -350,6 +350,13 @@ impl<'a> ProfileMenu<'a> {
         MenuEntry::menu(i18n::text("profiles.to_stage", self.cx), stages).icon(Icon::Flag)
     }
 
+    /// Only when there is a newer one than some of them have.
+    fn update_browser(&self) -> Option<MenuEntry> {
+        let label = engines::update_label(self.cards.iter().copied(), self.cx)?;
+        let entry = self.work("engines.update", Icon::Upgrade, Work::UpdateBrowser);
+        Some(entry.label(label))
+    }
+
     fn in_bin(&self) -> Vec<MenuEntry> {
         vec![
             self.work("profiles.restore", Icon::Undo, Work::Restore),
@@ -359,17 +366,21 @@ impl<'a> ProfileMenu<'a> {
     }
 
     fn locked(&self) -> Vec<MenuEntry> {
-        vec![
+        let mut entries = vec![
             self.work("profiles.launch", Icon::Play, Work::Press(Press::Open)),
             self.password("password.enter", Icon::LockOpen, password::Work::Unlock),
             MenuEntry::separator(),
             self.work("profiles.rename", Icon::Pencil, Work::Rename),
             self.group(),
+        ];
+        entries.extend(self.update_browser());
+        entries.extend([
             self.export(),
             self.copy_id(),
             MenuEntry::separator(),
             self.trash(),
-        ]
+        ]);
+        entries
     }
 
     fn in_window(&self) -> Vec<MenuEntry> {
@@ -378,12 +389,9 @@ impl<'a> ProfileMenu<'a> {
         if let [card] = self.cards[..]
             && !card.is_locked()
         {
-            entries.extend([
-                self.copy(card),
-                self.copy_to_other(card),
-                self.pin(),
-                MenuEntry::separator(),
-            ]);
+            entries.extend([self.copy(card), self.copy_to_other(card), self.pin()]);
+            entries.extend(self.update_browser());
+            entries.push(MenuEntry::separator());
             entries.extend(self.cookies(card));
         }
         entries.extend([
@@ -457,6 +465,7 @@ impl<'a> ProfileMenu<'a> {
     /// What is seldom needed: a list of its own behind "More".
     fn rare(&self) -> Vec<MenuEntry> {
         let mut entries = Vec::new();
+        entries.extend(self.update_browser());
         if let [card] = self.cards[..] {
             entries.push(self.copy_to_other(card));
         }

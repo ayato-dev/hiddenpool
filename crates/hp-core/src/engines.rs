@@ -1,10 +1,12 @@
 //! The versions of the browsers together with the profiles that need them (02 §5.11).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
+use hp_domain::ProfileId;
 use hp_domain::engine::EngineVersion;
-use hp_domain::profile::{EngineId, VersionId};
-use hp_engines::Packages;
+use hp_domain::profile::{EngineId, ProfileCard, VersionId};
+use hp_engines::{Packages, PackagesError};
 use hp_store::{Pin, Store};
 
 use crate::app_env::AppEnv;
@@ -16,6 +18,15 @@ pub(crate) struct EnginesService {
     pub packages: Packages,
     /// The folder with everything that has been downloaded.
     components: PathBuf,
+}
+
+/// Profiles of an older browser and the version they can go on to.
+#[derive(Debug)]
+pub(crate) struct Older {
+    engine: EngineId,
+    old: VersionId,
+    new: VersionId,
+    pub profile_ids: Vec<ProfileId>,
 }
 
 impl EnginesService {
@@ -60,12 +71,60 @@ impl EnginesService {
         let are_any = !withdrawn.is_empty();
         for (engine, old, new) in withdrawn {
             tracing::info!(%engine, ?old, %new, "profiles leave a version nobody can bring");
-            self.store
-                .profiles()
-                .change_version(engine, old, new)
-                .await?;
+            let rows = self.store.profiles();
+            rows.change_version(engine, old, new, None).await?;
         }
         Ok(are_any)
+    }
+
+    /// Those of the profiles for which there is a newer browser. What a locked one is pinned to
+    /// nobody sees.
+    pub fn older(&self, cards: &[ProfileCard]) -> Vec<Older> {
+        let mut by_pin: HashMap<_, Vec<ProfileId>> = HashMap::new();
+        for card in cards {
+            if let Some(old) = &card.engine_version {
+                let ids = by_pin.entry((&card.engine, old)).or_default();
+                ids.push(card.id);
+            }
+        }
+        let newer = |((engine, old), profile_ids): ((&EngineId, &VersionId), _)| {
+            Some(Older {
+                engine: engine.clone(),
+                old: old.clone(),
+                new: self.packages.newer(engine, old)?,
+                profile_ids,
+            })
+        };
+        by_pin.into_iter().filter_map(newer).collect()
+    }
+
+    /// Whether the newer browser is here. Fails when nobody is bringing it either.
+    pub async fn is_newer_here(&self, older: &Older) -> Result<bool, CoreError> {
+        let packages = self.packages.clone();
+        let (engine, version) = (older.engine.clone(), older.new.clone());
+        let look = move || {
+            if packages.is_busy(&engine, &version) {
+                return Ok(false);
+            }
+            if packages.is_in_place(&engine, &version) {
+                return Ok(true);
+            }
+            Err(PackagesError::NotInstalled { engine, version })
+        };
+        Ok(tokio::task::spawn_blocking(look).await??)
+    }
+
+    /// Nobody may have the profiles open.
+    pub async fn renew(&self, older: Older) -> Result<(), CoreError> {
+        let Older {
+            engine,
+            old,
+            new,
+            profile_ids,
+        } = older;
+        let rows = self.store.profiles();
+        let ids = Some(profile_ids);
+        Ok(rows.change_version(engine, Some(old), new, ids).await?)
     }
 
     /// Refuses while a profile is pinned to the version.

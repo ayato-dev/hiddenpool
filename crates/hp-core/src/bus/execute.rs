@@ -303,6 +303,9 @@ impl Core {
                 };
                 self.change(before).await
             }
+            Command::ProfileUpdateBrowser(request) => {
+                answer(sessions.update_browsers(&request.profile_ids)).await
+            }
             Command::ProfileRevert(request) => {
                 let reverted = async {
                     store.profiles().revert(request).await?;

@@ -9,6 +9,7 @@ mod gate;
 mod guard;
 mod held;
 mod needed;
+mod newest;
 mod opening;
 mod ready;
 mod sealed;
@@ -683,6 +684,9 @@ impl SessionsService {
             // Somebody else works with the data: they are not ours to erase now.
             if ended != Err(LaunchProblem::InUse) {
                 self.erase_disposable(id).await;
+            }
+            if self.is_outdated(id) {
+                self.give_newest_at_last(Some(id)).await;
             }
             if self.let_go(id, ended) {
                 self.tell_of_profiles();

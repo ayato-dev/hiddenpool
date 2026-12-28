@@ -42,7 +42,7 @@ impl From<NetProblem> for Reply {
             NetProblem::NoNetwork => Self::NoNetwork,
             NetProblem::SiteNotFound => Self::NotFound,
             NetProblem::SiteRefused => Self::Refused,
-            NetProblem::SiteSilent | NetProblem::ServerSilent => Self::Silent,
+            NetProblem::SiteSilent | NetProblem::ServerSilent | NetProblem::Nowhere => Self::Silent,
             NetProblem::ServerNotFound
             | NetProblem::ServerRefused
             | NetProblem::Rejected

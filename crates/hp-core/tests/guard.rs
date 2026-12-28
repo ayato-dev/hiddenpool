@@ -321,8 +321,8 @@ async fn sends(core: &TestCore, id: &Value, radio: &UdpSocket) -> bool {
             .await
             .unwrap();
         let mut packet = [0; 64];
-        let heard = radio.recv(&mut packet);
-        if let Ok(heard) = tokio::time::timeout(Duration::from_secs(1), heard).await {
+        let heard = tokio::time::timeout(Duration::from_secs(1), radio.recv(&mut packet));
+        if let Ok(heard) = heard.await {
             assert_eq!(heard.unwrap(), 5);
             return true;
         }

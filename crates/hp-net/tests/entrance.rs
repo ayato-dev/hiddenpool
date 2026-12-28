@@ -16,7 +16,7 @@ use hp_net::{Counts, Entrance, Opening, Route};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Semaphore;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use hp_net::world::{
     KEY, Kind, Outside, PUBLIC, SITE, Spy, ask, browse, echo, entrance, entrance_with, hop, limits,
@@ -42,8 +42,6 @@ async fn a_page_cannot_reach_this_computer_or_its_neighbours() {
             "a.localhost",
             "2130706433",
             "0x7f.1",
-            "192.168.0.1",
-            "10.0.0.1",
             "169.254.169.254",
             "::1",
             "::ffff:127.0.0.1",
@@ -56,6 +54,20 @@ async fn a_page_cannot_reach_this_computer_or_its_neighbours() {
                 "{name}"
             );
         }
+        // A device without a proxy hears nothing from there, and so does a page.
+        for name in ["192.168.0.1", "10.0.0.1", "203.0.113.1", "::ffff:10.0.0.1"] {
+            let answer = timeout(SHORT, browse(&entrance, name, server.port())).await;
+            assert!(answer.is_err(), "{name}: {answer:?}");
+        }
+        let gives_up = async {
+            sleep(SHORT).await;
+            // The clock jumps ahead whenever there is nothing to do.
+            tokio::time::pause();
+        };
+        let (answer, ()) = tokio::join!(browse(&entrance, "10.0.0.1", 80), gives_up);
+        tokio::time::resume();
+        assert_eq!(answer.unwrap_err(), 6);
+        assert_eq!(entrance.trouble(), None, "it is no news of the proxy");
     }
     assert_eq!(spy.seen(), Vec::<String>::new());
     assert_eq!(outside.asked(), Vec::<String>::new());
@@ -66,13 +78,16 @@ async fn a_page_cannot_reach_this_computer_or_its_neighbours() {
 async fn a_name_that_leads_home_is_closed_on_the_straight_way() {
     let home = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
     let spy = Spy::default();
-    spy.names("rebind.test", &[Ipv4Addr::LOCALHOST.into(), home]);
+    spy.names("rebind.test", &[Ipv4Addr::LOCALHOST.into()]);
+    spy.names("router.test", &[Ipv4Addr::LOCALHOST.into(), home]);
     spy.names("mixed.test", &[home, PUBLIC]);
     spy.leads(PUBLIC, echo().await);
     let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
 
     assert_eq!(browse(&entrance, "rebind.test", 80).await.unwrap_err(), 2);
-    assert_eq!(spy.seen(), ["lookup rebind.test"]);
+    let answer = timeout(SHORT, browse(&entrance, "router.test", 80)).await;
+    assert!(answer.is_err(), "it looks closed: {answer:?}");
+    assert_eq!(spy.seen(), ["lookup rebind.test", "lookup router.test"]);
     talk(
         &mut browse(&entrance, "mixed.test", 80).await.unwrap(),
         b"hello",

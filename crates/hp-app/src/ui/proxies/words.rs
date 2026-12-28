@@ -214,7 +214,8 @@ pub fn net_problem(problem: NetProblem, cx: &App) -> SharedString {
         | NetProblem::SiteSilent
         | NetProblem::SiteNotFound
         | NetProblem::NoNetwork
-        | NetProblem::Forbidden => "exit_unknown",
+        | NetProblem::Forbidden
+        | NetProblem::Nowhere => "exit_unknown",
     };
     i18n::text(&format!("proxies.problem.{key}"), cx)
 }

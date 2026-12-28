@@ -73,7 +73,7 @@ pub async fn serve(
                     let mut found = Box::pin(async move {
                         let target = found.await?;
                         let judged = gate.judge.lets(&gate.route, &target.host);
-                        judged.await.then_some(target)
+                        judged.await.is_ok().then_some(target)
                     });
                     match (&mut found).now_or_never() {
                         Some(Some(target)) => way.send(&target, data).await,

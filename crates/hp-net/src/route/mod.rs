@@ -29,11 +29,12 @@ pub(crate) use self::datagrams::{Datagrams, unpack};
 pub use self::explore::{Explored, Unexplored};
 use self::shadowsocks::Cryptor;
 pub(crate) use self::socks5::greet;
+use crate::Target;
 use crate::dial::{self, Dialer, Miss};
+use crate::policy::{self, Closed};
 use crate::program::{Program, tor, xray};
 use crate::tls::{self, NoTls, Trust};
 use crate::tunnel::Tunnel;
-use crate::{Target, policy};
 
 /// How long the first proxy has to answer a connection.
 const SERVER_ANSWERS: Duration = Duration::from_secs(8);
@@ -182,8 +183,11 @@ impl Route {
     }
 
     /// Whether a page may go to `host` this way.
-    pub fn allows(&self, host: &Host) -> bool {
-        policy::allows(host) || self.is_tor() && policy::is_onion(host)
+    pub(crate) fn judge(&self, host: &Host) -> Result<(), Closed> {
+        policy::judge(host).or_else(|closed| {
+            let is_inside = self.is_tor() && policy::is_onion(host);
+            if is_inside { Ok(()) } else { Err(closed) }
+        })
     }
 
     /// Through the proxies, the first one first.
@@ -228,15 +232,14 @@ impl Route {
     /// Opens a connection to `target`.
     pub async fn connect(&self, target: &Target) -> Result<Stream, HopProblem> {
         let problem = |problem| HopProblem { hop: 0, problem };
-        if !self.allows(&target.host) {
-            return Err(problem(NetProblem::Forbidden));
-        }
+        self.judge(&target.host)
+            .map_err(|closed| problem(closed.into()))?;
         if self.has_moved() {
             return Err(problem(NetProblem::Moved));
         }
         match &self.0 {
             Kind::Straight { dialer, .. } => {
-                match dial::reach(&**dialer, target, policy::allows_address).await {
+                match dial::reach(&**dialer, target, policy::sift).await {
                     Ok(stream) => Ok(Box::new(stream)),
                     Err(miss) => Err(problem(miss.of_site())),
                 }
@@ -447,7 +450,7 @@ async fn beyond(
 /// Connects to a proxy itself. Its address is the person's own, so any will do.
 async fn reach(dialer: &dyn Dialer, server: &Target) -> Result<TcpStream, NetProblem> {
     in_time(async {
-        let reached = dial::reach(dialer, server, |_| true).await;
+        let reached = dial::reach(dialer, server, Ok).await;
         reached.map_err(Miss::of_server)
     })
     .await

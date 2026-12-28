@@ -77,7 +77,7 @@ impl Tunnel {
 
     /// The addresses of `host` the tunnel leads to.
     async fn find(&self, host: &Host) -> Result<Vec<IpAddr>, NetProblem> {
-        let mut found = match host {
+        let found = match host {
             Host::Ip(ip) => vec![*ip],
             Host::Name(name) => {
                 let found = self.names.look_up(name).await;
@@ -87,10 +87,7 @@ impl Tunnel {
         if found.is_empty() {
             return Err(self.blame(NetProblem::SiteNotFound));
         }
-        found.retain(|ip| policy::allows_address(*ip));
-        if found.is_empty() {
-            return Err(NetProblem::Forbidden);
-        }
+        let mut found = policy::sift(found)?;
         found.retain(|ip| self.written.leads_to(*ip));
         if found.is_empty() {
             return Err(NetProblem::NoNetwork);

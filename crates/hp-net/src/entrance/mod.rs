@@ -17,20 +17,22 @@ use hp_platform::sync::lock;
 use tokio::io::{AsyncWriteExt, copy_bidirectional_with_sizes};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use self::handshake::{Reply, Request};
 use self::judge::Judge;
 use self::meter::{Meter, Metered};
 use crate::check::Probes;
+use crate::policy::Closed;
 use crate::route::Datagrams;
 use crate::{Route, Stream, Target, address};
 
 pub use self::meter::Counts;
 
 const HANDSHAKE: Duration = Duration::from_secs(10);
-const CONNECTED: Duration = Duration::from_secs(20);
+/// As long as Chrome on Windows waits for a site that says nothing.
+const CONNECTED: Duration = Duration::from_secs(21);
 const COPY_BUFFER: usize = 16 * 1024;
 /// How long a site may be silent after the browser has said its last word.
 const LINGERS: Duration = Duration::from_secs(60);
@@ -381,7 +383,7 @@ impl Gate {
     }
 
     async fn connect(&self, mut stream: TcpStream, target: &Target) -> io::Result<()> {
-        if !self.route.allows(&target.host) {
+        if self.route.judge(&target.host) == Err(Closed::Refused) {
             return handshake::answer(&mut stream, Reply::Forbidden).await;
         }
         let Ok(_here) = self.connections.try_acquire() else {
@@ -390,14 +392,19 @@ impl Gate {
         };
         let _open = self.meter.connection();
         let before = self.meter.counts().down;
+        let patience = Instant::now() + CONNECTED;
         let site = self.beyond(|| self.visit(target));
-        let site = match timeout(CONNECTED, site).await {
+        let site = match timeout_at(patience, site).await {
             Ok(Ok(site)) => {
                 self.trouble
                     .send_if_modified(|trouble| trouble.take().is_some());
                 site
             }
             Ok(Err(problem)) => {
+                if problem.problem == NetProblem::Nowhere {
+                    // Nothing has been sent, and the page must not learn that.
+                    sleep_until(patience).await;
+                }
                 self.note(problem);
                 return handshake::answer(&mut stream, problem.problem.into()).await;
             }
@@ -427,10 +434,11 @@ impl Gate {
     }
 
     async fn visit(&self, target: &Target) -> Result<Stream, HopProblem> {
-        if !self.judge.lets(&self.route, &target.host).await {
-            let problem = NetProblem::Forbidden;
-            return Err(HopProblem { hop: 0, problem });
-        }
+        let judged = self.judge.lets(&self.route, &target.host).await;
+        judged.map_err(|closed| HopProblem {
+            hop: 0,
+            problem: closed.into(),
+        })?;
         self.route.connect(target).await
     }
 

@@ -11,6 +11,7 @@ use hp_net::check::{Depth, check};
 use hp_net::world::{Outside, SITE, Spy, Vpn, browse, entrance, talk, vpn};
 use hp_net::{Route, Target};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::time::timeout;
 
 async fn through(vpn: &Vpn, spy: &Spy) -> Arc<Route> {
     let dialer = Arc::new(spy.clone());
@@ -56,13 +57,16 @@ async fn a_site_opens_through_the_tunnel_and_nothing_goes_past_it() {
         assert_eq!(spy.seen(), ["datagrams 127.0.0.1"], "something went past");
 
         assert_eq!(browse(&entrance, "nobody.test", 80).await.unwrap_err(), 4);
-        for closed in ["127.0.0.1", "10.66.0.1", "localhost"] {
+        for closed in ["127.0.0.1", "localhost"] {
             assert_eq!(
                 browse(&entrance, closed, 80).await.unwrap_err(),
                 2,
                 "{closed}"
             );
         }
+        let neighbour = browse(&entrance, "10.66.0.1", 80);
+        let answer = timeout(Duration::from_millis(300), neighbour).await;
+        assert!(answer.is_err(), "{answer:?}");
     }
 }
 

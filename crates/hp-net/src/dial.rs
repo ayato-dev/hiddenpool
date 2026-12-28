@@ -14,6 +14,7 @@ use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpStream, UdpSocket};
 
 use crate::Target;
+use crate::policy::Closed;
 
 /// How long an address has before the next one is tried as well (RFC 8305).
 const HEAD_START: Duration = Duration::from_millis(250);
@@ -84,7 +85,7 @@ pub fn prepared(stream: TcpStream) -> io::Result<TcpStream> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Miss {
     NotFound,
-    Forbidden,
+    Closed(Closed),
     Refused,
     Silent,
     NoNetwork,
@@ -95,7 +96,7 @@ impl Miss {
     pub fn of_site(self) -> NetProblem {
         match self {
             Self::NotFound => NetProblem::SiteNotFound,
-            Self::Forbidden => NetProblem::Forbidden,
+            Self::Closed(closed) => closed.into(),
             Self::Refused => NetProblem::SiteRefused,
             Self::Silent => NetProblem::SiteSilent,
             Self::NoNetwork => NetProblem::NoNetwork,
@@ -105,7 +106,7 @@ impl Miss {
     /// A server on the way there is not reached.
     pub fn of_server(self) -> NetProblem {
         match self {
-            Self::NotFound | Self::Forbidden => NetProblem::ServerNotFound,
+            Self::NotFound | Self::Closed(_) => NetProblem::ServerNotFound,
             Self::Refused => NetProblem::ServerRefused,
             Self::Silent => NetProblem::ServerSilent,
             Self::NoNetwork => NetProblem::NoNetwork,
@@ -125,41 +126,31 @@ impl From<io::Error> for Miss {
     }
 }
 
-/// The addresses of `host` that `allowed` lets through.
-pub async fn addresses(
-    dialer: &dyn Dialer,
-    host: &Host,
-    allowed: fn(IpAddr) -> bool,
-) -> Result<Vec<IpAddr>, Miss> {
-    let mut found = match host {
+/// Leaves the addresses somebody may go to. A server is the person's own, so any will do: `Ok`.
+pub type Sift = fn(Vec<IpAddr>) -> Result<Vec<IpAddr>, Closed>;
+
+/// The addresses of `host` that the `sift` lets through.
+pub async fn addresses(dialer: &dyn Dialer, host: &Host, sift: Sift) -> Result<Vec<IpAddr>, Miss> {
+    let found = match host {
         Host::Ip(address) => vec![*address],
         Host::Name(name) => dialer.lookup(name).await.map_err(|_| Miss::NotFound)?,
     };
     if found.is_empty() {
         return Err(Miss::NotFound);
     }
-    found.retain(|address| allowed(*address));
-    if found.is_empty() {
-        Err(Miss::Forbidden)
-    } else {
-        Ok(found)
-    }
+    sift(found).map_err(Miss::Closed)
 }
 
-/// The first address of a server. It is the person's own, so any will do.
+/// The first address of a server.
 pub async fn server(dialer: &dyn Dialer, server: &Target) -> Result<SocketAddr, Miss> {
-    let found = addresses(dialer, &server.host, |_| true).await?;
+    let found = addresses(dialer, &server.host, Ok).await?;
     let first = found.first().ok_or(Miss::NotFound)?;
     Ok((*first, server.port).into())
 }
 
 /// Connects to the first address of `target` that answers.
-pub async fn reach(
-    dialer: &dyn Dialer,
-    target: &Target,
-    allowed: fn(IpAddr) -> bool,
-) -> Result<TcpStream, Miss> {
-    let found = addresses(dialer, &target.host, allowed).await?;
+pub async fn reach(dialer: &dyn Dialer, target: &Target, sift: Sift) -> Result<TcpStream, Miss> {
+    let found = addresses(dialer, &target.host, sift).await?;
     let connect = |ip| dialer.connect((ip, target.port).into());
     race(found, connect).await.map_err(Miss::from)
 }

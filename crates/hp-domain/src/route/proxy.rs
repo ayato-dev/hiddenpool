@@ -251,6 +251,9 @@ pub enum NetProblem {
     NoNetwork,
     #[error("the destination is not allowed")]
     Forbidden,
+    /// Like the one before, but nobody answers there: a device without a proxy waits in vain.
+    #[error("the destination is not allowed, and leads nowhere")]
+    Nowhere,
     #[error("the program that speaks to the server is not here")]
     ProgramMissing,
     /// Smart App Control or an antivirus.
@@ -277,6 +280,7 @@ impl NetProblem {
                 | Self::SiteNotFound
                 | Self::NoNetwork
                 | Self::Forbidden
+                | Self::Nowhere
         )
     }
 }

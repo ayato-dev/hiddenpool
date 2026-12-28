@@ -9,8 +9,8 @@ use hp_domain::command::routes::KeyState;
 use hp_domain::profile::RouteName;
 use hp_domain::route::tor::{Bridges, Tor, TorProblem};
 use hp_domain::route::{
-    CheckReport, DatagramCheck, Exit, FullWay, Line, Listed, Password, PasswordState, Protocol,
-    ProxyProblem, Way, WayProblem, parse_line,
+    Bare, CheckReport, DatagramCheck, Exit, FullWay, Line, Listed, Password, PasswordState,
+    Protocol, ProxyProblem, Way, WayProblem, parse_line,
 };
 use hp_domain::settings::Settings;
 use hp_domain::subscription::Usage;
@@ -671,6 +671,7 @@ async fn a_check_nobody_can_read_is_no_check() {
             ip: [198, 51, 100, 21].into(),
         },
         problem: None,
+        bare: Bare::No,
         told: Vec::new(),
         place: None,
     };

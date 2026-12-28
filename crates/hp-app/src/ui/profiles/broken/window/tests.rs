@@ -887,6 +887,14 @@ fn the_proxy_that_does_not_work_is_called_by_its_name(cx: &mut TestAppContext) {
         "Перезапустить не удалось: прокси не работает."
     );
     assert_eq!(
+        refused(Answer::Through(route), "way_bare"),
+        "Прокси «198.51.100.1:1080» отключён и пропускает трафик напрямую."
+    );
+    assert_eq!(
+        refused(Answer::Restart, "way_bare"),
+        "Этот прокси отключён и пропускает трафик напрямую."
+    );
+    assert_eq!(
         refused(Answer::Bare, "direct_forbidden"),
         "Работа без прокси запрещена в настройках."
     );
@@ -967,6 +975,7 @@ async fn an_answer_goes_to_the_named_profiles_and_by_one_request_for_each_proxy(
         profile_ids: ids.to_vec(),
         route_id,
         only_now,
+        allow_bare: false,
     };
     assert_eq!(ask(Answer::Leave).await, (true, Asked::default()));
     // The proxy that is refused does not keep the other one from it.

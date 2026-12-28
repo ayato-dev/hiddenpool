@@ -221,6 +221,7 @@ pub fn explain(problem: &LaunchProblem, cx: &App) -> SharedString {
         LaunchProblem::PlaceUnknown { ip } => {
             i18n::text_with("profiles.problem.place_unknown", "ip", &ip.to_string(), cx)
         }
+        LaunchProblem::Bare { is_sure: true, .. } => i18n::text("broken.why.bare", cx),
         LaunchProblem::Geo(question) => {
             let Some(place) = &question.place else {
                 return i18n::text("profiles.problem.geo_direct", cx);
@@ -308,6 +309,14 @@ mod tests {
             },
             LaunchProblem::DirectAsks,
             LaunchProblem::DirectForbidden,
+            LaunchProblem::Bare {
+                is_sure: true,
+                place: None,
+            },
+            LaunchProblem::Bare {
+                is_sure: false,
+                place: None,
+            },
             LaunchProblem::Geo(Box::new(nowhere)),
             LaunchProblem::ForeignExtensions {
                 names: vec!["VPN".into()],

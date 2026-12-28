@@ -10,7 +10,7 @@ use std::time::Duration;
 use hp_domain::extension::Family;
 use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason, ScreenSize};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
-use hp_domain::route::{DatagramCheck, Exit, Place, Way};
+use hp_domain::route::{Bare, CheckReport, DatagramCheck, Exit, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
@@ -160,10 +160,11 @@ impl Parts {
         card: &ProfileCard,
         wishes: &Wishes,
     ) -> Result<(), LaunchProblem> {
-        if card.route_id != RouteId::DIRECT {
+        let is_direct = card.route_id == RouteId::DIRECT;
+        if !is_direct && !wishes.allow_bare {
             return Ok(());
         }
-        let is_allowed = wishes.allow_direct || card.skip_direct_prompt;
+        let is_allowed = !is_direct || wishes.allow_direct || card.skip_direct_prompt;
         match self.settings.view().await.db.launch_direct_policy {
             DirectPolicy::Deny => Err(LaunchProblem::DirectForbidden),
             DirectPolicy::Ask if wishes.purpose.is_seen() && !is_allowed => {
@@ -171,6 +172,33 @@ impl Parts {
             }
             DirectPolicy::Ask | DirectPolicy::Allow => Ok(()),
         }
+    }
+
+    /// Refuses a way behind which sites see this computer, or may see it, until the person has
+    /// said yes to that: `allow_bare`.
+    pub(super) async fn make_sure_it_hides(
+        &self,
+        report: &CheckReport,
+        allow_bare: bool,
+    ) -> Result<(), LaunchProblem> {
+        let is_sure = report.bare == Bare::Yes;
+        if allow_bare || !is_sure && report.bare != Bare::Perhaps {
+            return Ok(());
+        }
+        let place = report.place.clone();
+        if !is_sure && !self.may_be_here(place.as_ref()).await {
+            return Ok(());
+        }
+        Err(LaunchProblem::Bare { is_sure, place })
+    }
+
+    /// Whether this computer may be in the `place`, as far as its settings tell.
+    async fn may_be_here(&self, place: Option<&Place>) -> bool {
+        let here = self.profiles.here().await.ok().flatten();
+        let Some((place, (language, time_zone))) = place.zip(here) else {
+            return true;
+        };
+        hp_fingerprint::may_be_at(place, &language, &time_zone)
     }
 
     pub(super) async fn program(
@@ -303,7 +331,10 @@ impl Parts {
         let way = self.store.routes().get(card.route_id).await;
         let way = way.map_err(internal(card.id))?.way;
         let is_near = self.checks.is_near(&way).await;
-        let report = self.checks.for_launch(card.route_id, ready.listener_id);
+        let (route_id, listener_id) = (card.route_id, ready.listener_id);
+        let report = self
+            .checks
+            .for_launch(route_id, listener_id, wishes.allow_bare);
         let report = report.await;
         // Those nobody could check are not let through, and neither are those from another
         // address: a site would see both, and that of this computer past its VPN may be one.
@@ -312,6 +343,7 @@ impl Parts {
         });
         let seen = async {
             let report = report?;
+            self.make_sure_it_hides(&report, wishes.allow_bare).await?;
             let place = gate::place_of(&report, &self.places).await?;
             Ok::<_, LaunchProblem>((report, place))
         };

@@ -14,7 +14,7 @@ use futures::StreamExt as _;
 use futures::future::join_all;
 use futures::stream::FuturesUnordered;
 use hp_domain::host::Host;
-use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Told};
+use hp_domain::route::{Bare, CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Told};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::{Route, Target};
@@ -170,6 +170,7 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
         ipv6,
         latency_ms,
         datagrams,
+        bare: Bare::No,
         told,
         place: None,
     }
@@ -211,6 +212,7 @@ pub async fn glance(route: &Route, pages: &[Page], now_ms: i64) -> CheckReport {
         ipv6: None,
         latency_ms: None,
         datagrams: DatagramCheck::No,
+        bare: Bare::No,
         told: Vec::new(),
         place: None,
     }

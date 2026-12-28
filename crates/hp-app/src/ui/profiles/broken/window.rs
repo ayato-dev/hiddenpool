@@ -204,12 +204,12 @@ fn short(name: &str) -> String {
 /// another.
 pub fn refusal(answer: Answer, error: &CommandError, cx: &App) -> SharedString {
     let reason = error.message.args.get("reason");
-    let is_broken = reason.is_some_and(|reason| reason == "way_broken");
-    match answer {
-        Answer::Restart if is_broken => i18n::text("broken.refused.restart", cx),
-        Answer::Through(route_id) if is_broken => {
+    let reason = reason.map_or("", String::as_str);
+    match (answer, reason) {
+        (Answer::Restart, "way_broken") => i18n::text("broken.refused.restart", cx),
+        (Answer::Through(route_id), "way_broken" | "way_bare" | "way_unsure") => {
             let name = words::name(route_id, cx);
-            i18n::text_with("broken.refused.replace", "name", &name, cx)
+            i18n::text_with(&format!("broken.refused.{reason}"), "name", &name, cx)
         }
         _ => explain(error, cx),
     }
@@ -496,6 +496,7 @@ async fn carry_out(
             profile_ids,
             route_id,
             only_now,
+            allow_bare: false,
         })
     };
     let all = |by_way: Vec<(RouteId, Vec<ProfileId>)>| {

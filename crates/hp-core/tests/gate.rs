@@ -43,6 +43,14 @@ const TOKYO: Entry = Entry {
     point: (139.69, 35.69),
     network: "Example Net",
 };
+/// Where the clock and the language of the computer of the tests are.
+const BERLIN: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 4),
+    country: "DE",
+    city: "Berlin",
+    point: (13.4, 52.52),
+    network: "Example Net",
+};
 const OSAKA: Entry = Entry {
     ip: Ipv4Addr::new(198, 51, 100, 3),
     city: "Osaka",
@@ -72,7 +80,7 @@ async fn shop_in(core: TestCore) -> Shop {
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
     let engines = core.dir.path().join(hp_engines::ENGINES);
     Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
-    put_base(core.dir.path(), &[CHICAGO, TOKYO, OSAKA]);
+    put_base(core.dir.path(), &[CHICAGO, TOKYO, OSAKA, BERLIN]);
 
     let outside = Outside::default();
     let server = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
@@ -89,9 +97,13 @@ async fn shop_in(core: TestCore) -> Shop {
 }
 
 impl Shop {
-    /// Opens the profile and waits until it runs or fails.
     async fn launch(&self, wish: &str) -> SessionState {
-        let params = json!({ "profile_ids": [self.profile], "on_geo_mismatch": wish });
+        self.launch_with(json!({ "on_geo_mismatch": wish })).await
+    }
+
+    /// Opens the profile and waits until it runs or fails.
+    async fn launch_with(&self, mut params: Value) -> SessionState {
+        params["profile_ids"] = json!([self.profile]);
         ask(&self.core, "profile_launch", params).await;
         for _ in 0..1500 {
             let sessions = ask(&self.core, "session_list", json!({})).await;
@@ -442,6 +454,94 @@ async fn addresses_of_one_place_are_one_place() {
             .unwrap()
             .contains("--fingerprint-timezone=Asia/Tokyo")
     );
+}
+
+/// Whether a profile is not opened because sites would see this computer, or might.
+fn is_bare(state: &SessionState, sure: bool) -> bool {
+    matches!(state, SessionState::Failed(LaunchProblem::Bare { is_sure, .. }) if *is_sure == sure)
+}
+
+/// Its program was switched off before the start, and still listens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_that_lets_everything_past_its_server_opens_nothing_unasked() {
+    let shop = shop().await;
+    shop.core.shows(CHICAGO.ip).await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    let state = shop.launch("align").await;
+    assert!(is_bare(&state, true), "{state:?}");
+    assert_eq!(shop.args(), None, "the browser has started");
+    assert_eq!(shop.card().await["last_check"]["bare"], "yes");
+
+    let anyway = json!({ "allow_bare": true });
+    let state = shop.launch_with(anyway.clone()).await;
+    assert!(matches!(state, SessionState::Running { .. }), "{state:?}");
+    shop.close().await;
+    // A yes to the real address is for this time only.
+    let state = shop.launch("align").await;
+    assert!(is_bare(&state, true), "{state:?}");
+    let deny = json!({ "db": { "launch.direct_policy": "deny" } });
+    ask(&shop.core, "settings_general_set", deny).await;
+    let state = shop.launch_with(anyway).await;
+    let forbidden = SessionState::Failed(LaunchProblem::DirectForbidden);
+    assert_eq!(state, forbidden);
+
+    let ask_again = json!({ "db": { "launch.direct_policy": "ask" } });
+    ask(&shop.core, "settings_general_set", ask_again).await;
+    shop.outside.exits_at(TOKYO.ip).await;
+    shop.runs("align").await;
+    shop.close().await;
+
+    // Whoever has said yes is asked about the place as well, and about nothing twice.
+    shop.outside.exits_at(CHICAGO.ip).await;
+    let state = shop.launch("fail").await;
+    assert!(is_bare(&state, true), "{state:?}");
+    let state = shop.launch_with(json!({ "allow_bare": true })).await;
+    let is_geo = matches!(state, SessionState::Failed(LaunchProblem::Geo(_)));
+    assert!(is_geo, "{state:?}");
+    shop.runs("align").await;
+}
+
+/// The program itself goes by another proxy, so it may not ask for the address of the computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_in_the_place_of_this_computer_is_asked_about_once() {
+    let shop = shop().await;
+    let server = proxy(&shop.outside, Kind::Socks5, "", "").await;
+    let list = json!({ "text": format!("socks5://{server}") });
+    let own = ask(&shop.core, "route_import", list).await["lines"][0]["route_id"].take();
+    let way_of_the_program = json!({ "db": { "network.app_route": own } });
+    ask(&shop.core, "settings_general_set", way_of_the_program).await;
+    // Nobody can tell, but it is far away from here.
+    shop.outside.exits_at(CHICAGO.ip).await;
+    shop.runs("align").await;
+    shop.close().await;
+
+    shop.outside.exits_at(BERLIN.ip).await;
+    let state = shop.launch("align").await;
+    assert!(is_bare(&state, false), "{state:?}");
+    let state = shop
+        .launch_with(json!({ "on_geo_mismatch": "align", "allow_bare": true }))
+        .await;
+    assert!(matches!(state, SessionState::Running { .. }), "{state:?}");
+    shop.close().await;
+    // Nobody answers for a while, and it is still the same proxy.
+    shop.outside
+        .names("a.test", (Ipv4Addr::LOCALHOST, 9).into());
+    shop.outside
+        .names("b.test", (Ipv4Addr::LOCALHOST, 9).into());
+    shop.outside
+        .names("c.test", (Ipv4Addr::LOCALHOST, 9).into());
+    shop.check().await;
+    shop.outside.exits_at(BERLIN.ip).await;
+    shop.runs("align").await;
+    shop.close().await;
+
+    // It has been elsewhere since, so it may have been switched off.
+    shop.outside.exits_at(CHICAGO.ip).await;
+    shop.runs("align").await;
+    shop.close().await;
+    shop.outside.exits_at(BERLIN.ip).await;
+    let state = shop.launch("align").await;
+    assert!(is_bare(&state, false), "{state:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

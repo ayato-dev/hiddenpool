@@ -36,6 +36,31 @@ pub enum DatagramCheck {
     NotSupported,
 }
 
+/// Whether sites see this computer behind a proxy that is only a program of this computer or of the
+/// home network, such as Happ or Clash. Switched off, many of them go on listening and let
+/// everything through past their server.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Bare {
+    #[default]
+    No,
+    /// Nobody can tell.
+    Perhaps,
+    /// The same, but the person has said that it is the address of the proxy. That holds until the
+    /// proxy comes out in another network.
+    Vouched,
+    Yes,
+}
+
+impl Bare {
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde asks like this")]
+    fn is_no(&self) -> bool {
+        *self == Self::No
+    }
+}
+
 /// A place on the map, in millionths of a degree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Point {
@@ -82,6 +107,15 @@ pub struct Place {
     pub network: Option<String>,
 }
 
+impl Place {
+    /// Whether the addresses there and here belong to one provider in one country.
+    #[must_use]
+    pub fn shares_network(&self, other: &Self) -> bool {
+        let is_one = (&self.country, &self.network) == (&other.country, &other.network);
+        is_one && self.network.is_some()
+    }
+}
+
 /// Where a service of the internet believes an address to be.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Told {
@@ -106,6 +140,8 @@ pub struct CheckReport {
     /// What went wrong with a proxy on the way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<HopProblem>,
+    #[serde(default, skip_serializing_if = "Bare::is_no")]
+    pub bare: Bare,
     /// What services say about the place, until the application has made up its mind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told: Vec<Told>,
@@ -128,13 +164,19 @@ impl CheckReport {
         matches!(self.exit, Exit::Known { .. } | Exit::Changing { .. })
     }
 
+    /// Every address sites have seen.
+    #[must_use]
+    pub fn ips(&self) -> &[IpAddr] {
+        match &self.exit {
+            Exit::Known { ip } => std::slice::from_ref(ip),
+            Exit::Changing { ips } => ips,
+            Exit::Unknown { .. } => &[],
+        }
+    }
+
     #[must_use]
     pub fn ip(&self) -> Option<IpAddr> {
-        match &self.exit {
-            Exit::Known { ip } => Some(*ip),
-            Exit::Changing { ips } => ips.first().copied(),
-            Exit::Unknown { .. } => None,
-        }
+        self.ips().first().copied()
     }
 }
 
@@ -165,6 +207,7 @@ mod tests {
             latency_ms: Some(140),
             datagrams,
             problem: None,
+            bare: Bare::No,
             told: Vec::new(),
             place: None,
         }

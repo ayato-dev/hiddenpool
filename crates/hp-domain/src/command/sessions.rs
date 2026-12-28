@@ -25,7 +25,8 @@ request!(
 /// they are. Set `wait_s` to get the answer when they are ready. When one has failed with
 /// `direct_asks`, it has no proxy: give it one, or call again with `allow_direct`. With `geo`,
 /// its fingerprint tells of another country than its proxy: call again with `on_geo_mismatch`
-/// set to `align`.
+/// set to `align`. With `bare`, its proxy lets everything through past its server, or may do so:
+/// have it switched on, or call again with `allow_bare`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileLaunch {
     pub profile_ids: Vec<ProfileId>,
@@ -41,6 +42,10 @@ pub struct ProfileLaunch {
     /// The person knows that sites will see the address of this computer.
     #[serde(default)]
     pub allow_direct: bool,
+    /// The person knows that the proxy lets everything through past its server, or may do so, and
+    /// that sites see the address of this computer then.
+    #[serde(default)]
+    pub allow_bare: bool,
     /// `managed`: agents can work with the pages. Without it an agent gets `managed`, and a
     /// person what is set in the profile.
     #[serde(default)]
@@ -85,6 +90,9 @@ pub struct ProfileReroute {
     /// Only until the browser closes: the profile keeps the proxy it has.
     #[serde(default)]
     pub only_now: bool,
+    /// The same as in `profile_launch`.
+    #[serde(default)]
+    pub allow_bare: bool,
 }
 
 request!(

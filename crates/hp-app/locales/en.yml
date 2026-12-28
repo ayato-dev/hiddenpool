@@ -477,7 +477,9 @@ broken:
     bare: "The proxy is switched off and lets traffic through directly."
     unclear: "The IP address the profile goes out with could not be verified."
   refused:
-    replace: "The proxy “%{name}” is not working."
+    way_broken: "The proxy “%{name}” is not working."
+    way_bare: "The proxy “%{name}” is switched off and lets traffic through directly."
+    way_unsure: "The proxy “%{name}” may be switched off: its IP address is in the country of this computer."
     restart: "Could not restart: the proxy is not working."
   safe: "The real IP is hidden."
   shut: "Offline: %{names}."
@@ -597,6 +599,7 @@ profiles:
     place_unknown: "The country of the IP address %{ip} is unknown. Try another proxy."
     direct_asks: "Without a proxy, sites will see the real IP address of this computer."
     direct_forbidden: "Opening profiles without a proxy is blocked in Settings."
+    bare: "The proxy may be switched off: its IP address is in the country of this computer."
     geo: "The fingerprint does not match the IP address. Address country: %{country}."
     geo_direct: "The fingerprint does not match the IP address of this computer."
     port_taken: "Another program took over the profile’s port, so the browser was closed. Scan the computer for viruses."
@@ -1074,6 +1077,11 @@ gate:
     never_again_one: "Do not ask again for this profile"
     never_again_few: "Do not ask again for these profiles"
     never_again_many: "Do not ask again for these profiles"
+  bare:
+    title: "The proxy is switched off"
+    text: "It lets traffic through directly, and sites will see the real IP address of this computer."
+    title_unsure: "The proxy may be switched off"
+    text_unsure: "Its IP address is in the country of this computer. If the proxy is switched off, sites will see the real IP address."
   place:
     title: "“%{name}”: the fingerprint does not match the IP address"
     title_many_one: "The fingerprint of %{count}\u00a0profile does not match its IP address"
@@ -1385,6 +1393,8 @@ query:
 
 refusals:
   way_broken: "This proxy is not working. Choose another one."
+  way_bare: "This proxy is switched off and lets traffic through directly."
+  way_unsure: "This proxy may be switched off: its IP address is in the country of this computer."
   direct_forbidden: "Going online without a proxy is blocked in Settings."
   transfer_not_one: "This file contains no HiddenPool profiles."
   transfer_newer: "The file was created by a newer version of HiddenPool. Update the program."

@@ -61,6 +61,15 @@ pub enum LaunchProblem {
     DirectAsks,
     /// The settings do not let profiles go online without a proxy.
     DirectForbidden,
+    /// The proxy is a program of this computer or of the home network that is switched off and lets
+    /// everything through past its server, or may do so: sites would see the address of this
+    /// computer. The person decides.
+    Bare {
+        /// It is known to be so.
+        is_sure: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        place: Option<Place>,
+    },
     /// The fingerprint tells of another place than the address does. The person decides.
     Geo(Box<GeoQuestion>),
     /// The person has put extensions into the browser that may lead it past its proxy.
@@ -122,6 +131,7 @@ impl LaunchProblem {
             Self::PlaceUnknown { .. } => "place_unknown",
             Self::DirectAsks => "direct_asks",
             Self::DirectForbidden => "direct_forbidden",
+            Self::Bare { .. } => "bare",
             Self::Geo(_) => "geo",
             Self::ForeignExtensions { .. } => "foreign_extensions",
             Self::NoExtension { .. } => "no_extension",

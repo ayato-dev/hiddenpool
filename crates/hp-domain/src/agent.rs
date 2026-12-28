@@ -246,8 +246,10 @@ impl Command {
     /// profile has nothing to give away yet.
     fn is_direct(&self) -> bool {
         match self {
-            Self::ProfileLaunch(request) => request.allow_direct,
-            Self::ProfileReroute(request) => request.route_id == RouteId::DIRECT,
+            Self::ProfileLaunch(request) => request.allow_direct || request.allow_bare,
+            Self::ProfileReroute(request) => {
+                request.route_id == RouteId::DIRECT || request.allow_bare
+            }
             Self::ProfileUpdate(request) => {
                 let patch = &request.patch;
                 patch.skip_direct_prompt == Some(true) || patch.route_id == Some(RouteId::DIRECT)
@@ -525,6 +527,14 @@ mod tests {
         assert_eq!(areas("profile_launch", launch(false)), [Area::Open]);
         let both = [Area::Open, Area::Direct];
         assert_eq!(areas("profile_launch", launch(true)), both);
+        // A proxy that is switched off hides nothing either.
+        let bare = json!({ "profile_ids": [id], "allow_bare": true });
+        assert_eq!(areas("profile_launch", bare), both);
+        let bare = json!({ "profile_ids": [id], "route_id": RouteId::new(), "allow_bare": true });
+        assert_eq!(
+            areas("profile_reroute", bare),
+            [Area::Proxies, Area::Direct]
+        );
         let patch = |patch: serde_json::Value| json!({ "profile_id": id, "patch": patch });
         let named = patch(json!({ "name": "A" }));
         assert_eq!(areas("profile_update", named), [Area::Edit]);

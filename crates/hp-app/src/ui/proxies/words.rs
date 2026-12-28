@@ -7,8 +7,8 @@ use hp_domain::route::tor::{Bridges, Tor};
 use hp_domain::route::tunnel::{Tunnel, TunnelProblem};
 use hp_domain::route::xray::{ServerProblem, Speech};
 use hp_domain::route::{
-    CheckReport, ConfProblem, DatagramCheck, Exit, HopProblem, LineProblem, NetProblem, Place,
-    Protocol, ProxyProblem, RouteCard, Way,
+    Bare, CheckReport, ConfProblem, DatagramCheck, Exit, HopProblem, LineProblem, NetProblem,
+    Place, Protocol, ProxyProblem, RouteCard, Way,
 };
 
 use crate::ui::{Ui, engines, i18n};
@@ -158,6 +158,9 @@ pub fn program(program: &EngineVersion, cx: &App) -> Option<(SharedString, bool)
 
 /// Why profiles cannot go this way.
 pub fn trouble(report: &CheckReport, way: &Way, cx: &App) -> Option<SharedString> {
+    if report.bare == Bare::Yes {
+        return Some(i18n::text("broken.why.bare", cx));
+    }
     if report.works() {
         return None;
     }

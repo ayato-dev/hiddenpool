@@ -25,6 +25,7 @@ use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::command::{Ack, Caller};
 use hp_domain::event::CoreEvent;
 use hp_domain::profile::{LaunchMode, ProfileCard};
+use hp_domain::route::CheckReport;
 use hp_domain::session::{Cut, Hold, LaunchProblem, NewAddress, OnMismatch, Session, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
@@ -87,7 +88,7 @@ impl Purpose {
 /// What a person wants from an open profile.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "five wishes that have nothing to do with each other"
+    reason = "six wishes that have nothing to do with each other"
 )]
 #[derive(Debug, Clone, Default)]
 struct Wishes {
@@ -97,6 +98,8 @@ struct Wishes {
     on_mismatch: OnMismatch,
     on_computer_change: OnMismatch,
     allow_direct: bool,
+    /// The same behind a proxy that lets everything through past its server, or may do so.
+    allow_bare: bool,
     remove_foreign: bool,
     purpose: Purpose,
     /// Do not fail while the browser is on its way.
@@ -121,6 +124,7 @@ impl Wishes {
             return false;
         };
         match problem {
+            LaunchProblem::Bare { .. } => self.allow_bare,
             LaunchProblem::Geo(_) => self.on_mismatch != OnMismatch::Ask,
             LaunchProblem::Computer { .. } => self.on_computer_change != OnMismatch::Ask,
             LaunchProblem::ForeignExtensions { .. } => self.remove_foreign,
@@ -252,6 +256,7 @@ impl SessionsService {
             on_computer_change,
             remove_foreign,
             allow_direct,
+            allow_bare,
             launch_mode,
             wait_s,
         } = request;
@@ -272,6 +277,7 @@ impl SessionsService {
                 on_computer_change,
                 remove_foreign,
                 allow_direct,
+                allow_bare,
                 launch_mode,
                 awaits_browser: *caller == Caller::Ui,
                 is_of_person: !matches!(caller, Caller::Mcp { .. }),
@@ -280,6 +286,9 @@ impl SessionsService {
             // A person has answered the question an agent has run into: it opens for both of them.
             if let Some(before) = before.filter(|before| wishes.answers(&before.state)) {
                 wishes.launch_mode = launch_mode.or(before.wishes.launch_mode);
+                // One question may follow another, and what was allowed at the first one stands.
+                let is_same = before.wishes.is_of_person == wishes.is_of_person;
+                wishes.allow_bare |= is_same && before.wishes.allow_bare;
             }
             self.begin(&mut self.entries(), *id, wishes);
         }
@@ -322,23 +331,30 @@ impl SessionsService {
             profile_ids: ids,
             route_id,
             only_now,
+            allow_bare,
         } = request;
         let parts = &self.inner.parts;
-        if route_id == RouteId::DIRECT
+        let refused = |reason| CoreError::Invalid {
+            field: "route_id",
+            reason,
+        };
+        let is_direct = route_id == RouteId::DIRECT;
+        if (is_direct || allow_bare)
             && parts.settings.view().await.db.launch_direct_policy == DirectPolicy::Deny
         {
-            return Err(CoreError::Invalid {
-                field: "route_id",
-                reason: "direct_forbidden",
-            });
+            return Err(refused("direct_forbidden"));
         }
         // The browser that is open has something to lose, so a way that is no better is refused.
-        let report = parts.checks.for_launch(route_id, Uuid::new_v4()).await;
-        if route_id != RouteId::DIRECT && !report.is_ok_and(|report| report.works()) {
-            return Err(CoreError::Invalid {
-                field: "route_id",
-                reason: "way_broken",
-            });
+        let checks = &parts.checks;
+        let report = checks.for_launch(route_id, Uuid::new_v4(), allow_bare);
+        let report = report.await.ok().filter(CheckReport::works);
+        if !is_direct {
+            let report = report.ok_or(refused("way_broken"))?;
+            let hides = parts.make_sure_it_hides(&report, allow_bare).await;
+            hides.map_err(|problem| match problem {
+                LaunchProblem::Bare { is_sure: true, .. } => refused("way_bare"),
+                _ => refused("way_unsure"),
+            })?;
         }
         if !only_now {
             let rows = parts.store.profiles();
@@ -358,6 +374,7 @@ impl SessionsService {
                     // The person has chosen the place.
                     on_mismatch: OnMismatch::Fit,
                     allow_direct: true,
+                    allow_bare,
                     launch_mode: entry.wishes.launch_mode,
                     way: only_now.then_some(route_id),
                     goes_on: true,

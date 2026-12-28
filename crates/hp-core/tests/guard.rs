@@ -372,6 +372,39 @@ async fn a_profile_goes_on_the_way_the_person_says() {
     assert!(!started.contains("--restore-last-session"), "{started}");
 }
 
+/// Whoever goes on by the same way would lose the browser that is open, and show this computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_goes_on_through_a_program_that_is_switched_off() {
+    let core = core_with_browser().await;
+    core.shows(TOKYO.ip).await;
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    outside.exits_at(TOKYO.ip).await;
+    let since = Instant::now();
+    while !is_cut(&session(&core).await) {
+        page(&core, &id).await;
+        assert!(since.elapsed() < PATIENCE, "nobody has noticed");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut same = json!({ "profile_ids": [id], "route_id": route, "only_now": true });
+    let refused = core.dispatch(ui_env("profile_reroute", same.clone())).await;
+    assert!(format!("{refused:?}").contains("way_bare"), "{refused:?}");
+    let now = session(&core).await;
+    assert_eq!(
+        (&now["state"], &now["cut"]["why"]),
+        (&json!("running"), &json!("bare"))
+    );
+    assert_eq!(page(&core, &id).await, None);
+
+    same["allow_bare"] = json!(true);
+    ask(&core, "profile_reroute", same).await;
+    let is_open = |session: &Value| session["state"] == "running" && !is_cut(session);
+    until(&core, "it opens again", is_open).await;
+    assert!(page(&core, &id).await.unwrap().contains("198.51.100.2"));
+}
+
 /// "Only now" is said of the way, and its own proxy is what the profile takes at the next start too.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_that_starts_anew_through_its_own_proxy_stays_fitted_to_its_new_place() {

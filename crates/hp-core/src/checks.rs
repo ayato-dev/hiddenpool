@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
-use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, Way};
+use hp_domain::route::{Bare, CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, Way};
 use hp_domain::session::LaunchProblem;
 use hp_domain::{Clock, RouteId};
 use hp_fingerprint::agreed;
@@ -30,7 +30,7 @@ const FRESH_RESTLESS_MS: i64 = 15 * 1000;
 /// A proxy that has shown one address for so long keeps it. Those that lend the address of
 /// somebody's home change it after minutes.
 const STEADY_MS: i64 = 60 * 60 * 1000;
-/// How long the address of this computer is remembered for a glance.
+/// How long the address of this computer is remembered.
 pub const REMEMBERED_MS: i64 = 10 * 60 * 1000;
 /// Without an answer Windows tells the time zone, so nobody has to wait long.
 const DIRECT_ANSWERS: Duration = Duration::from_secs(8);
@@ -58,7 +58,8 @@ struct Inner {
 
 /// The address sites see this computer under.
 struct Own {
-    ip: IpAddr,
+    /// `None`: nobody has told it.
+    ip: Option<IpAddr>,
     asked_at: i64,
     /// Its address in its own network then. A VPN that is switched on or off changes both.
     here: Option<IpAddr>,
@@ -119,7 +120,7 @@ impl ChecksService {
                 let slot = this.slots().await.acquire().await;
                 let turn = this.turn(id);
                 let turn = turn.lock().await;
-                let checked = this.check(id, CheckDepth::Full, Uuid::nil()).await;
+                let checked = this.check(id, CheckDepth::Full, Uuid::nil(), false).await;
                 drop((turn, slot));
                 lock(&this.inner.running).remove(&id);
                 if let Err(problem) = checked {
@@ -140,11 +141,13 @@ impl ChecksService {
     }
 
     /// What is known of the route, asked anew when it is not fresh.
-    /// `listener_id`: the entrance the profile is going to have.
+    /// `listener_id`: the entrance the profile is going to have. `is_vouched`: the person says that
+    /// the way comes out at the address of its proxy, even if nobody can tell.
     pub async fn for_launch(
         &self,
         id: RouteId,
         listener_id: Uuid,
+        is_vouched: bool,
     ) -> Result<CheckReport, LaunchProblem> {
         self.bring_places();
         let turn = self.turn(id);
@@ -169,7 +172,7 @@ impl ChecksService {
         {
             return Ok(report);
         }
-        let checked = self.check(id, CheckDepth::Launch, listener_id);
+        let checked = self.check(id, CheckDepth::Launch, listener_id, is_vouched);
         let report = if id == RouteId::DIRECT && !self.is_hidden() {
             let checked = timeout(DIRECT_ANSWERS, checked).await;
             checked.map_err(|_late| LaunchProblem::ExitUnknown)??
@@ -268,6 +271,7 @@ impl ChecksService {
         self.find_place(&mut report, None).await;
         // An open profile without a proxy may go out from where the computer was before.
         if route_id != RouteId::DIRECT && self.inner.network.is_current(route_id, way_id) {
+            report.bare = self.bareness(route_id, &report, false).await;
             self.remember(route_id, &report).await;
             self.tell_of(route_id).await;
         }
@@ -275,10 +279,41 @@ impl ChecksService {
         Ok(report)
     }
 
+    /// Whether sites see this computer behind the way, as [`Bare`] says it.
+    async fn bareness(&self, id: RouteId, report: &CheckReport, is_vouched: bool) -> Bare {
+        let routes = self.inner.store.routes();
+        let Ok(card) = routes.get(id).await else {
+            return Bare::No;
+        };
+        let has_proxy = !matches!(card.way, Way::Direct);
+        if !has_proxy || !report.works() || !self.is_near(&card.way).await {
+            return Bare::No;
+        }
+        let own = self.own_address(REMEMBERED_MS).await;
+        let bare = report.ips().iter().map(|ip| is_bare(own, *ip)).max();
+        if bare != Some(Bare::Perhaps) {
+            return bare.unwrap_or_default();
+        }
+        let is_same = |before: &CheckReport| {
+            let places = before.place.as_ref().zip(report.place.as_ref());
+            before.bare == Bare::Vouched
+                && places.is_some_and(|(then, now)| now.shares_network(then))
+        };
+        let before = routes.checks(id).await.unwrap_or_default();
+        let before = before.iter().find(|check| check.works());
+        if is_vouched || before.is_some_and(is_same) {
+            Bare::Vouched
+        } else {
+            Bare::Perhaps
+        }
+    }
+
     /// The address of this computer without any proxy, as somebody has seen it not longer ago than
-    /// this. `None` when nobody knows it.
+    /// this. `None` when nobody knows it, or when the program itself may not go online without a
+    /// proxy.
     pub async fn own_address(&self, not_older_than_ms: i64) -> Option<IpAddr> {
-        if self.is_hidden() {
+        let settings = self.inner.settings.view().await;
+        if self.is_hidden() || settings.db.network_app_route.is_some() {
             return None;
         }
         let mut own = self.inner.own.lock().await;
@@ -287,7 +322,7 @@ impl ChecksService {
             && (0..not_older_than_ms).contains(&(now - own.asked_at))
             && own.here == here
         {
-            return Some(own.ip);
+            return own.ip;
         }
         let wanted = self.wanted(CheckDepth::Own, Uuid::nil());
         let seen = self.inner.network.check(RouteId::DIRECT, wanted);
@@ -296,7 +331,7 @@ impl ChecksService {
             .ok()
             .and_then(|(_, seen)| seen.ok())
             .and_then(|report| report.ip());
-        *own = ip.map(|ip| Own {
+        *own = Some(Own {
             ip,
             asked_at: now,
             here,
@@ -367,6 +402,7 @@ impl ChecksService {
         id: RouteId,
         depth: CheckDepth,
         listener_id: Uuid,
+        is_vouched: bool,
     ) -> Result<CheckReport, LaunchProblem> {
         let inner = &self.inner;
         let card = inner.store.routes().get(id).await.ok();
@@ -383,6 +419,7 @@ impl ChecksService {
         }
         let mut report = broken_at(checked, now)?;
         self.find_place(&mut report, last).await;
+        report.bare = self.bareness(id, &report, is_vouched).await;
         // The route may have been changed meanwhile, and this tells nothing about the new one.
         if inner.network.is_current(id, way_id) {
             self.remember(id, &report).await;
@@ -436,6 +473,15 @@ impl ChecksService {
     }
 }
 
+/// Whether the address a program beside a profile shows is the `own` one of this computer.
+fn is_bare(own: Option<IpAddr>, shown: IpAddr) -> Bare {
+    match own {
+        None => Bare::Perhaps,
+        Some(own) if own == shown => Bare::Yes,
+        Some(_) => Bare::No,
+    }
+}
+
 fn is_steady(checks: &[CheckReport]) -> bool {
     keeps_for(checks).is_some_and(|time| time >= STEADY_MS)
 }
@@ -466,6 +512,7 @@ fn broken_at(
                 hop,
                 problem: reason,
             }),
+            bare: Bare::No,
             told: Vec::new(),
             place: None,
         }),
@@ -497,6 +544,7 @@ mod tests {
             latency_ms: None,
             datagrams: DatagramCheck::No,
             problem: None,
+            bare: Bare::No,
             told: Vec::new(),
             place: None,
         };

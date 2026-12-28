@@ -463,7 +463,7 @@ fn place_of(state: Option<&SessionState>) -> Option<&Place> {
     }
 }
 
-/// The proxy is switched off and hides nothing, or nobody can tell whether it is.
+/// The proxy hides nothing, or nobody can tell whether it is switched off.
 fn ask_about_bare(ids: Vec<ProfileId>, is_sure: bool, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
         let lists = entries::lists(cx);
@@ -511,12 +511,15 @@ fn ask_about_bare(ids: Vec<ProfileId>, is_sure: bool, window: &mut Window, cx: &
                 },
             )
         });
+        let forbidden =
+            is_forbidden.then(|| trouble(i18n::text("profiles.problem.direct_forbidden", cx), cx));
         let choose = choose_proxy(present, ids.clone(), ids.clone(), cx);
         let buttons = [Some(cancel("gate-cancel", cx)), anyway, Some(choose)];
         dialog::titled(dialog, i18n::text(title, cx), metrics::WINDOW, cx).child(
             Contents::new()
                 .child(words(i18n::text(text, cx), cx))
                 .children(FormGroup::some(known))
+                .children(forbidden)
                 .buttons(buttons.into_iter().flatten()),
         )
     });

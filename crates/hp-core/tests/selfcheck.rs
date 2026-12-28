@@ -74,6 +74,15 @@ async fn a_check_tells_what_a_page_sees_and_leaves_nothing_behind() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
+    // Neither does it take the memory such a profile works in on a Mac.
+    let new = json!({ "name": "Honest", "engine": "aliasmode", "kind": "disposable" });
+    let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    let shown = checked(&core, &json!({ "profile_id": id })).await;
+    assert_eq!(wrong(&shown), Vec::<&str>::new(), "{shown}");
+    while !is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
     // Another fingerprint has not been checked yet.
     let renew = json!({ "profile_ids": [honest["profile_id"]] });
     ask(&core, "fingerprint_regenerate", renew).await;

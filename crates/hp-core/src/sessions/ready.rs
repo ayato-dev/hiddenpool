@@ -429,7 +429,9 @@ impl Parts {
         hands: Hands,
     ) -> Result<Prepared, LaunchProblem> {
         let id = ready.card.id;
-        if ready.card.kind == ProfileKind::Disposable && !ready.goes_on {
+        // The folder of a check is new, and nothing of the profile gets into it.
+        let is_own = hands != Hands::Ours;
+        if is_own && ready.card.kind == ProfileKind::Disposable && !ready.goes_on {
             self.begin_anew(id, &folder).await?;
         }
         let place = ready.surroundings.place.as_ref();

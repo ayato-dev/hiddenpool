@@ -19,6 +19,9 @@ const PIECE: usize = 2047;
 const BLOCK: u8 = 2;
 /// The browser asks the person.
 const ASK: u8 = 0;
+/// How much of the web it keeps on the disk, in KB: as much as Firefox does where it does not look
+/// at the size of the disk.
+const CACHE_KB: u32 = 256_000;
 /// Where the browser stores the place of its window.
 const WINDOW: &str = "chrome://browser/content/browser.xhtml";
 /// What a window is wider and higher than the browser is told: on Windows it has borders nobody sees,
@@ -375,13 +378,19 @@ fn user_js(launch: &Launch<'_>) -> String {
         ("extensions.update.enabled", json!(false)),
         // An extension with an interface of its own making would have the rights of the browser.
         ("extensions.experiments.enabled", json!(false)),
-        // The cache of an ordinary Firefox; Camoucat comes without one.
+        // The cache of an ordinary Firefox; Camoucat comes without one. By itself it would take up to
+        // a gigabyte of a large disk, and that of a disposable profile is memory.
         ("browser.cache.memory.enable", json!(true)),
         ("browser.cache.disk_cache_ssl", json!(true)),
-        ("browser.cache.disk.smart_size.enabled", json!(true)),
+        ("browser.cache.disk.smart_size.enabled", json!(false)),
+        ("browser.cache.disk.capacity", json!(CACHE_KB)),
         // Windows would keep the pages a person visits most in a menu of the taskbar, far from the
         // folder of the profile.
         ("browser.taskbar.lists.enabled", json!(false)),
+        // And what they download in the list of recent files.
+        ("browser.download.manager.addToRecentDocs", json!(false)),
+        // The system keeps the notifications of sites, so the browser shows them itself.
+        ("alerts.useSystemBackend", json!(false)),
         ("browser.download.folderList", json!(2)),
         ("browser.download.dir", json!(launch.downloads())),
         ("browser.startup.page", json!(startup)),
@@ -693,6 +702,8 @@ mod tests {
             "user_pref(\"network.proxy.system_wpad\", false);\n",
             // The pages a person visits most are nobody's business outside of the profile.
             "user_pref(\"browser.taskbar.lists.enabled\", false);\n",
+            "user_pref(\"browser.download.manager.addToRecentDocs\", false);\n",
+            "user_pref(\"alerts.useSystemBackend\", false);\n",
             // Nobody asks where this computer really is, even for a site that was allowed to know.
             "user_pref(\"geo.provider.use_corelocation\", false);\n",
             "user_pref(\"geo.provider.ms-windows-location\", false);\n",

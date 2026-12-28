@@ -53,6 +53,11 @@ const BINDS: &str = "DeviceBoundSessions";
 #[cfg(target_os = "macos")]
 const COPY_OF_ITSELF: &str = "MacAppCodeSignClone";
 
+/// Windows keeps the notifications of sites in a database of its own, far from the folder of the
+/// profile. Without this the browser shows them itself.
+#[cfg(not(target_os = "macos"))]
+const NOTICES_OF_SYSTEM: &str = "SystemNotifications,NativeNotifications";
+
 /// For a browser nobody may see. On Windows its window is beside every screen from the
 /// beginning; the last position wins.
 #[cfg(windows)]
@@ -207,6 +212,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     }
     #[cfg(target_os = "macos")]
     without.push(COPY_OF_ITSELF);
+    #[cfg(not(target_os = "macos"))]
+    without.push(NOTICES_OF_SYSTEM);
     // The browser reads only the last of such arguments.
     add(format!("--disable-features={}", without.join(",")));
     // Even when every site is refused: the person can still allow one in the browser.
@@ -532,7 +539,7 @@ mod tests {
                 "--fingerprint-locale=de-DE,de",
                 "--fingerprint-timezone=Europe/Berlin",
                 #[cfg(not(target_os = "macos"))]
-                "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions",
+                "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions,SystemNotifications,NativeNotifications",
                 #[cfg(target_os = "macos")]
                 "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions,MacAppCodeSignClone",
                 "--proxy-server=socks5://127.0.0.1:40123",
@@ -567,8 +574,11 @@ mod tests {
             let first = told.next().unwrap();
             assert_eq!(told.next(), None, "the browser reads only one of them");
             #[cfg(target_os = "macos")]
-            let first = first.strip_suffix(",MacAppCodeSignClone").unwrap();
-            first.to_owned()
+            let of_system = COPY_OF_ITSELF;
+            #[cfg(not(target_os = "macos"))]
+            let of_system = NOTICES_OF_SYSTEM;
+            let first = first.strip_suffix(of_system).unwrap();
+            first.trim_end_matches(',').to_owned()
         };
         let network = dir.path().join("browser/Default/Network");
         std::fs::create_dir_all(&network).unwrap();

@@ -34,7 +34,7 @@ const UNTRUSTED: u32 = 0xC000_0428;
 pub(super) const STOPPED: LaunchProblem = LaunchProblem::NotOpened(SealProblem::Stopped);
 
 /// An open browser and the way it goes online by.
-struct Opened {
+pub(super) struct Opened {
     browser: Browser,
     entrance: Entrance,
     seen: Seen,
@@ -57,21 +57,31 @@ impl SessionsService {
         if wishes.awaits_browser {
             wishes.unless_closed(self.await_browser(id, wishes)).await?;
         }
+        let opened = self.bring_up(id, wishes).await;
+        #[cfg(target_os = "macos")]
+        let opened = self.or_without_copy(id, opened, wishes).await;
         let Opened {
             browser,
             entrance,
             seen,
-        } = {
-            let _slot = wishes.unless_closed(self.slot(id)).await?;
-            self.set(id, SessionState::Starting);
-            let (ready, entrance) = wishes.unless_closed(self.get_ready(id, wishes)).await?;
-            self.start(id, ready, entrance, wishes).await?
-        };
+        } = opened?;
         let since = self.inner.parts.clock.now_ms();
         self.set(id, SessionState::Running { since });
         self.note(id, true).await;
         let guard = self.guard(id, &entrance, &seen, false);
         self.follow(id, &browser, &entrance, guard, wishes).await
+    }
+
+    /// Gets everything ready and starts the browser.
+    pub(super) async fn bring_up(
+        &self,
+        id: ProfileId,
+        wishes: &Wishes,
+    ) -> Result<Opened, LaunchProblem> {
+        let _slot = wishes.unless_closed(self.slot(id)).await?;
+        self.set(id, SessionState::Starting);
+        let (ready, entrance) = wishes.unless_closed(self.get_ready(id, wishes)).await?;
+        self.start(id, ready, entrance, wishes).await
     }
 
     /// Only a few browsers start at once.
@@ -126,6 +136,8 @@ impl SessionsService {
             LaunchMode::Managed => Hands::Both,
         };
         let language = language(&ready.identity.machine);
+        #[cfg(target_os = "macos")]
+        let ready = self.put_into_dock(ready).await;
         let prepared = parts.prepare(ready, parts.folders.path(id), &entrance, hands);
         let Prepared {
             spec,
@@ -141,6 +153,8 @@ impl SessionsService {
         let (browser, refused) = Browser::started(child, self.inner.windows.clone());
         let browser = browser.unseen(parts.are_unseen);
         entrance.hold(browser.identity());
+        #[cfg(windows)]
+        self.put_into_taskbar(id, browser.identity());
         // One with a channel does not outlive this program.
         if channel.is_none() {
             self.remember_browser(id, &browser, &entrance, &seen);
@@ -153,8 +167,6 @@ impl SessionsService {
         });
         let works = async {
             until_open(&browser, refused, patience, wishes).await?;
-        #[cfg(windows)]
-        self.put_into_taskbar(id, browser.identity());
             match speaks {
                 Some(speaks) => until_it_listens(id, speaks, wishes).await,
                 None => Ok(None),

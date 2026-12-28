@@ -15,6 +15,10 @@ use hp_platform::paths::{AppMode, DataRoots};
 /// The name of our entry among the programs that start with the system.
 const AUTOSTART_NAME: &str = "HiddenPool";
 
+/// The folder beside the browsers where a Mac has the copies that open profiles run from, each under
+/// the id of its profile.
+pub const OPEN: &str = "open.noindex";
+
 /// The program is leaving this computer: the system must not look for it any more.
 pub fn forget_autostart() -> Result<(), PlatformError> {
     hp_platform::autostart::turn_off(AUTOSTART_NAME)
@@ -133,10 +137,13 @@ impl AppEnv {
     /// Walks the folders, so it belongs on a blocking thread.
     pub(crate) fn storage_usage(&self) -> Vec<FolderUsage> {
         let roots = &self.roots;
+        // The copies in it take no room of their own.
+        let open = roots.components.join(OPEN);
+        let others = [&roots.data, &roots.profiles, &roots.components, &open];
         let usage = |(kind, path): (FolderKind, &Path)| FolderUsage {
             kind,
             path: path.display().to_string(),
-            bytes: folder_size(path, &[&roots.data, &roots.profiles, &roots.components]),
+            bytes: folder_size(path, &others),
         };
         self.folders().into_iter().map(usage).collect()
     }

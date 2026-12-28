@@ -139,7 +139,8 @@ const ROOT: &str = "";
 fn holders(data: &Path) -> Vec<Holder> {
     let roots = DataRoots::new(data.to_path_buf(), AppMode::CustomDir);
     let mut holders = vec![(roots.profiles, PROFILES)];
-    holders.extend([hp_core::ENGINES, TOOLS].map(|name| (roots.components.join(name), name)));
+    let beside_browsers = [hp_core::ENGINES, hp_core::OPEN, TOOLS];
+    holders.extend(beside_browsers.map(|name| (roots.components.join(name), name)));
     holders.extend(BESIDE_SETTINGS.map(|name| (roots.data.join(name), name)));
     holders.push((roots.data, ROOT));
     holders
@@ -150,6 +151,7 @@ fn is_ours(holder: &str, name: &str) -> bool {
     let is_id = |name: &str| name.parse::<ProfileId>().is_ok();
     match holder {
         PROFILES => name == ".purge" || is_id(name.split('.').next().unwrap_or_default()),
+        hp_core::OPEN => is_id(name.split('.').next().unwrap_or_default()),
         hp_core::ENGINES | TOOLS => {
             let all = [
                 EngineId::ALIASMODE,
@@ -223,6 +225,8 @@ mod tests {
             format!("profiles/{id}/Default"),
             format!("profiles/{id}.sealed/1.hpa"),
             format!("{engines}/aliasmode/159"),
+            format!("{}/{id}/Shop.app", hp_core::OPEN),
+            format!("{}/{id}.{id}/Shop.app", hp_core::OPEN),
             "tools/tor/15".to_owned(),
             "logs/crash/x".to_owned(),
             "logs/app.2026-12-27.log".to_owned(),
@@ -255,7 +259,7 @@ mod tests {
         let mut others = others.map(|name| folder.path().join(name));
         others.sort();
         assert_eq!(left, others);
-        for name in ["profiles", engines, "logs", "backups", "run"] {
+        for name in ["profiles", engines, hp_core::OPEN, "logs", "backups", "run"] {
             assert!(!folder.path().join(name).exists(), "{name}");
         }
     }

@@ -36,7 +36,7 @@ pub struct Ready {
     onion: bool,
     pub card: ProfileCard,
     pub identity: Identity,
-    program: Program,
+    pub(super) program: Program,
     extensions: Vec<Installed>,
     pub surroundings: Surroundings,
     monitor: Option<ScreenSize>,
@@ -54,7 +54,7 @@ impl Ready {
 }
 
 pub(super) struct Program {
-    executable: PathBuf,
+    pub executable: PathBuf,
     browser_version: String,
 }
 

@@ -5,6 +5,8 @@ mod browser;
 mod check;
 mod cookies;
 mod disposable;
+#[cfg(target_os = "macos")]
+mod dock;
 mod gate;
 mod guard;
 mod held;
@@ -210,6 +212,8 @@ struct Inner {
     windows: Windows,
     #[cfg(windows)]
     buttons: taskbar::Buttons,
+    #[cfg(target_os = "macos")]
+    dock: dock::Dock,
 }
 
 /// A cheap handle; clones share one state.
@@ -222,6 +226,8 @@ impl SessionsService {
     pub fn new(parts: Parts) -> Self {
         Self {
             inner: Arc::new(Inner {
+                #[cfg(target_os = "macos")]
+                dock: dock::Dock::new(&parts.engines.components),
                 parts,
                 slots: OnceCell::new(),
                 entries: Mutex::new(HashMap::new()),
@@ -688,6 +694,8 @@ impl SessionsService {
         if was_open {
             self.note(id, false).await;
         }
+        #[cfg(target_os = "macos")]
+        self.take_from_dock(id).await;
         // One that goes on works with the same open data.
         if ended.is_err() || !self.opens_again(id) {
             let ended = self.seal_again(id, ended).await;

@@ -15,7 +15,7 @@ pub(crate) struct EnginesService {
     store: Store,
     pub packages: Packages,
     /// The folder with everything that has been downloaded.
-    components: PathBuf,
+    pub components: PathBuf,
 }
 
 impl EnginesService {

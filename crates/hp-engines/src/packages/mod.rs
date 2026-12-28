@@ -330,6 +330,15 @@ impl Packages {
         }
     }
 
+    /// The largest file of an installed version. Reads the disk.
+    #[must_use]
+    pub fn heaviest(&self, engine: &EngineId, version: &VersionId) -> Option<PathBuf> {
+        let key = (engine.clone(), version.clone());
+        let receipt = self.receipt(&key)?;
+        let heaviest = receipt.files.iter().max_by_key(|file| file.size)?;
+        Some(self.folder(&key).join(&heaviest.path))
+    }
+
     /// Whether the program of an installed version is still there, and as long as it was. Only a
     /// look at the disk: [`Self::trusted_executable`] reads the whole file.
     #[must_use]
@@ -401,10 +410,58 @@ impl Packages {
     ) -> std::io::Result<()> {
         let folder = engines.join(engine.as_str()).join(version);
         std::fs::create_dir_all(&folder)?;
-        std::fs::copy(program, folder.join("browser.exe"))?;
+        Self::pretend(&folder, engine, version, program, "browser.exe", None)
+    }
+
+    /// The same as programs of a Mac are: in a bundle, with one file that is larger than all others.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_installed_in_bundle(
+        engines: &Path,
+        engine: &EngineId,
+        version: &str,
+        program: &Path,
+    ) -> std::io::Result<()> {
+        const HEAVY: &str = "Browser.app/Contents/Frameworks/Heavy";
+        const DESCRIPTION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>browser</string>
+<key>CFBundleIconFile</key><string>app.icns</string></dict></plist>"#;
+        let folder = engines.join(engine.as_str()).join(version);
+        let contents = folder.join("Browser.app/Contents");
+        for inside in ["Frameworks", "MacOS", "Resources"] {
+            std::fs::create_dir_all(contents.join(inside))?;
+        }
+        std::fs::write(contents.join("Info.plist"), DESCRIPTION)?;
+        std::fs::write(contents.join("Resources/app.icns"), "its own icon")?;
+        let size = std::fs::metadata(program)?.len() + 1;
+        std::fs::File::create(folder.join(HEAVY))?.set_len(size)?;
+        let heavy = receipt::InstalledFile {
+            path: HEAVY.to_owned(),
+            size,
+            sha256: String::new(),
+        };
+        let name = "Browser.app/Contents/MacOS/browser";
+        Self::pretend(&folder, engine, version, program, name, Some(heavy))
+    }
+
+    /// Puts the `program` under this `name` into the `folder`, and a receipt.
+    #[cfg(feature = "test-support")]
+    fn pretend(
+        folder: &Path,
+        engine: &EngineId,
+        version: &str,
+        program: &Path,
+        name: &str,
+        other: Option<receipt::InstalledFile>,
+    ) -> std::io::Result<()> {
+        std::fs::copy(program, folder.join(name))?;
         let failed = |e: Failure| std::io::Error::other(e.to_string());
         let hash = unpack::hash_of(program, &CancellationToken::new()).map_err(failed)?;
         let text = |text: &str| text.to_owned();
+        let program = receipt::InstalledFile {
+            path: text(name),
+            size: std::fs::metadata(program)?.len(),
+            sha256: hash,
+        };
         Receipt {
             engine: engine.clone(),
             name: text(engine.as_str()),
@@ -413,15 +470,11 @@ impl Packages {
             browser_version: text(version),
             license: text("MIT"),
             source_url: text("https://example.invalid"),
-            executable: text("browser.exe"),
-            files: vec![receipt::InstalledFile {
-                path: text("browser.exe"),
-                size: std::fs::metadata(program)?.len(),
-                sha256: hash,
-            }],
+            executable: text(name),
+            files: std::iter::once(program).chain(other).collect(),
             links: std::collections::BTreeMap::new(),
         }
-        .write(&folder)
+        .write(folder)
         .map_err(failed)
     }
 

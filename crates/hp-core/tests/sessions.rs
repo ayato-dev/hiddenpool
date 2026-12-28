@@ -800,6 +800,118 @@ async fn a_program_that_leaves_its_browsers_opens_no_more_of_them() {
     }
 }
 
+/// On a Mac a browser runs from a copy that has the name and the icon of its profile.
+#[cfg(target_os = "macos")]
+mod in_the_dock {
+    use common::core_with_icons;
+    use hp_core::OPEN;
+    use hp_domain::ProfileId;
+
+    use super::*;
+
+    const BROWSER: &str = env!("CARGO_BIN_EXE_fake-browser");
+
+    async fn core_with_bundle(browser: &Path) -> TestCore {
+        let core = core_with_icons(|_| Some(b"an icon".to_vec())).await;
+        let engines = core.dir.path().join(hp_engines::ENGINES);
+        let engine = EngineId::ALIASMODE;
+        Packages::pretend_installed_in_bundle(&engines, &engine, "159.0", browser).unwrap();
+        core
+    }
+
+    /// What the only open profile runs from.
+    async fn opened(core: &TestCore, card: &ProfileCard) -> PathBuf {
+        launch(core, card).await;
+        until(core, card, runs).await;
+        let program = written_down(core)[0]["process"]["program"].take();
+        serde_json::from_value(program).unwrap()
+    }
+
+    async fn close(core: &TestCore, card: &ProfileCard) {
+        stop(core, card, false).await;
+        until(core, card, |state| state.is_none()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_profile_runs_under_its_own_name_and_leaves_no_copy() {
+        let core = core_with_bundle(Path::new(BROWSER)).await;
+        let card = one(&core, "Shop/12").await;
+        let copy = core.dir.path().join(OPEN).join(card.id.to_string());
+        for _ in 0..2 {
+            let program = opened(&core, &card).await;
+            let own = format!("{OPEN}/{}/Shop:12.app/Contents/MacOS/browser", card.id);
+            assert!(program.ends_with(own), "{}", program.display());
+            let icon = program.parent().unwrap();
+            let icon = icon.with_file_name("Resources").join("app.icns");
+            assert_eq!(std::fs::read(icon).unwrap(), b"an icon");
+            close(&core, &card).await;
+            assert!(!copy.exists());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_private_profile_runs_from_the_installed_browser() {
+        let core = core_with_bundle(Path::new(BROWSER)).await;
+        let sealed = one(&core, "Sealed").await;
+        let seal =
+            json!({ "profile_ids": [sealed.id], "password": "seven quiet lamps under water" });
+        ask(&core, "profile_seal", seal).await.unwrap();
+        until(&core, &sealed, |state| state.is_none()).await;
+        let once = json!({ "name": "Once", "engine": "aliasmode", "kind": "disposable" });
+        let once = create(&core, once).await.remove(0);
+        for card in [&sealed, &once] {
+            let program = opened(&core, card).await;
+            let installed = "aliasmode/159.0/Browser.app/Contents/MacOS/browser";
+            assert!(program.ends_with(installed), "{}", program.display());
+            close(&core, card).await;
+        }
+        assert!(!core.dir.path().join(OPEN).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_that_does_not_work_gives_way_to_the_installed_browser() {
+        let work = tempfile::tempdir().unwrap();
+        let (browser, tried) = (work.path().join("browser"), work.path().join("tried"));
+        let script = format!(
+            "#!/bin/sh\ncase \"$0\" in */{OPEN}/*) echo >> '{}'; exit 3;; esac\nexec '{}' \"$@\"\n",
+            tried.display(),
+            BROWSER
+        );
+        std::fs::write(&browser, script).unwrap();
+        hp_platform::files::make_executable(&browser).unwrap();
+        let core = core_with_bundle(&browser).await;
+        for name in ["Shop", "Mail"] {
+            let card = one(&core, name).await;
+            opened(&core, &card).await;
+            close(&core, &card).await;
+            assert_eq!(std::fs::read(&tried).unwrap().len(), 1);
+            let copies = std::fs::read_dir(core.dir.path().join(OPEN)).unwrap();
+            assert_eq!(copies.count(), 0);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crash_leaves_only_the_copies_that_still_run() {
+        let core = core_with_bundle(Path::new(BROWSER)).await;
+        let card = one(&core, "Shop").await;
+        let program = opened(&core, &card).await;
+        let open = core.dir.path().join(OPEN);
+        let left = open.join(ProfileId::new().to_string());
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("x"), "").unwrap();
+        let TestCore { dir, core: old, .. } = core;
+        let core = core_in(dir, TestHooks::default()).await;
+        assert!(!left.exists());
+        assert!(program.exists());
+        while std::fs::read_dir(&open).unwrap().count() > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        close(&core, &card).await;
+        assert_eq!(std::fs::read_dir(&open).unwrap().count(), 0);
+        drop(old);
+    }
+}
+
 /// Whether the made-up browser that worked in this folder has ended.
 #[cfg(windows)]
 fn is_free(data: &Path) -> bool {

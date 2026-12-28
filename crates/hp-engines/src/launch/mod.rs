@@ -55,6 +55,8 @@ const NOTCHED: [(u32, u32); 5] = [
 /// The Dock of a Mac nobody has changed, and how much more it takes on some.
 const DOCK: u32 = 78;
 const DOCKS: usize = 9;
+/// What Camoucat takes for the Dock of a Mac. Its menu bar is that of an older system.
+const DOCK_OF_CAMOUCAT: u32 = 51;
 /// The bar at the top of a desktop with Ubuntu.
 const TOP_BAR: u32 = 32;
 /// What Android and its Chrome keep of the screen for themselves, in CSS pixels.
@@ -135,6 +137,14 @@ impl Launch<'_> {
 
     /// What the system keeps of the screen at its top and at its bottom, in CSS pixels.
     fn bars(&self) -> (u32, u32) {
+        if let Machine::Camoucat { .. } = self.identity.machine {
+            // It follows only the system, and passes over whatever else it is told.
+            return match self.identity.os.family {
+                OsFamily::Windows => (0, TASK_BAR),
+                OsFamily::Macos => (MENU_BAR_15, DOCK_OF_CAMOUCAT),
+                OsFamily::Linux | OsFamily::Android | OsFamily::Ios => (0, 0),
+            };
+        }
         let task_bar = if self.identity.os.version == "10" {
             TASK_BAR_10
         } else {
@@ -219,9 +229,12 @@ impl Launch<'_> {
         }
         let screen = self.other_screen();
         let (top, below) = self.bars();
+        // The bar of this computer would lie over the end of a higher one.
+        let real = self.monitor.map(|monitor| monitor.css_size().height);
+        let room = real.map_or(u32::MAX, |real| real.saturating_sub(top + TASK_BAR));
         let whole = screen.map(|screen| WindowSize {
             width: screen.width,
-            height: screen.height.saturating_sub(top + below),
+            height: screen.height.saturating_sub(top + below).min(room),
             x: 0,
             y: i32::try_from(top).unwrap_or_default(),
         });
@@ -399,10 +412,36 @@ mod tests {
             microphones: 0,
         });
         let options = LaunchOptions::default();
+        let window = |identity: &Identity, height| {
+            let monitor = monitor(ScreenSize {
+                width: 2560,
+                height,
+            });
+            let launch = Launch {
+                monitor: Some(monitor),
+                ..launch(identity, &options)
+            };
+            let window = launch.window().unwrap();
+            (window.y, window.height)
+        };
         for (version, height) in [("11", 1032), ("10", 1040)] {
             version.clone_into(&mut identity.os.version);
-            let window = launch(&identity, &options).window().unwrap();
-            assert_eq!((window.y, window.height), (0, height), "{version}");
+            assert_eq!(window(&identity, 1440), (0, height), "{version}");
+            // That of this computer takes its room as well.
+            assert_eq!(window(&identity, 1080), (0, 1032), "{version}");
+        }
+        // Pages of Camoucat see what it takes off by itself.
+        identity.machine = Machine::Camoucat {
+            cores: 8,
+            fonts: Vec::new(),
+        };
+        for (family, y, height) in [
+            (OsFamily::Windows, 0, 1032),
+            (OsFamily::Macos, 25, 1004),
+            (OsFamily::Linux, 0, 1080),
+        ] {
+            identity.os.family = family;
+            assert_eq!(window(&identity, 1440), (y, height), "{family:?}");
         }
     }
 

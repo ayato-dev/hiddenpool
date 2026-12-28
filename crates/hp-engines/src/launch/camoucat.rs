@@ -18,6 +18,9 @@ const PIECE: usize = 2047;
 const BLOCK: u8 = 2;
 /// The browser asks the person.
 const ASK: u8 = 0;
+/// What a window is wider and higher than the browser is told: on Windows it has borders nobody sees,
+/// and pages count them.
+const BORDERS: (u32, u32) = if cfg!(windows) { (16, 8) } else { (0, 0) };
 /// The processor a page finds when it looks at how the browser counts.
 const INTEL: u8 = 1;
 const ARM: u8 = 3;
@@ -51,8 +54,10 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
         "-wait-for-browser".into(),
     ];
     if let Some(window) = launch.window() {
-        args.extend(["-width".into(), window.width.to_string().into()]);
-        args.extend(["-height".into(), window.height.to_string().into()]);
+        let width = window.width.saturating_sub(BORDERS.0);
+        let height = window.height.saturating_sub(BORDERS.1);
+        args.extend(["-width".into(), width.to_string().into()]);
+        args.extend(["-height".into(), height.to_string().into()]);
     }
     if launch.hands.has_channel() {
         args.push("-juggler-pipe".into());
@@ -97,13 +102,8 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
         set("fonts", json!(fonts));
     }
     if let Some(screen) = launch.other_screen() {
-        let (top, below) = launch.bars();
         set("screen.width", json!(screen.width));
         set("screen.height", json!(screen.height));
-        set("screen.availWidth", json!(screen.width));
-        set("screen.availTop", json!(top));
-        let free = screen.height.saturating_sub(top + below);
-        set("screen.availHeight", json!(free));
     }
     if let Some(device) = &launch.identity.device {
         for (key, value) in of_device(device) {
@@ -481,9 +481,6 @@ mod tests {
         };
         let config = Value::Object(config(&launch, 8, &[]));
         assert_eq!(config["screen.width"], 1920);
-        // Without the bar of Windows or that of macOS.
-        let free = if cfg!(target_os = "macos") { 971 } else { 1032 };
-        assert_eq!(config["screen.availHeight"], free);
         assert_eq!(config["geolocation:latitude"], 52.52);
         assert_eq!(config["geolocation:accuracy"], 90.);
         assert_eq!(

@@ -391,6 +391,7 @@ engines:
     disk: "The files could not be written. Check free disk space and your antivirus."
     proxy: "The proxy for downloads is not responding. Check it or choose another one in Settings."
     damaged: "Files are damaged or missing."
+    in_use: "The browser is running. Close the profiles that use it and try again."
 
 missing_browser:
   size: "Download size: %{size}."

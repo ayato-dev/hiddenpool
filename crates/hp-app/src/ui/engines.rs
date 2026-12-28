@@ -365,6 +365,7 @@ pub fn explain(problem: InstallProblem, cx: &App) -> SharedString {
         }
         InstallProblem::Disk => "engines.problem.disk",
         InstallProblem::Damaged => "engines.problem.damaged",
+        InstallProblem::InUse => "engines.problem.in_use",
     };
     i18n::text(key, cx)
 }

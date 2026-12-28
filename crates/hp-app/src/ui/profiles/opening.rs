@@ -370,6 +370,7 @@ mod tests {
                 InstallProblem::NoSpace { needed: 1 },
                 InstallProblem::Disk,
                 InstallProblem::Damaged,
+                InstallProblem::InUse,
             ] {
                 is_words(&crate::ui::engines::explain(problem, cx));
             }

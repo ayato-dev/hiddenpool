@@ -24,6 +24,8 @@ pub enum InstallProblem {
     Disk,
     /// Files have changed or gone since the installation.
     Damaged,
+    /// A damaged version cannot be replaced while a browser runs from it.
+    InUse,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -64,7 +66,9 @@ impl EngineState {
     pub fn is_missing(self) -> bool {
         match self {
             Self::Available | Self::Paused { .. } => true,
-            Self::Failed(problem) => problem != InstallProblem::Damaged,
+            Self::Failed(problem) => {
+                !matches!(problem, InstallProblem::Damaged | InstallProblem::InUse)
+            }
             _ => false,
         }
     }

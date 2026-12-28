@@ -14,6 +14,8 @@ use std::time::Duration;
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::{EngineId, VersionId};
 use hp_engines::{ENGINES, EngineIndex, Line, Opening, Packages, PackagesError, WayOut};
+use hp_platform::paths::canonical_root;
+use hp_platform::process::{SpawnSpec, environment_without, spawn};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
@@ -503,8 +505,6 @@ async fn what_is_still_held_does_not_stand_in_the_way() {
 /// Programs for a Mac have links inside, and files the system may run.
 #[cfg(target_os = "macos")]
 mod mac {
-    use hp_platform::process::{SpawnSpec, spawn};
-
     use super::*;
 
     /// `links`: where each is, and what it says.
@@ -584,29 +584,42 @@ mod mac {
         assert!(matches!(shop.install().await, EngineState::Failed(_)));
         assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
     }
+}
 
-    #[tokio::test]
-    async fn a_browser_that_runs_stays() {
-        let (shop, _server) = open(bundle(&[]), vec![]).await;
-        shop.install().await;
-        let program = shop.folder().join("app/browser.exe");
-        std::fs::copy("/bin/sleep", &program).unwrap();
-        let sleep = SpawnSpec {
-            program,
-            args: vec!["30".into()],
-            env: Vec::new(),
-        };
-        let running = spawn(sleep, false).await.unwrap();
-        let refused = shop.packages.remove(&ENGINE, &the_version()).await;
-        assert!(
-            matches!(refused, Err(PackagesError::InUse { .. })),
-            "{refused:?}"
-        );
-        running.job.terminate().unwrap();
-        running.process.exited().await.unwrap();
-        shop.packages.remove(&ENGINE, &the_version()).await.unwrap();
-        assert!(!shop.folder().exists());
-    }
+#[tokio::test]
+async fn a_browser_that_runs_stays() {
+    let (shop, server) = open(good_archive(), vec![]).await;
+    shop.install().await;
+    // Windows may have a short name for it.
+    let program = canonical_root(&shop.folder(), false).unwrap();
+    let program = program.join("app").join("browser.exe");
+    let (long, args) = if cfg!(windows) {
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let args = &["-n", "30", "127.0.0.1"][..];
+        (system.join("System32/ping.exe"), args)
+    } else {
+        ("/bin/sleep".into(), &["30"][..])
+    };
+    std::fs::copy(long, &program).unwrap();
+    let long = SpawnSpec {
+        program,
+        args: args.iter().map(Into::into).collect(),
+        env: environment_without(|_| false),
+    };
+    let running = spawn(long, false).await.unwrap();
+    let refused = shop.packages.remove(&ENGINE, &the_version()).await;
+    assert!(
+        matches!(refused, Err(PackagesError::InUse { .. })),
+        "{refused:?}"
+    );
+    // Neither is anything downloaded for a version that could not be replaced.
+    let state = shop.install().await;
+    assert_eq!(state, EngineState::Failed(InstallProblem::InUse));
+    assert_eq!(server.asked_from.lock().unwrap().len(), 1);
+    running.job.terminate().unwrap();
+    running.process.exited().await.unwrap();
+    shop.packages.remove(&ENGINE, &the_version()).await.unwrap();
+    assert!(!shop.folder().exists());
 }
 
 #[tokio::test]

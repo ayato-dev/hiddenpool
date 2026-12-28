@@ -391,9 +391,13 @@ impl ProfilesService {
         Ok(Purged { count, kept })
     }
 
+    /// Everything that is in the bin now.
+    pub async fn trashed(&self) -> Result<Vec<ProfileId>, CoreError> {
+        Ok(self.store.profiles().in_trash_since(i64::MAX).await?)
+    }
+
     pub async fn empty_trash(&self) -> Result<Purged, CoreError> {
-        let everything = self.store.profiles().in_trash_since(i64::MAX).await?;
-        self.purge(everything).await
+        self.purge(self.trashed().await?).await
     }
 
     /// Purges what has been in the bin for longer than `days`.

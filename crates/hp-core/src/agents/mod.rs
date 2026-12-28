@@ -582,9 +582,12 @@ impl Host for AgentsService {
             consent: None,
             error: Some(ErrorCode::Cancelled),
         };
-        match Command::from_json(name.as_str(), params, &Caller::System) {
-            Ok(mut command) => {
-                core.settle(&mut command).await;
+        let command = async {
+            let command = Command::from_json(name.as_str(), params, &Caller::System)?;
+            core.settle(command).await
+        };
+        match command.await {
+            Ok(command) => {
                 call.profile_ids = words::profiles(&command);
                 call.params = words::shown(&command);
                 self.decide(core, command, call).await

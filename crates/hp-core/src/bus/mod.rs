@@ -15,6 +15,7 @@ use std::time::Duration;
 use hp_domain::agent::{Area, Wish};
 use hp_domain::command::cookies::{CookieClear, CookieExport, CookieImport, CookieList};
 use hp_domain::command::pages::{PageNavigate, Place, TabOpen};
+use hp_domain::command::profiles::ProfilePurge;
 use hp_domain::command::registry::CommandName;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute, ProfileStop};
 use hp_domain::command::{
@@ -31,6 +32,7 @@ use crate::agents::AgentsService;
 use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
+use crate::error::command_error;
 use crate::extensions::ExtensionsService;
 use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
@@ -267,13 +269,20 @@ impl Core {
     }
 
     /// Writes into the command what it means now, so that a yes is not for what comes later.
-    pub(crate) async fn settle(&self, command: &mut Command) {
-        if let Command::ExtensionAcceptUpdate(request) = command
-            && request.version.is_none()
-        {
-            let id = request.extension_id;
-            request.version = self.inner.extensions.newest_version(id).await;
-        }
+    pub(crate) async fn settle(&self, command: Command) -> Result<Command, CommandError> {
+        Ok(match command {
+            Command::ExtensionAcceptUpdate(mut request) if request.version.is_none() => {
+                let id = request.extension_id;
+                request.version = self.inner.extensions.newest_version(id).await;
+                request.into()
+            }
+            Command::TrashEmpty(_) => {
+                let trashed = self.inner.profiles.trashed().await;
+                let profile_ids = trashed.map_err(|error| command_error(&error))?;
+                ProfilePurge { profile_ids }.into()
+            }
+            other => other,
+        })
     }
 
     pub(crate) fn dismiss_agents(&self, agent: Option<AgentId>) {

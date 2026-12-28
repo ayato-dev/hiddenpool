@@ -283,6 +283,36 @@ async fn the_dangerous_waits_for_the_word_of_the_person() {
     );
 }
 
+/// Whatever is put into the bin after the question is not among what the person has said yes to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_to_emptying_the_bin_is_for_what_lies_there_now() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let trash = async |id: &Value| {
+        ask(&core, "profile_trash", json!({ "profile_ids": [id] })).await;
+    };
+    let (old, later) = (profile(&core).await, profile(&core).await);
+    trash(&old).await;
+    let says_yes = async {
+        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
+        until(&core, "agent_list", json!({}), asks).await;
+        trash(&later).await;
+        answers(&core, true, "no").await
+    };
+    let (told, asked) = tokio::join!(claude.call("trash_empty", json!({})), says_yes);
+    assert_eq!(told.unwrap(), "{\"count\":1,\"kept\":0}");
+    assert_eq!(asked["profile_ids"], json!([old]));
+    let left = ask(&core, "profile_list", json!({ "in_trash": true })).await;
+    assert_eq!(left["items"].as_array().unwrap().len(), 1, "{left}");
+    // The same call is another question now.
+    let (told, asked) = tokio::join!(
+        claude.call("trash_empty", json!({})),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["profile_ids"], json!([later]));
+}
+
 /// Whatever the person has not saved in a browser of theirs is not for an agent to lose.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_browser_of_the_person_is_closed_only_with_their_word() {
